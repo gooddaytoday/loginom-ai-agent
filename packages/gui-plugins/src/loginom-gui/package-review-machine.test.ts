@@ -325,7 +325,9 @@ test("a further round takes what is not fixed, tells how it went before and work
   expect(again.plan.selected.map((item) => item.findingId)).toEqual(["period"])
   expect(again.prompt).toContain("работай в той же рабочей копии и сделанное не повторяй")
   expect(again.prompt).toContain("   В прошлый раз изменено, но не проверено: в данных нет 31.10")
-  expect(again.prompt).toContain("   Решение аналитика: Полные дни")
+  // The first round went out on the agent's advice, and the second does not turn it into the person's decision.
+  expect(again.prompt).toContain("   Выбранный ответ: Полные дни")
+  expect(again.prompt).not.toContain("Решение аналитика:")
   expect(again.displayText).toBe("Доделать исправления (1): Продажи.lgp")
 
   // The latest word on a finding counts, and a round without a report says that it is not known.
@@ -337,6 +339,9 @@ test("the copy's unchecked edits are named until a later round settles them", ()
   const history = [said("msg_review"), sent("fix_1"), result("told", done, half)]
   expect(uncheckedEdits(history, report.packagePath)).toEqual([decision.title])
   expect(uncheckedEdits(history, "/user/Другой.lgp")).toEqual([])
+  // On a server with personal folders the card has the folder's own name.
+  expect(uncheckedEdits(history, "/analyst/Отчёты/Продажи.lgp")).toEqual([decision.title])
+  expect(uncheckedEdits(history, "/analyst/Продажи.lgp")).toEqual([])
   expect(uncheckedEdits(history, report.packagePath, "fix_1")).toEqual([])
   const settled = [...history, sent("fix_2"), result("told_2", { ...half, status: "fixed", checkedBy: "op" })]
   expect(uncheckedEdits(settled, report.packagePath)).toEqual([])

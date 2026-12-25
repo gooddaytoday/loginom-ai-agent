@@ -296,8 +296,11 @@ export function formatReviewSubmission(
       const lines = [`${index + 1}. ${item.title}`, `   findingId: ${item.findingId}`]
 
       if (nodes?.length) lines.push(`   Узлы: ${nodes.join(", ")}.`)
+      const before = outcome?.items.find((entry) => entry.item.findingId === item.findingId)
+      // Who chose the answer of an earlier round is not kept, so a further round does not say.
       const approachTitle =
         finding?.kind !== "decision" ? "Подход"
+        : before ? "Выбранный ответ"
         : Object.hasOwn(answered, item.findingId) ? "Решение аналитика"
         : "Аналитик не ответил, действуй по своему совету"
       if (approachLabel) lines.push(`   ${approachTitle}: ${approachLabel}${approach ? ` — ${approach.description}` : ""}`)
@@ -307,7 +310,6 @@ export function formatReviewSubmission(
           : "Уточнение пользователя (имеет приоритет над выбранным подходом)"
         lines.push(`   ${noteLabel}: ${item.note}`)
       }
-      const before = outcome?.items.find((entry) => entry.item.findingId === item.findingId)
       if (before?.status === "unchecked") lines.push(`   В прошлый раз изменено, но не проверено: ${before.text}`)
       if (before?.status === "failed") lines.push(`   В прошлый раз не вышло: ${before.text}`)
 
@@ -411,6 +413,12 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
   }
 }
 
+/** The agent writes the account's own folder as `/user`, and the copy's card has the folder's real name. */
+function samePackage(told: string, stored: string) {
+  const inFolder = (path: string) => path.replace(/^\/[^/]+/, "")
+  return told === stored || ([told, stored].some((path) => path.startsWith("/user/")) && inFolder(told) === inFolder(stored))
+}
+
 /** Edits of this package that the agent left in the copy without checking them, by the title the person knows. */
 export function uncheckedEdits(messages: readonly ReviewHistoryMessage[], packagePath: string, revertID?: string) {
   const titles = new Map<string, string>()
@@ -420,7 +428,7 @@ export function uncheckedEdits(messages: readonly ReviewHistoryMessage[], packag
       for (const item of readPackageReviewPlan(message.metadata?.[packageReviewPlanMarker])?.selected ?? [])
         titles.set(item.findingId, item.title)
     const record = message.type === "assistant" && message.content ? fixRecord(message.content) : undefined
-    if (record?.packagePath !== packagePath) continue
+    if (!record || !samePackage(record.packagePath, packagePath)) continue
     for (const item of record.items)
       if (item.status === "unchecked") open.set(item.findingId, titles.get(item.findingId) ?? item.text)
       else open.delete(item.findingId)

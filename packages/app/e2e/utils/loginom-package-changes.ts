@@ -254,7 +254,8 @@ export async function setupPackageChanges(
       )] : []),
       ...(options.fixed ? [toolPart("prt_loginom_fix_report", packageFixReportTool, "completed", {}, {
         output: "", metadata: { [packageFixMarker]: {
-          version: 1, reviewTurnID: "msg_loginom_review", packagePath: original, items: options.fixed.map((item) => ({ ...item })),
+          // The agent's name for the same file: `/user` stands for the account's own folder.
+          version: 1, reviewTurnID: "msg_loginom_review", packagePath: original.replace("/analyst/", "/user/"), items: options.fixed.map((item) => ({ ...item })),
         } },
       })] : []),
     ]),

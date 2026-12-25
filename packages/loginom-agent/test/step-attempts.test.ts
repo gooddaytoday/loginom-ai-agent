@@ -92,7 +92,8 @@ test("a step shows a result once it succeeded, in the turn that began it", () =>
   expect(shown(call("node_read", "op", "completed"))).toBe(false)
   expect(shown(call("node_read", "op", "completed", { state: "settled" }))).toBe(false)
   expect(shown(call("node_read", "op", "error", { state: "settled", status: "FAILED" }))).toBe(false)
-  // A saved package proves the save, not what the package computes.
+  // An opened or saved package proves that, not what the package computes.
+  expect(shown(call("prepare", "op", "completed", succeeded))).toBe(false)
   const save = call("action_run", "op", "completed", succeeded)
   expect(shown({ ...save, state: { ...save.state, input: { ...save.state.input, action_key: "package.save_checkpoint" } } })).toBe(false)
   // A poll also answers for a step of an earlier turn.

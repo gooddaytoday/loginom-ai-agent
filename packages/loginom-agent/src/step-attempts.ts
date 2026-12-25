@@ -496,6 +496,7 @@ export function stepShown(messages: readonly StepMessage<StepTool>[], operationI
       (call) =>
         !isPoll(call.name) &&
         call.state.status !== "streaming" &&
+        call.name !== "loginom_dock_prepare" &&
         call.state.input.operation_id === operationId &&
         !String(call.state.input.action_key ?? "").startsWith("package."),
     ) &&

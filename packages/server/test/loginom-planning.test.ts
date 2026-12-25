@@ -63,6 +63,20 @@ const catalog = [...dockReads, ...dockChanges, "dock_prepare", "dock_node_read",
   inputSchema: { type: "object", properties: {} },
 }))
 
+// The same table as sales.csv, on the sheet Sales.
+const workbook =
+  "UEsDBBQACAgIAAE0mV0AAAAAAAAAAAAAAAALAAAAX3JlbHMvLnJlbHOzCUrNSSzJzM8rzsgsKLazQeYqeKbYKpUrKYRUFqTaKlXo56elZSanuuQn" +
+  "l+am5pUoKYQkFqWnltgqVeTol+cXZSfl52frVeTmKOnb2eijGgsAEyYgRFIAAABmAAAAUEsDBBQACAgIAAE0mV0AAAAAAAAAAAAAAAAaAAAAeGwv" +
+  "X3JlbHMvd29ya2Jvb2sueG1sLnJlbHOzCUrNSSzJzM8rzsgsKLazQeYqeKbYKiUqKYRUFqTaKlXol+cXZRdnpKaWKCmEJBalp5bYKsGFivUT9Spy" +
+  "c5T07Wz0UY0EAIjhm/NHAAAAYgAAAFBLAwQUAAgICAABNJldAAAAAAAAAAAAAAAADwAAAHhsL3dvcmtib29rLnhtbLMpzy/KTsrPz1aoyM3JK7Yq" +
+  "slWqULKzKc5ITS0phtIKeYm5qbZKwYk5qcVKCkVWmSm2SolK+nY2+jBl+jBT7ABufjJ5QAAAAFAAAABQSwMEFAAICAgAATSZXQAAAAAAAAAAAAAA" +
+  "ABMAAAB4bC93b3Jrc2hlZXRzL2EueG1sdZBLCsMwDESvEnwB1c5WEaR03UVzghBMY9pa4Cj29YtLcT/YKw2C9wYGE4fbtlorhK9zmmUmDJy6MCit" +
+  "CJccRq06GZTzd+ftJEERuo1Q6GKvjj2CEEL+wPImji1ifPDu5ZeAwKmUmlJqGoozB1lrnRmNpA8IsSLui7hviCfe6+KMRjL/YviaDD5LPgHiVAl8" +
+  "jAAAAFUBAABQSwECAAMUAAgICAABNJldEyYgRFIAAABmAAAACwAAAAAAAAAAAAAApAEAAAAAX3JlbHMvLnJlbHNQSwECAAMUAAgICAABNJldiOGb" +
+  "80cAAABiAAAAGgAAAAAAAAAAAAAApAGHAAAAeGwvX3JlbHMvd29ya2Jvb2sueG1sLnJlbHNQSwECAAMUAAgICAABNJldbn4yeUAAAABQAAAADwAA" +
+  "AAAAAAAAAAAApAESAQAAeGwvd29ya2Jvb2sueG1sUEsBAgADFAAICAgAATSZXeJUCXyMAAAAVQEAABMAAAAAAAAAAAAAAKQBiwEAAHhsL3dvcmtz" +
+  "aGVldHMvYS54bWxQSwUGAAAAAAQABAD/AAAAVAIAAAAA"
+
 const start = (listed: () => typeof catalog) => Effect.gen(function* () {
   const dir = (yield* tmpdirScoped("loginom-planning-")).path
   const global = path.join(dir, "global")
@@ -72,6 +86,7 @@ const start = (listed: () => typeof catalog) => Effect.gen(function* () {
   yield* Effect.promise(async () => {
     await fs.mkdir(project, { recursive: true })
     await fs.writeFile(path.join(project, "sales.csv"), "Region,Amount\nNorth,10\nSouth,20\n")
+    await fs.writeFile(path.join(project, "sales.xlsx"), Buffer.from(workbook, "base64"))
     for (const name of ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"]) {
       await fs.mkdir(path.join(resources, "skills", name), { recursive: true })
       await fs.writeFile(
@@ -307,7 +322,7 @@ describe("planning changes nothing", () => {
           app.calls(helper).pipe(Effect.map((all) => (all.length === 2 ? all : undefined))),
         )
         expect(app.probes).toEqual([])
-        expect(yield* Effect.promise(() => fs.readdir(app.project))).toEqual(["sales.csv"])
+        expect((yield* Effect.promise(() => fs.readdir(app.project))).toSorted()).toEqual(["sales.csv", "sales.xlsx"])
         expect(yield* Effect.promise(() => fs.readFile(path.join(app.project, "sales.csv"), "utf8"))).toContain("North,10")
         expect(yield* Effect.promise(() => Bun.file(planFile).exists())).toBe(false)
         for (const call of [...calls.filter((call) => call.name !== "subagent"), ...helped])
@@ -324,14 +339,19 @@ it.live(
       // Until a package is prepared the Host lists no Dock actions, and planning may not prepare one.
       const app = yield* start(() => catalog.filter((tool) => ["dock_prepare", "find"].includes(tool.name)))
       const session = yield* app.create("plan")
-      yield* app.work(session, script({ tool: "loginom_file_profile", input: { path: "sales.csv" } }, { text: "end" }))
+      const files = ["sales.csv", "sales.xlsx"]
+      const profiled = files.map((path) => ({ tool: "loginom_file_profile", input: { path } }))
+      yield* app.work(session, script(...profiled, { text: "end" }))
       const [first] = yield* app.requests(session)
       const offered = first.tools.map((tool) => tool.name)
       expect(offered).toEqual(expect.arrayContaining(["loginom_file_profile", "loginom_file_scan"]))
       expect(offered).not.toContain("loginom_file_admit")
-      const [call] = yield* app.calls(session)
-      expect(call.state).toMatchObject({ status: "completed" })
-      expect(JSON.stringify(call.state)).toContain("Region")
+      const calls = yield* app.calls(session)
+      expect(calls).toHaveLength(files.length)
+      for (const call of calls) {
+        expect(call.state).toMatchObject({ status: "completed" })
+        expect(JSON.stringify(call.state)).toContain("Region")
+      }
 
       // A build still gets them beside a prepared Dock, as before.
       const build = yield* app.create("build")

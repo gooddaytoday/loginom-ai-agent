@@ -106,7 +106,7 @@ exports[`workflow-refactor: catalog permissions and compatibility against the sh
     "compatibility": "Loginom 7.4.2 с управляемым браузером.",
   },
   "rules": [
-    "2. Работай в видимом браузере Loginom на рабочей копии. Вызови \`loginom_dock_prepare({ intent: "open_package", package_path, copy_for_edit: true })\` или продолжи рабочую копию этого же пакета, уже открытую в текущем runtime. Перед каждым шагом прочитай актуальный граф и учти ручные правки аналитика. При \`LOGINOM_CONFIG_REQUIRED\` вызови \`loginom_connection_required\` и остановись.",
+    "2. Работай в видимом браузере Loginom на рабочей копии. Вызови \`loginom_dock_prepare({ intent: "open_package", package_path, copy_for_edit: true })\`. Если план продолжает прежнее исправление этого пакета, работай в той же копии: открытую продолжи, закрытую открой по её пути \`agent_copy.path\` без \`copy_for_edit\`. Сделанного не переделывай; правку, которую ещё ничто не подтвердило, только проверь. Перед каждым шагом прочитай актуальный граф и учти ручные правки аналитика. При \`LOGINOM_CONFIG_REQUIRED\` вызови \`loginom_connection_required\` и остановись.",
     "Не сохраняй и не заменяй исходный пакет автоматически. Выбор «Сохранить новой версией», «Заменить исходный» или «Отменить» оставь аналитику в карточке «Изменения пакета».",
   ],
 }

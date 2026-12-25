@@ -367,6 +367,23 @@ test("D41 a node write blocked by another conversation keeps its card past a ref
   expect(clearable(failure, { kind: "idle", check: blocked })).toEqual({ ...blocker, foreign: true })
 })
 
+// The same request is refused again, so nothing offers to repeat it. The receipt is what the runtime sent for a save under a
+// wrong path: settled, not applied and free to repeat, with the refusal only in its phase.
+test("a request refused before it ran has no failure card", () => {
+  const save = (phase?: string): SessionMessageInfo => ({
+    id: "save-run", type: "assistant", agent: "build", model: { id: "fixture", providerID: "test" }, time: { created: 1, completed: 3 },
+    content: [{ type: "tool", id: "save", name: "loginom_dock_action_run", time: { created: 1, ran: 1, completed: 2 }, state: {
+      status: "completed", content: [], input: { action_key: "package.save_checkpoint", operation_id: "save-final" },
+      metadata: { loginom: { v: 1, operationId: "save-final", state: "settled", ...(phase && { phase }),
+        step: { outcome: "not_applied", retryAvailable: true, persistence: "step_unsaved", save: {
+          operationId: "checkpoint", path: "/user/Черновик.lgp", throughStep: { operationId: "join", label: "Соединение" },
+        } } } },
+    } }],
+  } as unknown as SessionMessageInfo)
+  expect(recoveryHistory([save()]).writes).toHaveLength(1)
+  expect(recoveryHistory([save("request_rejected")]).writes).toEqual([])
+})
+
 const idle = (outcome: "succeeded" | "interrupted" | "failed"): SessionMessageInfo => ({
   id: "idle-" + outcome,
   type: "idle",
