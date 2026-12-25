@@ -1,3 +1,4 @@
+import { isStandardCaption } from '../client/lib/node-captions.mjs';
 import { packageStoragePath } from './package-folder-path.mjs';
 
 export const MAX_INSPECT_BYTES = 512 * 1024;
@@ -230,8 +231,6 @@ function string(value) {
   return value;
 }
 
-const genericLabelPattern = /^(?:node|component|filter|grouping|calculator|sorting|join|union|submodel|узел|компонент|фильтр|группировка|калькулятор|сортировка|соединение|объединение|подмодель|условие|цикл|текстовый файл)[ _-]*\d*$/iu
-
 function summarize(modules) {
   const stats = {moduleCount: modules.length, nodeCount: 0, submodelCount: 0, linkCount: 0,
     disconnectedNodeGuids: [], genericNamedNodeGuids: []};
@@ -247,9 +246,7 @@ function summarize(modules) {
     stats.nodeCount += workflow.nodes.length;
     for (const node of workflow.nodes) {
       if (node.guid && !connected.has(node.guid)) stats.disconnectedNodeGuids.push(node.guid);
-      const caption = (node.label || node.name).trim();
-      if (node.guid && (!caption || genericLabelPattern.test(caption)))
-        stats.genericNamedNodeGuids.push(node.guid);
+      if (node.guid && isStandardCaption(node.label || node.name)) stats.genericNamedNodeGuids.push(node.guid);
       if (node.submodel) {
         stats.submodelCount++;
         visit(node.submodel);

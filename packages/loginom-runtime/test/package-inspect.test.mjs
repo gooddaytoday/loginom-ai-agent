@@ -107,6 +107,23 @@ test("validates inspection shape, redacts the payload and computes recursive gra
   assert.throws(() => normalizePackageInspection(inspection([workflow({ nodes: [null] })])))
 })
 
+test("finds the captions that Loginom gives a node itself, and leaves the ones a person gave", () => {
+  const generic = (...labels) => {
+    const nodes = labels.map((label, index) => node(index + 1, { label }))
+    const found = normalizePackageInspection(inspection([workflow({ nodes })])).stats.genericNamedNodeGuids
+    return nodes.filter((item) => found.includes(item.guid)).map((item) => item.label)
+  }
+  const standard = [
+    "Узел14", "Фильтр 1", "Калькулятор 2", "Фильтр строк", "Слияние", "Параметры полей", "Параметры  полей 3", "Кросс-таблица",
+    "Калькулятор (переменные)", "Свёртка столбцов", "Свертка столбцов", "Excel файл (Импорт)", "База данных (Импорт) 2", "Выполнение программы",
+    "JavaScript", "Python 2", "REST-запрос",
+  ]
+  assert.deepEqual(generic(...standard), standard)
+  assert.deepEqual(generic(
+    "Фильтр по дате", "Слияние с городами", "Выручка по филиалам", "Группировка 2025 года", "Замена поставщика", "Переменные сценария",
+  ), [])
+})
+
 test("enriches verified Loginom 7.4.2 enum codes with human-readable labels", () => {
   const filter = node(1, {
     label: "Фильтр по дате",
