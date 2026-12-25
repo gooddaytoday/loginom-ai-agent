@@ -1679,10 +1679,13 @@ class MergeGateTest(unittest.TestCase):
                     f"CURSOR_REVIEW=PASS:{previous}\nCODEX_REVIEW=PASS:{previous}\n", encoding="utf-8",
                 )
                 old_node_ev = self.write_node_evidence(previous)
+                qa_ev_head = self.write_qa_evidence(head)
                 command, _ = self.services(git=git, head=head, base=base)
                 code, message = self.check_pr(
                     command, "--require-code-review", "--review-evidence-file", str(review_file),
-                    "--allow-trivial-rebase-from", previous, "--node-evidence-file", str(old_node_ev),
+                    "--allow-trivial-rebase-from", previous,
+                    "--qa-evidence-file", str(qa_ev_head),
+                    "--node-evidence-file", str(old_node_ev),
                     "--merge", head=head,
                 )
                 self.assertEqual(code, 1, message)
