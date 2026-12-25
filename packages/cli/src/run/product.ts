@@ -363,9 +363,11 @@ export function outcome() {
       if (part.tool === "loginom_dock_prepare") {
         const key = JSON.stringify(canonical(part.state.input))
         if (part.state.status === "error") {
-          if (part.state.error === "LOGINOM_CONFIG_REQUIRED") connectionFailures.set(key, part.state.error)
+          // The code comes first; the words after it are for the model.
+          const failure = part.state.error.split(":", 1)[0]
+          if (failure === "LOGINOM_CONFIG_REQUIRED") connectionFailures.set(key, failure)
           // Browser admission happens lazily, when the scenario is prepared; it keeps the former preflight's exit.
-          if (connection.has(part.state.error)) connectionFailures.set(key, "LOGINOM_CONNECTION_NOT_READY")
+          if (connection.has(failure)) connectionFailures.set(key, "LOGINOM_CONNECTION_NOT_READY")
         }
         if (part.state.status === "completed" && !part.state.metadata?.isError && !part.state.metadata?.loginomPending)
           connectionFailures.delete(key)

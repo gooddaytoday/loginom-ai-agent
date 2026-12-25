@@ -76,6 +76,7 @@ test("inspection uses the headless storage handshake with only the permitted run
         if (operation === 'start') {
           if (input.headless !== true || input.packageInspect !== true || input.desktopWindow || input.packageDownload ||
               input.packageFolder !== '/user') return process.send({ id, error: 'LOGINOM_START_INVALID' });
+          if (input.packagePath === '/user/missing.lgp') return process.send({ id, error: 'LOGINOM_PACKAGE_NOT_FOUND' });
           const packageInspection = ${JSON.stringify(inspection)};
           process.send({ id, result: { protocol: 1, generation: input.generation, packageInspection } });
         }
@@ -131,6 +132,7 @@ test("inspection uses the headless storage handshake with only the permitted run
         expect(run.generation).toBe(1)
         if (profile === "package-review") {
           await expect(run.packageInspect("/../example.lgp")).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_INVALID")
+          await expect(run.packageInspect("/user/missing.lgp")).rejects.toThrow("LOGINOM_PACKAGE_NOT_FOUND")
           await expect(run.packageInspect("/user/substituted.lgp")).rejects.toThrow("LOGINOM_REPLY_INVALID")
           await expect(run.packageInspect(path, AbortSignal.abort())).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_CANCELLED")
           const controller = new AbortController()

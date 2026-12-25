@@ -159,7 +159,9 @@ test("fits the UTF-8 byte budget while retaining graph identity and export evide
   assert.ok(result.modules[0].workflow.nodes.some((entry) => Object.keys(entry.settings).length === 0))
 })
 
-function nativeFixture({ modified = false, connected = true, account = username, count = 0, pageOrigin = origin, closeError = false, disposeError, scan, beforeOpen, probeError, missingInterface, latency = 0 } = {}) {
+class EPrivilege extends Error {}
+
+function nativeFixture({ modified = false, connected = true, account = username, count = 0, pageOrigin = origin, closeError = false, disposeError, scan, beforeOpen, storage, unopened, probeError, missingInterface, latency = 0 } = {}) {
   const events = []
   const acquisitions = []
   const modifiedReads = []
@@ -267,10 +269,11 @@ function nativeFixture({ modified = false, connected = true, account = username,
     constructor(value) { this.value = value }
   }
   const session = {
+    async get_FileStorage() { return storage },
     async OpenPackage(...args) {
       events.push(args)
       await beforeOpen?.()
-      return pkg
+      return unopened ? null : pkg
     },
     async IsPackageModified(opened) {
       assert.equal(opened, pkg)
@@ -285,7 +288,7 @@ function nativeFixture({ modified = false, connected = true, account = username,
     },
   }
   const context = createContext({
-    bg: { ...interfaces, app: { Version: "7.4.2", Application: { FInstance: { FMainForm: {
+    bg: { ...interfaces, EPrivilege, app: { Version: "7.4.2", Application: { FInstance: { FMainForm: {
       FReconnecting: false,
       FMapTree: { FServerConnection: { Connected: connected, UserName: account, Session: session }, PackageNodes: { Count: count } },
     } } } } },
@@ -633,6 +636,47 @@ test("closes and disposes the package after read or cleanup failure", async () =
     assert.deepEqual(fixture.events, [[path, true, false], ...fixture.acquisitions.toReversed().map((label) => `dispose ${label}`),
       "close package", "dispose package"])
   }
+})
+
+// The native text can name the server or the account: only the kind of the refusal leaves the page.
+test("names why a package did not open without repeating the native text", async () => {
+  const native = Error(`Could not open for ${username} at ${origin}`)
+  const os = (code, text) => Error(`System error, (OS Code ${code}): ${text}`)
+  const asked = []
+  const exists = (answer) => ({ async FileExists(file) {
+    asked.push(file)
+    if (answer instanceof Error) throw answer
+    return answer
+  } })
+  for (const [failure, storage, message] of [
+    [native, exists(false), "LOGINOM_PACKAGE_NOT_FOUND"],
+    [undefined, exists(false), "LOGINOM_PACKAGE_NOT_FOUND"],
+    [os(13, "Permission denied"), exists(false), "LOGINOM_PACKAGE_ACCESS_DENIED"],
+    [new EPrivilege("No rights"), exists(true), "LOGINOM_PACKAGE_ACCESS_DENIED"],
+    [native, exists(os(13, "Permission denied")), "LOGINOM_PACKAGE_ACCESS_DENIED"],
+    [native, exists(true), "LOGINOM_PACKAGE_INSPECT_FAILED"],
+    [native, exists(native), "LOGINOM_PACKAGE_INSPECT_FAILED"],
+    [native, undefined, "LOGINOM_PACKAGE_INSPECT_FAILED"],
+  ]) {
+    const fixture = nativeFixture({ storage, unopened: true, beforeOpen: () => { if (failure) throw failure } })
+    await assert.rejects(inspectStoredPackage(fixture.page, { ...options(), path: "/user/Stored.lgp" }), { message })
+    assert.deepEqual(fixture.events, [[`/${username}/Stored.lgp`, true, false]])
+  }
+  assert.deepEqual([...new Set(asked)], [`/${username}/Stored.lgp`])
+})
+
+test("a package that opened but could not be read is not called missing", async () => {
+  const fixture = nativeFixture({ modified: null, storage: { FileExists: async () => false } })
+  await assert.rejects(inspectStoredPackage(fixture.page, options()), { message: "LOGINOM_PACKAGE_INSPECT_FAILED" })
+})
+
+test("a deadline that passes while the package opens is a timeout, whatever the file", async () => {
+  const fixture = nativeFixture({
+    storage: { FileExists: async () => false },
+    beforeOpen: () => new Promise((_, reject) => setTimeout(() => reject(Error("Interrupted")), 60)),
+  })
+  await assert.rejects(inspectStoredPackage(fixture.page, { ...options(), deadline: Date.now() + 30 }),
+    { message: "LOGINOM_PACKAGE_INSPECT_TIMEOUT" })
 })
 
 test("does not enter the native runtime after cancellation or deadline expiry", async (t) => {

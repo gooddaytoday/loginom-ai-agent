@@ -268,7 +268,7 @@ export function attemptsIn<Tool extends StepTool>(
     if (message.time.completed !== undefined) responses.push(response)
   }
 
-  return { attempts, read: repeatedRead(responses) }
+  return { attempts, ...repeatedRead(responses) }
 }
 
 function contentAcceptance(tool: StepTool): WriteFailure["contents"] {
@@ -360,7 +360,7 @@ function timedOutReadInput(attempt: Attempt) {
     call === attempt.result &&
     call.name === "loginom_dock_node_read" &&
     state.status === "error" &&
-    state.error.message === "LOGINOM_RUNTIME_TIMEOUT" &&
+    state.error.message.split(":", 1)[0] === "LOGINOM_RUNTIME_TIMEOUT" &&
     !facts(call)
   )
     return state.input
@@ -407,8 +407,11 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
   const defaultsBySource = new Map<string, NonNullable<ReadSelection["defaults"]>>()
   const receipts = new Set<string>()
   const repeated = new Set<Attempt<Tool>>()
+  // Repeats that failed again in a later response, after the model had read that they failed twice.
+  const unheeded = new Set<Attempt<Tool>>()
 
   for (const response of responses) {
+    const told = new Set(repeated)
     // Keep the retry origin stable when parallel calls describe the same target.
     const calls = response
       .toSorted((a, b) => a.call.id.localeCompare(b.call.id) || a.result.id.localeCompare(b.result.id))
@@ -455,19 +458,26 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
       const index = prior.findLastIndex(matches)
       const previous = prior[index]
       if (previous) {
+        const again = told.has(previous) || unheeded.has(previous)
         repeated.delete(previous)
+        unheeded.delete(previous)
         prior.splice(index, 1)
         if (failed) repeated.add(attempt)
+        if (failed && again) unheeded.add(attempt)
       }
       if (failed) {
-        if (facts(attempt.result)?.phase === "open_interrupted") repeated.add(attempt)
+        // A connection lost while a package opens ends the turn at once: the person retries it from the card.
+        if (facts(attempt.result)?.phase === "open_interrupted") {
+          repeated.add(attempt)
+          unheeded.add(attempt)
+        }
         prior.push(attempt)
         byTarget.set(key, prior)
       }
     }
   }
 
-  return [...repeated].at(-1)
+  return { read: [...repeated].at(-1), unheeded: unheeded.size > 0 }
 }
 
 export function succeeded(result: StepTool) {
@@ -533,8 +543,4 @@ export function settlement(tool: StepTool) {
     value.kind !== "read" && (tool.name === "loginom_dock_node_apply" || tool.name === "loginom_dock_node_wait")
 
   return { operation: value.operationId, ...(applied && value.node ? { node: value.node.guid } : {}) }
-}
-
-export function repeatedReadFailed(messages: readonly SessionMessage.Info[]) {
-  return attemptsIn(messages).read !== undefined
 }

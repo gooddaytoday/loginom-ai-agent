@@ -379,6 +379,7 @@ async function managedFixture() {
           return replacement;
         },
         hasReadCleanupPending: () => work().readCleanupPending === true,
+        planReadExports: async (args) => { throw Error(args.source_operation_id); },
         hasUnconfirmedNodeOutputCleanup: () => cleanupUnconfirmed,
         recheckNodeOutputCleanup: async () => {
           if (existsSync(${JSON.stringify(lateSampleCleanup)})) cleanupUnconfirmed = false;
@@ -1673,6 +1674,23 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       expect(callError).toMatchObject({ message: code })
     }
     fault.name = ""
+    // A code thrown inside the runtime keeps its own words up to the model. One missing from `errors.ts` would arrive as
+    // LOGINOM_HOST_REQUEST_FAILED, so a new code belongs in this list too.
+    const readTool = tools.get("loginom_dock_node_read")
+    if (!readTool) throw Error("Read tool not registered")
+    for (const [code, words] of [
+      ["LOGINOM_EXPORT_PLAN_UNAVAILABLE", "Не удалось определить выгрузки"],
+      ["LOGINOM_CALL_BUSY", "Дождитесь его окончания"],
+      ["LOGINOM_RUNTIME_TIMEOUT", "Чтение повторите один раз"],
+    ]) {
+      const refused = await readTool.execute({ execution: "execute", operation_id: "read", source_operation_id: code }, {
+        sessionID, messageID, agent: Agent.ID.make("fixture"), id: Tool.CallID.make("plan-" + code),
+        signal: new AbortController().signal, progress: async () => undefined,
+      }).then(() => undefined, (error: unknown) => error)
+      expect(refused).toMatchObject({ metadata: { loginomHostError: code } })
+      expect(refused instanceof Error && refused.message).toStartWith(code + ": ")
+      expect(refused instanceof Error && refused.message).toContain(words)
+    }
     await Bun.write(work, JSON.stringify({ activeWork: true, unsettledWork: true, prepared: true }))
     expect(await run.call("fixture", { pendingFixture: true }, "msg_original")).toMatchObject({
       structuredContent: { state: "pending" },

@@ -11,8 +11,10 @@ import { readStoredPackage } from "../src/package-folder.mjs"
 
 const browserPath = process.env.LOGINOM_DOCK_TEST_BROWSER
 const storedDownload = "stored package download with hidden duplicate logout controls"
+// The page's own reason must outlive the login wrapper, which calls everything it does not know a failed login.
+const refusals = ["LOGINOM_PACKAGE_NOT_FOUND", "LOGINOM_PACKAGE_ACCESS_DENIED"]
 
-for (const mode of ["deferred script", "hidden avatar", "remounted logout form", storedDownload, "refused logout", "redirected root"]) {
+for (const mode of ["deferred script", "hidden avatar", "remounted logout form", storedDownload, "refused logout", "redirected root", ...refusals]) {
   test("validation with " + mode, { skip: !browserPath, timeout: 60_000 }, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "validation-timing-"))
     const paths = []
@@ -110,6 +112,7 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
         path: "/user/fixture.lgp", origin: `http://127.0.0.1:${server.address().port}`,
         username: "fixture-user", deadline, unsizedStream: true,
       }) } : {}),
+      ...(refusals.includes(mode) ? { readAuthenticated: async () => { throw Error(mode) } } : {}),
       signal: AbortSignal.any([controller.signal, t.signal]),
       onPhase(event) {
         if (event.phase === "login.username") clearTimeout(closeTimer)
@@ -118,6 +121,9 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
     if (mode === "refused logout") {
       await assert.rejects(check, { message: "LOGINOM_LOGOUT_UNCONFIRMED" })
       assert.equal(session, true)
+    } else if (refusals.includes(mode)) {
+      await assert.rejects(check, { message: mode })
+      assert.equal(session, false)
     } else {
       assert.deepEqual(await check, download ? "UEsDBAD/" : { authenticated: true,
         ...(mode === "redirected root" ? { address: `http://127.0.0.1:${server.address().port}/app/` } : {}) })

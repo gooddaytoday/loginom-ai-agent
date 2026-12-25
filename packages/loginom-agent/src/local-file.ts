@@ -8,7 +8,7 @@ import { constants } from "node:fs"
 import { access, realpath, stat } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { fileError, hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { fileError, hostErrorText, scenarioErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import {
   inspectReferenceFile,
   openReferenceFile,
@@ -190,7 +190,7 @@ export async function localFiles(
       const artifact = await host.admitReference(reference)
       return { sourcePath: source.sourcePath, artifact }
     })().catch((error) => {
-      throw Error(hostErrorText(fileError(error)) + " Путь: " + source.sourcePath)
+      throw Error(scenarioErrorText(fileError(error)) + " Путь: " + source.sourcePath)
     })
     if (source.verifyAttachment) await source.verifyAttachment()
     return result
@@ -237,7 +237,7 @@ export async function localFiles(
         { name: basename(source.canonicalPath), data: bytes.toString("base64") },
       ])
       .catch((error) => {
-        throw Error(hostErrorText(error))
+        throw Error(scenarioErrorText(error))
       })
     if (!Array.isArray(artifacts) || artifacts.length !== 1) throw Error("LOGINOM_INPUT_INVALID: " + source.sourcePath)
     return { sourcePath: source.sourcePath, artifact: artifacts[0] as unknown }
@@ -459,7 +459,7 @@ export async function localFiles(
     options: { codemode: false },
     execute: async (input, call) => {
       const current = await lease(call.sessionID)
-      if (!current) throw Error(hostErrorText("LOGINOM_HOST_NOT_READY"))
+      if (!current) throw Error(scenarioErrorText("LOGINOM_HOST_NOT_READY"))
       const path = (input as { path: string }).path
       await ask(call, { action: "loginom_file_admit", resources: ["*"], save: ["*"] }).catch((error) => {
         throw permissionFailure(resolve(plugin.location.directory, path), error)

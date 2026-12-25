@@ -6,7 +6,7 @@ import type { SessionDomain } from "@opencode/plugin/promise/session"
 import { isRecord } from "@opencode/util/record"
 import { packageFixReportTool } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
-import { facts } from "./step-attempts"
+import { facts, type Attempt } from "./step-attempts"
 
 type Messages = Awaited<ReturnType<SessionDomain["turnMessages"]>>
 type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][number], { type: "tool" }>
@@ -85,6 +85,14 @@ function ending(messages: Messages): { open?: string[]; calledOff?: string[] } |
   if (!changed || agent === planner || !last || blocked(last) || text.trimEnd().endsWith("?")) return
   if (steps.length) return moved && rounds < mostRounds ? { open: steps } : undefined
   return calledOff.length ? { calledOff } : undefined
+}
+
+/** What the model reads after a second failure of one read, until that read succeeds. The next failure ends the turn. */
+export function repeatedReadReminder({ call }: Attempt) {
+  const source = call.state.status === "streaming" ? undefined : call.state.input.source_operation_id
+  return `<system-reminder>
+Чтение ${call.name}${typeof source === "string" ? ` (source_operation_id: ${source})` : ""} отказало дважды. Не повторяй его: следующий такой отказ остановит работу. Проверь результат иначе, например прочитай соседний узел или другой порт, либо переходи к следующему пункту и скажи в итоге, что осталось непроверенным.
+</system-reminder>`
 }
 
 export const unfinishedReminder = (steps: readonly string[]) => `<system-reminder>

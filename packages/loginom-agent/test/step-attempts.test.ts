@@ -36,6 +36,34 @@ test("an interrupted package open offers a retry after the first failure", () =>
   expect(attemptsIn<typeof failed | typeof retry>([first, second]).read).toBeUndefined()
 })
 
+// A timeout leaves no receipt, so only its code tells that two reads with and without ports meant one target.
+test.each(["LOGINOM_RUNTIME_TIMEOUT", 'LOGINOM_RUNTIME_TIMEOUT: {"reason":"Loginom не ответил вовремя."}'])(
+  "two timeouts of one read are one target: %s",
+  (message) => {
+    const read = (id: string, ports?: number[]) =>
+      ({
+        type: "assistant",
+        id,
+        time: { completed: 1 },
+        content: [
+          {
+            type: "tool",
+            id,
+            name: "loginom_dock_node_read",
+            state: {
+              status: "error",
+              input: { operation_id: id, source_operation_id: "orders", ...(ports && { read: { ports } }) },
+              error: { message },
+              metadata: { loginomHostError: "LOGINOM_RUNTIME_TIMEOUT" },
+            },
+          },
+        ],
+      }) as const
+
+    expect(attemptsIn([read("first"), read("second", [0])]).read?.call.id).toBe("second")
+  },
+)
+
 // beta-stabilize 1a: removing one link does not confirm a failed removal of another link of the same node.
 test("node link removals of different links are different steps", () => {
   const ref = (node_id: string) => ({ document_id: "doc", workflow_id: "wf", node_id })

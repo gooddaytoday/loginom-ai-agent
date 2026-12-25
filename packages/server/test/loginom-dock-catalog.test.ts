@@ -639,7 +639,7 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const [failed] = yield* test.requests(id)
         expect(loginom(failed)).toEqual([])
         expect(system(failed)).toContain(
-          "Loginom tools are currently unavailable (catalog: LOGINOM_KNOWLEDGE_UNAVAILABLE)",
+          "Loginom tools are currently unavailable (catalog: LOGINOM_KNOWLEDGE_UNAVAILABLE: ",
         )
 
         failure.tools = undefined
@@ -648,7 +648,33 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         yield* test.wizard(refused, script({ text: "end" }))
         const [none] = yield* test.requests(refused)
         expect(loginom(none)).toEqual([])
-        expect(system(none)).toContain("Loginom tools are currently unavailable (acquire: LOGINOM_RECOVERY_REQUIRED)")
+        expect(system(none)).toContain("Loginom tools are currently unavailable (acquire: LOGINOM_RECOVERY_REQUIRED: ")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a refused lease and a failed catalog tell the model what to do",
+    () =>
+      Effect.gen(function* () {
+        const failure = { tools: undefined as string | undefined, acquire: undefined as string | undefined }
+        const test = yield* boot(scriptedHost({ tools: () => failure.tools, acquire: () => failure.acquire }))
+        const told = (title: string) =>
+          Effect.gen(function* () {
+            const id = yield* test.create(title)
+            yield* test.wizard(id, script({ text: "end" }))
+            return system((yield* test.requests(id))[0])
+          })
+
+        failure.tools = "LOGINOM_KNOWLEDGE_UNAVAILABLE"
+        expect(yield* told("failed catalog")).toMatch(
+          /currently unavailable \(catalog: LOGINOM_KNOWLEDGE_UNAVAILABLE: .*Повторите вызов один раз/,
+        )
+        failure.tools = undefined
+        failure.acquire = "LOGINOM_RECOVERY_REQUIRED"
+        expect(yield* told("refused lease")).toMatch(
+          /currently unavailable \(acquire: LOGINOM_RECOVERY_REQUIRED: .*loginom_connection_required/,
+        )
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
@@ -700,9 +726,46 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
 })
 
 describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () => {
+  it.live(
+    "a package that could not be inspected tells the model why and what to do",
+    () =>
+      Effect.gen(function* () {
+        const host = scriptedHost({
+          packageInspect: (path) => {
+            throw Error(String(path).slice("/user/".length, -".lgp".length))
+          },
+        })
+        const test = yield* boot(host)
+        const id = yield* test.create("inspections")
+        const inspect = (code: string) => ({ tool: "loginom_package_inspect", input: { path: `/user/${code}.lgp` } })
+        yield* test.wizard(
+          id,
+          script(
+            inspect("LOGINOM_PACKAGE_NOT_FOUND"),
+            inspect("LOGINOM_PACKAGE_ACCESS_DENIED"),
+            inspect("LOGINOM_PACKAGE_INSPECT_FAILED"),
+            inspect("LOGINOM_PACKAGE_INSPECT_TIMEOUT"),
+            inspect("LOGINOM_CONFIG_REQUIRED"),
+            { text: "end" },
+          ),
+        )
+        const messages = (yield* test.calls(id)).map((call) =>
+          call.state.status === "error" ? call.state.error.message : call.state.status,
+        )
+        expect(messages).toEqual([
+          expect.stringMatching(/^LOGINOM_PACKAGE_NOT_FOUND: .*пакета нет.*спросите верный/),
+          expect.stringMatching(/^LOGINOM_PACKAGE_ACCESS_DENIED: .*нет доступа/),
+          expect.stringMatching(/^LOGINOM_PACKAGE_INSPECT_FAILED: .*Повторите проверку один раз/),
+          expect.stringMatching(/^LOGINOM_PACKAGE_INSPECT_TIMEOUT: .*не успел/),
+          "LOGINOM_CONFIG_REQUIRED: Call loginom_connection_required and stop the review.",
+        ])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
   for (const asynchronous of [false, true]) {
     it.live(
-      `two failures of the same ${asynchronous ? "asynchronous" : "synchronous"} Loginom read stop the turn`,
+      `a second failure of the same ${asynchronous ? "asynchronous" : "synchronous"} Loginom read warns the model, the next one stops the turn`,
       () =>
         Effect.gen(function* () {
           const read = tool("dock_node_read", {
@@ -717,7 +780,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               const { operation_id: id } = input.args as { operation_id: string }
               const running = asynchronous && input.name === read.name
               const state = running ? "running" : "settled"
-              const status = running ? undefined : id === "read-3" ? "SUCCEEDED" : "FAILED"
+              const status = running ? undefined : id === "read-4" ? "SUCCEEDED" : "FAILED"
               return {
                 content: [{ type: "text", text: JSON.stringify({ operation_id: id, state, status }) }],
                 _meta: { loginom: { v: 1, operationId: id, state, status, kind: "read" } },
@@ -734,18 +797,26 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             tool: "loginom_dock_node_wait",
             input: { operation_id: operation },
           })
-          const steps = asynchronous
+          const twice = asynchronous
             ? [start("read-1"), poll("read-1"), start("read-2", "existing"), poll("read-1"), poll("read-2")]
             : [start("read-1"), start("read-2", "existing")]
-          yield* test.wizard(id, script(...steps, start("read-3", "existing")))
+          const steps = [...twice, start("read-3"), ...(asynchronous ? [poll("read-3")] : [])]
+          yield* test.wizard(id, script(...steps, start("read-4", "existing")))
 
           expect((yield* test.calls(id)).map((item) => item.state.status)).toEqual(
-            asynchronous ? ["completed", "error", "completed", "error", "error"] : ["error", "error"],
+            asynchronous
+              ? ["completed", "error", "completed", "error", "error", "completed", "error"]
+              : ["error", "error", "error"],
           )
           expect(host.requests("call")).toHaveLength(steps.length)
-          expect(yield* test.requests(id)).toHaveLength(steps.length)
+          const requests = yield* test.requests(id)
+          expect(requests).toHaveLength(steps.length)
+          expect(requests.map((request) => system(request).includes(failedTwice))).toEqual(
+            steps.map((_, index) => index >= twice.length),
+          )
+          expect(system(requests[twice.length])).toContain("loginom_dock_node_read (source_operation_id: source)")
 
-          const retry = asynchronous ? [start("read-3", "existing"), poll("read-3")] : [start("read-3", "existing")]
+          const retry = asynchronous ? [start("read-4", "existing"), poll("read-4")] : [start("read-4", "existing")]
           yield* test.wizard(id, script(...retry, { text: "read recovered" }))
           expect((yield* test.calls(id)).at(-1)?.state.status).toBe("completed")
           expect(host.requests("call")).toHaveLength(steps.length + retry.length)
@@ -757,7 +828,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
 
   for (const scenario of ["competing rejection", "receiptless timeout", "repeated receiptless timeout"]) {
     it.live(
-      `two failures of a Loginom read stop the turn after a ${scenario}`,
+      `a third failure of a Loginom read stops the turn after a ${scenario}`,
       () =>
         Effect.gen(function* () {
           const read = tool("dock_node_read", {
@@ -774,12 +845,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               const { operation_id: id } = Schema.decodeUnknownSync(Schema.Struct({ operation_id: Schema.String }))(
                 input.args,
               )
-              if ((id === "read-1" && timedOut) || (id === "read-2" && bothTimedOut))
+              if ((id === "read-1" && timedOut) || (["read-2", "read-3"].includes(id) && bothTimedOut))
                 throw Error("LOGINOM_RUNTIME_TIMEOUT")
               const rejected = id === "read-b"
               const operationId = rejected ? "read-2" : id
-              const state = input.name === wait.name || (bothTimedOut && id === "read-3") ? "settled" : "running"
-              const status = state === "settled" ? (id === "read-3" ? "SUCCEEDED" : "FAILED") : undefined
+              const state = input.name === wait.name || id === "read-3" || id === "read-4" ? "settled" : "running"
+              const status = state === "settled" ? (id === "read-4" ? "SUCCEEDED" : "FAILED") : undefined
               const phase = rejected ? "request_rejected" : "read"
               const outputs = { ports: [0], variablePorts: [] }
               return {
@@ -821,23 +892,28 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           const steps = timedOut
             ? [...timedOutReads, ...(bothTimedOut ? [] : [poll("read-2")])]
             : [start("read-1"), poll("read-1"), start("read-2"), start("read-b", "inventory"), poll("read-2")]
-          yield* test.wizard(id, script(...steps, start("read-3")))
+          yield* test.wizard(id, script(...steps, start("read-3"), start("read-4")))
 
-          expect({
-            modelRequests: (yield* test.requests(id)).length,
-            hostCalls: host.requests("call").length,
-          }).toEqual({ modelRequests: steps.length, hostCalls: steps.length })
+          const requests = yield* test.requests(id)
+          expect({ modelRequests: requests.length, hostCalls: host.requests("call").length }).toEqual({
+            modelRequests: steps.length + 1,
+            hostCalls: steps.length + 1,
+          })
+          expect(requests.map((request) => system(request).includes(failedTwice))).toEqual([
+            ...steps.map(() => false),
+            true,
+          ])
           const errors = (yield* test.calls(id)).flatMap((call) =>
             call.state.status === "error" ? [call.state.error] : [],
           )
-          expect(errors).toHaveLength(2)
+          expect(errors).toHaveLength(3)
 
           if (bothTimedOut) {
-            expect(errors.map((error) => error.message)).toEqual(["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_TIMEOUT"])
+            for (const error of errors) expect(error.message).toStartWith("LOGINOM_RUNTIME_TIMEOUT: ")
             for (const control of [
-              { source: "orders", firstPorts: [0], secondPorts: [0], requests: 2 },
-              { source: "orders", firstPorts: [0], secondPorts: [1], requests: 3 },
-              { source: "inventory", firstPorts: undefined, secondPorts: [0], requests: 3 },
+              { source: "orders", firstPorts: [0], secondPorts: [0], warned: true },
+              { source: "orders", firstPorts: [0], secondPorts: [1], warned: false },
+              { source: "inventory", firstPorts: undefined, secondPorts: [0], warned: false },
             ]) {
               const trial = yield* test.create("compare timeouts by source and port")
               yield* test.wizard(
@@ -848,7 +924,8 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                   { text: "continued with a separate target" },
                 ),
               )
-              expect((yield* test.requests(trial)).length).toBe(control.requests)
+              const [, , last] = yield* test.requests(trial)
+              expect(system(last).includes(failedTwice)).toBe(control.warned)
             }
           }
         }).pipe(Effect.provideService(Flag.Overrides, undefined)),
@@ -929,17 +1006,17 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const answer = "continued after the completed model response"
         const observations = []
         const scenarios = [
-          { timing: "earlier", evidence: "wide", source: "wide", ports: [1], continued: true },
-          { timing: "earlier", evidence: "single", source: "single", ports: [0], continued: false },
-          { timing: "earlier", evidence: "wide", source: "unconfirmed", ports: [1], continued: false },
-          { timing: "parallel", evidence: "wide", source: "wide", ports: [1], continued: true },
-          { timing: "parallel", evidence: "single", source: "single", ports: [0], variablePorts: [], continued: false },
-          { timing: "parallel", evidence: "single", source: "single", ports: [0], continued: true },
-          { timing: "late receipt", evidence: "wide", source: "wide", ports: [1], continued: true },
-          { timing: "Execute receipt", evidence: "wide", source: "wide", ports: [1], continued: true },
+          { timing: "earlier", evidence: "wide", source: "wide", ports: [1], warned: false },
+          { timing: "earlier", evidence: "single", source: "single", ports: [0], warned: true },
+          { timing: "earlier", evidence: "wide", source: "unconfirmed", ports: [1], warned: true },
+          { timing: "parallel", evidence: "wide", source: "wide", ports: [1], warned: false },
+          { timing: "parallel", evidence: "single", source: "single", ports: [0], variablePorts: [], warned: true },
+          { timing: "parallel", evidence: "single", source: "single", ports: [0], warned: false },
+          { timing: "late receipt", evidence: "wide", source: "wide", ports: [1], warned: false },
+          { timing: "Execute receipt", evidence: "wide", source: "wide", ports: [1], warned: false },
         ]
 
-        for (const { timing, evidence, source, ports, variablePorts, continued } of scenarios) {
+        for (const { timing, evidence, source, ports, variablePorts, warned } of scenarios) {
           const all = start("all", source)
           const subset = start("subset", source, [0])
           const success = start("confirmed", evidence, ports, variablePorts)
@@ -959,17 +1036,20 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             const before = host.requests("call").length
             yield* test.wizard(id, script(...calls, { text: answer }))
 
+            const requests = yield* test.requests(id)
             const actual = {
-              modelRequests: (yield* test.requests(id)).length,
+              modelRequests: requests.length,
+              warned: system(requests.at(-1)!).includes(failedTwice),
               hostCalls: host.requests("call").length - before,
               errors: (yield* test.calls(id)).filter((call) => call.state.status === "error").length,
               answered: (yield* test.answers(id)).some((item) => item.text === answer),
             }
             const expected = {
-              modelRequests: calls.length + Number(continued),
+              modelRequests: calls.length + 1,
+              warned,
               hostCalls: polled ? 4 : 3,
               errors: 2,
-              answered: continued,
+              answered: true,
             }
             observations.push({ timing, source, ports, variablePorts, order, actual, expected })
           }
@@ -980,7 +1060,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
   )
 
   it.live(
-    "two failures of one Loginom read stop the turn with implicit and explicit ports and parallel results",
+    "three failures of one Loginom read stop the turn with implicit and explicit ports and parallel results",
     () =>
       Effect.gen(function* () {
         const read = tool("dock_node_read", {
@@ -1036,6 +1116,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               ],
             },
             call("failed-3", "orders"),
+            call("failed-4", "orders"),
           ),
         )
 
@@ -1044,7 +1125,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           modelRequests: (yield* test.requests(id)).length,
           hostCalls: host.requests("call").length,
           statuses: calls.map((item) => item.state.status).sort(),
-        }).toEqual({ modelRequests: 2, hostCalls: 4, statuses: ["completed", "completed", "error", "error"] })
+        }).toEqual({ modelRequests: 3, hostCalls: 5, statuses: ["completed", "completed", "error", "error", "error"] })
 
         const replay = yield* test.create("a replay and a recovered read")
         yield* test.wizard(
@@ -1057,7 +1138,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             { text: "continued after one new failure" },
           ),
         )
-        expect(yield* test.requests(replay)).toHaveLength(5)
+        const replayed = yield* test.requests(replay)
+        expect(replayed).toHaveLength(5)
+        expect(replayed.map((request) => system(request).includes(failedTwice))).toEqual([false, false, false, false, false])
         expect((yield* test.answers(replay)).at(-1)?.text).toBe("continued after one new failure")
 
         const subset = yield* test.create("different output selections")
@@ -1067,6 +1150,48 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         )
         expect(yield* test.requests(subset)).toHaveLength(3)
         expect((yield* test.answers(subset)).at(-1)?.text).toBe("different outputs")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a read repeated twice in one answer is warned about first, and a success withdraws the warning",
+    () =>
+      Effect.gen(function* () {
+        const read = tool("dock_node_read", { operation_id: { type: "string" }, source_operation_id: { type: "string" } })
+        const host = scriptedHost({
+          catalog: () => [read],
+          call: (input) => {
+            const { operation_id: id } = Schema.decodeUnknownSync(Schema.Struct({ operation_id: Schema.String }))(input.args)
+            const status = id.startsWith("failed-") ? "FAILED" : "SUCCEEDED"
+            return {
+              content: [{ type: "text", text: JSON.stringify({ operation_id: id, state: "settled", status }) }],
+              _meta: { loginom: { v: 1, operationId: id, state: "settled", status, kind: "read" } },
+            }
+          },
+        })
+        const test = yield* boot(host)
+        const call = (operation: string) => ({
+          tool: "loginom_dock_node_read",
+          input: { operation_id: operation, source_operation_id: "orders" },
+        })
+        const id = yield* test.create("parallel repeats")
+        yield* test.wizard(
+          id,
+          script(
+            { parallel: [call("failed-1"), call("failed-2"), call("failed-3")] },
+            call("success"),
+            call("failed-4"),
+            { text: "went on" },
+          ),
+        )
+        expect((yield* test.requests(id)).map((request) => system(request).includes(failedTwice))).toEqual([
+          false,
+          true,
+          false,
+          false,
+        ])
+        expect((yield* test.answers(id)).at(-1)?.text).toBe("went on")
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
@@ -2794,6 +2919,9 @@ function loginom(request: LLMRequest | undefined) {
     .filter((name) => name.startsWith("loginom_"))
     .toSorted()
 }
+
+// What the model reads once a read has failed a second time (`repeatedReadReminder`).
+const failedTwice = "отказало дважды"
 
 function system(request: LLMRequest) {
   return request.system.map((part) => part.text).join("\n")

@@ -298,6 +298,15 @@ describe("tool outcome", () => {
     outcome.observe(part("loginom_dock_prepare", {}, false))
     expect(outcome.connectionFailure()).toBeUndefined()
   })
+
+  test.each([
+    ["LOGINOM_CONFIG_REQUIRED", "LOGINOM_CONFIG_REQUIRED", 2],
+    ["LOGINOM_LOGIN_REJECTED", "LOGINOM_CONNECTION_NOT_READY", 1],
+  ] as const)("the words the model reads after %s do not change the exit", (failure, reported, exit) => {
+    const outcome = RunProduct.outcome()
+    outcome.observe(part("loginom_dock_prepare", {}, true, `${failure}: {"reason":"Причина. Что делать."}`))
+    expect(outcome.verdict(undefined)).toEqual({ errors: [RunProduct.code(reported)], exit })
+  })
 })
 
 describe("final state", () => {
