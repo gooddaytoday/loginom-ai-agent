@@ -483,3 +483,53 @@ test("the page carries its description and the Loginom cell behind every shown n
   // The number of the last row is shown with the name of that row.
   expect(await texts(html, ".kpis dd small")).toEqual(["Сибирь"])
 })
+
+const day = (text: string) => `${text}T00:00:00.000`
+
+test("the first and the last number follow the dates, and always name their row", async () => {
+  const source = table(
+    "t",
+    [column("V", "real", "Выручка"), column("M", "datetime", "Месяц")],
+    [
+      ["900", day("2025-12-01")],
+      ["100", day("2025-01-01")],
+      ["7", null],
+      ["500", day("2025-06-01")],
+    ],
+  )
+  const take = (take: "first" | "last") => ({ kpis: [{ label: "Месяц", source: "t", column: "V", take, unit: "₽" }] })
+  const last = render(take("last"), [source])
+  expect(await texts(last.html, ".kpis dd b")).toEqual(["900 ₽"])
+  expect(await texts(last.html, ".kpis dd small")).toEqual(["01.12.2025"])
+  expect(last.kpis).toEqual([{ label: "Месяц", shown: "900 ₽", row: "01.12.2025" }])
+  expect(render(take("first"), [source]).kpis[0]).toMatchObject({ shown: "100 ₽", row: "01.01.2025" })
+
+  // Without dates the row keeps its place and is named by its text, or by what the number in it means.
+  const text = table(
+    "t",
+    [column("N", "integer", "Номер"), column("V", "real"), column("R", "string")],
+    [
+      ["710", "5", "Урал"],
+      ["711", "6", "Юг"],
+    ],
+  )
+  expect(render(take("last"), [text]).kpis[0]).toMatchObject({ shown: "6 ₽", row: "Юг" })
+  text.tables[0].columns.pop()
+  text.tables[0].rows.forEach((row) => row.pop())
+  expect(render(take("last"), [text]).kpis[0]).toMatchObject({ shown: "6 ₽", row: "Номер: 711" })
+  text.tables[0].columns.shift()
+  text.tables[0].rows.forEach((row) => row.shift())
+  expect(render(take("last"), [text]).kpis[0]).toMatchObject({ shown: "6 ₽", row: "строка 2 из 2" })
+})
+
+test("a last date with several rows has no single number", () => {
+  const rows = [
+    [day("2025-12-01"), "1"],
+    [day("2025-12-01"), "2"],
+    [day("2025-11-01"), "3"],
+  ]
+  const text = refusal({ kpis: [{ label: "Итог", source: "t", column: "Сумма", take: "last" }] }, [
+    pairs(rows, "datetime"),
+  ])
+  expect(text).toContain("- kpis[0].take: DASHBOARD_KPI_NOT_SINGLE: на 01.12.2025 приходится 2 строки")
+})

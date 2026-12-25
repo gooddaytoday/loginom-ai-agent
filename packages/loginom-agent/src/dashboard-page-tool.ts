@@ -77,7 +77,9 @@ export function dashboardPage(options: {
               ]
             : []),
           ...(page.kpis.length
-            ? [`Главные числа: ${page.kpis.map((kpi) => `${kpi.label} — ${kpi.shown}`).join("; ")}.`]
+            ? [
+                `Главные числа: ${page.kpis.map((kpi) => `${kpi.label} — ${kpi.shown}${kpi.row ? ` (${kpi.row})` : ""}`).join("; ")}.`,
+              ]
             : []),
           ...page.charts.map((chart) => `График «${chart.title}»: ${chart.points.join("; ") || "нет данных"}.`),
           `Построен по таблицам: ${page.sources.map((source) => `«${source.node}», строк: ${source.tables.map((table) => table.total).join(" и ")}`).join("; ")}.`,

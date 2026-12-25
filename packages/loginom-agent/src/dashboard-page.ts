@@ -67,6 +67,12 @@ function num(cell: Cell) {
 
 const named = (column: Column, words: string) =>
   new RegExp(`(?:^|[^\\p{L}])(?:${words})(?:$|[^\\p{L}])`, "iu").test(`${column.name} ${column.label}`)
+const years = (table: Table, index: number) => {
+  const sizes = table.rows.flatMap((row) => num(row[index]) ?? [])
+  return (
+    named(table.columns[index], "год|year") && sizes.length > 0 && sizes.every((size) => size >= 1000 && size < 3000)
+  )
+}
 const months = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
 const shape = (table: Table, index: number) => {
   const cells = table.rows.map((row) => row[index]).filter((cell) => cell.raw !== null && !cell.hidden)
@@ -76,10 +82,7 @@ const shape = (table: Table, index: number) => {
   return {
     date: every(/^\d{4}-01-01T00:00:00/) ? "year" : every(/-01T00:00:00/) ? "month" : "day",
     // Years and codes are names, not amounts: no digit groups.
-    plain:
-      column.type === "integer" &&
-      (named(column, "id|код|code|номер|инн|кпп|№") ||
-        (named(column, "год|year") && sizes.every((size) => size >= 1000 && size < 3000))),
+    plain: column.type === "integer" && (named(column, "id|код|code|номер|инн|кпп|№") || years(table, index)),
     // Money columns line up on two digits; a column with values below 0,1 keeps the significant digits of each.
     fixed: sizes.every((size) => size === 0 || (Math.abs(size) >= 0.1 && Math.abs(size) < 1e15)),
     digits: sizes.some((size) => !Number.isInteger(size)) ? 2 : 0,
@@ -223,7 +226,8 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
     const take = kpi.take ?? "only"
     if (take === "sum" && !numeric(`${field}.column`, source, table, index)) return []
     if (!whole(field, table)) return []
-    if (!table.rows.length) return [{ label: kpi.label, shown: "Нет данных", big: "—", small: ["Нет данных"] }]
+    if (!table.rows.length)
+      return [{ label: kpi.label, shown: "Нет данных", row: undefined, big: "—", small: ["Нет данных"] }]
     if (take === "only" && table.rows.length > 1)
       return (
         refuse(
@@ -232,7 +236,16 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
           `в таблице ${plural(table.rows.length, "строка", "строки", "строк")}, а нужно одно число. Укажи take: first, last или sum либо посчитай итог узлом variables.from_table и передай его операцию`,
         ) ?? []
       )
-    const row = take === "last" ? table.rows.length - 1 : 0
+    const edge = take === "first" || take === "last" ? edgeOf(table, take, index) : undefined
+    if (edge && edge.same > 1)
+      return (
+        refuse(
+          `${field}.take`,
+          "DASHBOARD_KPI_NOT_SINGLE",
+          `на ${edge.name} приходится ${plural(edge.same, "строка", "строки", "строк")}, а нужна одна. Посчитай итог по датам узлом transform.group_data и передай его операцию`,
+        ) ?? []
+      )
+    const row = edge?.row ?? 0
     const cell = take === "sum" ? total(table, index) : table.rows[row][index]
     const value = num(cell)
     // Amounts have two digits after the comma or none.
@@ -251,19 +264,13 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
       raw: cell.raw,
       shown: text,
     })
-    // «Последний месяц» says nothing without the month: name the row the number was taken from.
-    const names = take === "first" || take === "last"
-    const name =
-      names &&
-      index > 0 &&
-      table.columns[0].type !== "real" &&
-      shown(table.rows[row][0], { ...shape(table, 0), plain: true })
     return [
       {
         label: kpi.label,
         shown: amount(cell, like, kpi.unit),
         big: value === undefined ? text : withUnit(short, kpi.unit),
-        small: [...(name ? [name] : []), ...(short === text ? [] : [withUnit(text, kpi.unit)])],
+        row: edge?.name,
+        small: [...(edge ? [edge.name] : []), ...(short === text ? [] : [withUnit(text, kpi.unit)])],
       },
     ]
   })
@@ -387,10 +394,36 @@ export function renderDashboardPage(input: DashboardPageInput, sources: Source[]
   return {
     html: html + seal(html),
     partial,
-    kpis: kpis.map(({ label, shown }) => ({ label, shown })),
+    kpis: kpis.map(({ label, shown, row }) => ({ label, shown, ...(row && { row }) })),
     charts: charts.map(({ title, points }) => ({ title, points })),
     sources: [...used.values()],
   }
+}
+
+/**
+ * The row of «first» and «last»: by its dates or years when the table has them, as the chart beside it is drawn, else by
+ * its place. `name` says which row it is, `same` how many rows share the date.
+ */
+function edgeOf(table: Table, take: "first" | "last", index: number) {
+  const dates = table.columns.findIndex((column) => column.type === "datetime")
+  const time = dates >= 0 ? dates : table.columns.findIndex((_, at) => years(table, at))
+  const key = (row: Cell[]) => (time < 0 ? "" : row[time].raw!)
+  const rows = table.rows.map((row, at) => ({ row, at })).filter(({ row }) => time < 0 || row[time].raw !== null)
+  // Dates are ISO texts and years have four digits, so both compare as texts.
+  if (time >= 0) rows.sort((a, b) => (key(a.row) < key(b.row) ? -1 : key(a.row) > key(b.row) ? 1 : 0))
+  const found = (take === "first" ? rows[0] : rows[rows.length - 1]) ?? { row: table.rows[0], at: 0 }
+  const others = table.columns.map((_, at) => at).filter((at) => at !== index)
+  const text = others.find((at) => table.columns[at].type === "string" && found.row[at].raw?.trim())
+  const code = others.find((at) => table.columns[at].type === "integer" && found.row[at].raw !== null)
+  const name =
+    time >= 0
+      ? shown(found.row[time], { plain: true })
+      : text !== undefined
+        ? shown(found.row[text])
+        : code !== undefined
+          ? `${label(table.columns[code])}: ${shown(found.row[code], { plain: true })}`
+          : `строка ${found.at + 1} из ${table.rows.length}`
+  return { row: found.at, name, same: time < 0 ? 1 : rows.filter(({ row }) => key(row) === key(found.row)).length }
 }
 
 /** The sum over a whole table; integers stay exact. */
