@@ -76,7 +76,7 @@ test('resolves an indirect password once and rejects traversal and symlinks', t 
   }
 });
 
-function warehouseFixture({ style = 'success', initialStatus = 0 } = {}) {
+function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPrompt = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -158,7 +158,7 @@ function warehouseFixture({ style = 'success', initialStatus = 0 } = {}) {
   };
   const base = add({ Title: 'Example DW', ConnectionStatus: initialStatus, ConnectionPath: 'db.example.test/3051:/data/example.fdb' }, {
     cbxConnectionTitleMode: false, fldLabel: 'Example DW', DatabasePath: 'db.example.test/3051:/data/example.fdb',
-    Login: 'fixture', Password: '********',
+    Login: 'fixture', Password: '********', LoginPrompt: initialLoginPrompt,
   });
   const branch = C + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных';
   const vendorLeaf = button(listRoot, branch + '>Deductor_Warehouse_[Firebird];TreeText', vendor, () => add());
@@ -212,6 +212,7 @@ function warehouseFixture({ style = 'success', initialStatus = 0 } = {}) {
   const testResult = () => {
     if (mode === 'success') box('Тестирование соединения прошло успешно', ok);
     else if (mode === 'failure') failTest('Unable to complete network request. Failed to locate host machine.');
+    else if (mode === 'invalid-path') failTest('Не удалось получить путь к БД');
     else {
       const prompt = el(document.body, P, { $className: 'bg.app.view.DBLoginPromptForm', title: 'Подключение к БД' }, '', 'x-window');
       const values = { login: 'fixture', pw: '', path: '/data/example.fdb', tag: 'Example DW' };
@@ -279,7 +280,7 @@ function warehouseFixture({ style = 'success', initialStatus = 0 } = {}) {
       button(wizard, W + ';' + name, '', () => {
         record.state = {
           ...values, fldLabel: values.fldLabel || vendor,
-          Password: values.LoginPrompt || !values.Password ? '' : '********',
+          Password: values.LoginPrompt || values.Password ? '********' : '',
         };
         record.data.Title = values.fldLabel;
         record.data.ConnectionPath = values.DatabasePath;
@@ -394,6 +395,23 @@ test('apply preserves an explicit port and cancel verifies the original settings
   assert.deepEqual(cancel.output.settings, outcome.output.settings);
 });
 
+test('clear_password confirms an update that enables the login prompt despite the password mask', async () => {
+  const f = warehouseFixture();
+  const outcome = await f.run('update', { label: 'Example DW', settings: { login_prompt: true },
+    auth: { clear_password: true } });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.auth.login_prompt, true);
+  assert.equal(outcome.output.auth.password_masked, true);
+});
+
+test('clear_password confirms an update with an already enabled login prompt despite the password mask', async () => {
+  const f = warehouseFixture({ initialLoginPrompt: true });
+  const outcome = await f.run('update', { label: 'Example DW', auth: { clear_password: true } });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.auth.login_prompt, true);
+  assert.equal(outcome.output.auth.password_masked, true);
+});
+
 test('verified connect checks the wizard before activation and never presses persistent warning dismissal', async () => {
   const f = warehouseFixture({ style: 'failure', initialStatus: 1 });
   const refused = await f.run('connect');
@@ -415,6 +433,14 @@ test('verified connect checks the wizard before activation and never presses per
   assert.equal(disconnected.output.status, 'off');
   const flagOnly = await f.run('connect', { label: 'Example DW', scope: 'list', verify: true });
   assert.equal(flagOnly.output.live_verified, false);
+});
+
+test('classifies the Studio local database path diagnostic as invalid_path', async () => {
+  const f = warehouseFixture({ style: 'invalid-path' });
+  const outcome = await f.run('test', { label: 'Example DW', settings: { connection_string: '/data/missing.fdb' } });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.test_passed, false);
+  assert.equal(outcome.output.test_error_category, 'invalid_path');
 });
 
 test('handles password prompts in both scopes and emits sanitized test diagnostics', async () => {
