@@ -2120,6 +2120,9 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     ]){
       const rejected=await save(operationId,actionKey,parameters);
       assert.equal(rejected.status,'NOT_APPLIED',JSON.stringify(rejected));
+      // The refusal names the command that gives the package its new name.
+      if(operationId==='checkpoint-other-path')assert.deepEqual(rejected.next_step?.arguments,
+        {action_key:'package.save_as',parameters:{path:secondPath,conflict_policy:'fail'}},JSON.stringify(rejected));
     }
     const copied=await save('save-copy','package.save_as',destination);
     assert.equal(copied.status,'SUCCEEDED',JSON.stringify(copied));

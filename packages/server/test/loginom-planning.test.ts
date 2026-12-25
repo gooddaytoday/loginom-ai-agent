@@ -522,7 +522,7 @@ const todos = (...statuses: string[]) => ({
 })
 const apply = (id: string) => ({ tool: "loginom_dock_node_apply", input: { operation_id: id } })
 const reminders = (messages: readonly { type: string; text?: string }[]) =>
-  messages.filter((message) => message.type === "synthetic" && message.text?.includes("Работа не закончена"))
+  messages.filter((message) => message.type === "synthetic" && /Работа не закончена|Ты отменил шаги/.test(message.text ?? ""))
 
 describe("a build that ends before its own to-do list does", () => {
   for (const [name, steps, wanted] of [
@@ -532,8 +532,11 @@ describe("a build that ends before its own to-do list does", () => {
       { text: "Сохранил черновик." }, { text: "Дальше не могу." }, apply("never")], { calls: 1, reminders: 1 }],
     ["may ask the person", [todos("in_progress"), apply("a"), { text: "Какой порог взять?" }, apply("never")],
       { calls: 1, reminders: 0 }],
-    ["may leave steps it called off", [todos("completed", "cancelled"), apply("a"), { text: "Готово." }, apply("never")],
-      { calls: 1, reminders: 0 }],
+    ["may leave a step it called off, once asked about it", [apply("a"), todos("completed", "cancelled"), { text: "Готово." },
+      { text: "Шаг невозможен." }, apply("never")], { calls: 1, reminders: 1 }],
+    ["takes up a step it called off for want of a check", [apply("a"), todos("completed", "cancelled"), { text: "Готово." },
+      todos("completed", "in_progress"), apply("b"), todos("completed", "completed"), { text: "Проверил." }],
+      { calls: 2, reminders: 1 }],
     ["is not a build when nothing was changed", [todos("in_progress"), { tool: "loginom_dock_workspace_observe", input: {} },
       { text: "Вот что в схеме." }, apply("never")], { calls: 0, reminders: 0 }],
   ] as [string, Step[], { calls: number; reminders: number }][])

@@ -12,6 +12,7 @@ type Messages = Awaited<ReturnType<SessionDomain["turnMessages"]>>
 type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][number], { type: "tool" }>
 
 export const unfinishedSource = "loginom.unfinished"
+export const calledOffSource = "loginom.called-off"
 export const fixReportSource = "loginom.fix-report"
 const mostRounds = 10
 
@@ -32,8 +33,20 @@ const acceptedReport = (call: Call) => call.name === packageFixReportTool && cal
  * nothing, as an answer to a question; its last call says why it stops; it asks the person something; it has reported
  * its fix; or it was sent back already and has done nothing since.
  */
-export function unfinishedSteps(messages: Messages): string[] | undefined {
+export const unfinishedSteps = (messages: Messages) => ending(messages)?.open
+
+/**
+ * The steps the model called off in a turn that otherwise may end. Calling a step off is also the easy way out of one
+ * whose check is missing, so the model is asked about it once.
+ */
+export function calledOffSteps(messages: Messages) {
+  if (messages.some((message) => message.type === "synthetic" && message.metadata?.source === calledOffSource)) return
+  return ending(messages)?.calledOff
+}
+
+function ending(messages: Messages): { open?: string[]; calledOff?: string[] } | undefined {
   let steps: string[] = []
+  let calledOff: string[] = []
   let agent: string | undefined
   let last: Call | undefined
   let text = ""
@@ -52,10 +65,14 @@ export function unfinishedSteps(messages: Messages): string[] | undefined {
       if (part.type !== "tool") continue
       const input = part.state.status === "streaming" || !isRecord(part.state.input) ? {} : part.state.input
       if (part.name === "todowrite") {
-        if (part.state.status === "completed" && Array.isArray(input.todos))
-          steps = input.todos.flatMap((todo) =>
-            isRecord(todo) && (todo.status === "pending" || todo.status === "in_progress") ? [String(todo.content)] : [],
-          )
+        if (part.state.status === "completed" && Array.isArray(input.todos)) {
+          const named = (...statuses: unknown[]) =>
+            (input.todos as unknown[]).flatMap((todo) =>
+              isRecord(todo) && statuses.includes(todo.status) ? [String(todo.content)] : [],
+            )
+          steps = named("pending", "in_progress")
+          calledOff = named("cancelled")
+        }
         continue
       }
       // A report ends the work. It changes nothing itself, and its refusal is no reason to stop.
@@ -65,9 +82,9 @@ export function unfinishedSteps(messages: Messages): string[] | undefined {
       if (part.state.status === "completed" && !planningCall(part.name, input)) changed = moved = true
     }
   }
-  if (!steps.length || !changed || !moved || rounds >= mostRounds || agent === planner) return
-  if (!last || blocked(last) || text.trimEnd().endsWith("?")) return
-  return steps
+  if (!changed || agent === planner || !last || blocked(last) || text.trimEnd().endsWith("?")) return
+  if (steps.length) return moved && rounds < mostRounds ? { open: steps } : undefined
+  return calledOff.length ? { calledOff } : undefined
 }
 
 export const unfinishedReminder = (steps: readonly string[]) => `<system-reminder>
@@ -75,6 +92,12 @@ export const unfinishedReminder = (steps: readonly string[]) => `<system-reminde
 
 Продолжай с первого из них прямо сейчас и доведи работу до конца. Не удаётся одним способом — попробуй другой. Нужно решение пользователя — задай один вопрос через question.
 Шаг уже сделан — отметь его completed. Шаг не нужен, невозможен или правила навыка велят остановиться — отметь его cancelled и объясни в итоге почему. Итог дай, когда открытых шагов не останется.
+</system-reminder>`
+
+export const calledOffReminder = (steps: readonly string[]) => `<system-reminder>
+Ты отменил шаги: ${steps.map((step) => `«${step}»`).join(", ")}. Отменить можно только то, что невозможно, запрещено правилами навыка или от чего отказался пользователь.
+
+Остальное доделай сейчас: верни шагу in_progress, выполни недостающее, проверь результат на данных и отметь completed. Если все шаги отменены по праву, повтори итог для пользователя без изменений.
 </system-reminder>`
 
 /**

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test"
 import { packageFixReportTool } from "../src/package-review-contract"
-import { fixReportOwed, fixReportSource, unfinishedReminder, unfinishedSource, unfinishedSteps } from "../src/unfinished"
+import {
+  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, unfinishedReminder, unfinishedSource,
+  unfinishedSteps,
+} from "../src/unfinished"
 
 type Messages = Parameters<typeof unfinishedSteps>[0]
 type Part = Record<string, unknown>
@@ -27,6 +30,20 @@ test("a draft reported halfway leaves the open steps", () => {
   const left = steps(answer([...open, saved]), answer([says("Сохранён черновик. Расчёт не завершён.")]))
   expect(left).toEqual(["Шаг 2", "Шаг 3"])
   expect(unfinishedReminder(left!)).toContain("«Шаг 2», «Шаг 3»")
+})
+
+test("steps called off to end the turn are asked about once", () => {
+  const off = (...messages: unknown[]) => calledOffSteps([{ type: "user", text: "Строй" }, ...messages] as Messages)
+  const closed = answer([apply(), todos("completed", "cancelled", "cancelled"), says("Готово, проверки не завершены.")])
+  expect(off(closed)).toEqual(["Шаг 2", "Шаг 3"])
+  expect(steps(closed)).toBeUndefined()
+  expect(calledOffReminder(["Шаг 2"])).toContain("«Шаг 2»")
+  expect(off(closed, { type: "synthetic", text: "", metadata: { source: calledOffSource } }, answer([says("Так и надо.")]))).toBeUndefined()
+  // Nothing was built, the last call failed, the person is asked: the turn ends as it does with open steps.
+  expect(off(answer([todos("cancelled"), says("Не нужно.")]))).toBeUndefined()
+  expect(off(answer([apply(), todos("cancelled"), apply({ status: "error", error: { message: "denied" } })]))).toBeUndefined()
+  expect(off(answer([apply(), todos("completed", "cancelled"), says("Оставить без проверки?")]))).toBeUndefined()
+  expect(off(answer([apply(), todos("completed")]))).toBeUndefined()
 })
 
 test("a turn ends when its last call says why", () => {

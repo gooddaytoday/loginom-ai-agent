@@ -7,6 +7,7 @@ import {
 import { loginomSaveMetadata, withSavedPackageGraph } from "../../loginom-runtime/client/lib/user-results.mjs"
 import { dockHostFailure, dockToolResult, prepareOperationId } from "../src/dock"
 import { decodeLoginomMetadata, LoginomMetadata, type LoginomMetadataFields } from "../src/loginom-metadata"
+import { attemptsIn } from "../src/step-attempts"
 
 const receipt = { operation_id: "operation", state: "settled", status: "SUCCEEDED" }
 const node = { guid: "node-guid", label: "Фильтр", type: "transform.filter_data" }
@@ -685,4 +686,22 @@ test("a step cut off by the end of the Host tells the agent to look before it go
   // Loginom may still be starting, and the package may never have been saved: each case has its own next step.
   for (const step of ["loginom_connection_required", "loginom_dock_prepare", "open_package", "new_draft"])
     expect(message).toContain(step)
+})
+
+test("a request the runtime refused before it ran is marked so the page offers no repeat of it", async () => {
+  const refused = {
+    content: [{ type: "text", text: JSON.stringify({
+      status: "FAILED", action_key: "request.validate", operation_id: null, phase: "request_rejected", request_rejected: true,
+      effect_possible: false, error: { code: "REQUEST_REJECTED", message: "wrong path" },
+    }) }],
+    _meta: { loginomFields: { step: { outcome: "not_applied", retryAvailable: true } } },
+  }
+  const save = await dockToolResult(refused, 1, { toolCallId: "save", operation: { operationId: "save", state: "settled" } })
+  expect(save.metadata?.loginom).toMatchObject({ operationId: "save", phase: "request_rejected" })
+  const call = {
+    type: "tool", id: "save", name: "loginom_dock_action_run",
+    state: { status: "completed", input: { action_key: "package.save_checkpoint", operation_id: "save" }, metadata: save.metadata },
+  }
+  const message = { type: "assistant", id: "a", time: { completed: 1 }, content: [call] }
+  expect(attemptsIn([message] as Parameters<typeof attemptsIn>[0]).attempts).toEqual([])
 })

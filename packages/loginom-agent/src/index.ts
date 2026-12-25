@@ -116,7 +116,8 @@ import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 export { ownSkillsProfile }
 import { repeatedReadFailed, stepFacts, stepShown } from "./step-attempts"
 import {
-  fixReportOwed, fixReportReminder, fixReportSource, unfinishedReminder, unfinishedSource, unfinishedSteps,
+  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, unfinishedReminder,
+  unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -531,8 +532,11 @@ export default (
         if (!promptID) return
         const messages = await ctx.session.turnMessages({ sessionID: event.sessionID, promptID })
         const steps = unfinishedSteps(messages)
+        const calledOff = steps ? undefined : calledOffSteps(messages)
         const reminder = steps
           ? { text: unfinishedReminder(steps), metadata: { source: unfinishedSource } }
+          : calledOff
+          ? { text: calledOffReminder(calledOff), metadata: { source: calledOffSource } }
           : fixReportOwed(messages) && (await fixToReport(event.sessionID))
             ? { text: fixReportReminder, metadata: { source: fixReportSource } }
             : undefined

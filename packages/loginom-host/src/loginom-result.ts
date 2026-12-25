@@ -39,6 +39,10 @@ export function loginomReceiptId(result: typeof DockReply.Type) {
   }
 }
 
+/** Whether the runtime refused the request before it ran, whichever shape its reply has. */
+export const loginomRequestRejected = (result: typeof DockReply.Type) =>
+  replyReceipts(result).some((value) => isRecord(value) && value.request_rejected === true)
+
 // Preserve control information even when a single JSON line containing table
 // data exceeds the backend limit. The complete original stays in local output.
 export function loginomResultSummary(result: typeof DockReply.Type) {

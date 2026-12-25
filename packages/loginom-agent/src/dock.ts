@@ -13,6 +13,7 @@ import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/error
 import {
   DockReply,
   loginomReceiptId,
+  loginomRequestRejected,
   loginomResultState,
   loginomResultSummary,
 } from "@loginom-ai-agent/loginom-host/loginom-result"
@@ -585,9 +586,11 @@ export async function dockToolResult(
     copyCheck ?? Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
   )
   const operationRef = result._meta?.loginomOperationRef
+  // The page offers no repeat of a refused request (`./step-attempts`): the same call is refused again.
+  const rejected = loginom && !loginom.phase && loginomRequestRejected(result)
   const metadata = {
     generation,
-    ...(loginom ? { loginom } : {}),
+    ...(loginom ? { loginom: rejected ? { ...loginom, phase: "request_rejected" } : loginom } : {}),
     ...(Schema.is(WriteOperationRef)(operationRef) && { loginomOperationRef: operationRef }),
   }
   if (state === "failed")
