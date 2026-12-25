@@ -118,10 +118,14 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     // path had every write refused as uncertain.
     const names = new Set([...await storage.names(directory),
       ...reserved.filter(path => typeof path === 'string' && posix.dirname(path) === directory).map(path => posix.basename(path))].map(nameKey));
-    for (let n = start; n < start + names.size + 1; n++) {
+    // A free name can still be locked: Loginom keeps the lock of a deleted package's session for a while, and a new
+    // file under that name would open for reading only.
+    for (let n = start, locked = 0; n < start + names.size + locked + 1 && locked < 20; n++) {
       const path = posix.join(directory, makeName(n));
       if (!packageCopyPath(path)) throw new PackageCopyError('access_denied');
-      if (!names.has(nameKey(posix.basename(path)))) return path;
+      if (names.has(nameKey(posix.basename(path)))) continue;
+      if (!await storage.busy(path)) return path;
+      locked++;
     }
     throw notApplied();
   }
