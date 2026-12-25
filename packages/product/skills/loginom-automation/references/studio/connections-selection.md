@@ -17,7 +17,7 @@ Modes for `select_and_inspect_menus`
 - `single` and `right_click` take one target. A right-click inside the current selection preserves it. With `menu_ctrl: true`, Ctrl+right-click adds an unselected target before the menu is inspected.
 - `ctrl_toggle` takes one or more targets and toggles each against the original selection. `shift_range` takes two endpoints in the workbench order.
 - `ctrl_all`, `clear` and `click_empty_bottom` take no targets. The bottom-click mode requires an exposed empty area.
-- An optional `menu_target: "background"` or `"selection"` chooses the menu. Use `menu_ctrl: true` to open the background menu with Ctrl held.
+- An optional `menu_target: "background"` or `"selection"` chooses the menu. Use `menu_ctrl: true` to open the background menu with Ctrl held. Right-clicking the background without Ctrl can show ten group commands when multiple cards are selected.
 - With one selected card, `toggle_inspector_inputs: true` probes the visible Inputs branch when the card exposes one.
 
-Menu entry identifiers are Studio control IDs or fixed names such as `sort_ascending` and `reset_sort`. An unsupported or unobservable control can produce `NOT_APPLIED`. If cleanup or the original inventory cannot be confirmed, inspect the Studio session after `AMBIGUOUS` before retrying. Keep connection paths, credentials and applied search terms out of requests.
+Menu entry identifiers are Studio control IDs or fixed names such as `sort_ascending`, `reset_sort` and `columns`. The Label column menu reports unrecognized visible entries as `command: "unknown"` with available `data_tid` and `caption` fields or their `_redacted` flags. An unsupported or unobservable control can produce `NOT_APPLIED`. If cleanup or the original inventory cannot be confirmed, inspect the Studio session after `AMBIGUOUS` before retrying. Keep connection paths, credentials and applied search terms out of requests.

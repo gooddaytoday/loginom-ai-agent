@@ -352,29 +352,42 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
 
   let armed, menuOwner, modalBefore, deleteTargets, saved, savedGroups, savedGrouping, catalogSelection, searchBaseline;
   let filterDraftBefore, inspectorInput;
-  const menuNames = {
+  const menuNames = new Map(Object.entries({
     'По возрастанию': 'sort_ascending', 'По убыванию': 'sort_descending',
     'Сортировать по возрастанию': 'sort_ascending', 'Сортировать по убыванию': 'sort_descending',
     'Сброс сортировки': 'reset_sort', 'Сбросить сортировку': 'reset_sort',
     'Группировать по этому полю': 'group_by_field',
     'Группировать по полю': 'group_by_field', 'Показать по группам': 'show_in_groups',
     'Показывать по группам': 'show_in_groups', 'Фильтр': 'filter', 'Поиск': 'search',
-    'Фильтровать': 'filter', 'Найти': 'search',
+    'Фильтровать': 'filter', 'Найти': 'search', 'Столбцы': 'columns',
+  }));
+  const backgroundCommands = ['btnShowVendors', 'btnGroupConnections', 'btnSortConnections', 'btnMedium', 'btnTable',
+    'btnShowDescription', 'btnDeactivateAll', 'mniAutogenerateSelectedTitles'];
+  const groupCommands = [...Object.values(spec.buttons), 'btnRenameConnection', 'btnToggleGenerateTitleMode',
+    'btnDeactivateAll', 'mniAutogenerateSelectedTitles'];
+  const menuIds = new Set([...backgroundCommands, ...groupCommands, 'btnFilterConnections', 'btnFindConnection']);
+  const sortCommands = new Map(Object.entries({
+    ascItem: 'sort_ascending', descItem: 'sort_descending', clearItem: 'reset_sort', 'mn.i': 'reset_sort', columnItem: 'columns',
+  }));
+  const menuMetadata = (key, value) => {
+    if (!value) return {};
+    if (value.length > 200 || sensitive(value) || /\p{Cc}/u.test(value)) return { [key + '_redacted']: true };
+    return { [key]: value };
   };
-  const menuIds = new Set([...Object.values(spec.buttons), 'btnShowVendors', 'btnGroupConnections',
-    'btnFilterConnections', 'btnFindConnection', 'btnSortConnections', 'btnMedium', 'btnTable', 'btnShowDescription',
-    'btnRenameConnection', 'btnDeactivateAll', 'btnToggleGenerateTitleMode', 'mniAutogenerateSelectedTitles']);
-  const sortCommands = { ascItem: 'sort_ascending', descItem: 'sort_descending', clearItem: 'reset_sort', 'mn.i': 'reset_sort' };
-  const menuCommands = el => {
+  const menuCommands = (el, allowUnknown) => {
     const nativeItems = ui.native(el)?.items?.items;
     const elements = Array.isArray(nativeItems) ? nativeItems.map(component).filter(ui.visible)
       : ui.all('.x-menu-item,[role="menuitem"],[role="menuitemcheckbox"]', el);
     return elements.filter(item => !item.matches('.x-menu-item-separator,[role="separator"]')).map(item => {
-      const id = tid(item).split(';').at(-1);
+      const dataTid = tid(item);
+      const id = dataTid.split(';').at(-1);
       const caption = ui.text(item.querySelector('.x-menu-item-text') ?? item);
       const checked = ui.native(item)?.checked;
-      const command = menuIds.has(id) ? id : sortCommands[id] ?? menuNames[caption];
-      return command && { command, enabled: !disabled(item), ...(typeof checked === 'boolean' ? { checked } : {}) };
+      const command = menuIds.has(id) ? id : sortCommands.get(id) ?? menuNames.get(caption);
+      const state = { enabled: !disabled(item), ...(typeof checked === 'boolean' ? { checked } : {}) };
+      if (command) return { command, ...state };
+      if (!allowUnknown) return null;
+      return { command: 'unknown', ...state, ...menuMetadata('data_tid', dataTid), ...menuMetadata('caption', caption) };
     });
   };
 
@@ -499,10 +512,16 @@ export function bindConnectionSelection(task, runtime, bindUi, guid, sensitive, 
     }
     if (command === 'menu') {
       if (!menuOwner || onlyMenu !== menuOwner || armed !== value || activeForm) return null;
-      const commands = menuCommands(menuOwner);
-      const count = value === 'background' ? 8 : value === 'selection' ? (selected()?.length === 1 ? 9 : 10) : null;
-      return commands.length && commands.every(Boolean) && (count === null || commands.length === count)
-        && (value !== 'sort' || commands.length === 1 && commands[0].command === 'reset_sort') ? commands : null;
+      const commands = menuCommands(menuOwner, value === 'column');
+      if (!commands.length || !commands.every(Boolean)) return null;
+      if (value === 'background') {
+        const expected = commands.length === groupCommands.length && selected().length > 1 ? groupCommands : backgroundCommands;
+        const observed = new Set(commands.map(item => item.command));
+        if (commands.length !== expected.length || !expected.every(name => observed.has(name))) return null;
+      }
+      if (value === 'selection' && commands.length !== (selected().length === 1 ? 9 : 10)) return null;
+      if (value === 'sort' && (commands.length !== 1 || commands[0].command !== 'reset_sort')) return null;
+      return commands;
     }
     if (command === 'arm' && (quiet || formOwned && ['search', 'filter'].includes(value))) {
       armed = value;

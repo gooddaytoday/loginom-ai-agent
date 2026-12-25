@@ -125,7 +125,10 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   const openMenu = (items, tid = 'mn') => {
     close();
     transient = add(body, tid, '', null, { className: 'x-menu' });
-    cmp(transient).items = { items: items.map(item => cmp(add(transient, tid + ';' + item, item, null, { className: 'x-menu-item' }))) };
+    cmp(transient).items = { items: items.map(item => {
+      const [id, caption = id] = Array.isArray(item) ? item : [item];
+      return cmp(add(transient, tid + ';' + id, caption, null, { className: 'x-menu-item' }));
+    }) };
     keys.set(transient, key => { assert.equal(key, 'Escape'); close(); });
     return cmp(transient);
   };
@@ -187,8 +190,12 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   let columnMenu, sortMenu;
   const titleHeader = base + ';cntTile;ListView;headercontainer;title';
   const trigger = add(listDom, titleHeader + ';HeaderTrg', '', () => {
-    columnMenu = openMenu(['ascItem', 'descItem', 'clearItem', 'Показать по группам', 'Фильтр', 'Поиск'], titleHeader + ';mn');
+    columnMenu = openMenu([
+      'ascItem', 'descItem', 'clearItem', 'Показать по группам', 'Группировать по этому полю', 'Фильтр', 'Поиск',
+      ['columnItem', 'Столбцы'], ['extraItem', 'Дополнительный пункт'], ['example.invalid/private', 'example.invalid/private'],
+    ], titleHeader + ';mn');
     columnMenu.items.items[2].disabled = true;
+    columnMenu.items.items[3].disabled = true;
   });
   list.getColumns = () => [{ dataIndex: 'Title', triggerEl: el(trigger), getOwnerHeaderCt: () => ({ getMenu: () => columnMenu }) }];
   const controls = {
@@ -239,6 +246,7 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   };
 
   let tick = Date.now();
+  let controlDown = false;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const page = {
@@ -247,8 +255,11 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
       return { evaluate: async (cb, arg) => structuredClone(await cb(dispatch, arg)), dispose: async () => {} };
     },
     async waitForTimeout(ms) { tick += ms; },
-    keyboard: { async down(key) { assert.equal(key, 'Control'); }, async up(key) { assert.equal(key, 'Control'); } },
-    mouse: { async click(_x, _y, options) { if (options.button === 'right') context(true); } },
+    keyboard: {
+      async down(key) { assert.equal(key, 'Control'); controlDown = true; },
+      async up(key) { assert.equal(key, 'Control'); controlDown = false; },
+    },
+    mouse: { async click(_x, _y, options) { if (options.button === 'right') context(controlDown || picked.length < 2); } },
     locator(value) {
       const match = /^#([\w-]+):visible(?: (.*?)[:]visible)?$/.exec(value);
       assert.ok(match, 'Expected a fixture control selector');
@@ -382,7 +393,31 @@ test('reports mixed active and untested toolbar states and honors the background
   assert.equal(result.output.menu.length, 8);
 });
 
-test('checks column and reset sort menus while switching views with a collapsed group', async () => {
+test('reads the group menu when right-clicking the tile background without Ctrl', async () => {
+  const f = workbench();
+  f.selectInitial(0, 1);
+  const outcome = await f.run('select_and_inspect_menus', {
+    mode: 'click_empty_bottom', view_mode: 'tiles', menu_target: 'background', menu_ctrl: false,
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.deepEqual(outcome.output.selected_connection_ids, [id(1), id(2)]);
+  assert.deepEqual(outcome.output.menu, [
+    { command: 'btnRenameConnection', enabled: false },
+    { command: 'btnToggleGenerateTitleMode', enabled: false },
+    { command: 'btnConfigConnection', enabled: false },
+    { command: 'btnAccessModification', enabled: false },
+    { command: 'btnCloneConnection', enabled: false },
+    { command: 'btnDeleteConnection', enabled: true },
+    { command: 'btnTestConnection', enabled: true },
+    { command: 'btnConnect', enabled: true, checked: true },
+    { command: 'btnDeactivateAll', enabled: true },
+    { command: 'mniAutogenerateSelectedTitles', enabled: true },
+  ]);
+  assert.deepEqual(f.selected(), [id(1), id(2)]);
+  assert.ok(f.initialScenario());
+});
+
+test('reads the label column menu including Columns and redacts sensitive metadata on unknown items', async () => {
   const f = workbench();
   f.setTable();
   f.setGroup();
@@ -390,7 +425,21 @@ test('checks column and reset sort menus while switching views with a collapsed 
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.alternate_view, 'tiles');
   assert.equal(outcome.output.groups_preserved, true);
-  assert.equal(outcome.output.column_menu.find(command => command.command === 'reset_sort').enabled, false);
+  const { column_menu } = outcome.output;
+  assert.deepEqual(column_menu.slice(0, 8), [
+    { command: 'sort_ascending', enabled: true },
+    { command: 'sort_descending', enabled: true },
+    { command: 'reset_sort', enabled: false },
+    { command: 'show_in_groups', enabled: false },
+    { command: 'group_by_field', enabled: true },
+    { command: 'filter', enabled: true },
+    { command: 'search', enabled: true },
+    { command: 'columns', enabled: true },
+  ]);
+  const [extra, masked] = column_menu.slice(8);
+  assert.match(extra.data_tid, /;title;mn;extraItem$/);
+  assert.deepEqual(extra, { command: 'unknown', enabled: true, data_tid: extra.data_tid, caption: 'Дополнительный пункт' });
+  assert.deepEqual(masked, { command: 'unknown', enabled: true, data_tid_redacted: true, caption_redacted: true });
   assert.equal(outcome.output.sort_menu[0].command, 'reset_sort');
   assert.deepEqual(f.groupState(), [true, true]);
   assert.equal(f.tableState(), true);

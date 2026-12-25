@@ -29,10 +29,15 @@ const guid = STUDIO_GUID_SCHEMA;
 const view = enumOf('tiles', 'table');
 const method = enumOf('row_cross', 'delete_key');
 const scope = { document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, action: enumOf(...Object.keys(actions)) };
-const command = studioObjectSchema({
+const commandFields = {
   command: { type: 'string', pattern: '^[A-Za-z][A-Za-z0-9_]{0,80}$' }, enabled: boolean, checked: boolean,
-}, ['command', 'enabled']);
-const menu = array(command, 32);
+};
+const requiredCommandFields = ['command', 'enabled'];
+const menu = array(studioObjectSchema(commandFields, requiredCommandFields), 32);
+const columnMenu = array(studioObjectSchema({
+  ...commandFields,
+  data_tid: text, data_tid_redacted: { const: true }, caption: text, caption_redacted: { const: true },
+}, requiredCommandFields), 32);
 const labelFields = {
   label: { type: 'string', maxLength: 5000 }, label_redacted: { const: true },
 };
@@ -55,7 +60,7 @@ const outputs = {
   inspect_view_controls: {
     initial_view: view, alternate_view: view, groups_preserved: boolean, selection_preserved: boolean,
     grouping_pressed: boolean, grouping_selection_preserved: boolean, grouping_field: enumOf('none', 'group', 'label', 'other'),
-    column_menu: menu, sort_menu: menu,
+    column_menu: columnMenu, sort_menu: menu,
   },
   inspect_search_filter_dialogs: {
     search_scope: enumOf(...Object.keys(captions)), search_scopes: array(enumOf(...Object.keys(captions)), 4),
