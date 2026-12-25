@@ -427,9 +427,20 @@ export default (
     const refused = new Map<string, string>()
     // A dashboard session never leases the Host (0.4 `turnLifecycle.acquireRun`): without a lease it has no Dock
     // catalog and no Loginom hints either.
-    const hold = (sessionID: string) => {
+    const hold = async (sessionID: string): Promise<ServiceHost.Lease | undefined> => {
       const current = runs.get(sessionID)
-      if (current) return current.lease
+      if (current) {
+        const lease = await current.lease
+        if (!lease || !ServiceHost.lost(lease)) return lease
+        // Its Host ended and another one took over: the turn goes on with a run of the new one. Of two calls that see
+        // it at once, the first replaces the run and the second takes that one.
+        if (runs.get(sessionID) === current) {
+          runs.delete(sessionID)
+          void ServiceHost.release(lease).catch(() => undefined)
+          void current.endTurn()
+        }
+        return hold(sessionID)
+      }
       const endTurn = ServiceHost.connectionSettings.holdTurn(sessionID)
       const lease = dashboard()
         ? Promise.resolve(undefined)

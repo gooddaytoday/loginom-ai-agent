@@ -588,6 +588,19 @@ function advance(state: State, event: Event): Transition {
 
       if (event.type === "status" && !canReadStatus(state)) return keep
       const reply = event.result
+
+      // The service says that it starts again, or why it is gone. What it said before no longer holds, unless a person
+      // is typing in the form or waits for an answer of their own.
+      if (event.type === "status" && reply && state.type === "refreshing" && state.background && !state.edited && !state.submitted) {
+        if ("state" in reply)
+          return {
+            state: { type: "loading", attempt, until: event.now + startupWait, starting: true },
+            effects: [{ type: "status", attempt, delay: statusPollDelay }],
+          }
+
+        if (!reply.ok && "reason" in reply) return { state: { type: "unavailable", attempt }, effects: [] }
+      }
+
       const result = !reply || "state" in reply ? ({ ok: false, issue: "unavailable" } as const) : reply
 
       if (
