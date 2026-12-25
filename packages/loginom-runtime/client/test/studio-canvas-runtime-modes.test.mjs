@@ -416,6 +416,14 @@ for (const [label, raw, expected] of [
   ['a braced ODBC password', 'Pwd={example password};', 'Pwd= [redacted];'],
   ['an escaped ODBC closing brace', 'Pwd={a}}b c};', 'Pwd= [redacted];'],
   ['a forward-slash UNC path', '//host/share/dir/secret.lgp', '[redacted-path]'],
+  ['an escaped drive path', 'C:\\\\example\\\\summary.lgp', '[redacted-path]'],
+  ['a comma in a UNC directory', '//host/share/Reports, 2026/summary.lgp', '[redacted-path]'],
+  ['UNC paths in separate fields',
+    'source=//host/share/Reports, 2026/summary.lgp, target=//host/share/Archive/summary.lgp; status=failed',
+    'source=[redacted-path], target=[redacted-path]; status=failed'],
+  ['quoted values after a UNC path',
+    'source=//host/share/Reports, 2026/summary.lgp, "status", "failed"',
+    'source=[redacted-path], "status", "failed"'],
 ]) {
   test(`process history redacts ${label} in a diagnostic`, async () => {
     const f = processFixture();
@@ -1451,6 +1459,41 @@ test('teach_node ignores history loaded after a click without a baseline', async
   assert.equal(result.status, 'AMBIGUOUS');
 });
 
+test('teach_node waits for fresh target activity when a group already contains target history', async () => {
+  let observations = 0, fresh;
+  const f = batchFixture(false, {f: processFixture(), onTeach() {
+    store.isLoading = () => {
+      switch (++observations) {
+        case 2:
+          neighbor.data.Status = group.data.Status = 3;
+          break;
+        case 3:
+          group.data.Status = 1;
+          f.node.FRunning = true;
+          fresh = f.process('1.3', {Status: 1, ModelNode: f.node.data}, group);
+          break;
+        case 4:
+          fresh.data.Status = group.data.Status = 3;
+          f.node.FRunning = false;
+          break;
+      }
+      return false;
+    };
+  }});
+  const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
+  store.isLoading = () => true;
+  const group = f.process('1', {Status: 1, loaded: true});
+  f.process('1.1', {Status: 5, ModelNode: f.node.data, ErrorDetails: 'Прежняя ошибка'}, group);
+  const neighbor = f.process('1.2', {Status: 1, ModelNode: {}}, group);
+
+  const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.process_status, 3);
+  assert.equal(result.output.error_message, '');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fresh.data.Status, 3);
+});
+
 test('teach_node waits for the open process tree to settle and its active group to finish', async () => {
   let group, finishNode, settleTree, finishGroup;
   const f = batchFixture(false, {f: processFixture(), onTeach(f) {
@@ -1504,40 +1547,40 @@ test('teach_node waits for an active group even when the baseline is loading', a
 });
 
 test('teach_node waits for its group after the child has finished without a baseline', async () => {
-  let group, finishGroup;
+  let group, observations = 0;
   const f = batchFixture(false, {f: processFixture(), onTeach(f) {
-    store.isLoading = () => false;
     group = f.process('1', {Status: 1, loaded: true});
-    f.process('1.1', {Status: 3, ModelNode: f.node.data}, group);
-    f.node.data.Status = 4;
-    finishGroup = setTimeout(() => { group.data.Status = 3; }, 120);
+    const child = f.process('1.1', {Status: 1, ModelNode: f.node.data}, group);
+    store.isLoading = () => {
+      if (++observations === 2) child.data.Status = 3;
+      if (observations === 3) group.data.Status = 3;
+      return false;
+    };
   }});
   const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
   store.isLoading = () => true;
-  try {
-    const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
-    assert.equal(result.status, 'SUCCEEDED');
-    assert.equal(result.output.process_status, 3);
-    assert.equal(group.data.Status, 3);
-  } finally {
-    clearTimeout(finishGroup);
-  }
+
+  const result = await f.call('activation', 'teach_node', {node_id: 'own', wait_ms: 500});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.process_status, 3);
+  assert.equal(group.data.Status, 3);
 });
 
 for (const status of [0, 2]) {
   for (const baseline of [true, false]) {
     const snapshot = baseline ? 'with a baseline' : 'without a baseline';
     test(`teach_node polls through group status ${status} ${snapshot} after its child completes`, async () => {
-      let group, observations = 0;
+      let group, child, observations = 0;
       const f = batchFixture(false, {f: processFixture(), onTeach(f) {
         group = f.process('1', {Status: status, loaded: true});
-        f.process('1.1', {Status: 3, ModelNode: f.node.data}, group);
+        child = f.process('1.1', {Status: baseline ? 3 : 1, ModelNode: f.node.data}, group);
         f.node.data.Status = 4;
       }});
       const store = f.main.FConsolePanel.Controller.FProgressForm.FTreeStore;
       store.isLoading = () => {
         if (!group) return !baseline;
-        if (++observations === 2) group.data.Status = 3;
+        if (++observations === 2) child.data.Status = 3;
+        if (observations === 3) group.data.Status = 3;
         return false;
       };
 
@@ -1563,12 +1606,14 @@ for (const status of [0, 2]) {
 
       store.isLoading = () => false;
       const group = f.process('1', {Status: status, loaded: true});
-      f.process('1.1', {Status: 3, ModelNode: f.node.data}, group);
+      const child = f.process('1.1', {Status: baseline ? 3 : 1, ModelNode: f.node.data}, group);
       f.node.FRunning = false;
       f.node.data.Status = 4;
       const verify = () => new Function('return ' + op.verifyCode(task()))()(f.page);
       assert.equal((await verify()).status, 'AMBIGUOUS');
 
+      child.data.Status = 3;
+      assert.equal((await verify()).status, 'AMBIGUOUS');
       group.data.Status = 3;
       const verified = await verify();
       assert.equal(verified.status, 'SUCCEEDED');
@@ -1661,9 +1706,17 @@ test('teach_node expands a live group without a baseline and reads its failed ch
     group.collapse();
     const expand = group.expand;
     group.expand = () => {
-      f.process('1.1', {Status: 5, ModelNode: f.node.data, ErrorDetails: 'Ошибка обучения'}, group);
-      Object.assign(group.data, {Status: 5, loaded: true});
-      f.node.data.Status = 3;
+      const child = f.process('1.1', {Status: 1, ModelNode: f.node.data}, group);
+      group.data.loaded = true;
+      let observations = 0;
+      store.isLoading = () => {
+        if (++observations === 2) {
+          Object.assign(child.data, {Status: 5, ErrorDetails: 'Ошибка обучения'});
+          group.data.Status = 5;
+          f.node.data.Status = 3;
+        }
+        return false;
+      };
       expand();
     };
     t.mock.method(group, 'expand');

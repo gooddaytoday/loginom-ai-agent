@@ -675,5 +675,6 @@ export function redactCanvasDiagnostic(raw, redact) {
   return redact(text)
     .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*(?:\[redacted\]|"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&,;)}\]]+)/gi, '$1$2 [redacted]')
     .replace(/(["'])(?:file:\/\/|\/|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi, '$1[redacted-path]$1')
-    .replace(/(?<![\w./\\%-])(?:file:\/\/(?:\/[a-z]:)?|(?<!:)\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\)(?!\s)[^\r\n"'<>|\],;]+/gi, '[redacted-path]');
+    // UNC names can contain commas. Keep delimiters before quoted values, fields or other paths.
+    .replace(/(?<![\w./\\%-])(?:(?:(?<!:)\/\/|\\\\)(?!\s)[^\r\n"'<>|\],;]+(?:,(?![ \t]*(?:["'\\/]|[\w.-]+[ \t]*[:=]))[^\r\n"'<>|\],;]+)*|(?:file:\/\/(?:\/[a-z]:)?|\/(?!\/)|[a-z]:[\\/])(?!\s)[^\r\n"'<>|\],;]+)/gi, '[redacted-path]');
 }

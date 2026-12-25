@@ -94,7 +94,6 @@ async function activation(ui, p, api, localVendors) {
     let ran = false;
     const expanded = new Set();
     const seenActive = new Set();
-    const seenActiveGroups = new Set();
     const terminalStatus = status => [3, 4, 5, 6, 7].includes(status);
     const activeStatus = status => [0, 1, 2].includes(status);
     const nonterminal = row => !terminalStatus(row.data.Status);
@@ -106,22 +105,12 @@ async function activation(ui, p, api, localVendors) {
       const progress = readProgress();
       if (panelOpen && !progress) return null;
       for (const row of progress?.rows ?? []) {
-        if (!activeStatus(row.data.Status)) continue;
-        const id = String(row.data.id);
-        seenActive.add(id);
-        if (progress.groups.includes(row)) seenActiveGroups.add(id);
-        for (let parent = row.parentNode; parent && parent !== progress.root; parent = parent.parentNode) {
-          seenActiveGroups.add(String(parent.data.id));
-        }
+        if (activeStatus(row.data.Status)) seenActive.add(String(row.data.id));
       }
       const fresh = row => {
         const id = String(row.data.id);
-        if (old !== null) return !old.has(id);
-        if (seenActive.has(id)) return true;
-        for (let parent = row.parentNode; parent && parent !== progress.root; parent = parent.parentNode) {
-          if (seenActiveGroups.has(String(parent.data.id))) return true;
-        }
-        return false;
+        // An active group can also contain historical children.
+        return old !== null ? !old.has(id) : seenActive.has(id);
       };
       const rows = progress?.rows.filter(fresh) ?? [];
       const sameModel = row => Boolean(row.data.ModelNode
