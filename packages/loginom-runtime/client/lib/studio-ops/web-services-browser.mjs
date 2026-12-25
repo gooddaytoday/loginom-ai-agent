@@ -229,10 +229,10 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
     const fingerprint = values => JSON.stringify(values.map(({expanded, ...value}) => value)
       .sort((a, b) => String(a.file_name).localeCompare(String(b.file_name))));
     const same = current => fingerprint(snapshot(current)) === fingerprint(baseline);
-    const settled = (probe, label) => {
+    const settled = (probe, label, dismissWarning) => {
       let previous;
       return wait(() => {
-        const current = clear() && registry();
+        const current = !dismissWarning?.() && clear() && registry();
         if (!current || !probe(current)) {
           previous = undefined;
           return null;
@@ -266,13 +266,15 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
         if (writable) {
           if (!['update_publication', 'finish', 'cancel_finish'].includes(command))
             fail('PUBLICATION_IDENTITY_MISMATCH');
+          const editTarget = current => target(current, true, stored);
+          select(state, editTarget(state));
           const edit = button('btnEdit');
           if (disabled(edit) || !clear() || !ui.hitPoint(edit)) fail('PUBLICATION_IDENTITY_MISMATCH');
           // A custom address can look generated. Confirm the mode before changing a publication.
           const {form} = await formAction({
             ...formContext(),
             request: {command: 'cancel_form', form: 'edit', file_name: request.file_name},
-            target: current => target(current, true, stored),
+            target: editTarget,
           });
           if (form.namespace_mode !== mode || form.namespace !== stored && form.namespace !== expectedNamespace)
             fail('PUBLICATION_IDENTITY_MISMATCH');
@@ -310,8 +312,19 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
           buttons(['btnEdit', 'btnUpdatePublication', 'btnFinish'], name => ui.inside(menu, 'mn;' + name)));
       } else if (command === 'update_publication') {
         click(button('btnUpdatePublication'), undefined, true);
-        state = await settled(current => matches(current.roots, request.file_name).length === 1,
-          'updated publication tree');
+        let emptyWarningAcknowledged = false;
+        const dismissEmptyWarning = () => {
+          if (emptyWarningAcknowledged) return false;
+          const dialog = message(['ok'], value => /^Пакет не содержит ни одного опубликованного узла[.!]?$/i.test(value));
+          if (!dialog) return false;
+          click(dialog.ok, {modal: dialog.box, behind: state.root});
+          emptyWarningAcknowledged = true;
+          return true;
+        };
+        state = await settled(current => {
+          const rows = matches(current.roots, request.file_name);
+          return rows.length === 1 && (!emptyWarningAcknowledged || publication(rows[0]).child_count === 0);
+        }, 'updated publication tree', dismissEmptyWarning);
         output.publication = publication(target(state, true));
       } else if (command === 'finish' || command === 'cancel_finish') {
         click(button('btnFinish'));

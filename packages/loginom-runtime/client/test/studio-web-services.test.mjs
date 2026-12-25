@@ -124,11 +124,11 @@ test('Designer without AllowPublish can expand a publication by literal or hyphe
   }
 });
 
-function message(f, value, actions) {
+function message(f, value, actions, id = 'msgbox-2') {
   const box = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box'});
-  f.addElement(box, 'div', {tid: 'msgbox-2;cnt;cnt;cmp', text: value});
+  f.addElement(box, 'div', {tid: id + ';cnt;cnt;cmp', text: value});
   for (const [name, onClick] of Object.entries(actions)) {
-    f.button(box, 'msgbox-2;tlb;' + name, () => { box.remove(); onClick(); });
+    f.button(box, id + ';tlb;' + name, () => { box.remove(); onClick(); });
   }
   return box;
 }
@@ -223,9 +223,31 @@ test('update rereads the selected publication without saving the package', async
   assert.deepEqual(f.events, ['update']);
 });
 
+test('update acknowledges the empty-methods warning and returns the publication with zero children', async () => {
+  const f = registryFixture();
+  f.commands.btnUpdatePublication.click = () => {
+    f.events.push('update');
+    setTimeout(() => {
+      message(f, 'Пакет не содержит ни одного опубликованного узла', {
+        ok: () => { f.events.push('ok'); f.roots[0].childNodes = []; },
+      }, 'msgbox');
+    }, 0);
+  };
+
+  const result = await run(f, 'update_publication', {file_name: file});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.output.publication.child_count, 0);
+  assert.deepEqual(result.output.publication.children, []);
+  assert.deepEqual(f.events, ['update', 'ok']);
+  assert.equal(f.document.body.querySelectorAll('.x-message-box').length, 0);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+});
+
 function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false,
-  published = data, namespaceMode = 'package'} = {}) {
-  const f = registryFixture(editing || duplicatePath ? [published] : [], packagePath);
+  published = data, namespaceMode = 'package', otherPublications = []} = {}) {
+  const f = registryFixture(editing || duplicatePath ? [published, ...otherPublications] : [], packagePath);
   const actions = (root, adding) => {
     const prefix = 'PublishedPackagesAddForm;';
     let bound = adding ? null : published.FileName;
@@ -310,6 +332,39 @@ test('finish accepts a generated namespace alias for any hyphenated package', as
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.equal(result.output.package_saved, false);
     assert.deepEqual(f.events, ['close', event]);
+  }
+});
+
+test('publication actions select the accessible target before checking its generated namespace', async t => {
+  const published = {...data, Namespace: namespace + '/tmp_ws_run_пакет'};
+  const inaccessible = {...data, FileName: '/Temp/neighbour.lgp', Name: 'neighbour', IsFileAccess: false};
+  for (const [command, options, event] of [
+    ['finish', {confirm: true}, 'yes'],
+    ['cancel_finish', {}, 'no'],
+    ['update_publication', {}, 'update'],
+  ]) {
+    await t.test(command, async () => {
+      const f = formFixture({editing: true, published, otherPublications: [inaccessible]});
+      const [target, neighbour] = f.roots;
+      f.selection.select(neighbour);
+      f.components.get(f.commands.btnEdit.id).isDisabled = () =>
+        f.selection.getSelection()[0]?.data.IsFileAccess !== true;
+      enableFinish(f);
+      f.commands.btnUpdatePublication.click = () => {
+        const [selected] = f.selection.getSelection();
+        selected.data.Comment = 'updated';
+        f.events.push('update');
+      };
+
+      const result = await run(f, command, {file_name: file, namespace: namespace + '/tmp-ws-run-пакет', ...options});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(result.output.package_saved, false);
+      assert.deepEqual(f.events, ['close', event]);
+      assert.deepEqual(f.roots, command === 'finish' ? [neighbour] : [target, neighbour]);
+      assert.equal(neighbour.data.Comment, '');
+      if (command === 'update_publication') assert.equal(result.output.publication.comment, 'updated');
+    });
   }
 });
 
