@@ -84,7 +84,7 @@ export function resetFirebirdDatabase({
 }) {
   if (!backupFile || !dbFile || !dbSpec) throw Error('FIREBIRD_RESET_ARGS_REQUIRED');
   validateIsolatedFirebirdTarget({ dbSpec, dbFile, backupFile });
-  return execFileSyncFn(gbakBin, ['-c', '-rep', backupFile, dbFile], {
+  return execFileSyncFn(gbakBin, ['-c', '-rep', backupFile, dbSpec.trim()], {
     env: firebirdEnv(user, password),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],

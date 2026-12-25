@@ -1564,11 +1564,24 @@ class MergeGateTest(unittest.TestCase):
             self.assertEqual(code, 0, message)
 
         with self.subTest(case="unknown_product_path_and_skill_alone_require_studio_qa"):
-            for files in (["packages/app/index.ts"], [SKILL]):
+            for files in (
+                ["packages/app/index.ts"],
+                [SKILL],
+                ["packages/loginom-runtime/client/lib/workspace-ui.mjs"],
+                ["packages/loginom-runtime/client/lib/package-persistence.mjs"],
+            ):
                 command, _ = self.services(new_files=files)
                 code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
                 self.assertEqual(code, 1, message)
                 self.assertIn("QA_REQUIRED", message)
+
+            for files in (
+                ["packages/loginom-runtime/client/lib/workspace-ui.mjs"],
+                ["packages/loginom-runtime/client/lib/package-persistence.mjs"],
+            ):
+                command, _ = self.services(new_files=files)
+                code, message = self.check_pr(command, "--qa-evidence-file", str(qa_ev), "--merge")
+                self.assertEqual(code, 0, f"{files}: {message}")
 
         with self.subTest(case="skill_always_requires_studio_qa_even_with_node_changes"):
             for companion in (node_files[0], "packages/loginom-runtime/client/test/exports-warehouse-guards.test.mjs"):
@@ -1649,6 +1662,7 @@ class MergeGateTest(unittest.TestCase):
                 pass_row(), pass_row(),
                 {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
             ]}, "NODE_QA_REQUIRED"),
+            ("export_database_cannot_narrow_external_write_scenarios", export_db_files, {"evidence_overrides": {"external_write_scenarios": ["other-case"]}}, "NODE_QA_REQUIRED"),
             ("warehouse_export_name_and_ref_reject_external_false", ["packages/loginom-runtime/client/lib/warehouse-export.mjs"], {"external_write": False}, "NODE_QA_REQUIRED"),
             ("exports_warehouse_ref_rejects_external_false", ["packages/product/skills/loginom-automation/references/nodes/exports.warehouse.md"], {"external_write": False}, "NODE_QA_REQUIRED"),
             ("same_scenario_repeated_in_single_file", import_files, {"evidence_overrides": {"keep_single_file": True}}, "NODE_QA_REQUIRED"),

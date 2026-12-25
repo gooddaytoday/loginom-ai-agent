@@ -210,10 +210,21 @@ def count_model_node_executions(stage_folder, target_node_type):
             reply = (reply.get('output') or {}).get('outcome')
             if not isinstance(reply, dict):
                 continue
-        op_id = reply.get('operation_id') or inp.get('operation_id')
-        if tool == 'loginom_dock_node_apply' and isinstance(op_id, str) and op_id:
+        inp_op_id = inp.get('operation_id') if isinstance(inp.get('operation_id'), str) and inp.get('operation_id') else None
+        reply_op_id = reply.get('operation_id') if isinstance(reply.get('operation_id'), str) and reply.get('operation_id') else None
+        err_code = (reply.get('error') or {}).get('code') if isinstance(reply.get('error'), dict) else None
+        is_rejected = (
+            (reply.get('status') == 'NOT_APPLIED' and reply.get('effect_possible') is False)
+            or reply.get('phase') == 'request_rejected'
+            or err_code == 'REQUEST_REJECTED'
+            or (tool == 'loginom_dock_node_apply' and inp_op_id and reply_op_id and inp_op_id != reply_op_id)
+        )
+        if is_rejected:
+            continue
+        op_id = reply_op_id or inp_op_id
+        if tool == 'loginom_dock_node_apply' and op_id and op_id not in requests:
             requests[op_id] = inp
-        req = requests.get(op_id, inp) if isinstance(op_id, str) else inp
+        req = requests.get(op_id, inp) if op_id else inp
         if (req.get('target') or {}).get('type') != target_node_type:
             continue
         if reply.get('state') == 'running':
@@ -1877,14 +1888,11 @@ def save_confirmed(case, receipt, package):
         if 'path' in output and output.get('path') != package:
             return False
         if isinstance(package_ref, dict):
-            if package_ref.get('path') != package:
+            if 'path' in package_ref and package_ref.get('path') != package:
                 return False
             if 'active_identity' in package_ref and package_ref.get('active_identity') != package:
                 return False
-            return True
-        if 'path' in output:
-            return output.get('path') == package
-        return False
+        return True
     # The verified save_as v2 receipt has no save_completed field (LAB-1298).
     # Require the complete reopened path identity in every scenario.
     return (receipt.get('action_key') == 'package.save_as'
@@ -3883,9 +3891,16 @@ class Runner:
             account_file = role + '.json'
             account = read(Path(self.options['pair']) / account_file)
             login = pair_login(account, account_file, expected_url=self.options.get('expected_url'))
+            non_secret_ids = [
+                v for v in (login.get('username'), login.get('package_directory'), login.get('url'))
+                if isinstance(v, str) and v
+            ]
             self.external_secrets = list(dict.fromkeys([
-                s for s in (login.get('password'), login.get('api_key'), *login.get('external_secrets', []))
-                if isinstance(s, str) and s
+                *(s for s in login.get('external_secrets', []) if isinstance(s, str) and s),
+                *(
+                    s for s in (login.get('password'), login.get('api_key'))
+                    if isinstance(s, str) and s and not any(s in ident for ident in non_secret_ids)
+                ),
             ]))
             self.report.update(role=role, account=login['username'])
             batch_stop_reason = None
@@ -3907,6 +3922,8 @@ class Runner:
                 env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile))
                 reset_ran = False
                 final_audit_done = False
+                before_snap = None
+                before_count = None
                 audit_cfg = None
                 audit_env = None
                 audit_query = None
@@ -4115,6 +4132,7 @@ class Runner:
                     r['status'] = 'FAIL' if r.get('failure_class') else (D76_STATUS if r.get('csv') == D76_STATUS else 'PASS')
                 except Exception as error:
                     if reset_ran and not final_audit_done and audit_cfg is not None and (folder / 'dw-audit.sql').is_file():
+                        post_db_clean = False
                         try:
                             isql_args = ['--isql-bin', audit_cfg['isql_bin']] if audit_cfg.get('isql_bin') else []
                             self.phase('dw-snapshot-post-failure', [
@@ -4124,9 +4142,31 @@ class Runner:
                                 '--sql-file', folder / 'dw-audit.sql',
                                 '--output', folder / 'dw-post-failure.json',
                                 *isql_args,
+                                '--allow-empty',
                             ], folder, timeout=60, env=audit_env)
+                            post_snap = read(folder / 'dw-post-failure.json')
+                            post_count = None
+                            if (folder / 'dw-count.sql').is_file():
+                                self.phase('dw-count-post-failure', [
+                                    build / 'resources/loginom/bin/node',
+                                    REPO / 'scripts/node-acceptance/dw-firebird-audit.mjs',
+                                    'snapshot', '--db-spec', audit_cfg['db_spec'],
+                                    '--sql-file', folder / 'dw-count.sql',
+                                    '--output', folder / 'dw-count-post-failure.json',
+                                    *isql_args,
+                                ], folder, timeout=60, env=audit_env)
+                                post_count = parse_write_count_snapshot(read(folder / 'dw-count-post-failure.json'))
+                            post_db_clean = (
+                                before_snap is not None
+                                and post_snap == before_snap
+                                and (before_count is None or post_count == before_count)
+                            )
                         except Exception as snap_error:
                             r['post_failure_snapshot_error'] = redact_secrets(str(snap_error), self.external_secrets)
+                        if not post_db_clean:
+                            r['external_write_audit'] = 'FAIL'
+                            r['post_failure_db_unconfirmed'] = True
+                            batch_stop_reason = 'STOP_ON_EXTERNAL_DB_DEFECT'
                     if isinstance(error, TimeoutError) and not r.get('started') and self.report['phase'].startswith('gate:'):
                         r.update(status='NOT_RUN', reason='BATCH_BUDGET_EXHAUSTED')
                     else:

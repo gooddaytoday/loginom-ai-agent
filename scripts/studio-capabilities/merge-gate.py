@@ -69,12 +69,15 @@ STUDIO_ONLY_TEST_PATTERNS = (
     re.compile(r"^packages/loginom-runtime/client/test/(?:no-package-autosave|prepare-continuation-guidance|package-cleanup)\.test\.mjs$"),
 )
 NODE_ONLY_PREFIXES = (SKILL + "references/nodes/", "scripts/node-acceptance/")
-NODE_RUNTIME_LIB_PREFIX = "packages/loginom-runtime/client/lib/"
-NODE_RUNTIME_TEST_PREFIX = "packages/loginom-runtime/client/test/"
-STUDIO_SHARED_CLIENT_FILES = frozenset({
-    "bridge.mjs", "executor.mjs", "workspace.mjs", "package-cleanup.mjs",
-    "managed-entry.mjs", "storage-policy.mjs", "observation-pages.mjs",
-})
+NODE_RUNTIME_LIB_ONLY_RE = re.compile(
+    r"^packages/loginom-runtime/client/lib/(?!node-|recovery-|browser-|package-|workspace-|studio-|user-|table-|port-|output-|variable-binding-|variable-port-)(?:"
+    r"(?:imports|exports|warehouse)-[^/]+\.mjs"
+    r"|[^/]+-(?:node|parameters|procedure|readback|preflight|context|output|schema|mappings|bindings|continuation|palette|encoding|limits|columns|source-policy|moda|removal|additions)\.mjs"
+    r")$"
+)
+NODE_RUNTIME_TEST_ONLY_RE = re.compile(
+    r"^packages/loginom-runtime/client/test/(?:imports|exports|warehouse)-[^/]+\.test\.mjs$"
+)
 EXTERNAL_WRITE_HANDLER_RE = re.compile(
     r"^packages/loginom-runtime/client/lib/(?:exports-(?!text\b|excel\b|lgd\b)|.*warehouse.*export|.*export.*warehouse).*\.mjs$"
 )
@@ -456,11 +459,8 @@ def classify_pr_qa_modes(obligations, reviewed_sha):
             modes.add("studio")
         elif path.startswith(STUDIO_ONLY_PREFIXES) or any(pattern.fullmatch(path) for pattern in STUDIO_ONLY_TEST_PATTERNS):
             modes.add("studio")
-        elif path.startswith(NODE_ONLY_PREFIXES) or path.startswith(NODE_RUNTIME_TEST_PREFIX):
+        elif path.startswith(NODE_ONLY_PREFIXES) or NODE_RUNTIME_LIB_ONLY_RE.fullmatch(path) or NODE_RUNTIME_TEST_ONLY_RE.fullmatch(path):
             modes.add("node")
-        elif path.startswith(NODE_RUNTIME_LIB_PREFIX):
-            name = path.removeprefix(NODE_RUNTIME_LIB_PREFIX)
-            modes.add("studio" if name in STUDIO_SHARED_CLIENT_FILES else "node")
         else:
             modes.add("studio")
     return frozenset(modes)
@@ -549,8 +549,10 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
         external_scenarios = {name.strip() for name in raw_ext_scenarios}
     else:
         external_scenarios = set(required_set) if external_write else set()
-    if path_requires_external and isinstance(explicit_cases, list):
-        missing_ext = (set(explicit_cases) & EXTERNAL_WRITE_SCENARIOS) - external_scenarios
+    if path_requires_external:
+        base_ext = (set(explicit_cases) & EXTERNAL_WRITE_SCENARIOS) if isinstance(explicit_cases, list) else set()
+        required_ext = base_ext if base_ext else required_set
+        missing_ext = required_ext - external_scenarios
         if missing_ext:
             raise RuntimeError(
                 "NODE_QA_REQUIRED: external_write_scenarios missing: " + ", ".join(sorted(missing_ext))

@@ -132,7 +132,7 @@ const record = createExecutionJournal({
   knownSecrets,
 })
 const state = { prepared: undefined, closed: false, cleanupAttempted: false, currentGraph: null }
-const forbiddenColdTypes = new Set(['exports.warehouse', ...(externalEffects ? [externalEffects.target_node_type] : [])])
+const forbiddenColdTypes = new Set(['exports.warehouse', ...(typeof externalEffects !== 'undefined' && externalEffects ? [externalEffects.target_node_type] : [])])
 // Any dispatched cold Execute dirties the owned package; a failed check then discards it.
 const runColdExecution = options => {
   const nodeType = state.currentGraph?.nodes?.find(n => n.ref?.node_id === options?.node?.node_id)?.type
@@ -342,7 +342,7 @@ page = context.pages()[0]
   }
   // A deleted node must stay absent from the saved graph.
   for(const type of expected.absent_node_types??[])if(graph.nodes.some(node=>node.type===type))throw Error(`COLD_NODE_TYPE_PRESENT:${type}`)
-  if(externalEffects!==null){
+  if(typeof externalEffects!=='undefined'&&externalEffects!==null){
    const targetNodes=graph.nodes.filter(node=>node.type===externalEffects.target_node_type);
    if(targetNodes.length!==1)throw Error('COLD_EXTERNAL_EXPORT_NODE_COUNT');
    if(!Array.isArray(graph.links)||!graph.links.some(link=>link.target===targetNodes[0].ref.node_id))throw Error('COLD_EXTERNAL_EXPORT_LINK_MISSING');
@@ -350,7 +350,7 @@ page = context.pages()[0]
 
   const reads=expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
    ||Boolean(variableInventory&&state.variableInventory&&state.variableInventory.outputs.length===variableInventory.outputs.length&&state.variableInventory.outputs.length>0)
-   ||externalEffects!==null)
+   ||(typeof externalEffects!=='undefined'&&externalEffects!==null))
    ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:multiple?undefined:saved.node});
   if(expected.tree_outputs){
    for(const contract of expected.tree_outputs){
@@ -618,7 +618,8 @@ page = context.pages()[0]
   // Preserve independently read values before correspondence can refuse. A
   // failed match is still FAIL; this private checkpoint makes it diagnosable.
   const checkpoint=JSON.stringify({phase:'independent_cold_read_checkpoint',path:saved.path,outputs:actual});
-  if(knownSecretVariants.some(secret=>checkpoint.includes(secret)))throw Error('SECRET_IN_RESULT');
+  const checkpointSecrets=typeof knownSecretVariants!=='undefined'?knownSecretVariants:[config?.api_key,loginPassword].filter(Boolean).flatMap(secret=>[secret,JSON.stringify(secret).slice(1,-1)]);
+  if(checkpointSecrets.some(secret=>checkpoint.includes(secret)))throw Error('SECRET_IN_RESULT');
   await writeFile(join(args.output,'actual-readback.json'),checkpoint+'\n');
   }
   }
@@ -645,9 +646,9 @@ page = context.pages()[0]
    checkGmeansRound(expected,actual.filter(r=>r.type==='datamining.clustering'));
   }
   if(expected.clustering_normalized)checkClusteringRound(expected,actual.filter(r=>r.type==='datamining.clustering'));
-  const correspondence=externalEffects&&expectedOutputs.length===0?[]:(samplingResult?.correspondence??matchExpectedOutputs(actual,expectedOutputs,{allowExtraPortReads:true,exportInput,exportCsv,factorSigns:expected.factor_signs}));
+  const correspondence=typeof externalEffects!=='undefined'&&externalEffects&&expectedOutputs.length===0?[]:(samplingResult?.correspondence??matchExpectedOutputs(actual,expectedOutputs,{allowExtraPortReads:true,exportInput,exportCsv,factorSigns:expected.factor_signs}));
   const matched=correspondence.map(m=>actual.find(a=>a.node.node_id===m.node.node_id&&a.output_port===m.output_port));
-  if(externalEffects){
+  if(typeof externalEffects!=='undefined'&&externalEffects){
    if(!args['external-audit'])throw Error('EXTERNAL_AUDIT_REQUIRED');
    const auditPayload=JSON.parse(await readFile(resolve(args['external-audit']),'utf8'));
    if(!Number.isSafeInteger(auditPayload?.cold_exports_executed)||auditPayload.cold_exports_executed<0)throw Error('EXTERNAL_AUDIT_INVALID');
@@ -729,7 +730,10 @@ page = context.pages()[0]
   state.failure=state.cancelled?"COLD_CANCELLED":String(error?.message??error)
   if(state.openAttempted&&state.prepared?.status!=='READY'&&!state.openFailure)
     state.openFailure={status:state.prepared?.status??'UNCONFIRMED',reason:state.prepared?.reason??state.failure}
-  for(const secret of knownSecretVariants){
+  const activeSecretVariants = typeof knownSecretVariants !== 'undefined'
+    ? knownSecretVariants
+    : [config?.api_key, loginPassword].filter(Boolean).flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1)])
+  for(const secret of activeSecretVariants){
     state.failure=state.failure.split(secret).join('[REDACTED]')
     if(state.openFailure)state.openFailure.reason=String(state.openFailure.reason).split(secret).join('[REDACTED]')
   }

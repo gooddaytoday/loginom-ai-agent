@@ -112,7 +112,7 @@ test('dw-firebird-audit parses isql rows and passes passwords strictly via env',
   });
 
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[0].argv, ['-c', '-rep', '/tmp/dw.fbk', '/tmp/dw.fdb']);
+  assert.deepEqual(calls[0].argv, ['-c', '-rep', '/tmp/dw.fbk', '127.0.0.1/18530:/tmp/dw.fdb']);
   assert.equal(calls[0].options.env.ISC_USER, 'SYSDBA');
   assert.equal(calls[0].options.env.ISC_PASSWORD, 'secret-test-password');
   assert.ok(!calls[0].argv.join(' ').includes('secret-test-password'));

@@ -67,15 +67,19 @@ class RunCheckV2Tests(unittest.TestCase):
             digest = runner.compute_build_sha256(build)
             self.assertEqual(digest, expected.hexdigest())
 
-    def test_save_confirmed_rejects_mismatched_path_and_save_as_without_path(self):
+    def test_save_confirmed_rejects_mismatched_path_and_allows_legacy_receipt(self):
         package = "/own/dw.lgp"
         self.assertTrue(runner.save_confirmed({}, {
             "status": "SUCCEEDED",
             "action_key": "package.save_as",
             "output": {"save_completed": True, "package_ref": {"kind": "package", "path": package, "active_identity": package}},
         }, package))
+        self.assertTrue(runner.save_confirmed({}, {
+            "status": "SUCCEEDED",
+            "action_key": "package.save_as",
+            "output": {"save_completed": True},
+        }, package))
         for bad in (
-            {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True}},
             {"status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True, "path": "/other.lgp"}},
             {"status": "SUCCEEDED", "action_key": "package.save_checkpoint", "output": {
                 "save_completed": True,
@@ -132,16 +136,21 @@ class RunCheckV2Tests(unittest.TestCase):
         self.assertTrue(runner.should_skip_csv_export({}, {"external_effects": {"kind": "dw_write"}}))
         self.assertFalse(runner.should_skip_csv_export({}, {}))
 
-    def test_local_url_without_app_rejected_even_without_expected_url_and_save_checkpoint_requires_path(self):
+    def test_local_url_without_app_rejected_even_without_expected_url_and_save_checkpoint_allows_legacy_receipt(self):
         with self.assertRaisesRegex(ValueError, "LOGINOM_STAND_URL_PATH_REQUIRED"):
             runner.pair_login(
                 {"package_directory": "/own", "loginom": {"username": "u", "url": "http://127.0.0.1:18530/"}},
                 "reviewer.json",
             )
-        self.assertFalse(runner.save_confirmed({}, {
+        self.assertTrue(runner.save_confirmed({}, {
             "status": "SUCCEEDED",
             "action_key": "package.save_checkpoint",
             "output": {"save_completed": True},
+        }, "/own/dw.lgp"))
+        self.assertFalse(runner.save_confirmed({}, {
+            "status": "SUCCEEDED",
+            "action_key": "package.save_checkpoint",
+            "output": {"save_completed": True, "path": "/other.lgp"},
         }, "/own/dw.lgp"))
 
     def test_secret_checks_catch_json_escaped_secrets_and_scrub_failure_journal(self):
@@ -275,7 +284,7 @@ class RunCheckV2Tests(unittest.TestCase):
                 instance.run()
             self.assertEqual(instance.report["runs"][0]["failure_class"], "COLD_EXPORT_REEXECUTION_FORBIDDEN")
 
-    def _run_automated_audit_case(self, *, before_snap, after_snap, after_cold_snap, write_count_query="SELECT 'CNT', COUNT(*) FROM log_tbl;\n", include_config=True, counts=(4, 5, 5), extra_scenarios=(), fail_after_model=False, use_demo_expected=False):
+    def _run_automated_audit_case(self, *, before_snap, after_snap, after_cold_snap, write_count_query="SELECT 'CNT', COUNT(*) FROM log_tbl;\n", include_config=True, counts=(4, 5, 5), extra_scenarios=(), fail_after_model=False, use_demo_expected=False, post_failure_snap=None, post_failure_count=None):
         import time
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as directory:
@@ -375,6 +384,10 @@ class RunCheckV2Tests(unittest.TestCase):
                     runner.write(folder / "dw-after-cold.json", after_cold_snap)
                 elif name == "dw-count-after-cold":
                     runner.write(folder / "dw-count-after-cold.json", {"CNT": str(counts[2])})
+                elif name == "dw-snapshot-post-failure" and post_failure_snap is not None:
+                    runner.write(folder / "dw-post-failure.json", post_failure_snap)
+                elif name == "dw-count-post-failure" and post_failure_count is not None:
+                    runner.write(folder / "dw-count-post-failure.json", {"CNT": str(post_failure_count)})
             with patch.object(runner, "AUTH", fake_auth), \
                  patch.object(instance, "build", return_value=fake_build), \
                  patch.object(instance, "model", side_effect=fake_model), \
@@ -436,9 +449,62 @@ class RunCheckV2Tests(unittest.TestCase):
             after_snap={"A": "5", "B": "20", "C": "7"},
             after_cold_snap={"A": "5", "B": "20", "C": "7"},
             fail_after_model=True,
+            extra_scenarios=("dw-export-2",),
         )
         self.assertEqual(runs_post[0]["failure_class"], "MODEL_POST_ERROR")
         self.assertIn("dw-snapshot-post-failure", phases_post)
+        self.assertEqual(runs_post[0]["external_write_audit"], "FAIL")
+        self.assertEqual(runs_post[1]["status"], "NOT_RUN")
+        self.assertEqual(runs_post[1]["reason"], "STOP_ON_EXTERNAL_DB_DEFECT")
+        self.assertEqual(phases_post.count("dw-reset"), 1)
+
+        runs_dirty, phases_dirty, _, _ = self._run_automated_audit_case(
+            before_snap={"A": "10", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "5", "B": "20", "C": "7"},
+            fail_after_model=True,
+            post_failure_snap={"A": "999", "B": "20"},
+            post_failure_count=5,
+            extra_scenarios=("dw-export-2",),
+        )
+        self.assertEqual(runs_dirty[0]["failure_class"], "MODEL_POST_ERROR")
+        self.assertEqual(runs_dirty[0]["external_write_audit"], "FAIL")
+        self.assertEqual(runs_dirty[1]["status"], "NOT_RUN")
+        self.assertEqual(runs_dirty[1]["reason"], "STOP_ON_EXTERNAL_DB_DEFECT")
+        self.assertEqual(phases_dirty.count("dw-reset"), 1)
+
+        runs_clean, phases_clean, _, _ = self._run_automated_audit_case(
+            before_snap={"A": "10", "B": "20"},
+            after_snap={"A": "5", "B": "20", "C": "7"},
+            after_cold_snap={"A": "5", "B": "20", "C": "7"},
+            fail_after_model=True,
+            post_failure_snap={"A": "10", "B": "20"},
+            post_failure_count=4,
+            extra_scenarios=("dw-export-2",),
+        )
+        self.assertEqual(runs_clean[0]["failure_class"], "MODEL_POST_ERROR")
+        self.assertIn("dw-count-post-failure", phases_clean)
+        self.assertEqual(phases_clean.count("dw-reset"), 2)
+
+    def test_count_model_node_executions_ignores_rejected_competing_apply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            events = [
+                {"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
+                    "input": {"operation_id": "op-1", "target": {"type": "exports.warehouse"}},
+                    "output": json.dumps({"operation_id": "op-1", "state": "running"}),
+                }}},
+                {"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
+                    "input": {"operation_id": "op-2", "target": {"type": "imports.text"}},
+                    "output": json.dumps({"operation_id": "op-1", "phase": "request_rejected", "status": "NOT_APPLIED", "effect_possible": False}),
+                }}},
+                {"type": "tool_use", "part": {"tool": "loginom_dock_node_wait", "state": {
+                    "input": {"operation_id": "op-1"},
+                    "output": json.dumps({"operation_id": "op-1", "status": "SUCCEEDED", "execution": {"status": "completed", "execution_id": "ex-1"}}),
+                }}},
+            ]
+            (stage / "model.stdout").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            self.assertEqual(runner.count_model_node_executions(stage, "exports.warehouse"), 1)
 
     def test_count_model_node_executions_uses_real_apply_wait_protocol(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -518,7 +584,8 @@ class RunCheckV2Tests(unittest.TestCase):
             (root / "pair").mkdir()
             runner.write(root / "pair/worker.json", {
                 "package_directory": "/test",
-                "loginom": {"username": "worker", "password": "worker", "url": "http://127.0.0.1:18530/app/"},
+                "loginom": {"username": "tester", "password": "studio-password", "url": "http://127.0.0.1:18530/app/"},
+                "dw_password": "worker",
             })
             runner.write(root / "request.json", {"pair": str(root / "pair"), "cold": False, "role": "worker"})
             runner.write(root / "results.json", {

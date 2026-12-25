@@ -24,7 +24,7 @@ for(const scenario of ['fallback error','prepared reason','preclassified reason'
   state.prepared={status:'NOT_READY',reason,effect_possible:true};
   state.openFailure={status:'NOT_READY',reason};
  }
- assert.throws(()=>handleFailure(state,config,loginPassword,error),e=>e===error);
+ assert.throws(()=>handleFailure(state,config,loginPassword,error),e=>e instanceof Error&&e.message==='Open failed: [REDACTED]; [REDACTED]');
  const writes=new Map(),records=[];
  await run({state,saved:{path},session:'own-session',config,makePackageCleanupCode,makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode,page:{},
   rawExecute:async()=>({status:'BLOCKED',reason:'FAILED_OPEN_OWNER_UNCONFIRMED',package_closed:false,logged_out:false}),
@@ -177,8 +177,11 @@ for(const scenario of ['executed writer','executed readonly','not executed','exe
 
 test('every cold execution entry marks the run as executed before dispatch',()=>{
  const calls=[...source.matchAll(/runColdExecution\(|verifyN18JavascriptStep\(/g)].map(m=>m.index);
- const wrapper=source.indexOf('const runColdExecution=options=>{state.executionDispatched=true;');
+ const wrapper=source.indexOf('const runColdExecution = options => {');
  assert.ok(wrapper>source.indexOf('const state = {'),'execution marker wrapper is defined after state');
+ const dispatchAt=source.indexOf('runOwnedColdExecution(options)',wrapper);
+ const markAt=source.indexOf('state.executionDispatched = true',wrapper);
+ assert.ok(markAt>wrapper&&markAt<dispatchAt,'execution marker precedes runOwnedColdExecution');
  assert.ok(calls.length>=5);
  for(const at of calls){
   if(source.startsWith('verifyN18JavascriptStep(',at))assert.match(source.slice(at-80,at),/state\.executionDispatched=true;/);
