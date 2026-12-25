@@ -16,6 +16,8 @@ const codes = new Set([
   "LOGINOM_RUNTIME_CLEANUP_FAILED",
   "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED",
   "LOGINOM_EXPORT_PLAN_UNAVAILABLE",
+  "LOGINOM_EXPORT_PLAN_BUSY",
+  "LOGINOM_EXPORT_PLAN_UNREAD",
   "LOGINOM_COPY_ROLLBACK_UNCONFIRMED",
   "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED",
   "LOGINOM_REPLY_INVALID",
@@ -115,7 +117,12 @@ const reasons: Record<string, string> = {
   LOGINOM_NETWORK_CLOSED: "Окно Loginom в закрытом контуре не открывается. Повтор не поможет: список задают в «Настройки → Сеть» или администратор.",
   LOGINOM_PACKAGE_BUSY: "С этим пакетом прямо сейчас работает другое действие Loginom. Этот вызов не выполнялся: подождите и повторите его.",
   LOGINOM_REPEAT_OUTSIDE: "Прошлый запуск этого узла мог уже отправить данные. Повторный запуск требует согласия пользователя; этот вызов не выполнялся.",
-  LOGINOM_EXPORT_PLAN_UNAVAILABLE: "Не удалось определить выгрузки для выбранного узла. Сверка запуском не выполнена.",
+  LOGINOM_EXPORT_PLAN_UNAVAILABLE:
+    "Схема не показывает, какие узлы выполнятся вместе с выбранным. Обнови схему через dock_workspace_observe и прочитай узел, который меняла правка.",
+  LOGINOM_EXPORT_PLAN_BUSY:
+    "Предыдущая операция ещё не закончена, поэтому узел не запускался. Дождись её через dock_node_wait и повтори чтение с новым operation_id.",
+  LOGINOM_EXPORT_PLAN_UNREAD:
+    "Loginom ещё перерисовывает схему, поэтому узел не запускался. Вызови dock_workspace_observe и повтори чтение с новым operation_id.",
   LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED: "Освобождение источника образца ещё не подтверждено. Повторите вызов для проверки. Не закрывайте браузер, не сохранив пакет.",
   LOGINOM_COPY_ROLLBACK_UNCONFIRMED: "Не удалось подтвердить удаление временного файла копии. Следующая операция записи снова проверит состояние файла.",
   LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED: "Исходный путь временного файла копии занят. Оба файла сохранены.",
