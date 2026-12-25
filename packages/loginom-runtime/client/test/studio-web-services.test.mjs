@@ -6,7 +6,7 @@ import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const op = findStudioOp('dock_web_services');
 
-async function run(fixture, command, options = {}) {
+async function run(fixture, command, options = {}, verifyOnly = false) {
   assert.ok(op, 'dock_web_services must be registered');
   const prepared = op.prepare({
     operation_id: 'web-services', document_id: 'doc-1', workflow_id: 'wf-1', command, ...options,
@@ -15,17 +15,20 @@ async function run(fixture, command, options = {}) {
   const page = {async evaluate(expression) {
     return structuredClone(await runInNewContext(expression, fixture.globals));
   }};
-  const outcome = await runInNewContext('async page => ' + op.browserCode(task))(page);
+  const code = verifyOnly ? op.verifyCode(task) : 'async page => ' + op.browserCode(task);
+  const outcome = structuredClone(await runInNewContext(code)(page));
   op.validateReceipt(prepared, outcome);
   return outcome;
 }
 
 test('Viewer gets a read receipt when the Web Services entry is hidden', async () => {
-  const result = await run(createStudioFixture({readOnly: true}), 'list');
+  const fixture = createStudioFixture({readOnly: true});
+  const result = await run(fixture, 'list');
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.web_services_available, false);
   assert.equal(result.output.package_saved, false);
   assert.equal(result.effect_possible, false);
+  assert.deepEqual(await run(fixture, 'list', {}, true), result);
 });
 
 const file = '/test-user/tmp-ws-run-пакет.lgp';
@@ -112,19 +115,37 @@ function message(f, value, actions) {
   return box;
 }
 
-function finishFixture(extra = [], prompt = `Завершить публикацию пакета «${data.Name}»?`) {
-  const f = registryFixture([data, ...extra]);
-  f.commands.btnFinish.click = () => message(f, prompt, {
-    yes: () => { f.events.push('yes'); f.roots.splice(f.roots.indexOf(f.selection.getSelection()[0]), 1); },
-    no: () => f.events.push('no'),
-  });
+function finishFixture(extra = [], prompt, target = data) {
+  const f = registryFixture([target, ...extra]);
+  enableFinish(f, prompt);
   return f;
 }
 
-test('finish uses exact file and normalized name/namespace, and keeps the neighbouring publication', async () => {
+function enableFinish(f, prompt) {
+  f.commands.btnFinish.click = () => {
+    const [target] = f.selection.getSelection();
+    return message(f, prompt ?? `Завершить публикацию пакета «${target.data.Name}»?`, {
+      yes: () => { f.events.push('yes'); f.roots.splice(f.roots.indexOf(target), 1); },
+      no: () => f.events.push('no'),
+    });
+  };
+}
+
+test('finish accepts the original stem of any hyphenated package name', async () => {
+  for (const [stem, name] of [['отчёт-день', 'отчёт_день'], ['sales-report', 'sales_report']]) {
+    const file_name = `/Temp/${stem}.lgp`;
+    const f = finishFixture([], undefined, {...data, FileName: file_name, Name: name});
+    const result = await run(f, 'finish', {file_name, name: stem, confirm: true});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.package_saved, false);
+    assert.deepEqual(f.events, ['yes']);
+  }
+});
+
+test('finish uses exact file, normalized name and literal custom namespace, and keeps the neighbouring publication', async () => {
   const f = finishFixture([{...data, FileName: '/Temp/neighbour.lgp', Name: 'neighbour'}]);
   const result = await run(f, 'finish', {file_name: file, name: 'tmp-ws-run-пакет',
-    namespace: 'urn:studio/tmp-ws-run-пакет', confirm: true});
+    namespace: data.Namespace, confirm: true});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.effect_possible, true);
   assert.equal(result.output.package_saved, false);
@@ -184,14 +205,16 @@ test('update rereads the selected publication without saving the package', async
   assert.deepEqual(f.events, ['update']);
 });
 
-function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false} = {}) {
-  const f = registryFixture(editing || duplicatePath ? [data] : [], packagePath);
-  const namespace = 'http://schemas.loginom.ru/integration';
+const namespace = 'http://schemas.loginom.ru/integration';
+
+function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false,
+  published = data, namespaceMode = 'package'} = {}) {
+  const f = registryFixture(editing || duplicatePath ? [published] : [], packagePath);
   const actions = (root, adding) => {
     const prefix = 'PublishedPackagesAddForm;';
-    let bound = adding ? null : file;
-    let mode = 'package';
-    let preview = adding ? '' : data.Namespace;
+    let bound = adding ? null : published.FileName;
+    let mode = adding ? 'package' : namespaceMode;
+    let preview = adding ? '' : published.Namespace;
     let mcp = false;
     const candidate = {get: key => ({FileName: bound, id: bound})[key]};
     f.addElement(root, 'div', {tid: prefix + 'cbxPackage', ext: {
@@ -257,6 +280,54 @@ function formFixture({editing = false, packagePath = file, warning = false, refu
   f.commands.btnEdit.click = () => makeForm(false);
   return f;
 }
+
+test('finish accepts a generated namespace alias for any hyphenated package', async () => {
+  for (const [command, options, stem, name, suffix, namespaceMode, event] of [
+    ['cancel_finish', {}, 'отчёт-день', 'отчёт_день', '', 'package', 'no'],
+    ['finish', {confirm: true}, 'sales-report', 'sales_report', '/1.0.0', 'package_version', 'yes'],
+  ]) {
+    const file_name = `/Temp/${stem}.lgp`;
+    const published = {...data, FileName: file_name, Name: name, Namespace: `${namespace}/${name}${suffix}`};
+    const f = formFixture({editing: true, published, namespaceMode});
+    enableFinish(f);
+    const result = await run(f, command, {file_name, name: stem, namespace: `${namespace}/${stem}${suffix}`, ...options});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.package_saved, false);
+    assert.deepEqual(f.events, ['close', event]);
+  }
+});
+
+test('finish and cancel_finish reject a nonliteral custom namespace, even with a generated-looking address', async () => {
+  for (const [command, options] of [['cancel_finish', {}], ['finish', {confirm: true}]]) {
+    for (const [base, events] of [['urn:demo', []], [namespace, ['close']]]) {
+      const published = {...data, Namespace: `${base}/tmp_ws_run_пакет`};
+      const f = formFixture({editing: true, published, namespaceMode: 'custom'});
+      enableFinish(f);
+      const result = await run(f, command, {file_name: file, namespace: `${base}/tmp-ws-run-пакет`, ...options});
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.error.code, 'PUBLICATION_IDENTITY_MISMATCH');
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual(f.events, events);
+      assert.equal(f.roots.length, 1);
+    }
+  }
+});
+
+test('finish rechecks the literal custom namespace after opening the confirmation', async () => {
+  const manual = 'urn:demo/tmp-ws-run-пакет';
+  const f = finishFixture([], undefined, {...data, Namespace: manual});
+  const openConfirmation = f.commands.btnFinish.click;
+  f.commands.btnFinish.click = () => {
+    openConfirmation();
+    f.roots[0].data.Namespace = 'urn:demo/tmp_ws_run_пакет';
+  };
+  const result = await run(f, 'finish', {file_name: file, namespace: manual, confirm: true});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'PUBLICATION_IDENTITY_MISMATCH');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(f.events, ['no']);
+  assert.equal(f.roots.length, 1);
+});
 
 test('add binds an open package, saves registry settings and acknowledges a no-method warning', async () => {
   const f = formFixture({warning: true});

@@ -16,7 +16,7 @@ const record = {type: 'object'};
 const identity = {document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, command};
 
 function normalizePublishedName(stem) {
-  return /^tmp-ws-[^-]+-.+/u.test(stem) ? stem.replaceAll('-', '_') : stem;
+  return stem.replaceAll('-', '_');
 }
 
 async function runWebServices(page, task, runtime, poll, _evaluate, receipt, browser, form, navigate, normalize) {

@@ -71,7 +71,8 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
     const available = !!toolbar && native(toolbar)?.isDisabled?.() !== true && native(toolbar)?.disabled !== true;
     if (!available) {
       if (command !== 'list') fail('WEB_SERVICES_UNAVAILABLE');
-      return {status: 'SUCCEEDED', output: {web_services_available: false}};
+      outcome = {status: 'SUCCEEDED', output: {web_services_available: false}};
+      return outcome;
     }
     need(clear() && !find('PublishedPackagesAddForm;cbxPackage'), 'Studio is busy before registry entry');
     const opened = new Map();
@@ -139,18 +140,18 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       };
     };
     const matches = (roots, file) => roots.filter(record => pathOf(record.data.FileName) === file);
-    const target = ({roots}, access = false) => {
+    const stem = request.file_name?.split('/').at(-1).slice(0, -4);
+    const expectedName = stem && normalizePublishedName(stem);
+    let expectedNamespace = request.namespace;
+    const target = ({roots}, access = false, namespace = expectedNamespace) => {
       const matchesPath = matches(roots, request.file_name);
       if (matchesPath.length !== 1) fail('PUBLICATION_TARGET_NOT_UNIQUE');
       const [record] = matchesPath;
       const row = record.data;
-      const stem = request.file_name.split('/').at(-1).slice(0, -4);
-      const expectedName = normalizePublishedName(stem);
-      const namespace = request.namespace?.split('/').map(part => part === stem ? expectedName : part).join('/');
       if ((stem !== expectedName && row.Name !== expectedName) ||
           (request.name !== undefined && request.name !== row.Name &&
             !(request.name === stem && row.Name === expectedName)) ||
-          (request.namespace !== undefined && row.Namespace !== request.namespace && row.Namespace !== namespace))
+          (namespace !== undefined && row.Namespace !== namespace))
         fail('PUBLICATION_IDENTITY_MISMATCH');
       if (access && row.IsFileAccess !== true) fail('PUBLICATION_FILE_NO_ACCESS');
       return record;
@@ -243,6 +244,37 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       }, label);
     };
     const output = {web_services_available: true};
+    const formContext = () => ({
+      ui, request, wait, clear, find, named, native, visible, point, click, fail, cleanups, button,
+      message, pathOf, read, registry, entry, withMenu, target, select, publication, matches, same, state,
+      normalizePublishedName, returnToRegistry: initial, resetEffect: () => { effectPossible = false; },
+    });
+
+    if (expectedNamespace !== undefined && stem !== expectedName) {
+      const candidates = matches(state.roots, request.file_name);
+      const row = candidates.length === 1 ? candidates[0].data : null;
+      if (row && row.Namespace !== expectedNamespace) {
+        const base = 'http://schemas.loginom.ru/integration/';
+        const original = base + stem;
+        const normalized = base + expectedName;
+        const stored = row.Namespace;
+        const version = '/' + row.Version;
+        const mode = expectedNamespace === original && stored === normalized ? 'package' :
+          row.Version && expectedNamespace === original + version && stored === normalized + version
+            ? 'package_version' : null;
+        if (!mode || pkg.ReadOnly !== false) fail('PUBLICATION_IDENTITY_MISMATCH');
+        // A custom address can look generated. Check Studio's mode before accepting an alias.
+        const {form} = await formAction({
+          ...formContext(),
+          request: {command: 'cancel_form', form: 'edit', file_name: request.file_name},
+          target: current => target(current, true, stored),
+        });
+        if (form.namespace_mode !== mode || form.namespace !== stored && form.namespace !== expectedNamespace)
+          fail('PUBLICATION_IDENTITY_MISMATCH');
+        expectedNamespace = stored;
+        state = await read();
+      }
+    }
 
     if (command === 'refresh') {
       click(button('btnRefresh'));
@@ -258,11 +290,7 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       }, 'publication expansion');
       output.publication = publication(target(state));
     } else if (command === 'add' || command === 'edit' || command === 'cancel_form') {
-      Object.assign(output, await formAction({
-        ui, request, wait, clear, find, named, native, visible, point, click, fail, cleanups, button,
-        message, pathOf, read, registry, entry, withMenu, target, select, publication, matches, same, state,
-        normalizePublishedName, returnToRegistry: initial, resetEffect: () => { effectPossible = false; },
-      }));
+      Object.assign(output, await formAction(formContext()));
     } else if (command === 'update_publication' || command === 'finish' || command === 'cancel_finish' ||
         command === 'navigate' || request.file_name) {
       const record = target(state, command !== 'list');
@@ -329,10 +357,10 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
     }
     if (!cleanupComplete) outcome = {...outcome, status: 'AMBIGUOUS', cleanupComplete: false,
       code: outcome.code ?? 'WEB_SERVICES_CLEANUP_UNCONFIRMED'};
-  }
-  if (outcome.cleanupComplete !== false) {
-    receipts?.clear();
-    receipts?.set(task.operationId, outcome);
+    if (outcome && outcome.cleanupComplete !== false) {
+      receipts?.clear();
+      receipts?.set(task.operationId, outcome);
+    }
   }
   return outcome;
 }
