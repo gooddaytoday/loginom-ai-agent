@@ -35,9 +35,9 @@ exports[`loginom-automation: catalog permissions and compatibility against the s
 exports[`loginom-dashboard: catalog permissions and compatibility against the shipped skill 1`] = `
 {
   "en": {
-    "can": "Create and edit drafts. Publish or delete a dashboard on your request.",
-    "cannot": "Grant access to dashboard tools or publish without your request.",
-    "compatibility": "Requires the Loginom dashboard tools.",
+    "can": "Read the data and build the page. The original package does not change.",
+    "cannot": "Publish a dashboard without your request.",
+    "compatibility": "Loginom packages, Excel and CSV.",
   },
   "frontmatter": [
     "name: loginom-dashboard",
@@ -47,9 +47,9 @@ exports[`loginom-dashboard: catalog permissions and compatibility against the sh
     "compatibility: Loginom AI Agent Desktop и standalone CLI с инструментами dashboard_draft, dashboard_publish и dashboard_delete.",
   ],
   "ru": {
-    "can": "Создать и изменить черновик. Опубликовать или удалить дашборд по вашей просьбе.",
-    "cannot": "Дать доступ к инструментам дашборда или опубликовать его без вашей просьбы.",
-    "compatibility": "Нужны инструменты для дашбордов Loginom.",
+    "can": "Прочитать данные и собрать страницу. Исходный пакет не меняется.",
+    "cannot": "Опубликовать дашборд без вашей просьбы.",
+    "compatibility": "Пакеты Loginom, Excel и CSV.",
   },
   "rules": [
     "2. Вызови \`dashboard_draft\`. Ошибки сборки, типов и самопроверки исправь сам и вызови снова.",

@@ -53,7 +53,7 @@ export type MessageRequest = {
   readonly shown: string
 }
 
-/** What a dashboard needs: its own instructions and the access to Loginom. */
+/** What a dashboard needs: its own skill gives no access to Loginom, so nothing could open a package or a file. */
 export const dashboardSkills = ["loginom-dashboard", "loginom-automation"] as const
 
 /** Sends a request from anywhere in the window, such as a page without a message field. */

@@ -12,7 +12,13 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { uuid } from "@opencode/util/uuid"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
 import { dashboardAction, improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
-import type { MessageRequest, PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
+import {
+  dashboardSkills,
+  type MessageRequest,
+  type PackageAction,
+  type PackageSelection,
+  type RemotePackageSelection,
+} from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
 import type { createMessageRequests } from "./message-request"
@@ -26,9 +32,6 @@ const packageFile = {
 const legacyCatalogActions = ["composerImprove"] as const
 
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
-
-// The dashboard skill alone gives no access to Loginom, so the package would have nothing to open it.
-const dashboardSkills = [dashboardAction.id, "loginom-automation"]
 
 /** The request a package button sends at once. «Улучшить» has none: its text waits for the person's own words. */
 export function packageRequest(ctx: Context, action: string, entry: RemotePackageSelection): MessageRequest | undefined {
