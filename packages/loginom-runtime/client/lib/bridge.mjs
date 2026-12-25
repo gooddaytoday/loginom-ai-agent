@@ -877,6 +877,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                   unsavedDraft: !persisted, tabTid: switchFrom.workflow_ref?.tab_tid, loginomUrl: config.loginomUrl,
                   loginomBuild: session.metadata.targetIdentity?.loginom_build ?? switchFrom.target?.loginom_build, dryRun};
               };
+              // Loginom calls a renamed or copied package modified as soon as it opens for writing. Where the agent may
+              // not edit, that is nothing to lose if this conversation opened the file itself (bornModified, below) and
+              // the person has not touched the window since.
+              let untouched = false;
+              const nothingToLose = async () => openedPackage?.bornModified !== undefined
+                && openedPackage.path === switchFrom.package_ref?.path && openedPackage.documentID === switchFrom.document_id
+                && await personTouched?.(openedPackage.bornModified) === false;
               // prepare() drops readiness and an agent copy is created before it: prove the current package closable
               // first, so a refused switch leaves no copy bound to this conversation (live j08) and the package that
               // still has to be saved stays prepared.
@@ -893,6 +900,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                   package_path: checkOptions.packagePath, reason: checked.reason});
                 if (['WOULD_CLOSE', 'NOTHING_OPEN'].includes(checked.reason)) return null;
                 const unsaved = checked.reason === 'UNSAVED_CHANGES';
+                const foreign = unsaved && !!copies && !await packageEditAccess(session.metadata.workspacePreparation?.state);
+                if (foreign && (untouched = await nothingToLose())) return null;
                 // Without a copy, only unsaved changes need the package kept prepared; prepare() reports the rest.
                 if (!copyForEdit && !unsaved) return null;
                 const noCopy = copyForEdit ? ' No agent copy was created.' : '';
@@ -902,9 +911,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                   previous_package: {path: checkOptions.packagePath, closed: false},
                   message: unsaved
                     ? 'Only one package is open at a time, and the open package ' + (checkOptions.packagePath ?? '(unsaved draft)')
-                      + ' has unsaved changes. Save them with dock_action_run package.save_checkpoint'
-                      + (checkOptions.packagePath ? ' to its path' : ' to a path in the user folder')
-                      + ', or ask the user to close it in the Loginom window without saving; then call dock_prepare again.' + noCopy
+                      + ' has unsaved changes. ' + (foreign ? 'It is not the agent copy, so you cannot save it: ask the user to save or close it in the Loginom window'
+                        : 'Save them with dock_action_run package.save_checkpoint'
+                          + (checkOptions.packagePath ? ' to its path' : ' to a path in the user folder')
+                          + ', or ask the user to close it in the Loginom window without saving') + '; then call dock_prepare again.' + noCopy
                     : 'Only one package is open at a time, and the open package cannot be closed safely now (' + checked.reason
                       + '). Finish its open dialog or running work, then call dock_prepare again.' + noCopy};
                 return {isError: true, content: [{type: 'text', text: JSON.stringify(refusal)}]};
@@ -925,6 +935,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const response = await browser.callTool({name: 'browser_run_code_unsafe',
                     arguments: {code: makePackageSwitchCloseCode(closeOptions)}}, undefined, {timeout: 30000});
                   closed = parsePackageSwitchCloseResult(response, closeOptions);
+                  if (closed.reason === 'UNSAVED_CHANGES' && untouched && await nothingToLose()) {
+                    await copyStorage.close(currentPath, true);
+                    closed = {closed: true, reason: null, effect_possible: true};
+                  }
                 } catch { closed = {closed: false, reason: 'SWITCH_CLOSE_UNCONFIRMED', effect_possible: true}; }
                 await recordExecution({phase: 'package_switch_close', operation_id: options.operationId,
                   package_path: currentPath, unsaved_draft: !persisted, closed: closed.closed, reason: closed.reason ?? null,
@@ -995,6 +1009,11 @@ export async function createBridge(config, session, { browserTransport: managedB
               const recoverInterruptedRead = userProfile && managedBrowserTransport && readOnly && !copyAction
                 && preparationRequest.intent === 'open_package' && !actionRuntime.hasUnsettledWork()
                 && !clipboardUncertain && heldLeases.size === 0;
+              // A package that is open in the window already can hold the person's edits: only a file that was not open
+              // before, in a window nobody touched meanwhile, was opened by this preparation.
+              const openingPath = copies && preparationRequest.intent === 'open_package' ? preparationRequest.package_path : null;
+              const openingSince = Date.now();
+              const wasClosed = openingPath && await copyStorage.workspace(openingPath).then(open => open === null, () => false);
               const state = await prepareWorkspaceSession({ metadata: session.metadata,
               request: preparationRequest, signal: extra.signal, redactor,
               assertAllowed() {
@@ -1072,6 +1091,11 @@ export async function createBridge(config, session, { browserTransport: managedB
                 const path = preparationRequest.package_path;
                 openedPackage = preparationRequest.intent === 'open_package' && state.package_ref?.persisted === true
                   && path && state.package_ref.path === path ? { documentID: state.document_id, workflowID: state.workflow_ref.workflow_id, path } : null;
+                if (openedPackage && wasClosed && path === openingPath
+                    && await copyStorage.workspace(path).then(open => open?.modified === true, () => false)
+                    && !await packageEditAccess(session.metadata.workspacePreparation?.state)
+                    && await personTouched?.(openingSince) === false)
+                  openedPackage.bornModified = openingSince;
               }
               if(state.status==='READY'&&preparationRequest.intent==='new_draft'&&state.created_draft===true
                 &&state.package_ref?.persisted===false&&state.package_ref.path===null)
