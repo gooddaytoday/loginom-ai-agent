@@ -25,7 +25,8 @@ type HistoryWorkflow = Omit<Workflow, "nodes" | "submodels"> & {
 type Source = {
   path: string
   bytes: Uint8Array
-  settings: (guid: string) => HistorySettings | undefined
+  // `owner` is the submodel or module that holds the node: the scenario variables share one GUID in all of them.
+  settings: (guid: string, owner: string) => HistorySettings | undefined
 }
 
 async function historySchema(source: Source, rowSettings: boolean) {
@@ -34,7 +35,7 @@ async function historySchema(source: Source, rowSettings: boolean) {
   const workflow = (entry: Workflow): HistoryWorkflow => ({
     ...entry,
     nodes: entry.nodes.map(({ guid, label, type, position, ports, boundary_role }) => {
-      const settings = guid ? source.settings(guid) : undefined
+      const settings = guid ? source.settings(guid, entry.key.at(-1)!) : undefined
 
       return {
         guid,

@@ -7,7 +7,7 @@ import { PackageReview, PackageRun, type PackageReviewSchemas } from "./package-
 import { projectVerifiedSavePair } from "./package-review-schema"
 import { Option, Schema } from "effect"
 
-type Graph = Awaited<ReturnType<typeof import("./package-docs/extract-bytes").reviewGraph>>
+type Graph = Awaited<ReturnType<typeof import("./package-docs/extract-bytes").reviewGraphs>>[number]
 type ReviewNode = NonNullable<ReturnType<Graph["nodes"]["get"]>>
 type SavedLink = NonNullable<ReturnType<Graph["links"]["get"]>>
 type HistoryNode = PackageReviewSchemas["before"]["nodes"][number]
@@ -68,13 +68,10 @@ export async function projectPackageReview(value: unknown, includeEmpty = false)
   const data = Option.getOrUndefined(review(value))
 
   if (!data) return
-  const { reviewGraph } = await import("./package-docs/extract-bytes")
+  const { repeatedNodeKey, reviewGraphs } = await import("./package-docs/extract-bytes")
   const original = Buffer.from(data.original, "base64")
   const copy = Buffer.from(data.copy, "base64")
-  const [before, after] = await Promise.all([
-    reviewGraph(original),
-    reviewGraph(copy),
-  ]).catch(() => [])
+  const [before, after] = await reviewGraphs([original, copy]).catch(() => [])
 
   if (!before || !after) return
   const edits: Edit[] = []
@@ -150,17 +147,17 @@ export async function projectPackageReview(value: unknown, includeEmpty = false)
     original: {
       path: data.originalPath,
       bytes: original,
-      settings: (guid) => {
-        const node = before.nodes.get(guid)
+      settings: (guid, owner) => {
+        const node = before.nodes.get(guid) ?? before.nodes.get(repeatedNodeKey(guid, owner))
         if (node) return historyNode(node)
       },
     },
     copy: {
       path: data.copyPath,
       bytes: copy,
-      settings: (guid) => {
-        const node = after.nodes.get(guid)
-        if (node) return historyNode(node, before.nodes.get(guid))
+      settings: (guid, owner) => {
+        const node = after.nodes.get(guid) ?? after.nodes.get(repeatedNodeKey(guid, owner))
+        if (node) return historyNode(node, before.nodes.get(node.guid))
       },
     },
   })

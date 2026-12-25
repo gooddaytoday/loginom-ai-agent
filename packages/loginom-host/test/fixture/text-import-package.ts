@@ -1,16 +1,21 @@
 import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
 
-export async function savedPackageWithNodes(nodes: string) {
+export function savedPackageWithNodes(nodes: string) {
+  return savedPackage(`<WorkFlow><Nodes>${nodes}</Nodes></WorkFlow>`)
+}
+
+export async function savedPackage(...workflows: string[]) {
   const zip = new ZipWriter(new Uint8ArrayWriter())
   await zip.add("PackageInfo.xml", new TextReader('<PackageInfo Name="Fixture"/>'), { useWebWorkers: false })
-  await zip.add(
-    "Unit_0/Unit.xml",
-    new TextReader(`
+  for (const [index, workflow] of workflows.entries())
+    await zip.add(
+      `Unit_${index}/Unit.xml`,
+      new TextReader(`
     <Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-      <WorkFlow><Nodes>${nodes}</Nodes></WorkFlow>
+      ${workflow}
     </Unit>
   `),
-    { useWebWorkers: false },
-  )
+      { useWebWorkers: false },
+    )
   return zip.close()
 }
