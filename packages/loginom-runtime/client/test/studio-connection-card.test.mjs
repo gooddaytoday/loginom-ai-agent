@@ -1742,6 +1742,10 @@ test('reads and failures discard native secrets, and activation cannot contact a
   assert.equal(read.status,'SUCCEEDED',JSON.stringify(read));
   assert.equal(read.output.database,undefined);
   assert.ok(!JSON.stringify(read).includes(secret));
+  const warehouse = fixture({initial:[{id:restId,IconCls:'bg-vendor-icon-fbddwconnection',label:'Warehouse'}]});
+  const warehouseRead = await warehouse.run({action:'read',connection_id:restId});
+  assert.equal(warehouseRead.status,'SUCCEEDED',JSON.stringify(warehouseRead));
+  assert.equal(warehouseRead.output.provider,'warehouse');
   const remote=await f.run({action:'set_active',connection_id:restId,active:true,operation_id:'activation'});
   assert.equal(remote.error.code,'CONNECTION_EXTERNAL_ACTIVATION');
   assert.deepEqual(f.gestures,[]);
