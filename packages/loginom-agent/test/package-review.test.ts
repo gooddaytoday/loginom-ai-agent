@@ -12,6 +12,7 @@ import {
   readPackageFixRecord,
   readPackageReviewPlan,
   readPackageReviewReport,
+  tidySchemeFindingId,
   validateFixReport,
   validateReviewFindings,
 } from "../src/package-review-contract"
@@ -128,6 +129,38 @@ describe("package review report and plan", () => {
     )
     for (const empty of [{ ...finding, approaches: [] }, { ...note, approaches: [] }])
       expect(validateReviewFindings({ ...report, findings: [empty] })).toContain("requires at least one approach")
+  })
+
+  test("the offer to tidy the diagram is one ordinary note, so an earlier version reads it", () => {
+    const tidy = {
+      id: "tidy-scheme",
+      category: "readability",
+      kind: "note",
+      group: "reading",
+      severity: "low",
+      title: "Навести порядок в схеме",
+      evidence: "2 узла: «Узел14» → «Выручка по филиалам», «Фильтр 1» → «Продажи за март».",
+      nodes: [{ label: "Узел14" }, { label: "Фильтр 1" }],
+      approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
+    } satisfies typeof PackageReviewFinding.Type
+    const validate = (...findings: (typeof PackageReviewFinding.Type)[]) => validateReviewFindings({ ...report, findings })
+    const [names] = tidy.approaches
+
+    expect(tidySchemeFindingId).toBe("tidy-scheme")
+    expect(readPackageReviewReport({ ...report, findings: [tidy] })).toEqual({ ...report, findings: [tidy] })
+    expect(validate(tidy)).toBeUndefined()
+    expect(validate(finding, tidy)).toBeUndefined()
+    expect(validate(tidy, tidy)).toContain("Duplicate finding ID: tidy-scheme")
+    for (const wrong of [
+      { ...tidy, kind: "fix" as const },
+      { ...tidy, kind: undefined },
+      { ...tidy, category: "structure" as const },
+      { ...tidy, group: "future" as const },
+      { ...tidy, group: undefined },
+      { ...tidy, approaches: [names, { ...names, id: "layout" }] },
+      { ...tidy, approaches: [{ ...names, keep: true }] },
+    ])
+      expect(validate(wrong as typeof tidy)).toStartWith("Finding tidy-scheme is the offer to tidy the diagram")
   })
 
   test("a fix report names every sent finding once and proves what it calls fixed", () => {
