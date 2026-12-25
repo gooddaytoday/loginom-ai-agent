@@ -290,6 +290,15 @@ test("a line follows the dates, breaks at a missing value and keeps the distance
   expect(said(charts[0])).toEqual(["01.01.2025 — 100", "31.01.2025 — 0"])
 })
 
+test("an axis names the months that a package keeps as text, and only when every value is one", async () => {
+  const months = pairs([["2026-01", "1"], ["2026-02", "2"]], "string")
+  const page = render({ ...chart({ kind: "line" }), table: { source: "t" } }, [months])
+  expect((await texts(page.html, ".x")).sort()).toEqual(["фев 2026", "янв 2026"])
+  expect(await texts(page.html, "tbody td:first-child")).toContain("2026-01")
+  const codes = pairs([["2026-01", "1"], ["2026-13", "2"]], "string")
+  expect((await texts(render(chart(), [codes]).html, ".bars dt")).sort()).toEqual(["2026-01", "2026-13"])
+})
+
 test("only an axis shortens dates to months and years", async () => {
   const at = (text: string) => `${text}T00:00:00.000`
   const months = pairs(
