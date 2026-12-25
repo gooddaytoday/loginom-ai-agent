@@ -35,6 +35,13 @@ test('a caption-only rename needs no card of its type, any other change of the n
  }
 });
 
+test('a caption with a forbidden character is refused by a text that names those characters',()=>{
+ const {inputSchema}=userNodeTool(nodeApiTools.find(tool=>tool.name==='dock_node_apply'));
+ for(const character of [';','|','<','>','"',"'",'\\'])
+  assert.throws(()=>validateActionParameters(inputSchema.properties.target.properties.label,'Крупные'+character+' сверху','parameters.target.label'),
+   /parameters\.target\.label: string does not match the required pattern\..*No ; \| < >, single\/double quotes, backslash/);
+});
+
 // Types whose own rules refuse empty parameters: any other change still has to satisfy them.
 const strict=['transform.calculator','transform.reform_columns','transform.union_data','imports.text','imports.excel','integration.soap_request',
  'control.loop','control.condition','control.supernode_output','variables.user','preprocessing.binning','preprocessing.coarse_classes',
