@@ -181,6 +181,36 @@
 
 На `6afe99a8e8` код [читает `row.IconCls`][prIcon]. [Определение типа][prMatcher] на значениях из E51 и A16 по-прежнему даёт `other` для реальной карточки и `xsd` для тестовой. Проверки [при создании][prCreate] и [при повторном чтении][prRead] требуют `xsd`. Из-за этого создание может не пройти проверку. Результата запуска агента на этой версии нет.
 
+### Поддержка `dock_connection_xsd` (PR #2104) и парковка PR #2105
+
+- **Влито — PR `#2104` (`de1eb85406`, `LAB-6086`, живая QA #9 `LAB-7534` на `43473b1e47`, Studio 7.4.2 Enterprise, `runner-6`):** инструмент `dock_connection_xsd` (`connection.xsd`, [справочник](../../../../packages/product/skills/loginom-automation/references/studio/connections-xsd.md)) подтверждён вживую в Контуре A (`31` проверка реального обработчика, `LAB-6555 №1/№55/№66` при `getNode=null`, `XSD-166` `%PackageFilePath%/third.xsd` и повторный `edit`, `save + reopen` на одноразовой копии) и в Контуре B (`3/3` основных + `1/1` дополнительный режим, `LGP_UNCHANGED=PASS`, `Save=0`, `Save As=0`, `Wizard=0`, `DEFECT_DATA_LOSS=0`). Переведены в `Подтверждено` `41` строка мастера и жизненного цикла карточки (`XSD-06`, `XSD-21`, `XSD-23–26`, `XSD-28`, `XSD-31–33`, `XSD-37`, `XSD-39`, `XSD-48`, `XSD-50`, `XSD-55`, `XSD-57–62`, `XSD-70–75`, `XSD-77–78`, `XSD-108–110`, `XSD-158–159`, `XSD-161`, `XSD-166`, `XSD-175`, `XSD-177`, `XSD-197`, `XSD-248–249`).
+- **Ограничения `PR #2104`:** пакет не сохраняется (`package_saved: false`); `URL`/UNC отклоняются (`XSD_EXTERNAL_PATH_BLOCKED`); дубликаты отклоняются (`XSD_DUPLICATE_PATH`); открытие активной карточки требует `allow_deactivate: true` (`XSD_ACTIVE_DEACTIVATE_REQUIRED`); удаление карточки со ссылками блокируется (`CONNECTION_HAS_CONSUMERS` / `CONNECTION_CONSUMERS_UNVERIFIABLE`); `reset_labels` в списке и `refresh_title` в мастере различаются режимом метки.
+- **Финально припарковано — PR `#2105` (`xsd-scenario-ops`, `LAB-6087`, `e0cfb7b74a`, решение владельца `studio-pr2105-owner-park-final`, `f8bda26a`):** оставлен в `blocked` без слияния и без `Ц17` после `Ц16/16`. В `QA #9` (`LAB-7672`) прошли `A1–A9` (`XSD-79`, `XSD-82/83`, `XSD-93–97`, `XSD-89`, `XSD-98–104`, `XSD-214–216`, `XSD-220–222`), а в `QA #9b` (`LAB-7676`, `LGP_UNCHANGED=PASS`, `Save=0`, `DEFECT_DATA_LOSS=0`) остались `4` расхождения: отмена удаления производного узла (`A10 / XSD-223` → `AMBIGUOUS / XSD_SCENARIO_UNCONFIRMED`), сдвиг `X: 160 → 88` после `Save + Reopen` из-за `graph.moveCells(+72, 0)` в `add_derived` (`A11 / XSD-107`, стабильно `(88, 80)` на втором сохранении), пропуск вызова `link_xsd` моделью в `B1` и `NOT_APPLIED / XSD_SCENARIO_UNCONFIRMED` при перенацеливании в `B4` (`XSD-214–216`). Ни одна строка сценария из PR `#2105` в этой карте не переведена в `П` или `К` (сохранены только исходные базовые оценки).
+
+## Паспорт DOM / ExtJS
+
+### Конфигурация стенда и политики
+
+Проверено на общем постоянном стенде Loginom Studio Enterprise 7.4.2 (`ru_RU`, `PackagePoolSize=0`, `127.0.0.1:18500`) с личной папкой хранилища `qa-r6`, без изменения общесерверных настроек и политик. Сборка Linux CLI `0.0.0-dev-202612241348` (`43473b1e47`, `sourceDirty=false`, `LAB-7534`). Для `XSD-166` и относительных путей требуется сохранённый пакет с пикером в каталоге пакета (`Controller.FFilePath`).
+
+### Контролы и селекторы
+
+| Область / диалог | Контрол / назначение | data-tid / ExtJS-класс | Механика чтения и изменения |
+| --- | --- | --- | --- |
+| Список подключений | Кнопка открытия дерева и карточка XSD | `MF;cntMain;tlbMainToolbar;btnNavigator`, класс иконки `bg-vendor-icon-xsdfilesconnection` | Список читается по `record.data.IconCls`; длинные списки прокручиваются через `BufferedRenderer.scrollTo` при `getNode=null` (`LAB-6555`) |
+| Панель списка | Кнопки управления и пакетного режима | `btnConfigConnection`, `btnTestConnection`, `btnDeleteConnection`, `btnToggleGenerateTitleMode`, `mniAutogenerateSelectedTitles` | Выбор по точному GUID (или метке); `reset_labels` в списке сбрасывает метки в автоматический режим (`1–20` карточек) |
+| Мастер `ConnectionsViewWizard` | Режим метки, метка, сброс, комментарий | `ConnectionsViewWizard`, `cbxConnectionTitleMode`, `fldLabel;trg_trgReturnDefaultConnectionTitle` | Режим `auto` / `custom`; `refresh_title` сохраняет `custom`; пустая метка требует `allow_empty_title: true`; комментарий очищается пустой строкой |
+| Таблица файлов мастера | Список путей и действия со строками | `grdXsdFiles`, `grdXsdFiles;tbl`, `colFileName`, `colRemoveFile`, `btnAdd`, `btnEdit`, `btnUp`, `btnDown` | Порядок меняется только кнопками «Вверх» / «Вниз»; перетаскивание строк не фиксирует порядок после «Готово» |
+| Выбор файла | Тип пути, фильтр, ввод имени | `WizardModelConnectionForm`, `cbbPathKind`, `cbxFileType`, `edtFileName`, `edtAdjustedFileName`, `trg_picker`, `btnOpen`, `btnCancel` | В несохранённом черновике `cbbPathKind` может быть недоступен; для `%PackageFilePath%` нужен относительный режим и каталог пакета |
+| Завершение мастера | Применить, подключить, закрыть | `btnDone`, `btnConnect`, `btnClose`, `btnExecute` | `btnDone` применяет без сохранения пакета; `btnConnect` активирует конфигурацию; `btnClose` проверяет диалог отказа и откат |
+
+### Опасные механики
+
+- **Виртуализация списка (`LAB-6555`):** при 68 карточках в окне 1440×900 строки №55/№66 отсутствуют в DOM (`getNode=null`); `BufferedRenderer.scrollTo` может выйти без колбэка, а `trial: true` внутри Playwright ловит открепление DOM-узла (`element was detached from the DOM`). В `PR #2104` применены cooldown 1000 мс на прокрутку и ограничение `trial: true` с повторным разрешением селектора строго до `arm` / `effect = true`.
+- **Потеря порядка после drag-and-drop (`XSD-52–54`, `XSD-118–121`):** перетаскивание строк в `grdXsdFiles` меняет только экранный порядок; `dock_connection_xsd` использует исключительно кнопки `btnUp` / `btnDown`.
+- **Учётные выражения в путях (`XSD-166`):** при старте пикера в родительском каталоге вместо каталога пакета выражение `%PackageFilePath%/file.xsd` получает лишний префикс; обработчик отклоняет такой превью с `XSD_EXPRESSION_UNAVAILABLE`.
+- **Подтверждение удаления и активные карточки:** открытие активной карточки без `allow_deactivate: true` запрещено (`XSD_ACTIVE_DEACTIVATE_REQUIRED`); удаление карточки со ссылками блокируется (`CONNECTION_HAS_CONSUMERS` / `CONNECTION_CONSUMERS_UNVERIFIABLE`). Пакет никогда не сохраняется неявно (`package_saved: false`).
+
 ## Связь с исходными запросами
 
 - [CONN-11][conn] сохраняет исходный объём — создать набор из одного готового файла в пустом модуле и успешно проверить его. В [реестре семейств][families] зафиксировано одно наблюдение полного теста XSD в Studio. [W1-09c][plan] описывает план поставки. Статус и приоритет в [индексе][index] сохранены.
