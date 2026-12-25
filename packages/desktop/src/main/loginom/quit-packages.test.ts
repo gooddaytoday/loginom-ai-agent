@@ -234,8 +234,8 @@ test.each([
   const allow = await confirmPackageQuit({
     rpc: {
       call: async (request) => {
-        // An unknown state is read again for a moment.
-        if (request.method !== "active" || requests.at(-1) !== "active") requests.push(request.method)
+        // Only an unknown state is read again for a moment.
+        if (row.modified !== null || requests.at(-1) !== "active") requests.push(request.method)
 
         if (request.method === "active") return { output: [conversation(row.modified)] }
         if (request.method === "prepareQuit") return { output: true }
