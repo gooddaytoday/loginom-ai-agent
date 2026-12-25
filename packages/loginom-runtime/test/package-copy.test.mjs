@@ -704,6 +704,18 @@ test('a busy original reports the lock and still permits an independent version'
   assert.equal((await server.execute('save-version')).path, firstVersion);
 });
 
+test('a copy of a second package names the copy this conversation already works on', async t => {
+  const {files, copy, server} = await fixture(t);
+  files.set('/user/Склад.lgp', 'another package');
+  const before = [...files.keys()];
+  await assert.rejects(server.execute('begin', {originalPath:'/user/Склад.lgp'}), error => {
+    assert.equal(error.code, 'not_applied');
+    assert.ok(error.message.includes(copy) && error.message.includes('dock_prepare(intent:"open_package"'), error.message);
+    return true;
+  });
+  assert.deepEqual([...files.keys()], before);
+});
+
 test('an original locked by another session still gets a new agent copy', async t => {
   const {files, server} = await fixture(t, {start:false});
   files.set('/user/.Продажи.lgp.lck', 'existing lock');
