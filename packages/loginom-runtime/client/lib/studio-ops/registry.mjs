@@ -25,6 +25,7 @@ import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {connectionCardOp} from './connection-card.mjs';
 import {connectionManageOp} from './connection-manage.mjs';
 import {connectionUiOp} from './connection-ui.mjs';
+import {connectionSelectionOp} from './connection-selection.mjs';
 import {connectionSqliteOp} from './connection-sqlite-ops.mjs';
 import {connectionSqliteManageOp} from './connection-sqlite-manage.mjs';
 import {connectionPostgresOp} from './connection-postgres.mjs';
@@ -144,6 +145,7 @@ export const STUDIO_OPS = Object.freeze([
   scenarioExecutionOp,
   connectionManageOp,
   connectionUiOp,
+  connectionSelectionOp,
   connectionSqliteManageOp,
   visualizerTableOp,
   connectionPostgresOp,
