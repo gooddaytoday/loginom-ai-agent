@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { validateActionParameters } from '../lib/action-catalog.mjs';
 import { createActionRuntime } from '../lib/executor.mjs';
 import { findStudioOp } from '../lib/studio-ops/registry.mjs';
+import { USER_PREVIEW_WIRE_BUDGET } from '../lib/user-preview-budget.mjs';
 import { createStudioFixture } from './support/studio-fixture.mjs';
 
 const opName = 'dock_web_services_modes';
@@ -18,18 +19,32 @@ function setup(options) {
   const ui = createStudioFixture(options);
   const { addElement, document, components, controller, prepReceipt } = ui;
   const model = controller.FController;
-  const graphRoot = addElement(document.body, 'div', { tid: 'MF;TF-1;ModelForm;cmpDiagram' });
-  graphRoot.rect = { x: 200, y: 120, width: 640, height: 480 };
+  const loadingMasks = new Map();
+  const modelForm = addElement(document.body, 'div', { tid: 'MF;TF-1;ModelForm' });
+  modelForm.rect = { x: 200, y: 120, width: 640, height: 480 };
+  const graphRoot = addElement(modelForm, 'div', { tid: 'MF;TF-1;ModelForm;cmpDiagram' });
+  graphRoot.rect = { ...modelForm.rect };
+  if (options?.canvasLoadingPolls) {
+    modelForm.setAttribute('class', 'bg-mask-message');
+    loadingMasks.set(modelForm, options.canvasLoadingPolls);
+    const elementFromPoint = document.elementFromPoint.bind(document);
+    document.elementFromPoint = (x, y) => modelForm.matches('.bg-mask-message') ? modelForm : elementFromPoint(x, y);
+  }
   const cell = {};
   const node = { data: {}, FGuid: 'model-1', FCell: cell, FIconCls: 'bg-vendor-icon-modelvariables', FPorts: [] };
   const body = addElement(graphRoot, 'div', { tid: 'MF;TF-1;Graph;Переменные_сценария' });
   body.rect = { x: 400, y: 260, width: 80, height: 40 };
   const shapes = new Map([[cell, body]]);
+  if (options?.nodeControls) {
+    const controls = addElement(graphRoot, 'div', { tid: body.getAttribute('data-tid') + ';NodesControls' });
+    controls.rect = { x: 430, y: 270, width: 20, height: 20 };
+    shapes.set({ parent: cell }, controls);
+  }
   const graph = {
     container: graphRoot,
     view: { getState: vertex => ({ shape: { node: shapes.get(vertex) } }) },
     getSelectionCells: () => [cell],
-    getCellAt: (x, y) => [...shapes].find(([, el]) => {
+    getCellAt: (x, y) => [...shapes].findLast(([, el]) => {
       const box = el.rect;
       return x + graphRoot.rect.x >= box.x && x + graphRoot.rect.x < box.x + box.width &&
         y + graphRoot.rect.y >= box.y && y + graphRoot.rect.y < box.y + box.height;
@@ -54,10 +69,16 @@ function setup(options) {
     events.push('open_batch');
     const form = modal(batchForm);
     const draft = { ...batch };
-    field(form, batchForm + ';chbRunBatchMode', () => draft.run_batch_mode, value => { draft.run_batch_mode = value; });
-    field(form, batchForm + ';chbTeachBatchMode', () => draft.teach_batch_mode, value => { draft.teach_batch_mode = value; });
+    let remainingPolls = options?.batchLoadingPolls ?? 0;
+    let ready;
+    field(form, batchForm + ';chbRunBatchMode', () => {
+      ready = remainingPolls-- <= 0;
+      return ready && draft.run_batch_mode;
+    }, value => { draft.run_batch_mode = value; });
+    field(form, batchForm + ';chbTeachBatchMode', () => ready && draft.teach_batch_mode,
+      value => { draft.teach_batch_mode = value; });
     for (const [mode, tid] of Object.entries(ownModes)) {
-      field(form, batchForm + ';' + tid, () => draft.own_mode === mode, () => { draft.own_mode = mode; });
+      field(form, batchForm + ';' + tid, () => ready && draft.own_mode === mode, () => { draft.own_mode = mode; });
     }
     button(form, batchForm + ';btnApply', () => {
       events.push('apply_batch');
@@ -145,17 +166,22 @@ function setup(options) {
   const openPreview = ({ port, portName, requestId, pathRows }) => {
     events.push('open_' + portName);
     const window = modal(previewTid);
+    const previewForm = addElement(window, 'div', { tid: previewTid + ';PreviewForm' });
+    previewForm.rect = { x: 250, y: 120, width: 640, height: 400 };
+    if (portName === 'session' && options?.sessionLoadingPolls) {
+      previewForm.setAttribute('class', 'bg-preview-form bg-mask-message');
+      loadingMasks.set(previewForm, options.sessionLoadingPolls);
+    }
     const rowData = [
       { Index: portName === 'common' ? 11 : 2, Name: 'RequestId', ValueVariant: requestId },
       ...pathRows,
     ];
     const records = rowData.map(row => ({ data: { DataType: 5, Description: '', DisplayName: row.Name, ...row } }));
     const store = ui.makeStore(records);
-    addElement(window, 'div', {
+    const form = addElement(previewForm, 'div', {
       tid: previewTid + ';PreviewForm;VariablesForm',
       ext: { Controller: { FModelNode: node.data, FVariablesStore: store } },
     });
-    const form = window.children[0];
     addElement(form, 'div', {
       tid: previewTid + ';PreviewForm;VariablesForm;grdValuePreview',
       ext: { getStore: () => store },
@@ -174,7 +200,18 @@ function setup(options) {
   const page = {
     ...ui.page,
     async evaluate(code) {
-      return structuredClone(await runInNewContext(code, { ...ui.globals, setTimeout }));
+      const waitForPoll = (callback, ms) => setTimeout(() => {
+        for (const [mask, polls] of loadingMasks) {
+          if (polls > 1) {
+            loadingMasks.set(mask, polls - 1);
+          } else {
+            mask.setAttribute('class', '');
+            loadingMasks.delete(mask);
+          }
+        }
+        callback();
+      }, ms);
+      return structuredClone(await runInNewContext(code, { ...ui.globals, setTimeout: waitForPoll }));
     },
     mouse: {
       async click(x, y, { button: mouseButton }) {
@@ -201,7 +238,7 @@ function setup(options) {
     const task = op.prepare(request, ui.workspaceContext);
     const receipt = await runInNewContext(op.browserCode({
       ...task.browserTask, operationId, deadline: Date.now() + 2_000,
-    }), { page, TextEncoder });
+    }), { page });
     if (receipt.status === 'SUCCEEDED') validateActionParameters(op.action.output_schema, receipt.output);
     assert.equal(receipt.output.package_saved, false);
     op.validateReceipt(task, receipt);
@@ -218,6 +255,24 @@ test('reads the two batch flags and the original own mode through Dock', async (
   assert.equal(result.output.teach_batch_mode, true);
   assert.equal(result.output.own_mode, 'command_line');
   assert.deepEqual(ui.events, ['open_batch', 'cancel_batch']);
+});
+
+test('waits for loaded batch modes on read, before editing and after reopening', async () => {
+  const ui = setup({ batchLoadingPolls: 2 });
+  const input = { node_id: 'model-1' };
+  const read = await ui.run('batch_modes_read', input);
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read.error));
+  assert.equal(read.output.run_batch_mode, true);
+  assert.equal(read.output.teach_batch_mode, true);
+  assert.equal(read.output.own_mode, 'command_line');
+
+  const set = await ui.run('batch_modes_set', { ...input, run_batch_mode: false, own_mode: 'always_teach' });
+  assert.equal(set.status, 'SUCCEEDED', JSON.stringify(set.error));
+  assert.equal(set.output.run_batch_mode, false);
+  assert.equal(set.output.teach_batch_mode, true);
+  assert.equal(set.output.own_mode, 'always_teach');
+  assert.equal(set.output.verified_reopen, true);
+  assert.deepEqual(ui.events, ['open_batch', 'cancel_batch', 'open_batch', 'apply_batch', 'open_batch', 'cancel_batch']);
 });
 
 test('sets each batch flag independently, reads all own modes and verifies cancel', async () => {
@@ -279,6 +334,23 @@ test('reads RequestId on both named outputs of the prepared read-only workflow',
   assert.deepEqual(ui.events, ['open_common', 'close_common', 'open_session', 'close_session']);
 });
 
+test('reads RequestId without TextEncoder and enforces the UTF-8 preview budget', async () => {
+  const ui = setup();
+  const input = { port: 'session' };
+  ui.ports[1].requestId = 'éЖ😀';
+  const receipt = await ui.run('read_request_id', input);
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+  assert.equal(receipt.output.previews[0].request_id, 'éЖ😀');
+
+  // The result includes RequestId twice, with four UTF-8 bytes per emoji.
+  ui.ports[1].requestId = '😀'.repeat(Math.ceil(USER_PREVIEW_WIRE_BUDGET / 8));
+  const oversized = await ui.run('read_request_id', input);
+  assert.equal(oversized.status, 'NOT_APPLIED');
+  assert.equal(oversized.error.code, 'VARIABLES_PREVIEW_BUDGET');
+  assert.equal(oversized.cleanup_complete, true);
+  assert.deepEqual(ui.events, ['open_session', 'close_session', 'open_session', 'close_session']);
+});
+
 for (const [port, row_count] of [['common', 3], ['session', 1]]) {
   test(`journals the ${port} RequestId receipt and releases the next Dock operation`, async () => {
     const ui = setup({ readOnly: true });
@@ -286,7 +358,7 @@ for (const [port, row_count] of [['common', 3], ['session', 1]]) {
     const runtime = createActionRuntime({
       pinned: { actions: new Map(), selectors: new Map() },
       studioWorkspace: ui.workspaceContext.studioWorkspace,
-      execute: code => runInNewContext(`(${code})(page)`, { page: ui.page, TextEncoder }),
+      execute: code => runInNewContext(`(${code})(page)`, { page: ui.page }),
       onRecord: record => { records.push(record); },
     });
     const op = findStudioOp(opName);
@@ -338,6 +410,43 @@ test('closes the owned preview when a variable row cannot be read', async () => 
   assert.equal(receipt.error.code, 'VARIABLES_PREVIEW_ROW_UNAVAILABLE');
   assert.equal(receipt.cleanup_complete, true);
   assert.deepEqual(ui.events, ['open_common', 'close_common']);
+});
+
+test('waits for the session preview loading mask on session and both', async () => {
+  for (const [port, events] of [
+    ['session', ['open_session', 'close_session']],
+    ['both', ['open_common', 'close_common', 'open_session', 'close_session']],
+  ]) {
+    const ui = setup({ sessionLoadingPolls: 2 });
+    const receipt = await ui.run('read_request_id', { port });
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+    assert.equal(receipt.cleanup_complete, true);
+    assert.equal(ui.model.FPreviewManager.FPreviewVisible, false);
+    assert.deepEqual(ui.events, events);
+  }
+});
+
+test('closes the owned preview when reading times out under its loading mask', async () => {
+  const ui = setup({ sessionLoadingPolls: Infinity });
+  const receipt = await ui.run('read_request_id', { port: 'session' });
+  assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt.error));
+  assert.equal(receipt.cleanup_complete, true);
+  assert.equal(ui.model.FPreviewManager.FPreviewVisible, false);
+  assert.deepEqual(ui.events, ['open_session', 'close_session']);
+});
+
+test('waits for the read-only ModelForm mask before opening the menu of an active port', async () => {
+  const ui = setup({ readOnly: true, canvasLoadingPolls: 2 });
+  const receipt = await ui.run('read_request_id', { port: 'common' });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+  assert.deepEqual(ui.events, ['open_common', 'close_common']);
+});
+
+test('opens the context menu on the node body when NodesControls covers the center', async () => {
+  const ui = setup({ nodeControls: true });
+  const receipt = await ui.run('batch_modes_read', { node_id: 'model-1' });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+  assert.deepEqual(ui.events, ['open_batch', 'cancel_batch']);
 });
 
 test('refuses a masked canvas before opening a node context menu', async () => {

@@ -1,4 +1,16 @@
 export async function runWebServicesModes(page, task, runtime, poll, evaluate, surface, receipt, config, readPreviewRows) {
+  function utf8ByteLength(text) {
+    let bytes = 0;
+    for (const character of text) {
+      const codePoint = character.codePointAt(0);
+      if (codePoint < 0x80) bytes += 1;
+      else if (codePoint < 0x800) bytes += 2;
+      else if (codePoint < 0x10000) bytes += 3;
+      else bytes += 4;
+    }
+    return bytes;
+  }
+
   const driver = { toString: () => `(rt,args)=> (${surface})(rt,args,${poll},${readPreviewRows})` };
   const step = command => evaluate(page, task, runtime, driver, { task, command, config });
   let next = await step('start');
@@ -12,7 +24,7 @@ export async function runWebServicesModes(page, task, runtime, poll, evaluate, s
     next = await step(command);
   }
   const result = next.value;
-  if (result.output?.previews && new TextEncoder().encode(JSON.stringify(result.output)).length > config.budget) {
+  if (result.output?.previews && utf8ByteLength(JSON.stringify(result.output)) > config.budget) {
     return receipt(task, { actionKey: config.key, status: 'NOT_APPLIED', code: 'VARIABLES_PREVIEW_BUDGET',
       output: { package_saved: false } });
   }
@@ -69,6 +81,10 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
     const find = tid => rt.one(rt.exact(tid), tid);
     const overlays = expectedModal => rt.classifyOverlays({ prep, expectedModal });
     const quiet = () => !overlays().hasBlockingOverlay;
+    const blocksCanvas = ({ dialogs, menus, blockingMasks }) =>
+      dialogs.length || menus.length || blockingMasks.some(mask =>
+        mask.getAttribute('data-tid') !== prefix + ';ModelForm' ||
+        !mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'));
     const packageList = pkg.ParentNode;
     const packageFile = pkg.PackageFileName;
     const guard = () => {
@@ -85,13 +101,20 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
       'WEB_SERVICES_SCENARIO_REQUIRED');
     };
 
-    const checkForm = () => {
+    const checkForm = (allowPreviewLoading = false) => {
       guard();
-      rt.need(rt.visible(form) && !overlays(form).hasBlockingOverlay, 'WEB_SERVICES_FORM_BLOCKED');
+      rt.need(rt.visible(form), 'WEB_SERVICES_FORM_BLOCKED');
       if (previewOwner) rt.need(previewOwner() === form, 'PREVIEW_UNAVAILABLE');
+      const overlay = overlays(form);
+      if (!overlay.hasBlockingOverlay) return true;
+      rt.need(allowPreviewLoading && previewOwner && !overlay.foreignDialogs.length && !overlay.menus.length &&
+        overlay.blockingMasks.every(mask => form.contains(mask) &&
+          mask.getAttribute('data-tid') === form.getAttribute('data-tid') + ';PreviewForm' &&
+          mask.matches('.bg-preview-form.bg-mask-message')), 'WEB_SERVICES_FORM_BLOCKED');
+      return false;
     };
     const closeForm = async (control, cleanup = false) => {
-      checkForm();
+      checkForm(cleanup);
       const button = previewOwner ? rt.inside(form, control) : rt.control(form, control);
       rt.need(rt.hitPoint(button), 'WEB_SERVICES_CLOSE_UNAVAILABLE');
       if (control.endsWith(';btnApply')) applyStarted = true;
@@ -123,35 +146,56 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
         return previewOwner ? previewOwner() : find(tid);
       }, code);
       pendingForm = null;
-      checkForm();
+      if (!previewOwner) checkForm();
     };
 
-    function* openMenu(cell, identify) {
-      rt.need(session().model === model && quiet(), 'WEB_SERVICES_FORM_BLOCKED');
-      const drawing = graph?.view.getState(cell)?.shape?.node;
-      const point = rt.hitPoint(drawing);
-      const canvas = graph?.container;
-      rt.need(point && canvas?.contains(drawing), 'WEB_SERVICES_TARGET_UNAVAILABLE');
-      const box = canvas.getBoundingClientRect();
-      rt.need(graph.getCellAt(point.x - box.x + (canvas.scrollLeft ?? 0),
-        point.y - box.y + (canvas.scrollTop ?? 0)) === cell, 'WEB_SERVICES_TARGET_UNAVAILABLE');
+    async function* openMenu(cell, identify) {
+      const point = await wait(() => {
+        rt.need(session().model === model, 'WEB_SERVICES_TARGET_UNAVAILABLE');
+        const overlay = overlays();
+        rt.need(!blocksCanvas(overlay), 'WEB_SERVICES_FORM_BLOCKED');
+        if (overlay.hasBlockingOverlay) return null;
+
+        const drawing = graph?.view.getState(cell)?.shape?.node;
+        const canvas = graph?.container;
+        if (!rt.visible(drawing) || !canvas?.contains(drawing)) return null;
+        const frame = canvas.getBoundingClientRect();
+        const tid = drawing.getAttribute('data-tid');
+        const hitsCell = ({ x, y }) => {
+          const hit = document.elementFromPoint(x, y);
+          const hitTid = hit?.closest('[data-tid]')?.getAttribute('data-tid');
+          return drawing.contains(hit) && (!tid || hitTid === tid) &&
+            graph.getCellAt(x - frame.x + (canvas.scrollLeft ?? 0),
+              y - frame.y + (canvas.scrollTop ?? 0)) === cell;
+        };
+        const center = rt.hitPoint(drawing);
+        if (center && hitsCell(center)) return center;
+
+        // The node's control strip can obscure its center.
+        const box = drawing.getBoundingClientRect();
+        for (const [dx, dy] of [[.25, .5], [.75, .5], [.5, .25], [.5, .75], [.25, .25], [.75, .75]]) {
+          const candidate = { x: box.x + box.width * dx, y: box.y + box.height * dy };
+          if (hitsCell(candidate)) return candidate;
+        }
+        return null;
+      }, 'WEB_SERVICES_TARGET_UNAVAILABLE');
       menuOwner = identify;
       yield point;
     }
 
-    const readBatch = () => {
+    const tryReadBatch = () => {
       checkForm();
       const component = name => rt.native(rt.inside(form, batchForm + ';' + name));
       const flags = Object.fromEntries(Object.entries(config.batchFields).map(([field, name]) =>
         [field, component(name)?.getValue?.()]));
       const modes = Object.entries(config.ownModes).map(([mode, name]) => [mode, component(name)?.getValue?.()]);
       const selected = modes.filter(([, value]) => value === true);
-      rt.need(Object.values(flags).every(value => typeof value === 'boolean') && selected.length === 1 &&
-        modes.every(([, value]) => typeof value === 'boolean'), 'BATCH_MODES_STATE_UNAVAILABLE');
+      if (!Object.values(flags).every(value => typeof value === 'boolean') || selected.length !== 1 ||
+          !modes.every(([, value]) => typeof value === 'boolean')) return null;
       return { ...flags, own_mode: selected[0][0] };
     };
 
-    function* showBatch(node) {
+    async function* showBatch(node) {
       yield* openMenu(node.FCell, () => {
         const selected = graph.getSelectionCells();
         if (selected.length === 1 && (selected[0] === node.FCell || selected[0] === node.FLabel?.FCell)) {
@@ -166,6 +210,7 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
       rt.need(rt.hitPoint(item), 'BATCH_MODES_UNAVAILABLE');
       item.click();
       await takeForm(batchForm, 'BATCH_MODES_UNAVAILABLE');
+      return wait(tryReadBatch, 'BATCH_MODES_STATE_UNAVAILABLE');
     }
 
     const show = async target => {
@@ -223,7 +268,10 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
     let result;
     let error;
     let clean = true;
-    if (!quiet()) return { status: 'NOT_APPLIED', code: 'WEB_SERVICES_FORM_BLOCKED' };
+    const initialOverlay = overlays();
+    if (properties ? initialOverlay.hasBlockingOverlay : blocksCanvas(initialOverlay)) {
+      return { status: 'NOT_APPLIED', code: 'WEB_SERVICES_FORM_BLOCKED' };
+    }
     try {
       if (properties) result = await runDeactivation();
       else if (p.action === 'read_request_id') result = yield* runPreviews();
@@ -294,10 +342,8 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
         };
         item.click();
         await takeForm(previewTid, 'PREVIEW_UNAVAILABLE');
-        previews.push(await wait(() => {
-          checkForm();
-          return readPreviewRows(rt, form, node, name, previewTid);
-        }, 'PREVIEW_UNAVAILABLE'));
+        previews.push(await wait(() => checkForm(true) && readPreviewRows(rt, form, node, name, previewTid),
+          'PREVIEW_UNAVAILABLE'));
         await closeForm(closeTid);
       }
       return { node_id: node.FGuid, port, previews };
@@ -307,8 +353,7 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
       const node = rt.one((diagram?.FNodes?.FCollection ?? []).filter(n => n.FGuid === p.node_id), 'Studio node');
       rt.need(node?.FCell, 'WEB_SERVICES_NODE_UNAVAILABLE');
       yield* showBatch(node);
-      await openBatch();
-      const previous = readBatch();
+      const previous = await openBatch();
       let output = { node_id: node.FGuid, ...previous };
       if (writable) {
         const desired = {
@@ -325,16 +370,15 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
           const radio = rt.control(form, batchForm + ';' + config.ownModes[desired.own_mode]);
           rt.native(radio).setValue(true);
         }
-        const same = (left, right) => Object.keys(right).every(field => left[field] === right[field]);
-        rt.need(same(readBatch(), desired), 'BATCH_MODES_EDIT_UNCONFIRMED');
+        const same = (left, right) => left && Object.keys(right).every(field => left[field] === right[field]);
+        rt.need(same(tryReadBatch(), desired), 'BATCH_MODES_EDIT_UNCONFIRMED');
         const applied = p.apply !== false;
         const expected = applied ? desired : previous;
         await closeForm(batchForm + (applied ? ';btnApply' : ';btnCancel'));
         const verified_reopen = p.verify_reopen !== false;
         if (verified_reopen) {
           yield* showBatch(node);
-          await openBatch();
-          rt.need(same(readBatch(), expected), 'BATCH_MODES_READBACK_MISMATCH');
+          rt.need(same(await openBatch(), expected), 'BATCH_MODES_READBACK_MISMATCH');
         }
         output = { ...output, ...expected, previous, applied, verified_reopen };
       }
