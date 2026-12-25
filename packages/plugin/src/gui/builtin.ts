@@ -887,10 +887,10 @@ export interface ComposerSlotInput {
   /** Returns focus to the current draft editor at its saved caret. */
   focusEditor(): void
   /**
-   * Checks the current location's loaded skill list.
+   * Checks the current location's skill list; undefined while the list loads.
    * @param id - The skill's stable id.
    */
-  hasSkill(id: string): boolean
+  hasSkill(id: string): boolean | undefined
   /**
    * Adds a request with a skill mention to the current draft without submitting it.
    * @param skill - The skill's stable id.

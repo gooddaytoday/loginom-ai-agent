@@ -1,13 +1,12 @@
 // `dashboard_page`: writes the dashboard of an ordinary conversation into its folder. The person asked for this page, so
 // it is written without the question about project files; a deny of the rules or of the administrator still stops it. It
-// changes only a page it made itself that nobody has touched since: anything else keeps its place under its name.
-import { createHash } from "node:crypto"
+// changes only a page of the same conversation that nobody has touched since: anything else keeps its place and name.
 import { constants } from "node:fs"
 import { lstat, open, writeFile } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { Tool } from "@opencode/schema/tool"
-import { DashboardPageError, isOwnPage, renderDashboardPage, type Source } from "./dashboard-page"
+import { DashboardPageError, oneLine, pageOwner, quoted, renderDashboardPage, type Source } from "./dashboard-page"
 import {
   DashboardPageInput,
   dashboardPageMarker,
@@ -17,28 +16,47 @@ import {
 
 const pageName = /^dashboard(?:-\d+)?\.html$/
 
+/** What stands under a page's name. */
+type Found = "own" | "missing" | "changed" | "other" | "closed"
+const kept: Record<Exclude<Found, "own" | "missing">, string> = {
+  changed: "сделал не этот инструмент или её изменили вручную",
+  other: "сделана в другом разговоре",
+  closed: "закрыта для записи",
+}
+
 export function dashboardPage(options: {
   directory: string
   sources: (sessionID: string) => Promise<Source[]>
   /** Why the rules or the administrator's policy deny writing this file of the folder, if they do. */
   denied: (call: ToolContext, file: string) => Promise<unknown>
 }) {
-  const write = async (call: ToolContext, wanted: string | null | undefined, html: string) => {
-    const allow = async (name: string) => {
-      const denied = await options.denied(call, name)
-      if (denied) throw denied
+  const allow = async (call: ToolContext, name: string) => {
+    const denied = await options.denied(call, name)
+    if (denied) throw denied
+  }
+  /** Writes the page and says under which name, whether the file is new, and why the wanted one was left alone. */
+  const write = async (call: ToolContext, wanted: string | undefined, html: string) => {
+    const path = wanted ? resolve(options.directory, wanted) : ""
+    const name = dirname(path) === resolve(options.directory) && pageName.test(basename(path)) ? basename(path) : ""
+    let found = name ? await visit(path, call.sessionID) : undefined
+    if (found === "own") {
+      await allow(call, name)
+      // Checked again on the open file: the person may have changed it while the rules were asked.
+      found = await visit(path, call.sessionID, html)
+      if (found === "own") return { name, created: false }
     }
-    const path = wanted?.trim() ? resolve(options.directory, wanted.trim()) : undefined
-    const name = path && dirname(path) === resolve(options.directory) ? basename(path) : ""
-    if (path && pageName.test(name) && (await own(path))) {
-      await allow(name)
-      if (await rewrite(path, html)) return { name, created: false }
-    }
-    for (let index = 1; ; index++) {
-      const name = index === 1 ? "dashboard.html" : `dashboard-${index}.html`
-      if (await present(join(options.directory, name))) continue
-      await allow(name)
-      const written = await writeFile(join(options.directory, name), html, { flag: "wx" }).then(
+    const note =
+      !wanted || found === "missing"
+        ? undefined
+        : found
+          ? `«${name}» ${kept[found]}: она осталась как была, это новая страница.`
+          : `Страницы «${oneLine(wanted)}» у этого инструмента нет, это новая страница.`
+    // A page that is gone is made again under its name.
+    for (let index = found === "missing" ? 0 : 1; ; index++) {
+      const free = index === 0 ? name : index === 1 ? "dashboard.html" : `dashboard-${index}.html`
+      if (await present(join(options.directory, free))) continue
+      await allow(call, free)
+      const written = await writeFile(join(options.directory, free), html, { flag: "wx" }).then(
         () => true,
         (error: unknown) => {
           // Another call took the name first.
@@ -46,7 +64,7 @@ export function dashboardPage(options: {
           throw failed(error)
         },
       )
-      if (written) return { name, created: true }
+      if (written) return { name: free, created: true, note }
     }
   }
 
@@ -57,30 +75,26 @@ export function dashboardPage(options: {
     input: DashboardPageInput,
     options: { codemode: false, permission: "edit" },
     execute: async (input: DashboardPageInput, call: ToolContext) => {
-      const page = render(input, await options.sources(call.sessionID))
-      const { name, created } = await write(call, input.page, page.html)
-      const moved = created && !!input.page?.trim()
-      const record: DashboardPageRecord = {
-        version: 1,
-        path: name,
-        title: input.title,
-        partial: page.partial,
-        created,
-        sha256: createHash("sha256").update(page.html).digest("hex"),
-      }
+      const page = render(input, await options.sources(call.sessionID), call.sessionID)
+      const { name, created, note } = await write(call, input.page?.trim(), page.html)
+      const record: DashboardPageRecord = { version: 1, path: name, title: input.title, partial: page.partial }
       return {
         content: [
           `${created ? "Дашборд готов" : "Дашборд обновлён"}: [Открыть дашборд](${name})`,
-          ...(moved
+          ...(note ? [note] : []),
+          ...(page.kpis.length
             ? [
-                `«${input.page}» не страница этого инструмента или изменена вручную, она осталась как была. Это новая страница.`,
+                `Главные числа: ${page.kpis
+                  .map((kpi) => oneLine(`${kpi.label} — ${kpi.shown}${kpi.note ? ` (${kpi.note})` : ""}`))
+                  .join("; ")}.`,
               ]
             : []),
-          ...(page.kpis.length
-            ? [`Главные числа: ${page.kpis.map((kpi) => `${kpi.label} — ${kpi.shown}`).join("; ")}.`]
-            : []),
-          ...page.charts.map((chart) => `График «${chart.title}»: ${chart.points.join("; ") || "нет данных"}.`),
-          `Построен по таблицам: ${page.sources.map((source) => `«${source.node}», строк: ${source.tables.map((table) => table.total).join(" и ")}`).join("; ")}.`,
+          ...page.charts.map((chart) => {
+            const series = chart.series.length ? ` (${chart.series.join(" / ")})` : ""
+            const points = chart.points.map((point) => `${quoted(point.name)} — ${point.shown}`)
+            return `${oneLine(`График «${chart.title}»${series}`)}: ${[...points, ...(chart.note ? [chart.note] : [])].join("; ") || "нет данных"}.`
+          }),
+          `Построен по таблицам: ${page.sources.map((source) => `${quoted(source.node)}, строк: ${source.tables.map((table) => table.total).join(" и ")}`).join("; ")}.`,
           ...(page.partial ? ["В таблице на странице показаны не все строки, страница об этом говорит."] : []),
           `Числа для ответа бери отсюда. Правка: снова ${dashboardPageTool} с page: "${name}" и всем описанием.`,
         ].join("\n"),
@@ -90,9 +104,9 @@ export function dashboardPage(options: {
   }
 }
 
-function render(input: DashboardPageInput, sources: Source[]) {
+function render(input: DashboardPageInput, sources: Source[], conversation: string) {
   try {
-    return renderDashboardPage(input, sources)
+    return renderDashboardPage(input, sources, conversation)
   } catch (error) {
     if (error instanceof DashboardPageError) throw new Tool.Error({ message: error.message })
     throw error
@@ -114,28 +128,28 @@ const present = (path: string) =>
     },
   )
 
-/** Runs `use` on a regular file of a page's size; a link, a folder or a missing file has none. */
-async function withFile<A>(path: string, flags: number, use: (file: Awaited<ReturnType<typeof open>>) => Promise<A>) {
-  const found = await lstat(path).catch(() => undefined)
-  if (!found?.isFile() || found.size > 5_000_000) return
-  const file = await open(path, flags | (constants.O_NOFOLLOW ?? 0)).catch(() => undefined)
-  if (!file) return
-  return use(file).finally(() => file.close())
-}
-const own = (path: string) => withFile(path, constants.O_RDONLY, async (file) => isOwnPage(await file.readFile("utf8")))
-/** Checked again on the open file: the person may have changed it while the rules were asked. */
-const rewrite = (path: string, html: string) =>
-  withFile(path, constants.O_RDWR, async (file) => {
-    if (!isOwnPage(await file.readFile("utf8"))) return false
+/** Finds what `path` holds; with `html`, a page of the conversation gets it as its new text. */
+async function visit(path: string, conversation: string, html?: string): Promise<Found> {
+  const stat = await lstat(path).catch((error: unknown) => {
+    if (code(error) === "ENOENT") return
+    throw failed(error)
+  })
+  if (!stat) return "missing"
+  if (!stat.isFile() || stat.size > 5_000_000) return "changed"
+  const file = await open(path, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0)).catch(() => undefined)
+  if (!file) return "closed"
+  try {
+    const owner = pageOwner(await file.readFile("utf8"), conversation)
+    if (owner !== "this") return owner ?? "changed"
+    if (html === undefined) return "own"
     const bytes = Buffer.from(html)
     // The old tail goes last: a disk without room leaves the file as long as it was.
-    return file
-      .write(bytes, 0, bytes.length, 0)
-      .then(() => file.truncate(bytes.length))
-      .then(
-        () => true,
-        (error: unknown) => {
-          throw failed(error)
-        },
-      )
-  })
+    await file.write(bytes, 0, bytes.length, 0)
+    await file.truncate(bytes.length)
+    return "own"
+  } catch (error) {
+    throw failed(error)
+  } finally {
+    await file.close()
+  }
+}

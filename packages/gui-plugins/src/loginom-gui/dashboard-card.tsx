@@ -3,10 +3,11 @@ import {
   readDashboardPage,
   type DashboardPageRecord,
 } from "@loginom-ai-agent/loginom-agent/dashboard-page"
+import { isFileNotFoundError } from "@opencode/client/promise"
 import type { Plugin } from "@opencode/plugin/gui"
 import { ToolRenderer } from "@opencode/plugin/gui/builtin"
 import { createSignal, onCleanup, Show } from "solid-js"
-import { readPackageFile } from "./local-package"
+import { readServerFile } from "./local-package"
 import type definition from "./index"
 
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
@@ -48,16 +49,18 @@ function DashboardCard(props: { ctx: Context; page: DashboardPageRecord; session
     const current = session()
     if (!current || saving()) return
     setSaving(true)
-    const saved = await readPackageFile(
-      current.server.client,
-      { path: `${current.directory}/${props.page.path}` },
-      lifetime.signal,
-    )
-      .then(async (file) => file && (await ctx.system.save({ name: file.name, content: await file.text() }), true))
-      .catch(() => false)
-    if (lifetime.signal.aborted) return
-    setSaving(false)
-    if (!saved) ctx.toast.show({ title: ctx.t("dashboardPage.saveFailed"), variant: "error" })
+
+    try {
+      const path = `${current.directory}/${props.page.path}`
+      const file = await readServerFile(current.server.client, { path }, lifetime.signal)
+      await ctx.system.save({ name: file.name, content: await file.text() })
+    } catch (error) {
+      if (lifetime.signal.aborted) return
+      const title = isFileNotFoundError(error) ? "dashboardPage.fileGone" : "dashboardPage.saveFailed"
+      ctx.toast.show({ title: ctx.t(title), variant: "error" })
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (

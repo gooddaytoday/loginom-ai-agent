@@ -6,8 +6,9 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { For, Match, Show, Switch, createMemo, createResource, onCleanup } from "solid-js"
 import { useRepeats } from "./catalog-profile"
-import { dashboardSkills, MessageRequests } from "./contract"
+import { dashboardSkills } from "./contract"
 import type definition from "./index"
+import type { MessageRequests } from "./message-request"
 import { describedFiles, fileActions, isTable, recentRows, startCase } from "./start-model"
 
 const exampleOrigin = "loginom-gui.example"
@@ -28,8 +29,7 @@ function repeated(input: NewSessionSlotInput) {
   return skill && isRepeatSkill(skill.id) ? skill : undefined
 }
 
-export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
-  const requests = ctx.use(MessageRequests)
+export function registerStartScreen(ctx: Parameters<Plugin.Setup<typeof definition>>[0], requests: MessageRequests) {
   const startExample = async (input: NewSessionSlotInput) => {
     // The sample is not part of the startup bundle.
     const sample = await import("./sales-demo.csv?raw")
@@ -71,9 +71,7 @@ export const registerStartScreen: Plugin.Setup<typeof definition> = (ctx) => {
     const [shown, text] = actions[action]
     if (action !== "dashboard") return input.start(ctx.t(text), exampleOrigin)
     // Its skill goes along; the message field adds the file.
-    const live = requests()
-    if (live.status === "active")
-      live.value.send({ server: input.server, skills: dashboardSkills, text: ctx.t(text), shown: ctx.t(shown) })
+    requests.send({ server: input.server, skills: dashboardSkills, text: ctx.t(text), shown: ctx.t(shown) })
   }
 
   // Calendar days, so the time zone of the window never moves them.

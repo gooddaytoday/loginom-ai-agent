@@ -46,6 +46,8 @@ export type MessageRequest = {
   readonly server: string
   /** The conversation that sends it. Without it, the next field shown on the server does. */
   readonly session?: string
+  /** The draft whose own field sends it (`ComposerSlotInput.draft`), when it was asked there. */
+  readonly draft?: object
   /** Every skill the request needs; a field without one of them does not send it. */
   readonly skills: readonly string[]
   readonly text: string
@@ -55,12 +57,6 @@ export type MessageRequest = {
 
 /** What a dashboard needs: its own skill gives no access to Loginom, so nothing could open a package or a file. */
 export const dashboardSkills = ["loginom-dashboard", "loginom-automation"] as const
-
-/** Sends a request from anywhere in the window, such as a page without a message field. */
-export const MessageRequests = BuiltinContract.define<
-  { send(request: MessageRequest): void },
-  "loginom-gui.builtin.message-requests"
->("loginom-gui.builtin.message-requests")
 
 /** Node actions supply the originating conversation and a node from a verified package snapshot. */
 export const LoginomNodeDraft = BuiltinContract.define<

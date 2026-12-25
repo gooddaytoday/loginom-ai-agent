@@ -15,7 +15,7 @@ test("a page is described by operations and columns, without a place for a numbe
 })
 
 test("the card reads only a complete record of a written page", () => {
-  const record = { version: 1, path: "dashboard.html", title: "Продажи", partial: false, created: true, sha256: "00" }
+  const record = { version: 1, path: "dashboard.html", title: "Продажи", partial: false }
   expect(readDashboardPage({ [dashboardPageMarker]: record })).toEqual(record as never)
   expect(readDashboardPage({ [dashboardPageMarker]: { ...record, path: "" } })).toBeUndefined()
   expect(readDashboardPage({})).toBeUndefined()

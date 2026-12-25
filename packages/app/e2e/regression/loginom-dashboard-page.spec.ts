@@ -48,19 +48,35 @@ for (const width of [1280, 390])
     expect(read.every((path) => path.endsWith("dashboard.html"))).toBe(true)
   })
 
-test("a dashboard whose file is gone says so instead of failing silently", async ({ page: window }) => {
-  await setupTimeline(window, {
-    locale: "ru",
-    settings: { newTimeline: true },
-    messages: [userMessage([userText("Построй дашборд")]), assistantMessage([page("prt_page"), textPart("prt_answer", "Готово.")])],
+const failures = [
+  {
+    name: "whose file is gone",
+    answer: { status: 404, json: { _tag: "FileNotFoundError", path: "dashboard.html", message: "File not found: dashboard.html" } },
+    says: "Не удалось сохранить файл: дашборд удалён или перемещён.",
+  },
+  {
+    name: "that the server could not read",
+    answer: { status: 500, json: { _tag: "InternalServerError", message: "Unavailable" } },
+    says: "Не удалось сохранить файл. Попробуйте ещё раз.",
+  },
+]
+
+for (const { name, answer, says } of failures)
+  test(`a dashboard ${name} says so when it is saved`, async ({ page: window }) => {
+    await setupTimeline(window, {
+      locale: "ru",
+      settings: { newTimeline: true },
+      messages: [userMessage([userText("Построй дашборд")]), assistantMessage([page("prt_page"), textPart("prt_answer", "Готово.")])],
+    })
+    await window.route("**/api/fs/read/**", (route) =>
+      route.fulfill({ ...answer, headers: { "access-control-allow-origin": "*" } }),
+    )
+    const card = window.getByRole("group", { name: "Продажи по филиалам" })
+    await expect(card.getByText("В таблице показаны не все строки")).toHaveCount(0)
+    await card.getByRole("button", { name: "Сохранить файл" }).click()
+    await expect(window.getByText(says, { exact: true })).toBeVisible()
+    await expect(card.getByRole("button", { name: "Сохранить файл" })).toBeEnabled()
   })
-  await window.route("**/api/fs/read/**", (route) => route.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" } }))
-  const card = window.getByRole("group", { name: "Продажи по филиалам" })
-  await expect(card.getByText("В таблице показаны не все строки")).toHaveCount(0)
-  await card.getByRole("button", { name: "Сохранить файл" }).click()
-  await expect(window.getByText("Не удалось сохранить файл: дашборд удалён или перемещён.")).toBeVisible()
-  await expect(card.getByRole("button", { name: "Сохранить файл" })).toBeEnabled()
-})
 
 const skills = [{ id: "loginom-dashboard" }, { id: "loginom-automation" }]
 
@@ -94,7 +110,7 @@ for (const width of [1280, 390])
       v: 1, operationId: "totals", state: "settled", status: "SUCCEEDED",
       node: { guid: "g", label: "Итоги «по филиалам»", type: "transform.group_data" },
       ports: [{
-        index: 0, guid: "g-out", rowCount: 24, columnCount: 2,
+        index: 1, guid: "g-out", rowCount: 24, columnCount: 2,
         preview: {
           schema: [column("Филиал", "string", 0), column("Сумма", "integer", 1)],
           sample: [[{ type: "string", value: "Тула", is_null: false }, { type: "integer", value: 7, is_null: false }]],
@@ -116,6 +132,10 @@ for (const width of [1280, 390])
     await window.screenshot({ path: testInfo.outputPath(`dashboard-result-${width}.png`), animations: "disabled" })
     await build.click()
     await expect.poll(() => prompts).toMatchObject([
-      { text: expect.stringContaining('Построй дашборд по результату узла "Итоги «по филиалам»" из этого разговора.'), skills, metadata: { shownText: "Построить дашборд" } },
+      {
+        text: '@loginom-dashboard @loginom-automation Построй дашборд по результату узла {"label":"Итоги «по филиалам»","guid":"g","port":1} из этого разговора. Пакет не меняй.',
+        skills,
+        metadata: { shownText: "Построить дашборд" },
+      },
     ])
   })

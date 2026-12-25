@@ -61,7 +61,12 @@ export function restoreLocalPackage(target: Accessor<{ client?: ServerRef["clien
   return createMemo(() => packageRestoreView(state()))
 }
 
-export async function readPackageFile(
+/** Undefined when the file cannot be read, whatever the cause. */
+export function readPackageFile(...input: Parameters<typeof readServerFile>) {
+  return readServerFile(...input).catch(() => undefined)
+}
+
+export async function readServerFile(
   client: ServerRef["client"],
   input: { path: string; name?: string },
   lifetime: AbortSignal,
@@ -76,7 +81,9 @@ export async function readPackageFile(
     { path: filename, location: { directory } },
     // Replacing a file can preserve both attributes used by the server's ETag.
     { signal: AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]), headers: { "cache-control": "no-store" } },
-  ).catch(() => undefined)
+  )
 
-  if (!lifetime.aborted && bytes) return new File([new Uint8Array(bytes)], input.name ?? filename)
+  lifetime.throwIfAborted()
+
+  return new File([new Uint8Array(bytes)], input.name ?? filename)
 }

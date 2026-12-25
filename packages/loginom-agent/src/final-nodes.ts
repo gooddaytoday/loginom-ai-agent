@@ -13,6 +13,8 @@ type FinalNode = {
   /** How many nodes the result is calculated from, itself included. */
   steps: number
   exportedBy?: string
+  /** The output that goes to the export: a filter has two of the same columns. */
+  port?: number
 }
 
 const variables = new Set([
@@ -61,11 +63,14 @@ function resultsOf(workflow: Workflow): Omit<FinalNode, "module">[] {
     if (node.submodel && !node.outputPorts.length)
       return resultsOf(node.submodel).map((result) => ({ ...result, submodel: result.submodel ?? caption(node) }))
     if (!table(node)) return []
-    const next = after(node)
-    const exported = next.find((item) => item.isExport)
-    if (!exported && next.some((item) => table(item) || item.submodel)) return []
-    return [
-      { guid: node.guid, label: caption(node), steps: steps(node), ...(exported && { exportedBy: caption(exported) }) },
-    ]
+    const result = { guid: node.guid, label: caption(node), steps: steps(node) }
+    const exported = workflow.links.flatMap((link) => {
+      const target = link.sourceNodeGuid === node.guid ? nodes.get(link.targetNodeGuid) : undefined
+      if (!target?.isExport) return []
+      const port = node.outputPorts.findIndex((item) => item.guid === link.sourcePortGuid)
+      return [{ ...result, exportedBy: caption(target), ...(port >= 0 && { port }) }]
+    })
+    if (exported.length) return exported
+    return after(node).some((item) => table(item) || item.submodel) ? [] : [result]
   })
 }
