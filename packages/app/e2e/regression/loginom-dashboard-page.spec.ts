@@ -105,6 +105,29 @@ for (const { width, side } of [{ width: 1280, side: 590 }, { width: 1440, side: 
       await expect.poll(async () => (await chat.boundingBox())!.width).toBe(before)
     })
 
+test("a dashboard made again shows its new version when it is opened again", async ({ page: window }) => {
+  const state = { html }
+  const card = await openFinished(window, { fileContent: () => state.html })
+  const open = card.getByRole("button", { name: "Открыть дашборд" })
+  const heading = window.frameLocator("iframe").getByRole("heading")
+  await open.click()
+  await expect(heading).toHaveText("Выручка 11,8 млн ₽")
+  state.html = html.replace("11,8", "12,4")
+  await open.click()
+  await expect(heading).toHaveText("Выручка 12,4 млн ₽")
+
+  await window.route("**/api/fs/read/**", (route) =>
+    route.fulfill({
+      status: 404,
+      headers: { "access-control-allow-origin": "*" },
+      json: { _tag: "FileNotFoundError", path: "dashboard.html", message: "File not found: dashboard.html" },
+    }),
+  )
+  await open.click()
+  await expect(window.locator("iframe")).toHaveCount(0)
+  await expect(window.getByText("Файл не найден: dashboard.html", { exact: true })).toBeVisible()
+})
+
 test("the saved file is named after the dashboard, and the app says that it is saved", async ({ page: window }) => {
   const card = await openFinished(window, { title: "Продажи: план/факт", window: { save: "written" } })
   await card.getByRole("button", { name: "Сохранить файл" }).click()
