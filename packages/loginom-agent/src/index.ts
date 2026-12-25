@@ -48,6 +48,7 @@ import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts, userDownloadsFolder } from "./export-receipts"
 import { fileTools } from "./file-profile"
+import { finalNodes } from "./final-nodes"
 import { summarizeFile } from "./file-summary"
 import { fileSummaryRpc } from "./file-summary-contract"
 import { projectDocuments } from "./project-documents"
@@ -769,7 +770,7 @@ export default (
       editor.add({
         name: packageInspectTool,
         description:
-          "Inspect a saved Loginom server package in a read-only headless browser. Returns saved modules, nodes, links, settings, statistics and exports without running or editing the package.",
+          "Inspect a saved Loginom server package in a read-only headless browser. Returns saved modules, nodes, links, settings, statistics and exports without running or editing the package, and finalNodes: the nodes that hold its results, the main one first.",
         input: Schema.Struct({ path: PackagePath }),
         options: { codemode: false },
         execute: async (input, call) => {
@@ -785,7 +786,7 @@ export default (
             throw dockHostFailure(error, host.generation)
           })
           // The Host bounds this JSON. Generic text truncation would cut it in the middle of a value.
-          return { content: JSON.stringify(inspection), metadata: { truncated: inspection.truncated } }
+          return { content: JSON.stringify({ finalNodes: finalNodes(inspection), ...inspection }), metadata: { truncated: inspection.truncated } }
         },
       })
       editor.add({

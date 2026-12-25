@@ -57,6 +57,62 @@ const outputs: Record<string, object> = {
   },
 }
 
+const port = (guid: string) => ({ guid, name: "Data", displayName: "Данные" })
+const node = (guid: string, label: string, isExport = false) => ({
+  guid,
+  name: "",
+  label,
+  description: "",
+  engineKind: isExport ? "IBGExportExcelFile" : "IBGCalcData",
+  engineInterfaces: [isExport ? "IBGExportExcelFile" : "IBGCalcData"],
+  isExport,
+  inputPorts: [],
+  outputPorts: isExport ? [] : [port(`${guid}-out`)],
+  serviceInputPorts: [],
+  serviceOutputPorts: [],
+  settings: {},
+})
+const link = (source: string, target: string) => ({
+  sourceNodeGuid: source,
+  sourcePortGuid: `${source}-out`,
+  targetNodeGuid: target,
+  targetPortGuid: `${target}-in`,
+})
+const inspection = {
+  version: "7.4.2",
+  path: "/user/Продажи.lgp",
+  name: "Продажи",
+  isModified: false,
+  truncated: false,
+  exportsPresent: [{ label: "Отчёт.xlsx", guid: "export", module: "Модуль1", engineKind: "IBGExportExcelFile" }],
+  modules: [
+    {
+      id: "module",
+      name: "",
+      label: "Модуль1",
+      workflow: {
+        nodes: [
+          node("import", "Импорт"),
+          node("quality", "Качество"),
+          node("result", "Итоги"),
+          node("export", "Отчёт.xlsx", true),
+        ],
+        serviceNodes: [],
+        links: [link("import", "result"), link("result", "export"), link("import", "quality")],
+        serviceLinks: [],
+      },
+    },
+  ],
+  stats: {
+    moduleCount: 1,
+    nodeCount: 4,
+    submodelCount: 0,
+    linkCount: 3,
+    disconnectedNodeGuids: [],
+    genericNamedNodeGuids: [],
+  },
+}
+
 const boot = (config: Record<string, unknown> = {}, policies?: readonly Record<string, unknown>[]) =>
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("loginom-dashboard-page-")).path
@@ -88,6 +144,7 @@ const boot = (config: Record<string, unknown> = {}, policies?: readonly Record<s
     )
     const host = scriptedHost({
       prepared: true,
+      packageInspect: () => inspection,
       catalog: () =>
         ["dock_node_apply", "dock_node_read", "dock_node_wait"].map((name) => ({
           name,
@@ -174,8 +231,8 @@ const boot = (config: Record<string, unknown> = {}, policies?: readonly Record<s
         )
         return ((await response.json()) as { data: { action: string; resources: string[] }[] }).data
       })
-    /** The states of the conversation's dashboard calls, in order. */
-    const pages = (sessionID: Session.ID) =>
+    /** The states of the conversation's calls of a tool, in order. */
+    const calls = (sessionID: Session.ID, tool: string) =>
       sessions
         .messages({ sessionID })
         .pipe(
@@ -184,17 +241,16 @@ const boot = (config: Record<string, unknown> = {}, policies?: readonly Record<s
               .toSorted((a, b) => a.id.localeCompare(b.id))
               .flatMap((message) =>
                 message.type === "assistant"
-                  ? message.content.flatMap((part) =>
-                      part.type === "tool" && part.name === "dashboard_page" ? [part.state] : [],
-                    )
+                  ? message.content.flatMap((part) => (part.type === "tool" && part.name === tool ? [part.state] : []))
                   : [],
               ),
           ),
         )
+    const pages = (sessionID: Session.ID) => calls(sessionID, "dashboard_page")
     const requests = llm.requests().pipe(Effect.map((all) => all.filter((request) => request.tools.length > 0)))
     const file = (name = "dashboard.html") => Effect.promise(() => Bun.file(path.join(project, name)).text())
     const files = Effect.promise(async () => (await fs.readdir(project)).filter((name) => name.endsWith(".html")))
-    return { create, send, prompt, questions, pages, requests, file, files, sessions }
+    return { create, send, prompt, questions, calls, pages, requests, file, files, sessions }
   })
 
 const automation = { tool: "skill", input: { id: "loginom-automation" } }
@@ -290,7 +346,13 @@ describe("dashboard_page", () => {
           read("orders"),
           page({ kpis: undefined, charts: [orders], table: { source: "orders" } }),
           // A model may send null for what it leaves out.
-          page({ page: null, kpis: null, charts: null, notes: null, table: { source: "orders", port: null, title: null } }),
+          page({
+            page: null,
+            kpis: null,
+            charts: null,
+            notes: null,
+            table: { source: "orders", port: null, title: null },
+          }),
           end,
         )
         const [foreign, partial, rows] = yield* app.pages(other)
@@ -299,6 +361,26 @@ describe("dashboard_page", () => {
         expect(message(partial)).toContain("из 1240")
         expect(rows).toMatchObject({ status: "completed", metadata: { loginomDashboardPage: { partial: true } } })
         expect(yield* app.files).toEqual(["dashboard.html"])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "a saved package names its main result, so that nobody has to be asked",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot()
+        const session = yield* app.create()
+        const inspect = { tool: "loginom_package_inspect", input: { path: inspection.path } }
+        yield* app.prompt(session, automation, inspect, end)
+        const [call] = yield* app.calls(session, "loginom_package_inspect")
+        const content = call.status === "completed" ? call.content[0] : undefined
+        const { finalNodes, ...rest } = JSON.parse(content?.type === "text" ? content.text : "{}")
+        expect(finalNodes).toEqual([
+          { guid: "result", label: "Итоги", module: "Модуль1", steps: 2, exportedBy: "Отчёт.xlsx" },
+          { guid: "quality", label: "Качество", module: "Модуль1", steps: 2 },
+        ])
+        expect(rest).toEqual(inspection)
       }),
     timeout,
   )
