@@ -37,6 +37,7 @@ import {variablesMappingOp} from './variables-mapping.mjs';
 import {variablesScenarioLinkOp} from './variables-scenario-link.mjs';
 import {variablesCopyOp} from './variables-copy.mjs';
 import {packageOpenUrlOp} from './package-open-url.mjs';
+import {storageBrowseOp} from './storage-browse.mjs';
 import {collaborationShareOp} from './collaboration-share.mjs';
 import {visualizerRegressionReportOp} from './visualizer-regression-report.mjs';
 import {visualizerRegressionOp} from './visualizer-regression.mjs';
@@ -107,6 +108,7 @@ export const STUDIO_OPS = Object.freeze([
   variablesScenarioLinkOp,
   variablesCopyOp,
   packageOpenUrlOp,
+  storageBrowseOp,
   collaborationShareOp,
   visualizerRegressionReportOp,
   visualizerRegressionOp,
