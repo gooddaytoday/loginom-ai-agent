@@ -29,8 +29,8 @@ function fixture(readOnly = false, {requireRightPress = false} = {}) {
   const screen = 'MF;TF-1;ModelForm';
   let y = 55;
   function dom(root, tid, options = {}) {
-    const {click, event, ...config} = options;
-    const element = f.addElement(root, 'div', {tid, ext: {}, ...config});
+    const {click, event, tag = 'div', ...config} = options;
+    const element = f.addElement(root, tag, {tid, ext: {}, ...config});
     element.rect = {x: 400, y: y++, width: 145, height: 1};
     const matches = element.matches.bind(element);
     element.matches = selector => selector.split(',').some(part => {
@@ -418,12 +418,15 @@ for (const [label, raw, expected] of [
   ['a forward-slash UNC path', '//host/share/dir/secret.lgp', '[redacted-path]'],
   ['an escaped drive path', 'C:\\\\example\\\\summary.lgp', '[redacted-path]'],
   ['a comma in a UNC directory', '//host/share/Reports, 2026/summary.lgp', '[redacted-path]'],
-  ['UNC paths in separate fields',
-    'source=//host/share/Reports, 2026/summary.lgp, target=//host/share/Archive/summary.lgp; status=failed',
-    'source=[redacted-path], target=[redacted-path]; status=failed'],
+  ['a field-like UNC directory', '//host/share/Reports, FY=2026/summary.lgp', '[redacted-path]'],
+  ['a credential-like UNC directory', '//host/share/Reports, token=example 2026/summary.lgp', '[redacted-path]'],
+  ['a diagnostic field after a UNC path', '//host/share/file.lgp; Код=2', '[redacted-path]; Код=2'],
+  ['UNC paths in semicolon-separated fields',
+    'source=//host/share/Reports, 2026/summary.lgp; target=//host/share/Archive/summary.lgp; status=failed',
+    'source=[redacted-path]; target=[redacted-path]; status=failed'],
   ['quoted values after a UNC path',
     'source=//host/share/Reports, 2026/summary.lgp, "status", "failed"',
-    'source=[redacted-path], "status", "failed"'],
+    'source=[redacted-path]"status", "failed"'],
 ]) {
   test(`process history redacts ${label} in a diagnostic`, async () => {
     const f = processFixture();
@@ -647,6 +650,12 @@ function targetsFixture(reference = false, lazy = false, {
     second.BaseComponent = {};
     f.globals.bg.ObjectEquals = async (left, right) =>
       nativeBaseMatch && left === second.BaseComponent && right === submodel.Component;
+    f.globals.bg.ObjectEqualsCached = (left, right) => {
+      if (left === second.BaseComponent && right === submodel.Component) {
+        throw Error('Значение ObjectId не закэшировано');
+      }
+      return false;
+    };
   }
   f.node.FLabel.FRawValue = empty ? 'No target' : 'A';
   f.node.data.Status = 1;
@@ -683,7 +692,9 @@ function targetsFixture(reference = false, lazy = false, {
     }});
     const tree = f.native(pane);
     const branch = {data: {text: 'Folder'}, childNodes: []};
-    const store = {getRoot: () => ({childNodes: lazy ? [branch] : rows}), updating: 0};
+    const rootRows = nativeBaseMatch === undefined ? rows : [rows[0],
+      {data: {text: 'Узлы в текущем модуле'}, childNodes: [rows[1]]}];
+    const store = {getRoot: () => ({childNodes: lazy ? [branch] : rootRows}), updating: 0};
     Object.assign(branch, {
       isLeaf: () => false,
       isExpanded: () => branch.isLoaded(),
@@ -942,16 +953,15 @@ test('SCNC-178 applies the submodel target across steps within the same active c
 for (const loop of [false, true]) {
   for (const nativeBaseMatch of [true, false]) {
     const outcome = nativeBaseMatch ? 'confirms the saved base' : 'rejects a different saved base';
-    test(`C15 SCNC-178/179 ${loop ? 'Loop' : 'Execute'} ${outcome} for Подмодель and closes Setup`, async () => {
+    test(`SCNC-178/179 ${loop ? 'Loop' : 'Execute'} ${outcome} with uncached submodel proxies`, async () => {
       const f = targetsFixture(false, false, {
         loop, submodelTarget: true, nativeBaseMatch,
         navigation: {intermediate: true, sharedCard: true, unmarkedKind: true},
       });
-      const result = await f.call('targets', 'configure_target', {
-        node_id: 'own', action: 'apply', target_path: ['Подмодель'],
-      });
+      const target_path = ['Узлы в текущем модуле', 'Подмодель'];
+      const result = await f.call('targets', 'configure_target', {node_id: 'own', action: 'apply', target_path});
       assert.equal(result.status, nativeBaseMatch ? 'SUCCEEDED' : 'AMBIGUOUS', result.error?.message);
-      if (nativeBaseMatch) assert.deepEqual(result.output.target_path, ['Подмодель']);
+      if (nativeBaseMatch) assert.deepEqual(result.output.target_path, target_path);
       else assert.equal(result.error.message, 'Saved target differs from the requested state');
       assert.equal(f.native.ReferencedVendor, f.second);
       assert.ok(f.controller.FController === f.model);
@@ -1141,32 +1151,46 @@ for (const {area = 'targets', mode, label, createFixture, parameters, reason} of
   }
 }
 
-function paletteFixture(navigate, stuck = false) {
+function paletteFixture(navigate, stuck = false, duplicate = undefined) {
   const f = fixture();
   const tree = f.dom(f.mainRoot, 'ModelForm;pnlDerivedVendors');
   tree.rect.height = 100;
   const native = f.native(tree);
   f.model.Items = {pnlDerivedVendors: native};
   const vendor = {BaseComponent: {ParentNode: {Guid: f.node.FGuid}}};
-  const row = {data: {vendorGuid: 'vendor-1', vendor}};
-  f.model.IsDerivedVendorTreeNode = r => r === row;
-  const menu = f.dom(f.document.body, 'mnContextMenu', {className: 'x-menu'});
+  const current = {data: {text: 'Текущий модуль'}};
+  const linked = {data: {text: 'Package1'}};
+  const row = {data: {vendorGuid: 'vendor-1', vendor}, parentNode: current};
+  const rows = duplicate === undefined ? [row] : [
+    {data: {vendorGuid: 'VENDOR-1', vendor: {...vendor}}, parentNode: linked}, row,
+  ];
+  if (duplicate !== undefined) f.globals.bg.ObjectEquals = async () => duplicate;
+  f.model.IsDerivedVendorTreeNode = r => rows.includes(r);
+  const menu = f.dom(f.document.body, 'mn', {className: 'x-menu'});
   f.hide(menu);
   f.native(menu).hide = stuck ? () => {} : () => f.hide(menu);
   let selected;
-  const rowDom = f.dom(tree, 'vendor-1', {
-    event: e => { if (e.type === 'contextmenu') f.show(menu); },
-    click: () => { selected = row; },
-  });
-  const root = {cascadeBy: fn => fn(row)};
+  const openedFrom = [];
+  const rowDoms = new Map(rows.map(record => [record, f.dom(tree, record.data.vendorGuid, {
+    event(e) {
+      if (e.type !== 'contextmenu') return;
+      openedFrom.push(record.parentNode.data.text);
+      f.show(menu);
+    },
+    click: () => { selected = record; },
+  })]));
+  const root = {cascadeBy: fn => rows.forEach(fn)};
   const store = {getRoot: () => root};
   native.getStore = () => store;
   native.getSelection = () => [selected];
-  native.getView = () => ({getNode: () => rowDom, getRecord: () => row});
+  native.getView = () => ({
+    getNode: record => rowDoms.get(record),
+    getRecord: el => [...rowDoms].find(([, dom]) => dom === el)?.[0],
+  });
   for (const command of ['mniGoToDerivedVendor', 'mniGoToBaseNodeOfDerived']) {
-    f.dom(menu, command, {click: () => { f.hide(menu); navigate(f); }});
+    f.dom(menu, 'mn;' + command, {click: () => { f.hide(menu); navigate(f); }});
   }
-  return {...f, tree, store, root};
+  return {...f, tree, store, root, openedFrom};
 }
 
 for (const action of ['inspect', 'go_to_base']) {
@@ -1205,6 +1229,22 @@ test('SCNC-164 inspects palette commands, navigates to the native base and repor
     if (action === 'go_to_base') assert.equal(result.output.base_node_id, f.node.FGuid);
     if (action === 'stuck') assert.equal(result.cleanup_complete, false);
   }
+});
+
+test('SCNC-164 inspects a duplicated vendor through the current module palette menu', async () => {
+  const f = paletteFixture(() => {}, false, true);
+  const result = await f.call('targets', 'palette_navigate', {action: 'inspect', vendor_id: 'vendor-1'}, 250);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.commands[0].enabled, true);
+  assert.deepEqual(f.openedFrom, ['Текущий модуль']);
+});
+
+test('SCNC-164 rejects different vendors sharing a GUID before opening a palette menu', async () => {
+  const f = paletteFixture(() => {}, false, false);
+  const result = await f.call('targets', 'palette_navigate', {action: 'inspect', vendor_id: 'vendor-1'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.message, 'Ambiguous derived definition');
+  assert.deepEqual(f.openedFrom, []);
 });
 
 test('SCNC-164 confirms a base on another workflow and rejects the wrong destination', async () => {
@@ -1800,7 +1840,7 @@ test('teach_node verification waits for an active group without a baseline', asy
 
 function portsFixture(readOnly = false, {
   editOutcome = 'commit', misleadingDeleteTid = false, checkOnMouseDown = false, autoEditAppend = false,
-  delayEditor = false,
+  delayEditor = false, grouped = false,
 } = {}) {
   const f = fixture(readOnly);
   f.node.data.Status = 1;
@@ -1840,9 +1880,20 @@ function portsFixture(readOnly = false, {
     f.native(menu).hide = () => f.hide(menu);
     f.hide(menu);
     function render(record) {
-      const element = f.dom(gridHost, 'port-row', {event(e) { if (e.type === 'contextmenu') f.show(menu); },
-        click: () => { selected = record; }});
-      const cell = f.dom(element, 'colOptional');
+      const rowEvents = {event(e) { if (e.type === 'contextmenu') f.show(menu); },
+        click: () => { selected = record; }};
+      const element = grouped ? f.dom(gridHost, 'port-row', {tag: 'table'}) : f.dom(gridHost, 'port-row', rowEvents);
+      let dataRow = element;
+      if (grouped) {
+        const header = f.dom(element, 'group-row', {tag: 'tr'});
+        f.dom(header, 'group-title', {tag: 'td', className: 'x-group-hd-container', text: 'Входы'});
+        dataRow = f.dom(element, 'data-row', {tag: 'tr', className: 'x-grid-row'});
+        f.dom(dataRow, 'colName', {tag: 'td', className: 'x-grid-cell', ...rowEvents});
+        const query = element.querySelector;
+        element.querySelector = selector => selector === 'tr.x-grid-row td.x-grid-cell'
+          ? query('tr.x-grid-row')?.querySelector('td.x-grid-cell') : query(selector);
+      }
+      const cell = f.dom(dataRow, 'colOptional');
       const toggle = () => {
         record.data.Optional = !record.data.Optional;
         gestures.push('checkbox');
@@ -2021,8 +2072,8 @@ test('L2 inserts into an empty group, appends, or inserts before the named port'
   }
 });
 
-test('SCNC-148/151 appends an auto-named required table input after an optional input', async () => {
-  const f = portsFixture(false, {autoEditAppend: true});
+test('SCNC-148/151 appends a required table input after an optional input in a grouped grid', async () => {
+  const f = portsFixture(false, {autoEditAppend: true, grouped: true});
   f.persisted.splice(0, 3, {...f.persisted[1], Optional: true});
   const result = await f.call('submodel', 'insert_port', {
     node_id: 'own', action: 'apply', port_direction: 'input', port_kind: 'table',
@@ -2032,6 +2083,20 @@ test('SCNC-148/151 appends an auto-named required table input after an optional 
     ['a', true, 0], ['Unique', false, 1],
   ]);
   assert.deepEqual(f.gestures, ['mniAdd', 'start edit', 'next']);
+  assert.equal(f.controller.FController, f.model);
+});
+
+test('SCNC-152 deletes an optional table input in a grouped grid', async () => {
+  const f = portsFixture(false, {grouped: true});
+  f.persisted.splice(0, 3, {...f.persisted[1], Optional: true}, f.persisted[2]);
+  f.node.FPorts.push({FCollection: ['a', 'b'].map((name, index) => ({
+    FGuid: 'socket-' + name, FType: 0, FSubType: 1, FPortIndex: index,
+  }))});
+  const result = await f.call('submodel', 'delete_port', {
+    node_id: 'own', action: 'apply', port_direction: 'input', port_name: 'a',
+  }, 300);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.input.map(port => port.name), ['b']);
   assert.equal(f.controller.FController, f.model);
 });
 

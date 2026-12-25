@@ -135,8 +135,6 @@ async function targets(ui, p, api, walk, loop, palette, finish, navigation, load
     return value;
   };
   const graphLabel = () => api.diagnostic(entry.FLabel?.FRawValue).slice(0, 400);
-  const same = async (left, right) => left === right || left != null && right != null
-    && (bg.ObjectEqualsCached?.(left, right) === true || await bg.ObjectEquals?.(left, right) === true);
   const treeFor = opened => {
     const panel = opened.page.Items?.pnlNodesTree;
     const tree = panel?.getStore ? panel : ui.one(panel?.query?.('treepanel') ?? [], 'target tree');
@@ -228,12 +226,12 @@ async function targets(ui, p, api, walk, loop, palette, finish, navigation, load
   const after = await open();
   const rebound = await proxy(after.page);
   const wanted = !apply || p.mode === 'set_save_own_configuration' ? original : expected?.target ?? null;
-  let verified = await same(rebound, wanted);
+  let verified = await ui.same(rebound, wanted);
   if (!verified && rebound && wanted && apply && !reference && expected && !expected.row.data.vendor) {
     const type = bg.IBGDerivedModelComponentVendor;
     const vendor = type && typeof globalThis.safeCast === 'function' ? await globalThis.safeCast(rebound, type) : rebound;
     const actualBase = await vendor?.BaseComponent, expectedBase = await wanted.Component;
-    verified = actualBase != null && expectedBase != null && await same(actualBase, expectedBase);
+    verified = actualBase != null && expectedBase != null && await ui.same(actualBase, expectedBase);
   }
   ui.need(verified, 'Saved target differs from the requested state');
   const expectedFlag = apply && p.mode === 'set_save_own_configuration' ? p.save_own_configuration : save_own_configuration;
@@ -414,9 +412,21 @@ async function paletteNavigate(ui, p, api, names) {
       matches.push(row);
     }
   });
-  const row = ui.one(matches, 'derived definition');
-  ui.need(row, 'Derived definition unavailable');
-  const menu = await ui.rowMenu(tree, row);
+  ui.need(matches.length > 0, 'Derived definition unavailable');
+  const firstVendor = matches.find(row => row.data.vendor != null)?.data.vendor;
+  for (const {data: {vendor}} of matches) {
+    if (vendor != null) ui.need(await ui.same(firstVendor, vendor), 'Ambiguous derived definition');
+  }
+  const view = tree.getView();
+  const visible = matches.filter(row => ui.visible(view.getNode(row)));
+  const candidates = visible.length ? visible : matches;
+  const row = candidates.find(row => {
+    for (let parent = row.parentNode; parent; parent = parent.parentNode) {
+      if ((parent.data?.text ?? parent.data?.Title) === 'Текущий модуль') return true;
+    }
+    return false;
+  }) ?? candidates[0];
+  const menu = await ui.rowMenu(tree, row, {menuTid: 'mn'});
   const commands = names.map(name => ({
     name, enabled: ui.usable(ui.tid(name, menu)),
   }));
@@ -427,8 +437,9 @@ async function paletteNavigate(ui, p, api, names) {
   }
   const go = ui.tid('mniGoToBaseNodeOfDerived', menu);
   ui.need(ui.usable(go), 'Go to base is unavailable');
+  const selectedVendor = row.data.vendor ?? firstVendor;
   const vendor = typeof globalThis.safeCast === 'function'
-    ? await globalThis.safeCast(row.data.vendor, bg.IBGDerivedModelComponentVendor) : row.data.vendor;
+    ? await globalThis.safeCast(selectedVendor, bg.IBGDerivedModelComponentVendor) : selectedVendor;
   const base_id = await (await (await vendor?.BaseComponent)?.ParentNode)?.Guid;
   ui.need(base_id, 'Native base identity is unavailable');
   ui.click(go, {menu});

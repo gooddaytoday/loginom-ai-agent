@@ -380,6 +380,22 @@ export function wouldCollapseCycle(ids, edges) {
 
 export function canvasContext(rt, task, initial, writable) {
   const {prep, card, diagram, graph, model, form, prefix} = initial;
+  const sameCached = (left, right) => {
+    if (left === right) return true;
+    if (left == null || right == null) return false;
+    try {
+      return bg.ObjectEqualsCached?.(left, right) === true;
+    } catch {
+      return false;
+    }
+  };
+  const same = async (left, right) => {
+    if (left === right) return true;
+    if (left == null || right == null) return false;
+    return typeof bg.ObjectEquals === 'function'
+      ? await bg.ObjectEquals(left, right) === true
+      : sameCached(left, right);
+  };
   const allowedWindows = new Set();
   const console = initial.main.FConsolePanel;
   if (console && console.Controller?.View === console) allowedWindows.add(console.el?.dom);
@@ -529,14 +545,18 @@ export function canvasContext(rt, task, initial, writable) {
     return popup;
   };
   const rowMenu = async (grid, record, options) => {
+    const {menuTid = 'mnContextMenu', ...menuOptions} = options ?? {};
     const view = grid.getView();
     if (record && !view.getNode(record)) mutate(() => grid.ensureVisible(record, {select: false, focus: false}));
     const target = await poll(() => {
-      if (!idle(options) || grid.getStore().updating > 0 || record?.isExpandingOrCollapsing) return null;
+      if (!idle(menuOptions) || grid.getStore().updating > 0 || record?.isExpandingOrCollapsing) return null;
       if (!record) return view.el?.dom;
       const row = view.getNode(record);
       if (!row || view.getRecord(row) !== record) return null;
-      const cell = row.querySelector('td') ?? row;
+      const cell = row.querySelector('tr.x-grid-row td.x-grid-cell')
+        ?? row.querySelector('td.x-grid-cell')
+        ?? row.querySelector('td')
+        ?? row;
       return rt.hitPoint(cell) ? cell : null;
     });
     if (record) {
@@ -547,10 +567,10 @@ export function canvasContext(rt, task, initial, writable) {
       mutate(() => hit.dispatchEvent(new MouseEvent('mousedown', {
         bubbles: true, cancelable: true, button: 0, clientX: point.x, clientY: point.y,
       })));
-      click(target, options);
+      click(target, menuOptions);
       await poll(() => grid.getSelection()[0] === record);
     }
-    return menuFor(target, () => cmp('mnContextMenu'), options);
+    return menuFor(target, () => cmp(menuTid), menuOptions);
   };
   const message = (match, content = 'msgbox;cnt;cnt') => {
     const element = tid(content);
@@ -578,7 +598,7 @@ export function canvasContext(rt, task, initial, writable) {
       if (!wizard || wizard === form || !rt.visible(wizard)
         || wizard.getAttribute('data-tid') !== prefix + ';WizrdMCF') return null;
       rt.need(active.active instanceof active.app.WizardTreeNode && active.active.ParentNode?.FModelNode
-        && (active.model.FModelNode === entry.data || bg.ObjectEqualsCached?.(active.model.FModelNode, entry.data) === true),
+        && sameCached(active.model.FModelNode, entry.data),
       'Wrong node wizard');
       rt.need(!owned || owned.wizard === wizard && owned.controller === active.model, 'The node wizard was replaced');
       return owned ??= {wizard, controller: active.model};
@@ -638,7 +658,7 @@ export function canvasContext(rt, task, initial, writable) {
     await closeWizard(wizard);
   };
   return {
-    ...initial, ...rt, tid, cmp, bound, idle, usable, mutate, poll, click, setField, node, select,
+    ...initial, ...rt, tid, cmp, bound, idle, usable, mutate, poll, click, setField, node, select, same, sameCached,
     menuFor, nodeMenu, rowMenu, selectionCheckpoint, closeMenu, message, confirm, openWizard, closeWizard, wizardClosed,
     cleanupWizard,
     allowWindow: window => allowedWindows.add(window),
@@ -671,10 +691,10 @@ export function redactCanvasDiagnostic(raw, redact) {
   // Consume the whole ODBC value before the shared redactor can split it at whitespace.
   const text = String(raw ?? '')
     .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*\{(?:[^}\r\n]|\}\})*\}/gi, '$1$2 [redacted]')
+    .replace(/(["'])(?:file:\/\/|\/|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi, '$1[redacted-path]$1')
+    // Commas can be part of a UNC name. Redact before credential markers can split it.
+    .replace(/(?<![\w./\\%-])(?:(?:(?<!:)\/\/|\\\\)(?!\s)[^\r\n"'<>|\];]+|(?:file:\/\/(?:\/[a-z]:)?|\/(?!\/)|[a-z]:[\\/])(?!\s)[^\r\n"'<>|\],;]+)/gi, '[redacted-path]')
     .replace(/\bBearer\s+[^\s"'&,;)}\]]+/gi, '[redacted]');
   return redact(text)
-    .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*(?:\[redacted\]|"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&,;)}\]]+)/gi, '$1$2 [redacted]')
-    .replace(/(["'])(?:file:\/\/|\/|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi, '$1[redacted-path]$1')
-    // UNC names can contain commas. Keep delimiters before quoted values, fields or other paths.
-    .replace(/(?<![\w./\\%-])(?:(?:(?<!:)\/\/|\\\\)(?!\s)[^\r\n"'<>|\],;]+(?:,(?![ \t]*(?:["'\\/]|[\w.-]+[ \t]*[:=]))[^\r\n"'<>|\],;]+)*|(?:file:\/\/(?:\/[a-z]:)?|\/(?!\/)|[a-z]:[\\/])(?!\s)[^\r\n"'<>|\],;]+)/gi, '[redacted-path]');
+    .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])[ \t]*(?:\[redacted\]|"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&,;)}\]]+)/gi, '$1$2 [redacted]');
 }

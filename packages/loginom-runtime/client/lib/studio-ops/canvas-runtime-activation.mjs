@@ -113,8 +113,7 @@ async function activation(ui, p, api, localVendors) {
         return old !== null ? !old.has(id) : seenActive.has(id);
       };
       const rows = progress?.rows.filter(fresh) ?? [];
-      const sameModel = row => Boolean(row.data.ModelNode
-        && (row.data.ModelNode === node.data || bg.ObjectEqualsCached?.(row.data.ModelNode, node.data) === true));
+      const sameModel = row => Boolean(row.data.ModelNode && ui.sameCached(row.data.ModelNode, node.data));
       const rootOf = row => {
         let current = row;
         while (current.parentNode && current.parentNode !== progress.root) current = current.parentNode;

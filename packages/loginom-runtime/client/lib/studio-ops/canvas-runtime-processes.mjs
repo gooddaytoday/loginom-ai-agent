@@ -132,8 +132,7 @@ async function processes(ui, p, api, plan, rowModes) {
   }
 
   const owner = proxy => {
-    const matches = ui.diagram.FNodes.FCollection.filter(node => node.data === proxy
-      || bg.ObjectEqualsCached?.(node.data, proxy) === true);
+    const matches = ui.diagram.FNodes.FCollection.filter(node => ui.sameCached(node.data, proxy));
     return matches.length === 1 ? matches[0] : null;
   };
   const id = row => String(row.data.id);
@@ -331,7 +330,7 @@ async function processes(ui, p, api, plan, rowModes) {
         return !observed.rows.filter(nonterminal).some(row => {
           const model = row.data.ModelNode;
           return cancellation.some(item => id(item) === id(row))
-            || Boolean(model && models.some(previous => previous === model || bg.ObjectEqualsCached?.(previous, model) === true));
+            || Boolean(model && models.some(previous => ui.sameCached(previous, model)));
         });
       }
       return p.confirm === 'yes' ? finished.every(row => !observed.groups.includes(row))
