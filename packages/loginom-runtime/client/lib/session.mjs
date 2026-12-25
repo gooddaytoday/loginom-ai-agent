@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { executableExists, privateDirectory } from './platform.mjs';
 import {createArtifactStore} from './artifacts.mjs';
 import {browserDownloadScript,browserDownloadsPath} from './browser-downloads.mjs';
+import {pageSha256Script} from './page-sha256.mjs';
 import {browserLaunch, chromiumFeatureOptions, prepareBrowserProfile} from './browser-launch.mjs';
 import {browserNetworkArguments} from './browser-network.mjs';
 
@@ -63,7 +64,7 @@ export async function createSession(config, { headless = false, managed = null, 
     '../../plugins/loginom-dock-hermes/skills/loginom/SKILL.md']);
   const browserConfig = join(directory, 'playwright.json');
   const downloadScript = join(directory, 'browser-downloads.js');
-  await writeFile(downloadScript, browserDownloadScript(config.loginomUrl), { mode: 0o600 });
+  await writeFile(downloadScript, browserDownloadScript(config.loginomUrl) + '\n' + pageSha256Script(config.loginomUrl), { mode: 0o600 });
   // Let visible Loginom use the actual maximized window. A fixed emulated
   // viewport stays small even when the native window is enlarged. Headless
   // checks retain a deterministic size; live geometry guards still apply.

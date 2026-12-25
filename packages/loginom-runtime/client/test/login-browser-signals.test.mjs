@@ -13,7 +13,7 @@ for(const keepOpen of [true,false])test('browser signal ownership follows keepOp
   require:()=>({chromium:{launchPersistentContext:async(_path,options)=>{launched=options;return context;}}}),
   browserLaunch:()=>({args:[],viewport:{width:1280,height:800}}),prepareBrowserProfile:async()=>{},
   chromiumFeatureOptions:args=>chromiumFeatureOptions(args,'linux'),
-  browserEnvironment:()=>({}),browserLoggingArguments:()=>[],browserDownloadScript:()=>'',browserDownloadEnvironment,connectionTimelineScript,allowsAddress,browserNetworkArguments,
+  browserEnvironment:()=>({}),browserLoggingArguments:()=>[],browserDownloadScript:()=>'',pageSha256Script:()=>'',browserDownloadEnvironment,connectionTimelineScript,allowsAddress,browserNetworkArguments,
   setTimeout,clearTimeout,performance,loginPage:async()=>({authenticated:true}),process:{platform:'linux',env:{}},
  });
  const result=await run({browserPath:'/own/chromium',profile:'/own/profile',candidate:{url:'https://loginom.invalid'},headless:true,keepOpen,onRetry:async()=>{}});

@@ -157,7 +157,8 @@ export async function readNativeVariableCells(port,metadata,{deadline,stable},ca
   for(const m of methods)need(m.object[m.name]===m.fn,'loaded variable implementation changed');
  };
  const pin=async(object,name,key)=>{check();const fn=object[name];need(typeof fn==='function','method '+key);
-  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(fn))))).map(n=>n.toString(16).padStart(2,'0')).join('');
+  const text=new TextEncoder().encode(Function.prototype.toString.call(fn));
+  const hash=Array.from(new Uint8Array(await (crypto.subtle?crypto.subtle.digest('SHA-256',text):globalThis.__loginomDockSha256(text)))).map(n=>n.toString(16).padStart(2,'0')).join('');
   need(hash===capability.variablePins[key],'loaded implementation '+key);methods.push({object,name,fn});check();};
  const call=async fn=>{check();const value=await fn();check();return value;};
  const acquire=async(fn,interfaceId)=>call(async()=>{const proxy=await fn(),identity=proxy?.$;
@@ -589,7 +590,8 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
     const call=async read=>{live();stable();const result=await read();live();stable();return result;};
     const tree=await readTree(dataSource,call,proxy=>{items.push(proxy);return proxy;},decode,async reader=>{
      const getter=dataSource.GetReader;
-     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(Function.prototype.toString.call(getter))))).map(n=>n.toString(16).padStart(2,'0')).join('');
+     const text=new TextEncoder().encode(Function.prototype.toString.call(getter));
+     const hash=Array.from(new Uint8Array(await (crypto.subtle?crypto.subtle.digest('SHA-256',text):globalThis.__loginomDockSha256(text)))).map(n=>n.toString(16).padStart(2,'0')).join('');
      need(hash===variant.treePins.get_reader&&reader.$S===dataSource.$S,'tree_reader_implementation');
      const nativeDecode=eval('('+variant.decode+')'),adapt=eval('('+variant.adapt+')');
      nativeReader=await eval('('+variant.read+')')(reader,{deadline:o.deadline,treeValue:true,stable:()=>{live();stable();need(dataSource.GetReader===getter,'tree_reader_changed');}},nativeDecode,eval('('+variant.collect+')'),variant.pins,variant.treePins);
