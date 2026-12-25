@@ -82,7 +82,10 @@ export function registerDashboardPanel(ctx: Parameters<Plugin.Setup<typeof defin
     open(link) {
       const found = dashboard(link)
 
-      if (found) ctx.layout.open(`${ctx.id}:${prefix}${found.path}`, found.session, { background: link.background })
+      if (!found) return
+      ctx.layout.open(`${ctx.id}:${prefix}${found.path}`, found.session, { background: link.background })
+      // The agent may have made the page again and the person may have moved it, so a copy read before is not enough.
+      void ctx.screen.current()?.file.sync(found.path, { force: true, silent: true })
     },
   })
 }
