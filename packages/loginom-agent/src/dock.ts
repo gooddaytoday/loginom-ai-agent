@@ -140,11 +140,20 @@ export async function dockTools(input: {
     bound.set(lease, { task, profile })
   }
 
+  // What each session's latest step asked for, for a lease that came only after the step began.
+  const wanted = new Map<string, { profile: Profile; task?: string }>()
+  /** Gives a lease the rights of the session's current step: a Host that was still starting then was bound to nothing. */
+  const scope = async (sessionID: string, lease: Lease) => {
+    const step = wanted.get(sessionID)
+    if (step) await bind(lease, step.task ?? (await input.task(sessionID)), step.profile)
+  }
+
   /**
    * Binds the session's Host run to its task and reads its catalog before each step's tool snapshot.
    * A failure leaves the session without Dock tools and tells the model why.
    */
   const refresh = async (sessionID: string, profile: Profile, model?: Model.Ref, task?: string) => {
+    wanted.set(sessionID, { profile, task })
     // A Host still starting holds up no session: until its handshake the session has no Dock tools, as in 0.4.
     const lease = input.ready() ? await input.lease(sessionID) : undefined
     if (!lease) {
@@ -204,9 +213,12 @@ export async function dockTools(input: {
     return [catalog.failure ? unavailable(catalog.failure) : available]
   }
 
-  const forget = (sessionID: string) => catalogs.delete(sessionID)
+  const forget = (sessionID: string) => {
+    catalogs.delete(sessionID)
+    wanted.delete(sessionID)
+  }
 
-  return { refresh, hide, system, forget }
+  return { refresh, scope, hide, system, forget }
 
   async function images(model: Model.Ref | undefined) {
     if (!model) return false

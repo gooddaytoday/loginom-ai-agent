@@ -789,6 +789,10 @@ export default (
           const host = await hold(call.sessionID)
           signal.throwIfAborted()
           if (!host) throw dockHostFailure(refused.get(call.sessionID) ?? "LOGINOM_HOST_NOT_READY")
+          await dock.scope(call.sessionID, host).catch((error: unknown) => {
+            throw dockHostFailure(error, host.generation)
+          })
+          signal.throwIfAborted()
           const inspection = await host.packageInspect(input.path, signal).catch((error: unknown) => {
             signal.throwIfAborted()
             if (hostError(error) === "LOGINOM_CONFIG_REQUIRED") {

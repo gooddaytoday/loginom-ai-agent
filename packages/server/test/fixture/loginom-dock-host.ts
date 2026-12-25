@@ -122,6 +122,8 @@ export function scriptedHost(
       }
     }
     if (request.method === "packageInspect" && options.packageInspect) {
+      const profile = run.scope?.profile
+      if (profile !== "package-review" && !HostTaskScope.isAutomationProfile(profile)) return fail("LOGINOM_SCOPE_DENIED")
       try {
         return reply(options.packageInspect(input.path))
       } catch (error) {
