@@ -76,6 +76,10 @@ export async function runColumns(page, task, runtime, poll, evaluate, surface, r
   const leave = async () => {
     deadline = task.deadline;
     const point = await wait('close');
+    if (point === 'graph') {
+      open = false;
+      return;
+    }
     closePending = true;
     await page.mouse.click(point.x, point.y);
     if (await wait('closed') === 'confirm') {

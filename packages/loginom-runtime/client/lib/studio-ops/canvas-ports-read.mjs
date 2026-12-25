@@ -232,13 +232,13 @@ async function canvasPortsSurface(rt, { layer, addOutput } = {}) {
     need(data && owner.FLocked === false, 'An editable output owner is required');
     const status = await data.Status;
     const current = requireSession();
-    need(Number.isInteger(status) && status >= 0 && status < 4 && current.model === model
+    need(Number.isInteger(status) && status >= 0 && status <= 4 && current.model === model
       && model.FDiagram === diagram && diagram.FmxGraph === graph && graph.container === root
       && diagram.FNodes.FCollection === nodes && diagram.FLinks.FCollection === links
       && nodes.includes(owner) && owner.data === data && owner.FLocked === false && model.ReadOnly !== true
       && !graph.isMouseDown && !graph.isEditing?.() && !graph.connectionHandler?.first
       && !model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph && !model.FDraggedNode
-      && !classifyOverlays({ prep }).hasBlockingOverlay, 'The output owner is active, busy or has changed');
+      && !classifyOverlays({ prep }).hasBlockingOverlay, 'The output owner is busy or has changed');
   }
   const validId = value => typeof value === 'string' && /^[A-Za-z0-9_.:{}-]{1,128}$/.test(value);
   const knownNodes = new Set();

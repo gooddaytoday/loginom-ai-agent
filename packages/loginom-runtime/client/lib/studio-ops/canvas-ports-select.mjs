@@ -55,9 +55,12 @@ async function runSelection(page, task, runtime, poll, _evaluate, surface, recei
   }, { label: 'owned canvas selection' });
   let attempted = false;
   try {
-    const before = await wait('bind', state => state?.points.every(Boolean));
+    const before = await wait('bind', state => state?.points.every(Boolean) || state?.dismiss);
     attempted = true;
-    await page.mouse.click(before.points[0].x, before.points[0].y);
+    if (before.dismiss) await page.mouse.click(before.dismiss.x, before.dismiss.y);
+    const { points: [first] } = before.dismiss
+      ? await wait('read', state => state?.selection.length === 0 && state.points.every(Boolean)) : before;
+    await page.mouse.click(first.x, first.y);
     await wait('read', state => state?.selection.join() === order[0]);
     try {
       await page.keyboard.down(parameters.modifier);
@@ -66,7 +69,12 @@ async function runSelection(page, task, runtime, poll, _evaluate, surface, recei
     } finally {
       await page.keyboard.up(parameters.modifier);
     }
-    const { selection } = await wait('read', state => state?.selection.join() === order.join());
+    const confirmed = state => state?.selection.join() === order.join();
+    if (parameters.order === 'node_then_port' && parameters.modifier === 'Control') {
+      const after = await wait('read', state => confirmed(state) || state?.selection.join() === 'port');
+      if (!confirmed(after)) await observe('restore_order');
+    }
+    const { selection } = await wait('read', confirmed);
     return receipt(task, { actionKey, status: 'SUCCEEDED', effectPossible: true, output: { ...parameters, selection } });
   } catch {
     return receipt(task, { actionKey, status: attempted ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible: attempted,
@@ -101,13 +109,26 @@ function selectionSurface(rt, { parameters, operationId, phase, order }, nodeBod
     rt.need(saved?.graph === graph && saved.node === node && saved.port === port
       && saved.cells.node === cells.node && saved.cells.port === cells.port, 'The selection owner changed');
   }
-  const points = order.map(kind => {
+  const selected = graph.getSelectionCells();
+  if (phase === 'restore_order') {
+    rt.need(selected.length === 1 && selected[0] === cells.port, 'The port selection changed');
+    // Studio can replace the selected node on Ctrl+port. Restore the verified pair in order.
+    graph.setSelectionCells([cells.node, cells.port]);
+    return true;
+  }
+  let dismiss = null;
+  const points = order.map((kind, index) => {
     const shape = graph.view.getState(cells[kind])?.shape?.node;
     if (!root.contains(shape ?? null) || !shape?.getAttribute('data-tid')?.startsWith(prefix + ';Graph;')) return null;
-    if (kind === 'port') return rt.hitPoint(shape);
-    const body = nodeBody(rt, { graph, canvas: root }, node, shape);
-    return body?.points.find(body.hits) ?? null;
+    if (kind === 'port') {
+      const point = rt.hitPoint(shape);
+      if (point && document.elementFromPoint(point.x, point.y)?.closest('[data-tid]') === shape) return point;
+    }
+    const body = nodeBody(rt, { graph, canvas: root }, kind === 'port' ? port : node, shape);
+    const point = body?.points.find(body.hits);
+    if (!point && phase === 'bind' && index === 0 && kind === 'node') dismiss = body?.emptyPoint() ?? null;
+    return point ?? null;
   });
-  const selection = graph.getSelectionCells().map(cell => cell === cells.port ? 'port' : cell === cells.node ? 'node' : 'other');
-  return { points, selection };
+  const selection = selected.map(cell => cell === cells.port ? 'port' : cell === cells.node ? 'node' : 'other');
+  return { points, selection, dismiss };
 }

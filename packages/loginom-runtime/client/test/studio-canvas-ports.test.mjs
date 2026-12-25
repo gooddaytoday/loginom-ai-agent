@@ -612,6 +612,41 @@ test('Columns and tree wait for the active tab frame mask and refuse a foreign m
   }
 });
 
+test('Columns and tree wait for their own WizardTreeNode controller to load', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const tree of [false, true]) {
+    const ui = mappingFixture({ tree, delays: { controller: 500 } });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const tool = tree ? 'dock_canvas_ports_tree' : 'dock_canvas_ports_columns';
+    const result = await ui.run(tool, { node_id: 'sort', port_id: 'input', mode: tree ? 'inspect_tree' : 'inspect' });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(ui.gestures, ['open', 'close']);
+  }
+});
+
+test('A loading port wizard is closed or verified absent after a read timeout', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  for (const loadFailure of [false, true]) {
+    const ui = mappingFixture({ delays: { controller: 30_250 }, loadFailure });
+    ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+    const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input', mode: 'inspect' });
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(ui.gestures, loadFailure ? ['open'] : ['open', 'close']);
+  }
+});
+
+test('A transitional mask does not permit reading or closing another port wizard', async t => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const ui = mappingFixture({ delays: { controller: 500 }, foreignWizard: true });
+  ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const result = await ui.run('dock_canvas_ports_columns', { node_id: 'sort', port_id: 'input', mode: 'inspect' });
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(ui.gestures, ['open']);
+});
+
 test('Done can settle after the draft deadline and still verify the reopened mapping', async t => {
   t.mock.timers.enable({ apis: ['Date'] });
   const ui = mappingFixture({ delays: { open: 20_000, edit: 5_000, finish: 6_000 } });
@@ -974,7 +1009,7 @@ test('A changed schema on reopen after Cancel leaves the effect ambiguous', asyn
 });
 
 function mappingFixture({ autosync = true, linked = true, hasSource = true, tree = false, status = 2, missingQty = false, extra = false, treeMapping = false, svgRetarget = false, svgHit = 'own', treeSiblings = false, jsonImport = false, filterSelection = false, treeAdd = false, delays = {}, confirmClose = false, missingPrice = false, targetCount, targetOverrides = {},
-  hiddenTableSource = false, deleteMask = false, treeFilter, cancelLabel } = {}) {
+  hiddenTableSource = false, deleteMask = false, treeFilter, cancelLabel, loadFailure = false, foreignWizard = false } = {}) {
   const ui = fixture();
   const graphModel = ui.controller.FController;
   const port = ui.addPort('sort', 'input', tree ? 'Input_DataTree-0' : 'Input_Data-0', 0, tree ? 2 : 1);
@@ -990,11 +1025,21 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
   };
   const evaluate = ui.page.evaluate;
   let portVisibleAt = 0;
+  let controllerReadyAt = 0;
+  let pendingController;
   ui.page.evaluate = expression => {
     for (const [element, until] of maskUntil) {
       if (Date.now() < until) continue;
       element.classList.remove('bg-mask-message');
       maskUntil.delete(element);
+    }
+    if (controllerReadyAt && Date.now() >= controllerReadyAt) {
+      controllerReadyAt = 0;
+      if (loadFailure) close();
+      else {
+        wizard.style.display = '';
+        ui.controller.FController = pendingController;
+      }
     }
     if (portVisibleAt && Date.now() >= portVisibleAt) {
       socket.style.visibility = '';
@@ -1093,13 +1138,22 @@ function mappingFixture({ autosync = true, linked = true, hasSource = true, tree
       if (deleteMask === 'busy') mask.textContent = 'Загрузка';
       if (deleteMask === 'dialog') ui.addElement(mask, 'div', { attrs: { role: 'dialog' } });
     }
-    const nativeWizard = { ParentNode: { FModelNodePort: port.data, ParentNode: {
+    const nativeWizard = new ui.globals.bg.app.WizardTreeNode();
+    nativeWizard.ParentNode = { FModelNodePort: foreignWizard ? {} : port.data, ParentNode: {
       ParentNode: { FGuid: 'sort', FModelNode: port.parent.data, ParentNode: ui.workflow },
-    } } };
+    } };
     ui.controller.Node.data.node = nativeWizard;
-    ui.controller.FController = Object.assign(new (class WizardModelComponentForm {})(), {
+    pendingController = Object.assign(new (class WizardModelComponentForm {})(), {
       FModelSocket: {}, FView: { el: { dom: wizard } },
     });
+    ui.controller.FController = pendingController;
+    if (delays.controller) {
+      ui.controller.FController = null;
+      if (tree) wizard.style.display = 'none';
+      controllerReadyAt = Date.now() + delays.controller;
+      maskFor(tabFrame, delays.controller);
+      maskFor(graphForm, delays.controller);
+    }
     if (tree) {
       let selection;
       let targetRoot, draftImported = imported;
@@ -1577,24 +1631,35 @@ test('SCNC-80 clicks Output_Add once and confirms one new native table output', 
   assert.equal(ui.clicks(), 1);
 });
 
-test('SCNC-80 allows selection but refuses an active output owner before clicking', async t => {
+test('SCNC-80 adds an output on selected writable nodes, including active nodes', async t => {
   for (const [label, status] of [['inactive', 2], ['active', 4]]) {
     await t.test(label, async () => {
-      const ui = addOutputFixture();
+      const ui = addOutputFixture(() => { owner.data.Status = 2; });
       const { FmxGraph: graph, FNodes } = ui.controller.FController.FDiagram;
       const [owner] = FNodes.FCollection;
       owner.data.Status = status;
       graph.getSelectionCells = () => [owner.FCell];
       const result = await ui.addOutput();
-      if (status === 2) {
-        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-        assert.equal(ui.clicks(), 1);
-      } else {
-        assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
-        assert.equal(result.error.code, 'CANVAS_ADD_OUTPUT_UNAVAILABLE');
-        assert.equal(result.effect_possible, false);
-        assert.equal(ui.clicks(), 0);
-      }
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.port_id, 'added');
+      assert.equal(ui.clicks(), 1);
+    });
+  }
+});
+
+test('SCNC-80 refuses to add an output on locked or read-only active nodes', async t => {
+  for (const [label, readOnly] of [['locked', false], ['read-only', true]]) {
+    await t.test(label, async () => {
+      const ui = addOutputFixture();
+      const model = ui.controller.FController;
+      const [owner] = model.FDiagram.FNodes.FCollection;
+      owner.data.Status = 4;
+      owner.FLocked = !readOnly;
+      model.ReadOnly = readOnly;
+      const result = await ui.addOutput();
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.equal(result.effect_possible, false);
+      assert.equal(ui.clicks(), 0);
     });
   }
 });
@@ -1845,7 +1910,7 @@ for (const scenario of ['redrawn Output_Add', 'own hit', 'foreign hit', 'ambiguo
   });
 }
 
-test('SCNC-75 verifies ordered Ctrl selection when NodesControls covers the node center', async t => {
+test('SCNC-75 retains the ordered Ctrl selection when a port click drops the node', async t => {
   t.mock.timers.enable({ apis: ['Date'] });
   const ui = fixture();
   ui.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
@@ -1858,9 +1923,13 @@ test('SCNC-75 verifies ordered Ctrl selection when NodesControls covers the node
   const nodeShape = ui.addElement(root, 'g', { tid: 'MF;TF-1;Graph;script' });
   nodeShape.rect = { x: 150, y: 20, width: 56, height: 56 };
   const portShape = graph.view.getState(port.FCell).shape.node;
+  portShape.rect = { x: 200, y: 20, width: 14, height: 18 };
   const controls = ui.addElement(root, 'g', { tid: 'MF;TF-1;Graph;script;NodesControls' });
   controls.rect = { x: 163, y: 33, width: 30, height: 30 };
   controls.style.display = 'none';
+  const portCover = ui.addElement(root, 'g', { tid: 'MF;TF-1;Graph;script;NodesControls;Vertex' });
+  portCover.rect = { x: 203, y: 24, width: 8, height: 10 };
+  portCover.style.display = 'none';
   const getState = graph.view.getState;
   graph.view.getState = cell => cell === port.parent.FCell ? { shape: { node: nodeShape } } : getState(cell);
   graph.getCellAt = (x, y) => {
@@ -1871,23 +1940,50 @@ test('SCNC-75 verifies ordered Ctrl selection when NodesControls covers the node
   };
   let modifier, selection = [];
   graph.getSelectionCells = () => selection;
+  const repairs = [];
+  graph.setSelectionCells = cells => {
+    repairs.push([...cells]);
+    selection = [...cells];
+  };
   ui.page.keyboard = {
     down: async key => { modifier = key; },
     up: async key => { assert.equal(key, modifier); modifier = undefined; },
   };
+  const gestures = [];
   ui.page.mouse = { click: async (x, y) => {
     const drawing = ui.document.elementFromPoint(x, y);
-    const cell = drawing === portShape ? port.FCell : port.parent.FCell;
-    assert.ok([nodeShape, portShape].includes(drawing));
-    selection = modifier === 'Control' ? [...selection, cell] : [cell];
-    if (selection.length === 1 && cell === port.FCell) controls.style.display = '';
+    assert.ok([nodeShape, portShape, root].includes(drawing));
+    const kind = drawing === portShape ? 'port' : drawing === nodeShape ? 'node' : 'canvas';
+    gestures.push([kind, modifier]);
+    if (drawing === root) {
+      selection = [];
+      controls.style.display = 'none';
+      portCover.style.display = 'none';
+      return;
+    }
+    const cell = kind === 'port' ? port.FCell : port.parent.FCell;
+    // Studio 7.4.2 can replace the selected node even when Ctrl is held on the port.
+    selection = modifier === 'Control' && kind === 'node' ? [...selection, cell] : [cell];
+    controls.style.display = '';
+    portCover.style.display = kind === 'node' ? '' : 'none';
   } };
   const args = { node_id: 'script', port_id: 'table', modifier: 'Control' };
   const first = await ui.run('dock_canvas_ports_select', { ...args, order: 'port_then_node' });
   assert.equal(first.status, 'SUCCEEDED', JSON.stringify(first));
   assert.deepEqual(first.output.selection, ['port', 'node']);
+  assert.deepEqual(gestures.splice(0), [['port', undefined], ['node', 'Control']]);
+  assert.deepEqual(repairs, []);
   const second = await ui.run('dock_canvas_ports_select', { ...args, order: 'node_then_port', operation_id: 'select-reverse' });
   assert.equal(second.status, 'SUCCEEDED', JSON.stringify(second));
   assert.deepEqual(second.output.selection, ['node', 'port']);
+  assert.deepEqual(gestures.splice(0), [['node', undefined], ['port', 'Control']]);
+  assert.deepEqual(repairs.splice(0), [[port.parent.FCell, port.FCell]]);
+
+  controls.rect = { ...nodeShape.rect };
+  const covered = await ui.run('dock_canvas_ports_select', { ...args, order: 'node_then_port', operation_id: 'select-covered' });
+  assert.equal(covered.status, 'SUCCEEDED', JSON.stringify(covered));
+  assert.deepEqual(covered.output.selection, ['node', 'port']);
+  assert.deepEqual(gestures, [['canvas', undefined], ['node', undefined], ['port', 'Control']]);
+  assert.deepEqual(repairs, [[port.parent.FCell, port.FCell]]);
   assert.equal(modifier, undefined);
 });

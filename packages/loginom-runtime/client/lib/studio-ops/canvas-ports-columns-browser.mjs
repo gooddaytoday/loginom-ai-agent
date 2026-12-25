@@ -11,7 +11,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
   const canvas = one(exact(prefix + ';ModelForm;cmpDiagram'));
   const overlay = classifyOverlays({ prep });
 
-  const settling = ['graph', 'closed', 'confirm_close'].includes(step);
+  const settling = ['graph', 'close', 'closed', 'confirm_close'].includes(step);
   const onGraph = active === workflow && model instanceof app.ModelForm;
   const originalPort = () => saved?.prepare === prepare && saved.node.data === saved.nodeData
     && saved.model.FDiagram.FmxGraph === saved.graph && saved.model.FDiagram.FNodes.FCollection.includes(saved.node)
@@ -71,16 +71,18 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     'The original graph topology changed');
   };
   const busyRoot = element => element?.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)');
+  const ownsMask = (root, mask) => busyRoot(root) && (mask === root
+    || root.contains(mask) && mask.matches('.x-mask-msg') && !mask.getAttribute('data-tid'));
+  const frameRoots = [one(exact(prefix + ';ModelForm')), one(exact(prefix))];
+  const frameMask = mask => frameRoots.some(root => ownsMask(root, mask));
 
-  if (['open', 'reopen'].includes(step) || !wizard && (settling || step === 'read')) {
+  if (['open', 'reopen'].includes(step) || !wizard && active === workflow && (settling || step === 'read')) {
     if (saved) {
       need(originalPort() && (!onGraph || saved.model === model && saved.graph === graph),
         'The original graph or port changed');
     }
-    const graphRoots = [one(exact(prefix + ';ModelForm')), one(exact(prefix))];
-    const ownedMask = mask => onGraph && graph?.container === canvas && graphRoots.some(root =>
-      busyRoot(root) && root.contains(canvas) && (mask === root || root.contains(mask)
-        && mask.matches('.x-mask-msg') && !mask.getAttribute('data-tid')));
+    const ownedMask = mask => onGraph && graph?.container === canvas
+      && frameRoots.some(root => root?.contains(canvas) && ownsMask(root, mask));
     need(!overlay.foreignDialogs.length && !overlay.menus.length
       && overlay.blockingMasks.every(ownedMask), 'The graph is covered by a foreign overlay');
     if (!onGraph || !canvas || graph?.container !== canvas || wizard || overlay.hasBlockingOverlay) return null;
@@ -128,20 +130,32 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     return point;
   }
 
-  if (!wizard) return null;
+  if (!wizard && active === workflow) return null;
   const portTree = active?.ParentNode;
   const nodeTree = portTree?.ParentNode?.ParentNode;
-  need(originalPort() && model?.constructor?.name === 'WizardModelComponentForm'
-    && model.FView?.el?.dom === wizard && model.FModelSocket && !model.FModelNode
-    && nodeTree?.ParentNode === workflow && nodeTree.FGuid === parameters.node_id
-    && nodeTree.FModelNode === saved.nodeData && portTree.FModelNodePort === saved.portData
-    && (!saved.wizard || saved.wizard === wizard && saved.wizardModel === model),
+  const wizardModel = model?.constructor?.name === 'WizardModelComponentForm' && !model.FModelNode;
+  const wizardMask = mask => ownsMask(wizard, mask);
+  const wrongPort = portTree?.FModelNodePort != null && portTree.FModelNodePort !== saved?.portData;
+  const wrongNode = nodeTree && (nodeTree.ParentNode != null && nodeTree.ParentNode !== workflow
+    || nodeTree.FGuid != null && nodeTree.FGuid !== parameters.node_id
+    || nodeTree.FModelNode != null && nodeTree.FModelNode !== saved?.nodeData);
+  need(originalPort() && active instanceof app.WizardTreeNode && !wrongPort && !wrongNode,
+    'The displayed wizard belongs to another port');
+  const wizardView = model?.FView?.el?.dom;
+  const owned = wizard && wizardModel && wizardView === wizard && model.FModelSocket
+    && nodeTree?.ParentNode === workflow && nodeTree.FGuid === parameters.node_id && nodeTree.FModelNode === saved.nodeData
+    && portTree.FModelNodePort === saved.portData;
+  if (!owned && !saved.wizard && (model == null || wizardModel && (!wizardView || !wizard || wizardView === wizard))) {
+    need(!overlay.foreignDialogs.length && !overlay.menus.length
+      && overlay.blockingMasks.every(mask => frameMask(mask) || wizardMask(mask)),
+    'The opening wizard is covered by a foreign overlay');
+    return null;
+  }
+  need(owned && (!saved.wizard || saved.wizard === wizard && saved.wizardModel === model),
     'The displayed wizard belongs to another port');
   saved.wizard = wizard;
   saved.wizardModel = model;
 
-  const wizardMask = mask => busyRoot(wizard) && (mask === wizard
-    || wizard.contains(mask) && mask.matches('.x-mask-msg') && !mask.getAttribute('data-tid'));
   const isDisabledDeleteHeaderMask = mask => {
     const parent = mask.parentElement;
     const tid = parent?.getAttribute('data-tid');
@@ -171,7 +185,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
       }
     }
     need(!overlay.foreignDialogs.length && !overlay.menus.length
-      && overlay.blockingMasks.every(mask => wizardMask(mask) || isDisabledDeleteHeaderMask(mask)),
+      && overlay.blockingMasks.every(mask => frameMask(mask) || wizardMask(mask) || isDisabledDeleteHeaderMask(mask)),
       'A foreign overlay appeared while closing the wizard');
     return null;
   }
@@ -228,7 +242,7 @@ export async function columnsSurface(rt, { operationId, parameters, step, detail
     const blockers = expectedModal && overlay.dialogs.includes(expectedModal)
       ? classifyOverlays({ prep, ownedWizard: wizard, expectedModal }) : overlay;
     need(!blockers.foreignDialogs.length && !blockers.menus.length
-      && blockers.blockingMasks.every(mask => wizardMask(mask) || isDisabledDeleteHeaderMask(mask)
+      && blockers.blockingMasks.every(mask => frameMask(mask) || wizardMask(mask) || isDisabledDeleteHeaderMask(mask)
         || expectedModal && busyRoot(expectedModal) && mask === expectedModal),
     'The wizard is covered by a foreign overlay');
     return null;
