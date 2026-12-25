@@ -40,6 +40,7 @@ import {
 } from "./contract"
 import { registerConversationSkill } from "./conversation-skill"
 import { registerDashboardCard } from "./dashboard-card"
+import { registerDashboardPanel } from "./dashboard-panel"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
@@ -375,6 +376,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 
   registerDashboardCard(ctx)
+  registerDashboardPanel(ctx)
 
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))

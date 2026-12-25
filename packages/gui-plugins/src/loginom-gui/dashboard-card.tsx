@@ -1,15 +1,12 @@
-import {
-  dashboardPageTool,
-  readDashboardPage,
-  type DashboardPageRecord,
-} from "@loginom-ai-agent/loginom-agent/dashboard-page"
+import type { DashboardPageRecord } from "@loginom-ai-agent/loginom-agent/dashboard-page"
 import { isFileNotFoundError } from "@opencode/client/promise"
 import type { MountedSession, Plugin } from "@opencode/plugin/gui"
 import { TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { dashboardPages } from "./dashboard-panel"
 import { safeName } from "./folders"
-import { readServerFile } from "./local-package"
 import type definition from "./index"
+import { readServerFile } from "./local-package"
 
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
 
@@ -17,16 +14,7 @@ export function registerDashboardCard(ctx: Context) {
   // At the end of the turn, where it stays in sight: the steps of a finished turn are folded away.
   ctx.add(TurnResultRenderer, {
     render(props) {
-      const page = createMemo(() =>
-        props.messages
-          .flatMap((message) => message.content)
-          .flatMap((part) =>
-            part.type === "tool" && part.name === dashboardPageTool && part.state.status === "completed"
-              ? (readDashboardPage(part.state.metadata) ?? [])
-              : [],
-          )
-          .at(-1),
-      )
+      const page = createMemo(() => dashboardPages(props.messages).at(-1))
 
       return (
         <Show when={page()} keyed>

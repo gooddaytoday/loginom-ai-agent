@@ -74,6 +74,37 @@ async function openFinished(window: Page, input: Parameters<typeof openProduct>[
   return window.getByRole("group", { name: title ?? "Продажи по филиалам" })
 }
 
+const tree = (window: Page) => window.getByRole("combobox", { name: "Фильтровать файлы" })
+
+for (const { width, side } of [{ width: 1280, side: 590 }, { width: 1440, side: 750 }])
+  for (const from of ["the card", "the answer"])
+    test(`a dashboard opened from ${from} takes the width the chat can spare at ${width}px`, async ({ page: window }, info) => {
+      await window.setViewportSize({ width, height: 900 })
+      await window.emulateMedia({ reducedMotion: "reduce" })
+      const card = await openFinished(window)
+      const button = card.getByRole("button", { name: "Открыть дашборд" })
+      await expect(button).toBeVisible()
+
+      // Another file keeps the person's own layout: half the window with the list of files beside it.
+      await window.getByRole("link", { name: "заметка" }).click()
+      await expect(tree(window)).toBeVisible()
+      const chat = window.locator('[data-component="composer"]')
+      const before = (await chat.boundingBox())!.width
+
+      if (from === "the card") await button.click()
+      else await window.getByRole("link", { name: "Открыть дашборд" }).click()
+      const frame = window.locator("iframe")
+      await expect(frame).toBeVisible()
+      await expect.poll(async () => (await frame.boundingBox())!.width).toBeGreaterThanOrEqual(side)
+      await expect(tree(window)).toHaveCount(0)
+      await expect(window.getByRole("tab", { name: "Продажи по филиалам" })).toBeVisible()
+      await window.screenshot({ path: info.outputPath(`wide-${from === "the card" ? "card" : "answer"}-${width}.png`), animations: "disabled" })
+
+      await window.getByRole("tab", { name: "notes.md" }).click()
+      await expect(tree(window)).toBeVisible()
+      await expect.poll(async () => (await chat.boundingBox())!.width).toBe(before)
+    })
+
 test("the saved file is named after the dashboard, and the app says that it is saved", async ({ page: window }) => {
   const card = await openFinished(window, { title: "Продажи: план/факт", window: { save: "written" } })
   await card.getByRole("button", { name: "Сохранить файл" }).click()
