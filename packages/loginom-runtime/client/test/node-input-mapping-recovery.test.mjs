@@ -31,7 +31,7 @@ test('source replacement remains a different graph even with equal labels and co
 test('a connection of any other type does not refuse a node it does not touch and stays in the recovery proof',()=>{
  const graph={complete:true,document_id:'d',workflow_ref:{workflow_id:'w'},foreign_links:['database-edge'],foreign_link_ends:[{source:'postgres',target:'import'}],
   links:[{source:'import',output:0,target:'n',input:0}],
-  nodes:[['n','transform.calculator'],['import','imports.database'],['postgres','bg-vendor-icon-postgresqlunidacdbconnection']]
+  nodes:[['n','transform.calculator'],['import','imports.database'],['postgres','bg-vendor-icon-postgresunidacdbconnection']]
    .map(([id,type])=>({ref:{...node,node_id:id},type,label:'Same',inputs:[0],outputs:[0],locked:false}))};
  const before=inputMappingGraph(graph,node);assert.deepEqual(before.nodes.map(n=>n.ref.node_id),['n','import']);
  assert.equal(sameInputRecovery(before,inputMappingGraph(structuredClone(graph),node)),true);

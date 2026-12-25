@@ -1,6 +1,7 @@
 // The user supplies an issued workflow identity. Long UI paths remain pinned
 // locally; the normal node contract and all live identity guards stay intact.
 import {NODE_ADD_ONLY_MODE} from './node-contracts.mjs';
+import {captionOnlyRename} from './node-read-contract.mjs';
 
 export const userActionKeys=['package.save_checkpoint','package.save_as'];
 export function defaultUserNodeReadPorts(finish='',type='') {
@@ -125,7 +126,7 @@ export function createUserWorkflowBindings() {
         if(card.modes?.includes(mode))described.add(JSON.stringify([card.type,mode]));
     },
     checkNodeDescription(request) {
-      if(request.mode===NODE_ADD_ONLY_MODE)return null;
+      if(request.mode===NODE_ADD_ONLY_MODE||captionOnlyRename(request))return null;
       if(describedDocument&&describedDocument!==request.document_id)return null;
       if(described.has(JSON.stringify([request.target?.type,request.mode])))return null;
       return {result_version:'user-v1',operation_id:request.operation_id??null,
