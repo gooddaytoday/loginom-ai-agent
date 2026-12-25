@@ -72,6 +72,18 @@ export async function activateSources(options,ctx,config){
 // of their source and name that route themselves.
 export function withSourceActivation(drivers,options,config,{readOnly=false}={}){
  const request=options.operation.parameters;
+ // A new node reads its sources only after its own preflight finds one that has not run: nearly always they just have.
+ if(!readOnly&&request?.target?.kind==='new'&&request.target.type!=='variables.column_union'&&!request.target.type?.startsWith('trees.')
+  &&request.finish!=='close'&&drivers.beforeTarget&&(request.inputs?.length||request.variable_inputs?.length))
+  return {...drivers,async beforeTarget(ctx){
+   try{return await drivers.beforeTarget(ctx);}
+   catch(error){
+    if(error.nodePhaseRefusal?.status!=='NOT_APPLIED'||!/ preflight requires an active source output/.test(error.message))throw error;
+    await activateSources(options,ctx,config);
+    // Still idle: the source is one that finish "done" may not start, and the refusal says what to do.
+    return drivers.beforeTarget(ctx);
+   }
+  }};
  // A new union of variables reads both active outputs before it exists.
  if(readOnly||request?.target?.kind!=='existing'&&request?.target?.type!=='variables.column_union'||request.target.type?.startsWith('trees.')||request.finish==='close'||request.remove_inputs?.length||captionOnlyRename(request))return drivers;
  return {...drivers,async beforeTarget(ctx){

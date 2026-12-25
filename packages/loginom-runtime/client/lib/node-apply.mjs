@@ -848,7 +848,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
       ...(state.existing_read_refusal?{next_step:{tool:'dock_node_read',original_operation_id:operation.id,
         instruction:error.code==='NODE_EXECUTION_RUNNING'
          ?'The native server execution is still running. To wait again, use a NEW operation_id and source_operation_id:"'+request.parameters.source_operation_id+'" to repeat the wait and read the same output.'
-         :'Current output freshness could not be proved. No Execute was sent. Explain the reason and ask whether to execute; only an explicit request permits execution:"execute".'}}:{}),
+         :'The output is out of date, for example after an edit upstream. No Execute was sent. If the task includes building, fixing or checking this scenario, repeat with execution:"execute" and a NEW operation_id; exports in the chain are asked about by the application. If the user only asked to look, say that the result is out of date.'}}:{}),
       ...(state.javascript_wizard_refusal&&state.verified_refusal?{configuration:{status:'discarded'},
         checkpoint_kind:'local_node_failed',persisted_package_verified:false}:{}),
       ...(state.verified_refusal&&state.cleanup_complete&&!state.pending&&state.node

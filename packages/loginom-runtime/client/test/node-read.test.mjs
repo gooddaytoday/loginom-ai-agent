@@ -119,7 +119,7 @@ for(const active of [true,false])test('production current-output lifecycle '+(ac
  assert.equal(result.status,active?'SUCCEEDED':'FAILED',JSON.stringify(result));
  assert.equal(result.cleanup_complete,true);assert.equal(f.launches,0);assert.equal(f.tableActions,0);
  if(active){assert.equal(result.execution.execution_id,'doc:root:1');assert.equal(result.configuration.status,'not_requested');}
- else{assert.equal(result.pending_phase,null);assert.equal(result.error.code,'NODE_OUTPUT_NOT_FRESH');assert.match(result.next_step.instruction,/explicit request/);}
+ else{assert.equal(result.pending_phase,null);assert.equal(result.error.code,'NODE_OUTPUT_NOT_FRESH');assert.match(result.next_step.instruction,/execution:"execute" and a NEW operation_id/);}
 });
 test('production reread uses its own completed execution and retained mapping without Table',async()=>{
  const request=buildNodeReadRequest(args,source());

@@ -271,6 +271,64 @@ describe("the report of a fix", () => {
     timeout,
   )
 
+  it.live(
+    "goes back once with the edits nobody checked, and then is taken as it is",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const unchecked = { findingId: "naming", status: "unchecked", text: "Итог после правки не прочитан" }
+        yield* app.prompt(
+          session,
+          [
+            skill(),
+            apply("edit"),
+            read("check"),
+            report(fixed("check"), unchecked),
+            read("rows"),
+            report(fixed("check"), unchecked),
+            { text: "Готово." },
+          ],
+          plan,
+        )
+        expect(yield* app.calls(session, tool)).toMatchObject([
+          { status: "error", error: { message: expect.stringMatching(/^Not accepted yet: .*naming/) } },
+          { status: "completed", metadata: { loginomPackageFix: { items: [fixed("check"), unchecked] } } },
+        ])
+        expect(yield* app.reminders(session)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "does not take an unchecked edit for fixed by a step from before it was sent back",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const unchecked = { findingId: "period", status: "unchecked", text: "Итог после правки не прочитан" }
+        yield* app.prompt(
+          session,
+          [
+            skill(),
+            read("before"),
+            report(unchecked, failed),
+            report(fixed("before"), failed),
+            read("after"),
+            report(fixed("after"), failed),
+            { text: "Готово." },
+          ],
+          plan,
+        )
+        expect(yield* app.calls(session, tool)).toMatchObject([
+          { status: "error", error: { message: expect.stringContaining("Not accepted yet") } },
+          { status: "error", error: { message: expect.stringContaining("needs checkedBy of a step you began after it") } },
+          { status: "completed", metadata: { loginomPackageFix: { items: [fixed("after"), failed] } } },
+        ])
+      }),
+    timeout,
+  )
+
   for (const [name, agent, activated, metadata, refusal] of [
     ["an ordinary turn", "build", "workflow-refactor", undefined, "Tool is not available for this request"],
     ["a review", "build", "package-review", plan, "LOGINOM_SCOPE_DENIED"],
@@ -304,6 +362,10 @@ describe("a fix that ends", () => {
       { applied: 1, reminders: [asked] }],
     ["silently may report then", [apply("a"), { text: "Готово." }, report(fixed("a"), failed), { text: "Готово." }],
       { applied: 1, reminders: [asked] }],
+    // The reminder is not repeated, so refusing this report could leave the card without any result.
+    ["silently may then report an unchecked edit at once", [apply("a"), { text: "Готово." },
+      report({ findingId: "period", status: "unchecked", text: "Итог не прочитан" }, failed), { text: "Готово." }],
+      { applied: 1, reminders: [asked], reported: ["completed"] }],
     ["with its report leaves open steps", [todos("in_progress", "pending"), apply("a"), report(fixed("a"), failed),
       { text: "Готово." }, apply("never")], { applied: 1, reminders: [] }],
     ["before its open steps goes on with them first", [todos("in_progress"), apply("a"), { text: "Черновик." }, apply("b"),
@@ -311,7 +373,7 @@ describe("a fix that ends", () => {
       { applied: 2, reminders: ["loginom.unfinished", asked] }],
     ["without having worked in Loginom is left alone", [{ text: "Какой порог взять?" }, apply("never")],
       { applied: 0, reminders: [] }],
-  ] as [string, Step[], { applied: number; reminders: string[] }][])
+  ] as [string, Step[], { applied: number; reminders: string[]; reported?: ("completed" | "error")[] }][])
     it.live(
       name,
       () =>
@@ -321,6 +383,8 @@ describe("a fix that ends", () => {
           yield* app.prompt(session, [skill(), ...steps], plan)
           expect(yield* app.calls(session, "loginom_dock_node_apply")).toHaveLength(wanted.applied)
           expect(yield* app.reminders(session)).toEqual(wanted.reminders)
+          if (wanted.reported)
+            expect((yield* app.calls(session, tool)).map((call) => call.status)).toEqual(wanted.reported)
         }),
       timeout,
     )

@@ -26,7 +26,7 @@ function fixture({nodes,links=[],variable_links,request={},inactive=[]}){
   execute,now:Date.now,onRecord:async event=>structuredClone(event),receiptOptions:()=>assert.fail('Reading activity needs no gesture')};
  const runner={createDriver:()=>({prepare:async()=>{},waitCompleted:async()=>({verified:true,owner_verified:true,status:'completed',execution_id:'run'})}),
   finishGraph:async(channel,driver,mode,target)=>{runs.push(target.node_id);idle.delete(target.node_id);return {execution_id:'run'};}};
- return {options,runs,run:()=>activateSources(options,{deadline:Date.now()+60000},{...config,...runner})};
+ return {options,runs,runner,run:()=>activateSources(options,{deadline:Date.now()+60000},{...config,...runner})};
 }
 
 test('only the source is run: the edited node may be the broken one',async()=>{
@@ -66,7 +66,7 @@ test('a source behind '+type+' is run only when the request executes: finish '+f
  assert.deepEqual((f.options.operation.idleSources??[]).map(n=>n.ref.node_id),finish==='done'?['middle']:[]);
 });
 
-test('the step is wrapped only for an edit of an existing node',()=>{
+test('a step that needs no source is not wrapped',()=>{
  const drivers={},existing={kind:'existing',type:'transform.calculator',ref:ref('edited')};
  const base={target:existing,inputs:[],mappings:[],parameters:{expressions:[]},finish:'execute'};
  const wrapped=(request,extra)=>withSourceActivation(drivers,{operation:{parameters:{...base,...request}}},config,extra)!==drivers;
@@ -82,6 +82,23 @@ test('every node type goes through the one activation place: '+type,()=>{
  const operation={parameters:{target:{kind:'existing',type,ref:ref('edited')},inputs:[],mappings:[],parameters:{x:1},finish:'execute',mode:'x'}};
  const drivers=createCandidateNodeSupport(config).nodeApplyDriverFactory({operation,execute:async()=>{},onRecord:async e=>e,now:Date.now,receiptOptions:()=>({})});
  assert.match(drivers.beforeTarget.toString(),/activateSources/);
+});
+
+const refusal=message=>Object.assign(Error(message),{nodePhaseRefusal:{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true}});
+for(const [name,request,messages,expected] of [
+ ['runs the source it was refused for and goes on',{},['calculator preflight requires an active source output'],{runs:['source'],calls:2}],
+ ['costs nothing when its source has run',{},[],{runs:[],calls:1}],
+ ['is refused for anything else at once',{},['Join key is absent or ambiguous'],{runs:[],calls:1,error:/Join key/}],
+ ['may not start a program for finish done, and the refusal stays',{finish:'done',source:'programming.python'},
+  ['calculator preflight requires an active source output','calculator preflight requires an active source output'],{runs:[],calls:2,error:/active source output/}],
+])test('a new node '+name,async()=>{
+ const {source='transform.calculator',...rest}=request;
+ const f=fixture({nodes:[node('source',source)],inactive:['source'],request:{target:{kind:'new',type:'transform.calculator',label:'Итог'},inputs:[{source:ref('source'),output:0,input:0}],...rest}});
+ let calls=0;
+ const drivers=withSourceActivation({beforeTarget:async()=>{const message=messages[calls++];if(message)throw refusal(message);return {verified:true};}},f.options,{...config,...f.runner});
+ const run=drivers.beforeTarget({deadline:Date.now()+60000});
+ if(expected.error)await assert.rejects(run,expected.error);else assert.deepEqual(await run,{verified:true});
+ assert.deepEqual(f.runs,expected.runs);assert.equal(calls,expected.calls);
 });
 
 test('a confirmed source run leaves a later refusal clean and counts as a run of that source',async()=>{
