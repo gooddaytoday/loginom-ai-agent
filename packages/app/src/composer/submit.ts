@@ -26,6 +26,7 @@ import {
   composerSubmitTarget,
   createComposerSubmitState,
   transitionComposerSubmit,
+  type Accompaniment,
   type CapturedDraft,
   type ComposerSubmission,
   type ComposerSubmitEffect,
@@ -65,6 +66,7 @@ type ComposerSubmitInput = {
   queueFirst?: (inboxID: string) => void
   recovery?: ComposerQueue["recovery"]
   clientCommand?: (text: string) => (() => void | Promise<void>) | undefined
+  accompany?: (text: string) => Accompaniment | undefined
   checkNote?: (
     note: Extract<ContextItem, { type: "note" }>,
     session: ComposerSession | undefined,
@@ -372,6 +374,7 @@ function snapshot(input: ComposerSubmitInput, alternate: boolean, first = false)
         return source ? [{ key: item.key, source }] : []
       }),
     },
+    accompany: mode === "normal" ? input.accompany?.(text) : undefined,
     serialized: JSON.stringify(target.current()),
     text,
     mode,
@@ -529,6 +532,7 @@ function clearComposer(input: ComposerSubmitInput, draft: CapturedDraft, kind: S
     // Like the TUI, sent context goes with the prompt rather than riding along on the next one.
     draft.context.forEach((item) => target.context.remove(item.key))
     input.comments.clear()
+    draft.sent?.()
   }
 
   if (draft.initial !== target) draft.initial.reset()

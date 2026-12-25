@@ -9,6 +9,7 @@ import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
+import { uuid } from "@opencode/util/uuid"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
 import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
 import type { MessageRequest, PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
@@ -50,17 +51,21 @@ export function registerComposer(
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
-  const drafts = new WeakMap<object, Signal<RemotePackageSelection | undefined>>()
+  const drafts = new WeakMap<object, Record<"selection" | "confirmed", Signal<RemotePackageSelection | undefined>>>()
   const stageD = stageDEntriesEnabled()
 
   const draftPackage = (draft: ComposerSlotInput["draft"]) => {
     const existing = drafts.get(draft)
 
     if (existing) return existing
-    const selection = createSignal<RemotePackageSelection>()
-    drafts.set(draft, selection)
+    const created = {
+      selection: createSignal<RemotePackageSelection>(),
+      confirmed: createSignal<RemotePackageSelection>(),
+    }
 
-    return selection
+    drafts.set(draft, created)
+
+    return created
   }
 
   const catalog = (input: ComposerSlotInput) => input.openPage(ctx.id, "catalog")
@@ -203,7 +208,7 @@ export function registerComposer(
         (selection) => {
           if (selection.kind === "file") return input.attach(selection.file)
 
-          draftPackage(input.draft)[1](selection)
+          draftPackage(input.draft).selection[1](selection)
         },
         () => openPackages(ownerPath),
       )
@@ -236,7 +241,11 @@ export function registerComposer(
   ctx.add(BuiltinSlot, {
     at: "composer.above",
     render: (input) => {
-      const [selection, setSelection] = draftPackage(input.draft)
+      const {
+        selection: [selection, setSelection],
+        confirmed,
+      } = draftPackage(input.draft)
+
       createKeyed(
         () => {
           const opened = packages.opened()
@@ -266,8 +275,35 @@ export function registerComposer(
           send(input, setSelection, request)
         },
       )
-      // The guard shows a Loginom package only after the current connection confirms it and drops it on another one.
-      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), packages.refresh)
+      // The person's own message about the package names it for the agent; a ready request already does.
+      input.accompany((text) => {
+        const entry = remote()
+
+        if (!entry) return
+        const { name, path } = entry.package
+
+        const sent = () => {
+          if (selection() === entry) setSelection(undefined)
+        }
+
+        if (text.includes(JSON.stringify(path))) return { sent }
+
+        return {
+          note: {
+            type: "note",
+            origin: ctx.id,
+            commentID: uuid(),
+            label: name,
+            subtitle: ctx.t("packages.pickFromLoginom"),
+            icon: "cube",
+            subject: `the saved package on the Loginom server ${JSON.stringify({ name, path })}`,
+            comment: "",
+          },
+          sent,
+        }
+      })
+      // The guard shows a Loginom package once the connection confirms it and drops it on another one.
+      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), packages.refresh, confirmed)
 
       const remote = () => {
         const entry = guard.visible()
@@ -288,7 +324,7 @@ export function registerComposer(
                   const entry = item()
                   const current = input.isNewSession ? undefined : ctx.sessions.current()
 
-                  if (!(await guard.verify(entry)) || selection() !== entry) return
+                  if (!(await guard.stays(entry))) return
 
                   if (current && ctx.sessions.current()?.visit !== current.visit) return
 

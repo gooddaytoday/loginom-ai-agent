@@ -908,6 +908,22 @@ export interface ComposerSlotInput {
    */
   sendSkillPrompt(skills: readonly string[], text: string, shown?: string): void
   /**
+   * Sends what the slot shows beside the field, such as a selected package, with the person's next message. It is not
+   * part of the draft: the field does not show it, and a command leaves without it. Call it while the slot renders; it
+   * ends with the slot, and a later call replaces it.
+   * @param read - Runs with the text of a message being sent. Returns nothing when the slot shows no subject.
+   */
+  accompany(
+    read: (text: string) =>
+      | {
+          /** The subject for the model and the timeline. Leave it out when the text already names it. */
+          note?: ComposerNote
+          /** Runs once the message has left the field. */
+          sent(): void
+        }
+      | undefined,
+  ): void
+  /**
    * Opens a built-in plugin page without submitting the draft.
    * @param plugin - The id of the built-in plugin that owns the page.
    * @param page - The id of that plugin's registered page.

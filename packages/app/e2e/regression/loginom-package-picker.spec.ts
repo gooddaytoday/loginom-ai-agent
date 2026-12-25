@@ -1,5 +1,7 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
+import { pageMessagesFrom, T0 } from "../utils/app"
 import { loginomPackages, openPicker, openProduct, packageSkills, plus } from "../utils/loginom-packages"
+import { openLoginomProjects, restoredDraft, sales } from "../utils/loginom-projects"
 
 test("the product's «+» menu says what each entry is for and shows the model", async ({ page }, testInfo) => {
   await openProduct(page)
@@ -120,3 +122,235 @@ for (const from of ["the field", "the packages page"])
     await expect(actions).toHaveCount(0)
     await expect(page.locator('[data-component="composer-editor"]')).toHaveText("")
   })
+
+test("a selected package goes with the person's own message, once", async ({ page }) => {
+  const prompts: { text?: unknown; metadata?: unknown }[] = []
+  await openProduct(page, { onPrompt: ({ body }) => void prompts.push(body) })
+  const picker = await openPicker(page)
+  await picker.getByRole("button", { name: "Архив" }).click()
+  await picker.getByRole("option", { name: /^Маржа прошлого года/ }).click()
+  const card = page.getByRole("group", { name: "Что сделать с пакетом" })
+  await expect(card).toBeVisible()
+
+  const editor = page.locator('[data-component="composer-editor"]')
+  await editor.fill("Сколько здесь филиалов?")
+  await editor.press("Enter")
+  await expect.poll(() => prompts).toHaveLength(1)
+  expect(prompts[0]?.text).toBe(
+    'Сколько здесь филиалов?\nThe user referenced the saved package on the Loginom server {"name":"Маржа прошлого года.lgp","path":"/user/Архив/Маржа прошлого года.lgp"}.',
+  )
+  const [note, ...rest] = (prompts[0]?.metadata as { comments: object[] }).comments
+  expect(rest).toEqual([])
+  expect(note).toMatchObject({ type: "note", origin: "loginom-gui", label: "Маржа прошлого года.lgp" })
+  // The server cancels a note of this plugin whose data is not a node of the conversation.
+  expect(note).not.toHaveProperty("data")
+
+  // The package is on the message now, not in the field.
+  await expect(card).toHaveCount(0)
+  await expect(page.locator('[data-component="composer-attachments"]')).toHaveCount(0)
+  await expect(page.getByText("Маржа прошлого года.lgp", { exact: true })).toBeVisible()
+
+  await editor.fill("А по регионам?")
+  await editor.press("Enter")
+  await expect.poll(() => prompts).toHaveLength(2)
+  expect(prompts[1]?.text).toBe("А по регионам?")
+})
+
+const checked = (page: Page) =>
+  page.waitForResponse((response) => /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/.test(response.url()))
+
+const margin = 'The user referenced the saved package on the Loginom server {"name":"Маржа.lgp","path":"/user/Маржа.lgp"}.'
+
+test("a selected package stays and goes with the message while Loginom is not ready", async ({ page }) => {
+  const { connection, onRpc } = loginomPackages()
+  const prompts: { text?: unknown }[] = []
+  await openProduct(page, { onRpc, onPrompt: ({ body }) => void prompts.push(body) })
+  const picker = await openPicker(page)
+  await picker.getByRole("option", { name: /^Маржа/ }).click()
+  const card = page.getByRole("group", { name: "Что сделать с пакетом" })
+  await expect(card).toBeVisible()
+
+  connection.state = "starting"
+  // The answer to the second check has been applied by the time the third one goes out.
+
+  for (let index = 0; index < 3; index++) await checked(page)
+  await expect(card).toBeVisible()
+
+  // The field is mounted again on return, and Loginom is still not ready.
+  await page.getByRole("button", { name: "Схема пакета" }).click()
+  await expect(page.getByRole("heading", { name: "Пакеты", exact: true })).toBeVisible()
+  await page.getByRole("navigation", { name: "Навигация по разговорам" }).getByText("Отчёт", { exact: true }).click()
+  await expect(card).toBeVisible()
+
+  const editor = page.locator('[data-component="composer-editor"]')
+  await editor.fill("Проверь остатки")
+  await editor.press("Enter")
+  await expect.poll(() => prompts).toHaveLength(1)
+  expect(prompts[0]?.text).toBe(`Проверь остатки\n${margin}`)
+  await expect(card).toHaveCount(0)
+})
+
+test("a selected package leaves the field once Loginom is ready under another account", async ({ page }) => {
+  const { connection, onRpc } = loginomPackages()
+  const prompts: { text?: unknown }[] = []
+  await openProduct(page, { onRpc, onPrompt: ({ body }) => void prompts.push(body) })
+  const picker = await openPicker(page)
+  await picker.getByRole("option", { name: /^Маржа/ }).click()
+  const card = page.getByRole("group", { name: "Что сделать с пакетом" })
+  await expect(card).toBeVisible()
+
+  Object.assign(connection, { username: "another-user", generation: 2, state: "starting" })
+
+  for (let index = 0; index < 2; index++) await checked(page)
+  await expect(card).toBeVisible()
+  connection.state = "ready"
+  await expect(card).toHaveCount(0, { timeout: 10_000 })
+
+  const editor = page.locator('[data-component="composer-editor"]')
+  await editor.fill("Проверь остатки")
+  await editor.press("Enter")
+  await expect.poll(() => prompts).toHaveLength(1)
+  expect(prompts[0]?.text).toBe("Проверь остатки")
+})
+
+test("«Улучшить» names the package once", async ({ page }) => {
+  const prompts: { text?: unknown }[] = []
+  await openProduct(page, { skills: packageSkills, onPrompt: ({ body }) => void prompts.push(body) })
+  const picker = await openPicker(page)
+  await picker.getByRole("option", { name: /^Маржа/ }).click()
+  const card = page.getByRole("group", { name: "Что сделать с пакетом" })
+  await card.getByRole("button", { name: "Улучшить" }).click()
+  const editor = page.locator('[data-component="composer-editor"]')
+  await expect(editor).toContainText("/user/Маржа.lgp")
+  await editor.press("Enter")
+  await expect.poll(() => prompts).toMatchObject([
+    {
+      text: '@workflow-refactor Улучши пакет Loginom по исходному пути "/user/Маржа.lgp". Внеси правки в рабочую копию.',
+      metadata: { comments: [] },
+    },
+  ])
+  await expect(card).toHaveCount(0)
+})
+
+test("a message that failed to send comes back with its package", async ({ page }) => {
+  const prompts: { text?: unknown }[] = []
+  const network = { fails: true }
+  await openProduct(page, { onPrompt: ({ body }) => void prompts.push(body) })
+  await page.route(/\/api\/session\/ses_picker\/prompt(?:\?|$)/, (route) =>
+    network.fails && route.request().method() === "POST" ? route.abort() : route.fallback(),
+  )
+  const picker = await openPicker(page)
+  await picker.getByRole("option", { name: /^Маржа/ }).click()
+  await expect(page.getByRole("group", { name: "Что сделать с пакетом" })).toBeVisible()
+  const editor = page.locator('[data-component="composer-editor"]')
+  await editor.fill("Проверь остатки")
+  await editor.press("Enter")
+  const chip = page.locator('[data-component="composer-attachments"]').getByText("Маржа.lgp", { exact: true })
+  await expect(chip).toBeVisible()
+  await expect(editor).toHaveText("Проверь остатки")
+
+  network.fails = false
+  await editor.press("Enter")
+  await expect.poll(() => prompts).toHaveLength(1)
+  expect(prompts[0]?.text).toBe(`Проверь остатки\n${margin}`)
+  await expect(chip).toHaveCount(0)
+})
+
+test("changing a sent question brings its package back", async ({ page }) => {
+  const prompts: { text?: unknown }[] = []
+
+  const comment = {
+    type: "note",
+    origin: "loginom-gui",
+    label: "Маржа.lgp",
+    subtitle: "Пакет из Loginom",
+    icon: "cube",
+    subject: 'the saved package on the Loginom server {"name":"Маржа.lgp","path":"/user/Маржа.lgp"}',
+    comment: "",
+  }
+
+  await openProduct(page, {
+    onPrompt: ({ body }) => void prompts.push(body),
+    pageMessages: pageMessagesFrom({
+      ses_picker: [
+        {
+          id: "msg_1",
+          type: "user",
+          text: `Проверь остатки\n${margin}`,
+          metadata: { displayText: "Проверь остатки", comments: [comment], attachments: [] },
+          time: { created: T0 },
+        },
+        { id: "msg_1_idle", type: "idle", outcome: "succeeded", time: { created: T0 + 1 } },
+      ],
+    }),
+  })
+  // The message shows its package beside the person's words, without the line for the model.
+  await expect(page.getByText("Пакет из Loginom", { exact: true })).toBeVisible()
+  await expect(page.getByText("The user referenced")).toHaveCount(0)
+
+  const editor = page.locator('[data-component="composer-editor"]')
+  await editor.fill("/undo")
+  await page.keyboard.press("Enter")
+  await expect(editor).toHaveText("Проверь остатки")
+  await expect(page.locator('[data-component="composer-attachments"]').getByText("Маржа.lgp", { exact: true })).toBeVisible()
+  await editor.press("Enter")
+  await expect.poll(() => prompts).toHaveLength(1)
+  expect(prompts[0]?.text).toBe(`Проверь остатки\n${margin}`)
+})
+
+test.describe("in a new conversation", () => {
+  test.use({ storageState: { cookies: [], origins: [] } })
+
+  async function openNew(page: Page) {
+    const sessions: { agent?: unknown }[] = []
+    const prompts: { text?: unknown }[] = []
+    await openLoginomProjects(page, {
+      ...restoredDraft("draft_package", sales.directory),
+      onRpc: loginomPackages().onRpc,
+      onFileWrite: () => {},
+      onSessionCreate: (body) => void sessions.push(body),
+      onPrompt: ({ body }) => void prompts.push(body),
+    })
+    await expect(plus(page)).toBeEnabled()
+    const picker = await openPicker(page)
+    await picker.getByRole("option", { name: /^Маржа/ }).click()
+    const card = page.getByRole("group", { name: "Что сделать с пакетом" })
+    await expect(card).toBeVisible()
+    const plan = page.getByRole("button", { name: "Сначала план", exact: true })
+    await plan.click()
+    await expect(plan).toHaveAttribute("aria-pressed", "true")
+    const editor = page.locator('[data-component="composer-editor"]')
+    await editor.fill("Проверь остатки")
+
+    return { sessions, prompts, card, plan, editor }
+  }
+
+  test("a selected package goes with a file under «Сначала план»", async ({ page }) => {
+    const { sessions, prompts, card, editor } = await openNew(page)
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "sales.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from("a;b\n1;2"),
+    })
+    await expect(page.getByRole("heading", { name: "sales.csv" })).toBeVisible()
+    await editor.press("Enter")
+    await expect.poll(() => prompts).toHaveLength(1)
+    expect(sessions).toMatchObject([{ agent: "plan" }])
+    const lines = String(prompts[0]?.text).split("\n")
+    expect(lines).toEqual(["Проверь остатки", expect.stringMatching(/^Attached file: `.*sales\.csv`$/), margin])
+    await expect(page.getByText("Маржа.lgp", { exact: true })).toBeVisible()
+    await expect(card).toHaveCount(0)
+    await expect(page.locator('[data-component="composer-attachments"]')).toHaveCount(0)
+  })
+
+  test("a restarted window keeps the words, not the package, and does not send its path", async ({ page }) => {
+    const { prompts, card, plan, editor } = await openNew(page)
+    await page.reload()
+    await expect(editor).toHaveText("Проверь остатки")
+    await expect(plan).toHaveAttribute("aria-pressed", "true")
+    await expect(card).toHaveCount(0)
+    await editor.press("Enter")
+    await expect.poll(() => prompts).toHaveLength(1)
+    expect(prompts[0]?.text).toBe("Проверь остатки")
+  })
+})

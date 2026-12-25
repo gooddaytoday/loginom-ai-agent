@@ -560,7 +560,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             }}
             variables={variables}
             run={async (action, selection) => {
-              if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
+              if (await guard.stays(selection)) run(action, selection)
             }}
           />
         </Suspense>
