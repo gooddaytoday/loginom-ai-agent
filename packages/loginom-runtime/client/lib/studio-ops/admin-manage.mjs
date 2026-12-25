@@ -1,3 +1,4 @@
+import {validateActionParameters} from '../action-catalog.mjs';
 import {
   STUDIO_ID_SCHEMA, studioObjectSchema, prepareStudioScenario, makeStudioBrowserCode,
   makeStudioReceipt,
@@ -13,14 +14,14 @@ const modes = {
   session_stop: ['confirm', 'cancel'],
   session_close: ['confirm', 'cancel'],
 };
-const userFields = ['full_name', 'roles', 'permissions', 'blocked', 'auth_mode', 'external_name', 'password', 'must_change_password'];
+const userFields = ['full_name', 'roles', 'permissions', 'blocked', 'auth_mode', 'external_name', 'secretRef', 'must_change_password'];
 const inputs = {
   user_create: ['login', ...userFields],
   user_edit: ['login', ...userFields],
   user_set_roles: ['login', 'roles'],
   user_set_permissions: ['login', 'permissions'],
   user_set_blocked: ['login', 'blocked'],
-  user_set_auth_mode: ['login', 'auth_mode', 'external_name', 'password', 'must_change_password'],
+  user_set_auth_mode: ['login', 'auth_mode', 'external_name', 'secretRef', 'must_change_password'],
   user_delete: ['login', 'mode'],
   shared_dir_create: ['name', 'grants'],
   shared_dir_permissions_edit: ['name', 'grants', 'mode'],
@@ -30,7 +31,7 @@ const inputs = {
   pool_clean: [],
   maintenance_set: ['enabled', 'message'],
   send_message_to_all: ['message', 'allow_broadcast'],
-  server_settings_edit: ['category', 'name', 'value'],
+  server_settings_edit: ['category', 'name', 'value', 'secretRef'],
   server_settings_nested_edit: ['category', 'name', 'items', 'url_mode', 'mode'],
   server_settings_save: [],
   server_settings_test: ['category', 'name'],
@@ -40,6 +41,16 @@ const permissionNames = ['allow_publish', 'allow_password_save', 'global_file_st
 const flags = ['allow_server_mutation', 'confirm_isolated_stand'];
 const bool = {type: 'boolean'};
 const string = (maxLength, minLength = 0) => ({type: 'string', minLength, maxLength});
+// The managed Node environment already forwards this prefix via the Host allowlist.
+const secretRefSchema = studioObjectSchema({
+  env_var: {...string(128, 1), pattern: '^LOGINOM_REST_SECRET_ADMIN_[A-Z0-9_]+$'},
+});
+const privateSettings = new Set([
+  'Password', 'OpenIDSecret', 'LogFileName', 'Bind', 'UnixSocket', 'SSLCertificateFile', 'SSLPrivateKeyFile',
+  'UserStorageDirectory', 'SessionBackupDirectory', 'Host', 'Account', 'BaseDN', 'Filter',
+  'RedirectURI', 'OpenIDClient', 'AuthEndpoint', 'TokenEndpoint', 'UserInfoEndpoint', 'PythonExe',
+].map(name => name.toLowerCase()));
+const resolvedSecrets = new WeakMap();
 const checks = keys => studioObjectSchema(Object.fromEntries(keys.map(name => [name, bool])), []);
 const command = {enum: Object.keys(inputs)};
 const identity = {document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, command};
@@ -56,11 +67,13 @@ export const adminManageOp = {
     description: 'Manage Studio users, shared folders, sessions and server settings from a prepared Administrator session. '
       + 'E299 can leave Studio unresponsive: user_and_data deletion, shared-folder creation/deletion, pool cleanup, maintenance and server settings Save '
       + 'require explicit approval and both allow_server_mutation=true and confirm_isolated_stand=true on a temporary isolated stand. '
-      + 'Broadcast requires allow_broadcast=true and reaches the sender too. Never pass a displayed password mask. See references/studio/admin-manage.md.',
+      + 'Broadcast requires allow_broadcast=true and reaches the sender too. Use secretRef.env_var for passwords and private scalar settings. '
+      + 'Supply only a LOGINOM_REST_SECRET_ADMIN_* variable name. Creating a local administrator requires a password reference. '
+      + 'See references/studio/admin-manage.md.',
     inputSchema: studioObjectSchema({
       operation_id: STUDIO_ID_SCHEMA, ...identity,
       login: string(127, 1), full_name: string(255), auth_mode: {enum: [1, 2, 3, 4]}, external_name: string(255),
-      password: string(1024), must_change_password: bool, blocked: bool,
+      secretRef: secretRefSchema, must_change_password: bool, blocked: bool,
       roles: checks(roleNames), permissions: checks(permissionNames),
       name: string(256, 1), category: string(256, 1),
       grants: {type: 'array', minItems: 1, maxItems: 200, items: studioObjectSchema({
@@ -71,7 +84,8 @@ export const adminManageOp = {
       mode: {enum: [...new Set(Object.values(modes).flat().concat('apply'))]},
       enabled: bool, message: string(5000), allow_broadcast: {const: true},
       allow_server_mutation: {const: true}, confirm_isolated_stand: {const: true},
-      value: {oneOf: [string(8192), {type: 'number'}, bool, {const: null}]},
+      value: {description: 'Public server setting value only. Private settings require secretRef.',
+        oneOf: [string(8192), {type: 'number'}, bool, {const: null}]},
       items: {type: 'array', maxItems: 200, items: string(2048)},
       url_mode: {enum: ['list', 'any']},
     }, ['operation_id', ...Object.keys(identity)]),
@@ -86,7 +100,7 @@ export const adminManageOp = {
     }, [...Object.keys(identity), 'package_saved', 'result']),
   },
   prepare(request, context) {
-    const {command, login, name, category, mode, message, value, items, grants} = request;
+    const {command, login, name, category, mode, message, value, items, grants, secretRef} = request;
     if (!Object.hasOwn(inputs, command)) throw Error('Choose an admin command');
     if (modes[command] && !modes[command].includes(mode)) throw Error('Choose an explicit mode for this command');
     if (needsIsolation(request) && !flags.every(flag => request[flag] === true)) {
@@ -94,10 +108,16 @@ export const adminManageOp = {
     }
     const accepted = ['operation_id', ...Object.keys(identity), ...inputs[command], ...(needsIsolation(request) ? flags : [])];
     if (Object.keys(request).some(field => !accepted.includes(field))) throw Error('Unexpected admin command parameter');
-    if ([login, name, category, message, value, request.password, ...(items ?? [])]
+    if (Object.hasOwn(request, 'secretRef')) {
+      try { validateActionParameters(secretRefSchema, secretRef, 'secretRef'); }
+      catch { throw Error('Specify secretRef.env_var with a LOGINOM_REST_SECRET_ADMIN_* variable name'); }
+    }
+    if ([login, name, category, message, value, ...(items ?? [])]
       .some(field => typeof field === 'string' && field.includes('\u001b'))) throw Error('Masked input is forbidden');
     if (command.startsWith('user_')) {
       if (!login?.trim() || login.length > 127) throw Error('Choose one exact login of up to 127 characters');
+      if (command === 'user_create' && request.auth_mode === 1 && request.roles?.admin === true && !secretRef)
+        throw Error('Creating a local administrator requires a password via secretRef');
       if (command === 'user_edit' && !userFields.some(field => Object.hasOwn(request, field))) throw Error('Specify user edits');
       for (const [suffix, field] of [['roles', 'roles'], ['permissions', 'permissions']]) {
         if ((request[field] || command === 'user_set_' + suffix) && !Object.keys(request[field] ?? {}).length)
@@ -125,8 +145,16 @@ export const adminManageOp = {
       throw Error('Broadcast requires allow_broadcast=true and a nonempty message of at most 5000 characters');
     if (inputs[command].includes('category') && (!category?.replace(/^\u200B+/, '') || !name?.trim()))
       throw Error('Choose the exact category and setting name');
-    if (command === 'server_settings_edit' && (value === undefined || !Number.isFinite(value) && typeof value === 'number'))
-      throw Error('Specify a scalar value');
+    if (command === 'server_settings_edit') {
+      if (privateSettings.has(name.trim().toLowerCase())) {
+        if (!secretRef || Object.hasOwn(request, 'value'))
+          throw Error('Private server settings require secretRef as the sole value source');
+      } else {
+        if (secretRef) throw Error('Use a scalar value for this server setting');
+        if (value === undefined || !Number.isFinite(value) && typeof value === 'number')
+          throw Error('Specify a scalar value');
+      }
+    }
     if (command === 'server_settings_test' && !['ldap-test', 'openid-test'].includes(name))
       throw Error('Choose ldap-test or openid-test');
     if (command === 'server_settings_nested_edit' && (!['apply', 'cancel'].includes(mode)
@@ -140,11 +168,35 @@ export const adminManageOp = {
     const prepared = prepareStudioScenario(request, context, {writable: false, extraTask: {key, writable: false}});
     if (command === 'user_delete' && normalizedLogin(login) === normalizedLogin(prepared.checkpoint.account))
       throw Error('Self-deletion is forbidden');
-    return prepared;
+    const {secretRef: _secretRef, ...parameters} = prepared.parameters;
+    return {...prepared, parameters};
   },
-  browserCode: task => makeStudioBrowserCode(runAdminManage, task, makeStudioReceipt, adminInStudio, adminManageUsers, adminManageServer),
+  beforeExecute({browserTask}, _workspace, redactor) {
+    const {command, secretRef} = browserTask.parameters;
+    if (!secretRef) return;
+    const value = process.env[secretRef.env_var];
+    const password = command.startsWith('user_');
+    if (value === undefined || value.includes('\u001b') || value.length > (password ? 1024 : 8192)
+      || (password && !value.trim())) throw Error('ADMIN_SECRET_REF_UNAVAILABLE');
+    redactor?.prime?.({secret: value});
+    resolvedSecrets.set(browserTask.parameters, value);
+  },
+  browserCode(task) {
+    const {secretRef, ...parameters} = task.parameters;
+    const value = resolvedSecrets.get(task.parameters);
+    resolvedSecrets.delete(task.parameters);
+    if (secretRef && value === undefined) throw Error('ADMIN_SECRET_REF_UNAVAILABLE');
+    return makeStudioBrowserCode(runAdminManage, {...task, parameters}, makeStudioReceipt, adminInStudio,
+      adminManageUsers, adminManageServer, value ?? null);
+  },
+  cleanup({browserTask}) {
+    resolvedSecrets.delete(browserTask.parameters);
+  },
   redactForLog(record) {
-    if (record.parameters) return {...record, parameters: {command: record.parameters.command}, checkpoint: null};
+    if (record.parameters) {
+      const {browserTask: _browserTask, ...entry} = record;
+      return {...entry, parameters: {command: record.parameters.command}, checkpoint: null};
+    }
     return record;
   },
   validateReceipt({parameters}, outcome) {
@@ -165,9 +217,9 @@ export const adminManageOp = {
   inspectInstruction: 'Inspect the original receipt and current Studio state before repeating an admin action.',
 };
 
-async function runAdminManage(page, task, runtime, poll, _evaluate, receipt, operate, adminUsers, adminServer) {
+async function runAdminManage(page, task, runtime, poll, _evaluate, receipt, operate, adminUsers, adminServer, privateValue) {
   try {
-    const code = `(${operate})(${runtime},${poll},${JSON.stringify(task)},${adminUsers},${adminServer})`;
+    const code = `(${operate})(${runtime},${poll},${JSON.stringify(task)},${adminUsers},${adminServer},${JSON.stringify(privateValue)})`;
     return receipt(task, {actionKey: task.key, ...await page.evaluate(code)});
   } catch {
     return receipt(task, {actionKey: task.key, status: 'AMBIGUOUS', effectPossible: true,
@@ -175,7 +227,7 @@ async function runAdminManage(page, task, runtime, poll, _evaluate, receipt, ope
   }
 }
 
-async function adminInStudio(runtime, poll, task, users, server) {
+async function adminInStudio(runtime, poll, task, users, server, privateValue) {
   const ui = runtime(task);
   const input = task.parameters;
   let started = false;
@@ -346,7 +398,7 @@ async function adminInStudio(runtime, poll, task, users, server) {
     guard();
     require(ready(), 'ADMIN_PAGE_BUSY');
     started = true;
-    const api = {ui, input, task, require, guard, ready, wait, matching, cmp, usable, field, editable, valid,
+    const api = {ui, input, task, privateValue, require, guard, ready, wait, matching, cmp, usable, field, editable, valid,
       set, rows, select, unique, form, click, button, dialog, closed, messageBox, mark, cleanup};
     const section = [
       ['user_', 'UserListForm', 'Пользователи', users],

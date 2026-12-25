@@ -116,7 +116,7 @@ export async function adminManageServer(api) {
     return {result: 'applied'};
   }
 
-  async function settings({ui, input, require, guard, ready, wait, matching, cmp, usable,
+  async function settings({ui, input, privateValue, require, guard, ready, wait, matching, cmp, usable,
     field, editable, valid, set, rows, unique, form, click, button, dialog, closed, mark, cleanup}) {
     const root = form('ServerSettingsForm');
     const grid = cmp(root, 'grdSettings');
@@ -212,8 +212,9 @@ export async function adminManageServer(api) {
       'ADMIN_SETTING_EDITOR_MISMATCH');
     if (!nested) {
       const active = edit(plugin, record, valueCol);
-      update(plugin, active, value);
-      require(get(record, 'Value') === value, 'ADMIN_CELL_READBACK_UNVERIFIED');
+      const next = privateValue ?? value;
+      update(plugin, active, next);
+      require(get(record, 'Value') === next, 'ADMIN_CELL_READBACK_UNVERIFIED');
       return {result: 'draft'};
     }
 

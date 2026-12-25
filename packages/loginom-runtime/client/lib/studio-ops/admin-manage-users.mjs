@@ -1,5 +1,5 @@
 export async function adminManageUsers(api) {
-  const {ui, input, task, require, ready, wait, matching, cmp, field, editable, valid,
+  const {ui, input, task, privateValue, require, ready, wait, matching, cmp, field, editable, valid,
     set, rows, select, unique, form, click, button, dialog, closed, messageBox} = api;
   const user = input.command.startsWith('user_');
   const root = form(user ? 'UserListForm' : 'SharedDirectoriesForm');
@@ -113,10 +113,6 @@ export async function adminManageUsers(api) {
       require(auth.getValue() === input.auth_mode && valid(modal, auth), 'ADMIN_AUTH_MODE_UNAVAILABLE');
     }
     if (input.external_name !== undefined) gatedSet(field(modal, 'edtExternName'), input.external_name);
-    if (input.password !== undefined) {
-      require(!input.password.includes('\u001b') && field(modal, 'cbxAuthMode').getValue() === 1, 'ADMIN_PASSWORD_REJECTED');
-      gatedSet(field(modal, 'edtPassword'), input.password);
-    }
     const requested = {
       ...Object.fromEntries(Object.entries(roleTids).filter(([key]) => Object.hasOwn(input.roles ?? {}, key))
         .map(([key, tid]) => [tid, input.roles[key]])),
@@ -134,6 +130,15 @@ export async function adminManageUsers(api) {
       }
     }
     require(Object.entries(requested).every(([tid, value]) => observed[tid].value === value), 'ADMIN_FLAGS_UNVERIFIED');
+    const creatingAdmin = creating && observed.chkAdmin.value === true;
+    if (creatingAdmin || privateValue !== null) {
+      const local = field(modal, 'cbxAuthMode').getValue() === 1;
+      if (creatingAdmin && local) require(privateValue !== null, 'ADMIN_PASSWORD_REQUIRED');
+      if (privateValue !== null) {
+        require(local, 'ADMIN_PASSWORD_REJECTED');
+        gatedSet(field(modal, 'edtPassword'), privateValue);
+      }
+    }
     await apply(modal);
     const reopened = await reopen();
     const persisted = flags(reopened);

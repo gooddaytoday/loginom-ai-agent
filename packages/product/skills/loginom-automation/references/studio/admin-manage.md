@@ -8,10 +8,10 @@ E299 can leave Studio unresponsive during server writes. Use only a temporary is
 
 ## Users and access
 
-- `user_create` and `user_edit` take `login` (up to 127 characters). Optional fields are `full_name`, `roles`, `permissions`, `blocked`, `auth_mode`, `external_name`, `password`, and `must_change_password`. Supply a complete new local password only when explicitly changing it. Never copy a displayed mask.
+- `user_create` and `user_edit` take `login` (up to 127 characters). Optional fields are `full_name`, `roles`, `permissions`, `blocked`, `auth_mode`, `external_name`, `secretRef`, and `must_change_password`. Creating a local administrator requires a nonempty password via `secretRef`, including when the form defaults to Local.
 - `user_set_roles` takes `login` and explicit booleans in `roles` for `designer`, `viewer`, `runner`, `admin`. Studio applies Designer defaults before individual overrides. Use `user_edit` to combine roles and permissions.
 - `user_set_permissions` takes `login` and booleans in `permissions` for `allow_publish`, `allow_password_save`, `global_file_storage`, `scheduler_full_access`. `user_set_blocked` takes `login` and `blocked`.
-- `user_set_auth_mode` takes `login` and `auth_mode` (1 Local, 2 LDAP, 3 OpenID, 4 Peer). When needed, supply `external_name`, `password` (Local), or `must_change_password`. The current account cannot use Peer or change its own Admin and Blocked flags through this operation.
+- `user_set_auth_mode` takes `login` and `auth_mode` (1 Local, 2 LDAP, 3 OpenID, 4 Peer). When needed, supply `external_name`, `secretRef` for a new local password, or `must_change_password`. The current account cannot use Peer or change its own Admin and Blocked flags through this operation.
 - `user_delete` takes `login` and `mode` (`cancel`, `user_only`, or `user_and_data`). The current account cannot be deleted. In the native dialog `no` deletes the user record, `yes` also deletes their data and tasks, and `cancel` keeps the record.
 - `shared_dir_create` takes `name` and optional `grants`. `shared_dir_permissions_edit` takes an exact folder `name`, `mode` (`apply` or `cancel`), and `grants` as `[{login, granted}]`. Use `login: "Everyone"` only for an intentional change to the Everyone entry. Other grants affect only the addressed rows.
 - `shared_dir_delete` takes `name` and `mode` (`cancel`, `unregister_only`, or `with_data`). The native `no` removes the registration, `yes` also deletes the data, and `cancel` retains both.
@@ -25,7 +25,11 @@ E299 can leave Studio unresponsive during server writes. Use only a temporary is
 
 ## Server settings
 
-- `server_settings_edit` takes exact `category`, `name`, and a typed scalar `value`. Repeated setting names require their category. Numeric input must fit the native editor exactly. Never reuse a displayed secret mask.
+- `server_settings_edit` takes exact `category` and `name`. Supply a typed scalar `value` for ordinary settings. Numeric input must fit the native editor exactly. Supply only `secretRef` for private settings (`Password`, `OpenIDSecret`, `LogFileName`, `Bind`, `UnixSocket`, `SSLCertificateFile`, `SSLPrivateKeyFile`, `UserStorageDirectory`, `SessionBackupDirectory`, `Host`, `Account`, `BaseDN`, `Filter`, `RedirectURI`, `OpenIDClient`, `AuthEndpoint`, `TokenEndpoint`, `UserInfoEndpoint`, `PythonExe`).
 - `server_settings_nested_edit` takes `category`, `name`, and `mode` (`apply` or `cancel`). `UserRoleNameMap` takes eight ordered strings in `items`, including empty positions. `ClaimsToVariables` and `PythonEnvs` take the complete ordered list in `items`. For `AllowedImageURLs` and `AllowedLinkURLs`, use `url_mode: "list"` and one URL pattern per item, or `url_mode: "any"` with no items.
 - Edits change the Studio settings draft. `server_settings_save` applies the whole current settings draft with the E299 confirmations. Confirm the full draft before saving. For settings with deferred effects, verify independently after the relevant restart or new session.
 - `server_settings_test` takes `category` and `name` (`ldap-test` or `openid-test`). It opens and closes the Studio result form, reporting whether an error indicator was observed. Verify provider behavior independently if needed.
+
+## Protected input
+
+Set the value outside chat in the environment inherited by the managed Node runtime before launch. Give the tool only the variable name, for example `secretRef: {"env_var":"LOGINOM_REST_SECRET_ADMIN_EXAMPLE"}`. Use a name with that prefix and an uppercase suffix made of letters, digits or underscores. Tool arguments are retained in session history. Keep plaintext secrets, private settings and displayed password masks out of the conversation and tool arguments.

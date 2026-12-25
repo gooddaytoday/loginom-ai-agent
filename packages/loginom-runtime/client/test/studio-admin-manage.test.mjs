@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
@@ -97,7 +98,7 @@ function adminFixture(formName) {
     async run(request) {
       validateActionParameters(op.tool.inputSchema, {...identity, ...request});
       const {parameters, browserTask, checkpoint} = prepare(request, fix);
-      const code = op.browserCode({...browserTask, operationId: identity.operation_id, deadline: time + 30000});
+      const operation = {id: identity.operation_id, parameters, browserTask, checkpoint};
       const page = {evaluate: expr => runInNewContext(expr, {...fix.globals,
         Date: {now: () => time}, setTimeout: (callback, ms) => {
           ticks += 1;
@@ -106,10 +107,16 @@ function adminFixture(formName) {
           callback();
         },
       })};
-      const result = await runInNewContext(code, {page});
-      if (result.status === 'SUCCEEDED') validateActionParameters(op.action.output_schema, result.output);
-      op.validateReceipt({parameters, checkpoint}, result);
-      return result;
+      try {
+        await op.beforeExecute?.(operation, fix.workspaceContext.studioWorkspace, createRedactor());
+        const code = op.browserCode({...browserTask, operationId: identity.operation_id, deadline: time + 30000});
+        const result = await runInNewContext(code, {page});
+        if (result.status === 'SUCCEEDED') validateActionParameters(op.action.output_schema, result.output);
+        op.validateReceipt(operation, result);
+        return result;
+      } finally {
+        await op.cleanup?.(operation);
+      }
     },
   };
 }
@@ -305,6 +312,67 @@ test('user role edits reread the Designer defaults before applying explicit perm
   assert.equal(data.chkAllowPasswordSave, true);
 });
 
+test('creating an explicitly local administrator requires a password reference at admission', () => {
+  const request = {command: 'user_create', login: 'test-user', roles: {admin: true}, auth_mode: 1};
+  assert.throws(() => prepare(request), /secretRef/);
+  assert.doesNotThrow(() => prepare({...request, auth_mode: 2}));
+  assert.doesNotThrow(() => prepare({...request, roles: {viewer: true}}));
+});
+
+test('creating an administrator checks the form default and sets a resolved password before Apply', async t => {
+  const fix = adminFixture('UserListForm');
+  const records = [];
+  fix.grid(fix.form, 'cntTile;ListView', records);
+  let applied = 0;
+  let appliedPasswordMatches = false;
+  const value = 'synthetic-admin-fixture';
+  const open = creating => {
+    const modal = fix.modal('UserListForm;UserForm', 'bg.admin.view.UserForm');
+    const login = fix.field(modal, 'edtLogin', creating ? '' : 'test-user', {readOnly: !creating});
+    fix.field(modal, 'cbxAuthMode', 1);
+    fix.field(modal, 'chkAdmin', !creating);
+    for (const tid of ['chkDesigner', 'chkViewer', 'chkRunner', 'chkAllowPublish', 'chkAllowPasswordSave',
+      'chkGlobalFileStorage', 'chkSchedulerFullAccess', 'chkBlocked', 'chkMustChangePassword']) {
+      fix.field(modal, tid, false);
+    }
+    const password = fix.field(modal, 'edtPassword', '');
+    fix.button(modal, 'btnCancel', () => modal.remove());
+    fix.button(modal, 'btnApply', () => {
+      applied += 1;
+      appliedPasswordMatches = password.getValue() === value;
+      records.push({data: {Title: login.getValue()}});
+      modal.remove();
+    });
+  };
+  fix.button(fix.form, 'btnAdd', () => open(true));
+  fix.button(fix.form, 'btnEdit', () => open(false));
+  const request = {command: 'user_create', login: 'test-user', roles: {admin: true}};
+  const refused = await fix.run(request);
+  assert.equal(applied, 0, 'Apply must stay untouched without a password');
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error.code, 'ADMIN_PASSWORD_REQUIRED');
+  assert.equal(refused.cleanup_complete, true);
+
+  const secretRef = {env_var: 'LOGINOM_REST_SECRET_ADMIN_USER_FIXTURE'};
+  const previous = process.env[secretRef.env_var];
+  t.after(() => {
+    if (previous === undefined) delete process.env[secretRef.env_var];
+    else process.env[secretRef.env_var] = previous;
+  });
+  for (const invalid of [undefined, '', String.fromCharCode(27).repeat(8)]) {
+    if (invalid === undefined) delete process.env[secretRef.env_var];
+    else process.env[secretRef.env_var] = invalid;
+    await assert.rejects(() => fix.run({...request, secretRef}), /ADMIN_SECRET_REF_UNAVAILABLE/);
+    assert.equal(applied, 0);
+  }
+  process.env[secretRef.env_var] = value;
+  const result = await fix.run({...request, secretRef});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(applied, 1);
+  assert.equal(appliedPasswordMatches, true);
+  assert.equal(JSON.stringify(result).includes(value), false);
+});
+
 test('folder permissions address one row and preserve Everyone on apply and cancel', async () => {
   const fix = adminFixture('SharedDirectoriesForm');
   const folders = [{data: {Title: 'Test-folder'}}];
@@ -343,24 +411,49 @@ test('folder permissions address one row and preserve Everyone on apply and canc
   assert.deepEqual(clicked, ['test-user', 'test-user']);
 });
 
-test('password masks are refused and private settings edits expose no request data in receipts or logs', async () => {
+test('user password input accepts only an environment reference', () => {
+  const request = {...identity, command: 'user_edit', login: 'test-user'};
+  const plaintext = {...request, password: 'synthetic-private-value'};
+  assert.throws(() => validateActionParameters(op.tool.inputSchema, plaintext), /unknown field password/);
+  assert.throws(() => prepare(plaintext), /Unexpected admin command parameter/);
+  const secretRef = {env_var: 'LOGINOM_REST_SECRET_ADMIN_FIXTURE'};
+  assert.doesNotThrow(() => validateActionParameters(op.tool.inputSchema, {...request, secretRef}));
+  assert.throws(() => prepare({...request, secretRef: {env_var: 'HOME'}}), /secretRef/);
+});
+
+test('private settings require references and omit resolved values from preparation, receipts and logs', async t => {
   const mask = String.fromCharCode(27).repeat(8);
-  assert.throws(() => prepare({command: 'user_edit', login: 'test-user', password: mask}), /Masked input/);
   const fix = adminFixture('ServerSettingsForm');
   const names = ['Password', 'OpenIDSecret', 'LogFileName', 'Bind', 'UnixSocket', 'SSLCertificateFile', 'SSLPrivateKeyFile'];
   const records = names.map(Name => ({data: {Category: 'Synthetic category', Name, Value: mask}}));
   const plugin = cellEditor(fix, record => fix.field(fix.form, 'txt', record.data.Value));
   fix.grid(fix.form, 'grdSettings', records, [{itemId: 'colValue', dataIndex: 'Value'}], {findPlugin: () => plugin});
   const value = 'synthetic-private-value';
+  const secretRef = {env_var: 'LOGINOM_REST_SECRET_ADMIN_FIXTURE'};
+  const previous = process.env[secretRef.env_var];
+  process.env[secretRef.env_var] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[secretRef.env_var];
+    else process.env[secretRef.env_var] = previous;
+  });
   for (const record of records) {
     const request = {command: 'server_settings_edit', category: record.data.Category, name: record.data.Name};
-    assert.throws(() => prepare({...request, value: mask}), /Masked input/);
-    const admitted = prepare({...request, value});
-    const outcome = await fix.run({...request, value});
+    assert.throws(() => prepare({...request, value}), /secretRef/);
+    assert.throws(() => prepare({...request, secretRef, value}), /secretRef/);
+    const admitted = prepare({...request, secretRef});
+    assert.equal(JSON.stringify(admitted).includes(value), false);
+    assert.equal(JSON.stringify(admitted.parameters).includes(secretRef.env_var), false);
+    const redactor = createRedactor();
+    op.beforeExecute({id: identity.operation_id, ...admitted}, fix.workspaceContext.studioWorkspace, redactor);
+    assert.equal(redactor.text(value), '[redacted]');
+    op.cleanup(admitted);
+    const outcome = await fix.run({...request, secretRef});
     assert.equal(outcome.status, 'SUCCEEDED', outcome.error?.code);
     assert.equal(record.data.Value, value);
-    const logged = op.redactForLog({...admitted, browserTask: undefined, outcome});
+    const logged = op.redactForLog({...admitted, outcome});
     const text = JSON.stringify(logged);
+    assert.equal(JSON.stringify(outcome).includes(value), false);
+    assert.equal(text.includes(secretRef.env_var), false);
     assert.equal(text.includes(value), false);
     assert.equal(text.includes(record.data.Name), false);
     assert.equal(text.includes('\\u001b'), false);
