@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { openProduct, packageSkills } from "../utils/loginom-packages"
 import { openLoginomProjects } from "../utils/loginom-projects"
-import { assistantMessage, setupTimeline, textPart, toolPart, userMessage, userText } from "../utils/timeline"
+import { assistantMessage, reasoningPart, setupTimeline, textPart, toolPart, userMessage, userText } from "../utils/timeline"
 
 const html = '<!doctype html><html lang="ru"><meta charset="utf-8"><title>Продажи</title><h1>Выручка 11,8 млн ₽</h1></html>'
 
@@ -27,13 +27,16 @@ for (const width of [1280, 390])
       },
       messages: [
         userMessage([userText("Построй дашборд")]),
-        assistantMessage([page("prt_page", true), textPart("prt_answer", "Дашборд готов.")]),
+        assistantMessage([reasoningPart("prt_thought", "Соберу страницу."), page("prt_page", true), textPart("prt_answer", "Дашборд готов.")]),
       ],
     })
 
     const card = window.getByRole("group", { name: "Продажи по филиалам" })
     await expect(card).toBeVisible()
     await expect(card.getByText("В таблице показаны не все строки")).toBeVisible()
+    // The steps of a finished turn are folded away, so the card stands after the answer, not among them.
+    const [answer, box] = await Promise.all([window.getByText("Дашборд готов.").boundingBox(), card.boundingBox()])
+    expect(box!.y).toBeGreaterThan(answer!.y)
     await window.screenshot({ path: testInfo.outputPath(`dashboard-card-${width}.png`), animations: "disabled" })
 
     const saving = window.waitForEvent("download")

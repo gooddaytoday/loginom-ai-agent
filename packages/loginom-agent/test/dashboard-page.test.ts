@@ -360,6 +360,14 @@ test("times that differ by seconds have different names", async () => {
   expect(await texts(render(chart(), [minutes]).html, ".bars dt")).toEqual(["01.03.2025 14:05", "01.03.2025 14:06"])
 })
 
+test("the note about the data names one day once", () => {
+  const minutes = (count: number) => totals.at + count * 60_000
+  const { html } = render({ kpis: [{ label: "Выручка", source: "totals", column: "Sum" }], charts: undefined, table: { source: "regions" } }, [{ ...regions, at: minutes(6) }, { ...totals, at: minutes(0) }])
+  const note = /получены ([^<]+)</.exec(html)?.[1] ?? ""
+  expect(note.match(/\d\d\.\d\d\.\d{4}/g)).toHaveLength(1)
+  expect(note.match(/\d\d:\d\d/g)).toHaveLength(2)
+})
+
 test("a time of day without a date is only a time", async () => {
   const opening = table("t", [column("Филиал", "string"), column("Открытие", "datetime")], [["Тула", "1899-12-30T08:00:00.000"], ["Омск", "1899-12-30T09:30:00.000"]])
   const { html } = render({ kpis: undefined, charts: undefined, table: { source: "t" } }, [opening])
