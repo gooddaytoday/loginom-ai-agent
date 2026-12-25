@@ -48,10 +48,11 @@ const inputSchema = studioObjectSchema({
 const authSummary = studioObjectSchema({
   mode: enumOf(authModes), username_set: bool, client_cert_configured: bool, secret_applied: bool,
 });
-const outputSettings = studioObjectSchema(settings, Object.keys(settings).filter(name => name !== 'skip_cert_verify'));
+const outputSettings = studioObjectSchema(settings,
+  Object.keys(settings).filter(name => name !== 'skip_cert_verify' && name !== 'title'));
 const outputFields = {
   ...scope, connection_id: STUDIO_GUID_SCHEMA, provider: { const: 'soap' },
-  label: string, status: enumOf(statuses), active: bool, package_saved: { const: false },
+  label: string, label_redacted: { const: true }, status: enumOf(statuses), active: bool, package_saved: { const: false },
   scope: enumOf(['wizard', 'list']), source: enumOf(sources), test_passed: bool, diagnostic: string,
   settings: outputSettings, tested_settings: outputSettings,
   wsdl_auth: authSummary, client_auth: authSummary, effective_client_auth_mode: enumOf(authModes),
@@ -134,7 +135,7 @@ export const connectionSoapOp = {
   action: {
     action_key: key, revision: '1', capability: key, timeout_ms: 90_000,
     output_schema: studioObjectSchema(outputFields, [
-      ...Object.keys(scope), 'connection_id', 'provider', 'label', 'status', 'active', 'package_saved',
+      ...Object.keys(scope), 'connection_id', 'provider', 'status', 'active', 'package_saved',
     ]),
   },
   enabled: ({ userProfile }) => userProfile,
@@ -184,9 +185,11 @@ export const connectionSoapOp = {
     const testing = p.action === 'test';
     const wizardTest = testing && p.scope !== 'list';
     const hasSettings = ['create', 'read', 'update', 'cancel'].includes(p.action) || wizardTest;
+    const hasLabel = typeof o.label === 'string';
     if (o.document_id !== p.document_id || o.workflow_id !== p.workflow_id || o.action !== p.action ||
         o.scope !== p.scope || o.source !== (wizardTest ? p.source ?? 'primary' : undefined) ||
         (p.connection_id && o.connection_id !== guid(p.connection_id)) || o.provider !== 'soap' ||
+        hasLabel === (o.label_redacted === true) ||
         o.active !== (o.status === 'on') || (o.active && p.action !== 'connect') ||
         (p.action === 'connect' && !['on', 'error'].includes(o.status)) ||
         (testing && p.scope === 'list' && o.status !== (o.test_passed ? 'off' : 'error')) ||
