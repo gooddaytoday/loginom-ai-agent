@@ -7,6 +7,10 @@ export const packageReviewPlanMarker = "loginomPackageReviewPlan"
 export const packageFixReportTool = "loginom_package_fix_report"
 export const packageFixMarker = "loginomPackageFix"
 
+// The offer to give nodes clear names. The card shows it apart from the findings. In the report it is an ordinary note: a
+// report with a field, kind or category that an earlier version of the application does not know has no card there.
+export const tidySchemeFindingId = "tidy-scheme"
+
 export const PackageReviewCategory = Schema.Literals(["error", "structure", "readability"])
 export const PackageReviewSeverity = Schema.Literals(["high", "medium", "low"])
 // Owner decision base-skills-set: a fix the agent makes, a decision the analyst answers, or a note. Without a kind, a fix.
@@ -157,6 +161,9 @@ export function validateReviewFindings(report: PackageReviewReport): string | un
     if (findingIDs.has(finding.id)) return `Duplicate finding ID: ${finding.id}.`
     findingIDs.add(finding.id)
 
+    if (finding.id === tidySchemeFindingId && !isTidyOffer(finding))
+      return `Finding ${finding.id} is the offer to tidy the diagram: kind "note", category "readability", group "reading" and exactly one approach, without keep.`
+
     if (finding.confirmed && finding.category !== "error")
       return `Finding ${finding.id}: only category error can be confirmed.`
 
@@ -167,4 +174,14 @@ export function validateReviewFindings(report: PackageReviewReport): string | un
     if (new Set(finding.approaches.map((approach) => approach.id)).size !== finding.approaches.length)
       return `Finding ${finding.id} requires unique approach IDs.`
   }
+}
+
+function isTidyOffer(finding: typeof PackageReviewFinding.Type) {
+  return (
+    finding.kind === "note" &&
+    finding.category === "readability" &&
+    finding.group === "reading" &&
+    finding.approaches.length === 1 &&
+    !finding.approaches[0]?.keep
+  )
 }

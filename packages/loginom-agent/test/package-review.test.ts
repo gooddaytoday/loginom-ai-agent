@@ -12,6 +12,7 @@ import {
   readPackageFixRecord,
   readPackageReviewPlan,
   readPackageReviewReport,
+  tidySchemeFindingId,
   validateFixReport,
   validateReviewFindings,
 } from "../src/package-review-contract"
@@ -130,6 +131,38 @@ describe("package review report and plan", () => {
       expect(validateReviewFindings({ ...report, findings: [empty] })).toContain("requires at least one approach")
   })
 
+  test("the offer to tidy the diagram is one ordinary note, so an earlier version reads it", () => {
+    const tidy = {
+      id: "tidy-scheme",
+      category: "readability",
+      kind: "note",
+      group: "reading",
+      severity: "low",
+      title: "Навести порядок в схеме",
+      evidence: "2 узла: «Узел14» → «Выручка по филиалам», «Фильтр 1» → «Продажи за март».",
+      nodes: [{ label: "Узел14" }, { label: "Фильтр 1" }],
+      approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
+    } satisfies typeof PackageReviewFinding.Type
+    const validate = (...findings: (typeof PackageReviewFinding.Type)[]) => validateReviewFindings({ ...report, findings })
+    const [names] = tidy.approaches
+
+    expect(tidySchemeFindingId).toBe("tidy-scheme")
+    expect(readPackageReviewReport({ ...report, findings: [tidy] })).toEqual({ ...report, findings: [tidy] })
+    expect(validate(tidy)).toBeUndefined()
+    expect(validate(finding, tidy)).toBeUndefined()
+    expect(validate(tidy, tidy)).toContain("Duplicate finding ID: tidy-scheme")
+    for (const wrong of [
+      { ...tidy, kind: "fix" as const },
+      { ...tidy, kind: undefined },
+      { ...tidy, category: "structure" as const },
+      { ...tidy, group: "future" as const },
+      { ...tidy, group: undefined },
+      { ...tidy, approaches: [names, { ...names, id: "layout" }] },
+      { ...tidy, approaches: [{ ...names, keep: true }] },
+    ])
+      expect(validate(wrong as typeof tidy)).toStartWith("Finding tidy-scheme is the offer to tidy the diagram")
+  })
+
   test("a fix report names every sent finding once and proves what it calls fixed", () => {
     const sent = { ...plan, selected: [{ findingId: "period", title: "a" }, { findingId: "naming", title: "b" }] }
     const fixed = { findingId: "period", status: "fixed" as const, text: "4 118 строк до и после", checkedBy: "op-check" }
@@ -199,6 +232,55 @@ describe("package review and workflow refactor skills", () => {
     expect(skill).not.toContain("может быть пустым")
     expect(skill).not.toContain("документирование")
     expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(40_000)
+  })
+
+  test("a review reports standard node names as the one offer that the report tool accepts", async () => {
+    const skill = await read("package-review")
+    const lines = skill.split("\n").filter((line) => line.includes(tidySchemeFindingId) && line.includes("`nodes`"))
+    expect(lines).toHaveLength(1)
+    const { label, description, ...told } = Object.fromEntries(
+      [...lines[0]!.matchAll(/`(\w+): "([^"]+)"`/g)].map(([, name, value]) => [name, value]),
+    )
+    const offer = readPackageReviewReport({
+      ...report,
+      findings: [{ ...told, evidence: "2 узла", nodes: [], approaches: [{ id: "names", label, description }] }],
+    })
+    expect(offer?.findings).toMatchObject([{ id: tidySchemeFindingId, title: "Навести порядок в схеме" }])
+    expect(validateReviewFindings(offer!)).toBeUndefined()
+    // The names used to be ordinary findings, one for each node.
+    expect(skill).not.toMatch(/`readability` —[^\n]*Узел14/)
+    expect(skill).toMatch(/только это предложение[^\n]*«Замечаний нет»/)
+    expect(skill).toMatch(/Стандартное название —[^\n]*«Переменные сценария»/)
+  })
+
+  test("nodes are named after the fixes are saved, and the same rows are read before and after", async () => {
+    const skill = await read("workflow-refactor")
+    const step = skill.slice(skill.indexOf(`Пункт \`${tidySchemeFindingId}\``), skill.indexOf(`через \`${packageFixReportTool}\``))
+    const order = ["копия сохранена", "Прочитай", "Переименуй", "те же строки", "Сохрани копию"].map((word) => step.indexOf(word))
+    expect(order).not.toContain(-1)
+    expect(order).toEqual(order.toSorted((a, b) => a - b))
+    expect(step).toMatch(/`parameters: \{\}`[^\n]*`finish: "done"`/)
+    expect(step).toMatch(/внутри Подмодели — раньше самой Подмодели/)
+    // Seen in Loginom 7.4.2: a rename leaves the calculated rows readable, and «Переменные сценария» keeps its name.
+    expect(step).toMatch(/ещё не выполнялся[^\n]*`finish: "execute"`/)
+    expect(step).toMatch(/те же строки[^\n]*`loginom_dock_node_read`[^\n]*тем же `source_operation_id`[^\n]*без нового расчёта/)
+    expect(step).toMatch(/«Переменные сценария»[^\n]*в число не включай/)
+    expect(step).toMatch(/`unchecked`[^\n]*9 узлов из 14/)
+    expect(skill).toMatch(/«Исправил N из M[^\n]*`tidy-scheme` в N и M не входит/)
+  })
+
+  test("the naming reference is short and keeps its own rules", async () => {
+    const skill = await read("workflow-refactor")
+    expect(skill).toContain("](references/naming.md)")
+    const naming = await Bun.file(new URL("../../product/skills/workflow-refactor/references/naming.md", import.meta.url)).text()
+    expect(Buffer.byteLength(naming)).toBeLessThanOrEqual(3_072)
+    const names = naming.split("\n").filter((line) => /^\|.*\|$/.test(line)).slice(2).map((line) => line.split("|").at(-2)!.trim())
+    expect(names.length).toBeGreaterThanOrEqual(4)
+    for (const name of names) {
+      expect(name).toMatch(/^[^;|<>"'`\\]+$/)
+      expect(name.split(" ").length).toBeGreaterThanOrEqual(2)
+      expect(name.split(" ").length).toBeLessThanOrEqual(5)
+    }
   })
 })
 

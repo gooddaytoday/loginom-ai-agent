@@ -1,4 +1,4 @@
-import { packageReviewPlanMarker, type PackageReviewReport } from "@loginom-ai-agent/loginom-agent/package-review"
+import { packageReviewPlanMarker, tidySchemeFindingId, type PackageReviewReport } from "@loginom-ai-agent/loginom-agent/package-review"
 import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Button } from "@opencode/ui/button"
@@ -13,6 +13,7 @@ import {
   chooseApproach,
   getFindingSelection,
   keeps,
+  onlyOffer,
   proposedApproach,
   readableReport,
   reviewDraftState,
@@ -22,6 +23,7 @@ import {
   reviewQuestion,
   selectedCount,
   setFindingNote,
+  splitOffer,
   unanswered,
   type ReviewDraftState,
   type ReviewOutcome,
@@ -108,20 +110,29 @@ export function PackageReviewCard(props: {
 
   // What is printed; selection and submission keep the report as published.
   const shown = createMemo(() => readableReport(props.report))
+  const split = createMemo(() => splitOffer(shown()))
   const outcome = createMemo(() => (rounds().length ? reviewOutcome(rounds()) : undefined))
+  const sent = createMemo(() => new Set(outcome()?.items.map((entry) => entry.item.findingId)))
   // A finding that was sent has a line with its result, so the choices below are about the others.
-  const open = createMemo(() => {
-    const sent = new Set(outcome()?.items.map((entry) => entry.item.findingId))
-    return { ...shown(), findings: shown().findings.filter((finding) => !sent.has(finding.id)) }
-  })
+  const open = createMemo(() => ({ ...split().rest, findings: split().rest.findings.filter((finding) => !sent().has(finding.id)) }))
+  const offer = () => (props.running || sent().has(tidySchemeFindingId) ? undefined : split().offer)
   const lists = createMemo(() => reviewLists(open(), state()))
   const question = createMemo(() => (props.running ? undefined : reviewQuestion(open(), state())))
   const count = () => selectedCount(state())
+  const working = () => rounds().at(-1)?.plan.selected.map((item) => item.findingId) ?? []
   const edit = () => (props.running ? undefined : editor)
   let asking: HTMLDivElement | undefined
   let actions: HTMLDivElement | undefined
 
   const openSchema = () => props.openStoredSchema?.(props.session, props.report.packagePath)
+  // With nothing else to fix or to answer, one press is enough.
+  const atOnce = () => !count() && !question()
+
+  function tidy(finding: Finding) {
+    const send = atOnce()
+    editor.move((value) => chooseApproach(value, finding, proposedApproach(finding)?.id))
+    if (send) void submit()
+  }
 
   async function submit() {
     const selection = state()
@@ -175,19 +186,23 @@ export function PackageReviewCard(props: {
 
       <Show when={props.current !== false} fallback={
         <>
-          <p class="min-w-0 wrap-anywhere">{ctx.t("packageReview.movedDown", { count: outcome()?.items.length ?? 0 })}</p>
-          <Collapsible variant="ghost">
-            <Disclosure label={ctx.t("packageReview.showReport")} />
-            <Collapsible.Content class="flex min-w-0 flex-col gap-3 pt-2">
-              <Show when={outcome()}>{(value) => <ReviewResults outcome={value()} report={shown()} />}</Show>
-              <ReviewList list="leave" rows={lists().leave} />
-              <ReviewList list="note" rows={lists().note} />
-              <ReviewChecked report={shown()} />
-            </Collapsible.Content>
-          </Collapsible>
+          <p class="min-w-0 wrap-anywhere">
+            {ctx.t(onlyOffer([...sent()]) ? "packageReview.tidy.movedDown" : "packageReview.movedDown", { count: sent().size })}
+          </p>
+          <Show when={split().rest.findings.length}>
+            <Collapsible variant="ghost">
+              <Disclosure label={ctx.t("packageReview.showReport")} />
+              <Collapsible.Content class="flex min-w-0 flex-col gap-3 pt-2">
+                <Show when={outcome()}>{(value) => <ReviewResults outcome={value()} report={shown()} />}</Show>
+                <ReviewList list="leave" rows={lists().leave} />
+                <ReviewList list="note" rows={lists().note} />
+                <ReviewChecked report={shown()} />
+              </Collapsible.Content>
+            </Collapsible>
+          </Show>
         </>
       }>
-        <Show when={!props.running && outcome()} fallback={<ReviewHeadline report={shown()} lists={lists()} running={props.running} />}>
+        <Show when={!props.running && outcome()} fallback={<ReviewHeadline report={split().rest} lists={lists()} running={props.running} />}>
           {(value) => <OutcomeHeadline outcome={value()} />}
         </Show>
 
@@ -219,10 +234,10 @@ export function PackageReviewCard(props: {
         <div ref={actions} tabindex="-1" class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 focus:outline-none">
           <Show when={!props.running} fallback={
             <p role="status" class="min-w-0 font-[600] wrap-anywhere">
-              {ctx.t("packageReview.working", { count: rounds().at(-1)?.plan.selected.length ?? 0 })}
+              {ctx.t(onlyOffer(working()) ? "packageReview.tidy.working" : "packageReview.working", { count: working().length })}
             </p>
           }>
-            <Show when={props.report.findings.length}>
+            <Show when={split().rest.findings.length || count()}>
               <Show when={count()} fallback={
                 <p class="text-v2-text-text-muted">
                   {ctx.t(outcome() ? "packageReview.allFixed" : lists().note.some((row) => row.approach) || lists().leave.length
@@ -232,7 +247,7 @@ export function PackageReviewCard(props: {
                 {/* The screen's one red action; the light theme's own submit button is graphite. */}
                 <Button variant="submit" size="normal" disabled={busy() || editor.locked} onClick={() => void submit()}
                   style={{ "--v2-background-bg-icon-button-contrast": "var(--v2-background-bg-accent)" }}>
-                  {ctx.t(submitKey(outcome()), { count: count() })}
+                  {ctx.t(submitKey(state(), outcome()), { count: count() })}
                 </Button>
                 <span class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">
                   {ctx.t(outcome() ? "packageReview.sameCopy" : "packageReview.inCopy")}
@@ -260,15 +275,33 @@ export function PackageReviewCard(props: {
         <ReviewList list="fix" rows={lists().fix} editor={edit()} />
         <ReviewList list="leave" rows={lists().leave} editor={edit()} />
         <ReviewList list={lists().fix.length || lists().leave.length || outcome() ? "more" : "note"} rows={lists().note} editor={edit()} />
+        <Show when={offer()}>
+          {(finding) => {
+            const chosen = () => !!getFindingSelection(state(), finding().id)
+            return (
+              <div data-finding-id={finding().id} class={ownLine}>
+                <FindingLine finding={finding()} title={ctx.t("packageReview.tidy.title")} editor={editor}
+                  line={chosen() ? `${proposedApproach(finding())?.label} · ${ctx.t("packageReview.by.added")}` : ctx.t("packageReview.tidy.about")}
+                  action={chosen()
+                    ? { label: ctx.t("packageReview.drop"), run: () => editor.move((value) => chooseApproach(value, finding(), undefined)) }
+                    : { label: ctx.t("packageReview.tidy.offer"), run: () => tidy(finding()), disabled: atOnce() && busy() }} />
+              </div>
+            )
+          }}
+        </Show>
         <ReviewChecked report={shown()} />
       </Show>
     </section>
   )
 }
 
-function submitKey(outcome: ReviewOutcome | undefined) {
-  if (!outcome || outcome.fixed === outcome.items.length) return "packageReview.submit"
-  return "packageReview.finish"
+/** The offer and its result stand apart from the lists of findings. */
+const ownLine = "min-w-0 border-t border-v2-border-border-muted pt-3"
+
+function submitKey(state: ReviewSelectionState, outcome: ReviewOutcome | undefined) {
+  if (outcome?.items.some((entry) => entry.status !== "fixed")) return "packageReview.finish"
+  if (onlyOffer(Object.keys(state.selected))) return "packageReview.tidy.offer"
+  return "packageReview.submit"
 }
 
 function Disclosure(props: { label: string; id?: string; class?: string }) {
@@ -281,7 +314,7 @@ function Disclosure(props: { label: string; id?: string; class?: string }) {
 }
 
 /** A finding is one line and what becomes of it; its title opens the facts. */
-function FindingLine(props: { finding?: Finding; title: string; line?: JSX.Element; editor?: Editor; action?: { label: string; run(): void } }) {
+function FindingLine(props: { finding?: Finding; title: string; line?: JSX.Element; editor?: Editor; action?: { label: string; run(): void; disabled?: boolean } }) {
   const titleID = createUniqueId()
 
   return (
@@ -295,7 +328,7 @@ function FindingLine(props: { finding?: Finding; title: string; line?: JSX.Eleme
         </div>
         <Show when={props.action}>
           {(action) => (
-            <Button size="small" variant="outline" class={`${chipClass} max-sm:ms-5`} aria-describedby={titleID} disabled={props.editor?.locked}
+            <Button size="small" variant="outline" class={`${chipClass} max-sm:ms-5`} aria-describedby={titleID} disabled={props.editor?.locked || action().disabled}
               onClick={() => action().run()}>
               {action().label}
             </Button>
@@ -344,19 +377,21 @@ function ReviewHeadline(props: { report: PackageReviewReport; lists: ReturnType<
 
 function OutcomeHeadline(props: { outcome: ReviewOutcome }) {
   const ctx = usePlugin<typeof definition>()
-  const unchecked = () => props.outcome.items.some((entry) => entry.status === "unchecked")
+  const some = (status: ReviewOutcome["items"][number]["status"]) => props.outcome.items.some((entry) => entry.status === status)
   const title = () => {
     if (!props.outcome.reported) return ctx.t("packageReview.silent")
-    if (!props.outcome.fixed && !unchecked()) return ctx.t("packageReview.fixedNone")
-    return ctx.t("packageReview.fixedSome", { count: props.outcome.fixed, total: props.outcome.items.length })
+    if (onlyOffer(props.outcome.items.map((entry) => entry.item.findingId)))
+      return ctx.t(`packageReview.tidy.${some("fixed") ? "fixed" : some("unchecked") ? "unchecked" : "failed"}`)
+    if (!some("fixed") && !some("unchecked")) return ctx.t("packageReview.fixedNone")
+    return ctx.t("packageReview.fixedSome", { count: props.outcome.fixed, total: props.outcome.total })
   }
 
   return (
     <Headline title={title()}>
       {ctx.t(
         !props.outcome.reported ? "packageReview.silentHint"
-        : unchecked() ? "packageReview.uncheckedHint"
-        : props.outcome.fixed ? "packageReview.copyHint"
+        : some("unchecked") ? "packageReview.uncheckedHint"
+        : some("fixed") ? "packageReview.copyHint"
         : "packageReview.noneHint",
       )}
     </Headline>
@@ -369,37 +404,47 @@ const tone = { fixed: "text-v2-state-fg-success", unchecked: "text-v2-state-fg-w
 function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewReport; running?: boolean }) {
   const ctx = usePlugin<typeof definition>()
   const headingID = createUniqueId()
+  // By ID: the conversation re-reads its messages while the agent works, and an opened line must stay open.
+  const ids = () => props.outcome.items.map((entry) => entry.item.findingId)
+  const findings = () => ids().filter((id) => id !== tidySchemeFindingId)
+  const entry = (id: string) => props.outcome.items.find((entry) => entry.item.findingId === id)
+  const line = (id: string, title?: string) => {
+    const finding = () => props.report.findings.find((finding) => finding.id === id)
+
+    return (
+      <FindingLine finding={finding()} title={title ?? finding()?.title ?? entry(id)?.item.title ?? ""} line={
+        <Show when={entry(id)?.status}
+          fallback={props.running ? entry(id)?.item.approachLabel : ctx.t("packageReview.status.silent")}>
+          {(status) => (
+            <span class={tone[status()]}>
+              {ctx.t(`packageReview.status.${status()}`, { text: entry(id)?.text ?? "" })}
+            </span>
+          )}
+        </Show>
+      } />
+    )
+  }
 
   return (
-    <section aria-labelledby={headingID} class="flex min-w-0 flex-col">
-      <h4 id={headingID} class="text-13-regular font-[600]">
-        {ctx.t(props.running ? "packageReview.list.working" : "packageReview.list.sent", { count: props.outcome.items.length })}
-      </h4>
-      <ul class="min-w-0 divide-y divide-v2-border-border-muted">
-        {/* By ID: the conversation re-reads its messages while the agent works, and an opened line must stay open. */}
-        <For each={props.outcome.items.map((entry) => entry.item.findingId)}>
-          {(id) => {
-            const entry = () => props.outcome.items.find((entry) => entry.item.findingId === id)
-            const finding = () => props.report.findings.find((finding) => finding.id === id)
-
-            return (
-              <li data-finding-id={id} data-status={entry()?.status} class="min-w-0 py-2">
-                <FindingLine finding={finding()} title={finding()?.title ?? entry()?.item.title ?? ""} line={
-                  <Show when={entry()?.status}
-                    fallback={props.running ? entry()?.item.approachLabel : ctx.t("packageReview.status.silent")}>
-                    {(status) => (
-                      <span class={tone[status()]}>
-                        {ctx.t(`packageReview.status.${status()}`, { text: entry()?.text ?? "" })}
-                      </span>
-                    )}
-                  </Show>
-                } />
-              </li>
-            )
-          }}
-        </For>
-      </ul>
-    </section>
+    <>
+      <Show when={props.outcome.total}>
+        <section aria-labelledby={headingID} class="flex min-w-0 flex-col">
+          <h4 id={headingID} class="text-13-regular font-[600]">
+            {ctx.t(props.running ? "packageReview.list.working" : "packageReview.list.sent", { count: props.outcome.total })}
+          </h4>
+          <ul class="min-w-0 divide-y divide-v2-border-border-muted">
+            <For each={findings()}>
+              {(id) => <li data-finding-id={id} data-status={entry(id)?.status} class="min-w-0 py-2">{line(id)}</li>}
+            </For>
+          </ul>
+        </section>
+      </Show>
+      <Show when={ids().includes(tidySchemeFindingId)}>
+        <div data-finding-id={tidySchemeFindingId} data-status={entry(tidySchemeFindingId)?.status} class={ownLine}>
+          {line(tidySchemeFindingId, ctx.t("packageReview.tidy.title"))}
+        </div>
+      </Show>
+    </>
   )
 }
 
