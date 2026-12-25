@@ -1,7 +1,7 @@
 import { packageVariablesRpc } from "@loginom-ai-agent/loginom-agent/package-variables"
 import { MAX_PACKAGE_BYTES } from "@loginom-ai-agent/loginom-host/package-upload"
 import { createKeyed, type Context } from "@opencode/plugin/gui"
-import { createSignal, onCleanup, type Accessor } from "solid-js"
+import { createSignal, onCleanup, type Accessor, type Signal } from "solid-js"
 import type { PackageSelection, RemotePackageSelection } from "./contract"
 import { initialVariables, transitionVariables, type VariablesSnapshot, type VariablesState } from "./machine"
 import { packageConnection, samePackageConnection } from "./package-rpc"
@@ -12,8 +12,9 @@ export function watchPackageSelection(
   selection: Accessor<PackageSelection | undefined>,
   clear: () => void,
   refresh: Accessor<number>,
+  // Pass one that outlives the guard to keep a confirmed package on screen when its place opens again.
+  [confirmed, setConfirmed]: Signal<RemotePackageSelection | undefined> = createSignal(),
 ) {
-  const [confirmed, setConfirmed] = createSignal<RemotePackageSelection>()
   const lifetime = new AbortController()
   const server = () => profileService(ctx)
   onCleanup(() => lifetime.abort())
@@ -29,7 +30,10 @@ export function watchPackageSelection(
 
       if (signal.aborted || selection() !== entry || server()?.client !== client) return false
 
-      if (!current || !samePackageConnection(current.identity, entry.connection)) {
+      // A connection that is not ready says nothing about the package; only another one drops it.
+      if (!current) return false
+
+      if (!samePackageConnection(current.identity, entry.connection)) {
         clear()
 
         return false
@@ -51,7 +55,6 @@ export function watchPackageSelection(
       if (entry?.kind === "loginom" && client) return { entry, client, refresh: refresh() }
     },
     ({ entry }) => {
-      setConfirmed(undefined)
       const controller = new AbortController()
       const signal = AbortSignal.any([lifetime.signal, controller.signal])
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -68,16 +71,23 @@ export function watchPackageSelection(
       })
       void check()
     },
-    { otherwise: () => setConfirmed(undefined) },
   )
 
-  return {
-    visible: () => {
-      const entry = selection()
+  const visible = () => {
+    const entry = selection()
 
-      return entry?.kind === "file" || entry === confirmed() ? entry : undefined
-    },
+    return entry?.kind === "file" || entry === confirmed() ? entry : undefined
+  }
+
+  return {
+    visible,
     verify,
+    /** Checks the connection again and tells whether the package is still on screen, for an action on it. */
+    async stays(entry: RemotePackageSelection) {
+      await verify(entry)
+
+      return !lifetime.signal.aborted && visible() === entry
+    },
   }
 }
 

@@ -88,9 +88,11 @@ function submitInput(
   history: string[] = [],
   clientCommand?: (text: string) => (() => void | Promise<void>) | undefined,
   delivery: (alternate: boolean) => ComposerDelivery = () => "steer",
+  accompany?: Parameters<typeof createComposerSubmit>[0]["accompany"],
 ) {
   return createComposerSubmit({
     adapter,
+    accompany,
     mode: () => mode,
     commands,
     clientCommand,
@@ -199,7 +201,7 @@ describe("Composer submission", () => {
       const sent = Promise.withResolvers<{ text: string; metadata?: Record<string, unknown> }>()
       const state = createMemoryComposerState({ prompt: "" }).capture()
       const skill = { id: "package-review", name: "package-review" }
-      const prompt = withSkillPrompt(state.current(), skill, "Check /user/a.lgp.", "Review package “a”")
+      const prompt = withSkillPrompt(state.current(), [skill], "Check /user/a.lgp.", "Review package “a”")
       const last = prompt.at(-1)!
       state.set(
         typed ? prompt.map((part) => (part === last && part.type === "text"
@@ -229,12 +231,36 @@ describe("Composer submission", () => {
     expect(restored.map((part) => ("content" in part ? part.content : "")).join("")).toContain("Check /user/a.lgp.")
   })
 
+  test("a request with two skills names both to the model and reads as one short line", async () => {
+    const sent = Promise.withResolvers<{
+      text: string
+      skills?: readonly { id: string; mention?: { start: number; end: number; text: string } }[]
+      metadata?: Record<string, unknown>
+    }>()
+
+    const state = createMemoryComposerState({ prompt: "" }).capture()
+    const skills = ["loginom-dashboard", "loginom-automation"].map((id) => ({ id, name: id }))
+    state.set(withSkillPrompt(state.current(), skills, "Build it.", "Build a dashboard"), 0)
+
+    await submitInput(active(state, session({ calls: [], prompt: async (value) => sent.resolve(value) }))).submit(
+      new Event("submit"),
+    )
+    const value = await sent.promise
+
+    expect(value.text).toBe("@loginom-dashboard @loginom-automation Build it.")
+    expect(value.skills).toMatchObject([
+      { id: "loginom-dashboard", mention: { start: 0, end: 18, text: "@loginom-dashboard" } },
+      { id: "loginom-automation", mention: { start: 19, end: 38, text: "@loginom-automation" } },
+    ])
+    expect(value.metadata?.shownText).toBe("Build a dashboard")
+  })
+
   test("a plugin's one-click request goes out with the model chosen in the composer and its skill", async () => {
     const calls: string[] = []
     const models: unknown[] = []
     const sent = Promise.withResolvers<{ text: string; skills?: readonly { id: string }[] }>()
     const state = createMemoryComposerState({ prompt: "" }).capture()
-    state.set(withSkillPrompt(state.current(), { id: "package-review", name: "package-review" }, "Check."), 0)
+    state.set(withSkillPrompt(state.current(), [{ id: "package-review", name: "package-review" }], "Check."), 0)
 
     const target = session({
       calls,
@@ -770,6 +796,149 @@ describe("Composer submission", () => {
     expect(first).toMatchObject([{ text, metadata: { displayText: text, comments: notes } }])
     expect(handoffs).toMatchObject([{ message: { text, metadata: { displayText: text, comments: notes } } }])
     expect(draft.context.items()).toEqual([])
+  })
+
+  describe("a note that accompanies the message", () => {
+    const note = {
+      type: "note" as const,
+      origin: "loginom-gui",
+      commentID: "package",
+      label: "Margin.lgp",
+      icon: "cube" as const,
+      subject: 'the saved package {"path":"/user/Margin.lgp"}',
+      comment: "",
+    }
+
+    const line = 'The user referenced the saved package {"path":"/user/Margin.lgp"}.'
+
+    type Sent = Parameters<ComposerSession["data"]["session"]["prompt"]>[0]
+
+    // A slot shows its subject until the message leaves, as a selected package does.
+    const accompanying = () => {
+      const slot = { selected: true, left: 0 }
+
+      return {
+        slot,
+        read: () => (slot.selected ? { note, sent: () => void ((slot.selected = false), slot.left++) } : undefined),
+      }
+    }
+
+    test("starts a conversation with the note and leaves neither composer holding it", async () => {
+      const draft = createMemoryComposerState({ prompt: "Build it" }).capture()
+      const promoted = createMemoryComposerState().capture()
+      const { slot, read } = accompanying()
+      const handoffs: SessionMessageHandoff[] = []
+      const first: Parameters<NewSessionComposerAdapter["start"]>[2][] = []
+      const admitted = Promise.withResolvers<Sent>()
+
+      const target = session({
+        calls: [],
+        handoff: { set: (value) => handoffs.push(value), hold() {}, settle() {}, clear() {} },
+        prompt: async (value) => admitted.resolve(value),
+      })
+
+      await submitInput(
+        fresh(draft, async (_selection, submission, message) => {
+          first.push(message)
+          submission.retarget(promoted)
+
+          return { session: target, cleanupReady: Promise.resolve() }
+        }),
+        undefined, undefined, undefined, undefined, undefined, undefined, read,
+      ).submit(new Event("submit"))
+
+      const { commentID: _, ...comment } = note
+      expect((await admitted.promise).text).toBe(`Build it\n${line}`)
+      expect((await admitted.promise).metadata).toMatchObject({ displayText: "Build it", comments: [comment] })
+      expect(first).toMatchObject([{ text: "Build it", metadata: { comments: [comment] } }])
+      expect(handoffs).toMatchObject([{ message: { text: "Build it", metadata: { comments: [comment] } } }])
+      expect(slot).toEqual({ selected: false, left: 1 })
+      expect(draft.context.items()).toEqual([])
+      expect(promoted.context.items()).toEqual([])
+    })
+
+    test("comes back to the composer with a failed message, which resends under its ID", async () => {
+      const state = createMemoryComposerState({ prompt: "Build it" }).capture()
+      const { slot, read } = accompanying()
+      const attempts: Sent[] = []
+      const failed = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+
+      const target = session({
+        calls: [],
+        prompt: async (value) => {
+          attempts.push(value)
+          throw new Error("network unavailable")
+        },
+      })
+
+      const submission = submitInput(
+        active(state, target),
+        { missingSelection() {}, unqueueable() {}, failed: () => failed[attempts.length > 2 ? 1 : 0]!.resolve() },
+        undefined, undefined, undefined, undefined, undefined, read,
+      )
+
+      await submission.submit(new Event("submit"))
+      await failed[0]!.promise
+      expect(text(state)).toBe("Build it")
+      expect(state.context.items()).toMatchObject([note])
+      expect(slot).toEqual({ selected: false, left: 1 })
+
+      // Picked again meanwhile, the package is still named once.
+      slot.selected = true
+      await submission.submit(new Event("submit"))
+      await failed[1]!.promise
+      expect(new Set(attempts.map((attempt) => attempt.id)).size).toBe(1)
+      expect(new Set(attempts.map((attempt) => attempt.text))).toEqual(new Set([`Build it\n${line}`]))
+      expect(slot).toEqual({ selected: false, left: 2 })
+    })
+
+    test("stays where it is when the first message is a server command", async () => {
+      const draft = createMemoryComposerState({ prompt: "/review changes" }).capture()
+      const promoted = createMemoryComposerState().capture()
+      const { slot, read } = accompanying()
+      const ran = Promise.withResolvers<void>()
+
+      await submitInput(
+        fresh(draft, async (_selection, submission) => {
+          submission.retarget(promoted)
+
+          return { session: session({ calls: [], command: async () => ran.resolve() }), cleanupReady: Promise.resolve() }
+        }),
+        undefined, undefined, () => [{ name: "review" }], undefined, undefined, undefined, read,
+      ).submit(new Event("submit"))
+      await ran.promise
+
+      expect(promoted.context.items()).toEqual([])
+      expect(slot).toEqual({ selected: true, left: 0 })
+    })
+
+    test("stays when the conversation does not start", async () => {
+      const draft = createMemoryComposerState({ prompt: "Build it" }).capture()
+      const { slot, read } = accompanying()
+
+      await submitInput(
+        fresh(draft, async () => undefined),
+        undefined, undefined, undefined, undefined, undefined, undefined, read,
+      ).submit(new Event("submit"))
+
+      expect(text(draft)).toBe("Build it")
+      expect(draft.context.items()).toEqual([])
+      expect(slot).toEqual({ selected: true, left: 0 })
+    })
+
+    test("leaves with a message that already names its subject", async () => {
+      const state = createMemoryComposerState({ prompt: "Improve /user/Margin.lgp" }).capture()
+      const slot = { left: 0 }
+      const admitted = Promise.withResolvers<Sent>()
+
+      await submitInput(
+        active(state, session({ calls: [], prompt: async (value) => admitted.resolve(value) })),
+        undefined, undefined, undefined, undefined, undefined, undefined, () => ({ sent: () => void slot.left++ }),
+      ).submit(new Event("submit"))
+
+      expect((await admitted.promise).text).toBe("Improve /user/Margin.lgp")
+      expect(slot.left).toBe(1)
+    })
   })
 
   test.each(["steer", "queue"] as const)(

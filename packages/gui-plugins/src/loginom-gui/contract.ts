@@ -40,6 +40,28 @@ export const PackagePicker = Contract.define<
   "loginom-gui.package-picker"
 >("loginom-gui.package-picker")
 
+/** A ready request about one subject, sent by the message field as the person's own message. */
+export type MessageRequest = {
+  /** The id of the server whose field sends it (`ServerRef.id`). */
+  readonly server: string
+  /** The conversation that sends it. Without it, the next field shown on the server does. */
+  readonly session?: string
+  /** Every skill the request needs; a field without one of them does not send it. */
+  readonly skills: readonly string[]
+  readonly text: string
+  /** The short line the chat shows instead. */
+  readonly shown: string
+}
+
+/** What a dashboard needs: its own skill gives no access to Loginom, so nothing could open a package or a file. */
+export const dashboardSkills = ["loginom-dashboard", "loginom-automation"] as const
+
+/** Sends a request from anywhere in the window, such as a page without a message field. */
+export const MessageRequests = BuiltinContract.define<
+  { send(request: MessageRequest): void },
+  "loginom-gui.builtin.message-requests"
+>("loginom-gui.builtin.message-requests")
+
 /** Node actions supply the originating conversation and a node from a verified package snapshot. */
 export const LoginomNodeDraft = BuiltinContract.define<
   { attach(context: NodeContext): void },

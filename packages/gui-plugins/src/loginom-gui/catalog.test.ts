@@ -30,10 +30,11 @@ test("the catalog keeps the standalone improvement action and the upcoming entri
   ])
 })
 
-test("review and improve are ready actions for a server package", () => {
+test("review, dashboard and improve are ready actions for a server package", () => {
   const actions = catalogItems.filter((item) => "packageLabel" in item).filter(isReady)
 
   expect(actions.map((action) => [action.id, action.packageLabel])).toEqual([
+    ["loginom-dashboard", "composerDashboard"],
     ["package-review", "composerReview"],
     ["package-improve", "composerImprove"],
   ])

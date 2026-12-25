@@ -27,23 +27,26 @@ import { batch, createMemo, createSignal, lazy, onCleanup, Show, Suspense, type 
 import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
-import { improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
-import { registerComposer } from "./composer"
+import { dashboardAction, improveAction, reviewAction, stageDEntriesEnabled } from "./catalog"
+import { packageRequest, registerComposer } from "./composer"
 import {
   DashboardLink,
   PackagePicker,
+  type MessageRequest,
   type PackageAction,
   type PackageInput,
   type PackageSelection,
   type RemotePackageSelection,
 } from "./contract"
 import { registerConversationSkill } from "./conversation-skill"
+import { registerDashboardCard } from "./dashboard-card"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
 import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
 import { transitionUploadWarning, type UploadWarningEvent, type UploadWarnings } from "./machine"
+import { createMessageRequests } from "./message-request"
 import { openModelServer } from "./model-server-dialog"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
@@ -170,20 +173,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
   const router = builtinContext(ctx).router
   let openingPackageAction = false
-  // A check asked where no message field is: the next field on that server sends it.
-  const [pendingReview, setPendingReview] = createSignal<RemotePackageSelection>()
+  const requests = createMessageRequests(ctx)
 
-  const startReview = (selection: RemotePackageSelection) => {
-    setPendingReview(selection)
-    setTimeout(() => {
-      if (pendingReview() !== selection) return
-      setPendingReview(undefined)
-      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
-    }, 15_000)
+  // Asked on a page without a message field: back to the field it was opened from, or a new one.
+  const ask = (request: MessageRequest) => {
+    requests.send(request)
 
     // The packages page knows the field it was opened from; opened from the sidebar it has none.
     if (activePackages()?.ownerPath) return ctx.commands.run("common.goBack")
-    builtinContext(ctx).layout.draft({ server: selection.connection.server, prompt: "" })
+    builtinContext(ctx).layout.draft({ server: request.server, prompt: "" })
   }
 
   const openPackageAction = async (action: typeof improveAction, selection: RemotePackageSelection) => {
@@ -229,7 +227,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   createKeyed(ctx.use(PackagePicker), (picker) => {
     if (!stageDEntriesEnabled()) return
 
-    for (const action of [reviewAction, improveAction]) {
+    for (const action of [reviewAction, dashboardAction, improveAction]) {
       onCleanup(picker.register({
         id: action.id,
         get title() {
@@ -241,8 +239,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         run(input) {
           if (input.kind !== "loginom") return
 
-          if (action.id === reviewAction.id) return startReview(input)
-          void openPackageAction(action, input)
+          const request = packageRequest(ctx, action.id, input)
+
+          if (request) return ask(request)
+          void openPackageAction(improveAction, input)
         },
       }))
     }
@@ -369,6 +369,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     setConversationDraft({ id, draft })
     builtinContext(ctx).router.openPage("new-skill", new URLSearchParams({ draft: id }))
   })
+
+  registerDashboardCard(ctx)
 
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
@@ -504,8 +506,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     opened,
     clearOpened: () => setOpened(undefined),
     run,
-    pendingReview,
-    clearPendingReview: () => setPendingReview(undefined),
+    requests,
   })
   registerStartScreen(ctx)
 
@@ -565,7 +566,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             }}
             variables={variables}
             run={async (action, selection) => {
-              if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
+              if (await guard.stays(selection)) run(action, selection)
             }}
           />
         </Suspense>

@@ -52,9 +52,9 @@ test("the card names every file but a package, and only a table is read before t
 })
 
 test("the actions fit the columns", () => {
-  expect(fileActions([column("date", "date"), column("payment_amount", "number")])).toEqual(["months", "forecast", "errors"])
-  expect(fileActions([column("Дата", "date"), column("Остаток", "number")])).toEqual(["months", "forecast", "errors"])
-  expect(fileActions([column("shop", "text"), column("Сумма", "number")])).toEqual(["totals", "errors"])
+  expect(fileActions([column("date", "date"), column("payment_amount", "number")])).toEqual(["months", "dashboard", "forecast", "errors"])
+  expect(fileActions([column("Дата", "date"), column("Остаток", "number")])).toEqual(["months", "dashboard", "forecast", "errors"])
+  expect(fileActions([column("shop", "text"), column("Сумма", "number")])).toEqual(["totals", "dashboard", "errors"])
   expect(fileActions([column("date", "date"), column("shop", "text")])).toEqual(["errors"])
 })
 

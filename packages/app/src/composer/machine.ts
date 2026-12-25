@@ -5,6 +5,7 @@ import type { PromptHistoryComment } from "./history/entry"
 import { isAttachment } from "./prompt-parts"
 import type { QuoteSource } from "./quote-source"
 import { claimRetry, type ComposerRetry } from "./retry"
+import { contextItemKey, type NoteContextItem } from "./schema"
 import { isCommentItem, type ComposerStore, type ImageAttachmentPart, type Prompt } from "./state"
 import type { ComposerStateTarget } from "./submission-state"
 
@@ -38,7 +39,12 @@ export type CapturedDraft = {
   prompt: Prompt
   context: ComposerSubmission["context"]
   sources: { key: string; source: QuoteSource }[]
+  /** Runs once the message leaves the composer, for what accompanied it. */
+  sent?: () => void
 }
+
+/** What a plugin shows beside the field and sends with a message: see `ComposerSlotInput.accompany`. */
+export type Accompaniment = { note?: NoteContextItem; sent(): void }
 
 /** A prompt sent before the composer cleared; `settled` restores the draft through `restore` when it fails. */
 export type PromptSend = { settled: (restore: () => boolean) => Promise<boolean> }
@@ -86,6 +92,8 @@ export type ComposerSubmitState =
 
 export type SubmitSnapshot = {
   draft: CapturedDraft
+  /** Joins the draft only when it goes out as a message; until then it is not part of the draft. */
+  accompany?: Accompaniment
   /** The composer's prompt as JSON, to notice an edit while the send is held. */
   serialized: string
   text: string
@@ -367,9 +375,12 @@ function submit(state: ComposerSubmitState, snapshot: SubmitSnapshot, done: Subm
       // command or a queued prompt has no timeline row before the server takes it, so it waits in the composer.
       const session = snapshot.session && showsWhileHeld(snapshot) ? snapshot.session : undefined
 
+      if (!session) return { state: { type: "held", attempt, snapshot, shown: undefined, done }, effects: [] }
+      const message = accompanied(snapshot)
+
       return {
-        state: { type: "held", attempt, snapshot, shown: session && { session, cleared: undefined }, done },
-        effects: session ? [{ type: "hold.show", attempt, session, snapshot }] : [],
+        state: { type: "held", attempt, snapshot: message, shown: { session, cleared: undefined }, done },
+        effects: [{ type: "hold.show", attempt, session, snapshot: message }],
       }
     }
 
@@ -396,12 +407,14 @@ function prepare(
   const kind: SubmissionKind =
     snapshot.mode === "shell" ? { type: "shell" } : command ? { type: "command", command } : { type: "prompt" }
 
+  const draft = kind.type === "prompt" ? accompanied(snapshot).draft : snapshot.draft
+
   const payload = {
     mode: snapshot.mode,
-    prompt: snapshot.draft.prompt,
-    context: snapshot.draft.context,
+    prompt: draft.prompt,
+    context: draft.context,
     text: snapshot.text,
-    images: snapshot.draft.prompt.filter((part): part is ImageAttachmentPart => part.type === "image"),
+    images: draft.prompt.filter((part): part is ImageAttachmentPart => part.type === "image"),
     selection,
     delivery: snapshot.delivery,
     first: snapshot.first,
@@ -417,15 +430,27 @@ function prepare(
     state: {
       type: "preparing",
       attempt,
-      draft: snapshot.draft,
+      draft,
       value,
       kind,
       comments: snapshot.comments,
       cleared,
       done,
     },
-    effects: [{ type: "session.start", attempt, target: snapshot.draft.target, value }],
+    effects: [{ type: "session.start", attempt, target: draft.target, value }],
   }
+}
+
+// A subject the draft already names, such as a note restored by a failed send, is not named again.
+function accompanied(snapshot: SubmitSnapshot): SubmitSnapshot {
+  const { accompany, draft } = snapshot
+
+  if (!accompany) return snapshot
+  const { note, sent } = accompany
+  const named = !note || draft.context.some((item) => item.type === "note" && item.subject === note.subject)
+  const context = named ? draft.context : [...draft.context, { ...note, key: contextItemKey(note) }]
+
+  return { ...snapshot, accompany: undefined, draft: { ...draft, context, sent } }
 }
 
 function showsWhileHeld(snapshot: SubmitSnapshot) {

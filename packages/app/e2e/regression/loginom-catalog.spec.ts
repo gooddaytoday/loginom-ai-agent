@@ -68,7 +68,7 @@ test("the catalog filters bundled actions and skills and resets filters when swi
   await types.getByRole("button", { name: "Навыки" }).click()
   await expect(cards.getByRole("heading")).toHaveText([
     "Построить сценарий Loginom",
-    "Создать дашборд",
+    "Построить дашборд",
     "Проверить пакет",
     "Улучшить сценарий Loginom",
   ])
@@ -126,15 +126,15 @@ test("a fresh profile can choose a folder and gets the catalog draft prompt", as
     fileList: () => [],
   })
   await page.goto("/page/loginom-gui/catalog")
-  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Создать дашборд" }) })
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Построить сценарий Loginom" }) })
   await card.getByRole("button", { name: "Начать разговор" }).click()
-  await page.getByRole("dialog", { name: "Создать дашборд" }).getByRole("button", { name: "Начать разговор" }).click()
+  await page.getByRole("dialog", { name: "Построить сценарий Loginom" }).getByRole("button", { name: "Начать разговор" }).click()
 
   const picker = page.getByRole("dialog", { name: "Открыть проект", exact: true })
   await expect(picker).toBeVisible()
   await picker.getByRole("button", { name: "Выбрать папку", exact: true }).click()
   await expect(picker).toBeHidden()
-  await expect(page.locator('[data-component="composer-editor"]')).toHaveText("Помоги создать дашборд Loginom.")
+  await expect(page.locator('[data-component="composer-editor"]')).toHaveText("Помоги построить сценарий Loginom.")
 })
 
 test("the product starts a catalog conversation without asking for a folder", async ({ page }) => {
@@ -157,11 +157,11 @@ test("the product starts a catalog conversation without asking for a folder", as
     loginomWindow: "taskbar",
   })
   await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
-  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Создать дашборд" }) })
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Построить сценарий Loginom" }) })
   await card.getByRole("button", { name: "Начать разговор" }).click()
-  await page.getByRole("dialog", { name: "Создать дашборд" }).getByRole("button", { name: "Начать разговор" }).click()
+  await page.getByRole("dialog", { name: "Построить сценарий Loginom" }).getByRole("button", { name: "Начать разговор" }).click()
 
-  await expect(page.locator('[data-component="composer-editor"]')).toHaveText("Помоги создать дашборд Loginom.")
+  await expect(page.locator('[data-component="composer-editor"]')).toHaveText("Помоги построить сценарий Loginom.")
 })
 
 for (const viewport of [

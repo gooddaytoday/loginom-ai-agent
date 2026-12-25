@@ -3,20 +3,29 @@ import type { ComposerDelivery } from "./adapter"
 import { appendPrompt, isAttachment, promptLength } from "./prompt-parts"
 import type { Prompt } from "./state"
 
-/** The draft with a request and its skill mention added after what the person already has in it. */
+/** The draft with a request and its skill mentions added after what the person already has in it. */
 export function withSkillPrompt(
   current: Prompt,
-  skill: { id: string; name: string },
+  skills: readonly { id: string; name: string }[],
   text: string,
   line?: string,
 ): Prompt {
-  const content = `@${skill.id}`
-  const shown = line ? { text: line, draft: `${content} ${text}` } : undefined
+  const draft = [...skills.map((skill) => `@${skill.id}`), text].join(" ")
+  // The first mention carries the short line for the whole request.
+  const shown = line ? { text: line, draft } : undefined
 
-  const request: Prompt = [
-    { type: "skill", id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), content, start: 0, end: content.length, ...(shown && { shown }) },
-    { type: "text", content: ` ${text}`, start: content.length, end: content.length + 1 + text.length },
-  ]
+  const request = skills.reduce<Prompt>((parts, skill, index) => {
+    const content = `@${skill.id}`
+    const start = promptLength(parts)
+    const end = start + content.length
+    const after = index === skills.length - 1 ? ` ${text}` : " "
+
+    return [
+      ...parts,
+      { type: "skill", id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), content, start, end, ...(!index && shown && { shown }) },
+      { type: "text", content: after, start: end, end: end + after.length },
+    ]
+  }, [])
 
   return promptLength(current) ? appendPrompt(current, request) : [...request, ...current.filter(isAttachment)]
 }

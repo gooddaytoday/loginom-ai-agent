@@ -389,6 +389,8 @@ export function createComposerModel(
   const { freeModelLimits } = server.ctx
   const modelLimited = () => !freeModelLimits.canSend(selectedModel())
 
+  let accompany: Parameters<ComposerSlotInput["accompany"]>[0] | undefined
+
   const submission = createComposerSubmit({
     async checkNote(note, target, signal) {
       const mounted = plugins.current()
@@ -452,6 +454,7 @@ export function createComposerModel(
               : composerErrorMessage(language, error),
         }),
     },
+    accompany: (text) => accompany?.(text),
     comments: {
       capture: historyComments,
       clear: comments.clear,
@@ -734,6 +737,17 @@ export function createComposerModel(
     product,
   })
 
+  const addSkillPrompt = (ids: readonly string[], text: string, shown?: string) => {
+    const entries = ids.flatMap((id) => skills().find((item) => item.id === id) ?? [])
+
+    if (entries.length !== ids.length) return false
+
+    const next = withSkillPrompt(prompt.current(), entries, text, shown)
+    prompt.set(next, promptLength(next))
+
+    return true
+  }
+
   const extension: NonNullable<ComposerModel["extension"]> = {
     customFile: (file) => referenceMime(file.filename) === file.mime,
     input: {
@@ -747,22 +761,22 @@ export function createComposerModel(
       removeFile: controller.removeAttachment,
       focusEditor: () => controller.restoreFocus(),
       hasSkill: (id) => skills().some((entry) => entry.id === id),
+      accompany(read) {
+        accompany = read
+        onCleanup(() => {
+          if (accompany === read) accompany = undefined
+        })
+      },
       ...pages,
       appendSkillPrompt(skill, text, shown) {
-        const entry = skills().find((item) => item.id === skill)
-
-        if (!entry) return
-
-        const next = withSkillPrompt(prompt.current(), entry, text, shown)
-        prompt.set(next, promptLength(next))
-        controller.restoreFocus()
+        if (addSkillPrompt([skill], text, shown)) controller.restoreFocus()
       },
-      sendSkillPrompt(skill, text, shown) {
+      sendSkillPrompt(ids, text, shown) {
         // The same send as the person's own: its model, effort, folder, server and permissions.
         const send = () => {
-          // Without the skill nothing is added, and the person's unfinished text is not sent alone.
-          if (!skills().some((item) => item.id === skill)) return
-          extension.input.appendSkillPrompt(skill, text, shown)
+          // Without its skills nothing is added, and the person's unfinished text is not sent alone.
+          if (!addSkillPrompt(ids, text, shown)) return
+          controller.restoreFocus()
 
           if (!options?.queue?.editing())
             controller.submit(waitsItsTurn(adapter.working(), options?.queue?.delivery()))
