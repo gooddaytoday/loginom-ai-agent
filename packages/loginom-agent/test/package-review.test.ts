@@ -150,7 +150,10 @@ describe("package review report and plan", () => {
     expect(readPackageReviewReport({ ...report, findings: [tidy] })).toEqual({ ...report, findings: [tidy] })
     expect(validate(tidy)).toBeUndefined()
     expect(validate(finding, tidy)).toBeUndefined()
-    expect(validate(tidy, tidy)).toContain("Duplicate finding ID: tidy-scheme")
+    // One offer for each module or submodel would come out of the obvious repair of «duplicate».
+    for (const id of ["tidy-scheme", "tidy-scheme-2", "tidy_scheme", "Tidy-Scheme", "tidyNames"])
+      expect(validate(tidy, { ...tidy, id })).toContain("put all its nodes into the one finding tidy-scheme")
+    expect(validate({ ...tidy, id: "tidy-scheme-2" })).toContain("put all its nodes into the one finding tidy-scheme")
     for (const wrong of [
       { ...tidy, kind: "fix" as const },
       { ...tidy, kind: undefined },
@@ -159,6 +162,7 @@ describe("package review report and plan", () => {
       { ...tidy, group: undefined },
       { ...tidy, approaches: [names, { ...names, id: "layout" }] },
       { ...tidy, approaches: [{ ...names, keep: true }] },
+      { ...tidy, nodes: [] },
     ])
       expect(validate(wrong as typeof tidy)).toStartWith("Finding tidy-scheme is the offer to tidy the diagram")
   })
@@ -243,29 +247,41 @@ describe("package review and workflow refactor skills", () => {
     )
     const offer = readPackageReviewReport({
       ...report,
-      findings: [{ ...told, evidence: "2 узла", nodes: [], approaches: [{ id: "names", label, description }] }],
+      findings: [{ ...told, evidence: "2 узла", nodes: [{ label: "Узел14" }], approaches: [{ id: "names", label, description }] }],
     })
     expect(offer?.findings).toMatchObject([{ id: tidySchemeFindingId, title: "Навести порядок в схеме" }])
     expect(validateReviewFindings(offer!)).toBeUndefined()
     // The names used to be ordinary findings, one for each node.
     expect(skill).not.toMatch(/`readability` —[^\n]*Узел14/)
     expect(skill).toMatch(/только это предложение[^\n]*«Замечаний нет»/)
-    expect(skill).toMatch(/Стандартное название —[^\n]*«Переменные сценария»/)
+    expect(skill).toMatch(/ровно из `stats\.genericNamedNodeGuids`/)
+    expect(lines[0]).toMatch(/`evidence` — полный список «было → станет»/)
+  })
+
+  test("a review needs no file that its own tools cannot open", async () => {
+    // 25.12.2026, end-to-end runs: a review task has no tool that reads a skill's reference.
+    expect(permits("package-review", "read")).toBe(false)
+    expect(await read("package-review")).not.toContain("](references/")
   })
 
   test("nodes are named after the fixes are saved, and the same rows are read before and after", async () => {
     const skill = await read("workflow-refactor")
     const step = skill.slice(skill.indexOf(`Пункт \`${tidySchemeFindingId}\``), skill.indexOf(`через \`${packageFixReportTool}\``))
-    const order = ["копия сохранена", "Прочитай", "Переименуй", "те же строки", "Сохрани копию"].map((word) => step.indexOf(word))
+    const order = ["копия сохранена", "Прочитай строки", "Переименуй", "те же строки", "Сохрани копию"].map((word) => step.indexOf(word))
     expect(order).not.toContain(-1)
     expect(order).toEqual(order.toSorted((a, b) => a - b))
     expect(step).toMatch(/`parameters: \{\}`[^\n]*`finish: "done"`/)
     expect(step).toMatch(/внутри Подмодели — раньше самой Подмодели/)
-    // Seen in Loginom 7.4.2: a rename leaves the calculated rows readable, and «Переменные сценария» keeps its name.
-    expect(step).toMatch(/ещё не выполнялся[^\n]*`finish: "execute"`/)
+    // Seen in Loginom 7.4.2: a rename leaves the calculated rows readable, and a visit to a submodel does not.
+    expect(step).toMatch(/ещё не выполнялся[^\n]*`finish: "execute"`[^\n]*`expressions: \[\]`[^\n]*`changes: \[\]`/)
+    expect(step).toMatch(/внутри Подмодели, прежний результат[^\n]*выполни[^\n]*по именам колонок/)
+    expect(step).toMatch(/вместо узла выгрузки — узла перед ним/)
+    expect(step).toMatch(/только если его подпись та же, что в пункте/)
     expect(step).toMatch(/те же строки[^\n]*`loginom_dock_node_read`[^\n]*тем же `source_operation_id`[^\n]*без нового расчёта/)
-    expect(step).toMatch(/«Переменные сценария»[^\n]*в число не включай/)
-    expect(step).toMatch(/`unchecked`[^\n]*9 узлов из 14/)
+    expect(step).toMatch(/вида которого нет среди `target\.type`[^\n]*в число не включай/)
+    // A name that Loginom refuses leaves nothing to check; only work that broke off or a failed read does.
+    expect(step).toMatch(/`fixed`[^\n]*13 узлов получили понятные названия, одному/)
+    expect(step).toMatch(/`unchecked` — только если работа оборвалась или проверка не прошла[^\n]*9 узлов из 14/)
     expect(skill).toMatch(/«Исправил N из M[^\n]*`tidy-scheme` в N и M не входит/)
   })
 

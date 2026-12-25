@@ -304,12 +304,17 @@ export function formatReviewSubmission(
   if (plan.selected.length) {
     const findings = plan.selected.map((item, index) => {
       const finding = report.findings.find((finding) => finding.id === item.findingId)
-      const nodes = finding?.nodes.map((node) => (node.module ? `${node.module} → ${node.label}` : node.label))
+      const offer = item.findingId === tidySchemeFindingId
+      // Default captions repeat, so only the GUID tells such nodes apart.
+      const nodes = finding?.nodes.map(
+        (node) => (node.module ? `${node.module} → ${node.label}` : node.label) + (offer && node.guid ? ` (${node.guid})` : ""),
+      )
       const approach = finding?.approaches.find((approach) => approach.id === item.approachId)
       const approachLabel = item.approachLabel ?? item.approachId
       const lines = [`${index + 1}. ${item.title}`, `   findingId: ${item.findingId}`]
 
       if (nodes?.length) lines.push(`   Узлы: ${nodes.join(", ")}.`)
+      if (offer && finding) lines.push(`   Было → станет:\n${finding.evidence.replace(/^/gm, "   ")}`)
       const before = outcome?.items.find((entry) => entry.item.findingId === item.findingId)
       // Who chose the answer of an earlier round is not kept, so a further round does not say.
       const approachTitle =
@@ -348,7 +353,7 @@ export function formatReviewSubmission(
     plan: { ...plan, selected: [...plan.selected], customItems: [...plan.customItems] },
     prompt: prompt.join("\n\n"),
     displayText: fixes
-      ? `${outcome ? "Доделать исправления" : "Внести выбранные улучшения"} (${plan.selected.length + plan.customItems.length}): ${plan.packageName}`
+      ? `${outcome ? "Доделать исправления" : "Внести выбранные улучшения"} (${fixes})${tidied ? " и навести порядок в схеме" : ""}: ${plan.packageName}`
       : `Навести порядок в схеме: ${plan.packageName}`,
   }
 }

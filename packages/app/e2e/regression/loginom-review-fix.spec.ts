@@ -82,7 +82,7 @@ const tidy: PackageReviewReport["findings"][number] = {
   group: "reading",
   severity: "low",
   title: "Навести порядок в схеме",
-  evidence: "14 узлов с названиями по умолчанию. «Узел14» → «Выручка по филиалам», «Фильтр 1» → «Продажи за март».",
+  evidence: "Узел14 → Выручка по филиалам\nФильтр 1 → Продажи за март",
   nodes: [{ label: "Узел14" }, { label: "Фильтр 1" }],
   approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
 }
@@ -222,7 +222,11 @@ for (const width of [1280, 390])
   test(`a package with nothing but unclear names has no findings, and one press sends the offer at ${width}px`, async ({ page }) => {
     const { prompts, cards } = await open(page, reviewOf({ ...report, findings: [tidy] }), width)
     await expect(cards.getByRole("heading", { name: "Замечаний нет" })).toBeVisible()
-    await expect(cards.getByText("Дам узлам понятные названия. Формулы и связи не изменятся.")).toBeVisible()
+    await expect(cards.getByText("В копии дам узлам понятные названия. Формулы и связи не изменятся.")).toBeVisible()
+    await cards.getByRole("button", { name: "Порядок в схеме", exact: true }).click()
+    await expect(cards.getByText("Узел14 → Выручка по филиалам")).toBeVisible()
+    await expect(cards.getByText("Фильтр 1 → Продажи за март")).toBeVisible()
+    await expect(cards.getByText("Узлы: Узел14, Фильтр 1")).toHaveCount(0)
     await expect(cards.getByRole("button", { name: /Исправить/ })).toHaveCount(0)
     await expect(cards.getByText(/Нашёл|на заметку/)).toHaveCount(0)
     await fits(cards)
@@ -236,7 +240,7 @@ for (const width of [1280, 390])
   })
 
 for (const width of [1280, 390])
-  test(`the offer is outside the findings and joins «Исправить N» when it is pressed at ${width}px`, async ({ page }) => {
+  test(`the offer is outside the findings and their number, and joins the fix when it is pressed at ${width}px`, async ({ page }) => {
     const { prompts, cards } = await open(page, reviewOf({ ...report, findings: [tidy, ...report.findings] }), width)
     await expect(cards.getByRole("heading", { name: "Нашёл 4 замечания" })).toBeVisible()
     await expect(cards.getByText("Исправлю 2, 2 на заметку.")).toBeVisible()
@@ -244,16 +248,17 @@ for (const width of [1280, 390])
     await expect(cards.getByRole("button", { name: "Исправить 2" })).toBeEnabled()
 
     await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
-    await expect(cards.getByRole("button", { name: "Исправить 3" })).toBeEnabled()
+    await expect(cards.getByRole("button", { name: "Исправить 2 и навести порядок", exact: true })).toBeEnabled()
     await expect(cards.getByText("Исправлю 2, 2 на заметку.")).toBeVisible()
+    await expect(cards.getByText("Исправлю · 2")).toBeVisible()
     await finding(cards, "tidy-scheme").getByRole("button", { name: "Убрать" }).click()
-    await expect(cards.getByRole("button", { name: "Исправить 2" })).toBeEnabled()
+    await expect(cards.getByRole("button", { name: "Исправить 2", exact: true })).toBeEnabled()
     await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
     await expect(finding(cards, "tidy-scheme")).toContainText("Дать узлам понятные названия · вы добавили")
     await fits(cards)
     expect(prompts).toEqual([])
 
-    await cards.getByRole("button", { name: "Исправить 3" }).click()
+    await cards.getByRole("button", { name: "Исправить 2 и навести порядок" }).click()
     await expect.poll(() => prompts.length).toBe(1)
     const sentPlan = prompts[0]!.metadata[packageReviewPlanMarker] as PackageReviewPlan
     expect(sentPlan.selected.map((item) => item.findingId)).toEqual(["period", "returns", "tidy-scheme"])
@@ -271,11 +276,11 @@ test("the offer waits for an open question instead of sending the plan past it",
   await expect(finding(cards, "tidy-scheme")).toContainText("вы добавили")
   await expect(cards.getByText("Вопрос 1 из 1")).toBeVisible()
   await cards.getByRole("button", { name: "Да, весь день" }).click()
-  await expect(cards.getByRole("button", { name: "Исправить 2" })).toBeEnabled()
+  await expect(cards.getByRole("button", { name: "Исправить 1 и навести порядок" })).toBeEnabled()
   expect(prompts).toEqual([])
 })
 
-const named = { findingId: "tidy-scheme", status: "fixed" as const, text: "14 узлов получили понятные названия, итоговая таблица та же", checkedBy: "op-2" }
+const named = { findingId: "tidy-scheme", status: "fixed" as const, text: "14 узлов получили понятные названия. Формулы и связи прежние.", checkedBy: "op-2" }
 
 test("the names have a result line of their own, outside «Исправил N из M»", async ({ page }) => {
   const { cards } = await open(page, [
@@ -285,16 +290,38 @@ test("the names have a result line of their own, outside «Исправил N и
   const card = cards.filter({ has: page.getByText("Отправлено · 3") })
   await expect(card.getByRole("heading", { name: "Исправил 1 из 3" })).toBeVisible()
   await expect(finding(card, "tidy-scheme")).toContainText(
-    "Исправлено и проверено: 14 узлов получили понятные названия, итоговая таблица та же",
+    "Исправлено и проверено: 14 узлов получили понятные названия. Формулы и связи прежние.",
   )
   await expect(card.locator('li[data-finding-id="tidy-scheme"]')).toHaveCount(0)
   await expect(card.getByRole("button", { name: "Навести порядок в схеме" })).toHaveCount(0)
   await expect(card.getByRole("button", { name: "Доделать 2" })).toBeEnabled()
 })
 
+test("the top line names the names when nothing else came out", async ({ page }) => {
+  const failed = ["period", "returns"].map((findingId) => ({ findingId, status: "failed" as const, text: "Loginom не принял правку" }))
+  const { cards } = await open(page, [
+    ...reviewOf({ ...report, findings: [...report.findings, tidy] }),
+    ...fix({ items: [...failed, named], sent: ["period", "returns", "tidy-scheme"] }),
+  ])
+  const card = cards.last()
+  await expect(card.getByRole("heading", { name: "Навёл порядок в схеме, остальное не вышло" })).toBeVisible()
+  await expect(card.getByText("Правки в рабочей копии.", { exact: true })).toBeVisible()
+  await expect(card.getByRole("button", { name: "Доделать 2", exact: true })).toBeEnabled()
+})
+
+test("the numbers agree while the fixes and the names are in work", async ({ page }) => {
+  const { cards } = await open(page, [
+    ...reviewOf({ ...report, findings: [...report.findings, tidy] }),
+    ...fix({ completed: false, sent: ["period", "returns", "tidy-scheme"] }),
+  ])
+  await expect(cards.getByText("Исправляю 2 в копии. Ваш пакет не изменится.")).toBeVisible()
+  await expect(cards.getByText("В работе · 2")).toBeVisible()
+  await expect(finding(cards, "tidy-scheme")).toContainText("Дать узлам понятные названия")
+})
+
 for (const [status, text, heading, hint] of [
   ["fixed", named.text, "Навёл порядок в схеме", "Правки в рабочей копии."],
-  ["unchecked", "переименовал 9 узлов из 14, остальные Loginom не принял", "Навёл порядок не до конца",
+  ["unchecked", "переименовал 9 узлов из 14, дальше связь с Loginom прервалась", "Навёл порядок не до конца",
     "Правки в рабочей копии. Не всё проверено: заменять исходный пакет рано."],
   ["failed", "Loginom не принял ни одного названия", "Порядок навести не вышло", "Правок в рабочей копии нет."],
 ] as const)
@@ -312,7 +339,7 @@ for (const [status, text, heading, hint] of [
     await expect(above).toBeVisible()
     await expect(above.getByRole("button", { name: "Показать замечания" })).toHaveCount(0)
     if (status === "fixed") return void (await expect(card.getByRole("button", { name: /Доделать|Исправить|Навести/ })).toHaveCount(0))
-    await card.getByRole("button", { name: "Доделать 1" }).click()
+    await card.getByRole("button", { name: "Доделать порядок в схеме" }).click()
     await expect.poll(() => prompts.length).toBe(1)
     expect(prompts[0]!.text).toContain(text)
     expect(prompts[0]!.metadata[packageReviewPlanMarker]).toMatchObject({ selected: [{ findingId: "tidy-scheme" }] })
@@ -347,7 +374,7 @@ test("the card says so when the agent gave no result for the names", async ({ pa
   const card = cards.last()
   await expect(card.getByRole("heading", { name: "Агент не сдал итог по пунктам" })).toBeVisible()
   await expect(finding(card, "tidy-scheme")).toContainText("Агент не сообщил, что вышло")
-  await expect(card.getByRole("button", { name: "Доделать 1" })).toBeEnabled()
+  await expect(card.getByRole("button", { name: "Доделать порядок в схеме" })).toBeEnabled()
 })
 
 test("review card keeps its result in a long conversation loaded from its end", async ({ page }) => {

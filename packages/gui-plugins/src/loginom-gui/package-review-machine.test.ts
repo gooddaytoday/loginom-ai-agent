@@ -344,8 +344,8 @@ const tidy = {
   group: "reading",
   severity: "low",
   title: "Навести порядок в схеме",
-  evidence: "2 узла: «Узел14» → «Выручка по филиалам», «Фильтр 1» → «Продажи за март».",
-  nodes: [{ label: "Узел14" }, { label: "Фильтр 1" }],
+  evidence: "Узел14 → Выручка по филиалам\nФильтр 1 → Продажи за март",
+  nodes: [{ label: "Узел14", guid: "guid-14", module: "Продажи" }, { label: "Фильтр 1", guid: "guid-1" }],
   approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
 } satisfies PackageReviewReport["findings"][number]
 const offered = { ...kinds, findings: [tidy, ...kinds.findings] } satisfies PackageReviewReport
@@ -363,9 +363,12 @@ test("the offer is one item of the plan, after the fixes, and outside the number
   const start = initialReviewSelectionState(offered)
   const { plan, prompt, displayText } = buildReviewSubmission(offered, "msg_review", chooseApproach(start, tidy, "names"))
   expect(plan.selected.map((item) => item.findingId)).toEqual(["input", "period", "tidy-scheme"])
-  expect(prompt).toContain("3. Навести порядок в схеме\n   findingId: tidy-scheme\n   Узлы: Узел14, Фильтр 1.")
+  // The names the person saw, and nodes that can be told apart when their captions are equal.
+  expect(prompt).toContain("3. Навести порядок в схеме\n   findingId: tidy-scheme\n   Узлы: Продажи → Узел14 (guid-14), Фильтр 1 (guid-1).")
+  expect(prompt).toContain("   Было → станет:\n   Узел14 → Выручка по филиалам\n   Фильтр 1 → Продажи за март")
+  expect(prompt).toContain("Узлы: Импорт → Продажи.")
   expect(prompt).toContain("«Исправил N из 2, ваш пакет не тронут»")
-  expect(displayText).toBe("Внести выбранные улучшения (3): Продажи.lgp")
+  expect(displayText).toBe("Внести выбранные улучшения (2) и навести порядок в схеме: Продажи.lgp")
 
   const alone = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(), tidy, "names"))
   expect(alone.plan.selected.map((item) => item.findingId)).toEqual(["tidy-scheme"])
