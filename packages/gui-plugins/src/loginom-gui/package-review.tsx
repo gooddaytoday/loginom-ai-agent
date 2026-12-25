@@ -120,6 +120,14 @@ export function PackageReviewCard(props: {
   const question = createMemo(() => (props.running ? undefined : reviewQuestion(open(), state())))
   const count = () => selectedCount(state())
   const working = () => rounds().at(-1)?.plan.selected.map((item) => item.findingId) ?? []
+  // The numbers are those of the lists; the offer is named in words.
+  const submitText = () => {
+    const named = !!getFindingSelection(state(), tidySchemeFindingId)
+    const unfinished = outcome()?.items.some((entry) => entry.status !== "fixed")
+    if (named && count() === 1) return ctx.t(unfinished ? "packageReview.tidy.finish" : "packageReview.tidy.offer")
+    const text = ctx.t(unfinished ? "packageReview.finish" : "packageReview.submit", { count: count() - (named ? 1 : 0) })
+    return named ? ctx.t("packageReview.tidy.with", { text }) : text
+  }
   const edit = () => (props.running ? undefined : editor)
   let asking: HTMLDivElement | undefined
   let actions: HTMLDivElement | undefined
@@ -187,7 +195,7 @@ export function PackageReviewCard(props: {
       <Show when={props.current !== false} fallback={
         <>
           <p class="min-w-0 wrap-anywhere">
-            {ctx.t(onlyOffer([...sent()]) ? "packageReview.tidy.movedDown" : "packageReview.movedDown", { count: sent().size })}
+            {ctx.t(onlyOffer([...sent()]) ? "packageReview.tidy.movedDown" : "packageReview.movedDown", { count: outcome()?.total ?? 0 })}
           </p>
           <Show when={split().rest.findings.length}>
             <Collapsible variant="ghost">
@@ -234,7 +242,7 @@ export function PackageReviewCard(props: {
         <div ref={actions} tabindex="-1" class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 focus:outline-none">
           <Show when={!props.running} fallback={
             <p role="status" class="min-w-0 font-[600] wrap-anywhere">
-              {ctx.t(onlyOffer(working()) ? "packageReview.tidy.working" : "packageReview.working", { count: working().length })}
+              {ctx.t(onlyOffer(working()) ? "packageReview.tidy.working" : "packageReview.working", { count: working().filter((id) => id !== tidySchemeFindingId).length })}
             </p>
           }>
             <Show when={split().rest.findings.length || count()}>
@@ -247,7 +255,7 @@ export function PackageReviewCard(props: {
                 {/* The screen's one red action; the light theme's own submit button is graphite. */}
                 <Button variant="submit" size="normal" disabled={busy() || editor.locked} onClick={() => void submit()}
                   style={{ "--v2-background-bg-icon-button-contrast": "var(--v2-background-bg-accent)" }}>
-                  {ctx.t(submitKey(state(), outcome()), { count: count() })}
+                  {submitText()}
                 </Button>
                 <span class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">
                   {ctx.t(outcome() ? "packageReview.sameCopy" : "packageReview.inCopy")}
@@ -297,12 +305,6 @@ export function PackageReviewCard(props: {
 
 /** The offer and its result stand apart from the lists of findings. */
 const ownLine = "min-w-0 border-t border-v2-border-border-muted pt-3"
-
-function submitKey(state: ReviewSelectionState, outcome: ReviewOutcome | undefined) {
-  if (outcome?.items.some((entry) => entry.status !== "fixed")) return "packageReview.finish"
-  if (onlyOffer(Object.keys(state.selected))) return "packageReview.tidy.offer"
-  return "packageReview.submit"
-}
 
 function Disclosure(props: { label: string; id?: string; class?: string }) {
   return (
@@ -383,6 +385,8 @@ function OutcomeHeadline(props: { outcome: ReviewOutcome }) {
     if (onlyOffer(props.outcome.items.map((entry) => entry.item.findingId)))
       return ctx.t(`packageReview.tidy.${some("fixed") ? "fixed" : some("unchecked") ? "unchecked" : "failed"}`)
     if (!some("fixed") && !some("unchecked")) return ctx.t("packageReview.fixedNone")
+    // Nothing but the names came out.
+    if (!props.outcome.fixed && some("fixed") && !some("unchecked")) return ctx.t("packageReview.tidy.only")
     return ctx.t("packageReview.fixedSome", { count: props.outcome.fixed, total: props.outcome.total })
   }
 
@@ -531,7 +535,8 @@ function FindingDetails(props: { finding: Finding; editor?: Editor }) {
 
   return (
     <Collapsible.Content class="flex min-w-0 flex-col gap-2 pt-1.5 ps-5 text-12-regular">
-      <Show when={props.finding.nodes.length}>
+      {/* The offer lists its nodes with their new names. */}
+      <Show when={props.finding.nodes.length && props.finding.id !== tidySchemeFindingId}>
         <p class="min-w-0 text-v2-text-text-muted wrap-anywhere">
           {ctx.t("packageReview.nodes", { names: props.finding.nodes.map((node) => node.label).join(", ") })}
         </p>
