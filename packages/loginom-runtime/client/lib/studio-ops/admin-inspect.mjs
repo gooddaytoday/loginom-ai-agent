@@ -118,7 +118,11 @@ async function runAdminInspect(page, task, runtime, poll, _evaluate, surface, da
   let possible = false;
   const cleanup = () => poll(page, task.deadline, () => step('cleanup'));
   try {
-    if (task.verifyOnly) return success(await step('verify'));
+    if (task.verifyOnly) {
+      if (!task.verifyCleanupOnly) return success(await step('verify'));
+      await step('verify_cleanup');
+      return receipt(task, {actionKey: task.key, status: 'NOT_APPLIED'});
+    }
     await step('begin');
     owned = true;
     possible = command === 'send_message' && mode === 'send';
@@ -219,6 +223,17 @@ function adminSurface(ui, task, stage, data) {
     need(proof?.id === id && proof.tab === tab && idle(navigator), 'The administration receipt is unavailable');
     return proof.result;
   }
+  if (stage === 'verify_cleanup') {
+    need((!state || owned && !state.dispatched && !(state.navigatorOpened && navigator) &&
+      !visible(state.dialog) && !visible(state.menu) && !visible(state.search) && !state.cellEditor?.editing) &&
+      idle(navigator), 'The administration cleanup is unconfirmed');
+    if (state?.cellEditor) {
+      need(section === 'server_settings' && form === state.form && disabled(suffix(form, 'btnSave')) === true,
+        'The server settings table is not clean');
+    }
+    if (owned) delete prep.adminInspect;
+    return true;
+  }
   if (stage === 'begin') {
     need(!state && prep.adminInspectProof?.id !== id, 'An administration operation is already active');
     state = prep.adminInspect = {id, form, tab, entered: false, navigatorOpened: false};
@@ -254,7 +269,7 @@ function adminSurface(ui, task, stage, data) {
   if (stage === 'cleanup') {
     const pending = state.dialogExpected && !state.dialog;
     if (pending) {
-      const expected = data({stage: 'owned_dialog', ui, state, request, form, suffix});
+      const expected = data({stage: 'owned_dialog', ui, state, request, suffix, overlay});
       if (expected) state.dialog = expected;
       else return null;
     }

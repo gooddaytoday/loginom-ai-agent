@@ -8,12 +8,12 @@ const op = () => findStudioOp('dock_admin_inspect');
 const request = (command, args = {}) => ({
   operation_id: 'admin-1', document_id: 'doc-1', workflow_id: 'wf-1', command, ...args,
 });
-const browser = (fx, command, args) => {
+const browser = (fx, command, args, timeout = 2_000) => {
   const operation = op();
   assert.ok(operation, 'Dock exposes dock_admin_inspect');
   const input = request(command, args);
   const {browserTask, parameters} = operation.prepare(input, fx.workspaceContext);
-  const task = {...browserTask, operationId: input.operation_id, deadline: Date.now() + 2_000};
+  const task = {...browserTask, operationId: input.operation_id, deadline: Date.now() + timeout};
   return {
     run: async () => {
       const result = await Function('page', 'return ' + operation.browserCode(task))(fx.page);
@@ -22,7 +22,9 @@ const browser = (fx, command, args) => {
         validateActionParameters(operation.action.output_schema, result.output, 'output');
       return result;
     },
-    verify: () => Function('return ' + operation.verifyCode(task))()(fx.page),
+    verify: flags => Function('return ' + operation.verifyCode({
+      ...task, deadline: Date.now() + timeout, ...flags,
+    }))()(fx.page),
   };
 };
 
@@ -88,6 +90,68 @@ test('reads loaded users when ExtJS total is zero and cancels inspection of the 
   assert.equal(inspect.output.controls.btnDelete, true);
   assert.equal(inspect.output.editor.auth_mode.disabled, false);
   assert.equal(cancellations, 1);
+});
+
+test('cancels a user dialog that opens after the inspection budget expires', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setTimeout']});
+  const fx = adminFixture('UserListForm');
+  fx.globals.Date = Date;
+  fx.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  fx.grid('cntTile;ListView', [fx.record({Title: 'operator'})]);
+  fx.button('btnDelete', () => assert.fail('delete'), {disabled: true});
+  let dialog;
+  let cancellations = 0;
+  fx.button('btnEdit', () => {
+    setTimeout(() => {
+      dialog = fx.modal('UserForm');
+      fx.button('UserForm;btnCancel', () => { cancellations++; dialog.remove(); }, {}, dialog);
+    }, 350);
+  });
+
+  const result = await browser(fx, 'user_inspect', {login: 'operator'}, 500).run();
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(cancellations, 1);
+  assert.equal(dialog.isConnected, false);
+  assert.equal(fx.prep.adminInspect, undefined);
+});
+
+test('verifies manual cleanup and allows the next inspection after a blocked user dialog', async t => {
+  t.mock.timers.enable({apis: ['Date']});
+  const fx = adminFixture('UserListForm');
+  fx.globals.Date = Date;
+  fx.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  fx.grid('cntTile;ListView', [fx.record({Title: 'operator'})]);
+  fx.button('btnDelete', () => assert.fail('delete'), {disabled: true});
+  let dialog;
+  let error;
+  let cancelClicks = 0;
+  fx.button('btnEdit', () => {
+    dialog = fx.modal('UserForm');
+    error = fx.showErrorDialog();
+    fx.button('UserForm;btnCancel', () => { cancelClicks++; dialog.remove(); }, {}, dialog);
+    fx.document.elementFromPoint = () => error;
+  });
+
+  const inspect = browser(fx, 'user_inspect', {login: 'operator'}, 500);
+  const failed = await inspect.run();
+  assert.equal(failed.status, 'NOT_APPLIED');
+  assert.equal(failed.cleanup_complete, false);
+
+  const verify = () => inspect.verify({verifyCleanupOnly: true});
+  assert.equal((await verify()).cleanup_complete, false);
+  dialog.remove();
+  assert.equal((await verify()).cleanup_complete, false);
+  error.remove();
+  fx.document.elementFromPoint = undefined;
+
+  const recovered = await verify();
+  assert.equal(recovered.status, 'NOT_APPLIED');
+  assert.equal(recovered.effect_possible, false);
+  assert.equal(recovered.cleanup_complete, true);
+  assert.equal(cancelClicks, 0);
+  const next = await browser(fx, 'users_list', {operation_id: 'admin-2'}).run();
+  assert.equal(next.status, 'SUCCEEDED');
 });
 
 test('settings use category and name, strip the Python grouping marker and redact in the browser', async () => {
