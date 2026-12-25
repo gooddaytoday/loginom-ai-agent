@@ -68,9 +68,26 @@ test("the table that goes to an export is first, then the ends of the longest ch
       inspect(flow(nodes, ["Импорт > Фильтр > Итоги > Отчёт.xlsx", "Импорт > Качество", "Фильтр > Доли > Ранги"])),
     ),
   ).toEqual([
-    { guid: "Итоги", label: "Итоги", module: "Модуль 1", steps: 3, exportedBy: "Отчёт.xlsx" },
+    { guid: "Итоги", label: "Итоги", module: "Модуль 1", steps: 3, exportedBy: "Отчёт.xlsx", port: 0 },
     { guid: "Ранги", label: "Ранги", module: "Модуль 1", steps: 4 },
     { guid: "Качество", label: "Качество", module: "Модуль 1", steps: 2 },
+  ])
+})
+
+test("the exported output of a node is named, and every exported output is a result", () => {
+  const filter = node("Фильтр", "IBGFilterDataEngine", { out: 2 })
+  const second = { ...report, guid: "Отказы.xlsx", label: "Отказы.xlsx" }
+  const workflow = flow([imported, filter, report, second], ["Импорт > Фильтр"])
+  const from = (port: number, to: string) => ({ ...link("Фильтр", to), sourcePortGuid: `Фильтр-${port}` })
+  const base = { guid: "Фильтр", label: "Фильтр", module: "Модуль 1", steps: 2 }
+  expect(finalNodes(inspect({ ...workflow, links: [...workflow.links, from(1, "Отказы.xlsx")] }))).toEqual([
+    { ...base, exportedBy: "Отказы.xlsx", port: 1 },
+  ])
+  expect(
+    finalNodes(inspect({ ...workflow, links: [...workflow.links, from(1, "Отказы.xlsx"), from(0, "Отчёт.xlsx")] })),
+  ).toEqual([
+    { ...base, exportedBy: "Отказы.xlsx", port: 1 },
+    { ...base, exportedBy: "Отчёт.xlsx", port: 0 },
   ])
 })
 
@@ -109,7 +126,7 @@ test("a submodel at the end is a result; without a table of its own, the results
   expect(labels(flow([imported, open], ["Импорт > Расчёт"]))).toEqual(["Расчёт"])
   const closed = node("Расчёт", host, { submodel: inner, out: 0 })
   expect(finalNodes(inspect(flow([imported, closed], ["Импорт > Расчёт"])))).toEqual([
-    { guid: "Свод", label: "Свод", module: "Модуль 1", submodel: "Расчёт", steps: 2, exportedBy: "Выгрузка" },
+    { guid: "Свод", label: "Свод", module: "Модуль 1", submodel: "Расчёт", steps: 2, exportedBy: "Выгрузка", port: 0 },
   ])
 })
 

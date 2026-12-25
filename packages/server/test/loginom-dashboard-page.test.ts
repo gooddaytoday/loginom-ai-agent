@@ -441,7 +441,7 @@ describe("dashboard_page", () => {
         const content = call.status === "completed" ? call.content[0] : undefined
         const { finalNodes, ...rest } = JSON.parse(content?.type === "text" ? content.text : "{}")
         expect(finalNodes).toEqual([
-          { guid: "result", label: "Итоги", module: "Модуль1", steps: 2, exportedBy: "Отчёт.xlsx" },
+          { guid: "result", label: "Итоги", module: "Модуль1", steps: 2, exportedBy: "Отчёт.xlsx", port: 0 },
           { guid: "quality", label: "Качество", module: "Модуль1", steps: 2 },
         ])
         expect(rest).toEqual(inspection)
