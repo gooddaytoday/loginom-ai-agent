@@ -116,7 +116,7 @@ test("a new generation closes pending old readiness and only its own catalog can
     await f.service.settled()
     await f.catalog.entered()
     const candidate = { revision: 1, url: "http://next-unavailable.example/app/?custom=2", username: "user",
-      apiKey: { operation: "preserve" as const }, password: { operation: "preserve" as const } }
+      apiKey: { operation: "preserve" as const }, password: { operation: "empty" as const } }
     const validation = await f.service.api.check(candidate)
     await f.service.api.save({ revision: 1, validationId: validation.validationId })
     await f.service.settled()

@@ -200,6 +200,7 @@ function fixture(failure, error, authenticated = false, rejected = false) {
     waitFor: async options => { assert.deepEqual(options, {state:"visible",timeout:30000}); await run("submit", "wait") },
   }
   const page = {
+    url: () => candidate.url,
     waitForFunction: async (_fn, arg, options) => {
       assert.equal(arg, null)
       assert.deepEqual(options, {timeout:30000})

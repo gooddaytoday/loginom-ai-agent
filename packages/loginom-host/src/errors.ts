@@ -23,6 +23,7 @@ const codes = new Set([
   "LOGINOM_CONNECTION_NOT_READY",
   "LOGINOM_URL_INVALID",
   "LOGINOM_USERNAME_INVALID",
+  "LOGINOM_PASSWORD_REQUIRED",
   "LOGINOM_REVISION_CONFLICT",
   "LOGINOM_APPLICATION_PENDING",
   "LOGINOM_APPLICATION_COMMITTING",
@@ -77,6 +78,7 @@ export function hostError(value: unknown) {
 }
 
 const reasons: Record<string, string> = {
+  LOGINOM_PASSWORD_REQUIRED: "Введите пароль или явно выберите пустой пароль.",
   DASHBOARD_CANCELLED: "Операция dashboard отменена.",
   DASHBOARD_WRITE_UNKNOWN: "Результат публикации неизвестен. Проверьте версию на стенде; повторная запись автоматически не выполняется.",
   DASHBOARD_DELETE_BUSY: "Этот дашборд уже удаляется. Повторите запрос после завершения операции.",

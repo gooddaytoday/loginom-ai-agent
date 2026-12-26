@@ -11,7 +11,7 @@ import { closeManagedResources } from "./managed-resources-close.mjs"
 import { dashboardStorage } from "./dashboard-storage.mjs"
 import { runtimeCallTimeout } from "./call-timeout.mjs"
 import { createExecutionJournal } from "../client/lib/execution-journal.mjs"
-import { loginBrowser, loginomAddress, reauthenticateReloadedPage } from "./connection-check.mjs"
+import { loginBrowser, loginomAddress, reauthenticateReloadedPage, requireLoginAddress } from "./connection-check.mjs"
 import { admitStartupArtifacts, artifactFailure } from "../client/lib/artifacts.mjs"
 import { startupDiagnostic } from "../client/lib/catalog.mjs"
 import { browserDownloadsPath } from "../client/lib/browser-downloads.mjs"
@@ -204,7 +204,6 @@ async function handle(message) {
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
         onContextCreated: context => { state.browser = context } })
       state.browser = authenticated.context
-      state.owner.origin = new URL(input.connection.url).origin
       const config = {
         resources: input.resources,
         // Preparation must bind to the same canonical path used by private login.
@@ -246,6 +245,7 @@ async function handle(message) {
       )
       const [browserClientTransport, browserServerTransport] = InMemoryTransport.createLinkedPair()
       await state.browserServer.connect(browserServerTransport)
+      state.owner.origin = requireLoginAddress(authenticated.page, new URL(config.loginomUrl)).origin
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         startup: { deadline, signal: state.startupController.signal, onFailure: (error, detail) => {
