@@ -10,6 +10,9 @@ const pitch = cardWidth + 68
 
 const cardGap = 16
 
+// The input and the output node of every saved submodel.
+const boundaryGuids = ["da493381-d79a-3458-8192-b3fa1602118b", "0227b0f2-f56a-3ccd-9002-2addf19da5bb"]
+
 const hiddenDataPorts = ["78ce58f4-e818-3754-bc2e-6af868677420", "455b65c3-0587-3a9c-b47e-9b0d285bff3c"]
 
 function layout(nodes: readonly Node[]) {
@@ -164,7 +167,7 @@ export function buildDiagram(graph: Graph, parent?: Node) {
   const edge = (endpoint: Endpoint, direction: "input" | "output") => {
     const entry =
       (endpoint.node_guid && byGuid.get(endpoint.node_guid)) ||
-      ((!endpoint.node_guid || endpoint.node_guid === parent?.guid) &&
+      ((!endpoint.node_guid || endpoint.node_guid === parent?.guid || boundaryGuids.includes(endpoint.node_guid)) &&
         nodes.find((entry) => entry.virtual && entry.node.boundary_role !== direction))
 
     if (!entry) return
