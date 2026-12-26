@@ -69,7 +69,7 @@ export const connectionCardOp = {
     action_key:actionKey, revision:'1', capability:actionKey, timeout_ms:30_000,
     output_schema:shape({
       document_id:id, workflow_id:id, action:{enum:actions}, connection_id:guid,
-      provider:{enum:['sqlite','rest','xsd','other']}, active:{type:'boolean'}, database,
+      provider:{enum:['sqlite','rest','xsd','soap','other']}, active:{type:'boolean'}, database,
       enabled:shape(Object.fromEntries(['without_client','clear_pool','timeout','file_picker','test','finish','connect','login_prompt','login','password']
         .map(key=>[key,{type:'boolean'}]))),
       settings:sqliteSettings, tested_settings:sqliteSettings, test_passed:{type:'boolean'},
@@ -835,6 +835,7 @@ async function connectionSurface({task,phase,args,guid,safeDatabase,limits,openi
   const sqliteIcon='bg-vendor-icon-sqliteunidacdbconnection';
   const providerOf=icon=>icon===sqliteIcon?'sqlite'
     : icon==='bg-vendor-icon-restclientconnection'?'rest'
+    : icon==='bg-vendor-icon-wsdlclientconnection'?'soap'
     : icon==='bg-vendor-icon-xsdfilesconnection' || /^bg-vendor-icon-(?:xsd|xsdschema)(?:connection|set)?$/.test(icon)?'xsd':'other';
   const blankTile=row=>providerOf(row?.IconCls)===(parameters.provider??'sqlite') && row?.ConnectionPath==='' && row.Deletable===true
     && row.ConnectionStatus!==1;
