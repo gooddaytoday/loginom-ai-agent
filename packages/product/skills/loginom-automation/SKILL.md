@@ -116,6 +116,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | SQLite inventory and references | Always use dock_connection_sqlite_manage(list_cards) for SQLite-only inventory, including unfiltered lists. Inspect, link, replace or delete [SQLite references and cards](references/studio/connections-sqlite-manage.md) |
 | PostgreSQL | [Configure, verify, connect, or disconnect a PostgreSQL card with SSL](references/studio/connections-postgresql.md) |
 | PostgreSQL references and labels | [Inspect references, force-delete cards, replace references, and reset labels in bulk](references/studio/connections-postgresql-manage.md) |
+| DW Firebird references and consumers | [Inspect or rebind scenario references and activate Import or Export](references/studio/connections-warehouse-manage.md) |
 | REST service | [Configure, verify, connect, or disconnect a REST card with indirect secrets](references/studio/connections-rest.md) |
 | XSD schema set | [Configure paths and manage XSD schema-set cards](references/studio/connections-xsd.md) |
 | Submodel and port variables | [Edit local variables, control defaults, and port mappings](references/studio/variables-mapping.md) |
