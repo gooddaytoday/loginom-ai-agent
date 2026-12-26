@@ -380,6 +380,35 @@ test('warehouse handlers and acceptance harness scripts require owner approval',
  assert.deepEqual(JSON.parse(r.list('--json')).paths['owner-approval-always'],paths.sort());
 });
 
+test('database export paths require owner approval without an explicit live case', t => {
+  const r = repo(t);
+  const paths = [
+    contract + 'exports-database-node.mjs',
+    contract + 'database-export.mjs',
+    'packages/product/skills/loginom-automation/references/nodes/exports.database.md',
+    'docs/node-development/nodes/exports-database/acceptance/task.md',
+  ];
+  for (const path of paths) r.commit(path);
+  const parsed = JSON.parse(r.list('--json'));
+  assert.deepEqual(parsed.paths['owner-approval-always'], paths.sort());
+  assert.deepEqual(parsed.explicit_cases, []);
+});
+
+for (const path of [
+  contract + 'exports-warehouse-node.mjs',
+  contract + 'node-warehouse-export.mjs',
+  contract + 'dw-warehouse-export.mjs',
+  contract + 'warehouse-report-export.mjs',
+  contract + 'export-to-warehouse.mjs',
+  'packages/product/skills/loginom-automation/references/nodes/exports.warehouse.md',
+  'packages/product/skills/loginom-automation/references/nodes/exports.warehouse.audit.md',
+  'docs/node-development/nodes/exports-warehouse/acceptance/task.md',
+]) test('warehouse export has an explicit scenario: ' + path, t => {
+  const r = repo(t);
+  r.commit(path);
+  assert.ok(JSON.parse(r.list('--json')).explicit_cases.includes('exports-warehouse'));
+});
+
 test('frozen expected.json and oracle.py files require owner approval',t=>{
  const r=repo(t);
  const protectedPaths=[
