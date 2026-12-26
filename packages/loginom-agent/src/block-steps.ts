@@ -1,0 +1,165 @@
+// Which steps of a saved package can be gathered into a submodel. The model passes over them, or names steps that Loginom
+// would not gather; the graph answers both. What is refused here is what the action refuses before it touches anything
+// (planNodeGroup in loginom-runtime/client/lib/node-group.mjs).
+import { PackageInspection } from "@loginom-ai-agent/loginom-host/package-inspect"
+import { Option, Schema } from "effect"
+import { finalNodes } from "./final-nodes"
+import {
+  groupBlocksFindingId,
+  type Inspecting,
+  offeredBlocks,
+  packageInspectTool,
+  type PackageReviewReport,
+  packageReviewReportTool,
+} from "./package-review-contract"
+
+type Workflow = PackageInspection["modules"][number]["workflow"]
+type Node = Workflow["nodes"][number]
+type Link = Workflow["links"][number]
+export type BlockChain = { module: string; steps: { guid: string; label: string }[] }
+
+const mostPorts = 8
+// A source stays on the diagram, and so does what holds other steps, refers to one, or acts outside the scenario.
+const outside =
+  /^(unknown|IBGImport\w+|IBGRESTClient|IBGReferenceNodeComponentEngine|IBGConditionComponentEngine|IBGLoopComponent|IBGModelGenericComponentEngine|IBGSQLScriptEngine)$/
+const caption = (node: Node) => `«${node.label || node.name}»`
+const portName = (node: Node | undefined, guid: string) =>
+  [...(node?.outputPorts ?? []), ...(node?.serviceOutputPorts ?? [])].find((port) => port.guid === guid)?.name
+
+function graphOf(workflow: Workflow) {
+  const nodes = new Map(workflow.nodes.map((node) => [node.guid, node]))
+  const ordered = workflow.serviceLinks.filter(
+    (link) => portName(nodes.get(link.sourceNodeGuid), link.sourcePortGuid) === "SynchronizationOutputPort",
+  )
+  return { nodes, ordered, referred: workflow.serviceLinks.filter((link) => !ordered.includes(link)) }
+}
+
+/** The steps a submodel can take, by GUID. */
+function movable(inspection: Pick<PackageInspection, "modules">, workflow: Workflow) {
+  const results = new Set(finalNodes(inspection).map((node) => node.guid))
+  const { nodes, referred } = graphOf(workflow)
+  const found = workflow.nodes.filter(
+    (node) =>
+      !node.submodel &&
+      !node.isExport &&
+      ![node.engineKind, ...node.engineInterfaces].some((kind) => outside.test(kind)) &&
+      !results.has(node.guid) &&
+      workflow.links.some((link) => link.sourceNodeGuid === node.guid) &&
+      // Another node refers to this step, or it is served by a connection.
+      !referred.some((link) => link.sourceNodeGuid === node.guid) &&
+      !workflow.links.some(
+        (link) =>
+          link.targetNodeGuid === node.guid && portName(nodes.get(link.sourceNodeGuid), link.sourcePortGuid) === "Connection",
+      ),
+  )
+  return new Set(found.map((node) => node.guid))
+}
+
+/** The same steps parted into chains of two and more: a block lies within one of them. */
+export function blockChains(inspection: Pick<PackageInspection, "modules">): BlockChain[] {
+  return inspection.modules.flatMap(({ workflow, label, name }) => {
+    const left = movable(inspection, workflow)
+    const chains: BlockChain[] = []
+    for (const first of left) {
+      const chain = new Set([first])
+      // A set visits what is added to it on the way.
+      for (const guid of chain)
+        for (const { sourceNodeGuid: from, targetNodeGuid: to } of workflow.links) {
+          if (from === guid && left.has(to)) chain.add(to)
+          if (to === guid && left.has(from)) chain.add(from)
+        }
+      for (const guid of chain) left.delete(guid)
+      if (chain.size > 1)
+        chains.push({
+          module: label || name,
+          steps: workflow.nodes.flatMap((node) => (chain.has(node.guid) ? [{ guid: node.guid, label: node.label || node.name }] : [])),
+        })
+    }
+    return chains
+  })
+}
+
+/** Why Loginom would not gather these blocks, one phrase for each. */
+export function blockProblems(
+  inspection: Pick<PackageInspection, "modules">,
+  blocks: readonly { name: string; guids: readonly string[] }[],
+): string[] {
+  return blocks.flatMap(({ name, guids }) => {
+    const workflow = inspection.modules.find((module) => module.workflow.nodes.some((node) => guids.includes(node.guid)))?.workflow
+    if (!workflow) return [`«${name}»: its steps are not on the main diagram of a module; inside a submodel no other one can be made`]
+    const { nodes, ordered } = graphOf(workflow)
+    const inside = new Set(guids)
+    const taken = workflow.nodes.filter((node) => inside.has(node.guid))
+    const free = movable(inspection, workflow)
+    const kept = taken.filter((node) => !free.has(node.guid))
+    if (taken.length < inside.size) return [`«${name}»: a step of it is not on the same main diagram as the others`]
+    if (kept.length) return [`«${name}»: ${kept.map(caption).join(", ")} stays outside of blocks`]
+
+    const crosses = (link: Link) => inside.has(link.sourceNodeGuid) !== inside.has(link.targetNodeGuid)
+    const order = ordered.find(crosses)
+    if (order)
+      return [
+        `«${name}»: the execution order ${[order.sourceNodeGuid, order.targetNodeGuid].map((guid) => caption(nodes.get(guid)!)).join(" → ")} would cross its border`,
+      ]
+    const reach = (from: "sourceNodeGuid" | "targetNodeGuid", to: "sourceNodeGuid" | "targetNodeGuid") => {
+      const seen = new Set(guids)
+      for (const guid of seen)
+        for (const link of [...workflow.links, ...ordered]) if (link[from] === guid) seen.add(link[to])
+      return seen
+    }
+    const below = reach("sourceNodeGuid", "targetNodeGuid")
+    const above = reach("targetNodeGuid", "sourceNodeGuid")
+    const between = workflow.nodes.filter((node) => !inside.has(node.guid) && below.has(node.guid) && above.has(node.guid))
+    if (between.length) return [`«${name}»: ${between.map(caption).join(", ")} stands between its steps, take it too or part the block`]
+
+    // Loginom draws one port for each output that crosses the border.
+    const ports = new Set(workflow.links.filter(crosses).map((link) => `${link.sourceNodeGuid} ${link.sourcePortGuid}`))
+    return ports.size > mostPorts ? [`«${name}»: it would have ${ports.size} ports, more than ${mostPorts} are not supported`] : []
+  })
+}
+
+const decodeInspection = Schema.decodeUnknownOption(Schema.fromJsonString(PackageInspection))
+const notConsidered = "Submodels are not considered yet: "
+
+/**
+ * What is wrong with the blocks of this report against the latest inspection of the package. A report that offers none while
+ * the diagram has steps to gather comes back once: whether they give one result to name is for the model to say.
+ */
+export function blockRefusal(messages: readonly Inspecting[], report: PackageReviewReport): string | undefined {
+  const calls = messages.flatMap(({ type, content }) =>
+    type === "assistant" && content ? content.filter((part) => part.type === "tool") : [],
+  )
+  const inspections = calls.map(({ name, state }) =>
+    name === packageInspectTool && state?.status === "completed"
+      ? Option.getOrUndefined(decodeInspection(state.content?.find((item) => item.type === "text")?.text))
+      : undefined,
+  )
+  const at = inspections.findLastIndex((found) => found?.path === report.packagePath)
+  const inspection = inspections[at]
+  if (!inspection) return
+  const offer = report.findings.find((finding) => finding.id === groupBlocksFindingId)
+  if (offer) {
+    // The model may write a GUID in capitals.
+    const known = new Map(inspection.modules.flatMap(({ workflow }) => workflow.nodes.map(({ guid }) => [guid.toLowerCase(), guid])))
+    const problems = blockProblems(
+      inspection,
+      offeredBlocks(offer).map(({ name, own }) => ({
+        name,
+        guids: own.flatMap(({ guid }) => (guid ? [known.get(guid.toLowerCase()) ?? guid] : [])),
+      })),
+    )
+    return problems.length
+      ? `Finding ${offer.id}: Loginom would not gather these blocks. ${problems.join("; ")}. Take steps only from blockSteps of the inspection, repair or drop these blocks and send the whole report again.`
+      : undefined
+  }
+  const chains = blockChains(inspection)
+  const asked = calls
+    .slice(at)
+    .some(({ name, state }) => name === packageReviewReportTool && state?.error?.message.startsWith(notConsidered))
+  if (!chains.length || asked) return
+  const rows = chains.slice(0, 8).map(({ module, steps }) => {
+    const names = steps.slice(0, 12).map((step) => `«${step.label}»`)
+    return `${module}: ${names.join(", ")}${steps.length > names.length ? " …" : ""}`
+  })
+  return `${notConsidered}the report has no finding ${groupBlocksFindingId}, and these steps of the diagram are linked (blockSteps of the inspection): ${rows.join("; ")}. Go through each row: two or more linked steps that together give one result you can name in words of the business are a logical block. Add the finding ${groupBlocksFindingId} with every such block and send the whole report again. Only when no two of them give such a result, send the report as it was.`
+}

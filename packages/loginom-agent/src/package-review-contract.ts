@@ -242,11 +242,10 @@ function wrongNames({ nodes, evidence }: typeof PackageReviewFinding.Type, defau
   ])
 }
 
-/** The same for the blocks. A line that matches no nodes does not hide what is wrong with the lines after it. */
-function wrongBlocks(finding: typeof PackageReviewFinding.Type) {
-  const { nodes, approaches } = finding
+/** The blocks of the offer with their nodes. A line that matches no nodes does not hide what is wrong with the lines after it. */
+export function offeredBlocks({ nodes, evidence }: typeof PackageReviewFinding.Type) {
   let next = 0
-  const blocks = linesOf(finding.evidence).map((line) => {
+  return linesOf(evidence).map((line) => {
     // The spaces keep the arrow whole in a line without a name or without captions.
     const [name, ...rest] = ` ${line} `.split(" ← ")
     const captions = rest.join(" ← ").trim()
@@ -255,6 +254,12 @@ function wrongBlocks(finding: typeof PackageReviewFinding.Type) {
     if (own.length) next = start + own.length
     return { line: `«${line}»`, parted: rest.length > 0, name: name.trim(), own, modules: [...new Set(own.flatMap((node) => node.module ?? []))] }
   })
+}
+
+/** The same for the blocks. */
+function wrongBlocks(finding: typeof PackageReviewFinding.Type) {
+  const { nodes, approaches } = finding
+  const blocks = offeredBlocks(finding)
   const parted = blocks.filter((block) => block.parted)
   const named = parted.filter((block) => block.name)
   const inLine = new Set(blocks.flatMap((block) => block.own))
@@ -308,7 +313,7 @@ function leading(nodes: readonly NodeRef[], captions: string): number {
   return rest && rest + 1
 }
 
-type Inspecting = {
+export type Inspecting = {
   readonly type: string
   readonly content?: readonly {
     readonly type: string
@@ -316,6 +321,7 @@ type Inspecting = {
     readonly state?: {
       readonly status: string
       readonly input?: unknown
+      readonly error?: { readonly message: string }
       readonly content?: readonly { readonly type: string; readonly text?: string }[]
     }
   }[]

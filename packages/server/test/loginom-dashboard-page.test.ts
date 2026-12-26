@@ -438,11 +438,12 @@ describe("dashboard_page", () => {
         yield* app.prompt(session, automation, inspect, end)
         const [call] = yield* app.calls(session, "loginom_package_inspect")
         const content = call.status === "completed" ? call.content[0] : undefined
-        const { finalNodes, ...rest } = JSON.parse(content?.type === "text" ? content.text : "{}")
+        const { finalNodes, blockSteps, ...rest } = JSON.parse(content?.type === "text" ? content.text : "{}")
         expect(finalNodes).toEqual([
           { guid: "result", label: "Итоги", module: "Модуль1", steps: 2, exportedBy: "Отчёт.xlsx", port: 0 },
           { guid: "quality", label: "Качество", module: "Модуль1", steps: 2 },
         ])
+        expect(blockSteps).toEqual([])
         expect(rest).toEqual(inspection)
       }),
     timeout,

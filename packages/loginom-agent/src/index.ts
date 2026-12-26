@@ -49,6 +49,7 @@ import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts, userDownloadsFolder } from "./export-receipts"
 import { fileTools } from "./file-profile"
+import { blockChains, blockRefusal } from "./block-steps"
 import { finalNodes } from "./final-nodes"
 import { summarizeFile } from "./file-summary"
 import { fileSummaryRpc } from "./file-summary-contract"
@@ -790,7 +791,7 @@ export default (
       editor.add({
         name: packageInspectTool,
         description:
-          "Inspect a saved Loginom server package in a read-only headless browser. Returns saved modules, nodes, links, settings, statistics and exports without running or editing the package, and finalNodes: the nodes that hold its results, the main one first.",
+          "Inspect a saved Loginom server package in a read-only headless browser. Returns saved modules, nodes, links, settings, statistics and exports without running or editing the package, finalNodes: the nodes that hold its results, the main one first, and blockSteps: the chains of steps that submodels can take.",
         input: Schema.Struct({ path: PackagePath }),
         options: { codemode: false },
         execute: async (input, call) => {
@@ -810,7 +811,8 @@ export default (
             throw dockHostFailure(error, host.generation)
           })
           // The Host bounds this JSON. Generic text truncation would cut it in the middle of a value.
-          return { content: JSON.stringify({ finalNodes: finalNodes(inspection), ...inspection }), metadata: { truncated: inspection.truncated } }
+          const found = { finalNodes: finalNodes(inspection), blockSteps: blockChains(inspection) }
+          return { content: JSON.stringify({ ...found, ...inspection }), metadata: { truncated: inspection.truncated } }
         },
       })
       editor.add({
@@ -819,10 +821,9 @@ export default (
         input: PackageReviewReport,
         options: { codemode: false },
         execute: async (report, call) => {
-          const error = validateReviewFindings(
-            report,
-            inspectedDefaults(await ctx.session.context({ sessionID: call.sessionID }), report.packagePath),
-          )
+          const messages = await ctx.session.context({ sessionID: call.sessionID })
+          const error =
+            validateReviewFindings(report, inspectedDefaults(messages, report.packagePath)) ?? blockRefusal(messages, report)
           if (error) throw new Tool.Error({ message: error })
           return {
             content: "Review report published in the interactive selection card.",
