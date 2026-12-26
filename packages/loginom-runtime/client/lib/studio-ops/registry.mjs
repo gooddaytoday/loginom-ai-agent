@@ -87,7 +87,9 @@ import {schedulerTriggersOp} from './scheduler-triggers.mjs';
 import {adminInspectOp} from './admin-inspect.mjs';
 import {webServicesOp} from './web-services.mjs';
 
+import {soapRequestOp} from './soap-request.mjs';
 export const STUDIO_OPS = Object.freeze([
+  soapRequestOp,
   schedulerJobsOp, schedulerSessionsOp, schedulerRunOp,
   schedulerTriggersOp,
   adminInspectOp,
