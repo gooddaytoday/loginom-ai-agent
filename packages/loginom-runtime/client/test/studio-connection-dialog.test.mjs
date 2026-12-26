@@ -37,7 +37,7 @@ test('Dock requires explicit suppression and refuses secret or out-of-scope wiza
 function dialogFixture({ cards = [], failApply = false, changeSort = false, changeSortOnApply = false, closeOnlyOnEnter = false,
   studioWarningSuppressed = false, labelFilter, groupBy, collapsedGroups = [],
   newCard = {}, staleFieldsAfterKeep = false, floatingModePicker = false, replaceRecordOnApply = false,
-  directGuidOnApply = false } = {}) {
+  directGuidOnApply = false, replaceStoreOnApply = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
@@ -72,25 +72,29 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   el(moduleRoot, prefix + ';ListView;headercontainer;title_1', 'Подключения', toList);
   el(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Сценарий', () => navigate(workflow, model));
   const rows = () => [...entries].sort((a, b) => a.data.Title.localeCompare(b.data.Title) * (order === 'ASC' ? 1 : -1));
-  let filterDisabled = false;
-  const filters = { items: labelFilter ? [{
-    getDisabled: () => filterDisabled, setDisabled: disabled => { filterDisabled = disabled; },
-  }] : [] };
-  const filtered = () => rows().filter(record => !labelFilter || filterDisabled || record.data.Title.includes(labelFilter));
   const collapsed = new Set(collapsedGroups);
-  const groups = () => ({
-    items: [...new Set(filtered().map(record => record.data[groupBy]))].map(key => ({
-      getGroupKey: () => key, getRange: () => filtered().filter(record => record.data[groupBy] === key),
-    })),
-  });
-  view.Store = {
-    getRange: filtered, getCount: () => filtered().length, getData: () => ({ items: filtered() }), isLoading: () => false,
-    isFiltered: () => Boolean(labelFilter && !filterDisabled), getFilters: () => filters,
-    getGrouper: () => groupBy ? { getProperty: () => groupBy } : null,
-    getGroups: groups,
-    getSorters: () => ({ items: [{ getProperty: () => 'Title', getDirection: () => order }] }),
-    sort: (_field, direction) => { order = direction; },
+  const makeStore = () => {
+    let filterDisabled = false;
+    const filters = { items: labelFilter ? [{
+      getId: () => 'Title', getProperty: () => 'Title', getValue: () => labelFilter, getAnyMatch: () => true,
+      getDisabled: () => filterDisabled, setDisabled: disabled => { filterDisabled = disabled; },
+    }] : [] };
+    const filtered = () => rows().filter(record => !labelFilter || filterDisabled || record.data.Title.includes(labelFilter));
+    return {
+      getRange: filtered, getCount: () => filtered().length, getData: () => ({ items: filtered() }), isLoading: () => false,
+      isFiltered: () => Boolean(labelFilter && !filterDisabled), getFilters: () => filters,
+      getGrouper: () => groupBy ? { getProperty: () => groupBy } : null,
+      getGroups: () => ({
+        items: [...new Set(filtered().map(record => record.data[groupBy]))].map(key => ({
+          getGroupKey: () => key, getRange: () => filtered().filter(record => record.data[groupBy] === key),
+        })),
+      }),
+      getSorters: () => ({ items: [{ getProperty: () => 'Title', getDirection: () => order }] }),
+      sort: (_field, direction) => { order = direction; },
+    };
   };
+  view.Store = makeStore();
+  const filtered = () => view.Store.getRange();
   view.ListView = {
     el: { dom: listRoot }, getNode: record => filtered().includes(record) && !collapsed.has(record.data[groupBy]) ? record.row : null,
     groupingFeature: { isExpanded: key => !collapsed.has(key), collapse: key => collapsed.add(key), expand: key => collapsed.delete(key) },
@@ -229,6 +233,7 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
         attachRow(updated, index);
       }
       if (changeSortOnApply) order = 'DESC';
+      if (replaceStoreOnApply) view.Store = makeStore();
       close();
     });
     for (const name of ['btnTestConnection', 'btnURLTest', 'btnConnect', 'btnExecute']) {
@@ -266,7 +271,8 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
   return {
-    entries, clicks, journal, order: () => order, filtered, collapsed, filterActive: () => !filterDisabled,
+    entries, clicks, journal, order: () => order, filtered, collapsed,
+    filterActive: () => !labelFilter || view.Store.isFiltered(),
     async run(action, args, cleanupComplete = true) {
       const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'dialog-' + ++index, action, ...args });
       assert.equal(outcome.cleanup_complete, cleanupComplete, JSON.stringify(outcome));
@@ -457,6 +463,37 @@ test('confirms the status of an applied memory SQLite by GUID with its original 
   assert.equal(f.filterActive(), true);
   assert.deepEqual(f.filtered().map(record => record.data.Title), ['Keep Visible']);
 });
+
+for (const [label, expectedVisible] of [
+  ['Exclude', ['Keep Alpha', 'Keep Zulu']],
+  ['Keep Middle', ['Keep Alpha', 'Keep Middle', 'Keep Zulu']],
+]) {
+  test(`verifies filtered memory SQLite renamed to ${label} after Apply replaces the store and filter`, async () => {
+    const f = dialogFixture({
+      cards: [
+        { title: 'Hidden', provider: 'sqliteunidacdbconnection', path: ':memory:', memory: true },
+        { title: 'Keep Alpha' }, { title: 'Keep Zulu' },
+      ],
+      labelFilter: 'Keep', replaceStoreOnApply: true, replaceRecordOnApply: true,
+    });
+    const connection_id = f.entries[0].data.Data.Guid;
+    assert.deepEqual(f.filtered().map(record => record.data.Title), ['Keep Alpha', 'Keep Zulu']);
+    const outcome = await f.run('edit_common_fields', {
+      connection_id, open_via: 'button', label, comment: 'Updated', finish: 'apply', verify_sort_preserved: true,
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.connection_id, connection_id);
+    assert.equal(outcome.output.status, 'untested');
+    assert.equal(outcome.output.edited.label_mode, 'manual');
+    assert.equal(outcome.output.edited.label, label);
+    assert.equal(outcome.output.edited.comment, 'Updated');
+    assert.equal(outcome.output.sort_preserved, true);
+    assert.equal(f.filterActive(), true);
+    assert.deepEqual(f.filtered().map(record => record.data.Title), expectedVisible);
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
+  });
+}
 
 test('restores exposure after renaming a hidden card into the filter or moving it in a collapsed group', async () => {
   for (const [labelFilter, groupBy, collapsedGroups, label] of [

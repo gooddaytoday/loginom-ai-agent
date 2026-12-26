@@ -41,6 +41,7 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
     return until('inventory');
   };
   const open = async (via, active = false) => {
+    if (args.finish === 'apply') await until('prepareExposure');
     if (!await read('cardRow')) await until('exposeCard');
     await gesture('cardRow');
     await until('selectedCard');
@@ -273,32 +274,48 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
   const warningPrefix = 'Настройка узла приведет к его деактивации.';
   const closeText = 'Вы действительно хотите закрыть мастер настройки?';
   const sqliteIcon = 'bg-vendor-icon-sqliteunidacdbconnection';
-  let target, submission, remembered, exposure, labelChanged = false;
+  let target, submission, remembered, originalExposure, exposureAttempt, labelChanged = false;
+  const expandedGroups = new Map();
+  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
   const exposureState = async view => {
+    const store = view.Store, source = store && ext.GetStoreSource(store);
     const layout = await list('verifyView');
-    if (!layout) return null;
-    const store = view.Store, filtered = store.getRange();
-    const ids = new Map(await Promise.all(filtered.map(async record => [record, await id(record.data.Data)])));
-    if ([...ids.values()].some(value => !value) || view !== card.Controller.FController
-      || store !== view.Store || !store.getRange().every((record, index) => record === filtered[index])
-      || store.getCount() !== filtered.length) return null;
+    if (!source || !layout || store !== view.Store || source !== ext.GetStoreSource(store)) return null;
+    const all = source.getRange(), filtered = store.getRange();
+    const ids = new Map(await Promise.all(all.map(async record => [record, await id(record.data.Data)])));
+    const allIds = [...ids.values()].sort();
+    if (allIds.some(value => !value) || new Set(allIds).size !== layout.total_count
+      || filtered.some(record => !ids.has(record)) || view !== card.Controller.FController
+      || store !== view.Store || source !== ext.GetStoreSource(store)
+      || source.getCount() !== all.length || !source.getRange().every((record, index) => record === all[index])
+      || store.getCount() !== filtered.length || !store.getRange().every((record, index) => record === filtered[index])) return null;
     const groups = layout.groups.length ? store.getGroups?.()?.items ?? [] : [];
     if (groups.length !== layout.groups.length) return null;
     const collection = store.getFilters?.();
+    const filters = collection?.items ?? [];
     return {
-      store, collection, filters: (collection?.items ?? []).map(filter => ({ filter, disabled: filter.getDisabled?.() })),
-      filtered: [...ids.values()], visible: layout.visible_connections.map(row => row.connection_id), groupBy: layout.group_by,
-      groups: groups.map((group, index) => ({
-        key: String(group.getGroupKey?.() ?? group.getKey?.() ?? ''),
-        collapsed: layout.groups[index].collapsed,
-        ids: (group.getRange?.() ?? group.items).map(record => ids.get(record)),
-      })),
+      collection, filters,
+      snapshot: {
+        filterKeys: filters.map(filter => JSON.stringify([
+          filter.getId?.(), filter.getProperty?.(), filter.getRoot?.(), filter.getOperator?.(), filter.getValue?.(),
+          filter.getAnyMatch?.(), filter.getExactMatch?.(), filter.getCaseSensitive?.(),
+        ], (_key, value) => value instanceof RegExp ? String(value) : value)),
+        disabled: filters.map(filter => filter.getDisabled?.()),
+        allIds, filtered: filtered.map(record => ids.get(record)),
+        visible: layout.visible_connections.map(row => row.connection_id),
+        groupBy: layout.group_by === 'none' ? null : store.getGrouper?.()?.getProperty?.(),
+        groups: groups.map((group, index) => ({
+          key: String(group.getGroupKey?.() ?? group.getKey?.() ?? ''),
+          collapsed: layout.groups[index].collapsed,
+          ids: (group.getRange?.() ?? group.items).map(record => ids.get(record)),
+        })),
+      },
     };
   };
-  const setFiltersDisabled = (collection, items, disabled) => {
+  const setFiltersDisabled = (collection, changes) => {
     collection?.beginUpdate?.();
-    try { for (const { filter } of items) filter.setDisabled(disabled); }
+    try { for (const { filter, disabled } of changes) filter.setDisabled(disabled); }
     finally { collection?.endUpdate?.(); }
   };
 
@@ -521,60 +538,70 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       return true;
     }
 
-    // Apply can move the selected row while the view is exposed.
-    if (task.parameters.finish === 'apply' && (command === 'exposeCard' || command === 'restoreExposure')) {
+    if (task.parameters.finish === 'apply' && ['prepareExposure', 'exposeCard', 'restoreExposure'].includes(command)) {
       if (!quiet || !onList) return null;
-      if (command === 'restoreExposure' && !exposure) return true;
-      const state = await exposureState(view);
-      if (!state) return null;
-      exposure ??= { original: state, disabled: [], expanded: new Map() };
-      const { original, disabled, expanded } = exposure;
-      if (state.store !== original.store) return null;
+      if (command === 'restoreExposure' && !originalExposure) return true;
+      const currentExposure = await exposureState(view);
+      if (!currentExposure) return null;
+      const { snapshot: state, filters, collection } = currentExposure;
+      const original = originalExposure ?? state;
+      if (!same(original.filterKeys, state.filterKeys)) return null;
+      const sameCards = same(original.allIds, state.allIds) && state.allIds.includes(target.id);
+      const sameGrouping = original.groupBy === state.groupBy;
+      if (command !== 'restoreExposure' && (!sameCards || !sameGrouping)) return null;
+      if (command === 'prepareExposure') {
+        // Apply can recreate the list and its filters before the readback wizard opens.
+        originalExposure ??= state;
+        exposureAttempt = { filtersDisabled: false, expanded: new Set() };
+        return true;
+      }
+      const grid = view.ListView, render = grid.getView?.() ?? grid;
+      const isGrouping = feature => feature.ftype === 'grouping' || typeof feature.isExpanded === 'function';
+      const feature = grid.groupingFeature ?? render.findFeature?.('grouping')
+        ?? render.getFeatures?.()?.find?.(isGrouping) ?? render.features?.find?.(isGrouping);
       if (command === 'exposeCard') {
         if (!state.filtered.includes(target.id)) {
-          const active = state.filters.filter(entry => entry.disabled === false);
-          if (!active.length || disabled.length || active.some(({ filter }) => !filter.setDisabled))
+          const active = filters.filter((_, index) => state.disabled[index] === false);
+          if (!active.length || exposureAttempt.filtersDisabled || active.some(filter => !filter.setDisabled))
             throw Error('CONNECTION_HIDDEN_BY_FILTER');
-          disabled.push(...active);
-          setFiltersDisabled(state.collection, active, true);
+          exposureAttempt.filtersDisabled = true;
+          setFiltersDisabled(collection, active.map(filter => ({ filter, disabled: true })));
           return null;
         }
         const group = state.groups.find(group => group.collapsed && group.ids.includes(target.id));
         if (!group) return true;
-        const grid = view.ListView, render = grid.getView?.() ?? grid;
-        const isGrouping = feature => feature.ftype === 'grouping' || typeof feature.isExpanded === 'function';
-        const feature = grid.groupingFeature ?? render.findFeature?.('grouping')
-          ?? render.getFeatures?.()?.find?.(isGrouping) ?? render.features?.find?.(isGrouping);
-        if (!feature?.expand || !feature?.collapse || expanded.has(group.key)) throw Error('CONNECTION_GROUP_COLLAPSED');
-        expanded.set(group.key, { feature, onlyTarget: group.ids.length === 1 });
+        if (!feature?.expand || !feature?.collapse || exposureAttempt.expanded.has(group.key))
+          throw Error('CONNECTION_GROUP_COLLAPSED');
+        exposureAttempt.expanded.add(group.key);
+        expandedGroups.set(group.key, group.ids.length === 1 && expandedGroups.get(group.key) !== false);
         feature.expand(group.key);
         return null;
       }
       // Collapse groups while their rows are still exposed, before restoring the filters.
-      for (const [key, { feature, onlyTarget }] of expanded) {
+      for (const [key, onlyTarget] of expandedGroups) {
+        if (!sameGrouping) return null;
         const group = state.groups.find(group => group.key === key);
         if (!group && !(labelChanged && onlyTarget)) return null;
         if (group && !group.collapsed) {
-          feature.collapse(key);
+          feature?.collapse?.(key);
           return null;
         }
-        expanded.delete(key);
+        expandedGroups.delete(key);
       }
-      const needsEnabling = disabled.filter(({ filter }) => filter.getDisabled?.() !== false);
-      if (needsEnabling.length) {
-        setFiltersDisabled(state.collection, needsEnabling, false);
+      const changes = filters.flatMap((filter, index) => state.disabled[index] === original.disabled[index]
+        ? [] : [{ filter, disabled: original.disabled[index] }]);
+      if (changes.length) {
+        if (changes.some(({ filter, disabled }) => !filter.setDisabled || typeof disabled !== 'boolean')) return null;
+        setFiltersDisabled(collection, changes);
         return null;
       }
-      const filtersMatch = original.filters.length === state.filters.length && original.filters.every((entry, index) =>
-        entry.filter === state.filters[index].filter && entry.disabled === state.filters[index].disabled);
       const withoutEditedCard = ids => labelChanged ? ids.filter(id => id !== target.id) : ids;
       const groups = state => state.groups.map(group => ({ ...group, ids: withoutEditedCard(group.ids) }))
         .filter(group => group.ids.length);
-      const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-      if (!filtersMatch || original.groupBy !== state.groupBy || !same(groups(original), groups(state))
+      if (!sameCards || !sameGrouping || !same(groups(original), groups(state))
         || !same(withoutEditedCard(original.filtered), withoutEditedCard(state.filtered))
         || !same(withoutEditedCard(original.visible), withoutEditedCard(state.visible))) return null;
-      exposure = null;
+      originalExposure = null;
       return true;
     }
 
