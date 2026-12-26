@@ -106,6 +106,11 @@ export const storageFilesDeleteOp = fileChangeOp('delete_files', {paths: pathsSc
   + 'Apply and the default mode are temporarily refused with STORAGE_FILE_CHANGE_REFUSED until the server protects selected files against replacement.');
 
 async function runFileChange(page, task, runtime, _poll, _evaluate, change, session, table, readback, receipt, actionKey, code, message) {
+  if (!task.destination && task.mode !== 'cancel') {
+    return receipt(task, {actionKey, status: 'NOT_APPLIED', effectPossible: false, cleanupComplete: true,
+      code: 'STORAGE_FILE_CHANGE_REFUSED',
+      message: 'Deletion requires server protection against replacing the selected files.'});
+  }
   const result = await page.evaluate(`(${change.toString()})(${JSON.stringify(task)},${runtime.toString()},${session.toString()},${table.toString()},${readback.toString()})`);
   if (result.verified) {
     const response = receipt(task, {actionKey, status: 'SUCCEEDED', effectPossible: result.applied,
@@ -247,10 +252,6 @@ async function changeFilesInBrowser(task, runtime, session, table, readback) {
   }
 
   try {
-    if (!destination && mode !== 'cancel') {
-      return {applied: false, clean: true, code: 'STORAGE_FILE_CHANGE_REFUSED',
-        reason: 'Deletion requires server protection against replacing the selected files.'};
-    }
     const activeTab = workspace?.getActiveTab?.();
     if (crossFolder) {
       const tabs = workspace?.items?.items ?? [];

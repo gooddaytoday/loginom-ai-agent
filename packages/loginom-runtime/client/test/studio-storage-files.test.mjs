@@ -29,6 +29,7 @@ function fixture({
   folderDriftAfterTransfer, destinationDriftBeforeTransfer, firstFilesTab, initialTab = 'source', blockDestinationRefresh = false,
   artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false,
   archiveItemOutsideMenu = false, archiveDelivery = 'owned', archiveBusy, changeArchiveReceipt, foreignArchive = archive,
+  pageEvaluate,
 } = {}) {
   const sourceSuffix = firstFilesTab === 'source' ? '' : '-1';
   const destinationSuffix = firstFilesTab === 'destination' ? '' : '-2';
@@ -450,10 +451,10 @@ function fixture({
       }, 250);
       downloads.on(event, match);
     }),
-    evaluate: async (fn, input) => {
+    evaluate: pageEvaluate ?? (async (fn, input) => {
       const expression = typeof fn === 'string' ? fn : `(${fn.toString()})(input)`;
       return structuredClone(await runInNewContext(expression, {...f.globals, input}));
-    },
+    }),
   };
   const runtime = createActionRuntime({
     pinned: {actions: new Map(), selectors: new Map()},
@@ -616,6 +617,25 @@ test('STORAGE-187 and 195 refuse deletion before opening a prompt', async t => {
       assert.deepEqual([...f.directories], [parent, existingDirectory]);
       assert.deepEqual(await f.run(args, tool), result);
       assert.deepEqual(f.events, []);
+    });
+  }
+});
+
+test('STORAGE-195 refuses deletion before evaluating a navigating page', async t => {
+  const tool = 'dock_storage_delete_files';
+  const args = {operation_id: 'delete-during-navigation', paths: [parent + '/kept.csv']};
+  for (const [label, request] of [['default mode', args], ['apply mode', {...args, mode: 'apply'}]]) {
+    await t.test(label, async t => {
+      const pageEvaluate = t.mock.fn(async () => {
+        throw Error('Execution context was destroyed, most likely because of a navigation');
+      });
+      const f = fixture({pageEvaluate});
+      const result = await f.run(request, tool);
+      assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+      assert.equal(result.error?.code, 'STORAGE_FILE_CHANGE_REFUSED');
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(pageEvaluate.mock.callCount(), 0);
     });
   }
 });
