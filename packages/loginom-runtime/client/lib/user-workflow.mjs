@@ -46,9 +46,9 @@ export function userActionInventory(value) {
   return copy;
 }
 export function userNodeTool(tool) {
-  if (!['dock_node_apply', 'dock_node_resume', 'dock_node_read', 'dock_node_delete'].includes(tool.name)) return tool;
+  if (!['dock_node_apply', 'dock_node_resume', 'dock_node_read', 'dock_node_delete', 'dock_node_group'].includes(tool.name)) return tool;
   const copy = structuredClone(tool);
-  if(tool.name==='dock_node_delete'){
+  if(['dock_node_delete','dock_node_group'].includes(tool.name)){
     // Same compact workflow identity as dock_node_apply; the bridge expands it.
     const workflow=copy.inputSchema.properties.workflow_ref;
     workflow.properties={workflow_id:workflow.properties.workflow_id};workflow.required=['workflow_id'];
@@ -152,9 +152,9 @@ export function createUserWorkflowBindings() {
       if(previous_workflow_ref?.workflow_id)references.delete(key(document_id,previous_workflow_ref.workflow_id));
       references.set(key(document_id, workflow_ref.workflow_id), structuredClone(workflow_ref));
     },
-    expandNodeDelete(request) {
+    expandGraphChange(request) {
       const ref=references.get(key(request.document_id,request.workflow_ref?.workflow_id));
-      if(!ref)throw Error('UNKNOWN_PREPARED_WORKFLOW: use document_id and workflow_id issued together by successful dock_prepare. Nothing was deleted.');
+      if(!ref)throw Error('UNKNOWN_PREPARED_WORKFLOW: use document_id and workflow_id issued together by successful dock_prepare. Nothing was changed.');
       return {...request,workflow_ref:structuredClone(ref)};
     },
     expandNodeRead(request) {

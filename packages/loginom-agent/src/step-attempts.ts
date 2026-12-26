@@ -123,6 +123,7 @@ function stepInput(
       input.inputs,
       input.variable_inputs,
       input.remove_inputs,
+      input.nodes,
       input.mappings,
       input.bindings,
     ],

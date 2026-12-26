@@ -67,6 +67,14 @@ test("the panel appears with the first call that needs the window and tells the 
     now: "Считаю итоги по группам: «Итоги»…",
     done: ["Соединил таблицы", "Отобрал нужные строки", "Упорядочил строки"],
   })
+  done("h")
+  call("i", "dock_node_group", { label: "Подготовка продаж", nodes: [] })
+  expect(last()).toMatchObject({ now: "Собираю шаги в подмодель: «Подготовка продаж»…" })
+  done("i")
+  call("j", "dock_node_apply", node("transform.sorting"))
+  expect(last()).toMatchObject({
+    done: ["Упорядочил строки", "Посчитал итоги по группам: «Итоги»", "Собрал шаги в подмодель: «Подготовка продаж»"],
+  })
 })
 
 test("a failed or interim answer is not a finished step, and a step said twice in a row is one line", () => {

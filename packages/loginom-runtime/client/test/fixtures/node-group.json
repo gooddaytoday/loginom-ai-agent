@@ -1,0 +1,405 @@
+{
+ "source": "Loginom 7.4.2, 2026-12-26: readGraph before and after «Свернуть узлы в подмодель» on «Сумма» and «Отбор», and readNodeGroup of the new submodel",
+ "before": {
+  "complete": true,
+  "document_id": "doc",
+  "dom_epoch": 1,
+  "nodes": [
+   {
+    "type": "transform.group_data",
+    "label": "Группы",
+    "dom_epoch": 11,
+    "position": {
+     "x": 480,
+     "y": 192
+    },
+    "inputs": [
+     0
+    ],
+    "outputs": [
+     0
+    ],
+    "other_ports": [],
+    "locked": false,
+    "id": "2ac5116a-853c-49c0-91ee-ecb0cedbabab"
+   },
+   {
+    "type": "variables.user",
+    "label": "Переменные сценария",
+    "dom_epoch": 22,
+    "position": {
+     "x": 16,
+     "y": 164
+    },
+    "inputs": [],
+    "outputs": [],
+    "variable_inputs": [],
+    "variable_outputs": [
+     {
+      "kind": "variables",
+      "port": 0,
+      "port_guid": "b671426b-642b-3e7c-b9a9-9653573f3199",
+      "native_index": 0
+     },
+     {
+      "kind": "variables",
+      "port": 1,
+      "port_guid": "0c7eccb7-0e65-36e9-89f4-1b674aca3b25",
+      "native_index": 1
+     },
+     {
+      "kind": "variables",
+      "port": 2,
+      "port_guid": "87f24987-bc26-330f-aa19-5a67687c90a6",
+      "native_index": 2
+     },
+     {
+      "kind": "variables",
+      "port": 3,
+      "port_guid": "cdece2e4-848d-331b-96e0-b52a51909547",
+      "native_index": 3
+     },
+     {
+      "kind": "variables",
+      "port": 4,
+      "port_guid": "8f72d2e6-ba56-3732-b12e-98badbeafe47",
+      "native_index": 4
+     }
+    ],
+    "other_ports": [
+     "Output_Var-0",
+     "Output_Var-1",
+     "Output_Var-2",
+     "Output_Var-3",
+     "Output_Var-4"
+    ],
+    "locked": false,
+    "id": "6620f9de-e585-39c7-88a9-35255088ebb7"
+   },
+   {
+    "type": "transform.calculator",
+    "label": "Сумма",
+    "dom_epoch": 24,
+    "position": {
+     "x": 304,
+     "y": 72
+    },
+    "inputs": [
+     0
+    ],
+    "outputs": [
+     0
+    ],
+    "variable_inputs": [
+     {
+      "kind": "variables",
+      "port": 0,
+      "port_guid": "d252e390-f72d-36c4-97fc-60d86186c3c6",
+      "native_index": 1
+     }
+    ],
+    "variable_outputs": [],
+    "other_ports": [
+     "Input_Var-1"
+    ],
+    "locked": false,
+    "id": "6b882de6-8b7f-4bd8-8276-11006f5cb8ee"
+   },
+   {
+    "type": "imports.text",
+    "label": "Продажи",
+    "dom_epoch": 23,
+    "position": {
+     "x": 128,
+     "y": 120
+    },
+    "inputs": [],
+    "outputs": [
+     0
+    ],
+    "variable_inputs": [
+     {
+      "kind": "variables",
+      "port": 0,
+      "port_guid": "455b65c3-0587-3a9c-b47e-9b0d285bff3c",
+      "native_index": 0
+     }
+    ],
+    "variable_outputs": [],
+    "other_ports": [
+     "Input_Var-0"
+    ],
+    "locked": false,
+    "id": "7f5e7007-6baf-4856-a581-09ee891639af"
+   },
+   {
+    "type": "transform.filter_data",
+    "label": "Отбор",
+    "dom_epoch": 25,
+    "position": {
+     "x": 544,
+     "y": 72
+    },
+    "inputs": [
+     0
+    ],
+    "outputs": [
+     0,
+     1
+    ],
+    "other_ports": [],
+    "locked": false,
+    "id": "e9a6c845-0b37-446b-9a15-7d22d188e403"
+   }
+  ],
+  "links": [
+   {
+    "source": "6b882de6-8b7f-4bd8-8276-11006f5cb8ee",
+    "output": 0,
+    "target": "2ac5116a-853c-49c0-91ee-ecb0cedbabab",
+    "input": 0
+   },
+   {
+    "source": "6b882de6-8b7f-4bd8-8276-11006f5cb8ee",
+    "output": 0,
+    "target": "e9a6c845-0b37-446b-9a15-7d22d188e403",
+    "input": 0
+   },
+   {
+    "source": "7f5e7007-6baf-4856-a581-09ee891639af",
+    "output": 0,
+    "target": "6b882de6-8b7f-4bd8-8276-11006f5cb8ee",
+    "input": 0
+   }
+  ],
+  "foreign_links": [],
+  "variable_links": [
+   {
+    "source": "6620f9de-e585-39c7-88a9-35255088ebb7",
+    "output": 4,
+    "target": "7f5e7007-6baf-4856-a581-09ee891639af",
+    "input": 0,
+    "kind": "variables",
+    "source_port_guid": "8f72d2e6-ba56-3732-b12e-98badbeafe47",
+    "target_port_guid": "455b65c3-0587-3a9c-b47e-9b0d285bff3c"
+   }
+  ],
+  "interaction_ready": true
+ },
+ "after": {
+  "complete": true,
+  "document_id": "doc",
+  "dom_epoch": 1,
+  "nodes": [
+   {
+    "type": "transform.group_data",
+    "label": "Группы",
+    "dom_epoch": 11,
+    "position": {
+     "x": 480,
+     "y": 192
+    },
+    "inputs": [
+     0
+    ],
+    "outputs": [
+     0
+    ],
+    "other_ports": [],
+    "locked": false,
+    "id": "2ac5116a-853c-49c0-91ee-ecb0cedbabab"
+   },
+   {
+    "type": "variables.user",
+    "label": "Переменные сценария",
+    "dom_epoch": 26,
+    "position": {
+     "x": 16,
+     "y": 164
+    },
+    "inputs": [],
+    "outputs": [],
+    "variable_inputs": [],
+    "variable_outputs": [
+     {
+      "kind": "variables",
+      "port": 0,
+      "port_guid": "b671426b-642b-3e7c-b9a9-9653573f3199",
+      "native_index": 0
+     },
+     {
+      "kind": "variables",
+      "port": 1,
+      "port_guid": "0c7eccb7-0e65-36e9-89f4-1b674aca3b25",
+      "native_index": 1
+     },
+     {
+      "kind": "variables",
+      "port": 2,
+      "port_guid": "87f24987-bc26-330f-aa19-5a67687c90a6",
+      "native_index": 2
+     },
+     {
+      "kind": "variables",
+      "port": 3,
+      "port_guid": "cdece2e4-848d-331b-96e0-b52a51909547",
+      "native_index": 3
+     },
+     {
+      "kind": "variables",
+      "port": 4,
+      "port_guid": "8f72d2e6-ba56-3732-b12e-98badbeafe47",
+      "native_index": 4
+     }
+    ],
+    "other_ports": [
+     "Output_Var-0",
+     "Output_Var-1",
+     "Output_Var-2",
+     "Output_Var-3",
+     "Output_Var-4"
+    ],
+    "locked": false,
+    "id": "6620f9de-e585-39c7-88a9-35255088ebb7"
+   },
+   {
+    "type": "imports.text",
+    "label": "Продажи",
+    "dom_epoch": 27,
+    "position": {
+     "x": 128,
+     "y": 120
+    },
+    "inputs": [],
+    "outputs": [
+     0
+    ],
+    "variable_inputs": [
+     {
+      "kind": "variables",
+      "port": 0,
+      "port_guid": "455b65c3-0587-3a9c-b47e-9b0d285bff3c",
+      "native_index": 0
+     }
+    ],
+    "variable_outputs": [],
+    "other_ports": [
+     "Input_Var-0"
+    ],
+    "locked": false,
+    "id": "7f5e7007-6baf-4856-a581-09ee891639af"
+   },
+   {
+    "type": "control.supernode",
+    "label": "Подмодель",
+    "dom_epoch": 28,
+    "position": {
+     "x": 424,
+     "y": 72
+    },
+    "inputs": [
+     0
+    ],
+    "outputs": [
+     0
+    ],
+    "other_ports": [],
+    "locked": false,
+    "id": "cfeec492-a746-4ac2-9a8e-c2d2bab242b1"
+   }
+  ],
+  "links": [
+   {
+    "source": "7f5e7007-6baf-4856-a581-09ee891639af",
+    "output": 0,
+    "target": "cfeec492-a746-4ac2-9a8e-c2d2bab242b1",
+    "input": 0
+   },
+   {
+    "source": "cfeec492-a746-4ac2-9a8e-c2d2bab242b1",
+    "output": 0,
+    "target": "2ac5116a-853c-49c0-91ee-ecb0cedbabab",
+    "input": 0
+   }
+  ],
+  "foreign_links": [],
+  "variable_links": [
+   {
+    "source": "6620f9de-e585-39c7-88a9-35255088ebb7",
+    "output": 4,
+    "target": "7f5e7007-6baf-4856-a581-09ee891639af",
+    "input": 0,
+    "kind": "variables",
+    "source_port_guid": "8f72d2e6-ba56-3732-b12e-98badbeafe47",
+    "target_port_guid": "455b65c3-0587-3a9c-b47e-9b0d285bff3c"
+   }
+  ],
+  "interaction_ready": true
+ },
+ "inside": {
+  "nodes": [
+   {
+    "guid": "6b882de6-8b7f-4bd8-8276-11006f5cb8ee",
+    "vendor": "IBGCalcDataComponentVendor"
+   },
+   {
+    "guid": "e9a6c845-0b37-446b-9a15-7d22d188e403",
+    "vendor": "IBGFilterDataComponentVendor"
+   },
+   {
+    "guid": "6620f9de-e585-39c7-88a9-35255088ebb7",
+    "vendor": "IBGModelVariablesComponentVendor"
+   },
+   {
+    "guid": "da493381-d79a-3458-8192-b3fa1602118b",
+    "vendor": "IBGModelInputComponentVendor"
+   },
+   {
+    "guid": "0227b0f2-f56a-3ccd-9002-2addf19da5bb",
+    "vendor": "IBGModelOutputComponentVendor"
+   }
+  ],
+  "links": [
+   [
+    "6b882de6-8b7f-4bd8-8276-11006f5cb8ee",
+    "4ba0e2c2-69ad-3a32-bbdc-75714efe7a51",
+    "e9a6c845-0b37-446b-9a15-7d22d188e403",
+    "9dc72a3f-56bf-3bfc-84ec-f979daf4da6b"
+   ],
+   [
+    "da493381-d79a-3458-8192-b3fa1602118b",
+    "a5c6fb16-5f9a-4e1f-bc7b-621be540bce6",
+    "6b882de6-8b7f-4bd8-8276-11006f5cb8ee",
+    "9dc72a3f-56bf-3bfc-84ec-f979daf4da6b"
+   ],
+   [
+    "6b882de6-8b7f-4bd8-8276-11006f5cb8ee",
+    "4ba0e2c2-69ad-3a32-bbdc-75714efe7a51",
+    "0227b0f2-f56a-3ccd-9002-2addf19da5bb",
+    "90f5e7b4-e028-456e-a471-9d1954fee65d"
+   ]
+  ],
+  "bodies": {
+   "cfeec492-a746-4ac2-9a8e-c2d2bab242b1": [
+    "IBGCalcDataComponentVendor",
+    "IBGFilterDataComponentVendor",
+    "IBGModelVariablesComponentVendor",
+    "IBGModelInputComponentVendor",
+    "IBGModelOutputComponentVendor"
+   ]
+  },
+  "computed": [],
+  "ports": [
+   {
+    "direction": "input",
+    "kind": "table",
+    "guid": "a5c6fb16-5f9a-4e1f-bc7b-621be540bce6"
+   },
+   {
+    "direction": "output",
+    "kind": "table",
+    "guid": "90f5e7b4-e028-456e-a471-9d1954fee65d"
+   }
+  ]
+ }
+}

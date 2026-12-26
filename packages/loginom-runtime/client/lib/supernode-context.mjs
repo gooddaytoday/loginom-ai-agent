@@ -13,7 +13,8 @@ export async function readSupernodeContext(page,binding,readNode=readPreparedNod
  return {...result,node_context:after};
 }
 
-// Read rendered cells of the complete local store. Do not load its proxy or
+// Read rendered cells of the complete local store: up to 8 ports, as dock_node_group draws them, and a row for an empty
+// group. The ports a request may define are checked where it is applied. Do not load its proxy or
 // infer a port from a caption elsewhere in the document.
 export function readSupernodeBrowser(prefix){
  const fail=reason=>({verified:false,reason});
@@ -23,7 +24,7 @@ export function readSupernodeBrowser(prefix){
  if([...document.querySelectorAll('.x-mask,.x-mask-msg,.bg-mask-message')].some(e=>e.checkVisibility({checkVisibilityCSS:true})))return fail('supernode_mask');
  const grid=globalThis.Ext?.getCmp?.(grids[0].id),store=grid?.getStore?.(),data=store?.getData?.(),records=data?.items,source=data?.getSource?.()?.items;
  if(grid?.el?.dom!==grids[0]||store?.$className!=='Ext.data.Store'||store.isBufferedStore||store.isLoading?.()
-  ||!Array.isArray(records)||records.length>4||store.getCount?.()!==records.length
+  ||!Array.isArray(records)||records.length>10||store.getCount?.()!==records.length
   ||source&&(source.length!==records.length||source.some(r=>!records.includes(r))))return fail('supernode_incomplete_store');
  const ports=[];
  for(const r of records){
@@ -50,7 +51,6 @@ export function readSupernodeBrowser(prefix){
   ports.push({direction,record_id:id,name:d.Name,label:d.DisplayName,kind:variable?'variables':'table',optional:d.Optional,name_tid:names[0].getAttribute('data-tid')});
  }
  if(new Set(ports.map(p=>p.record_id)).size!==ports.length)return fail('supernode_duplicate_record');
- if(['input','output'].some(direction=>ports.filter(p=>p.direction===direction).length>1))return fail('supernode_boundary_count');
  return {verified:true,inventory_complete:true,ports:ports.sort((a,b)=>Number(a.direction==='output')-Number(b.direction==='output')).map((p,index)=>({index,...p}))};
 }
 

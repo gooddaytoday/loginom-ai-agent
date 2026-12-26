@@ -25,6 +25,7 @@ const Input = Schema.Struct({
   path: text,
   source_path: text,
   file_name: text,
+  label: text,
   target: Schema.optionalKey(Schema.Struct({ type: text, label: text })),
   parameters: Schema.optionalKey(
     Schema.Struct({
@@ -41,7 +42,7 @@ type Named = "load" | "file" | "upload"
 
 type Kind =
   | Named
-  | "open" | "join" | "union" | "group" | "calculate" | "filter" | "sort" | "configure" | "add" | "link" | "save"
+  | "open" | "join" | "union" | "group" | "calculate" | "filter" | "sort" | "configure" | "add" | "link" | "save" | "block"
   | "result" | "wait" | "remove" | "stop" | "look" | "check" | "deliver" | "other"
 
 const nodeTypes: Readonly<Record<string, Kind>> = {
@@ -60,6 +61,7 @@ const tools: Readonly<Record<string, Kind>> = {
   "dock_node_wait": "wait",
   "dock_node_status": "wait",
   "dock_node_delete": "remove",
+  "dock_node_group": "block",
   "dock_node_stop": "stop",
   "dock_node_cancel": "stop",
   "dock_workspace_observe": "look",
@@ -332,12 +334,12 @@ export function callActivity(
       ? copy.t(`activity.${tense}.${kind}.named`, { name: file })
       : copy.t(`activity.${tense}.${kind}`)
 
-  const label = readableName(input?.target?.label)
+  const label = readableName(input?.target?.label ?? (name === "dock_node_group" ? input?.label : undefined))
   // Without a name these say only that work went on.
   const vague = minor.includes(kind) || (!label && (kind === "configure" || kind === "add")) || (!file && kind === "file")
 
   return {
-    text: label && !named && name === "dock_node_apply" ? copy.t("activity.named", { phrase, name: label }) : phrase,
+    text: label && !named && (name === "dock_node_apply" || kind === "block") ? copy.t("activity.named", { phrase, name: label }) : phrase,
     ...(vague ? { minor: true as const } : {}),
   }
 }

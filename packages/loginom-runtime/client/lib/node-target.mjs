@@ -4,6 +4,7 @@ import { NODE_ADD_ONLY_MODE, NODE_TYPES, validateNodeTargetRequest } from './nod
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import {variablesColumnUnionTargetRequest} from './variables-coluniondatavar-parameters.mjs';
+import {compareNodeGroup,describeNodeGroup,nodeGroupProblem,nodeGroupRecalculation,planNodeGroup,verifyNodeGroup} from './node-group.mjs';
 
 const joinDesignTitle=NODE_TYPES['transform.join_data'].title;
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
@@ -75,9 +76,14 @@ export function unchangedLinkAttempt(effect,receipt,before,after){
   ||!before||!sameDomainGraph(before,after))return null;
  return {...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'};
 }
+// The press did nothing: Loginom collapses in half a second, and the gesture has waited for it in vain.
+const unansweredCollapse=(effect,receipt)=>effect?.kind==='group_nodes'&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true;
+const unchangedAttempt=(effect,receipt,before,after)=>unchangedLinkAttempt(effect,receipt,before,after)
+  ??(unansweredCollapse(effect,receipt)&&after?.complete===true&&after.interaction_ready===true&&before&&sameDomainGraph(before,after)
+    ?{...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'}:null);
 const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed===true&&recovery.cleanup_complete===true
  &&receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
- &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&effect.kind==='connect')
+ &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&['connect','group_nodes'].includes(effect.kind))
  &&sameDomainGraph(effect.before,graph);
 
 const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='connect'
@@ -113,6 +119,7 @@ const foreignLinks=(graph,renamed)=>renamed===undefined?graph.foreign_links:grap
 // One comparison is shared by immediate verification and lost-reply recovery.
 export function verifyNodeTargetEffect(effect, after, positionMatches) {
   const before=effect.before,p=effect.parameters,kind=effect.kind;
+  if(kind==='group_nodes')return verifyNodeGroup(effect,after);
   if(kind==='connect')after=normalizeVariablesToTableLinkGraph(before,after,p.edge);
   if(!after.complete || after.dom_epoch!==before.dom_epoch || after.document_id!==before.document_id || !same(after.workflow_ref,before.workflow_ref))return null;
   const keep=(g,ids,edges=[])=>({nodes:g.nodes.filter(n=>!ids.includes(n.ref.node_id)).map(domainNode),links:g.links.filter(e=>!edges.includes(edgeKey(e))),variable_links:(g.variable_links??[]).filter(e=>!edges.includes(edgeKey(e)))});
@@ -284,6 +291,28 @@ async function settleMoveMismatch({operation,state,effect,receipt,graph,adapter,
   return true;
 }
 
+// Loginom has collapsed the nodes, but not as planned: nothing repeats or undoes the press, because «Развернуть» does not
+// bring a lost link back. The reply names what is different and the session goes on.
+async function settleGroupFailure({operation,state,graph,record,node_id,error}){
+  const settled={...structuredClone(state),pending:null,last_graph:structuredClone(graph),group_failure:true,targetId:node_id,
+    result:{status:'FAILED',phase:'target_incomplete',error,node_id,partial_effect:true,cleanup_complete:true,pending:null,
+      effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false}};
+  const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:settled};
+  const ack=await record(event);
+  if(!same(ack?.target_state,journalCopy(event,ack).target_state))throw Error('Node target journal acknowledgement differs');
+  Object.assign(state,settled);
+  return true;
+}
+async function settleGroupMismatch({operation,state,effect,receipt,graph,record}){
+  if(effect.kind!=='group_nodes'||receipt?.status!=='SUCCEEDED'||receipt.cleanup_complete!==true)return false;
+  const found=compareNodeGroup(effect,graph);
+  if(!found||found.intact)return false;
+  const label=id=>'«'+(effect.before.nodes.find(n=>n.ref.node_id===id)?.label??id)+'»';
+  return settleGroupFailure({operation,state,graph,record,node_id:found.node_id,error:'Loginom collapsed the nodes, but '
+    +(found.lost.length?'lost the links '+found.lost.map(e=>label(e.source)+' → '+label(e.target)).join(', '):'changed something else in the scenario')
+    +(receipt.message?'. Loginom said: '+receipt.message:'')+'. The new submodel '+found.node_id+' stays in the scenario; the press is not repeated and «Развернуть» would not bring the links back'});
+}
+
 function rememberCreatedTarget(state,proof){
   state.targetId=proof.node_id;
   state.auto_created_links=proof.auto_created_links;
@@ -423,9 +452,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       let receipt;
       try { receipt = normalizeGraphRefusal(effect,await adapter.mutate(effect, operation.deadline, signal)); }
       catch (error) { await commit(); throw error; }
-      if(releasedWithoutLink(effect,receipt)){
+      if(releasedWithoutLink(effect,receipt)||unansweredCollapse(effect,receipt)){
         state.pending.receipt=structuredClone(receipt);await commit();
-        receipt=unchangedLinkAttempt(effect,receipt,before,await observe())??receipt;
+        receipt=unchangedAttempt(effect,receipt,before,await observe())??receipt;
       }
       if (receipt?.status === 'NOT_APPLIED' && receipt.effect_possible === false && receipt.cleanup_complete === true) {
         // Confirm the same live graph before accepting a pre-dispatch refusal.
@@ -444,9 +473,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         if(changed)throw refusal;
         // New receipt ID, same graph identity and original deadline. No retry
         // is allowed unless this exact gesture was proved not dispatched.
-        // A refused deletion is reported, never re-dispatched under a new receipt.
+        // A refused deletion or collapse is reported, never re-dispatched under a new receipt.
         // Unreachable ports repeat the same navigation result; do not retry.
-        if(refresh<2&&kind!=='delete_node'&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
+        if(refresh<2&&!['delete_node','group_nodes'].includes(kind)&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
         throw Object.assign(new Error('Graph gesture refused before effect: '+((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition')),
           releasedOffTarget(effect,receipt)?{graph_refusal:'link_target_covered'}:{},
           receipt.placement_refusal?.suggested_position?{suggested_position:structuredClone(receipt.placement_refusal.suggested_position)}:{});
@@ -454,7 +483,8 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       state.pending.receipt = structuredClone(receipt);
       await commit();
       const after = await observe();
-      if(await settleMoveMismatch({operation,state,effect,receipt,graph:after,adapter,record}))throw Error(state.result.error);
+      if(await settleMoveMismatch({operation,state,effect,receipt,graph:after,adapter,record})
+        ||await settleGroupMismatch({operation,state,effect,receipt,graph:after,record}))throw Error(state.result.error);
       const proof=verifyPreparedTargetEffect({...effect,receipt},after,adapter.positionMatches,request,state);
       if (receipt?.cleanup_complete !== true || !proof || !verify(before, after, effect,proof)) {
         if(kind==='connect'&&receipt?.error?.message==='Validated link target is no longer ready'){
@@ -493,13 +523,14 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     const checkpoint=state.last_graph??state.baseline;
     if(state.graph_conflict_reconciled&&!state.pending&&!state.completed&&!sameDomainGraph(checkpoint,graph))
       throw beforeGestureRefusal(checkpoint,graph,'Graph changed again after the checked target checkpoint');
-    if(state.move_mismatch)return structuredClone(state.result);
+    if(state.move_mismatch||state.group_failure)return structuredClone(state.result);
     if (state.pending) {
       // Adapter reads the receipt; it is never allowed to reissue the gesture.
       const recovery = await reconcileTargetEffect(adapter,state.pending,graph,operation.deadline,signal);
       if(recovery?.completed===true&&recovery.cleanup_complete===true
-        &&await settleMoveMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,adapter,record}))return structuredClone(state.result);
-      const refused=unchangedLinkAttempt(state.pending,recovery?.receipt,state.pending.before,graph)??normalizeGraphRefusal(state.pending,recovery?.receipt);
+        &&(await settleMoveMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,adapter,record})
+          ||await settleGroupMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,record})))return structuredClone(state.result);
+      const refused=unchangedAttempt(state.pending,recovery?.receipt,state.pending.before,graph)??normalizeGraphRefusal(state.pending,recovery?.receipt);
       if(settledGraphRefusal(state.pending,recovery,refused,graph)){
         await save('node_target_refusal_observed',{refusal:{effect:state.pending,receipt:structuredClone(refused),after_graph:graph}});
         (state.refusals??=[]).push({id:state.pending.id,kind:state.pending.kind,receipt:structuredClone(refused)});
@@ -543,6 +574,34 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       state.completed=true;state.final_graph=structuredClone(graph);
       state.result={status:'SUCCEEDED',phase:'target_deleted',node:null,
         deleted_node:{ref:deleted.ref,type:deleted.type,label:deleted.label},...proof,
+        effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false};
+      await commit();return structuredClone(state.result);
+    }
+    if(request.target.kind==='group'){
+      const {refs,label}=request.target;
+      if(!state.baseline){
+        if(!graph.interaction_ready)throw Error('Graph is not ready for collapsing nodes. Nothing was changed.');
+        planNodeGroup(graph,refs.map(ref=>ref.node_id),label);
+        state.baseline=structuredClone(graph);await commit();
+      }
+      if(!state.receipts.some(r=>r.kind==='group_nodes'))graph=await change('group_nodes',{refs});
+      const effect={kind:'group_nodes',parameters:{refs},before:state.baseline},proof=verifyNodeGroup(effect,graph);
+      if(!proof)throw Error('Graph effect needs reconciliation');
+      state.targetId=proof.node_id;
+      const reading=await adapter.readNodeGroup(proof.node_id,operation.deadline,signal),problem=nodeGroupProblem(effect,proof,reading);
+      const fail=async error=>{await settleGroupFailure({operation,state,graph,record,node_id:proof.node_id,error});return structuredClone(state.result);};
+      if(problem)return await fail('Loginom collapsed the nodes, but '+problem+'. The new submodel '+proof.node_id+' stays in the scenario; the press is not repeated');
+      if(node(graph,proof.node_id).label!==label){
+        try{graph=await change('rename',{ref:node(graph,proof.node_id).ref,label});}
+        catch(error){
+          if(state.pending||!String(error.message).startsWith('Graph gesture refused before effect'))throw error;
+          return await fail('The nodes are collapsed into the submodel '+proof.node_id+', but it is still called «'+node(graph,proof.node_id).label+'»: '+error.message
+            +'. Name it by dock_node_apply with target.label «'+label+'»');
+        }
+      }
+      state.completed=true;state.final_graph=structuredClone(graph);
+      state.result={status:'SUCCEEDED',phase:'target_grouped',node:node(graph,proof.node_id),...describeNodeGroup(state.baseline,refs,proof),
+        recalculation:nodeGroupRecalculation(graph,proof.node_id,reading),
         effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false};
       await commit();return structuredClone(state.result);
     }
@@ -816,7 +875,7 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       effects: state.receipts.map(({ id, kind, verified }) => ({ id, kind, verified })), ...(addOnly?{unconnected_verified:true}:{}), configured: false, executed: false, package_saved: false };
     await commit(); return structuredClone(state.result);
   } catch (error) {
-    if(state.move_mismatch)return structuredClone(state.result);
+    if(state.move_mismatch||state.group_failure)return structuredClone(state.result);
     return { status: state.effect_possible ? 'AMBIGUOUS' : 'NOT_APPLIED', phase: 'target_incomplete',
       error: String(error?.message ?? error), ...(error?.code==='NODE_GRAPH_CONFLICT'?{error_code:error.code}:{}),
       node_id: state.targetId, partial_effect: state.effect_possible,
@@ -874,10 +933,11 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
     const effect=state.pending;
     const recovery=await reconcileTargetEffect(adapter,effect,graph,deadline,signal);
     if(recovery.completed===true&&recovery.cleanup_complete===true
-      &&await settleMoveMismatch({operation,state,effect,receipt:recovery.receipt,graph,adapter,record})){
+      &&(await settleMoveMismatch({operation,state,effect,receipt:recovery.receipt,graph,adapter,record})
+        ||await settleGroupMismatch({operation,state,effect,receipt:recovery.receipt,graph,record}))){
       operation.targetPhase=state;return structuredClone(state.result);
     }
-    const refused=unchangedLinkAttempt(effect,recovery.receipt,effect.before,graph)??normalizeGraphRefusal(effect,recovery.receipt);
+    const refused=unchangedAttempt(effect,recovery.receipt,effect.before,graph)??normalizeGraphRefusal(effect,recovery.receipt);
     if(settledGraphRefusal(effect,recovery,refused,graph)){
       (state.refusals??=[]).push({id:effect.id,kind:effect.kind,receipt:structuredClone(refused)});
       state.pending=null;state.last_graph=structuredClone(graph);state.effect_possible=state.receipts.length>0;
@@ -905,7 +965,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:structuredClone(state)};
   const ack=await record(event);if(!same(ack?.target_state,journalCopy(event,ack).target_state))throw new Error('Node target journal acknowledgement differs');
   operation.targetPhase=state;
-  if(state.move_mismatch)return structuredClone(state.result);
+  if(state.move_mismatch||state.group_failure)return structuredClone(state.result);
   return state.completed?{...structuredClone(state.result),cleanup_complete:true}:{status:'AMBIGUOUS',phase:'target_partial',cleanup_complete:true,pending:null,node_id:state.targetId,
     resume_available:!state.add_only_unowned_links};
 }

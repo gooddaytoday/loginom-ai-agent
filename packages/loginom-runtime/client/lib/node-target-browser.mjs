@@ -6,6 +6,7 @@ import {bindAddOnlyDrop,readAddOnlyDrop,settleAddOnlyDrop} from './node-add-only
 import {exportPaletteScroll} from './text-export-palette.mjs';
 import {schemaRowCountEvent} from './schema-row-counts.mjs';
 import {layoutPosition,nodeFootprint} from './node-layout.mjs';
+import {readNodeGroup} from './node-group.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlacementGap,nodePlacementOverflow,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
 
 // Read cached graph objects and rendered SVG only. Never dereference the data
@@ -431,7 +432,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       &&!sameGraph(expected,observed,{...options,contentOnly:true}))error.code='NODE_GRAPH_CONFLICT';
     throw error;
   };
-  let effectPossible=false, held=false, transient=false, outcome,placementRefusal,placementNavigation,placementNavigationUncertain=false,paletteScroll=null,paletteScrollUncertain=false,moveGeometry,deletion;
+  let effectPossible=false, held=false, transient=false, outcome,placementRefusal,placementNavigation,placementNavigationUncertain=false,paletteScroll=null,paletteScrollUncertain=false,moveGeometry,deletion,collapseMessage;
   let gestureBefore=task.effect.before;
   let dropBinding,ownedWindowNodeId;
   let moveSnapsToOrigin=false;
@@ -872,6 +873,60 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       if((await message.textContent()).trim()!==text||!await selection())throw new Error('Single node confirmation or selection changed');
       deletion={confirmation_text:text.slice(0,200)};
       await yes.click({timeout:remaining()});transient=false;
+    }else if(kind==='group_nodes'){
+      const ids=p.refs.map(ref=>ref.node_id),modelTid=task.request.workflow_ref.prefix+';ModelForm';
+      const ends=[...before.links,...before.variable_links??[],...before.foreign_link_ends??[]];
+      // The same guard as for deletion: a connection the reader does not know could be lost without a provable diff.
+      await ensureContext();
+      await page.evaluate(({ids,known})=>{
+        const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
+        const nodes=ids.map(id=>{const found=d.FNodes.FCollection.filter(n=>n.FGuid===id);if(found.length!==1||found[0].FLocked)throw Error('Exact unlocked nodes to collapse required');return found[0];});
+        nodes.forEach((n,i)=>{
+          const edges=new Set([...(n.FCell.edges??[]),...(n.FPorts??[]).flatMap(list=>list.FCollection??[]).flatMap(port=>port.FCell?.edges??[])]);
+          if(edges.size!==known[i])throw Error('Node to collapse «'+n.FLabel?.FRawValue+'» has a connection Dock cannot verify ('+edges.size+' native, '+known[i]+' recognized)');
+        });
+        // Selecting is not a graph edit. The nodes may be off screen, where no click reaches them.
+        d.SelectItems(nodes,[]);
+      },{ids,known:ids.map(id=>ends.filter(e=>e.source===id||e.target===id).length)});
+      // The same button collapses one node and expands a submodel, so the selection is exactly these nodes or nothing is pressed.
+      const selection=()=>page.evaluate(ids=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
+        const cells=d.FmxGraph.getSelectionCells();
+        return cells.length===ids.length&&ids.every(id=>d.FNodes.FCollection.some(n=>n.FGuid===id&&cells.includes(n.FCell)));},ids);
+      await wait('owned_group_selection',selection,1000);
+      const button=find(modelTid+';btnComposeExpandGenericModel'),more=find(modelTid+';tlbModel;b');
+      const item=page.locator('[data-tid^='+JSON.stringify(modelTid+';tlbModel;b;mn;mn.i')+']:visible').filter({hasText:/^\s*Свернуть узлы в подмодель/});
+      const command=async()=>{
+        if(await button.count()!==1||!await button.evaluate(e=>e.getAttribute('data-qtip')==='Свернуть узлы в подмодель'&&!e.matches('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')))return null;
+        const target=await button.isVisible()?button:more;
+        try{await point(target);return target===button?'toolbar':'menu';}catch{return null;}
+      };
+      const chosen=await wait('collapse_command_reachable',command,1000);
+      const selectedGraph=await wait('owned_group_selection_graph_ready',async()=>{
+        try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
+      },1000);
+      const unchanged=async()=>await selection()&&await command()===chosen;
+      if(!sameGraph(before,selectedGraph)||!await unchanged())throw Error('Owned selection, graph or collapse command changed before the press');
+      gestureBefore=selectedGraph;
+      if(chosen==='menu'){
+        await more.click({timeout:remaining()});transient=true;
+        await item.waitFor({state:'visible',timeout:Math.min(5000,remaining())});
+        if(await item.count()!==1||await item.evaluate(e=>e.matches('.x-menu-item-disabled,[aria-disabled="true"]'))||!await selection())throw Error('Collapse command unavailable in the toolbar menu');
+      }
+      await ensureContext();const timeout=remaining();effectPossible=true;
+      await (chosen==='menu'?item:button).click({timeout});transient=false;
+      // Loginom draws the submodel first, removes the nodes next and reports a lost link last, in its message box.
+      let seen;
+      await wait('nodes_collapsed',async()=>{
+        const message=questionLocator();
+        if(await message.count()===1){
+          collapseMessage=(await message.textContent()).trim().replace(/\s+/g,' ').slice(0,400);
+          const ok=find(await questionPrefix()+';tlb;ok');await point(ok);await ok.click({timeout:remaining()});seen=undefined;return false;
+        }
+        let graph;try{graph=await read(page,task);}catch{seen=undefined;return false;}
+        const state=graph.interaction_ready&&!graph.nodes.some(n=>ids.includes(n.ref.node_id))?JSON.stringify(graph):undefined;
+        if(state===undefined||state!==seen?.state){seen={state,at:Date.now()};return false;}
+        return Date.now()-seen.at>=600;
+      });
     }else throw new Error('Graph primitive is not implemented: '+kind);
     await page.mouse.move(10,10);
     const settleJavascript=kind==='create' && p.type==='programming.javascript';
@@ -932,7 +987,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       const handle=await dropBinding.getProperty('createdLinkGuids');
       try{dropLinkGuids=await handle.jsonValue();}finally{await handle.dispose();}
     }
-    outcome={status:'SUCCEEDED',effect_possible:true,after,...(addOnly?{drop_link_guids:dropLinkGuids}:{})};
+    outcome={status:'SUCCEEDED',effect_possible:true,after,...(collapseMessage?{message:collapseMessage}:{}),...(addOnly?{drop_link_guids:dropLinkGuids}:{})};
   }catch(error){if(error.placement_navigation_unverified){effectPossible=true;placementNavigationUncertain=true;}outcome={...outcome,status:effectPossible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effectPossible,error:String(error.message),...(!effectPossible&&error.code==='NODE_GRAPH_CONFLICT'?{error_code:error.code}:{}),...(placementRefusal?{placement_refusal:placementRefusal}:{})};}
   finally{try{if(held){await page.mouse.up();held=false;}if(transient==='delete'){const open=await questionLocator().count()===1?await questionPrefix():null,cancel=find((open??'msgbox')+';tlb;no');if(open&&await cancel.isVisible())await cancel.click({timeout:3000});}else if(transient){
     if(outcome.error_code==='NODE_GRAPH_CONFLICT')throw Error('Transient UI ownership is unconfirmed after a graph conflict');
@@ -1465,6 +1520,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       return await call(withBrowserReceipt(`(${mutateGraph.toString()})(page,${JSON.stringify(t)},${readGraph.toString()},${exportPaletteScroll.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${revealNodePlacement.toString()},${samePlacementGraph.toString()},${nodePlacementOverflow.toString()},${nodePlacementGap.toString()},{bind:${bindAddOnlyDrop.toString()},read:${readAddOnlyDrop.toString()},settle:${settleAddOnlyDrop.toString()}},${nativeMovePositionMatches.toString()})`,options),deadline,effect.kind==='create'?5000:0);
       }finally{signal?.removeEventListener('abort',cancel);if(cancellation){await cancellation;await call(`async page=>{page[Symbol.for('loginom-dock.node-target-cancel')]?.delete(${JSON.stringify(effect.id)});return true;}`,Date.now()+3000);}}
     },
+    readNodeGroup:(node_id,deadline)=>call(`async page=>(${readNodeGroup.toString()})(page,${JSON.stringify({request,node_id,origin,build,budget:Math.max(1,Math.min(20000,deadline-Date.now()))})})`,deadline),
     async verifyAddOnlyCleanup(graph,deadline){
       const scoped={document_id:graph.document_id,workflow_ref:graph.workflow_ref};
       const probe=task({request:scoped,window_blocker_selector:nativeWindowBlockers});

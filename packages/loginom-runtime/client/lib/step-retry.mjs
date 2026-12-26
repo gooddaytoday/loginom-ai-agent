@@ -4,7 +4,7 @@ import {editedDraftAdvice} from './workspace.mjs';
 
 const idPattern=/^[A-Za-z0-9_.:-]{1,128}$/;
 export function stepWriteTool(name,args) {
-  return ['dock_node_apply','dock_node_delete','dock_node_resume'].includes(name)
+  return ['dock_node_apply','dock_node_delete','dock_node_group','dock_node_resume'].includes(name)
     ||name==='dock_action_run'&&['package.save_checkpoint','package.save_as'].includes(args?.action_key);
 }
 

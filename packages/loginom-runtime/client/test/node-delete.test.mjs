@@ -391,9 +391,9 @@ test('dock_node_delete is a compact additive model tool',()=>{
 });
 test('user-v1 deletion expands the compact workflow issued by preparation',async()=>{
  const bindings=createUserWorkflowBindings(),compact={...args,workflow_ref:{workflow_id:'wf'}};
- assert.throws(()=>bindings.expandNodeDelete(compact),/UNKNOWN_PREPARED_WORKFLOW.*Nothing was deleted/);
+ assert.throws(()=>bindings.expandGraphChange(compact),/UNKNOWN_PREPARED_WORKFLOW.*Nothing was changed/);
  bindings.remember({document_id:'doc',workflow_ref:workflow});
- const expanded=bindings.expandNodeDelete(compact);assert.deepEqual(expanded.workflow_ref,workflow);
+ const expanded=bindings.expandGraphChange(compact);assert.deepEqual(expanded.workflow_ref,workflow);
  const f=runtime(),result=await dispatchNodeApi(f.runtime,'dock_node_delete',expanded);
  assert.equal(result.outcome.status,'SUCCEEDED');assert.deepEqual(f.calls,['delete_node']);
 });

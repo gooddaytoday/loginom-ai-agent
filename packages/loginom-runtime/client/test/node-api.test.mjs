@@ -29,9 +29,10 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // An existing REST changes its URL, method and query list in place; its repeated guidance is shortened to keep the type card within 12000 bytes (-364 full, 0 compact).
  // A choice in the review card and an agreed plan count as the request to replace or remove a link (+140 full, +70 compact).
  // A caption says what comes out of the node, proved by the node's own settings, with last and only as they are (+490 full, +245 compact).
+ // dock_node_group moves finished nodes into a submodel (+1414 full, +1023 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,223537,'4385b59358d99c1db053b0845f2605e403e32f64d384350d9ee514790a3b65c1'],
-  [nodeApiTools.map(userNodeTool),15757,'72d8b0537fc919102a4c2de0f9fc458078d831fb4cb0c78f5947590cf1e170eb'],
+  [nodeApiTools,224951,'fca3bbd78687410b033527947b5b1a09d7c64f9bbb8e41c239165b41a18a9a77'],
+  [nodeApiTools.map(userNodeTool),16780,'1ea1110a3316cfafb4bcb5f58bed389953f72d24fa612286d30830fab5ea4f7f'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);

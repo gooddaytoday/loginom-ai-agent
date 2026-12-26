@@ -3341,6 +3341,25 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     phase:result.phase,effect_possible:operation.targetPhase?.effect_possible===true,cleanup_complete:result.cleanup_complete===true,
     output:result,error:result.error?{code:result.error_code??'NODE_TARGET_INCOMPLETE',message:result.error}:null,trace:[]});
   const nodeTargetRecord=event=>onRecord({...event,action_key:'node.target.internal',action_revision:'1'});
+  // A public tool that changes the graph by one target phase: a busy session refuses before any gesture, and the same
+  // operation ID after an interruption reconciles and goes on.
+  const runTargetTool=async({id,request,actionKey,signal,refused})=>{
+    const known=operations.get(id),active=nodeJobs.active;
+    const settled=(outcome,next)=>({operation_id:id,attempt:1,state:'settled',outcome:{...outcome,action_key:actionKey,...(next?{next_step:next}:{})}});
+    if(nodeJobs.busy||sourceReads.busy||sourceReads.unsettled||delivery.busy||delivery.blocksMutations||running
+      ||nodeJobs.unsettled||pending&&pending!==known||storageNavigating||serverDownloads?.unsettled)
+      return {settled,outcome:{status:'NOT_APPLIED',operation_id:id,phase:'preconditions',effect_possible:false,cleanup_complete:true,
+        output:{node:null,package_saved:false,warnings:[refused+': the node graph was not touched.']},
+        error:{code:'NODE_OPERATION_RUNNING',message:(active?'Node operation '+active.operation_id+' is still running':'Another Dock operation is running or unresolved')
+          +'; this change is refused while it runs and was not attempted.'},
+        next_step:{tool:'dock_node_wait',...(active?{arguments:{operation_id:active.operation_id}}:{}),
+          instruction:'Do not retry while the operation runs. Report the refusal; ask again only if it is still wanted after it settles, with a NEW operation_id.'}}};
+    let outcome=await runtime.runNodeTarget(request,{operationId:id,signal,actionKey});
+    const operation=operations.get(id);
+    if(known&&outcome.status==='AMBIGUOUS'&&operation&&pending===operation&&!operation.targetPhase?.pending&&operation.cleanupConfirmed)
+      outcome=await runtime.runNodeTarget(request,{operationId:id,signal,resume:true,actionKey});
+    return {settled,outcome,operation};
+  };
   const targetAdapter=operation=>nodeTargetAdapterFactory({execute:async(code,options)=>{
     const wrapped='async page => {const base={action_key:"node.target.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"observed",effect_possible:false,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",output:{},error:{code:"NODE_TARGET_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
     const response=await execute(wrapped,options);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
@@ -5629,22 +5648,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const request={document_id:args.document_id,workflow_ref:args.workflow_ref,
         target:{kind:'delete',ref:args.node,...(args.label!==undefined?{label:args.label}:{})},inputs:[]};
       validateNodeTargetRequest(request);
-      const id=args.operation_id,known=operations.get(id);
-      const settled=(outcome,next)=>({operation_id:id,attempt:1,state:'settled',
-        outcome:{...outcome,action_key:'node.delete',...(next?{next_step:next}:{})}});
-      const active=nodeJobs.active;
-      if(nodeJobs.busy||sourceReads.busy||sourceReads.unsettled||delivery.busy||delivery.blocksMutations||running
-        ||nodeJobs.unsettled||pending&&pending!==known||storageNavigating||serverDownloads?.unsettled)
-        return settled({status:'NOT_APPLIED',operation_id:id,phase:'preconditions',effect_possible:false,cleanup_complete:true,
-          output:{node:null,package_saved:false,warnings:['Nothing was deleted: the node graph was not touched.']},
-          error:{code:'NODE_OPERATION_RUNNING',message:(active?'Node operation '+active.operation_id+' is still running':'Another Dock operation is running or unresolved')
-            +'; deletion is refused while it runs and was not attempted.'}},
-          {tool:'dock_node_wait',...(active?{arguments:{operation_id:active.operation_id}}:{}),
-            instruction:'Do not retry deletion while the operation runs. Report the refusal; delete later only if the user still asks after it settles, with a NEW operation_id.'});
-      let outcome=await runtime.runNodeTarget(request,{operationId:id,signal,actionKey:'node.delete'});
-      const operation=operations.get(id);
-      if(known&&outcome.status==='AMBIGUOUS'&&operation&&pending===operation&&!operation.targetPhase?.pending&&operation.cleanupConfirmed)
-        outcome=await runtime.runNodeTarget(request,{operationId:id,signal,resume:true,actionKey:'node.delete'});
+      const {outcome,settled,operation}=await runTargetTool({id:args.operation_id,request,actionKey:'node.delete',signal,refused:'Nothing was deleted'});
+      if(outcome.phase==='preconditions')return settled(outcome);
       const result=outcome.output??{};
       const deleted=result.deleted_node;
       // LAB-1904: a deleted REST leaves its connection reference on the graph.
@@ -5664,6 +5669,24 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         outcome.status==='SUCCEEDED'?null:outcome.status==='NOT_APPLIED'
           ?{tool:'dock_node_delete',instruction:'Nothing was deleted. Read the reason: observe the graph again, correct the node ref or label, or wait until the node is idle, then ask once more with a NEW operation_id. If it is refused again, go on without the deletion and name the node to the user.'}
           :{tool:'dock_node_delete',instruction:'Deletion is unresolved. Repeat dock_node_delete with the SAME operation_id and arguments to reconcile; never start a new deletion of this node.'});
+    },
+    // Finished nodes of the prepared workflow become one named submodel, on the same journaled target phase as a deletion.
+    async groupNodes(args,{signal}={}) {
+      signal?.throwIfAborted();checkId(args.operation_id);
+      const request={document_id:args.document_id,workflow_ref:args.workflow_ref,target:{kind:'group',refs:args.nodes,label:args.label},inputs:[]};
+      validateNodeTargetRequest(request);
+      const {outcome,settled}=await runTargetTool({id:args.operation_id,request,actionKey:'node.group',signal,refused:'Nothing was collapsed'});
+      if(outcome.phase==='preconditions')return settled(outcome);
+      const {node,nodes,ports,recalculation,error}=outcome.output??{};
+      if(outcome.status==='SUCCEEDED')return settled({...outcome,output:{node:node.ref,package_saved:false,output:{status:'grouped',block:{label:node.label,nodes,ports,recalculation}},
+        warnings:['The nodes were moved, not rebuilt: their identifiers, their links to each other and every link to the rest of the scenario were checked. Loginom dropped the results of the submodel and of everything below it. The package is not saved: use package.save_checkpoint.']}},
+        {instruction:'If more blocks are to be collapsed, do that first. '+(recalculation.allowed
+          ?'Then calculate once: dock_node_apply with finish:"execute" and unchanged settings on each node of output.block.recalculation.results of the last block, and compare the rows with those read before.'
+          :'Do not calculate it again on your own: that would also run '+recalculation.because.map(n=>'«'+n.label+'»').join(', ')+'. Tell the user that the results will be calculated at the next run.')});
+      return settled({...outcome,output:{node:null,package_saved:false,warnings:outcome.status==='NOT_APPLIED'?['Nothing was collapsed: '+String(error??'precondition refused')]:[]}},
+        outcome.status==='NOT_APPLIED'?{tool:'dock_node_group',instruction:'Nothing was collapsed. Correct the choice of nodes as the reason says and ask once more with a NEW operation_id. If it is refused again, leave these nodes as they are and name the reason to the user.'}
+          :outcome.status==='FAILED'?{tool:'dock_workspace_observe',instruction:'The scenario has changed, but not as asked: read the reason, observe the graph and repair what it names. Do not collapse these nodes again. If it cannot be repaired, tell the user; an agent copy can be opened again from its last save.'}
+          :{tool:'dock_node_group',instruction:'The collapse is unresolved. Repeat dock_node_group with the SAME operation_id and arguments to reconcile; never start a new one for these nodes.'});
     },
     // Host-only until the complete real drivers pass admission. All child
     // phases own the same runtime gate; they cannot re-enter public run/act.
@@ -6193,7 +6216,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
   const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','savedVersion','savedVersionRelease','nodeReadPlan','nodeApplyPlan','saveNodeLabels','waitNodeApply','nodeOutputInput']);
-  const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode']);
+  const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode','groupNodes']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{
       if((storageNavigating||serverDownloads?.unsettled)&&!['serverDownload','cleanupServerCache'].includes(name)){

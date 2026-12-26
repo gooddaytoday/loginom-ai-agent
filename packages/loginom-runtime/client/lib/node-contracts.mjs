@@ -104,6 +104,9 @@ const index = value => { if (!Number.isInteger(value) || value < 0 || value > 99
 export function validateNodeReference(ref) {
   object(ref, ['document_id', 'workflow_id', 'node_id']); Object.values(ref).forEach(id);
 }
+function validateNodeLabel(label) {
+  if (typeof label !== 'string' || !label.trim() || label.length > 200 || /[;|<>"'\\\x00-\x1f]/.test(label)) throw new Error('Invalid parameters.target.label: expected nonblank text of at most 200 UTF-16 code units without semicolon, vertical bar, angle brackets, single/double quotes, backslash or control characters U+0000..U+001F. Omit target.label or use a plain-language caption; keep comparison operators in parameters, not in the node label');
+}
 export function validateNodeTargetRequest(request) {
   object(request, ['document_id', 'workflow_ref', 'target', 'inputs','variable_inputs','remove_inputs'], ['document_id', 'workflow_ref', 'target', 'inputs']);
   id(request.document_id);
@@ -131,9 +134,18 @@ export function validateNodeTargetRequest(request) {
     if (!Array.isArray(request.inputs) || request.inputs.length || request.variable_inputs !== undefined || request.remove_inputs !== undefined) throw new Error('Node deletion takes no inputs');
     if (target.label !== undefined && (typeof target.label !== 'string' || !target.label || target.label.length > 200)) throw new Error('Invalid node deletion label');
     return request;
+  } else if (target?.kind === 'group') {
+    // Collapsing finished nodes binds their scoped GUIDs and the name of the new submodel.
+    object(target, ['kind', 'refs', 'label']);
+    if (!Array.isArray(target.refs) || target.refs.length < 2 || target.refs.length > 50) throw new Error('Choose 2 to 50 nodes for the submodel');
+    target.refs.forEach(validateNodeReference);
+    if (target.refs.some(ref => ref.document_id !== request.document_id || ref.workflow_id !== request.workflow_ref.workflow_id)) throw new Error('Target belongs to another workflow');
+    if (new Set(target.refs.map(ref => ref.node_id)).size !== target.refs.length) throw new Error('A node is named twice');
+    if (!Array.isArray(request.inputs) || request.inputs.length || request.variable_inputs !== undefined || request.remove_inputs !== undefined) throw new Error('Collapsing nodes takes no inputs');
+    validateNodeLabel(target.label);
+    return request;
   } else throw new Error('Choose exactly one new or existing node target');
-  if (target.label !== undefined && (typeof target.label !== 'string' || !target.label.trim() || target.label.length > 200
-    || /[;|<>"'\\\x00-\x1f]/.test(target.label))) throw new Error('Invalid parameters.target.label: expected nonblank text of at most 200 UTF-16 code units without semicolon, vertical bar, angle brackets, single/double quotes, backslash or control characters U+0000..U+001F. Omit target.label or use a plain-language caption; keep comparison operators in parameters, not in the node label');
+  if (target.label !== undefined) validateNodeLabel(target.label);
   if (target.position !== undefined) {
     object(target.position, ['x', 'y']);
     for(const axis of ['x','y'])if(!Number.isFinite(target.position[axis]) || target.position[axis]<NODE_POSITION_MIN || target.position[axis]>10000)

@@ -65,6 +65,8 @@ export const activity = {
   "activity.done.result": "Checked the result",
   "activity.now.wait": "Waiting for the run",
   "activity.done.wait": "Waited for the run",
+  "activity.now.block": "Putting steps into a submodel",
+  "activity.done.block": "Put steps into a submodel",
   "activity.now.remove": "Removing a step",
   "activity.done.remove": "Removed a step",
   "activity.now.stop": "Stopping the run",

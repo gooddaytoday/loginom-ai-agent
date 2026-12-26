@@ -1,15 +1,11 @@
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
-import {NODE_TYPES} from './node-contracts.mjs';
-import {quiet} from './node-read-exports.mjs';
+import {sideEffects} from './node-read-exports.mjs';
 import {isOrderLink} from './foreign-links.mjs';
 import {captionOnlyRename} from './node-read-contract.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 
-// Running these sends data or runs user code, so finish "done" never starts them unasked. An unknown type counts too.
-// A submodel or a loop may hold any of them inside.
-const sideEffects=type=>!quiet.has(type)&&(!NODE_TYPES[type]||/^(integration|programming|exports)\.|^imports\.database$|^control\.(supernode|loop)$/.test(type));
 const runsWithoutQuestion=type=>/^(integration|programming)\.|^imports\.database$/.test(type);
 
 // The effective sources of the edited node: the present links, replaced by the links this request names.

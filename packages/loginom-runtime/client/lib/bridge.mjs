@@ -501,12 +501,12 @@ export async function createBridge(config, session, { browserTransport: managedB
       settleUnapplied:(id,graph,signal)=>actionRuntime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
       confirmedSave:id=>lastSavedPackage?.operation_id===id?lastSavedPackage:null,
       label:(name,args)=>redactor.text((typeof args?.target?.label==='string'&&args.target.label?args.target.label:undefined)??NODE_TYPES[args?.target?.type]?.title
-        ??(name==='dock_action_run'?'Сохранение пакета':name==='dock_node_delete'?'Удаление узла':'Шаг Loginom')).slice(0,240),
+        ??(name==='dock_action_run'?'Сохранение пакета':name==='dock_node_delete'?'Удаление узла':name==='dock_node_group'?'Сборка шагов в подмодель':'Шаг Loginom')).slice(0,240),
     }):null;
     // The agent goes on past a stopped operation (owner decision look-and-continue): find out how it ended, release it
     // with proof, or release it because its window is closed. Manual edits in an open wizard stay the user's to finish.
     const goesOn=(name,args)=>name==='dock_prepare'||!isReadCall({name,arguments:args})
-      &&['dock_node_apply','dock_node_delete','dock_node_read','dock_action_run','dock_artifact_deliver'].includes(name);
+      &&['dock_node_apply','dock_node_delete','dock_node_group','dock_node_read','dock_action_run','dock_artifact_deliver'].includes(name);
     const resumeOffered=new Set();
     const settleStopped=async(args,signal)=>{
       const held=()=>stepRetry.blockedOperation()?.id??actionRuntime.stoppedOperation();
@@ -1244,7 +1244,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const invoke=async()=>{
               requirePreparedWorkspace(session.metadata);
               let args=request.params.arguments??{};
-              if (copies && ['dock_node_apply','dock_node_resume','dock_node_delete'].includes(request.params.name)) {
+              if (copies && ['dock_node_apply','dock_node_resume','dock_node_delete','dock_node_group'].includes(request.params.name)) {
                 const prepared = session.metadata.workspacePreparation?.state, active = prepared?.package_ref?.path;
                 if (!await packageEditAccess(prepared)) {
                   const message = 'Prepare an agent copy with dock_prepare(copy_for_edit:true) before editing a server package';
@@ -1261,11 +1261,11 @@ export async function createBridge(config, session, { browserTransport: managedB
                   return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
                 }
               }
-              if(userProfile && ['dock_node_apply','dock_node_resume','dock_node_read','dock_node_delete'].includes(request.params.name)) {
+              if(userProfile && ['dock_node_apply','dock_node_resume','dock_node_read','dock_node_delete','dock_node_group'].includes(request.params.name)) {
                 validateActionParameters(userNodeTool(actionRuntime.tools.find(tool=>tool.name===request.params.name)).inputSchema,args);
                 if(request.params.name==='dock_node_apply')args=userWorkflows.expandNode(args);
                 if(request.params.name==='dock_node_read')args=userWorkflows.expandNodeRead(args);
-                if(request.params.name==='dock_node_delete')args=userWorkflows.expandNodeDelete(args);
+                if(['dock_node_delete','dock_node_group'].includes(request.params.name))args=userWorkflows.expandGraphChange(args);
               }
               if(userProfile&&request.params.name==='dock_node_apply'){
                 if(args.mode!==NODE_ADD_ONLY_MODE)validateActionParameters({type:'string',enum:NODE_TYPES[args.target.type].modes},args.mode,'parameters.mode');
@@ -1277,7 +1277,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     ...(userProfile?{structuredContent:refusal}:{isError:true})};
                 }
               }
-              if(userProfile&&['dock_node_apply','dock_node_delete','dock_node_resume'].includes(request.params.name)
+              if(userProfile&&['dock_node_apply','dock_node_delete','dock_node_group','dock_node_resume'].includes(request.params.name)
                 &&session.metadata.workspacePreparation?.state?.package_ref?.read_only===true){
                 const result={result_version:'user-v1',operation_id:args.operation_id??null,status:'NOT_APPLIED',phase:'request_rejected',
                   request_rejected:true,effect_possible:false,cleanup_complete:true,

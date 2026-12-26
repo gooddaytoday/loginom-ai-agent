@@ -38,7 +38,7 @@ export async function configureSupernodeBrowser(page,task,readNode=readPreparedN
  try{
   let before=await inventory();
   const boundary=task.parameters.boundary,variable=task.parameters.mode==='variable_boundary',inputKind=variable?'variables':'table';
-  if(!boundary){need(before.ports.length===2,'existing 1-to-1 boundary required');}
+  if(!boundary){need(before.ports.some(p=>p.direction==='output'),'existing boundary with an output required');}
   else{
    need(before.ports.length===0||before.ports.length===2,'partial or unsupported boundary; no edits');
    const existing=before.ports.length===2;
@@ -64,6 +64,13 @@ export async function configureSupernodeBrowser(page,task,readNode=readPreparedN
    }
   }
   const final=await inventory();
+  // Loginom draws the ports of a submodel collapsed from finished nodes itself: any number of them, without names.
+  // Nobody asked to change them, so they are only read back.
+  if(!boundary&&!(final.ports.length===2&&final.ports[0].kind===inputKind&&final.ports.every(p=>p.name)&&final.ports[0].optional===variable)){
+   need(same(final.ports,before.ports),'existing boundary changed while it was read');
+   return {status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:effect,node_context:owner,configuration:{verified:true,inventory_complete:true,mode:task.parameters.mode,
+    node_context:owner,ports:final.ports.map(({direction,kind,name,label,record_id})=>({direction,kind,name,label,record_id}))}};
+  }
   need(final.ports.length===2&&final.ports[0].kind===inputKind&&final.ports[1].kind==='table'&&final.ports[0].optional===variable,'one supported input and table output required');
   const configuration={verified:true,inventory_complete:true,mode:task.parameters.mode,node_context:owner,
    boundary:Object.fromEntries(final.ports.map((p,i)=>[i===0?'input':'output',{kind:p.kind,name:p.name,label:p.label,record_id:p.record_id,...(i===0&&!variable?{requirement:'required'}:{})}]))};

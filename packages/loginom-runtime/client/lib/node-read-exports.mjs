@@ -7,9 +7,19 @@ const bodies = new Set(["control.supernode", "control.loop"]);
 export const quiet = new Set(["1cv8queryimport", "calctree", "classifierneuralnet", "clope", "datatoxml", "ddwimport", "em", "extractxml",
   "forecast", "importxml", "jointree", "regressionneuralnet", "sonn", "uniontree"].map(name => icon + name));
 // A program and an SQL script act outside the scenario too, so they count as exports.
-const exportType = type => type.startsWith("exports.") ? type
+export const exportType = type => type.startsWith("exports.") ? type
   : /^bg-vendor-icon-(.*export|execcmd$|sqlscript$)/.test(type) ? "exports.native" : null;
-const hides = type => bodies.has(type) || !type.includes(".") && !quiet.has(type) && !/connection(reference)?$/.test(type);
+export const isConnection = type => /^bg-vendor-icon-.*connection(reference)?$/.test(type);
+const hides = type => bodies.has(type) || !type.includes(".") && !quiet.has(type) && !isConnection(type);
+// Running these sends data or runs user code, so finish "done" never starts them unasked. An unknown type counts too.
+// A submodel or a loop may hold any of them inside.
+export const sideEffects = type => !quiet.has(type)
+  && (!NODE_TYPES[type] || /^(integration|programming|exports)\.|^imports\.database$|^control\.(supernode|loop)$/.test(type));
+/** The type of a node read from the live package, where it says its kind by its vendor name. */
+export const typeOfVendor = vendor => {
+  const kind = icon + vendor.replace(/^IBG|ComponentVendor$/g, "").toLowerCase();
+  return types.get(kind) ?? kind;
+};
 
 /** What running the `targets` also runs: the exports the open workflow shows, and the nodes whose own work it cannot show. */
 export function nodeReadExports(graph, targets) {
@@ -72,7 +82,7 @@ export function hiddenExports({ exports, hidden }, targets, { nodes, links } = {
     visited.add(node);
 
     const kind = node.vendor.replace(/^IBG|ComponentVendor$/g, "").toLowerCase();
-    const type = types.get(icon + kind) ?? icon + kind;
+    const type = typeOfVendor(node.vendor);
     if (exportType(type)) name(node, exportType(type));
     else if (agreed(node, "exports.hidden")) { /* its own work is agreed to; what stands before it is not */ }
     else if (node.body !== undefined) {
