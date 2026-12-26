@@ -130,15 +130,58 @@ test('omits credentials in existing WSDL sources, titles and test diagnostics', 
   assert.deepEqual(f.saves, []);
 });
 
-test('creates from an absolute FileStorage path and reads the delayed automatic title', async () => {
+test('confirms the empty WSDL warning once when creating with explicit consent', async () => {
+  const f = soapFixture({ empty: true });
+  const result = await f.run('create', { accept_empty: true });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.settings.wsdl_source, '');
+  assert.deepEqual(f.doneClicks, ['Готово', 'Всё равно продолжить']);
+  assert.deepEqual(f.saves, []);
+});
+
+test('refuses an empty WSDL without explicit consent before clicking Done', async () => {
+  const creation = soapFixture({ empty: true });
+  await assert.rejects(creation.run('create', { accept_empty: false }), { code: 'SOAP_INVALID_ARGUMENTS' });
+  assert.equal(creation.dispatches(), 0);
+
+  const f = soapFixture({ existingSettings: { wsdl_source: '' } });
+  const result = await f.run('update', { settings: { comment: 'Trial only' } });
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error?.code, 'SOAP_EMPTY_SOURCE');
+  assert.deepEqual(f.doneClicks, []);
+});
+
+test('does not confirm a warning for a nonempty WSDL even with accept_empty', async () => {
+  const f = soapFixture({ empty: true, warnOnDone: true });
+  const result = await f.run('create', {
+    accept_empty: true, settings: { wsdl_source: 'https://example.invalid/service.wsdl' },
+  });
+  assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+  assert.equal(result.error?.code, 'SOAP_UNCONFIRMED');
+  assert.deepEqual(f.doneClicks, ['Готово']);
+});
+
+test('creates from an absolute FileStorage path when the dialog closes late and the auto-title updates on reopen', async () => {
   const f = soapFixture({ empty: true });
   const result = await f.run('create', { settings: { wsdl_source: '/test-user/example.wsdl' } });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.settings.wsdl_source, '/test-user/example.wsdl');
+  assert.equal(result.output.settings.title, 'SOAP: /test-user/example.wsdl');
   assert.equal(result.output.label, 'SOAP: /test-user/example.wsdl');
   assert.equal(result.output.status, 'untested');
   assert.equal(f.stored().wsdl_source, '/test-user/example.wsdl');
   assert.deepEqual(f.saves, []);
+});
+
+test('creates with a custom title even when it equals the current automatic title', async () => {
+  for (const title of ['My SOAP service', 'SOAP-сервис']) {
+    const f = soapFixture({ empty: true });
+    const result = await f.run('create', { settings: { wsdl_source: '/test-user/example.wsdl', title } });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.settings.label_mode, 'custom');
+    assert.equal(result.output.settings.title, title);
+    assert.equal(result.output.label, title);
+  }
 });
 
 test('keeps WSDL Basic distinct from the separate OAuth client and redacts both secrets', async t => {
@@ -284,7 +327,7 @@ test('tests the configured card, connects and disconnects without saving', async
 
 function soapFixture({
   active = false, empty = false, stackedAuth = false, existingSettings = {}, otherSettings,
-  confirmDeactivation = true, deleteMessage,
+  confirmDeactivation = true, deleteMessage, warnOnDone = false,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager } = f;
@@ -349,9 +392,10 @@ function soapFixture({
   });
   const scenario = controller.FController;
   scenario.FDiagram = { FNodes: { FCollection: [] } };
-  let selected, tick = Date.now(), opId = 0, draft, wizard, pendingTitle, dispatches = 0;
+  let selected, tick = Date.now(), opId = 0, draft, wizard, pendingTitle, pendingFileClose, dispatches = 0;
   f.secretReads = 0;
   f.saves = [];
+  f.doneClicks = [];
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   globals.URL = URL;
@@ -463,6 +507,9 @@ function soapFixture({
   }
 
   function openWizard(row) {
+    if (row.stored.label_mode && row.stored.wsdl_source.startsWith('/')) {
+      row.data.Title = row.stored.title = 'SOAP: ' + row.stored.wsdl_source;
+    }
     draft = structuredClone(row.stored);
     wizard = f.addWizard(wizardTid);
     move({ ParentNode: row.data.Data }, { ...view(wizard), FModelNode: row.data.Data.FConnectionNode });
@@ -480,14 +527,19 @@ function soapFixture({
     } });
     control(primary, inner + 'pedWSDLSource;ValueControl;trg_picker', '', () => {
       const el = dialog('OpenDialogForm', 'bg.filedialog.view.OpenDialogForm');
-      const file = { path: '' };
+      const file = { path: '', mode: 0 };
+      field(el, 'OpenDialogForm;cbbPathKind', file, 'mode', { choices: [0, 1], disabled: () => true });
       field(el, 'OpenDialogForm;edtFileName', file, 'path');
       field(el, 'OpenDialogForm;edtAdjustedFileName', file, 'path');
       control(el, 'OpenDialogForm;btnCancel', 'Отмена', () => dismiss(el));
       control(el, 'OpenDialogForm;btnOpen', 'Открыть', () => {
         draft.wsdl_source = file.path;
-        if (draft.label_mode) pendingTitle = () => { draft.title = 'SOAP: ' + draft.wsdl_source; };
-        dismiss(el);
+        const closeAt = tick + 1100;
+        pendingFileClose = () => {
+          if (tick < closeAt) return;
+          dismiss(el);
+          pendingFileClose = undefined;
+        };
       });
     });
     ed('pedReserveWSDLSourceOn;ValueControl', 'reserve_enabled', { checkbox: true });
@@ -501,7 +553,12 @@ function soapFixture({
     const client = control(wizard, inner + 'txtAuth;trg_triggerAuthSettings', '', () => openAuth('client_auth'));
     Object.defineProperty(cmp(client), 'disabled', { get: () => draft.client_uses_wsdl_auth });
     const close = () => { wizard.remove(); toList(); };
-    control(wizard, wizardTid + ';btnDone', 'Готово', () => {
+    const done = control(wizard, wizardTid + ';btnDone', 'Готово', () => {
+      f.doneClicks.push(done.textContent);
+      if ((draft.wsdl_source === '' || warnOnDone) && done.textContent === 'Готово') {
+        done.textContent = 'Всё равно продолжить';
+        return;
+      }
       row.stored = structuredClone(draft);
       row.data.Title = row.stored.title;
       row.data.GeneratedTitle = row.stored.label_mode;
@@ -553,6 +610,7 @@ function soapFixture({
     },
     async waitForTimeout(ms) {
       tick += ms;
+      pendingFileClose?.();
       pendingTitle?.();
       pendingTitle = undefined;
     },
@@ -565,7 +623,10 @@ function soapFixture({
       const click = async options => { if (!options.trial) await handlers.get(el)(); };
       return {
         click, dblclick: click, fill: async value => inputs.get(el)(value),
-        async press() {}, async hover() { hovers.get(el)?.(); },
+        async press(key) {
+          if (key === 'Tab' && el.getAttribute('data-tid') === inner + 'fldLabel;input') draft.label_mode = false;
+        },
+        async hover() { hovers.get(el)?.(); },
       };
     },
   };
