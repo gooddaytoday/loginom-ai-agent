@@ -54,7 +54,6 @@ function isVerifiedConnectionFailure(actionKey, outcome) {
     return ['POSTGRES_VALIDATION_FAILED', 'POSTGRES_PASSWORD_PROMPT_REQUIRED'].includes(code);
   return actionKey === 'connection.warehouse' && [
     'WAREHOUSE_PASSWORD_PROMPT_REQUIRED', 'WAREHOUSE_CONNECT_TEST_FAILED',
-    'WAREHOUSE_EDIT_UNAVAILABLE', 'WAREHOUSE_VALIDATION_FAILED',
   ].includes(code);
 }
 

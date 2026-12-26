@@ -76,7 +76,8 @@ test('resolves an indirect password once and rejects traversal and symlinks', t 
   }
 });
 
-function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPrompt = false } = {}) {
+function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPrompt = false,
+  failReopen = false, retainPassword = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -279,9 +280,10 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
     for (const [name, activate] of [['btnDone', false], ['btnExecute', true]]) {
       button(wizard, W + ';' + name, '', () => {
         record.appliedPassword = values.Password;
+        const password = retainPassword ? record.state.Password : values.Password;
         record.state = {
           ...values, fldLabel: values.fldLabel || vendor,
-          Password: values.LoginPrompt || values.Password ? '********' : '',
+          Password: values.LoginPrompt || password ? '********' : '',
         };
         record.data.Title = values.fldLabel;
         record.data.ConnectionPath = values.DatabasePath;
@@ -295,7 +297,9 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
     button(form, F + ';btnTestConnection', 'Тестировать', testResult);
   };
   const toolbar = (name, action) => button(listRoot, C + ';tbrActions;' + name, '', () => action(chosen));
+  let configAttempts = 0;
   toolbar('btnConfigConnection', row => {
+    if (failReopen && ++configAttempts === 2) return;
     if (row.data.ConnectionStatus !== 1) return open(row);
     box('Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?', [
       ['yes', 'Да', () => { status(row, 2); open(row); }],
@@ -432,6 +436,40 @@ test('clear_password confirms an update with an already enabled login prompt des
   assert.equal(outcome.output.auth.login_prompt, true);
   assert.equal(outcome.output.auth.password_masked, true);
 });
+
+test('clear_password requires an empty field on reopen when the login prompt is disabled', async () => {
+  const args = { label: 'Example DW', settings: { login_prompt: false }, auth: { clear_password: true } };
+  const cleared = warehouseFixture();
+  const outcome = await cleared.run('update', args);
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.auth.login_prompt, false);
+  assert.equal(outcome.output.auth.password_masked, false);
+  assert.equal(cleared.base.state.Password, '');
+
+  const retained = warehouseFixture({ retainPassword: true });
+  const rejected = await retained.run('update', args);
+  assert.equal(retained.base.appliedPassword, '');
+  assert.equal(rejected.status, 'AMBIGUOUS');
+  assert.equal(rejected.error.code, 'WAREHOUSE_UNCONFIRMED');
+});
+
+for (const [action, style, stage, button] of [
+  ['update', 'success', 'after Done', 'btnDone'],
+  ['connect', 'failure', 'after a failed connection test', 'btnTestConnection'],
+  ['connect', 'prompt-failure', 'after a password prompt', 'btnTestConnection'],
+]) {
+  test('reopen timeout ' + stage + ' leaves the Warehouse operation ambiguous', async () => {
+    const f = warehouseFixture({ style, initialStatus: 1, failReopen: true });
+    const outcome = await f.run(action, { label: 'Example DW', allow_deactivate: true,
+      ...(action === 'update' && { settings: { comment: 'updated' } }) });
+    assert.ok(f.clicks.some(tid => tid?.endsWith(';' + button)));
+    assert.equal(f.clicks.filter(tid => tid?.endsWith(';btnConfigConnection')).length, 2);
+    assert.equal(outcome.output.deactivated_for_edit, true);
+    assert.equal(outcome.effect_possible, true);
+    assert.equal(outcome.status, 'AMBIGUOUS');
+    assert.equal(outcome.error.code, 'WAREHOUSE_UNCONFIRMED');
+  });
+}
 
 test('verified connect checks the wizard before activation and never presses persistent warning dismissal', async () => {
   const f = warehouseFixture({ style: 'failure', initialStatus: 1 });

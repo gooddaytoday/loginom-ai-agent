@@ -312,8 +312,10 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
     card = await current();
     if (action === 'test' && scope === 'list' && card.status === 'on') fail('WAREHOUSE_UNCONFIRMED');
   } catch (error) {
-    failure = /^WAREHOUSE_[A-Z_]+$|^CONNECTION_(CAPACITY|NOT_FOUND|LABEL_AMBIGUOUS)$/.test(error.message)
-      ? error.message : failure ?? 'WAREHOUSE_EDIT_UNAVAILABLE';
+    // A prior test failure cannot confirm the state if verification throws after a change.
+    if (changed) failure = 'WAREHOUSE_UNCONFIRMED';
+    else if (/^WAREHOUSE_[A-Z_]+$|^CONNECTION_(CAPACITY|NOT_FOUND|LABEL_AMBIGUOUS)$/.test(error.message)) failure = error.message;
+    else failure ??= 'WAREHOUSE_EDIT_UNAVAILABLE';
   } finally {
     restoring = true;
     try {
