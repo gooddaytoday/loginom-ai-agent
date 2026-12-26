@@ -129,7 +129,7 @@ test("a step shows a result once it succeeded, in the turn that began it", () =>
   expect(shown(call("operation_inspect", "op", "completed", succeeded))).toBe(false)
 })
 
-test.each(["dock_node_apply", "dock_node_read"])("the runtime's own receipt of a finished %s shows its result", (tool) => {
+test.each(["dock_node_apply", "dock_node_read", "dock_node_group"])("the runtime's own receipt of a finished %s shows its result", (tool) => {
   const job = {
     operation_id: "check",
     attempt: 1,

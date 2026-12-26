@@ -19,6 +19,7 @@ import {
   validateReviewFindings,
 } from "../src/package-review-contract"
 import { planningCall } from "../src/planning"
+import { stepShown } from "../src/step-attempts"
 
 const approach = {
   id: "hoist-filter",
@@ -340,6 +341,23 @@ describe("package review report and plan", () => {
     const record = { version: 1, reviewTurnID: "msg_review", packagePath: "/user/a.lgp", items: [fixed, failed] }
     expect(readPackageFixRecord(record)).toEqual(record as never)
     expect(readPackageFixRecord({ ...record, items: [{ ...fixed, status: "done" }] })).toBeUndefined()
+  })
+
+  test("blocks that already stand from an interrupted fix are reported by giving one of them its own name again", () => {
+    const sent = { ...plan, selected: [{ findingId: groupBlocksFindingId, title: "Собрать шаги в блоки" }] }
+    const step = (name: string, metadata: object) =>
+      ({ type: "tool", id: name, name, state: { status: "completed", input: { operation_id: "same-name" }, metadata } })
+    const content = [
+      step("loginom_dock_node_apply", { loginom: { v: 1, operationId: "same-name", state: "running" }, loginomPending: true }),
+      step("loginom_dock_node_wait", { loginom: { v: 1, operationId: "same-name", state: "settled", status: "SUCCEEDED" } }),
+    ]
+    const messages = [{ type: "assistant", id: "a", time: { completed: 1 }, content }] as Parameters<typeof stepShown>[0]
+    const item = { findingId: groupBlocksFindingId, status: "fixed" as const, text: "7 шагов собраны в 2 блока, пересчитал: 12 строк." }
+    const validate = (checkedBy: string) =>
+      validateFixReport({ version: 1, items: [{ ...item, checkedBy }] }, sent, (id) => stepShown(messages, id))
+
+    expect(validate("same-name")).toBeUndefined()
+    expect(validate("block-of-the-earlier-turn")).toContain('"unchecked"')
   })
 
   // The card states a number or «Ошибка» only for what the agent calculated on a copy; older reports carry neither.
