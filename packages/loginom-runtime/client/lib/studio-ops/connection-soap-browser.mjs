@@ -25,6 +25,11 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     if (await control(command) !== selector) throw Error('SOAP_CONTROL_CHANGED');
     if (arm) await send('arm', arm);
     before?.();
+    if (method === 'focusAndTab') {
+      await locator.focus(options);
+      await locator.press('Tab', options);
+      return;
+    }
     if (method !== 'fill' && method !== 'secret') {
       await locator[method](options);
       return;
@@ -117,6 +122,9 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     await gesture('fileOpen', { arm: 'fileOpen' });
     await wait(() => send('fileSelected', [name, value]));
     await send('releasePopup', 'file');
+    // The picker sets the path, but the source field commits it on blur.
+    await gesture(['input', name], { method: 'focusAndTab' });
+    await wait(() => send('matches', [name, value]));
   }
 
   async function authentication(name, change) {
@@ -141,8 +149,8 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     return observed;
   }
 
-  async function snapshot(autoTitle) {
-    const { settings, version } = await wait(() => send('snapshot', autoTitle));
+  async function snapshot(verifyAutoTitle) {
+    const { settings, version } = await wait(() => send('snapshot', verifyAutoTitle));
     const wsdl = await authentication('wsdl_auth');
     const client = settings.client_uses_wsdl_auth ? null : await authentication('client_auth');
     const summary = auth => auth && {
@@ -179,7 +187,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
         await send('matches', ['label_mode', 'custom']));
     }
     if (patch.title !== undefined && !await send('matches', ['label_mode', 'custom'])) throw Error('SOAP_EDIT_UNAVAILABLE');
-    if (!localWsdl && (patch.wsdl_source !== undefined || patch.label_mode === 'auto') &&
+    if ((patch.wsdl_source !== undefined || patch.label_mode === 'auto') &&
         await send('matches', ['label_mode', 'auto'])) {
       await wait(() => send('autoTitle'));
     }
@@ -191,7 +199,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     for (const [name, value] of Object.entries(patch)) {
       if (!await send('matches', [name, value])) throw Error('SOAP_EDIT_UNAVAILABLE');
     }
-    const trial = await snapshot(applying && localWsdl ? 'deferAutoTitle' : undefined);
+    const trial = await snapshot();
     if ((auth.wsdl_auth && auth.wsdl_auth.version !== trial.version[1]) ||
         (auth.client_auth && auth.client_auth.version !== trial.version[2])) throw Error('SOAP_EDIT_UNAVAILABLE');
     return trial;
@@ -297,7 +305,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     if (!applying) await close();
     if ((await current()).status === 'on') throw Error('SOAP_UNCONFIRMED');
     await open();
-    const verified = await snapshot(applying && localWsdl ? 'verifyAutoTitle' : undefined);
+    const verified = await snapshot(applying && localWsdl);
     if (!same(verified.version, (applying ? trial : before).version)) throw Error('SOAP_UNCONFIRMED');
     await close();
     result = verified.output;
@@ -443,12 +451,21 @@ export function soapSurface(task, runtime, guid, spec, redact) {
     const root = view?.FView?.el?.dom, wizard = where === 'wizard' ? exact(wizardTid) : null;
     const overlay = ui.classifyOverlays();
     const dialogs = overlay.dialogs;
-    const active = globalThis.Ext.WindowManager?.getActive?.()?.el?.dom;
+    const activeWindow = globalThis.Ext.WindowManager?.getActive?.();
+    const active = activeWindow?.el?.dom;
+    const pickerEl = exact('OpenDialogForm') ??
+      (active?.isConnected && tid(active) === 'OpenDialogForm' ? active : null);
+    const fileForm = ui.native(pickerEl);
+    const nativePicker = fileForm?.$className === 'bg.filedialog.view.OpenDialogForm' && fileForm.modal === true;
+    const pickerHidden = nativePicker && fileForm.isVisible?.() === false;
+    const pickerClosing = pickerHidden && activeWindow === fileForm;
+    const hiddenPicker = pickerHidden && !pickerClosing ? pickerEl : null;
+    const picker = pickerHidden ? null : pickerEl;
     const normal = globalThis.Ext.Msg, error = ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
     const permitted = (dialog, underlying = []) => {
-      if (!dialog || (active && active !== dialog)) return false;
+      if (!dialog || pickerClosing || (active && active !== dialog)) return false;
       const overlays = ui.classifyOverlays({ ownedWizard: wizard ?? root, expectedModal: dialog });
-      return overlays.foreignDialogs.every(el => underlying.includes(el)) &&
+      return overlays.foreignDialogs.every(el => el === hiddenPicker || underlying.includes(el)) &&
         overlays.blockingMasks.every(el => el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') &&
           (underlying.includes(el) || (!wizard && [root, tab, card.el?.dom].includes(el))));
     };
@@ -457,9 +474,8 @@ export function soapSurface(task, runtime, guid, spec, redact) {
       ui.native(el)?.$className === 'bg.connections.webservice.view.AuthModalWindow') : [];
     const frontAuth = authWindows.includes(active) ? active : !active && authWindows.length === 1 ? authWindows[0] : null;
     const authWindow = permitted(frontAuth, authWindows) ? frontAuth : null;
-    const file = wizard && fileSlot && exact('OpenDialogForm');
-    const fileWindow = ui.native(file)?.$className === 'bg.filedialog.view.OpenDialogForm' && permitted(file, authWindows)
-      ? file : null;
+    const file = wizard && fileSlot && nativePicker ? picker : null;
+    const fileWindow = permitted(file, authWindows) ? file : null;
     const modal = dialogs.find(el => {
       const cmp = ui.native(el);
       return cmp && (cmp === normal || cmp === error) && permitted(el, file ? [file, ...authWindows] : authWindows);
@@ -485,7 +501,8 @@ export function soapSurface(task, runtime, guid, spec, redact) {
       return true;
     }
     if (phase === 'where') return where;
-    const quiet = !overlay.hasBlockingOverlay && (where !== 'wizard' || Boolean(wizard));
+    const quiet = !picker && !pickerClosing && !overlay.foreignDialogs.some(el => el !== hiddenPicker) &&
+      !overlay.menus.length && !overlay.blockingMasks.length && (where !== 'wizard' || Boolean(wizard));
     if (phase === 'quiet') return quiet;
     if (phase === 'target') { target = value; return true; }
 
@@ -540,7 +557,7 @@ export function soapSurface(task, runtime, guid, spec, redact) {
       if (field === 'file_preview') return typeof raw === 'string' ? raw.replaceAll('\\', '/') : undefined;
       return raw ?? '';
     };
-    if (phase === 'fileSelected') return Boolean(wizard && fileSlot === command && !file && quiet && read(command) === name);
+    if (phase === 'fileSelected') return Boolean(wizard && fileSlot === command && quiet && read(command) === name);
     if (phase === 'hasFileMode') return Boolean(fileWindow && ui.native(fieldEl('file_mode'))?.getValue);
     if (phase === 'hasFilePreview') return Boolean(fileWindow && ui.native(fieldEl('file_preview'))?.getValue);
     if (phase === 'auth' && authWindow) {
@@ -558,8 +575,8 @@ export function soapSurface(task, runtime, guid, spec, redact) {
       const cmp = ui.native(fieldEl(name)), picker = cmp?.isExpanded && cmp.getPicker?.();
       const el = picker?.el?.dom;
       const overlays = ui.classifyOverlays({ ownedWizard: wizard, expectedModal: authWindow ?? fileWindow });
-      if (!ui.visible(el) || overlays.menus.some(menu => menu !== el && !el.contains(menu)) ||
-          overlays.foreignDialogs.some(dialog => !authWindows.includes(dialog) && dialog !== el) ||
+      if (pickerClosing || !ui.visible(el) || overlays.menus.some(menu => menu !== el && !el.contains(menu)) ||
+          overlays.foreignDialogs.some(dialog => dialog !== hiddenPicker && !authWindows.includes(dialog) && dialog !== el) ||
           overlays.blockingMasks.length) return null;
       const record = ui.one((complete(cmp.getStore(), 50) ?? []).filter(row => row.get(cmp.valueField) === argument));
       const option = record && (picker.getNode?.(record) ??
@@ -590,10 +607,8 @@ export function soapSurface(task, runtime, guid, spec, redact) {
           if (value === undefined) return null;
           settings[name] = value;
         }
-        // Studio can generate a local WSDL title only after Done or reopen.
-        const deferredTitle = settings.label_mode === 'auto' && ['deferAutoTitle', 'verifyAutoTitle'].includes(value);
-        if (deferredTitle && value === 'verifyAutoTitle' && settings.title !== autoTitle(settings.wsdl_source)) return null;
-        const identity = version(deferredTitle ? { ...settings, title: undefined } : settings);
+        if (value && settings.label_mode === 'auto' && settings.title !== autoTitle(settings.wsdl_source)) return null;
+        const identity = version(settings);
         for (const [key, value] of Object.entries(settings)) {
           if (typeof value !== 'string') continue;
           const sanitized = redactSoapText(value);

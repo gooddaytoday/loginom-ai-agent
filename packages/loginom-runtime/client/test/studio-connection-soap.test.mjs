@@ -161,8 +161,8 @@ test('does not confirm a warning for a nonempty WSDL even with accept_empty', as
   assert.deepEqual(f.doneClicks, ['Готово']);
 });
 
-test('creates from an absolute FileStorage path when the dialog closes late and the auto-title updates on reopen', async () => {
-  const f = soapFixture({ empty: true });
+test('creates from an absolute FileStorage path with the automatic title committed before Done', async () => {
+  const f = soapFixture({ empty: true, retainFilePicker: false });
   const result = await f.run('create', { settings: { wsdl_source: '/test-user/example.wsdl' } });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.settings.wsdl_source, '/test-user/example.wsdl');
@@ -170,10 +170,11 @@ test('creates from an absolute FileStorage path when the dialog closes late and 
   assert.equal(result.output.label, 'SOAP: /test-user/example.wsdl');
   assert.equal(result.output.status, 'untested');
   assert.equal(f.stored().wsdl_source, '/test-user/example.wsdl');
+  assert.deepEqual(f.doneClicks, ['Готово']);
   assert.deepEqual(f.saves, []);
 });
 
-test('updates an automatic SOAP label on reopen after selecting an absolute FileStorage WSDL path', async () => {
+test('updates an automatic SOAP label after selecting a local WSDL in a lingering file dialog', async () => {
   const previousWsdl = 'https://example.invalid/previous.wsdl';
   const f = soapFixture({
     existingSettings: { wsdl_source: previousWsdl, title: 'SOAP: ' + previousWsdl, label_mode: true },
@@ -191,7 +192,7 @@ test('updates an automatic SOAP label on reopen after selecting an absolute File
 });
 
 for (const action of ['cancel', 'test']) {
-  test(`${action} discards a local WSDL trial with a deferred automatic SOAP label`, async () => {
+  test(`${action} discards a local WSDL trial after committing the source field`, async () => {
     const previousWsdl = 'https://example.invalid/previous.wsdl';
     const title = 'SOAP: ' + previousWsdl;
     const f = soapFixture({ existingSettings: { wsdl_source: previousWsdl, title, label_mode: true } });
@@ -204,7 +205,7 @@ for (const action of ['cancel', 'test']) {
     assert.equal(result.status, 'SUCCEEDED', result.error?.code);
     if (action === 'test') {
       assert.equal(result.output.test_passed, true);
-      assert.equal(result.output.tested_settings.wsdl_source, wsdl_source);
+      assert.partialDeepStrictEqual(result.output.tested_settings, { wsdl_source, title: 'SOAP: ' + wsdl_source });
     }
     assert.deepEqual(f.testedSources, action === 'test' ? [wsdl_source] : []);
     assert.partialDeepStrictEqual(result.output.settings, { wsdl_source: previousWsdl, label_mode: 'auto', title });
@@ -223,7 +224,20 @@ test('creates with a custom title even when it equals the current automatic titl
     assert.equal(result.output.settings.label_mode, 'custom');
     assert.equal(result.output.settings.title, title);
     assert.equal(result.output.label, title);
+    assert.deepEqual(f.doneClicks, ['Готово']);
+    assert.deepEqual(f.saves, []);
   }
+});
+
+test('commits local reserve WSDL and XSLT selections before applying the wizard', async () => {
+  const f = soapFixture();
+  const settings = { reserve_enabled: true, reserve_source: '/test-user/reserve.wsdl',
+    xslt_enabled: true, xslt_source: '/test-user/transform.xslt' };
+  const result = await f.run('update', { settings });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.partialDeepStrictEqual(result.output.settings, settings);
+  assert.deepEqual(f.doneClicks, ['Готово']);
+  assert.deepEqual(f.saves, []);
 });
 
 test('keeps WSDL Basic distinct from the separate OAuth client and redacts both secrets', async t => {
@@ -369,7 +383,7 @@ test('tests the configured card, connects and disconnects without saving', async
 
 function soapFixture({
   active = false, empty = false, stackedAuth = false, existingSettings = {}, otherSettings,
-  confirmDeactivation = true, deleteMessage, warnOnDone = false,
+  confirmDeactivation = true, deleteMessage, warnOnDone = false, retainFilePicker = true,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager } = f;
@@ -435,6 +449,7 @@ function soapFixture({
   const scenario = controller.FController;
   scenario.FDiagram = { FNodes: { FCollection: [] } };
   let selected, tick = Date.now(), opId = 0, draft, wizard, pendingTitle, pendingFileClose, dispatches = 0;
+  let titleReadyAt = 0, filePicker, pendingSource, focused;
   f.secretReads = 0;
   f.saves = [];
   f.doneClicks = [];
@@ -550,9 +565,6 @@ function soapFixture({
   }
 
   function openWizard(row) {
-    if (row.stored.label_mode && row.stored.wsdl_source.startsWith('/')) {
-      row.data.Title = row.stored.title = 'SOAP: ' + row.stored.wsdl_source;
-    }
     draft = structuredClone(row.stored);
     wizard = f.addWizard(wizardTid);
     move({ ParentNode: row.data.Data }, { ...view(wizard), FModelNode: row.data.Data.FConnectionNode });
@@ -568,36 +580,61 @@ function soapFixture({
     const primary = ed('pedWSDLSource;ValueControl', 'wsdl_source', { changed() {
       if (draft.label_mode) pendingTitle = () => { draft.title = 'SOAP: ' + draft.wsdl_source; };
     } });
-    control(primary, inner + 'pedWSDLSource;ValueControl;trg_picker', '', () => {
-      const el = dialog('OpenDialogForm', 'bg.filedialog.view.OpenDialogForm');
-      const file = { path: '', mode: 0 };
-      field(el, 'OpenDialogForm;cbbPathKind', file, 'mode', { choices: [0, 1], disabled: () => true });
-      field(el, 'OpenDialogForm;edtFileName', file, 'path');
-      field(el, 'OpenDialogForm;edtAdjustedFileName', file, 'path');
-      control(el, 'OpenDialogForm;btnCancel', 'Отмена', () => dismiss(el));
-      control(el, 'OpenDialogForm;btnOpen', 'Открыть', () => {
-        draft.wsdl_source = file.path;
-        const closeAt = tick + 1100;
-        pendingFileClose = () => {
-          if (tick < closeAt) return;
-          dismiss(el);
-          pendingFileClose = undefined;
-        };
-      });
-    });
     ed('pedReserveWSDLSourceOn;ValueControl', 'reserve_enabled', { checkbox: true });
-    ed('pedReserveWSDLSource;ValueControl', 'reserve_source', { disabled: () => !draft.reserve_enabled });
+    const reserve = ed('pedReserveWSDLSource;ValueControl', 'reserve_source', { disabled: () => !draft.reserve_enabled });
     ed('pedXSLTOn;ValueControl', 'xslt_enabled', { checkbox: true });
-    ed('pedXSLT;ValueControl', 'xslt_source', { disabled: () => !draft.xslt_enabled });
+    const xslt = ed('pedXSLT;ValueControl', 'xslt_source', { disabled: () => !draft.xslt_enabled });
+    for (const [source, name] of [[primary, 'wsdl_source'], [reserve, 'reserve_source'], [xslt, 'xslt_source']]) {
+      control(source, source.getAttribute('data-tid') + ';trg_picker', '', () => {
+        filePicker?.remove();
+        const el = filePicker = dialog('OpenDialogForm', 'bg.filedialog.view.OpenDialogForm');
+        let visible = true;
+        cmp(el).isVisible = () => visible;
+        const file = { path: '', mode: 0 };
+        field(el, 'OpenDialogForm;cbbPathKind', file, 'mode', { choices: [0, 1], disabled: () => true });
+        field(el, 'OpenDialogForm;edtFileName', file, 'path');
+        field(el, 'OpenDialogForm;edtAdjustedFileName', file, 'path');
+        control(el, 'OpenDialogForm;btnCancel', 'Отмена', () => dismiss(el));
+        control(el, 'OpenDialogForm;btnOpen', 'Открыть', () => {
+          draft[name] = file.path;
+          pendingSource = {
+            input: cmp(source).inputEl.dom,
+            commit() {
+              pendingSource = undefined;
+              if (name !== 'wsdl_source' || !draft.label_mode) return;
+              titleReadyAt = tick + 1200;
+              pendingTitle = () => { draft.title = 'SOAP: ' + draft.wsdl_source; };
+            },
+          };
+          if (retainFilePicker) visible = false;
+          const closeAt = tick + 200;
+          pendingFileClose = () => {
+            if (tick < closeAt) return;
+            if (retainFilePicker) WindowManager.front = null;
+            else dismiss(el);
+            pendingFileClose = undefined;
+          };
+        });
+      });
+    }
     ed('pedTimeOut;ValueControl', 'timeout_ms');
     ed('pedIgnoreCertificateErrors;ValueControl', 'skip_cert_verify', { checkbox: true });
     ed('pedClientUsesWSDLAuth;ValueControl', 'client_uses_wsdl_auth', { checkbox: true });
     control(wizard, inner + 'txtWSDLAuth;trg_triggerWSDLAuthSettings', '', () => openAuth('wsdl_auth'));
     const client = control(wizard, inner + 'txtAuth;trg_triggerAuthSettings', '', () => openAuth('client_auth'));
     Object.defineProperty(cmp(client), 'disabled', { get: () => draft.client_uses_wsdl_auth });
-    const close = () => { wizard.remove(); toList(); };
+    const close = () => {
+      pendingSource = pendingTitle = undefined;
+      titleReadyAt = 0;
+      wizard.remove();
+      toList();
+    };
     const done = control(wizard, wizardTid + ';btnDone', 'Готово', () => {
       f.doneClicks.push(done.textContent);
+      if (pendingSource) {
+        pendingSource.commit();
+        return;
+      }
       if ((draft.wsdl_source === '' || warnOnDone) && done.textContent === 'Готово') {
         done.textContent = 'Всё равно продолжить';
         return;
@@ -658,8 +695,11 @@ function soapFixture({
     async waitForTimeout(ms) {
       tick += ms;
       pendingFileClose?.();
-      pendingTitle?.();
-      pendingTitle = undefined;
+      if (tick >= titleReadyAt) {
+        pendingTitle?.();
+        pendingTitle = undefined;
+        titleReadyAt = 0;
+      }
     },
     locator(selector) {
       selector = selector.replace(/:visible$/, '');
@@ -670,8 +710,14 @@ function soapFixture({
       const click = async options => { if (!options.trial) await handlers.get(el)(); };
       return {
         click, dblclick: click, fill: async value => inputs.get(el)(value),
+        async focus() {
+          assert.equal(WindowManager.front, null, 'The file dialog is still active');
+          focused = el;
+        },
         async press(key) {
-          if (key === 'Tab' && el.getAttribute('data-tid') === inner + 'fldLabel;input') draft.label_mode = false;
+          if (key !== 'Tab') return;
+          if (pendingSource?.input === el && focused === el) pendingSource.commit();
+          if (el.getAttribute('data-tid') === inner + 'fldLabel;input') draft.label_mode = false;
         },
         async hover() { hovers.get(el)?.(); },
       };
