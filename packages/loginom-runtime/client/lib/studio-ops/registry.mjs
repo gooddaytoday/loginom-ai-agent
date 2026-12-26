@@ -59,6 +59,11 @@ import {storageFilesCreateDirectoryOp} from './storage-files.mjs';
 import {storageFilesCopyToOp} from './storage-files-copy.mjs';
 import {previewPanelOp} from './preview-panel.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
+import {canvasRuntimeSubmodelOp} from './canvas-runtime-submodel.mjs';
+import {canvasRuntimeTargetsOp} from './canvas-runtime-targets.mjs';
+import {canvasRuntimeActivationOp} from './canvas-runtime-activation.mjs';
+import {canvasRuntimeProcessesOp} from './canvas-runtime-processes.mjs';
+import {canvasRuntimePreviewOp} from './canvas-runtime-preview.mjs';
 import {visualizerTableOp} from './visualizer-table.mjs';
 import {visualizerTableLayoutOp} from './visualizer-table-layout.mjs';
 import {visualizerTableManageOp} from './visualizer-table-manage.mjs';
@@ -140,6 +145,11 @@ export const STUDIO_OPS = Object.freeze([
   storageFilesCopyToOp,
   previewPanelOp,
   scenarioExecutionOp,
+  canvasRuntimeSubmodelOp,
+  canvasRuntimeTargetsOp,
+  canvasRuntimeActivationOp,
+  canvasRuntimeProcessesOp,
+  canvasRuntimePreviewOp,
   connectionManageOp,
   connectionUiOp,
   connectionSqliteManageOp,
