@@ -173,6 +173,23 @@ test('creates from an absolute FileStorage path when the dialog closes late and 
   assert.deepEqual(f.saves, []);
 });
 
+test('updates an automatic SOAP label on reopen after selecting an absolute FileStorage WSDL path', async () => {
+  const previousWsdl = 'https://example.invalid/previous.wsdl';
+  const f = soapFixture({
+    existingSettings: { wsdl_source: previousWsdl, title: 'SOAP: ' + previousWsdl, label_mode: true },
+  });
+  const connection_id = f.row.data.Data.Guid;
+  const wsdl_source = '/test-user/updated.wsdl';
+  const title = 'SOAP: ' + wsdl_source;
+  const result = await f.run('update', { connection_id, settings: { wsdl_source } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.connection_id, connection_id);
+  assert.partialDeepStrictEqual(result.output.settings, { wsdl_source, label_mode: 'auto', title });
+  assert.equal(result.output.label, title);
+  assert.deepEqual(f.doneClicks, ['Готово']);
+  assert.deepEqual(f.saves, []);
+});
+
 test('creates with a custom title even when it equals the current automatic title', async () => {
   for (const title of ['My SOAP service', 'SOAP-сервис']) {
     const f = soapFixture({ empty: true });
