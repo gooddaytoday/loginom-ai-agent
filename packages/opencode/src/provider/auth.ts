@@ -93,13 +93,14 @@ export interface Interface {
     input: {
       providerID: ProviderV2.ID
     } & AuthorizeInput,
-  ) => Effect.Effect<Authorization | undefined, Error>
-  readonly callback: (input: { providerID: ProviderV2.ID } & CallbackInput) => Effect.Effect<void, Error>
+  ) => Effect.Effect<(Authorization & { attempt: string }) | undefined, Error>
+  readonly callback: (
+    input: { providerID: ProviderV2.ID; attempt?: string } & CallbackInput,
+  ) => Effect.Effect<void, Error>
 }
 
 interface State {
   hooks: Record<ProviderV2.ID, Hook>
-  pending: Map<ProviderV2.ID, AuthOAuthResult>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ProviderAuth") {}
@@ -111,6 +112,8 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
   Effect.gen(function* () {
     const auth = yield* Auth.Service
     const plugin = yield* Plugin.Service
+    // Instance disposal refreshes plugin hooks while browser OAuth may still be pending.
+    const pending = new Map<string, { attempt: string; result: AuthOAuthResult }>()
     const state = yield* InstanceState.make<State>(
       Effect.fn("ProviderAuth.state")(function* () {
         const plugins = yield* plugin.list()
@@ -122,7 +125,6 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
                 : Result.failVoid,
             ),
           ),
-          pending: new Map<ProviderV2.ID, AuthOAuthResult>(),
         }
       }),
     )
@@ -163,7 +165,7 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
     const authorize = Effect.fn("ProviderAuth.authorize")(function* (
       input: { providerID: ProviderV2.ID } & AuthorizeInput,
     ) {
-      const { hooks, pending } = yield* InstanceState.get(state)
+      const { hooks } = yield* InstanceState.get(state)
       const method = hooks[input.providerID].methods[input.method]
       if (method.type !== "oauth") return
 
@@ -176,12 +178,15 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
         }
       }
 
+      const key = `${yield* InstanceState.directory}\0${input.providerID}`
       const result = yield* Effect.tryPromise({
         try: () => method.authorize(input.inputs),
         catch: () => new OauthCallbackFailed({}),
       })
-      pending.set(input.providerID, result)
+      const attempt = crypto.randomUUID()
+      pending.set(key, { attempt, result })
       return {
+        attempt,
         url: result.url,
         method: result.method,
         instructions: result.instructions,
@@ -189,21 +194,24 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
     })
 
     const callback = Effect.fn("ProviderAuth.callback")(function* (
-      input: { providerID: ProviderV2.ID } & CallbackInput,
+      input: { providerID: ProviderV2.ID; attempt?: string } & CallbackInput,
     ) {
-      const pending = (yield* InstanceState.get(state)).pending
-      const match = pending.get(input.providerID)
-      if (!match) return yield* new OauthMissing({ providerID: input.providerID })
-      if (match.method === "code" && !input.code) {
+      const key = `${yield* InstanceState.directory}\0${input.providerID}`
+      const match = pending.get(key)
+      if (!match || (input.attempt !== undefined && match.attempt !== input.attempt)) {
+        return yield* new OauthMissing({ providerID: input.providerID })
+      }
+      const oauth = match.result
+      if (oauth.method === "code" && !input.code) {
         return yield* new OauthCodeMissing({ providerID: input.providerID })
       }
 
       const result = yield* Effect.tryPromise({
         try: async () => {
           try {
-            return await (match.method === "code" ? match.callback(input.code!) : match.callback())
+            return await (oauth.method === "code" ? oauth.callback(input.code!) : oauth.callback())
           } finally {
-            if (pending.get(input.providerID) === match) pending.delete(input.providerID)
+            if (pending.get(key) === match) pending.delete(key)
           }
         },
         catch: () => new OauthCallbackFailed({}),

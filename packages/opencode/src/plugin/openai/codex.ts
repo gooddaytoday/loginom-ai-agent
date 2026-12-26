@@ -181,13 +181,12 @@ async function refreshAccessToken(refreshToken: string, issuer = ISSUER): Promis
 export const renderOAuthError = (error: string) => OauthCallbackPage.error(error, { provider: "ChatGPT" })
 
 interface PendingOAuth {
-  owner: symbol
   cancel: (error: unknown) => void
 }
 
 let pendingOAuth: PendingOAuth | undefined
 
-function waitForOAuthCallback(owner: symbol, port: number, timeoutMs: number, issuer: string) {
+function waitForOAuthCallback(port: number, timeoutMs: number, issuer: string) {
   const pkce = generatePKCE()
   const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)).buffer)
   const listener = Promise.withResolvers<string>()
@@ -253,7 +252,6 @@ function waitForOAuthCallback(owner: symbol, port: number, timeoutMs: number, is
     return true
   }
   const attempt = {
-    owner,
     cancel(error: unknown) {
       if (!finish()) return
       exchange.abort()
@@ -296,13 +294,11 @@ function waitForOAuthCallback(owner: symbol, port: number, timeoutMs: number, is
 export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPluginOptions = {}): Promise<Hooks> {
   const issuer = options.issuer ?? ISSUER
   const codexApiEndpoint = options.codexApiEndpoint ?? CODEX_API_ENDPOINT
-  const oauthOwner = Symbol()
   let websocketFetchInstalled = false
   const websocketFetches: Array<ReturnType<typeof OpenAIWebSocketPool.createWebSocketFetch>> = []
 
   return {
     async dispose() {
-      if (pendingOAuth?.owner === oauthOwner) pendingOAuth.cancel(new Error("Login cancelled"))
       for (const websocketFetch of websocketFetches) websocketFetch.close()
       websocketFetches.length = 0
     },
@@ -467,7 +463,6 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
           type: "oauth",
           authorize: async () => {
             const attempt = waitForOAuthCallback(
-              oauthOwner,
               options.oauthPort ?? OAUTH_PORT,
               options.oauthTimeoutMs ?? 5 * 60 * 1000,
               issuer,

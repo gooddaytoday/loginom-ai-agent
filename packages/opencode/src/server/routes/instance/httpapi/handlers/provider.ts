@@ -12,6 +12,8 @@ import { InstanceHttpApi } from "../api"
 import { ProviderAuthApiError } from "../groups/provider"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 
+const oauthAttemptHeader = "x-opencode-oauth-attempt"
+
 function mapProviderAuthError<A, R>(self: Effect.Effect<A, ProviderAuth.Error, R>) {
   return self.pipe(
     Effect.mapError((error) => {
@@ -65,19 +67,6 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
       return yield* svc.methods()
     })
 
-    const authorize = Effect.fn("ProviderHttpApi.authorize")(function* (ctx: {
-      params: { providerID: ProviderV2.ID }
-      payload: ProviderAuth.AuthorizeInput
-    }) {
-      return yield* mapProviderAuthError(
-        svc.authorize({
-          providerID: ctx.params.providerID,
-          method: ctx.payload.method,
-          inputs: ctx.payload.inputs,
-        }),
-      )
-    })
-
     const authorizeRaw = Effect.fn("ProviderHttpApi.authorizeRaw")(function* (ctx: {
       params: { providerID: ProviderV2.ID }
       request: HttpServerRequest.HttpServerRequest
@@ -89,19 +78,28 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
       // Match legacy route behavior: when authorize() resolves without a
       // result (e.g. no further redirect), serialize as JSON `null` instead
       // of an empty body so clients can `.json()` parse the response.
-      const result = yield* authorize({ params: ctx.params, payload })
-      return HttpServerResponse.jsonUnsafe(result ?? null)
+      const result = yield* mapProviderAuthError(svc.authorize({ providerID: ctx.params.providerID, ...payload }))
+      if (!result) return HttpServerResponse.jsonUnsafe(null)
+      const { attempt, ...authorization } = result
+      return HttpServerResponse.jsonUnsafe(authorization, {
+        headers: {
+          [oauthAttemptHeader]: attempt,
+          "Access-Control-Expose-Headers": oauthAttemptHeader,
+        },
+      })
     })
 
     const callback = Effect.fn("ProviderHttpApi.callback")(function* (ctx: {
       params: { providerID: ProviderV2.ID }
       payload: ProviderAuth.CallbackInput
     }) {
+      const request = yield* HttpServerRequest.HttpServerRequest
       yield* mapProviderAuthError(
         svc.callback({
           providerID: ctx.params.providerID,
           method: ctx.payload.method,
           code: ctx.payload.code,
+          attempt: request.headers[oauthAttemptHeader],
         }),
       )
       return true

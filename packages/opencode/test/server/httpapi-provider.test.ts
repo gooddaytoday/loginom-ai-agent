@@ -1,12 +1,13 @@
 import { describe, expect } from "bun:test"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { FSUtil } from "@opencode-ai/core/fs-util"
-import { Effect, Layer } from "effect"
+import { Effect, Fiber, Layer } from "effect"
 import path from "path"
 import { resetDatabase } from "../fixture/db"
 import { TestInstance } from "../fixture/fixture"
 import { markPluginDependenciesReady } from "../fixture/plugin"
 import { testEffect } from "../lib/effect"
+import { waitGlobalBusEvent } from "./global-bus"
 import { httpApiLayer, request } from "./httpapi-layer"
 
 const testStateLayer = Layer.effectDiscard(
@@ -85,6 +86,7 @@ function requestAuthorize(input: {
     return {
       status: response.status,
       body: yield* response.text,
+      headers: response.headers,
     }
   })
 }
@@ -296,7 +298,8 @@ describe("provider HttpApi", () => {
       // redirect; #26474 changed the wire format to JSON `null` so clients
       // can `.json()` parse uniformly instead of getting an empty body
       // that throws.
-      expect(api).toEqual({ status: 200, body: "null" })
+      expect(api).toMatchObject({ status: 200, body: "null" })
+      expect(api.headers["x-opencode-oauth-attempt"]).toBeUndefined()
 
       const oauth = yield* requestAuthorize({
         providerID,
@@ -308,6 +311,8 @@ describe("provider HttpApi", () => {
         method: "code",
         instructions: oauthInstructions,
       })
+      expect(oauth.headers["x-opencode-oauth-attempt"]).toBeTruthy()
+      expect(oauth.headers["access-control-expose-headers"]).toBe("x-opencode-oauth-attempt")
     }),
     { ...projectOptions, init: writeProviderAuthPlugin },
     30000,
@@ -351,6 +356,67 @@ describe("provider HttpApi", () => {
       })
     }),
     projectOptions,
+    30000,
+  )
+
+  it.instance(
+    "rejects a stale OAuth callback without consuming the newer attempt",
+    Effect.gen(function* () {
+      const directory = (yield* TestInstance).directory
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      const input = { providerID, method: 1, headers }
+      const a = yield* requestAuthorize(input)
+      const b = yield* requestAuthorize(input)
+
+      const stale = yield* requestCallback({
+        ...input,
+        headers: { ...headers, "x-opencode-oauth-attempt": a.headers["x-opencode-oauth-attempt"] ?? "attempt-a" },
+        code: "test-code",
+      })
+      expect(stale.status).toBe(400)
+      expect(JSON.parse(stale.body)).toEqual({ name: "ProviderAuthOauthMissing", data: { providerID } })
+      expect(a.headers["x-opencode-oauth-attempt"]).not.toBe(b.headers["x-opencode-oauth-attempt"])
+
+      const current = yield* requestCallback({
+        ...input,
+        headers: { ...headers, "x-opencode-oauth-attempt": b.headers["x-opencode-oauth-attempt"] ?? "attempt-b" },
+        code: "test-code",
+      })
+      expect(current.status).toBe(200)
+      expect(JSON.parse(current.body)).toBe(true)
+    }),
+    { ...projectOptions, init: writeProviderAuthPlugin },
+    30000,
+  )
+
+  it.instance(
+    "keeps a pending OAuth attempt across instance disposal",
+    Effect.gen(function* () {
+      const directory = (yield* TestInstance).directory
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      const input = { providerID, method: 1, headers }
+      const authorized = yield* requestAuthorize(input)
+      expect(authorized.status).toBe(200)
+
+      const disposal = yield* waitGlobalBusEvent({
+        predicate: (event) => event.directory === directory && event.payload.type === "server.instance.disposed",
+      }).pipe(Effect.forkScoped({ startImmediately: true }))
+      const disposed = yield* request("/instance/dispose", { method: "POST", headers })
+      expect(disposed.status).toBe(200)
+      yield* Fiber.join(disposal)
+
+      const completed = yield* requestCallback({
+        ...input,
+        headers: {
+          ...headers,
+          "x-opencode-oauth-attempt": authorized.headers["x-opencode-oauth-attempt"] ?? "attempt",
+        },
+        code: "test-code",
+      })
+      expect(completed.status).toBe(200)
+      expect(JSON.parse(completed.body)).toBe(true)
+    }),
+    { ...projectOptions, init: writeProviderAuthPlugin },
     30000,
   )
 

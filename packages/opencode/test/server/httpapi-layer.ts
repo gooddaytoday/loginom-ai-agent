@@ -2,6 +2,7 @@ import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { Config, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/unstable/http"
 import { layerWebSocketConstructorGlobal } from "effect/unstable/socket/Socket"
+import { disposeMiddleware } from "../../src/server/routes/instance/httpapi/lifecycle"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
 
 const servedRoutes: Layer.Layer<never, Config.ConfigError, HttpServer.HttpServer> = HttpRouter.serve(
@@ -9,6 +10,7 @@ const servedRoutes: Layer.Layer<never, Config.ConfigError, HttpServer.HttpServer
   {
     disableListenLog: true,
     disableLogger: true,
+    middleware: disposeMiddleware,
   },
 )
 

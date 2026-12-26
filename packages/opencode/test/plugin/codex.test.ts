@@ -170,35 +170,46 @@ describe("ChatGPT browser OAuth", () => {
     },
   )
 
-  test.each(["missing code", "cancel", "dispose", "token exchange"] as const)(
-    "releases the port after %s",
-    async (outcome) => {
-      const issuer = Bun.serve({
-        port: 0,
-        fetch: () => Response.json({ error: "invalid_grant" }, { status: 400 }),
-      })
-      const oauth = await browserOAuth({ issuer: issuer.url.origin })
-      try {
-        const attempt = await oauth.authorize()
-        const result = attempt.callback().catch((error: unknown) => error)
-        const expected = {
-          "missing code": "Missing authorization code",
-          cancel: "Login cancelled",
-          dispose: "Login cancelled",
-          "token exchange": "Token exchange failed: HTTP 400 (invalid_grant)",
-        }[outcome]
-        if (outcome === "missing code") await (await attempt.send({ state: attempt.state })).text()
-        if (outcome === "cancel") await (await attempt.cancel()).text()
-        if (outcome === "dispose") await oauth.dispose()
-        if (outcome === "token exchange") await (await attempt.send({ state: attempt.state, code: "test-code" })).text()
-        expect(await result).toEqual(new Error(expected))
-        await expectFreeOAuthPort(attempt.port)
-      } finally {
-        await oauth.dispose()
-        await issuer.stop(true)
-      }
-    },
-  )
+  test.each(["missing code", "cancel", "token exchange"] as const)("releases the port after %s", async (outcome) => {
+    const issuer = Bun.serve({
+      port: 0,
+      fetch: () => Response.json({ error: "invalid_grant" }, { status: 400 }),
+    })
+    const oauth = await browserOAuth({ issuer: issuer.url.origin })
+    try {
+      const attempt = await oauth.authorize()
+      const result = attempt.callback().catch((error: unknown) => error)
+      const expected = {
+        "missing code": "Missing authorization code",
+        cancel: "Login cancelled",
+        "token exchange": "Token exchange failed: HTTP 400 (invalid_grant)",
+      }[outcome]
+      if (outcome === "missing code") await (await attempt.send({ state: attempt.state })).text()
+      if (outcome === "cancel") await (await attempt.cancel()).text()
+      if (outcome === "token exchange") await (await attempt.send({ state: attempt.state, code: "test-code" })).text()
+      expect(await result).toEqual(new Error(expected))
+      await expectFreeOAuthPort(attempt.port)
+    } finally {
+      await oauth.dispose()
+      await issuer.stop(true)
+    }
+  })
+
+  test("instance disposal leaves active browser OAuth running", async () => {
+    const issuer = Bun.serve({ port: 0, fetch: () => Response.json(fakeTokens) })
+    const oauth = await browserOAuth({ issuer: issuer.url.origin })
+    try {
+      const attempt = await oauth.authorize()
+      await oauth.dispose()
+      const response = await attempt.send({ state: attempt.state, code: "test-code" })
+      expect(response.status).toBe(200)
+      await response.text()
+      await expect(attempt.callback()).resolves.toMatchObject({ type: "success", access: fakeTokens.access_token })
+      await expectFreeOAuthPort(attempt.port)
+    } finally {
+      await issuer.stop(true)
+    }
+  })
 
   test("can retry after an external listener releases the port", async () => {
     const occupied = await listenOnOAuthPort(0)

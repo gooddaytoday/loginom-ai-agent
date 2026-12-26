@@ -136,6 +136,14 @@ function lazyApi<T extends object>(implementation: Promise<T>, shape: T): T {
 function createV1Api(input: CompatibleInput): CompatibleApi {
   const directory = (location?: { directory?: string }) => location?.directory ?? input.directory
   const legacy = (location?: { directory?: string }) => input.legacy(directory(location))
+  const oauthAttemptHeader = "x-opencode-oauth-attempt"
+  const oauthCallback = (value: { integrationID: string; attemptID: string }) => {
+    const [method, attempt] = value.attemptID.slice(value.integrationID.length + 1).split(":")
+    return {
+      method: Number(method),
+      headers: attempt ? { [oauthAttemptHeader]: attempt } : undefined,
+    }
+  }
   const located = <T>(data: T, value?: { directory?: string }) => ({
     location: {
       directory: directory(value) ?? "",
@@ -427,9 +435,10 @@ function createV1Api(input: CompatibleInput): CompatibleApi {
             { throwOnError: true },
           )
           if (!result.data) throw new Error("Failed to start OAuth authorization")
+          const attempt = result.response?.headers.get(oauthAttemptHeader)
           return located(
             {
-              attemptID: `${value.integrationID}:${method}`,
+              attemptID: attempt ? `${value.integrationID}:${method}:${attempt}` : `${value.integrationID}:${method}`,
               url: result.data.url,
               instructions: result.data.instructions,
               mode: result.data.method,
@@ -439,19 +448,19 @@ function createV1Api(input: CompatibleInput): CompatibleApi {
           )
         },
         complete: async (value: Parameters<ServerApi["integration"]["oauth"]["complete"]>[0]) => {
-          const method = Number(value.attemptID.split(":").at(-1))
+          const { method, headers } = oauthCallback(value)
           await legacy(value.location).provider.oauth.callback(
             { providerID: value.integrationID, method, code: value.code },
-            { throwOnError: true },
+            { throwOnError: true, headers },
           )
           await legacy(value.location).instance.dispose()
           await input.legacy().instance.dispose()
         },
         status: async (value: Parameters<ServerApi["integration"]["oauth"]["status"]>[0]) => {
-          const method = Number(value.attemptID.split(":").at(-1))
+          const { method, headers } = oauthCallback(value)
           await legacy(value.location).provider.oauth.callback(
             { providerID: value.integrationID, method },
-            { throwOnError: true },
+            { throwOnError: true, headers },
           )
           await legacy(value.location).instance.dispose()
           await input.legacy().instance.dispose()
