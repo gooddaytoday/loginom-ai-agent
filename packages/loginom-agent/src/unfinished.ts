@@ -4,7 +4,7 @@
 // review card owes one thing more: what came of each finding.
 import type { SessionDomain } from "@opencode/plugin/promise/session"
 import { isRecord } from "@opencode/util/record"
-import { packageFixReportTool, tidySchemeFindingId, type PackageFixReport } from "./package-review-contract"
+import { isOffer, packageFixReportTool, type PackageFixReport } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
 import { facts, stepShown, type Attempt } from "./step-attempts"
 
@@ -34,8 +34,8 @@ const uncheckedRefusal = "Not accepted yet: "
  * Why a report may not leave edits unchecked yet. The check is mostly possible and only skipped, and otherwise the person
  * has to ask for it from the card. It is asked for once per turn, and not after the reminder about a missing report: a
  * second refusal could leave the card without any result. An edit sent back this way becomes `fixed` only by a step begun
- * after that, not by a new name for the same knowledge. Names of nodes are not sent back: Loginom's answer to the rename
- * is their proof, and nothing is run for a caption.
+ * after that, not by a new name for the same knowledge. Names of nodes and blocks are not sent back: Loginom's answer to
+ * the rename or the grouping is their proof, and nothing is run for the look of the diagram.
  */
 export function uncheckedReport(messages: Messages, report: PackageFixReport) {
   const refused = messages.findIndex((message) => message.type === "assistant" && message.content.some(refusedUnchecked))
@@ -63,7 +63,7 @@ export function uncheckedReport(messages: Messages, report: PackageFixReport) {
 }
 
 const needsCheck = (item: { status?: unknown; findingId?: unknown }) =>
-  item.status === "unchecked" && item.findingId !== tidySchemeFindingId
+  item.status === "unchecked" && !isOffer(item.findingId)
 
 function refusedUnchecked(part: { type: string }): part is Call & { state: Extract<Call["state"], { status: "error" }> } {
   const call = part as Call

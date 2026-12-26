@@ -8,6 +8,7 @@ import {
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import {
   askAgain,
+  blockList,
   buildReviewSubmission,
   chooseApproach,
   findReview,
@@ -351,8 +352,8 @@ const tidy = {
 const offered = { ...kinds, findings: [tidy, ...kinds.findings] } satisfies PackageReviewReport
 
 test("the offer to tidy the diagram is apart from the findings and waits for the person", () => {
-  expect(splitOffer(offered)).toEqual({ rest: kinds, offer: tidy })
-  expect(splitOffer(kinds)).toEqual({ rest: kinds, offer: undefined })
+  expect(splitOffer(offered)).toEqual({ rest: kinds, offer: [tidy] })
+  expect(splitOffer(kinds)).toEqual({ rest: kinds, offer: [] })
   expect(Object.keys(initialReviewSelectionState(offered).selected)).toEqual(["input", "period"])
   expect(reviewHeadline(splitOffer({ ...report, findings: [tidy] }).rest)).toEqual({ kind: "clean", priced: false })
   // A plan saved by an earlier version can hold only the person's own words, and no findings.
@@ -408,6 +409,89 @@ test("names that cannot be given are not offered again after every round", () =>
   }
   expect(left("failed")).toEqual(["period"])
   expect(left("unchecked")).toEqual(["period", "tidy-scheme"])
+})
+
+const blocks = {
+  id: "group-blocks",
+  category: "structure",
+  kind: "note",
+  group: "reading",
+  severity: "low",
+  title: "Собрать шаги в блоки",
+  evidence: "Подготовка продаж ← Город, область, Фильтр 1\nИтоги ← Узел14, Фильтр 1, Слияние 1",
+  nodes: [
+    { label: "Город, область", guid: "guid-2", module: "Продажи" }, { label: "Фильтр 1", guid: "guid-1", module: "Продажи" },
+    { label: "Узел14", guid: "guid-14" }, { label: "Фильтр 1", guid: "guid-3" }, { label: "Слияние 1", guid: "guid-4" },
+  ],
+  approaches: [{ id: "blocks", label: "Собрать шаги в блоки", description: "Каждый блок станет подмоделью с этим названием." }],
+} satisfies PackageReviewReport["findings"][number]
+// The report may hold them in any order and between the findings.
+const both = { ...kinds, findings: [blocks, ...kinds.findings, tidy] } satisfies PackageReviewReport
+const chosen = (state: ReturnType<typeof initialReviewSelectionState>) =>
+  chooseApproach(chooseApproach(state, blocks, "blocks"), tidy, "names")
+
+test("names and blocks are one offer, apart from the findings and their number", () => {
+  expect(splitOffer(both)).toEqual({ rest: kinds, offer: [tidy, blocks] })
+  expect(splitOffer({ ...report, findings: [blocks] })).toEqual({ rest: { ...report, findings: [] }, offer: [blocks] })
+  expect(reviewHeadline(splitOffer({ ...report, findings: [blocks, tidy] }).rest)).toEqual({ kind: "clean", priced: false })
+  expect(Object.keys(initialReviewSelectionState(both).selected)).toEqual(["input", "period"])
+  expect([["group-blocks"], ["tidy-scheme", "group-blocks"], ["group-blocks", "input"]].map(onlyOffer)).toEqual([true, true, false])
+  expect(blockList(blocks)).toEqual([
+    { name: "Подготовка продаж", steps: "Город, область, Фильтр 1" },
+    { name: "Итоги", steps: "Узел14, Фильтр 1, Слияние 1" },
+  ])
+})
+
+test("the plan has the names and then the blocks after the fixes, and the request tells which node goes where", () => {
+  const { plan, prompt, displayText } = buildReviewSubmission(both, "msg_review", chosen(initialReviewSelectionState(both)))
+  expect(plan.selected.map((item) => item.findingId)).toEqual(["input", "period", "tidy-scheme", "group-blocks"])
+  // An earlier version reads the same plan from the conversation.
+  expect(readPackageReviewPlan(plan)).toEqual(plan)
+  expect(prompt).toContain(
+    "4. Собрать шаги в блоки\n   findingId: group-blocks\n   Узлы: Продажи → Город, область (guid-2), Продажи → Фильтр 1 (guid-1), Узел14 (guid-14), Фильтр 1 (guid-3), Слияние 1 (guid-4).",
+  )
+  expect(prompt).toContain(
+    "   Блок ← его узлы, подряд из списка выше, подписи до переименования:\n   Подготовка продаж ← Город, область, Фильтр 1\n   Итоги ← Узел14, Фильтр 1, Слияние 1",
+  )
+  expect(prompt.match(/Было → станет/g)).toHaveLength(1)
+  expect(prompt).toContain("«Исправил N из 2, ваш пакет не тронут»")
+  expect(prompt).toContain("Ради названий узлов ничего не выполняй")
+  expect(prompt).toContain("Блоки собери последними")
+  // Gathering resets the calculation, so the rows of the report are read before it.
+  expect(prompt).toContain("после последней, но раньше сборки блоков")
+  expect(displayText).toBe("Внести выбранные улучшения (2) и навести порядок в схеме: Продажи.lgp")
+})
+
+test("a request with nothing but the offer counts no fixes and promises about the calculation only what holds", () => {
+  const start = initialReviewSelectionState()
+  const alone = buildReviewSubmission(both, "msg_review", chooseApproach(start, blocks, "blocks"))
+  expect(alone.plan.selected.map((item) => item.findingId)).toEqual(["group-blocks"])
+  expect(alone.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
+  for (const { prompt } of [alone, buildReviewSubmission(both, "msg_review", chosen(start))]) {
+    expect(prompt).not.toMatch(/Исправил N из|проверь результат каждого|Результат отчёта прочитай/)
+    // Gathering resets the calculation, and one harmless run at the end may be made.
+    expect(prompt).not.toContain("расчёт не запускал")
+    expect(prompt).toContain("«Навёл порядок в схеме, ваш пакет не тронут»")
+  }
+  expect(alone.prompt).not.toMatch(/Ради названий|Было → станет/)
+})
+
+test("each part of the offer has its own result and goes on by itself", () => {
+  const { plan } = buildReviewSubmission(both, "msg_review", chosen(initialReviewSelectionState(both)))
+  const names = { findingId: "tidy-scheme", status: "fixed" as const, text: "2 узла получили понятные названия", checkedBy: "op" }
+  const after = (status: "unchecked" | "failed", text: string) =>
+    reviewOutcome(reviewRounds([said("msg_review"), sent("fix_1", plan),
+      result("told", done, { ...half, status: "fixed", checkedBy: "op" }, names, { findingId: "group-blocks", status, text })], "msg_review"))
+  const broken = after("unchecked", "собрал 1 блок из 2, дальше связь с Loginom прервалась")
+  expect(broken).toMatchObject({ fixed: 2, total: 2 })
+  const again = buildReviewSubmission(both, "msg_review", retrySelectionState(both, broken), broken)
+  expect(again.plan.selected.map((item) => item.findingId)).toEqual(["group-blocks"])
+  expect(again.prompt).toContain("   В прошлый раз сделано не всё: собрал 1 блок из 2, дальше связь с Loginom прервалась")
+  // What Loginom refused once it refuses again: it is told and does not come back.
+  expect(retrySelectionState(both, after("failed", "на границе больше 4 портов")).selected).toEqual({})
+  // The copy is as good as it was: a missing block is no reason to hold it back.
+  const history = [said("msg_review"), sent("fix_1", plan), result("told", half, { findingId: "group-blocks", status: "unchecked", text: "собрал 1 блок из 2" })]
+  expect(uncheckedEdits(history, report.packagePath)).toEqual([decision.title])
 })
 
 test("the names that nodes got are taken from the steps, over all rounds, and not from the promise", () => {

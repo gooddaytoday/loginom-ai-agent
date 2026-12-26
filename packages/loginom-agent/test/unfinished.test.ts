@@ -104,6 +104,13 @@ test("a fix owes no report before its work, while it waits for the connection, i
   expect(owed(answer([apply(), says("Готово.")]), asked, answer([apply(), says("Готово.")]))).toBe(false)
 })
 
+test("blocks that broke off are not sent back for a check: it would run the requests and scripts before their nodes", () => {
+  const blocks = { findingId: "group-blocks", status: "unchecked" as const, text: "собрал 2 блока из 3, дальше связь с Loginom прервалась" }
+  expect(uncheckedReport([], { version: 1, items: [blocks] })).toBeUndefined()
+  const period = { findingId: "period", status: "unchecked" as const, text: "Итог не прочитан" }
+  expect(uncheckedReport([], { version: 1, items: [period, blocks] })).not.toContain("group-blocks")
+})
+
 test("names of nodes are never sent back for a check: nothing is run for them", () => {
   const names = { findingId: "tidy-scheme", checkedBy: "op-read" }
   const refused = { ...names, status: "fixed" as const, text: "13 узлов получили понятные названия, одному Loginom не дал сменить." }
