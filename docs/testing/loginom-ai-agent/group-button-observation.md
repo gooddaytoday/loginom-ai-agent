@@ -30,7 +30,7 @@ What it loses or hides, so the runtime refuses before the press
 
 References to a collapsed node, seen later the same day
 - «Узел-ссылка» and «Выполнение узла» outside keep the node they point at when it moves into a submodel, after «Развернуть» and in the saved
-  package. The reference gave its rows from the inside of the submodel.
+  package. The reference gave its rows from the inside of the submodel. A run of «Выполнение узла» was not seen: its own input was not connected.
 - Such a reference is a service link of the scenario: «ComponentOutputPort → NodeReference» or «DependentNodeOutputPort → BaseNode». The diagram has it
   among its links (ports of subtypes 8 and 7, whose parent has no GUID) only while the source is drawn in the same scenario.
 - A reference to a connection is another kind of node in the diagram, bg-vendor-icon-…connection; in a saved package both are the reference engine.
