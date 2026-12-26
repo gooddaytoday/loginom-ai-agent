@@ -265,7 +265,7 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
     } else {
       const properties = p.include_properties ? await inspectProperties() : null;
       const before = await open();
-      const blankCreate = action === 'create' && !p.settings && !p.auth && !p.connection_dialog;
+      const blankCreate = action === 'create' && !p.settings && !p.auth && secrets.password === undefined && !p.connection_dialog;
       const trial = action === 'read' || action === 'connect' || blankCreate ? before : await configure(before);
       if (action === 'read' && p.connection_dialog) dialogState = await editPath(p.connection_dialog);
       if (action === 'test' || verifiedConnect) tested = await runTest();

@@ -235,7 +235,7 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
     const form = el(wizard, F);
     navigate({ ParentNode: wizardNode }, { FModelNode: wizardNode.FConnectionNode });
     const values = { ...record.state };
-    if (!values.DatabasePath && !values.Login) {
+    if (record.appliedPassword === undefined && !values.DatabasePath && !values.Login) {
       hydrate = () => {
         values.Login = 'hydrated-default';
         values.Password = '********';
@@ -278,6 +278,7 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
       [['yes', 'Да', close], ['no', 'Нет']]));
     for (const [name, activate] of [['btnDone', false], ['btnExecute', true]]) {
       button(wizard, W + ';' + name, '', () => {
+        record.appliedPassword = values.Password;
         record.state = {
           ...values, fldLabel: values.fldLabel || vendor,
           Password: values.LoginPrompt || values.Password ? '********' : '',
@@ -376,6 +377,26 @@ test('create overwrites the delayed credentials and uses the current row on reop
   assert.equal(result.output.settings.character_set, 'WIN1251');
   assert.equal(f.records[1].state.Login, 'requested');
   assert.equal(f.records[1].state.Password, '');
+});
+
+test('create with only a password reference applies it and finishes the wizard', async t => {
+  const env = 'LOGINOM_DW_SECRET_TEST_FIXTURE';
+  const previous = process.env[env];
+  const sample = 'synthetic' + '-firebird';
+  process.env[env] = sample;
+  t.after(() => {
+    if (previous === undefined) delete process.env[env];
+    else process.env[env] = previous;
+  });
+
+  const f = warehouseFixture();
+  const outcome = await f.run('create', { auth: { password_ref: { env } } });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.auth.secret_applied, true);
+  assert.ok(f.clicks.some(tid => tid.endsWith(';btnDone')));
+  assert.equal(f.records[1].appliedPassword, sample);
+  assert.ok(!JSON.stringify(outcome).includes(sample));
+  assert.ok(!JSON.stringify(f.journal).includes(sample));
 });
 
 test('apply preserves an explicit port and cancel verifies the original settings', async () => {
