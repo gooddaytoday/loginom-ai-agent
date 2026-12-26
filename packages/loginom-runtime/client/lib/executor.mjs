@@ -3343,7 +3343,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const nodeTargetRecord=event=>onRecord({...event,action_key:'node.target.internal',action_revision:'1'});
   // A public tool that changes the graph by one target phase: a busy session refuses before any gesture, and the same
   // operation ID after an interruption reconciles and goes on.
-  const runTargetTool=async({id,request,actionKey,signal,refused})=>{
+  const runTargetTool=async({id,request,actionKey,signal,refused,blocks})=>{
     const known=operations.get(id),active=nodeJobs.active;
     const settled=(outcome,next)=>({operation_id:id,attempt:1,state:'settled',outcome:{...outcome,action_key:actionKey,...(next?{next_step:next}:{})}});
     if(nodeJobs.busy||sourceReads.busy||sourceReads.unsettled||delivery.busy||delivery.blocksMutations||running
@@ -3354,10 +3354,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           +'; this change is refused while it runs and was not attempted.'},
         next_step:{tool:'dock_node_wait',...(active?{arguments:{operation_id:active.operation_id}}:{}),
           instruction:'Do not retry while the operation runs. Report the refusal; ask again only if it is still wanted after it settles, with a NEW operation_id.'}}};
-    let outcome=await runtime.runNodeTarget(request,{operationId:id,signal,actionKey});
+    let outcome=await runtime.runNodeTarget(request,{operationId:id,signal,actionKey,blocks});
     const operation=operations.get(id);
     if(known&&outcome.status==='AMBIGUOUS'&&operation&&pending===operation&&!operation.targetPhase?.pending&&operation.cleanupConfirmed)
-      outcome=await runtime.runNodeTarget(request,{operationId:id,signal,resume:true,actionKey});
+      outcome=await runtime.runNodeTarget(request,{operationId:id,signal,resume:true,actionKey,blocks});
     return {settled,outcome,operation};
   };
   const targetAdapter=operation=>nodeTargetAdapterFactory({execute:async(code,options)=>{
@@ -3781,12 +3781,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const settleQuietStep=async(id,graph,signal,verifyWindow)=>{
     const operation=pending,state=operation?.nodeApply,node=state?.node;
     if(stoppedOperation()!==id||operation.retainedDraftChanged||operation.releaseRefused?.identityChanged)return false;
-    const file=isSaveAction(operation.action.action_key)||operation.action.capability==='artifact.upload';
+    const whole=isSaveAction(operation.action.action_key)||['artifact.upload','node.target.internal'].includes(operation.action.capability);
     const known=node&&state.pending&&!state.result&&graph.nodes.some(n=>n.ref.document_id===node.document_id
       &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id);
     // Stopped before its target was confirmed (a source check): there is no node to name yet, only what the graph shows.
     const early=!node&&!!state?.pending&&!state.result&&['source','workflow','target'].includes(state.pending.phase);
-    if(!file&&!known&&!early)return false;
+    if(!whole&&!known&&!early)return false;
     running=true;
     try{
       // A browser call that may still run keeps the page.
@@ -5604,7 +5604,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     verifyDeliveredArtifact:options=>runtime.verifyArtifact({...options,discover:true,compareExisting:true}),
     // Private entry point for the node.apply shell (03). No new public MCP
     // action: the graph phase shares this runtime's gate, IDs and journal.
-    async runNodeTarget(request,{operationId,signal,resume=false,actionKey='node.target.internal'}={}) {
+    async runNodeTarget(request,{operationId,signal,resume=false,actionKey='node.target.internal',blocks}={}) {
       signal?.throwIfAborted();checkId(operationId);validateNodeTargetRequest(request);
       if(running)throw new Error('Another Dock action is still running');
       const signature=fingerprint('node.target.internal',request);
@@ -5631,7 +5631,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         await remember(operation,resume?'node_target_resume_prepared':'prepared');signal?.throwIfAborted();
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
         operations.set(operation.id,operation);pending=operation;observations.clear();
-        const result=await prepareNodeTarget({request:operation.parameters,operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,signal,now});
+        const result=await prepareNodeTarget({request:operation.parameters,operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,signal,now,blocks});
         // A settled child receipt is needed even after cancellation. Never infer
         // cleanup from a model summary or release the gate on transport timeout.
         result.cleanup_complete=!operation.targetPhase?.pending || operation.targetPhase.pending.receipt?.cleanup_complete===true;
@@ -5675,16 +5675,22 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       signal?.throwIfAborted();checkId(args.operation_id);
       const request={document_id:args.document_id,workflow_ref:args.workflow_ref,target:{kind:'group',refs:args.nodes,label:args.label},inputs:[]};
       validateNodeTargetRequest(request);
-      const {outcome,settled}=await runTargetTool({id:args.operation_id,request,actionKey:'node.group',signal,refused:'Nothing was collapsed'});
+      // The submodels collapsed here before: their results are dropped too, and the last reply answers for all of them.
+      const blocks=[...operations.values()].filter(o=>o.action.action_key==='node.group'&&o.id!==args.operation_id&&o.parameters.document_id===args.document_id)
+        .flatMap(o=>o.targetPhase?.targetId??[]);
+      const {outcome,settled}=await runTargetTool({id:args.operation_id,request,actionKey:'node.group',signal,refused:'Nothing was collapsed',blocks});
       if(outcome.phase==='preconditions')return settled(outcome);
-      const {node,nodes,ports,recalculation,error}=outcome.output??{};
-      if(outcome.status==='SUCCEEDED')return settled({...outcome,output:{node:node.ref,package_saved:false,output:{status:'grouped',block:{label:node.label,nodes,ports,recalculation}},
-        warnings:['The nodes were moved, not rebuilt: their identifiers, their links to each other and every link to the rest of the scenario were checked. Loginom dropped the results of the submodel and of everything below it. The package is not saved: use package.save_checkpoint.']}},
+      const {node,nodes,ports,closed_outputs,recalculation,message,error}=outcome.output??{};
+      if(outcome.status==='SUCCEEDED')return settled({...outcome,output:{node:node.ref,package_saved:false,output:{status:'grouped',block:{label:node.label,nodes,ports,...(closed_outputs.length?{closed_outputs}:{}),recalculation}},
+        warnings:['The nodes were moved, not rebuilt: their identifiers, their links to each other and every link to the rest of the scenario were checked. Loginom dropped the results of the submodel and of everything below it. The package is not saved: use package.save_checkpoint.',
+          ...(message?['Loginom showed a message: '+message]:[]),
+          ...(closed_outputs.length?['These outputs had no consumer and can only be opened inside the submodel: '+closed_outputs.map(o=>'«'+o.label+'», output '+o.output).join(', ')+'.']:[])]}},
         {instruction:'If more blocks are to be collapsed, do that first. '+(recalculation.allowed
           ?'Then calculate once: dock_node_apply with finish:"execute" and unchanged settings on each node of output.block.recalculation.results of the last block, and compare the rows with those read before.'
           :'Do not calculate it again on your own: that would also run '+recalculation.because.map(n=>'«'+n.label+'»').join(', ')+'. Tell the user that the results will be calculated at the next run.')});
       return settled({...outcome,output:{node:null,package_saved:false,warnings:outcome.status==='NOT_APPLIED'?['Nothing was collapsed: '+String(error??'precondition refused')]:[]}},
-        outcome.status==='NOT_APPLIED'?{tool:'dock_node_group',instruction:'Nothing was collapsed. Correct the choice of nodes as the reason says and ask once more with a NEW operation_id. If it is refused again, leave these nodes as they are and name the reason to the user.'}
+        outcome.status==='NOT_APPLIED'&&!/^Graph gesture refused before effect|^Loginom did not collapse/.test(String(error))?{tool:'dock_node_group',instruction:'Nothing was collapsed. Correct the choice of nodes as the reason says and ask once more with a NEW operation_id. If it is refused again, leave these nodes as they are and name the reason to the user.'}
+          :outcome.status==='NOT_APPLIED'?{tool:'dock_node_group',instruction:'Nothing was collapsed, and the choice of nodes is not the reason. Ask once more with a NEW operation_id. If it is refused again, leave these nodes as they are and name the reason to the user.'}
           :outcome.status==='FAILED'?{tool:'dock_workspace_observe',instruction:'The scenario has changed, but not as asked: read the reason, observe the graph and repair what it names. Do not collapse these nodes again. If it cannot be repaired, tell the user; an agent copy can be opened again from its last save.'}
           :{tool:'dock_node_group',instruction:'The collapse is unresolved. Repeat dock_node_group with the SAME operation_id and arguments to reconcile; never start a new one for these nodes.'});
     },

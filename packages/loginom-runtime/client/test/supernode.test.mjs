@@ -131,6 +131,7 @@ test('unknown placeholders refuse and additional native sockets are read, not hi
 for(const [name,ports,parameters,ok] of [
  ['three ports without names are read back when nobody edits them',[tablePort(0,'Вход'),tablePort(1,'Выход 1'),tablePort(1,'Выход 2')],{},true],
  ['a source inside the submodel leaves no input',[emptyGroup(0),tablePort(1,'Выход')],{},true],
+ ['two named outputs and no input are not an input and an output',[emptyGroup(0),tablePort(1,'Продажи','Sales'),tablePort(1,'Цены','Prices')],{},true],
  ['a submodel without outputs is refused',[tablePort(0,'Вход'),emptyGroup(1)],{},false],
  ['another boundary is never drawn over these ports',[tablePort(0,'Вход'),tablePort(1,'Выход 1'),tablePort(1,'Выход 2')],{boundary},false],
 ])test('configuring a ready submodel: '+name,async()=>{

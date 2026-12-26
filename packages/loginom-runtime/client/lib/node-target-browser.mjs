@@ -506,7 +506,17 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     }
     remaining();held=true;effectPossible=true;
     try{remaining();await page.mouse.down();for(let step=1;step<=24;step++){remaining();await ensureContext();await page.mouse.move(from.x+(to.x-from.x)*step/24,from.y+(to.y-from.y)*step/24);}}finally{await page.mouse.up();held=false;}};
+  // Loginom reports trouble with a collapse in a message box that has only «ОК» and covers the whole window.
+  const closeMessage=async(budget=remaining)=>{
+    collapseMessage=(await questionLocator().textContent({timeout:budget()})).trim().replace(/\s+/g,' ').slice(0,400);
+    const ok=find(await questionPrefix()+';tlb;ok'),end=Date.now()+Math.min(3000,budget());
+    for(;;){try{await point(ok);break;}catch(error){if(Date.now()>=end)throw error;await page.waitForTimeout(80);}}
+    await ok.click({timeout:budget()});
+    while(await questionLocator().count()){if(Date.now()>=end)throw Error('Loginom message box did not close');await page.waitForTimeout(80);}
+  };
   try {
+    // It can open after the collapse was already settled.
+    if(task.effect.parameters.after_collapse&&await questionLocator().count()===1)await closeMessage();
     const before=await read(page,task);
     guardGraph(task.effect.before,before,'Graph changed before gesture',{allowOutputBoundaryRelayout:false});
     if(!before.interaction_ready)throw Error('Graph interaction is not ready');
@@ -917,11 +927,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       // Loginom draws the submodel first, removes the nodes next and shows its message box last, up to a second later.
       let seen;
       await wait('nodes_collapsed',async()=>{
-        const message=questionLocator();
-        if(await message.count()===1){
-          collapseMessage=(await message.textContent()).trim().replace(/\s+/g,' ').slice(0,400);
-          const ok=find(await questionPrefix()+';tlb;ok');await point(ok);await ok.click({timeout:remaining()});seen=undefined;return false;
-        }
+        if(await questionLocator().count()===1){await closeMessage();seen=undefined;return false;}
         let graph;try{graph=await read(page,task);}catch{seen=undefined;return false;}
         const state=graph.interaction_ready&&!graph.nodes.some(n=>ids.includes(n.ref.node_id))?JSON.stringify(graph):undefined;
         if(state===undefined||state!==seen?.state){seen={state,at:Date.now()};return false;}
@@ -992,7 +998,11 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
   finally{try{if(held){await page.mouse.up();held=false;}if(transient==='delete'){const open=await questionLocator().count()===1?await questionPrefix():null,cancel=find((open??'msgbox')+';tlb;no');if(open&&await cancel.isVisible())await cancel.click({timeout:3000});}else if(transient){
     if(outcome.error_code==='NODE_GRAPH_CONFLICT')throw Error('Transient UI ownership is unconfirmed after a graph conflict');
     await page.keyboard.press('Escape');
-  }transient=false;outcome.cleanup_complete=true;}catch(error){outcome={...outcome,status:'AMBIGUOUS',cleanup_complete:false,cleanup_error:String(error.message)};}}
+  }
+  if(task.effect.kind==='group_nodes'&&effectPossible&&await questionLocator().count()===1){
+    const end=Date.now()+4000;await closeMessage(()=>Math.max(1,end-Date.now()));
+  }
+  transient=false;outcome.cleanup_complete=true;}catch(error){outcome={...outcome,status:'AMBIGUOUS',cleanup_complete:false,cleanup_error:String(error.message)};}}
   if(dropBinding)await dropBinding.dispose().catch(()=>{});
   if(paletteScroll)outcome.palette_scroll=paletteScroll;
   if(placementNavigation)outcome.placement_navigation=placementNavigation;
@@ -1383,6 +1393,8 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       }
     },
     observe:observeGraph,
+    // Native port GUIDs at both ends of every drawn link, or null when one of them is not bound.
+    observeNativeLinks:async(value,deadline)=>(await call(readCode(task({request:value,read_only:true,include_native_links:true})),deadline)).native_links??null,
     noteSchemaSettingsChange(node,deadline){
       const event={kind:'settings',documentId:node.document_id,nodeId:node.node_id,origin,build};
       return call(`async page=>page.evaluate(${schemaRowCountEvent.toString()},${JSON.stringify(event)})`,deadline).catch(()=>false);

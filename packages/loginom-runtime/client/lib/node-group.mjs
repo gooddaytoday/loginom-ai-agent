@@ -1,4 +1,5 @@
 import {isOrderLink} from './foreign-links.mjs';
+import {NODE_TYPES} from './node-contracts.mjs';
 import {exportType,isConnection,sideEffects,typeOfVendor} from './node-read-exports.mjs';
 
 // Loginom's own «Свернуть узлы в подмодель» moves finished nodes into one submodel and draws its ports itself. Two kinds of
@@ -8,6 +9,7 @@ import {exportType,isConnection,sideEffects,typeOfVendor} from './node-read-expo
 // The reader of a submodel's wizard takes no more (supernode-context.mjs).
 export const GROUP_PORTS=8;
 const bodies=/^control\.|^bg-vendor-icon-(modelgeneric|loop|referencenode|execnode)$/;
+const pointer=/^bg-vendor-icon-(referencenode|execnode)$/;
 const caption=node=>'«'+String(node.label).slice(0,100)+'»';
 const captions=nodes=>nodes.slice(0,8).map(caption).join(', ')+(nodes.length>8?' and '+(nodes.length-8)+' more':'');
 const portNames=/\|(Output_[^;|]+)\|.*\|(Input_[^;|]+)$/;
@@ -37,6 +39,8 @@ export function planNodeGroup(graph,ids,label) {
  const busy=nodes.filter(node=>node.locked);
  if(busy.length)refuse(captions(busy)+' is locked or executing. Wait until it is idle.');
  takeOut(nodes.filter(node=>node.type==='variables.user'),'Loginom gives the submodel a variables input by itself.');
+ const pointers=graph.nodes.filter(node=>pointer.test(node.type)&&!inside.has(node.ref.node_id));
+ if(pointers.length)refuse(captions(pointers)+' refers to another node of this scenario, and which one could not be read, so the reference might be lost. Leave the nodes as they are.');
  takeOut(nodes.filter(node=>bodies.test(node.type)),'a submodel, a loop, a condition or a node that refers to another one cannot be put into a submodel here.');
  takeOut(nodes.filter(node=>exportType(node.type)),'an export, a program or an SQL script stays visible in the scenario.');
  if(graph.nodes.some(node=>!inside.has(node.ref.node_id)&&node.label===label))
@@ -87,7 +91,10 @@ export function compareNodeGroup(effect,after) {
  const added=after.nodes.filter(node=>!before.nodes.some(old=>old.ref.node_id===node.ref.node_id));
  if(added.length!==1||added[0].type!=='control.supernode'||after.nodes.some(node=>inside.has(node.ref.node_id)))return null;
  const block=added[0].ref.node_id,plan=planNodeGroup(before,ids),edges=dataEdges(after);
- const touches=id=>e=>e.source===id||e.target===id,rest=graph=>graph.nodes.filter(node=>!inside.has(node.ref.node_id)&&node.ref.node_id!==block).map(({dom_epoch,...node})=>node);
+ const touches=id=>e=>e.source===id||e.target===id,consumers=new Set(plan.outputs.flatMap(p=>p.targets.map(end=>end.target)));
+ // A node outside may finish running meanwhile, and a consumer without a name of its own is named anew by its new link.
+ const rest=graph=>graph.nodes.filter(node=>!inside.has(node.ref.node_id)&&node.ref.node_id!==block)
+  .map(({dom_epoch,locked,label,...node})=>({...node,...(consumers.has(node.ref.node_id)?{}:{label})}));
  const lost=[],used=[],port=(direction,wanted,find)=>{
   const found=wanted.targets.map(end=>edges.filter(e=>find(e,end)));
   wanted.targets.forEach((end,i)=>{if(found[i].length!==1)lost.push({source:wanted.source,target:end.target});});
@@ -113,13 +120,19 @@ export function verifyNodeGroup(effect,after) {
  return proof?.intact?proof:null;
 }
 
-/** What Loginom keeps inside the new submodel against what was drawn before; null when everything is in its place. */
-export function nodeGroupProblem(effect,proof,reading) {
+/**
+ * What Loginom keeps inside the new submodel against what was drawn before; null when everything is in its place. `native`
+ * holds the ports of the links before the press: with them the exact ports are compared, not only the nodes.
+ */
+export function nodeGroupProblem(effect,proof,reading,native) {
  const ids=effect.parameters.refs.map(ref=>ref.node_id),service=/^IBGModel(Input|Output|Variables)Component/;
  const own=reading.nodes.filter(node=>!service.test(node.vendor)),guid=kind=>reading.nodes.find(node=>node.vendor.startsWith('IBGModel'+kind+'Component'))?.guid;
  if(!same([...ids].sort(),own.map(node=>node.guid).sort()))return 'the nodes inside the submodel are not the chosen ones';
  const pairs=list=>sorted(list.map(({source,target})=>[source,target]));
  const links=reading.links.map(([source,output,target,input])=>({source,output,target,input})),inside=new Set(ids);
+ const within=e=>inside.has(e.source)&&inside.has(e.target),ends=(list,node,port)=>sorted(list.map(e=>[e[node],e[port]]));
+ // An execution order is drawn between ports that the diagram does not number, so it is compared by its nodes above.
+ if(native&&!native.filter(within).every(e=>links.some(l=>same(l,e))))return 'a link inside the submodel leads to another port';
  if(!same(pairs(proof.inner),pairs(links.filter(e=>inside.has(e.source)&&inside.has(e.target)))))return 'a link between the nodes inside the submodel is missing or new';
  for(const [ports,direction,boundary] of [[proof.inputs,'input',guid('Input')],[proof.outputs,'output',guid('Output')]])for(const p of ports){
   const outer=reading.ports.filter(port=>port.direction===direction&&port.kind===p.kind)[p.port];
@@ -127,6 +140,11 @@ export function nodeGroupProblem(effect,proof,reading) {
   const wanted=direction==='input'?p.targets.map(end=>end.target):[p.source];
   if(!outer||!same(sorted(wanted),sorted(found.map(e=>direction==='input'?e.target:e.source))))
    return direction+' '+p.port+' of the submodel does not lead to '+(direction==='input'?'the nodes it fed':'the node it came from');
+  if(!native)continue;
+  const before=direction==='input'?Object.values(Object.groupBy(native.filter(e=>e.source===p.source&&inside.has(e.target)),e=>e.output)).map(group=>ends(group,'target','input'))
+   :native.filter(e=>e.source===p.source&&!inside.has(e.target)).map(e=>ends([e],'source','output'));
+  const now=direction==='input'?ends(found,'target','input'):ends(found,'source','output');
+  if(!before.some(list=>same(list,now)))return direction+' '+p.port+' of the submodel leads to another port';
  }
  return null;
 }
@@ -137,18 +155,23 @@ const lines=(graph,proof)=>{
   ...proof.outputs.map(p=>({direction:'output',port:p.port,kind:p.kind,from:{...node(p.source),output:p.output},to:p.targets.map(end=>({...node(end.target),input:end.input}))}))];
 };
 /** The receipt of a collapse: what is inside and where each port leads. */
-export const describeNodeGroup=(before,refs,proof)=>({nodes:refs.map(ref=>{const n=before.nodes.find(n=>n.ref.node_id===ref.node_id);return {node_id:ref.node_id,type:n.type,label:n.label};}),
+export const describeNodeGroup=(before,refs,proof)=>({
+ // «Не соответствуют условию» of a filter is nearly always free and says nothing new.
+ closed_outputs:refs.flatMap(ref=>{const n=before.nodes.find(n=>n.ref.node_id===ref.node_id);return n.type==='transform.filter_data'?[]
+  :n.outputs.filter(output=>!before.links.some(e=>e.source===ref.node_id&&e.output===output)).map(output=>({node_id:ref.node_id,label:n.label,output}));}),
+ nodes:refs.map(ref=>{const n=before.nodes.find(n=>n.ref.node_id===ref.node_id);return {node_id:ref.node_id,type:n.type,label:n.label};}),
  ports:lines(before,proof)});
 
 /**
  * Loginom drops the results of the collapsed nodes and of everything below. Calculating them again also runs whatever stands
  * before them and has no result now, and nobody is asked about a query or a program. So the results to calculate are named
- * only when nothing of that reaches outside the scenario.
+ * only when nothing of that reaches outside the scenario. An export, or a node this runtime cannot run, is represented by the
+ * node before it. `blocks` are all submodels collapsed in this scenario so far.
  */
-export function nodeGroupRecalculation(graph,block,reading) {
+export function nodeGroupRecalculation(graph,blocks,reading) {
  const known=new Map(graph.nodes.map(node=>[node.ref.node_id,node])),data=dataEdges(graph),edges=[...data,...foreignEdges(graph)];
- const done=new Set(reading.computed),visible=id=>!exportType(known.get(id).type);
- const finals=[...reach(data,[block],'source','target')].filter(id=>visible(id)&&data.every(e=>e.source!==id||!visible(e.target)));
+ const done=new Set(reading.computed),visible=id=>!!NODE_TYPES[known.get(id).type]&&!exportType(known.get(id).type);
+ const finals=[...reach(data,blocks.filter(id=>known.has(id)),'source','target')].filter(id=>!done.has(id)&&visible(id)&&data.every(e=>e.source!==id||!visible(e.target)));
  const outward=[...reach(edges,finals,'target','source')].filter(id=>{
   const {type}=known.get(id);
   if(done.has(id)||isConnection(type))return false;

@@ -9,6 +9,7 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {nodeApiTools,dispatchNodeApi} from '../lib/node-api.mjs';
 import {userNodeTool,createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
+import {createStepRetry} from '../lib/step-retry.mjs';
 
 const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const ref=node_id=>({document_id:'doc',workflow_id:'wf',node_id});
@@ -29,14 +30,14 @@ const chain=()=>({complete:true,interaction_ready:true,document_id:'doc',workflo
  variable_links:[{source:'vars',output:4,target:'sum',input:0,kind:'variables',source_port_guid:'v4',target_port_guid:'sv'}]});
 
 // What Loginom does: one port for each outer source and for each inner output that somebody takes.
-function collapse(graph,ids,caption='Подмодель') {
+function collapse(graph,ids,caption='Подмодель',block='block') {
  const {inputs,outputs}=planNodeGroup(graph,ids),inside=id=>ids.includes(id),outer=e=>!inside(e.source)&&!inside(e.target),next=copy(graph);
- next.nodes=[...next.nodes.filter(n=>!inside(n.ref.node_id)),{ref:ref('block'),type:'control.supernode',label:caption,position:{x:400,y:96},inputs:inputs.filter(p=>p.kind==='table').map((_,i)=>i),
+ next.nodes=[...next.nodes.filter(n=>!inside(n.ref.node_id)),{ref:ref(block),type:'control.supernode',label:caption,position:{x:400,y:96},inputs:inputs.filter(p=>p.kind==='table').map((_,i)=>i),
   outputs:outputs.map((_,i)=>i),locked:false,dom_epoch:99,other_ports:[]}];
  const place=(list,kind)=>list.filter(p=>p.kind===kind);
- next.links=[...next.links.filter(outer),...place(inputs,'table').map((p,i)=>({source:p.source,output:p.output,target:'block',input:i})),
-  ...outputs.flatMap((p,i)=>p.targets.map(end=>({source:'block',output:i,...end})))];
- next.variable_links=[...next.variable_links.filter(outer),...place(inputs,'variables').map((p,i)=>({source:p.source,output:p.output,target:'block',input:i,kind:'variables',source_port_guid:'v4',target_port_guid:'bv'+i}))];
+ next.links=[...next.links.filter(outer),...place(inputs,'table').map((p,i)=>({source:p.source,output:p.output,target:block,input:i})),
+  ...outputs.flatMap((p,i)=>p.targets.map(end=>({source:block,output:i,...end})))];
+ next.variable_links=[...next.variable_links.filter(outer),...place(inputs,'variables').map((p,i)=>({source:p.source,output:p.output,target:block,input:i,kind:'variables',source_port_guid:'v4',target_port_guid:'bv'+i}))];
  if(next.foreign_links.length){const kept=next.foreign_links.flatMap((_,i)=>outer(next.foreign_link_ends[i])?[i]:[]);
   next.foreign_link_ends=kept.map(i=>next.foreign_link_ends[i]);next.foreign_links=kept.map(i=>next.foreign_links[i]);if(!kept.length)delete next.foreign_link_ends;}
  return next;
@@ -52,16 +53,16 @@ function inside(graph,ids) {
 }
 const request=(ids,caption='Расчёт сумм')=>({document_id:'doc',workflow_ref:workflow,target:{kind:'group',refs:ids.map(ref),label:caption},inputs:[]});
 
-function fixture(ids=['filter','sum'],{change=()=>{},press,reading,rename}={}) {
- let graph=chain(),pressed=ids;change(graph);
+function fixture(ids=['filter','sum'],{change=()=>{},press,reading,rename,native}={}) {
+ let graph=chain(),pressed=ids,at;change(graph);
  const calls=[],receipts=new Map(),before=copy(graph);
  const adapter={observe:async()=>copy(graph),preflight:async()=>assert.fail('collapsing has no create preflight'),positionMatches:()=>assert.fail('collapsing never matches positions'),
   reconcile:async effect=>{const receipt=receipts.get(effect.id);return {completed:!!receipt,verified:['SUCCEEDED','AMBIGUOUS'].includes(receipt?.status),cleanup_complete:receipt?.cleanup_complete===true,receipt};},
-  readNodeGroup:async id=>{calls.push('read');assert.equal(id,'block');return reading?reading():inside(before,pressed);},
+  readNodeGroup:async()=>{calls.push('read');return reading?reading():inside(at,pressed);},observeNativeLinks:async()=>native?.(graph)??null,
   mutate:async effect=>{
    calls.push(effect.kind);
    if(effect.kind==='rename'){if(rename)return rename(effect);graph.nodes.find(n=>n.ref.node_id===effect.parameters.ref.node_id).label=effect.parameters.label;}
-   else{pressed=effect.parameters.refs.map(r=>r.node_id);graph=press?press(graph):collapse(graph,pressed);}
+   else{pressed=effect.parameters.refs.map(r=>r.node_id);at=graph;graph=press?press(graph):collapse(graph,pressed);}
    const receipt={status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};receipts.set(effect.id,receipt);return receipt;
   }};
  const operation={id:'group',deadline:Date.now()+10000},record=async e=>e;
@@ -110,6 +111,7 @@ for(const [name,ids,change,pattern,caption] of [
  ['another submodel',['sum','sub'],g=>add(g,'sub','control.supernode','Блок',[['sum','sub'],['sub','total']]),/Leave «Блок» out/],
  ['a loop',['sum','loop'],g=>add(g,'loop','bg-vendor-icon-loop','Цикл',[['sum','loop'],['loop','total']]),/Leave «Цикл» out/],
  ['a reference node',['sum','link'],g=>add(g,'link','bg-vendor-icon-referencenode','Узел-ссылка',[['sum','link'],['link','total']]),/Leave «Узел-ссылка» out/],
+ ['a node outside that points at another one',['filter','sum'],g=>add(g,'link','bg-vendor-icon-execnode','Выполнение узла'),/«Выполнение узла» refers to another node.*reference might be lost/],
  ['a busy node',['filter','sum'],g=>{g.nodes[1].locked=true;},/«Отбор» is locked or executing/],
  ['an absent node',['filter','gone'],()=>{},/not in the open scenario: gone/],
  ['a graph that is not ready',['filter','sum'],g=>{g.interaction_ready=false;},/not ready/],
@@ -143,7 +145,7 @@ for(const [name,spoil] of Object.entries({
  'a lost link elsewhere':g=>{g.links=g.links.filter(e=>e.target!=='file');},
  'a moved node':g=>{g.nodes[0].position.x+=8;},
  'two outer sources on one port':g=>{g.links.push({source:'total',output:0,target:'block',input:0});},
- 'another caption':g=>{g.nodes[0].label='Другое';},
+ 'another caption':g=>{g.nodes.find(n=>n.ref.node_id==='sales').label='Другое';},
  'another canvas':g=>{g.dom_epoch++;},
 }))test('the proof does not accept '+name,()=>{
  const before=chain(),after=collapse(before,['filter','sum']),effect={kind:'group_nodes',parameters:{refs:[ref('filter'),ref('sum')]},before};
@@ -167,6 +169,13 @@ test('a different inside of the submodel is a failure, not a success',async()=>{
  }
 });
 
+test('a link that comes back on another port of the same node is noticed',async()=>{
+ const links=g=>g.links.map(e=>({source:e.source,output:'o'+e.output,target:e.target,input:'i'+e.input})),ids=['filter','sum'];
+ const seen=(f,swap)=>{const r=inside(f.before,ids);r.links=r.links.map(([s,o,t,i])=>[s,s==='in'?o:'o0',t,t==='out'?i:'i0']);swap?.(r);return r;};
+ for(const [swap,status] of [[undefined,'SUCCEEDED'],[r=>{r.links[0][3]='i1';},'FAILED'],[r=>{r.links.find(l=>l[2]==='out')[1]='o1';},'FAILED'],[r=>{r.links.find(l=>l[0]==='in'&&l[2]==='filter')[3]='i1';},'FAILED']]){
+  const f=fixture(ids,{change:g=>{g.variable_links=[];},native:links,reading:()=>seen(f,swap)}),result=await f.run();assert.equal(result.status,status,result.error);if(swap)assert.match(result.error,/another port/);
+ }
+});
 test('a name that Loginom does not take leaves a finished submodel and says how to name it',async()=>{
  const f=fixture(['filter','sum'],{rename:async()=>({status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:'Target is covered'})}),result=await f.run();
  assert.equal(result.status,'FAILED');assert.equal(result.pending,null);assert.match(result.error,/still called «Подмодель».*Target is covered.*dock_node_apply with target.label «Расчёт сумм»/);
@@ -180,9 +189,32 @@ test('an interrupted collapse is finished under the same operation without a sec
  const seen=await f.inspect();assert.equal(seen.status,'AMBIGUOUS');assert.equal(seen.cleanup_complete,true);
  const done=await f.run();assert.equal(done.status,'SUCCEEDED',done.error);assert.equal(done.node.label,'Расчёт сумм');assert.deepEqual(f.calls,['group_nodes','read','rename']);
 });
+test('a node that finishes running or a join that renames itself meanwhile is not a failure',async()=>{
+ const f=fixture(['filter','sum'],{change:g=>{g.nodes.find(n=>n.ref.node_id==='sales').locked=true;},press:g=>{const next=collapse(g,['filter','sum']);
+  next.nodes.find(n=>n.ref.node_id==='sales').locked=false;next.nodes.find(n=>n.ref.node_id==='total').label='Левое';return next;}}),result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',result.error);
+});
+test('a repaint between the interruption and the repeat does not hold the operation',async()=>{
+ const f=fixture(),mutate=f.adapter.mutate;f.adapter.mutate=async effect=>{await mutate(effect);f.adapter.mutate=mutate;throw Error('connection closed');};
+ await f.run();assert.equal((await f.inspect()).status,'AMBIGUOUS');for(const n of f.graph.nodes)n.dom_epoch+=100;
+ assert.equal((await f.inspect()).cleanup_complete,true);assert.equal((await f.run()).status,'SUCCEEDED');
+});
+test('a lost link is named also when the reply of the press was lost',async()=>{
+ const f=fixture(['filter','sum'],{press:g=>{const next=collapse(g,['filter','sum']);next.links=next.links.filter(e=>e.target!=='groups');return next;}}),mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{await mutate(effect);const receipt={status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,error:'Node target cancelled'};f.receipts.set(effect.id,receipt);return receipt;};
+ const result=await f.run();assert.equal(result.status,'FAILED',JSON.stringify(result));assert.match(result.error,/«Сумма» → «Группы»/);assert.equal(result.pending,null);
+});
 test('a failed reading of the inside is repeated under the same operation',async()=>{
  let broken=true;const f=fixture(['filter','sum'],{reading:()=>{if(broken){broken=false;throw Error('Submodel read lost its owner');}return inside(f.before,['filter','sum']);}});
  assert.equal((await f.run()).status,'AMBIGUOUS');const done=await f.run();assert.equal(done.status,'SUCCEEDED',done.error);assert.deepEqual(f.calls,['group_nodes','read','read','rename']);
+});
+test('a stop right after the press is not taken for a press without effect, and nothing is pressed twice',async()=>{
+ const f=fixture();let late;f.adapter.mutate=async effect=>{f.calls.push(effect.kind);late=()=>{f.graph=collapse(f.graph,['filter','sum']);};const receipt={status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,error:'Node target cancelled'};f.receipts.set(effect.id,receipt);return receipt;};
+ assert.equal((await f.run()).pending,'group:graph:0');assert.equal((await f.inspect()).pending,'group:graph:0');late();assert.equal((await f.inspect()).pending,null);assert.deepEqual(f.calls,['group_nodes']);
+});
+test('a press that proved to do nothing is never repeated under the same operation',async()=>{
+ const f=fixture();f.adapter.mutate=async effect=>{f.calls.push(effect.kind);f.receipts.set(effect.id,{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,error:'Readiness timeout: nodes_collapsed'});throw Error('connection closed');};
+ assert.equal((await f.run()).status,'AMBIGUOUS');await f.inspect();const result=await f.run();assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));assert.match(result.error,/did not collapse the nodes/);assert.deepEqual(f.calls,['group_nodes']);
 });
 test('a press without any effect is a refusal once the whole graph is the same',async()=>{
  const f=fixture();f.adapter.mutate=async effect=>{f.calls.push(effect.kind);return {status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,error:'Readiness timeout: nodes_collapsed'};};
@@ -192,7 +224,7 @@ test('a press without any effect is a refusal once the whole graph is the same',
 test('calculating again is offered only when nothing on the way reaches outside',()=>{
  const reading=(computed,bodies={block:['IBGCalcDataComponentVendor']})=>({computed,bodies}),ids=['filter','sum'];
  const after=change=>{const g=chain();change?.(g);return collapse(g,ids);};
- const look=(change,computed,bodies)=>{const r=nodeGroupRecalculation(after(change),'block',reading(computed,bodies));return r.allowed?r.results.map(n=>n.node_id).sort():r.because.map(n=>n.node_id);};
+ const look=(change,computed,bodies)=>{const r=nodeGroupRecalculation(after(change),['block'],reading(computed,bodies));return r.allowed?r.results.map(n=>n.node_id).sort():r.because.map(n=>n.node_id);};
  // The last node before the export gives the rows; the export itself is not run.
  assert.deepEqual(look(null,['sales','vars']),['groups','total']);
  const type=(id,value)=>g=>{g.nodes.find(n=>n.ref.node_id===id).type=value;};
@@ -201,7 +233,10 @@ test('calculating again is offered only when nothing on the way reaches outside'
  assert.deepEqual(look(type('sales','imports.database'),['sales']),['groups','total'],'a source that has its result is not run');
  assert.deepEqual(look(null,['sales'],{block:['IBGPythonComponentVendor']}),['block']);
  assert.deepEqual(look(null,['sales'],{}),['block'],'an unread submodel may hold anything');
- assert.deepEqual(look(type('groups','bg-vendor-icon-loop'),['sales']),['groups']);
+ assert.deepEqual(look(type('groups','control.loop'),['sales']),['groups']);
+ // This runtime cannot run a forecast itself: it is not named, and the node before it is named only when nothing else runs it.
+ assert.deepEqual(look(type('total','bg-vendor-icon-forecast'),['sales','vars']),['groups']);
+ assert.deepEqual(look(g=>{type('total','bg-vendor-icon-forecast')(g);type('groups','bg-vendor-icon-forecast')(g);},['sales','vars']),['block']);
 });
 
 test('the request binds two to fifty nodes of this workflow and a plain name',()=>{
@@ -212,7 +247,7 @@ test('the request binds two to fifty nodes of this workflow and a plain name',()
 });
 
 // The native gesture: exactly these nodes selected, Loginom's own button or the same command in the toolbar menu.
-function page({hidden=false,qtip='Свернуть узлы в подмодель',disabled=false,covered=false,selects=true,message,edges=0,dead=false}={}) {
+function page({hidden=false,late=false,stuck=false,flaky=0,qtip='Свернуть узлы в подмодель',disabled=false,covered=false,selects=true,message,edges=0,dead=false}={}) {
  let graph=chain(),selection=[],menu=false,box=false,drawing=0;const clicks=[];
  const press=what=>{clicks.push(what);if(!dead){drawing=1;if(message)box=true;}};
  const value={graph:()=>{if(box)throw Error('Graph is blocked');if(drawing&&drawing++<3){const g=copy(graph);g.nodes.push({...copy(g.nodes[0]),ref:ref('block'),type:'control.supernode'});return g;}
@@ -228,7 +263,7 @@ function page({hidden=false,qtip='Свернуть узлы в подмодел�
    const element={getAttribute:()=>qtip,matches:()=>disabled};
    const own={filter:()=>own,locator:child=>value.locator(child),count:async()=>question||ok?Number(box):item?Number(menu):1,isVisible:async()=>button?!hidden:question||ok?box:true,isEnabled:async()=>true,
     getAttribute:async()=>'msgbox;cnt;cnt;cmp',textContent:async()=>message,waitFor:async()=>{if(item&&!menu)throw Error('menu closed');},
-    evaluate:async fn=>{if(fn.toString().includes('data-qtip')||item)return fn(element);if(covered)throw Error('Target is covered');return {x:10,y:10};},
+    evaluate:async fn=>{if(fn.toString().includes('data-qtip')||item)return fn(element);if(covered||ok&&(stuck||flaky-->0))throw Error('Target is covered');return {x:10,y:10};},
     click:async()=>{if(ok){box=false;clicks.push('ok');}else if(more){menu=true;clicks.push('more');}else press(item?'menu':'button');}};
    return own;
   },
@@ -245,6 +280,12 @@ for(const [name,options,clicks] of [['the button',{},['button']],['the toolbar m
  const {receipt,clicks:pressed,before}=await gesture(options);
  assert.equal(receipt.status,'SUCCEEDED',receipt.error);assert.equal(receipt.cleanup_complete,true);assert.deepEqual(pressed,clicks);
  assert.ok(verifyNodeTargetEffect({kind:'group_nodes',parameters:{refs:[ref('filter'),ref('sum')]},before},receipt.after));
+});
+test('a message box that cannot be closed is not called clean',async()=>{
+ const {receipt}=await gesture({message:'В процессе обработки возникли исключения',stuck:true},5000);assert.equal(receipt.cleanup_complete,false);
+});
+test('a message button that is covered for a moment is waited for',async()=>{
+ const {receipt,clicks}=await gesture({message:'В процессе обработки возникли исключения',flaky:2});assert.equal(receipt.status,'SUCCEEDED',receipt.error);assert.deepEqual(clicks,['button','ok']);
 });
 test('the message box of Loginom is read and closed',async()=>{
  const {receipt,clicks}=await gesture({message:'В процессе обработки возникли исключения'});
@@ -275,6 +316,18 @@ test('dock_node_group answers with the submodel, its ports and what to calculate
  assert.deepEqual(told.output.block.recalculation.results.map(n=>n.label).sort(),['Группы','Итог']);assert.match(told.next_step.instruction,/calculate once.*finish:"execute"/);assert.match(told.limitations[0],/package.save_checkpoint/);
  assert.equal((await dispatchNodeApi(f.runtime,'dock_node_group',args)).outcome.status,'SUCCEEDED');assert.deepEqual(f.calls,['group_nodes','read','rename']);
 });
+test('the last block names the results of every block collapsed in this scenario',async()=>{
+ const f=runtime(['filter','sum'],{change:g=>{for(const [i,id] of ['k0','k1','k2','k3'].entries())g.nodes.push({ref:ref(id),type:i?'transform.calculator':'imports.text',label:id.toUpperCase(),position:{x:96+160*i,y:500},inputs:i?[0]:[],outputs:[0],locked:false,dom_epoch:60+i,other_ports:[]});
+  g.links.push(...[['k0','k1'],['k1','k2'],['k2','k3']].map(([source,target])=>({source,output:0,target,input:0})));},press:g=>collapse(g,f.now,'Подмодель',f.now[0]==='k1'?'first':'block'),reading:()=>({...inside(f.was,f.now),computed:['sales','vars','k0'],
+  bodies:{first:['IBGCalcDataComponentVendor'],block:['IBGCalcDataComponentVendor']}})});
+ const press=async(id,nodes,label)=>{f.was=copy(f.graph);f.now=nodes;return reply(await dispatchNodeApi(f.runtime,'dock_node_group',{...args,operation_id:id,nodes:nodes.map(ref),label}));};
+ assert.deepEqual((await press('one',['k1','k2'],'Клиенты')).output.block.recalculation.results.map(n=>n.label),['K3']);
+ const last=await press('two',['filter','sum'],'Расчёт сумм');assert.equal(last.status,'SUCCEEDED',JSON.stringify(last));assert.deepEqual(last.output.block.recalculation.results.map(n=>n.label).sort(),['K3','Группы','Итог']);
+});
+test('dock_node_group names an output that nobody took and that has no port now',async()=>{
+ const f=runtime(['filter','sum'],{change:g=>{const n=g.nodes.find(n=>n.ref.node_id==='sum');n.outputs=[0,1];n.type='research.quality';g.nodes.find(n=>n.ref.node_id==='filter').outputs=[0,1];}}),told=reply(await dispatchNodeApi(f.runtime,'dock_node_group',args));
+ assert.deepEqual(told.output.block.closed_outputs,[{node_id:'sum',label:'Сумма',output:1}]);
+});
 test('dock_node_group says why it does not offer to calculate again',async()=>{
  const f=runtime(['filter','sum'],{change:g=>{g.nodes.find(n=>n.ref.node_id==='groups').type='integration.rest_request';}}),told=reply(await dispatchNodeApi(f.runtime,'dock_node_group',args));
  assert.equal(told.output.block.recalculation.allowed,false);assert.match(told.next_step.instruction,/Do not calculate it again on your own: that would also run «Группы»/);
@@ -294,6 +347,24 @@ test('the same operation finishes an interrupted collapse through the public too
  const f=runtime(),mutate=f.adapter.mutate;f.adapter.mutate=async effect=>{await mutate(effect);f.adapter.mutate=mutate;throw Error('connection closed');};
  const first=reply(await dispatchNodeApi(f.runtime,'dock_node_group',args));assert.equal(first.status,'AMBIGUOUS');assert.match(first.next_step.instruction,/SAME operation_id/);
  const done=reply(await dispatchNodeApi(f.runtime,'dock_node_group',args));assert.equal(done.status,'SUCCEEDED',JSON.stringify(done));assert.deepEqual(f.calls,['group_nodes','read','rename']);
+});
+for(const stop of ['reading','press'])test('the application lets the same operation finish after an interruption: '+stop,async()=>{
+ // Every call of the application passes the guard of interrupted steps; it used to refuse the very repeat the reply asks for.
+ const f=runtime(),state=()=>({status:'READY',document_id:'doc',workflow_ref:workflow,graph:copy(f.graph)});
+ const guard=createStepRetry({workspace:()=>({document_id:'doc',workflow_ref:workflow}),observe:async()=>state(),receipt:id=>f.runtime.stepReceipt(id),busy:()=>false,unsettled:()=>f.runtime.hasUnsettledWork(),confirmedSave:()=>null,label:()=>'шаг'});
+ const call=async(name,input)=>{const admitted=guard.admit(name,input);if(admitted?.blocked)return {blocked:admitted.blocked};const answer=nodeResultReply(await dispatchNodeApi(f.runtime,name,input),{userProfile:true,tool:name});await guard.finish(name,input,answer,admitted?.step);return answer.structuredContent;};
+ if(stop==='press'){const mutate=f.adapter.mutate;f.adapter.mutate=async effect=>{await mutate(effect);f.adapter.mutate=mutate;throw Error('connection closed');};}
+ else{const read=f.adapter.readNodeGroup;f.adapter.readNodeGroup=async()=>{f.adapter.readNodeGroup=read;throw Error('Submodel read lost its owner');};}
+ assert.equal((await call('dock_node_group',args)).status,'AMBIGUOUS');
+ assert.ok((await call('dock_node_group',{...args,operation_id:'other'})).blocked,'another change still waits');
+ assert.equal((await call('dock_node_group',args)).status,'SUCCEEDED');assert.equal(f.calls.filter(c=>c==='group_nodes').length,1);
+ assert.equal(guard.admit('dock_node_group',{...args,operation_id:'other'})?.blocked,undefined);
+});
+test('an interrupted collapse that cannot be finished is released once the window is quiet',async()=>{
+ const f=runtime(['filter','sum'],{reading:()=>{throw Error('Submodel read lost its owner');}});
+ assert.equal((await dispatchNodeApi(f.runtime,'dock_node_group',args)).outcome.status,'AMBIGUOUS');assert.equal(f.runtime.stoppedOperation(),'group-1');
+ assert.equal(await f.runtime.settleQuietStep('group-1',copy(f.graph),AbortSignal.timeout(5000),async()=>true),true);
+ assert.equal(f.runtime.stoppedOperation()||undefined,undefined);assert.equal(f.runtime.stepReceipt('group-1').status,'FAILED');assert.match(f.runtime.stepReceipt('group-1').error.message,/do only what is missing/);
 });
 test('dock_node_group is a compact model tool whose workflow is expanded by the bridge',()=>{
  const tool=userNodeTool(nodeApiTools.find(t=>t.name==='dock_node_group'));

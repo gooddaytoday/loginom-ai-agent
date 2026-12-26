@@ -118,7 +118,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(blocked&&isEditedDraft?.(blocked.id))refuseDraft(blocked);
     if(name==='dock_node_resume'&&original?.retainedDraftChanged)
       return {blocked:facts(original),retainedDraftChanged:true};
-    if(blocked){
+    // These two reconcile an interruption by the same call, as their replies say; nothing is pressed twice.
+    if(blocked&&!(id===blocked.id&&name===blocked.name&&['dock_node_delete','dock_node_group'].includes(name))){
       const proof=blocked.continuation;
       if(name!=='dock_node_resume'||args?.operation_id!==blocked.id||!proof||now()>=proof.expiresAt
         ||receipt(blocked.id)!==proof.receipt||!sameScope(blocked.scope,workspace()))

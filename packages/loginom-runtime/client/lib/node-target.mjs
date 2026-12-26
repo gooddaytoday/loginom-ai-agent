@@ -76,8 +76,10 @@ export function unchangedLinkAttempt(effect,receipt,before,after){
   ||!before||!sameDomainGraph(before,after))return null;
  return {...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'};
 }
-// The press did nothing: Loginom collapses in half a second, and the gesture has waited for it in vain.
-const unansweredCollapse=(effect,receipt)=>effect?.kind==='group_nodes'&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true;
+// The press did nothing: Loginom collapses in half a second, and the gesture waited for it to the end. A gesture that was
+// stopped earlier proves nothing yet.
+const unansweredCollapse=(effect,receipt)=>effect?.kind==='group_nodes'&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true
+  &&String(receipt.error).startsWith('Readiness timeout: nodes_collapsed');
 const unchangedAttempt=(effect,receipt,before,after)=>unchangedLinkAttempt(effect,receipt,before,after)
   ??(unansweredCollapse(effect,receipt)&&after?.complete===true&&after.interaction_ready===true&&before&&sameDomainGraph(before,after)
     ?{...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'}:null);
@@ -304,13 +306,14 @@ async function settleGroupFailure({operation,state,graph,record,node_id,error}){
   return true;
 }
 async function settleGroupMismatch({operation,state,effect,receipt,graph,record}){
-  if(effect.kind!=='group_nodes'||receipt?.status!=='SUCCEEDED'||receipt.cleanup_complete!==true)return false;
+  if(effect.kind!=='group_nodes'||!['SUCCEEDED','AMBIGUOUS'].includes(receipt?.status)||receipt.cleanup_complete!==true)return false;
   const found=compareNodeGroup(effect,graph);
   if(!found||found.intact)return false;
   const label=id=>'«'+(effect.before.nodes.find(n=>n.ref.node_id===id)?.label??id)+'»';
   return settleGroupFailure({operation,state,graph,record,node_id:found.node_id,error:'Loginom collapsed the nodes, but '
     +(found.lost.length?'lost the links '+found.lost.map(e=>label(e.source)+' → '+label(e.target)).join(', '):'changed something else in the scenario')
-    +(receipt.message?'. Loginom said: '+receipt.message:'')+'. The new submodel '+found.node_id+' stays in the scenario; the press is not repeated and «Развернуть» would not bring the links back'});
+    +(receipt.message?'. Loginom said: '+receipt.message:'')+'. The new submodel '+found.node_id+' stays in the scenario; the press is not repeated'
+    +(found.lost.length?' and «Развернуть» would not bring the links back':'')});
 }
 
 function rememberCreatedTarget(state,proof){
@@ -337,7 +340,7 @@ async function reconcileTargetEffect(adapter,effect,graph,deadline,signal){
 // Internal graph phase of node.apply. The enclosing runtime owns the gate and
 // operation ID; adapters invoke fixed local primitives, never dock_action_run.
 // Effects are committed one at a time. A possible effect never retries a gesture.
-export async function prepareNodeTarget({ request, operation, adapter, record, signal, now = Date.now, beforeTarget }) {
+export async function prepareNodeTarget({ request, operation, adapter, record, signal, now = Date.now, beforeTarget, blocks = [] }) {
   validateNodeTargetRequest(request);
   const addOnly=operation.parameters?.mode===NODE_ADD_ONLY_MODE;
   if(request.target.type==='variables.column_union'&&request.target.kind==='new'&&request.target.label===undefined){
@@ -579,29 +582,32 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     }
     if(request.target.kind==='group'){
       const {refs,label}=request.target;
+      if(state.refusals?.some(r=>r.kind==='group_nodes'))throw Error('Loginom did not collapse the nodes. Nothing was changed.');
       if(!state.baseline){
         if(!graph.interaction_ready)throw Error('Graph is not ready for collapsing nodes. Nothing was changed.');
         planNodeGroup(graph,refs.map(ref=>ref.node_id),label);
+        state.native_links=await adapter.observeNativeLinks(request,operation.deadline)??null;
         state.baseline=structuredClone(graph);await commit();
       }
       if(!state.receipts.some(r=>r.kind==='group_nodes'))graph=await change('group_nodes',{refs});
       const effect={kind:'group_nodes',parameters:{refs},before:state.baseline},proof=verifyNodeGroup(effect,graph);
       if(!proof)throw Error('Graph effect needs reconciliation');
       state.targetId=proof.node_id;
-      const reading=await adapter.readNodeGroup(proof.node_id,operation.deadline,signal),problem=nodeGroupProblem(effect,proof,reading);
+      const reading=await adapter.readNodeGroup(proof.node_id,operation.deadline,signal),problem=nodeGroupProblem(effect,proof,reading,state.native_links);
       const fail=async error=>{await settleGroupFailure({operation,state,graph,record,node_id:proof.node_id,error});return structuredClone(state.result);};
       if(problem)return await fail('Loginom collapsed the nodes, but '+problem+'. The new submodel '+proof.node_id+' stays in the scenario; the press is not repeated');
       if(node(graph,proof.node_id).label!==label){
-        try{graph=await change('rename',{ref:node(graph,proof.node_id).ref,label});}
+        try{graph=await change('rename',{ref:node(graph,proof.node_id).ref,label,after_collapse:true});}
         catch(error){
           if(state.pending||!String(error.message).startsWith('Graph gesture refused before effect'))throw error;
           return await fail('The nodes are collapsed into the submodel '+proof.node_id+', but it is still called «'+node(graph,proof.node_id).label+'»: '+error.message.split('\n')[0]
             +'. Name it by dock_node_apply with target.label «'+label+'»');
         }
       }
+      const message=state.receipts.map(r=>(r.receipt?.receipt??r.receipt)?.message).filter(Boolean).join(' ')||undefined;
       state.completed=true;state.final_graph=structuredClone(graph);
       state.result={status:'SUCCEEDED',phase:'target_grouped',node:node(graph,proof.node_id),...describeNodeGroup(state.baseline,refs,proof),
-        recalculation:nodeGroupRecalculation(graph,proof.node_id,reading),
+        recalculation:nodeGroupRecalculation(graph,[proof.node_id,...blocks],reading),...(message?{message}:{}),
         effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false};
       await commit();return structuredClone(state.result);
     }
@@ -950,7 +956,8 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
     }
   }else{
     const checkpoint=state.completed?state.final_graph:(state.last_graph??state.baseline);
-    const matches=checkpoint&&(state.graph_conflict_reconciled?sameDomainGraph(checkpoint,graph):same(checkpoint,graph));
+    // Loginom redraws the nodes around a new submodel; that is not an edit.
+    const matches=checkpoint&&(state.graph_conflict_reconciled||request.target.kind==='group'?sameDomainGraph(checkpoint,graph):same(checkpoint,graph));
     if(!matches){
       if(!graphConflict||!checkpoint||!canKeepCreatedTarget(request,state,checkpoint,graph))
         throw Error('Partial node target graph changed');
