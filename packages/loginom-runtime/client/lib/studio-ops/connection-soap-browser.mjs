@@ -4,7 +4,8 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
   const settings = p.settings ?? {};
   const patch = action === 'create' && settings.title !== undefined && settings.label_mode === undefined
     ? { ...settings, label_mode: 'custom' } : settings;
-  const localWsdl = ['create', 'update'].includes(action) && patch.wsdl_source?.startsWith('/');
+  const applying = action === 'create' || action === 'update';
+  const localWsdl = patch.wsdl_source?.startsWith('/');
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   let browser, initial, target, result, failure, row, effect = false, clean = false, restoring = false;
   let closeSent = false, closeAnswered = false, resultAnswered = false, deactivationAnswered = false;
@@ -190,7 +191,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     for (const [name, value] of Object.entries(patch)) {
       if (!await send('matches', [name, value])) throw Error('SOAP_EDIT_UNAVAILABLE');
     }
-    const trial = await snapshot(localWsdl ? 'deferAutoTitle' : undefined);
+    const trial = await snapshot(applying && localWsdl ? 'deferAutoTitle' : undefined);
     if ((auth.wsdl_auth && auth.wsdl_auth.version !== trial.version[1]) ||
         (auth.client_auth && auth.client_auth.version !== trial.version[2])) throw Error('SOAP_EDIT_UNAVAILABLE');
     return trial;
@@ -280,7 +281,6 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
       return;
     }
     const trial = await configure();
-    const applying = action === 'create' || action === 'update';
     if (applying) {
       const empty = trial.output.settings.wsdl_source === '';
       if (empty && p.accept_empty !== true) throw Error('SOAP_EMPTY_SOURCE');
@@ -297,7 +297,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     if (!applying) await close();
     if ((await current()).status === 'on') throw Error('SOAP_UNCONFIRMED');
     await open();
-    const verified = await snapshot(localWsdl ? 'verifyAutoTitle' : undefined);
+    const verified = await snapshot(applying && localWsdl ? 'verifyAutoTitle' : undefined);
     if (!same(verified.version, (applying ? trial : before).version)) throw Error('SOAP_UNCONFIRMED');
     await close();
     result = verified.output;

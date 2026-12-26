@@ -190,6 +190,31 @@ test('updates an automatic SOAP label on reopen after selecting an absolute File
   assert.deepEqual(f.saves, []);
 });
 
+for (const action of ['cancel', 'test']) {
+  test(`${action} discards a local WSDL trial with a deferred automatic SOAP label`, async () => {
+    const previousWsdl = 'https://example.invalid/previous.wsdl';
+    const title = 'SOAP: ' + previousWsdl;
+    const f = soapFixture({ existingSettings: { wsdl_source: previousWsdl, title, label_mode: true } });
+    const before = structuredClone(f.stored());
+    const wsdl_source = '/test-user/trial.wsdl';
+    const result = await f.run(action, {
+      settings: { wsdl_source }, ...(action === 'test' ? { scope: 'wizard' } : {}),
+    });
+
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    if (action === 'test') {
+      assert.equal(result.output.test_passed, true);
+      assert.equal(result.output.tested_settings.wsdl_source, wsdl_source);
+    }
+    assert.deepEqual(f.testedSources, action === 'test' ? [wsdl_source] : []);
+    assert.partialDeepStrictEqual(result.output.settings, { wsdl_source: previousWsdl, label_mode: 'auto', title });
+    assert.deepEqual(f.stored(), before);
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(f.doneClicks, []);
+    assert.deepEqual(f.saves, []);
+  });
+}
+
 test('creates with a custom title even when it equals the current automatic title', async () => {
   for (const title of ['My SOAP service', 'SOAP-сервис']) {
     const f = soapFixture({ empty: true });
@@ -413,6 +438,7 @@ function soapFixture({
   f.secretReads = 0;
   f.saves = [];
   f.doneClicks = [];
+  f.testedSources = [];
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   globals.URL = URL;
@@ -583,6 +609,10 @@ function soapFixture({
     });
     control(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
       message('Вы действительно хотите закрыть мастер настройки?', [['yes', 'Да', close]]);
+    });
+    control(wizard, inner + 'btnSourceTest', 'Тестировать', () => {
+      f.testedSources.push(draft.wsdl_source);
+      message('Тестирование соединения прошло успешно', [['ok', 'OK']], false, 'Loginom 7.4.2');
     });
     control(wizard, inner + 'btnReserveTest', 'Тестировать', () => message(
       'HTTP 500 ' + draft.reserve_source, [['ok', 'OK']], true,
