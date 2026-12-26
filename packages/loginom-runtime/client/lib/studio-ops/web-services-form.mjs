@@ -180,13 +180,31 @@ export async function webServicesForm(ctx) {
 
 export async function webServicesNavigate(ctx) {
   const {navigation, request, ui, entry, withMenu, find, clear, click, wait, native, visible, point,
-    registry, selected, matches, root, record, cell, named, activeView, activeCard, rememberTab, pathOf} = ctx;
+    registry, selected, matches, root, record, cell, named, activeView, activeCard, rememberTab, pathOf, fail} = ctx;
   const file = request.file_name;
   if (navigation === 'show_in_published') {
     const source = await entry(file);
-    const button = find('PackagesListForm;btnShowInPublished', source.root);
-    if (button) click(button);
-    else await withMenu(source.row, menu => click(ui.inside(menu, 'mn;btnShowInPublished'), {menu}));
+    const available = el => visible(el) && native(el)?.isDisabled?.() !== true && ui.hitPoint(el) && el;
+    const toolbar = () => available(find('PackagesListForm;btnShowInPublished', source.root));
+    const label = 'available Show in Published control';
+    try {
+      const target = await wait(() => clear() && (toolbar() || (ui.hitPoint(source.row) && source.row)), label);
+      if (target !== source.row) click(target);
+      else {
+        const usedMenu = await withMenu(source.row, async menu => {
+          const item = await wait(() => clear({menu}) &&
+            (available(ui.inside(menu, 'mn;btnShowInPublished')) || toolbar()), label);
+          if (!menu.contains(item)) return false;
+          click(item, {menu});
+          return true;
+        });
+        if (!usedMenu) click(await wait(() => clear() && toolbar(), label));
+      }
+    } catch (error) {
+      if (error.message === `Timed out waiting for ${label}` ||
+          error.message === 'Timed out waiting for publication context menu') fail('PUBLICATION_CONTROL_UNAVAILABLE');
+      throw error;
+    }
     await wait(() => {
       const current = clear() && registry();
       const hits = current && matches(current.roots, file);
@@ -207,7 +225,21 @@ export async function webServicesNavigate(ctx) {
     point(cell(record));
     record.expand();
   }
-  await withMenu(await wait(() => cell(item), 'publication path cell'), menu => {
+  const pathCell = await wait(() => {
+    if (navigation !== 'open_node') return cell(item);
+    if (!clear() || record.isExpanded() !== true) return null;
+    const el = cell(item);
+    if (!visible(el)) return null;
+    const bounds = find('trpPublishedPackagesList;tree', activeView())?.getBoundingClientRect();
+    const {x, y, width, height} = el.getBoundingClientRect();
+    if (bounds && (x < bounds.x || y < bounds.y ||
+        x + width > bounds.x + bounds.width || y + height > bounds.y + bounds.height)) {
+      el.scrollIntoView?.({block: 'nearest'});
+    }
+    const ready = cell(item);
+    return ui.hitPoint(ready) && ready;
+  }, 'publication path cell');
+  await withMenu(pathCell, menu => {
     const current = registry();
     ui.need(current?.roots.includes(record) && record.data.IsFileAccess === true &&
       pathOf(record.data.FileName) === root.file_name && selected(current, record),

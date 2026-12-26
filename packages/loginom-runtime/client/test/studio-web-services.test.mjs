@@ -292,7 +292,8 @@ for (const delay of [0, 300]) {
 }
 
 function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false,
-  published = data, namespaceMode = 'package', otherPublications = [], parentMask = false, overlay, title} = {}) {
+  published = data, namespaceMode = 'package', otherPublications = [], parentMask = false, maskReleaseMs = 0,
+  overlay, title} = {}) {
   const f = registryFixture(editing || duplicatePath ? [published, ...otherPublications] : [], packagePath);
   const actions = (root, adding, fileFromList, close) => {
     const prefix = root.getAttribute('data-tid') + ';';
@@ -368,7 +369,9 @@ function formFixture({editing = false, packagePath = file, warning = false, refu
     actions(form, adding, fileFromList, () => {
       form.remove();
       backdrop?.remove();
-      opener.classList.remove('bg-mask-message');
+      const releaseMask = () => opener.classList.remove('bg-mask-message');
+      if (maskReleaseMs) setTimeout(releaseMask, maskReleaseMs);
+      else releaseMask();
     });
     if (overlay === 'foreign dialog') f.addElement(f.document.body, 'div', {className: 'x-window'});
     if (overlay === 'loading mask') f.addElement(form, 'div', {className: 'x-mask x-mask-msg'});
@@ -585,7 +588,8 @@ function enablePackagesList(f, action, onClick, {keepNavigator = false} = {}) {
   const packagesTid = 'MF;TF-3;PackagesListForm';
   const root = f.addElement(main, 'div', {tid: packagesTid});
   const packages = {Controller: {FController: {FView: {el: {dom: root}}}}};
-  const packageRecord = {data: {Path: f.pkg.PackageFileName ?? '', PackageNode: f.pkg}};
+  const packageRecord = {data: {Path: f.pkg.PackageFileName ?? '', PackageNode: f.pkg,
+    Published: action === 'btnShowInPublished'}};
   const row = f.addElement(root, 'div');
   let selection = [];
   f.addElement(root, 'div', {tid: packagesTid + ';grdPackagesList', ext: {
@@ -593,7 +597,7 @@ function enablePackagesList(f, action, onClick, {keepNavigator = false} = {}) {
     getSelectionModel: () => ({select: record => { selection = [record]; }, getSelection: () => selection}),
     getView: () => ({getNode: () => row}),
   }});
-  f.button(root, packagesTid + ';' + action, () => {
+  const button = f.button(root, packagesTid + ';' + action, () => {
     assert.equal(f.workspace.getActiveTab(), packages);
     assert.deepEqual(selection, [packageRecord]);
     f.events.push(action);
@@ -624,6 +628,7 @@ function enablePackagesList(f, action, onClick, {keepNavigator = false} = {}) {
       if (!keepNavigator) closeNavigator();
     }, {text: 'Пакеты'});
   });
+  return {row, button};
 }
 
 for (const packagePath of [file, null]) {
@@ -644,7 +649,21 @@ for (const packagePath of [file, null]) {
   });
 }
 
-function navigationFixture() {
+test('cancel_form waits for the Packages mask to clear before reopening the registry', async () => {
+  const f = formFixture({parentMask: true, maskReleaseMs: 80});
+  enablePackagesList(f, 'btnPublish', f.openFromPackages);
+  const result = await run(f, 'cancel_form', {package_source: 'packages_list', form: 'add', file_name: file});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.cancelled, true);
+  assert.equal(result.output.empty, true);
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.events, ['open Navigator', 'Пакеты', 'btnPublish', 'close']);
+  assert.deepEqual(f.workspace.items.items, [f.card]);
+  assert.equal(f.workspace.getActiveTab(), f.card);
+});
+
+function navigationFixture({showInMenuAfterMs} = {}) {
   const f = registryFixture();
   const [record] = f.roots;
   const [method] = record.childNodes;
@@ -665,14 +684,19 @@ function navigationFixture() {
     getStore: () => ({isLoading: () => false}), getNode: () => fileRow,
     getSelectionModel: () => ({getSelection: () => [{data: {FilePath: file}}]}),
   }});
-  const actions = (el, items) => {
+  const actions = (el, items, revealAfterMs) => {
     el.dispatchEvent = event => {
       assert.equal(event.type, 'contextmenu');
       f.events.push(el.getAttribute('data-tid'));
       const menu = f.addElement(f.document.body, 'div', {tid: 'mn', className: 'x-menu',
         ext: {$className: 'Ext.menu.Menu', hide: () => menu.remove()}});
       for (const [name, onClick] of Object.entries(items)) {
-        f.button(menu, 'mn;' + name, () => { menu.remove(); onClick(); }, {ext: {disabled: false}});
+        const item = f.button(menu, 'mn;' + name, () => { menu.remove(); onClick(); }, {ext: {disabled: false}});
+        if (revealAfterMs !== undefined) {
+          const rect = item.rect;
+          item.rect = {x: 0, y: 0, width: 0, height: 0};
+          if (revealAfterMs !== null) setTimeout(() => { item.rect = rect; }, revealAfterMs);
+        }
       }
     };
   };
@@ -695,10 +719,17 @@ function navigationFixture() {
       to(editorCard);
     },
   });
-  enablePackagesList(f, 'btnShowInPublished', () => {
+  const showPublication = () => {
     to(f.reg);
     f.selection.select(record);
-  });
+  };
+  const {row, button} = enablePackagesList(f, 'btnShowInPublished', showPublication);
+  if (showInMenuAfterMs !== undefined) {
+    button.rect = {x: 0, y: 0, width: 0, height: 0};
+    row.rect = {x: 324, y: 128, width: 200, height: 25};
+    row.setAttribute('data-tid', 'packages-row');
+    actions(row, {btnShowInPublished: showPublication}, showInMenuAfterMs);
+  }
   return f;
 }
 
@@ -728,6 +759,58 @@ test('each navigation command proves its exact destination and restores the work
     }
     if (navigation === 'reveal_in_explorer') assert.deepEqual(f.workspace.items.items, [f.card]);
   }
+});
+
+test('show_in_published waits for a usable publication control', async t => {
+  const options = {file_name: file, navigation: 'show_in_published'};
+  for (const [label, delay] of [['both controls hidden', null], ['menu item appears later', 160]]) {
+    await t.test(label, async () => {
+      const f = navigationFixture({showInMenuAfterMs: delay});
+      const result = await run(f, 'navigate', options);
+      assert.equal(result.status, delay === null ? 'NOT_APPLIED' : 'SUCCEEDED', JSON.stringify(result));
+      if (delay === null) {
+        assert.equal(result.error.code, 'PUBLICATION_CONTROL_UNAVAILABLE');
+        assert.equal(result.effect_possible, false);
+      } else {
+        assert.deepEqual(result.output.destination, {kind: 'show_in_published', file_name: file});
+      }
+      assert.equal(result.cleanup_complete, true);
+      assert.deepEqual(f.events, ['open Navigator', 'Пакеты', 'packages-row']);
+      assert.deepEqual(f.workspace.items.items, [f.card]);
+      assert.equal(f.workspace.getActiveTab(), f.card);
+    });
+  }
+});
+
+test('open_node waits for expansion and scrolls the method path cell into reach', async () => {
+  const f = navigationFixture();
+  const [record] = f.roots;
+  const [method] = record.childNodes;
+  const label = f.rows.get(method).children[0];
+  const [tree] = f.root.querySelectorAll(`[data-tid="${tid};trpPublishedPackagesList;tree"]`);
+  tree.rect = {x: 324, y: 128, width: 700, height: 200};
+  label.rect = {x: 523, y: 360, width: 198, height: 23};
+  record.expand = () => setTimeout(() => { record.expanded = true; }, 80);
+  let painted = false;
+  label.scrollIntoView = options => {
+    assert.equal(record.isExpanded(), true);
+    assert.equal(options.block, 'nearest');
+    f.events.push('scroll method path');
+    label.rect.y = 300;
+    setTimeout(() => { painted = true; }, 80);
+  };
+  const hit = f.document.elementFromPoint.bind(f.document);
+  f.document.elementFromPoint = (x, y) => {
+    const {x: left, y: top, width, height} = label.rect;
+    if (!painted && x === left + width / 2 && y === top + height / 2) return tree;
+    return hit(x, y);
+  };
+  const result = await run(f, 'navigate', {file_name: file, navigation: 'open_node', global_node_id: 'node-1'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.destination, {kind: 'open_node', file_name: file, global_node_id: 'node-1'});
+  assert.deepEqual(f.events, ['scroll method path', 'colLabel_Root>0>0']);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.workspace.getActiveTab(), f.card);
 });
 
 test('rejects implicit finish confirmation and does not navigate to an inaccessible file', async () => {

@@ -120,6 +120,7 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
     };
     const read = () => wait(() => clear() && registry(), 'loaded publication tree');
     const initial = async () => {
+      await wait(() => registry() || (clear() && !disabled(toolbar) && toolbar), 'Web Services toolbar');
       if (!registry()) click(toolbar);
       const state = await read();
       rememberTab(listForm);
@@ -380,7 +381,7 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       } else {
         const root = publication(record);
         const destination = await navigate({navigation, ui, request, entry, withMenu, find, clear, click, wait, native, point,
-          visible, registry, selected, matches, root, record, cell, named, activeView, activeCard, rememberTab, pathOf});
+          visible, registry, selected, matches, root, record, cell, named, activeView, activeCard, rememberTab, pathOf, fail});
         output.destination = destination;
       }
     }
