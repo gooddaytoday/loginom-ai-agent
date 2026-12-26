@@ -1408,6 +1408,7 @@ export default {
   "packageReview.fixToo": "Fix this too",
   "packageReview.cannot": "I will not fix this myself",
   "packageReview.fixedSome": "Fixed {{count}} of {{total}}",
+  "packageReview.fixedUnchecked": "Fixed {{count}} of {{total}}, {{unchecked}} more not checked",
   "packageReview.fixedNone": "Nothing fixed",
   "packageReview.silent": "The agent gave no result for each item",
   "packageReview.copyHint": "The changes are in the working copy.",

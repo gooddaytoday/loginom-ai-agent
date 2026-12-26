@@ -193,7 +193,7 @@ const apply = (id: string) => ({ tool: "loginom_dock_node_apply", input: { opera
 const read = (id: string) => ({ tool: "loginom_dock_node_read", input: { operation_id: id } })
 const fixed = (checkedBy: string) => ({ findingId: "period", status: "fixed", text: "12 месяцев вместо одного", checkedBy })
 // An edit is reported as failed only with the step that Loginom refused.
-const refusedName = apply("failed-name")
+const refusedName = read("failed-name")
 const failed = { findingId: "naming", status: "failed", text: "Loginom не принял название", checkedBy: "failed-name" }
 const report = (...items: unknown[]) => ({ tool, input: { version: 1, items } })
 const todos = (...statuses: string[]) => ({
@@ -254,7 +254,7 @@ describe("the report of a fix", () => {
           plan,
         )
         // What the refusals rest on: these steps did answer, each with its own receipt.
-        expect((yield* app.calls(session, "loginom_dock_node_read")).slice(1)).toMatchObject([
+        expect((yield* app.calls(session, "loginom_dock_node_read")).slice(3)).toMatchObject([
           { status: "error", metadata: { loginom: { operationId: "failed", status: "FAILED" } } },
           { status: "completed", metadata: { loginom: { operationId: "started", state: "running" } } },
         ])
@@ -275,7 +275,7 @@ describe("the report of a fix", () => {
   )
 
   it.live(
-    "goes back once with the edits nobody checked, and then is taken as it is",
+    "goes back with an edit nobody checked, and in the end is taken as it is",
     () =>
       Effect.gen(function* () {
         const app = yield* boot
@@ -290,15 +290,23 @@ describe("the report of a fix", () => {
             report(fixed("check"), unchecked),
             read("rows"),
             report(fixed("check"), unchecked),
+            report(fixed("check"), unchecked),
             { text: "Готово." },
           ],
           plan,
         )
+        const back = { status: "error", error: { message: expect.stringMatching(/^Not finished yet: naming\./) } }
         expect(yield* app.calls(session, tool)).toMatchObject([
-          { status: "error", error: { message: expect.stringMatching(/^Not accepted yet: .*naming/) } },
+          back,
+          back,
           { status: "completed", metadata: { loginomPackageFix: { items: [fixed("check"), unchecked] } } },
         ])
         expect(yield* app.reminders(session)).toEqual([])
+        // Loginom refused the check itself: there is nothing to go back for.
+        const refused = yield* app.create()
+        const proven = { ...unchecked, checkedBy: "failed-name" }
+        yield* app.prompt(refused, [skill(), refusedName, read("check"), report(fixed("check"), proven), { text: "Готово." }], plan)
+        expect(yield* app.calls(refused, tool)).toMatchObject([{ status: "completed" }])
       }),
     timeout,
   )
@@ -331,6 +339,56 @@ describe("the report of a fix", () => {
   )
 
   it.live(
+    "goes back with everything still open at once, however often the turn tries to end",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        // Seen with a model at a low effort: one edit without a check, one finding never tried, and then only words.
+        const waved = { findingId: "naming", status: "failed", text: "Штатный разбор недоступен" }
+        const unchecked = { findingId: "period", status: "unchecked", text: "В данных нет такого случая" }
+        const named = { findingId: "naming", status: "fixed", text: "Все узлы названы", checkedBy: "names" }
+        const off = todos("completed", "cancelled")
+        const giveUp = { text: "Исправил 0 из 2, ваш пакет не тронут." }
+        yield* app.prompt(
+          session,
+          [
+            skill(),
+            todos("in_progress", "pending"),
+            apply("edit"),
+            report(waved, unchecked),
+            report(unchecked),
+            giveUp,
+            off,
+            giveUp,
+            giveUp,
+            report(waved, unchecked),
+            read("rows"),
+            report(waved, fixed("rows")),
+            apply("second"),
+            read("names"),
+            report(named, fixed("rows")),
+            { text: "Готово." },
+          ],
+          plan,
+        )
+        const back = (...ids: string[]) => ({
+          status: "error",
+          error: { message: expect.stringMatching(new RegExp(`^Not finished yet: ${ids.join(", ")}\\.`)) },
+        })
+        expect(yield* app.calls(session, tool)).toMatchObject([
+          back("naming", "period"),
+          { status: "error", error: { message: expect.stringContaining("no item for: naming") } },
+          back("naming", "period"),
+          back("naming"),
+          { status: "completed", metadata: { loginomPackageFix: { items: [named, fixed("rows")] } } },
+        ])
+        expect(yield* app.reminders(session)).toEqual(["loginom.unfinished", "loginom.called-off", "loginom.fix-report"])
+      }),
+    timeout,
+  )
+
+  it.live(
     "does not take an unchecked edit for fixed by a step from before it was sent back",
     () =>
       Effect.gen(function* () {
@@ -352,7 +410,7 @@ describe("the report of a fix", () => {
           plan,
         )
         expect(yield* app.calls(session, tool)).toMatchObject([
-          { status: "error", error: { message: expect.stringContaining("Not accepted yet") } },
+          { status: "error", error: { message: expect.stringContaining("Not finished yet: period.") } },
           { status: "error", error: { message: expect.stringContaining("needs checkedBy of a step you began after it") } },
           { status: "completed", metadata: { loginomPackageFix: { items: [fixed("after"), failed] } } },
         ])
@@ -391,15 +449,16 @@ describe("a fix that ends", () => {
   for (const [name, steps, wanted] of [
     ["silently is sent back once", [apply("a"), { text: "Готово." }, { text: "Всё сделано." }, apply("never")],
       { applied: 1, reminders: [asked] }],
-    ["silently may report then", [apply("a"), { text: "Готово." }, report(fixed("a"), failed), { text: "Готово." }],
+    ["silently may report then", [refusedName, apply("a"), { text: "Готово." }, report(fixed("a"), failed), { text: "Готово." }],
       { applied: 1, reminders: [asked] }],
-    // The reminder is not repeated, so refusing this report could leave the card without any result.
-    ["silently may then report an unchecked edit at once", [apply("a"), { text: "Готово." },
-      report({ findingId: "period", status: "unchecked", text: "Итог не прочитан" }, failed), { text: "Готово." }],
-      { applied: 1, reminders: [asked], reported: ["completed"] }],
+    // A refused report is asked for again, so the card is not left without any result.
+    ["silently is reminded again while its report is refused", [refusedName, apply("a"), { text: "Готово." },
+      ...[1, 2, 3].flatMap(() => [
+        report({ findingId: "period", status: "unchecked", text: "Итог не прочитан" }, failed), { text: "Готово." }])],
+      { applied: 1, reminders: [asked, asked, asked], reported: ["error", "error", "completed"] }],
     ["with its report leaves open steps", [todos("in_progress", "pending"), refusedName, apply("a"), report(fixed("a"), failed),
-      { text: "Готово." }, apply("never")], { applied: 2, reminders: [] }],
-    ["before its open steps goes on with them first", [todos("in_progress"), apply("a"), { text: "Черновик." }, apply("b"),
+      { text: "Готово." }, apply("never")], { applied: 1, reminders: [] }],
+    ["before its open steps goes on with them first", [todos("in_progress"), refusedName, apply("a"), { text: "Черновик." }, apply("b"),
       todos("completed"), { text: "Готово." }, report(fixed("b"), failed), { text: "Готово." }],
       { applied: 2, reminders: ["loginom.unfinished", asked] }],
     ["without having worked in Loginom is left alone", [{ text: "Какой порог взять?" }, apply("never")],

@@ -319,7 +319,7 @@ test("rounds follow the review, keep the agent's latest report and forget what w
 test("a further round takes what is not fixed, tells how it went before and works in the same copy", () => {
   const first = reviewRounds([said("msg_review"), sent("fix_1"), result("told", done, half)], "msg_review")
   const outcome = reviewOutcome(first)
-  expect(outcome).toMatchObject({ fixed: 1, reported: true })
+  expect(outcome).toMatchObject({ fixed: 1, unchecked: 1, reported: true })
   expect(outcome.items.map((entry) => [entry.item.findingId, entry.status])).toEqual([["input", "fixed"], ["period", "unchecked"]])
 
   const state = retrySelectionState(kinds, outcome)

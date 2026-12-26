@@ -412,7 +412,8 @@ function OutcomeHeadline(props: { outcome: ReviewOutcome }) {
     if (!some("fixed") && !some("unchecked")) return ctx.t("packageReview.fixedNone")
     // Nothing but the names came out.
     if (!props.outcome.fixed && some("fixed") && !some("unchecked")) return ctx.t("packageReview.tidy.only")
-    return ctx.t("packageReview.fixedSome", { count: props.outcome.fixed, total: props.outcome.total })
+    const { fixed: count, unchecked, total } = props.outcome
+    return ctx.t(unchecked ? "packageReview.fixedUnchecked" : "packageReview.fixedSome", { count, unchecked, total })
   }
 
   return (

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { packageFixReportTool } from "../src/package-review-contract"
 import {
-  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, uncheckedReport, unfinishedReminder,
-  unfinishedSource, unfinishedSteps, untriedReport,
+  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, openReport, unfinishedReminder,
+  unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
 type Messages = Parameters<typeof unfinishedSteps>[0]
@@ -104,65 +104,76 @@ test("a fix owes no report before its work, while it waits for the connection, i
   expect(owed(answer([apply(), says("Готово.")]), asked, answer([apply(), says("Готово.")]))).toBe(false)
 })
 
-test("blocks that broke off are not sent back for a check: it would run the requests and scripts before their nodes", () => {
-  const blocks = { findingId: "group-blocks", status: "unchecked" as const, text: "собрал 2 блока из 3, дальше связь с Loginom прервалась" }
-  expect(uncheckedReport([], { version: 1, items: [blocks] })).toBeUndefined()
-  const period = { findingId: "period", status: "unchecked" as const, text: "Итог не прочитан" }
-  expect(uncheckedReport([], { version: 1, items: [period, blocks] })).not.toContain("group-blocks")
-})
-
-test("names of nodes are never sent back for a check: nothing is run for them", () => {
-  const names = { findingId: "tidy-scheme", checkedBy: "op-read" }
-  const refused = { ...names, status: "fixed" as const, text: "13 узлов получили понятные названия, одному Loginom не дал сменить." }
-  const broken = { ...names, status: "unchecked" as const, text: "переименовал 9 узлов из 14, дальше связь с Loginom прервалась" }
-  expect(uncheckedReport([], { version: 1, items: [refused] })).toBeUndefined()
-  expect(uncheckedReport([], { version: 1, items: [broken] })).toBeUndefined()
-
-  const period = { findingId: "period", status: "unchecked" as const, text: "Итог не прочитан" }
-  const back = uncheckedReport([], { version: 1, items: [period, broken] })!
-  expect(back).toContain("period")
-  expect(back).not.toContain("tidy-scheme")
-  // Sent back for the fix, the names finished meanwhile need no step begun after that.
-  const sent = answer([call(packageFixReportTool, { items: [period, broken] }, { status: "error", error: { message: back } })])
-  expect(uncheckedReport([sent] as unknown as Messages, { version: 1, items: [period, refused] })).toBeUndefined()
-})
-
-const outcome = (findingId: string, status: "fixed" | "unchecked" | "failed", checkedBy?: string) =>
-  ({ findingId, status, text: "Правка в копию не внесена.", ...(checkedBy && { checkedBy }) })
-type Outcome = ReturnType<typeof outcome>
-const untried = (items: Outcome[], ...messages: unknown[]) =>
-  untriedReport([{ type: "user", text: "Исправь" }, ...messages] as Messages, { version: 1, items })
-const notYet = (items: Outcome[], error: string) =>
+type Outcome = { findingId: string; status: "fixed" | "unchecked" | "failed"; text: string; checkedBy?: string }
+const outcome = (findingId: string, status: Outcome["status"], checkedBy?: string): Outcome =>
+  ({ findingId, status, text: "Что вышло.", ...(checkedBy && { checkedBy }) })
+const open3 = (items: Outcome[], ...messages: unknown[]) =>
+  openReport([{ type: "user", text: "Исправь" }, ...messages] as Messages, { version: 1, items })
+const back = (items: Outcome[], error = "Not finished yet: first.") =>
   answer([call(packageFixReportTool, { version: 1, items }, { status: "error", error: { message: error } })])
-const step = (operationId: string, status: string) =>
-  call("loginom_dock_node_wait", { operation_id: operationId }, { metadata: { loginom: { v: 1, operationId, state: "settled", status } } })
+const step = (operationId: string, status = "SUCCEEDED") =>
+  call("loginom_dock_node_read", { operation_id: operationId }, { metadata: { loginom: { v: 1, operationId, state: "settled", status } } })
 
-test("an edit the person chose is not reported as failed before it was tried", () => {
-  // One finding of three was fixed, nothing went wrong, and the other two were waved off.
-  const items = [outcome("first", "fixed", "a"), outcome("second", "failed"), outcome("third", "failed")]
-  const back = untried(items, answer([apply()]))!
-  expect(back).toContain("second, third")
-  expect(back).not.toContain("first")
-  // The refused report is no accepted one: the turn still owes it.
-  expect(owed(answer([apply()]), notYet(items, back), answer([says("Исправил 1 из 3.")]))).toBe(true)
-  // The work goes on item by item: each one done brings the rest back again.
-  const next = [outcome("first", "fixed", "a"), outcome("second", "fixed", "b"), outcome("third", "failed")]
-  expect(untried(next, answer([apply()]), notYet(items, back), answer([apply()]))).toContain("third")
-  // Waving them off again without a step is asked about once more, then the card has to show something.
-  expect(untried(items, answer([apply()]), notYet(items, back))).toContain("second, third")
-  expect(untried(items, answer([apply()]), notYet(items, back), notYet(items, back))).toBeUndefined()
+test("a report comes back with every finding that is still open, and with the way to close each", () => {
+  // Two edits without a look at their result and one finding waved off, seen with a model at a low effort.
+  const items = [outcome("xml", "failed"), outcome("date", "unchecked"), outcome("reason", "unchecked")]
+  const told = open3(items, answer([apply()]))!
+  expect(told).toStartWith("Not finished yet: xml, date, reason.")
+  // The result counts, not the tool that the approach happened to name.
+  expect(told).toMatch(/^xml: .*not the tool the approach names.*RegExMatch/m)
+  // Data without the case is no reason to leave a formula unproven.
+  expect(told).toMatch(/^date, reason: .*show the rule on example values/m)
+  expect(open3([outcome("xml", "fixed", "a"), outcome("date", "fixed", "b")], answer([step("a"), step("b")]))).toBeUndefined()
 })
 
-test("an edit that was tried and did not work is reported as failed", () => {
-  const items = [outcome("first", "fixed", "a"), outcome("second", "failed", "b")]
-  expect(untried(items, answer([apply(), step("b", "NOT_APPLIED"), apply()]))).toBeUndefined()
-  // A step that went well proves no failure.
-  expect(untried(items, answer([apply(), step("b", "SUCCEEDED")]))).toContain("second")
-  // Tried after the first refusal, with a result that was not the wanted one: nothing in Loginom refused.
-  const back = untried(items, answer([apply()]))!
-  expect(untried(items, answer([apply()]), notYet(items, back), answer([apply()]))).toBeUndefined()
-  // Loginom is gone, or the turn was already reminded of its report.
-  expect(untried(items, answer([apply(), apply({ status: "error", error: { message: "LOGINOM_CALL_UNCERTAIN" } })]))).toBeUndefined()
-  expect(untried(items, answer([apply()]), { type: "synthetic", text: "", metadata: { source: fixReportSource } })).toBeUndefined()
-  expect(untried([outcome("first", "fixed", "a"), outcome("second", "unchecked")], answer([apply()]))).toBeUndefined()
+test("a finding stays open only with the step that Loginom refused", () => {
+  const items = [outcome("xml", "failed", "a"), outcome("date", "unchecked", "b")]
+  expect(open3(items, answer([step("a", "NOT_APPLIED"), step("b", "FAILED"), apply()]))).toBeUndefined()
+  expect(open3(items, answer([step("a", "NOT_APPLIED"), step("b"), apply()]))).toStartWith("Not finished yet: date.")
+  // One refused step excuses its own finding and no other, also when it was the last thing done.
+  expect(open3([outcome("xml", "failed", "a"), outcome("date", "failed")], answer([apply(), step("a", "FAILED")])))
+    .toStartWith("Not finished yet: date.")
+  const connection = call("loginom_connection_required", {}, { metadata: { connectionRequired: true } })
+  expect(open3(items, answer([apply(), connection]))).toBeUndefined()
+})
+
+test("a report comes back after every finding settled, and twice when nothing moves", () => {
+  const all = [outcome("xml", "failed"), outcome("date", "unchecked"), outcome("reason", "unchecked")]
+  const two = [outcome("xml", "failed"), outcome("date", "fixed", "b"), outcome("reason", "unchecked")]
+  const one = [outcome("xml", "failed"), outcome("date", "fixed", "b"), outcome("reason", "fixed", "c")]
+  const start = [answer([apply()]), back(all), answer([step("b")])]
+  expect(open3(two, ...start)).toStartWith("Not finished yet: xml, reason.")
+  expect(open3(one, ...start, back(two), answer([step("c")]))).toStartWith("Not finished yet: xml.")
+  expect(open3(one, ...start, back(two), answer([step("c")]), back(one))).toStartWith("Not finished yet: xml.")
+  expect(open3(one, ...start, back(two), answer([step("c")]), back(one), back(one))).toBeUndefined()
+  expect(open3(all, answer([apply()]), back(all))).toBeDefined()
+  expect(open3(all, answer([apply()]), back(all), back(all))).toBeUndefined()
+})
+
+test("a finding sent back becomes fixed only by a step begun after that", () => {
+  const sent = back([outcome("date", "unchecked"), outcome("xml", "failed")])
+  expect(open3([outcome("date", "fixed", "a"), outcome("xml", "failed")], answer([step("a")]), sent)).toMatch(/date.*a step you began after it/)
+  expect(open3([outcome("date", "fixed", "b"), outcome("xml", "fixed", "b")], answer([step("a")]), sent, answer([step("b")]))).toBeUndefined()
+})
+
+test("the turn is reminded of its report again when it was refused since, and not for ever", () => {
+  const asked = { type: "synthetic", text: "", metadata: { source: fixReportSource } }
+  const stops = answer([says("Исправил 0 из 3.")])
+  const items = [outcome("xml", "failed")]
+  const round = [asked, back(items), stops]
+  expect(owed(answer([apply()]), stops, asked, stops)).toBe(false)
+  expect(owed(answer([apply()]), stops, ...round)).toBe(true)
+  expect(owed(answer([apply()]), stops, ...round, ...round)).toBe(true)
+  expect(owed(answer([apply()]), stops, ...round, ...round, ...round)).toBe(false)
+})
+
+test("names of nodes and blocks are never sent back for a check: nothing is run for the look of the diagram", () => {
+  const blocks = outcome("group-blocks", "unchecked")
+  const names = outcome("tidy-scheme", "unchecked")
+  expect(open3([blocks, names], answer([apply()]))).toBeUndefined()
+  expect(open3([outcome("period", "unchecked"), blocks, names], answer([apply()]))).toStartWith("Not finished yet: period.")
+  // Sent back for the fix, the names finished meanwhile need no step begun after that.
+  const sent = back([outcome("period", "unchecked"), names])
+  expect(open3([outcome("period", "fixed", "b"), outcome("tidy-scheme", "fixed", "a")], answer([step("a")]), sent, answer([step("b")])))
+    .toBeUndefined()
 })

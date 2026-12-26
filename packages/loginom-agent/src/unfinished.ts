@@ -28,102 +28,95 @@ const awaitsConnection = (call: Call) =>
 
 const acceptedReport = (call: Call) => call.name === packageFixReportTool && call.state.status === "completed"
 
-const uncheckedRefusal = "Not accepted yet: "
-const untriedRefusal = "Not finished yet: "
+const openRefusal = "Not finished yet: "
+/** How often a report comes back while nothing in it moves. Then it is taken: the card must not stay without a result. */
+const idleRefusals = 2
+/** How often a turn is reminded of a report that was refused after the last reminder. */
+const mostReminders = 3
 
-const refusedReport = (call: Call, refusal: string) =>
-  call.name === packageFixReportTool && call.state.status === "error" && call.state.error.message.startsWith(refusal)
+const refusedOpen = (call: Call) =>
+  call.name === packageFixReportTool && call.state.status === "error" && call.state.error.message.startsWith(openRefusal)
+
+const callsOf = (messages: Messages) =>
+  messages.flatMap((message) =>
+    message.type === "assistant" ? message.content.flatMap((part) => (part.type === "tool" ? [part] : [])) : [],
+  )
 
 /** Whether Loginom refused this step or it ended without success, in its own reply or in the one that waited for it. */
-const stepRefused = (calls: readonly Call[], operationID?: string) =>
-  !!operationID &&
+const stepRefused = (calls: readonly Call[], operationID: unknown) =>
+  typeof operationID === "string" &&
   calls.some(
     (call) =>
       blocked(call) &&
+      call.name !== packageFixReportTool &&
       (facts(call)?.operationId === operationID ||
         (call.state.status !== "streaming" && call.state.input.operation_id === operationID)),
   )
 
 /**
- * Why a report may not call an edit failed yet. The person chose it on the card, and a model, above all at a low effort,
- * may do the first of the edits, save the copy and report the rest as failed without a single step on them. So `failed`
- * needs the step that Loginom refused. Without one the report comes back: again after each edit done meanwhile, because
- * the rest was not reached yet, and once more if nothing was done at all. An edit that was worked on after that and still
- * is not there has been tried. The card must not stay without a result, so a turn that was reminded of its report, or
- * whose last step failed, is not sent back.
+ * The findings a report leaves open: called failed although no step was refused, or changed without a look at the
+ * result. An unchecked offer is not one of them. Loginom's answer to a rename or a collapse is its proof, and nothing is
+ * run for the look of the diagram.
  */
-export function untriedReport(messages: Messages, report: PackageFixReport) {
-  if (messages.some((message) => message.type === "synthetic" && message.metadata?.source === fixReportSource)) return
-  const calls = messages.flatMap((message) =>
-    message.type === "assistant" ? message.content.flatMap((part) => (part.type === "tool" ? [part] : [])) : [],
+function openFindings(calls: readonly Call[], items: readonly unknown[]) {
+  const open = items.flatMap((item) =>
+    isRecord(item) &&
+    (item.status === "failed" || (item.status === "unchecked" && !isOffer(item.findingId))) &&
+    !stepRefused(calls, item.checkedBy)
+      ? [{ id: String(item.findingId), status: item.status }]
+      : [],
   )
-  const works = calls.filter(
-    (call) =>
-      call.name.startsWith("loginom_") &&
-      call.name !== packageFixReportTool &&
-      (call.state.status === "streaming" || !planningCall(call.name, call.state.input)),
-  )
-  const last = works.at(-1)
-  const untried = report.items.flatMap((item) =>
-    item.status === "failed" && !stepRefused(calls, item.checkedBy) ? [item.findingId] : [],
-  )
-
-  if (!untried.length || (last && blocked(last))) return
-  const refusals = calls.filter((call) => refusedReport(call, untriedRefusal))
-  const previous = refusals.at(-1)
-
-  if (previous) {
-    const items = previous.state.status !== "streaming" && Array.isArray(previous.state.input.items) ? previous.state.input.items : []
-    const advanced = items.some((item) => isRecord(item) && item.status === "failed" && !untried.includes(String(item.findingId)))
-    const worked = last && calls.indexOf(last) > calls.indexOf(previous)
-
-    if (refusals.length >= mostRounds || (!advanced && (worked || refusals.length > 1))) return
-  }
-
-  return `${untriedRefusal}no step of this turn tried ${untried.join(", ")}. "failed" is for an edit that Loginom refused or that proved impossible, not for one left for later: the person chose it on the card. Do each of them now, one after another: make the edit in the copy, check its result, save the copy, then report again. If Loginom refuses an edit, put the operation_id of that step in checkedBy and say in text what was refused.`
+  const ids = (status: string) => open.filter((item) => item.status === status).map((item) => item.id)
+  return { all: open.map((item) => item.id), untried: ids("failed"), unchecked: ids("unchecked") }
 }
 
 /**
- * Why a report may not leave edits unchecked yet. The check is mostly possible and only skipped, and otherwise the person
- * has to ask for it from the card. It is asked for once per turn, and not after the reminder about a missing report: a
- * second refusal could leave the card without any result. An edit sent back this way becomes `fixed` only by a step begun
- * after that, not by a new name for the same knowledge. Names of nodes and blocks are not sent back: Loginom's answer to
- * the rename or the grouping is their proof, and nothing is run for the look of the diagram.
+ * Why a report is not taken yet. The person chose these edits on the card. A model, above all at a low effort, does the
+ * first of them and calls the rest failed, or leaves an edit unchecked because the data has no such case, and the person
+ * reads «Исправил 0 из 3» over edits that are in the copy. So the report comes back with everything that is open, all of
+ * it at once: a refusal that names one finding makes the model drop the others. It comes back again after each finding
+ * settled meanwhile. A finding sent back becomes `fixed` only by a step begun after that, not by a new name for the same
+ * knowledge.
  */
-export function uncheckedReport(messages: Messages, report: PackageFixReport) {
-  const refused = messages.findIndex((message) => message.type === "assistant" && message.content.some(refusedUnchecked))
-  if (refused >= 0) {
-    const message = messages[refused]
-    const items = (message.type === "assistant" ? message.content : []).flatMap((part) =>
-      refusedUnchecked(part) && Array.isArray(part.state.input.items) ? part.state.input.items.filter(isRecord) : [],
-    )
-    const sentBack = items.filter(needsCheck).map((item) => item.findingId)
-    const renamed = report.items.find(
-      (item) =>
-        item.status === "fixed" &&
-        sentBack.includes(item.findingId) &&
-        !stepShown(messages.slice(refused + 1), item.checkedBy ?? ""),
-    )
-    return (
-      renamed &&
-      `Finding ${renamed.findingId} was unchecked in the report before: "fixed" now needs checkedBy of a step you began after it and that showed the result. If there is none, the status stays "unchecked".`
-    )
-  }
-  const ids = report.items.filter(needsCheck).map((item) => item.findingId)
-  if (!ids.length || messages.some((message) => message.type === "synthetic" && message.metadata?.source === fixReportSource))
-    return
-  return `${uncheckedRefusal}no step showed the result of ${ids.join(", ")}. Check each of these edits now, save the copy if the check changed it, then report again. A row count proves nothing: read the rows of the very case the finding names. Read a small result whole (sample_rows); in a large one, filter the case with a helper node «Проверка: …» and delete it after reading. If the final node cannot be read, read the node the edit changed. An edit stays "unchecked" only if the data has no such case or Loginom refused the check; its text then says which.`
+export function openReport(messages: Messages, report: PackageFixReport) {
+  const calls = callsOf(messages)
+  const sent = calls.flatMap((call, index) =>
+    refusedOpen(call) && call.state.status !== "streaming" && Array.isArray(call.state.input.items)
+      ? [{ index, open: openFindings(calls.slice(0, index), call.state.input.items).all }]
+      : [],
+  )
+  const last = sent.at(-1)
+  const renamed = report.items.find((item) => {
+    const back = item.status === "fixed" && sent.findLast(({ open }) => open.includes(item.findingId))
+    return back && !stepShown(messagesAfter(messages, calls[back.index]), item.checkedBy ?? "")
+  })
+
+  if (renamed)
+    return `Finding ${renamed.findingId} was open in the report before: "fixed" now needs checkedBy of a step you began after it and that showed the result.`
+  const open = openFindings(calls, report.items)
+  const work = calls.findLast((call) => call.name.startsWith("loginom_") && call.name !== packageFixReportTool)
+
+  if (!open.all.length || (work && awaitsConnection(work)) || sent.length >= mostRounds) return
+  const settled = (before: readonly string[], after: readonly string[]) => before.some((id) => !after.includes(id))
+  const moved = sent.findLastIndex(({ open: before }, index) => settled(before, sent[index + 1]?.open ?? open.all))
+
+  if (last && sent.length - 1 - moved >= idleRefusals) return
+  const guide = [
+    open.untried.length &&
+      `${open.untried.join(", ")}: the copy has no such edit, and no step tried it. What counts is the result the person chose, not the tool the approach names. If you lack that node or function, reach the same result with what you have: a Calculator formula with RegExMatch or RegExMatchedSubExp reads XML or JSON kept in a string, a JavaScript node does what formulas cannot.`,
+    open.unchecked.length &&
+      `${open.unchecked.join(", ")}: the edit is in the copy, but no step showed its result. A row count proves nothing: read the rows of the very case the finding names, a small result whole (sample_rows), a large one through a helper node «Проверка: …» that filters the case. If the data has no such case, show the rule on example values: a helper Calculator «Проверка: …» after the edited node repeats the new formula with the values of the case in place of the fields, one column for each branch. When it gives what was wanted, the finding is fixed: checkedBy is that step, and text says that the data has no such case and the rule was checked on example values. Delete the helper after reading.`,
+  ].filter(Boolean)
+
+  return `${openRefusal}${open.all.join(", ")}. The person chose each of them on the card, so do them now, one after another, save the copy, then report every finding again.
+${guide.join("\n")}
+A finding stays failed or unchecked only with checkedBy: the operation_id of a step in which Loginom refused it.`
 }
 
-const needsCheck = (item: { status?: unknown; findingId?: unknown }) =>
-  item.status === "unchecked" && !isOffer(item.findingId)
-
-function refusedUnchecked(part: { type: string }): part is Call & { state: Extract<Call["state"], { status: "error" }> } {
-  const call = part as Call
-  return (
-    part.type === "tool" &&
-    refusedReport(call, uncheckedRefusal)
-  )
+/** The part of a turn after this call: what the model did once the call was answered. */
+function messagesAfter(messages: Messages, call: Call): Messages {
+  const at = messages.findIndex((message) => message.type === "assistant" && message.content.includes(call))
+  return messages.slice(at + 1)
 }
 
 /**
@@ -211,11 +204,18 @@ export const calledOffReminder = (steps: readonly string[]) => `<system-reminder
 
 /**
  * Whether a fix from the review card ends without its report. It is asked for once, however the turn ends: a failure or a
- * question is what the card has to show too. Work that never began has nothing to report, and the connection card
- * continues this same turn, which a reminder would prevent.
+ * question is what the card has to show too, and again when a report was refused since. Work that never began has nothing
+ * to report, and the connection card continues this same turn, which a reminder would prevent.
  */
 export function fixReportOwed(messages: Messages) {
-  if (messages.some((message) => message.type === "synthetic" && message.metadata?.source === fixReportSource)) return false
+  const reminded = messages.flatMap((message, index) =>
+    message.type === "synthetic" && message.metadata?.source === fixReportSource ? [index] : [],
+  )
+  if (
+    reminded.length >= mostReminders ||
+    (reminded.length > 0 && !callsOf(messages.slice(reminded.at(-1))).some(refusedOpen))
+  )
+    return false
   const answers = messages.flatMap((message) => (message.type === "assistant" ? [message] : []))
   const calls = answers.flatMap((message) =>
     message.content.flatMap((part) => (part.type === "tool" && part.name !== "todowrite" ? [part] : [])),
@@ -232,6 +232,6 @@ export function fixReportOwed(messages: Messages) {
 }
 
 export const fixReportReminder = `<system-reminder>
-Исправление закончено без отчёта: на карточке не видно, что вышло с каждым замечанием. Вызови ${packageFixReportTool} прямо сейчас, по одному пункту на каждое. Правка, результат которой не показал ни один шаг, — unchecked; пробовал, а правки в копии нет — failed. К чему не приступал, сделай сейчас.
+Исправление закончено без отчёта: на карточке не видно, что вышло с каждым замечанием. Вызови ${packageFixReportTool} прямо сейчас, по одному пункту на каждое. К чему не приступал, сделай сейчас, а сделанное проверь. Не вышло — unchecked или failed с шагом, в котором Loginom отказал.
 Последним сообщением повтори итог для пользователя, а если ждёшь его ответа — вопрос.
 </system-reminder>`

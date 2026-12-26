@@ -373,7 +373,7 @@ export function formatReviewSubmission(
   }
 
   const told = fixes
-    ? `«Исправил N из ${fixes}, ваш пакет не тронут», где N — только выполненные и проверенные пункты${tidied ? ", порядок в схеме в этот счёт не входит" : ""}; сами пункты не перечисляй`
+    ? `«Исправил N из ${fixes}, ваш пакет не тронут», где N — только выполненные и проверенные пункты; правки, которые внёс, но не проверил, назови там же: «Исправил N из ${fixes}, ещё K без проверки, ваш пакет не тронут»${tidied ? ", порядок в схеме в этот счёт не входит" : ""}; сами пункты не перечисляй`
     : gathered
       ? "«Навёл порядок в схеме, ваш пакет не тронут» и добавь, пересчитывал ли результат, а если вышло не всё, скажи, что готово и что осталось"
       : "«Навёл порядок в схеме, расчёт не запускал, ваш пакет не тронут», а если вышло не со всеми узлами, скажи, сколько названий готово и сколько осталось"
@@ -481,6 +481,8 @@ export type ReviewOutcome = {
   items: { item: Sent; status?: PackageFixRecord["items"][number]["status"]; text?: string }[]
   /** «Исправил N из M» is about the findings. The offer to tidy the diagram has a line of its own. */
   fixed: number
+  /** Findings changed in the copy without a look at the result: they are there, although not among the fixed. */
+  unchecked: number
   total: number
   /** What the nodes of the offer are called now, by GUID in lower case. */
   names: ReadonlyMap<string, string>
@@ -504,6 +506,7 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
   return {
     items: all,
     fixed: findings.filter((entry) => entry.status === "fixed").length,
+    unchecked: findings.filter((entry) => entry.status === "unchecked").length,
     total: findings.length,
     names: new Map(rounds.flatMap((round) => [...round.names])),
     reported: rounds.at(-1)?.record !== undefined,

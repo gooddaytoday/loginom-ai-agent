@@ -1423,6 +1423,7 @@ export default {
   "packageReview.fixToo": "Исправить тоже",
   "packageReview.cannot": "Сам не исправлю",
   "packageReview.fixedSome": "Исправил {{count}} из {{total}}",
+  "packageReview.fixedUnchecked": "Исправил {{count}} из {{total}}, ещё {{unchecked}} без проверки",
   "packageReview.fixedNone": "Ничего не исправил",
   "packageReview.silent": "Агент не сдал итог по пунктам",
   "packageReview.copyHint": "Правки в рабочей копии.",

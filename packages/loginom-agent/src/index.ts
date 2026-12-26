@@ -122,7 +122,7 @@ export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
   calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  uncheckedReport, unfinishedReminder, unfinishedSource, unfinishedSteps, untriedReport,
+  openReport, unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -824,7 +824,7 @@ export default (
       editor.add({
         name: packageFixReportTool,
         description:
-          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but no step showed its result. failed: you tried and the copy has no such change; checkedBy is the operation_id of the step Loginom refused. An edit you have not started is not failed: do it first. text: one phrase in the user's language for a person who did not build the package, without codes or node internals.",
+          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but Loginom refused the step that would show its result. failed: Loginom refused the change itself. Both need checkedBy of that refused step. An edit you have not started or not checked is not reported yet: do it first. text: one phrase in the user's language for a person who did not build the package, without codes or node internals.",
         input: PackageFixReport,
         options: { codemode: false },
         execute: async (report, call) => {
@@ -835,8 +835,7 @@ export default (
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
           const error =
             validateFixReport(report, plan, (operationId) => stepShown(messages, operationId)) ??
-            untriedReport(messages, report) ??
-            uncheckedReport(messages, report)
+            openReport(messages, report)
           if (error) throw new Tool.Error({ message: error })
           return {
             content: "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer.",

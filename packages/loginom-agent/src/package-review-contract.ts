@@ -134,7 +134,7 @@ export function validateFixReport(
   const sent = plan.selected.map((item) => item.findingId)
   const told = report.items.map((item) => item.findingId)
   const missing = sent.filter((id) => !told.includes(id))
-  if (missing.length) return `The fix report has no item for: ${missing.join(", ")}.`
+  if (missing.length) return `The fix report has no item for: ${missing.join(", ")}. Every finding of the plan needs one, done or not.`
   const unknown = told.filter((id, index) => !sent.includes(id) || told.indexOf(id) !== index)
   if (unknown.length) return `Report each finding of the plan once. Not in the plan or repeated: ${unknown.join(", ")}.`
   for (const item of report.items) {
