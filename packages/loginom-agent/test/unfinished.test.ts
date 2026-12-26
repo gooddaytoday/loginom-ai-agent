@@ -206,6 +206,9 @@ test("an edit that left the node as it was is not a fix", () => {
   expect(told([outcome("xml", "fixed", "c"), outcome("order", "fixed", "b")], edit("a", "parse"), edit("b", "reason"), save("reason"), step("c")))
     .toStartWith("Not finished yet: xml.")
   expect(told(items, edit("a", "parse"), edit("b", "reason"), save("parse", "reason"))).toBeUndefined()
+  // A copy without a single change has no comparison to show, only the word that it is the same.
+  const equal = call("loginom_dock_action_run", { action_key: "package.save_checkpoint" }, { metadata: { loginomPackageUnchanged: true } })
+  expect(told([outcome("xml", "fixed", "a")], edit("a", "parse"), equal)).toStartWith("Not finished yet: xml.")
   // Running a node without new settings is no edit, a later edit is not in the comparison yet, and without one nothing is known.
   expect(told(items, edit("a", "parse", { expressions: [] }), edit("b", "reason"), save("reason"))).toBeUndefined()
   expect(told(items, edit("b", "reason"), save("reason"), edit("a", "parse"))).toBeUndefined()

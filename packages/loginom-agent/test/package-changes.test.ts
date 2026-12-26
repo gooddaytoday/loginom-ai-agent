@@ -79,6 +79,16 @@ test("publishes the confirmed Save's package diff as history metadata, not model
     context,
   )
   expect(unchanged.metadata?.loginomPackageChanges).toBeUndefined()
+  // Compared and equal is not the same as not compared: a fix that changed nothing is told by it.
+  expect(unchanged.metadata?.loginomPackageUnchanged).toBeUndefined()
+  expect((await projectPackageReview({ ...packageCopyReview, copy: original }, true))?.edits).toEqual([])
+  const equal = await dockToolResult(
+    { content: [{ type: "text", text: "Saved again" }], _meta: { packageCopyUnchanged: true } },
+    1,
+    context,
+  )
+  expect(equal.metadata).toMatchObject({ loginomPackageUnchanged: true })
+  expect(equal.metadata?.loginomPackageChanges).toBeUndefined()
 })
 
 test("keeps the comparison deadline notice on a confirmed Save in the timeline", async () => {

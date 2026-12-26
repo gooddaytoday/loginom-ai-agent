@@ -68,7 +68,9 @@ const plainGuid = (value: unknown) => String(value).split("@")[0].toLowerCase()
  */
 function untouchedNodes(calls: readonly Call[]) {
   const at = calls.findLastIndex(
-    (call) => call.state.status === "completed" && isRecord(call.state.metadata?.loginomPackageChanges),
+    ({ state }) =>
+      state.status === "completed" &&
+      (isRecord(state.metadata?.loginomPackageChanges) || state.metadata?.loginomPackageUnchanged === true),
   )
   const save = calls[at]
   const changes = save?.state.status === "completed" ? save.state.metadata?.loginomPackageChanges : undefined

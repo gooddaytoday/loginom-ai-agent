@@ -1295,7 +1295,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             : undefined
           const packageReview = "packageCopyReview" in result
             ? await import("./package-review-project")
-              .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview))
+              .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview, true))
               .catch(() => undefined)
             : undefined
           let body = result.result
@@ -1330,7 +1330,9 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...body,
               _meta: {
                 ...meta,
-                ...(packageReview ? { packageCopyReview: packageReview } : {}),
+                // An unchanged copy has no card, but the agent must not take «compared and equal» for «not compared».
+                ...(packageReview?.edits.length ? { packageCopyReview: packageReview } : {}),
+                ...(packageReview?.edits.length === 0 ? { packageCopyUnchanged: true } : {}),
                 loginomFields: {
                   ...fields,
                   ...(packageAccess ? { packageAccess } : {}),
