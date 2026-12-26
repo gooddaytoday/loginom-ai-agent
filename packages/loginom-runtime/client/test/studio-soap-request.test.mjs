@@ -113,6 +113,42 @@ test('opens, navigates and cancels with the Studio wizard and input-column masks
   }
 });
 
+for (const wizardFirst of [true, false]) {
+  test(`cancels the early SOAP wizard when ${wizardFirst ? 'the DOM' : 'the active node'} settles first`, async () => {
+    const graph = graphFixture();
+    const f = wizardFixture('TuneDataSourceInputPortWizard', graph);
+    f.addElement(f.wizard, 'div', {tid:f.base + ';RequestMethodWizard'}).style.display = 'none';
+    const removeWizard = () => f.wizard.remove();
+    const restoreGraph = () => {
+      f.controller.Node.data.node = f.workflow;
+      f.controller.FController = graph.model;
+    };
+    const [first, second] = wizardFirst ? [removeWizard, restoreGraph] : [restoreGraph, removeWizard];
+    let polls = 0;
+    f.button(f.wizard, f.base + ';btnClose', first);
+    f.page.waitForTimeout = async () => {
+      polls++;
+      second();
+    };
+
+    const result = await run(f, {action:'cancel'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(result.output.page, 'graph');
+    assert.equal(polls, 1);
+    assert.equal(result.output.save_count + result.output.save_as_count, 0);
+  });
+}
+
+test('refuses to cancel a visible SOAP wizard owned by another node', async () => {
+  const f = wizardFixture('RequestMethodWizard');
+  f.controller.Node.data.node.ParentNode.FGuid = 'other-soap';
+  f.button(f.wizard, f.base + ';btnClose', () => assert.fail('foreign wizard closed'));
+  const result = await run(f, {action:'cancel'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'SOAP_REQUEST_PREFLIGHT');
+  assert.ok(f.wizard.isConnected);
+});
+
 test('blocks navigation under a wizard overlay, mask message, foreign dialog or menu', async () => {
   const f = wizardFixture('RequestMethodWizard');
   f.wizard.classList.add('bg-mask-message');
@@ -143,6 +179,64 @@ test('reads the bound SOAP wizard and requires consent before “continue anyway
   assert.equal(result.output.package_saved, false);
   assert.equal((await run(f, {action:'next'})).error.code, 'SOAP_CONTINUE_ANYWAY');
   assert.equal((await run(f, {action:'next', allow_warning:true})).output.page, 'WSDLRequestWizard');
+});
+
+test('reads and advances past the empty mask on the disabled SOAP services tree', async () => {
+  const f = wizardFixture('RequestMethodWizard');
+  const tree = f.addElement(f.area, 'div', {
+    tid:f.base + ';RequestMethodWizard;trpServices', ext:{disabled:true},
+  });
+  const target = '0>SOAP 1.1>Ping';
+  const operation = f.button(tree, 'p;colChecker_' + target, () => assert.fail('disabled tree was clicked'));
+  f.addElement(tree, 'div', {className:'x-mask x-border-box'}).rect = {...operation.rect};
+  f.addElement(f.wizard, 'button', {tid:f.base + ';btnError',
+    attrs:{'data-qtip':'Подключение к Web-сервису не активно'}});
+  f.button(f.wizard, f.base + ';btnNext', () => f.show('WSDLRequestWizard'), {
+    attrs:{'data-qtip':'Всё равно далее'},
+  });
+
+  const read = await run(f, {action:'read'});
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read.error));
+  assert.equal(read.output.page, 'RequestMethodWizard');
+  assert.equal(read.output.warning, 'SOAP_CONTINUE_ANYWAY');
+  assert.equal(read.output.state.warning_kind, 'connection_inactive');
+
+  const select = await run(f, {action:'operation', target});
+  assert.equal(select.status, 'NOT_APPLIED');
+  assert.equal(select.error.code, 'SOAP_CONTROL_UNAVAILABLE');
+
+  const next = await run(f, {action:'next', allow_warning:true});
+  assert.equal(next.status, 'SUCCEEDED', JSON.stringify(next.error));
+  assert.equal(next.output.page, 'WSDLRequestWizard');
+});
+
+test('blocks read and next for a loading mask or a mask on the enabled SOAP services tree', async () => {
+  const f = wizardFixture('RequestMethodWizard');
+  const tree = f.addElement(f.area, 'div', {
+    tid:f.base + ';RequestMethodWizard;trpServices', ext:{disabled:true},
+  });
+  const mask = f.addElement(tree, 'div', {className:'x-mask x-border-box'});
+  f.button(f.wizard, f.base + ';btnNext', () => assert.fail('masked wizard advanced'));
+
+  for (const [disabled, text] of [[true, 'Загрузка…'], [false, '']]) {
+    f.components.get(tree.id).disabled = disabled;
+    mask.textContent = text;
+    for (const command of [{action:'read'}, {action:'next', allow_warning:true}]) {
+      const result = await run(f, command);
+      assert.equal(result.status, 'NOT_APPLIED');
+      assert.equal(result.error.code, 'SOAP_REQUEST_PREFLIGHT');
+    }
+  }
+});
+
+test('classifies the Studio warning for an unconfigured SOAP response', async () => {
+  const f = wizardFixture('OperationOutputWizard');
+  f.addElement(f.wizard, 'button', {tid:f.base + ';btnError',
+    attrs:{'data-qtip':'Ответ сервиса не настроен'}});
+
+  const result = await run(f, {action:'read'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.state.warning_kind, 'response_fields_required');
 });
 
 test('reports SOAP 1.2 schema failure and still permits wizard recovery', async () => {

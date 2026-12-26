@@ -5,9 +5,11 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
   const fail = failure => ({failure});
   const base = prefix + ';WizrdMCF';
   const wizard = rt.one(rt.exact(base));
-  if (active === workflow && !wizard) {
-    return graph(rt, {task, step}, session, inspectorPanel, inspectorRecords);
+  if (active === workflow) {
+    return wizard ? null : graph(rt, {task, step}, session, inspectorPanel, inspectorRecords);
   }
+  // The wizard DOM and active node can settle in either order.
+  if (!wizard && active instanceof app.WizardTreeNode) return null;
   const owner = active?.ParentNode;
   rt.need(wizard && model?.FView?.el?.dom === wizard && active instanceof app.WizardTreeNode
     && owner?.ParentNode === workflow && owner.FGuid === q.node_id
@@ -35,8 +37,9 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
   const warning = /\b3004\b/.test(diagnostic) ? 'SOAP_XML_3004'
     : qtip('btnNext') === 'Всё равно далее' ? 'SOAP_CONTINUE_ANYWAY'
     : diagnostic ? 'SOAP_WIZARD_WARNING' : null;
-  const warningKind = /не выбрано ни одного узла.*импорт.*ответ/i.test(diagnostic) ? 'response_fields_required'
-    : /подключени.{0,30}неактивно|неактивно.{0,30}подключени/i.test(diagnostic) ? 'connection_inactive'
+  const warningKind = /не выбрано ни одного узла.*импорт.*ответ|ответ сервиса не настроен/i.test(diagnostic)
+    ? 'response_fields_required'
+    : /подключени.{0,30}не\s*активно|не\s*активно.{0,30}подключени/i.test(diagnostic) ? 'connection_inactive'
     : /переход запрещен|переход запрещён/i.test(diagnostic) ? 'transition_forbidden'
     : /метод не выбран/i.test(diagnostic) ? 'method_required' : null;
   const overlays = rt.classifyOverlays({prep, ownedWizard:wizard});
@@ -61,17 +64,20 @@ export function soapWizard(rt, {task, step, arg}, graph, inspectorPanel, inspect
     && rt.native(modal)?.$className === 'bg.filedialog.view.OpenDialogForm';
   const allowedModal = closeConfirm || linkConfirm || stubDialog ? modal : null;
   const blockers = allowedModal ? rt.classifyOverlays({prep, ownedWizard:wizard, expectedModal:allowedModal}) : overlays;
-  const disabledDelete = mask => {
+  const disabledControlMask = mask => {
     const parent = mask.parentElement;
     if (!parent || rt.native(parent)?.disabled !== true || rt.text(mask)
       || !mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)')) return false;
-    const column = tid(parent);
+    const control = tid(parent);
     // The input-port delete column can remain masked after the wizard advances.
-    return area.contains(parent) && /;(colDelete|colTargetDelete)$/.test(column ?? '')
-      || wizard.contains(parent) && column === base + ';TuneDataSourceInputPortWizard;colTargetDelete';
+    if (wizard.contains(parent) && control === base + ';TuneDataSourceInputPortWizard;colTargetDelete') return true;
+    return area.contains(parent) && (
+      /;(colDelete|colTargetDelete)$/.test(control ?? '')
+      || page === method && control === base + ';RequestMethodWizard;trpServices'
+    );
   };
   const blockingMask = mask => !(mask === wizard && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
-    && !disabledDelete(mask);
+    && !disabledControlMask(mask);
   if (blockers.foreignDialogs.length || blockers.menus.length || blockers.blockingMasks.some(blockingMask)) {
     // Surface the condition without forwarding potentially sensitive server or header details.
     return step === 'read' && blockers.foreignDialogs.length ? fail('SOAP_DIALOG_OPEN') : null;
