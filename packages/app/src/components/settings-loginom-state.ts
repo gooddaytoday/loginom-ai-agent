@@ -107,12 +107,12 @@ export function createLoginomSettings(api: Loginom.API | undefined, saved: (view
   })
   const busy = () => state.phase !== "idle"
   const pending = () => state.view?.state === "pending" || state.view?.state === "starting"
-  const canPreservePassword = () => {
-    const baseline = state.baseline
-    if (!baseline?.hasPassword || state.username !== baseline.username) return false
+  const matchesIdentity = (baseline: Loginom.View) => {
+    if (state.username !== baseline.username) return false
     const url = normalizedAddress(state.url)
     return url !== undefined && url === normalizedAddress(baseline.url)
   }
+  const canPreservePassword = () => !!state.baseline?.hasPassword && matchesIdentity(state.baseline)
   const dirty = () =>
     !!state.baseline &&
     (state.url !== state.baseline.url ||
@@ -179,10 +179,14 @@ export function createLoginomSettings(api: Loginom.API | undefined, saved: (view
       (values.url !== undefined && values.url !== state.url) ||
       (values.username !== undefined && values.username !== state.username)
     setState({ ...values, message: undefined, checkedBrowser: undefined, failed: false })
-    if (!identityChanged) return
-    const preserve = canPreservePassword()
-    if (state.passwordMode === "preserve" && !preserve) setState({ passwordMode: "replace", password: "" })
-    if (state.passwordMode === "replace" && !state.password && preserve) setState("passwordMode", "preserve")
+    const baseline = state.baseline
+    if (!identityChanged || values.passwordMode !== undefined || !baseline || baseline.generation === 0) return
+    if (!matchesIdentity(baseline)) {
+      if (state.passwordMode !== "replace") setState({ passwordMode: "replace", password: "" })
+      return
+    }
+    if (state.passwordMode === "replace" && !state.password)
+      setState("passwordMode", baseline.hasPassword ? "preserve" : "empty")
   }
   function requestClose() {
     if (busy()) return false

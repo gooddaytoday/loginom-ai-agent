@@ -43,7 +43,7 @@ class LoginAddressMismatch extends Error {
 }
 
 export function requireLoginAddress(page, expected, reload = false) {
-  const current = URL.parse(page.url())
+  const current = URL.parse(page.url?.())
   if (
     !current || !["http:", "https:"].includes(current.protocol) ||
     current.origin !== expected.origin || (reload && current.pathname !== expected.pathname)
@@ -182,7 +182,7 @@ function trackPageNetwork(page) {
 // It performs login and identity read-back only; no file panel or folder permission probe.
 export async function loginPage(page, candidate, { deadline = Infinity, themeState = { reloaded: false }, onThemeReload, onPhase, reload, signal } = {}) {
   const started = performance.now()
-  let phase = "goto", phaseStarted = started, original
+  let phase = "goto", phaseStarted = started, original, expected
   const emit = async event => { try { await onPhase?.(event) } catch { /* Diagnostics cannot change login. */ } }
   const measure = async (name, action) => {
     const start = performance.now()
@@ -203,7 +203,7 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
   }
   const network = await trackLoginNetwork(page)
   try {
-    const expected = new URL(loginomAddress(candidate.url))
+    expected = new URL(loginomAddress(candidate.url))
     const requireCurrentAddress = () => {
       signal?.throwIfAborted()
       return requireLoginAddress(page, expected, !!reload)
@@ -230,6 +230,7 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
       } finally {
         await emit(network.snapshot())
       }
+      requireCurrentAddress()
       phase = "theme"; phaseStarted = performance.now()
       const missing = await measure("login.theme", () => page.evaluate(function themeStylesheetMissing() {
         const missing = [...document.querySelectorAll('link[rel~="stylesheet"][href]')].some(link => {
@@ -327,6 +328,18 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
     // retain the original Error/stack: Playwright call logs can echo inputs.
     const cause = { login: loginFailure(original ?? error, candidate, phase, ended - phaseStarted, ended - started) }
     if (error instanceof LoginAddressMismatch) throw new LoginAddressMismatch({ cause })
+    if (phase !== "goto") {
+      try {
+        requireLoginAddress(page, expected, !!reload)
+      } catch {
+        throw new LoginAddressMismatch({ cause })
+      }
+    } else if (expected) {
+      // Failed navigation may leave Chromium on its blank or internal error page.
+      const current = URL.parse(page.url?.())
+      if (current && ["http:", "https:"].includes(current.protocol) && current.origin !== expected.origin)
+        throw new LoginAddressMismatch({ cause })
+    }
     const code = ["LOGINOM_LOGIN_REJECTED", "LOGINOM_ACCOUNT_MISMATCH"].includes(error?.message) ? error.message : "LOGINOM_LOGIN_UNAVAILABLE"
     throw Error(code, { cause })
   } finally {

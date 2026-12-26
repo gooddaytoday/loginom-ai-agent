@@ -146,7 +146,9 @@ test("Loginom URL preserves parameters and replaces testable without credentials
   assert.throws(() => loginomAddress("http://user:secret@example.test/app/"))
 })
 
-function loginAddressFixture({ afterGoto, afterUsername, afterThemeReload, afterSubmit } = {}) {
+function loginAddressFixture({
+  afterGoto, gotoFails, afterForm, formTimesOut, afterUsername, afterThemeReload, afterSubmit,
+} = {}) {
   const candidate = { url: "https://example.test/", username: "fixture-user", password: "fixture-password" }
   const gestures = []
   let url = "about:blank"
@@ -154,7 +156,8 @@ function loginAddressFixture({ afterGoto, afterUsername, afterThemeReload, after
   const page = {
     url: () => url,
     async goto(address) {
-      url = afterGoto ?? address
+      url = afterGoto ?? (gotoFails ? "about:blank" : address)
+      if (gotoFails) throw Error("net::ERR_CONNECTION_RESET")
     },
     locator(selector) {
       const field = selector.split(";").at(-1).split('"')[0]
@@ -162,7 +165,10 @@ function loginAddressFixture({ afterGoto, afterUsername, afterThemeReload, after
         or() { return this },
         first() { return this },
         locator() { return this },
-        async waitFor() {},
+        async waitFor() {
+          if (afterForm) url = afterForm
+          if (formTimesOut) throw Error("Timeout while waiting for login form")
+        },
         async isVisible() { return submitted },
         async fill() { gestures.push(field) },
         async press() { if (afterUsername) url = afterUsername },
@@ -207,8 +213,24 @@ test("initial login allows a redirect to another path on the same origin", async
   assert.deepEqual(f.gestures, ["edtUsername", "edtPassword", "btnLogin"])
 })
 
-for (const keepOpen of [false, true]) test(`origin mismatch closes without retry (keepOpen=${keepOpen})`, async (t) => {
-  const f = loginAddressFixture({ afterGoto: "https://other.example/app/" })
+test("login checks the origin after finding the form and before evaluating the theme", async (t) => {
+  const f = loginAddressFixture({ afterForm: "https://other.example/app/" })
+  const evaluate = t.mock.method(f.page, "evaluate")
+  await assert.rejects(loginPage(f.page, f.candidate), { message: "LOGINOM_LOGIN_UNAVAILABLE" })
+  assert.equal(evaluate.mock.callCount(), 0)
+  assert.deepEqual(f.gestures, [])
+})
+
+const otherOrigin = "https://other.example/app/"
+for (const [label, navigation, keepOpen, attempts] of [
+  ["origin mismatch closes without retry (keepOpen=false)", { afterGoto: otherOrigin }, false, 1],
+  ["origin mismatch closes without retry (keepOpen=true)", { afterGoto: otherOrigin }, true, 1],
+  ["form timeout after an origin mismatch closes without retry", { afterForm: otherOrigin, formTimesOut: true }, false, 1],
+  ["failed goto to a different origin closes without retry", { afterGoto: otherOrigin, gotoFails: true }, false, 1],
+  ["failed goto on about:blank still retries", { gotoFails: true }, false, 2],
+  ["failed goto on a browser error page still retries", { afterGoto: "chrome-error://chromewebdata/", gotoFails: true }, false, 2],
+]) test(label, async (t) => {
+  const f = loginAddressFixture(navigation)
   const directory = await mkdtemp(join(tmpdir(), "loginom-login-origin-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const { chromium } = createRequire(new URL("../client/package.json", import.meta.url))("playwright-core")
@@ -223,9 +245,9 @@ for (const keepOpen of [false, true]) test(`origin mismatch closes without retry
     profile: directory, candidate: f.candidate, headless: true, keepOpen,
     onRetry: event => retries.push(event),
   }), { message: "LOGINOM_LOGIN_UNAVAILABLE" })
-  assert.equal(launch.mock.callCount(), 1)
-  assert.equal(closed, 1)
-  assert.deepEqual(retries, [])
+  assert.equal(launch.mock.callCount(), attempts)
+  assert.equal(closed, attempts)
+  assert.deepEqual(retries.map(event => event.attempt), attempts === 1 ? [] : [2])
   assert.deepEqual(f.gestures, [])
 })
 

@@ -447,6 +447,35 @@ describe("Loginom settings", () => {
     },
   )
 
+  test.each([{ url: "https://other.example/" }, { username: "User" }])(
+    "editing a configured passwordless connection requires an explicit password choice (%j)",
+    async (edit) => {
+      const f = setup()
+      try {
+        await f.form.load()
+        f.form.edit({ url: "http://LOGINOM.test/app/?testable=true" })
+        expect(f.form.state.passwordMode).toBe("empty")
+        f.form.edit(edit)
+        expect(f.form.state.passwordMode).toBe("replace")
+        await f.form.submit(false)
+        expect(f.form.state.message).toBe("loginom.passwordRequired")
+        expect(f.checks).toEqual([])
+
+        f.form.edit({ url: "http://loginom.test/app/", username: "user" })
+        expect(f.form.state.passwordMode).toBe("empty")
+        expect(f.form.dirty()).toBe(false)
+
+        f.form.edit(edit)
+        f.form.edit({ passwordMode: "empty" })
+        await f.form.submit(false)
+        expect(f.checks).toHaveLength(1)
+        expect(f.checks[0].password).toEqual({ operation: "empty" })
+      } finally {
+        f.dispose()
+      }
+    },
+  )
+
   test("the settings form reports a password requirement from the host", async () => {
     const f = setup({ hasPassword: true })
     f.api.check = async () => {
@@ -504,7 +533,7 @@ describe("Loginom settings", () => {
       f.api.check = async () => {
         throw Error("LOGINOM_KNOWLEDGE_AUTH_FAILED")
       }
-      f.form.edit({ username: "draft" })
+      f.form.edit({ username: "draft", passwordMode: "empty" })
       await f.form.submit(true)
       expect(f.form.state.message).toBe("loginom.invalidKey")
       expect(f.form.state.username).toBe("draft")
