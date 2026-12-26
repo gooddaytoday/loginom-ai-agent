@@ -278,6 +278,7 @@ async function adminInStudio(runtime, poll, task, users, server, privateValue) {
   let started = false;
   let effectPossible = false;
   let reason = 'ADMIN_MANAGE_UNCONFIRMED';
+  let message;
   const cleanup = [];
   function require(condition, code = 'ADMIN_CONTROL_UNVERIFIED') {
     if (!condition) {
@@ -328,13 +329,16 @@ async function adminInStudio(runtime, poll, task, users, server, privateValue) {
       && state.menus.every(el => el === menu || menu?.contains(el))
       && state.blockingMasks.length === 0;
   };
-  const wait = async (probe, code, ms = 3500) => {
+  const wait = async (probe, code, ms = 3500, describe) => {
     reason = code;
     return poll({waitForTimeout: delay => new Promise(resolve => setTimeout(resolve, delay))},
       Math.min(task.deadline - 100, Date.now() + ms), () => {
         guard();
         return probe();
-      }, {intervalMs: 40});
+      }, {intervalMs: 40}).catch(error => {
+      if (reason === code) message = describe?.();
+      throw error;
+    });
   };
   const mark = () => { effectPossible = true; };
   const click = (element, {modal, menu, effect = false} = {}) => {
@@ -353,13 +357,17 @@ async function adminInStudio(runtime, poll, task, users, server, privateValue) {
     require(typeof control?.getValue === 'function');
     return control;
   };
-  const editable = control => usable(control?.el?.dom, control) && control.readOnly !== true
-    && control.inputEl?.dom?.readOnly !== true;
+  // ExtJS can lock the DOM input for anti-autofill or picker-only controls.
+  const editable = control => usable(control?.el?.dom, control) && control.readOnly !== true;
   const valid = (root, control) => !ui.all('.x-form-invalid-field[data-errorqtip]', root).length
     && control?.isValid?.() !== false && !control?.getActiveErrors?.()?.length;
   const set = (control, value) => {
     guard();
-    require(editable(control) && typeof control.setValue === 'function', 'ADMIN_FIELD_READONLY');
+    if (!editable(control) || typeof control.setValue !== 'function') {
+      const tid = control?.el?.dom?.getAttribute('data-tid')?.split(';').at(-1);
+      require(false, /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(tid ?? '')
+        ? 'ADMIN_FIELD_READONLY:' + tid : 'ADMIN_FIELD_READONLY');
+    }
     control.setValue(value);
     require(control.getValue() === value && valid(control.el.dom, control), 'ADMIN_VALUE_REJECTED');
   };
@@ -467,6 +475,6 @@ async function adminInStudio(runtime, poll, task, users, server, privateValue) {
     }
     cleanupComplete &&= !started || [...owned].every(el => !ui.visible(el)) && ready();
     return {status: effectPossible || !cleanupComplete ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible, cleanupComplete,
-      code: reason};
+      code: reason, message};
   }
 }

@@ -82,7 +82,13 @@ export async function adminManageServer(api) {
       const toggle = matching('btnMaintenance', root);
       require(adminButton() && usable(toggle), 'ADMIN_MAINTENANCE_UNAVAILABLE');
       const wasEnabled = pressed(toggle);
-      await wait(() => warning() === wasEnabled, 'ADMIN_MAINTENANCE_STATE_UNCONFIRMED');
+      const unconfirmed = 'ADMIN_MAINTENANCE_STATE_UNCONFIRMED';
+      const describe = () => unconfirmed + ' ' + JSON.stringify({
+        pressed: pressed(toggle),
+        warning: warning() ?? null,
+        blockingMasks: ui.classifyOverlays().blockingMasks.length,
+      });
+      await wait(() => warning() === wasEnabled, unconfirmed, 3500, describe);
       if (wasEnabled === enabled) return {result: 'unchanged', enabled};
       click(toggle);
       const next = await wait(() => {
@@ -95,8 +101,8 @@ export async function adminManageServer(api) {
       const confirm = await messageBox(enabled ? ['ok', 'cancel'] : ['yes', 'no']);
       if (enabled && message !== undefined) set(field(confirm.modal, 'msgbox;cnt;cnt;txtarea'), message);
       confirm.choose(enabled ? 'ok' : 'yes', true);
-      await closed(confirm.modal);
-      await wait(() => ready() && warning() === enabled, 'ADMIN_MAINTENANCE_STATE_UNCONFIRMED', 7000);
+      await wait(() => !ui.visible(confirm.modal) && ready() && pressed(toggle) === enabled && warning() === enabled,
+        unconfirmed, 15000, describe);
       return {result: 'applied', enabled};
     }
 

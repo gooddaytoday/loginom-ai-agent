@@ -179,10 +179,14 @@ test('session close cancels the owned confirmation if the selected node changes 
   assert.deepEqual(choices, ['no']);
 });
 
-test('maintenance waits for delayed x-border-warning and enforces the 512 limit', async () => {
+test('maintenance waits for the toggle, warning and blocking mask and enforces the 512 limit', async () => {
   const message = 'x'.repeat(512);
   assert.throws(() => prepare({command: 'maintenance_set', enabled: true, message: message + 'x', ...isolated}), /512/);
-  for (const enabled of [true, false]) {
+  for (const {enabled, pressedAt, warningAt, unmaskAt} of [
+    {enabled: true, pressedAt: 2, warningAt: 4, unmaskAt: 300},
+    {enabled: false, pressedAt: 2, warningAt: 300, unmaskAt: 4},
+    {enabled: true, pressedAt: 300, warningAt: 2, unmaskAt: 4},
+  ]) {
     const fix = adminFixture('SessionsManagerForm');
     const admin = fix.addElement(fix.document.body, 'div', {
       tid: 'MF;cntMain;tlbMainToolbar;btnAdmin', className: enabled ? '' : 'x-border-warning',
@@ -194,11 +198,17 @@ test('maintenance waits for delayed x-border-warning and enforces the 512 limit'
         assert.equal(id, enabled ? 'ok' : 'yes');
         assert.equal(value, enabled ? message : undefined);
         accepted = true;
+        const mask = fix.addElement(fix.document.body, 'div', {className: 'bg-mask-message'});
         fix.timers.push(tick => {
-          if (tick >= 4) {
+          if (tick === pressedAt) {
+            if (enabled) toggle.classList.add('x-btn-pressed');
+            else toggle.classList.remove('x-btn-pressed');
+          }
+          if (tick === warningAt) {
             if (enabled) admin.classList.add('x-border-warning');
             else admin.classList.remove('x-border-warning');
           }
+          if (tick === unmaskAt) mask.remove();
         });
       }, enabled ? 'Default message' : undefined,
     ));
@@ -207,8 +217,27 @@ test('maintenance waits for delayed x-border-warning and enforces the 512 limit'
     assert.equal(result.status, 'SUCCEEDED', result.error?.code);
     assert.equal(result.output.enabled, enabled);
     assert.equal(accepted, true);
-    assert.ok(fix.tickCount() >= 4);
+    assert.ok(fix.tickCount() >= Math.max(pressedAt, warningAt, unmaskAt));
   }
+});
+
+test('maintenance reports safe state when a blocking mask persists beyond the confirmation budget', async () => {
+  const fix = adminFixture('SessionsManagerForm');
+  fix.addElement(fix.document.body, 'div', {
+    tid: 'MF;cntMain;tlbMainToolbar;btnAdmin', className: 'x-border-warning',
+  });
+  const toggle = fix.button(fix.form, 'btnMaintenance', () => fix.message({yes: 'Да', no: 'Нет'}, () => {
+    toggle.classList.remove('x-btn-pressed');
+    fix.addElement(fix.document.body, 'div', {className: 'bg-mask-message', text: 'Private fixture text'});
+  }));
+  toggle.classList.add('x-btn-pressed');
+  const result = await fix.run({command: 'maintenance_set', enabled: false, ...isolated});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  assert.equal(result.error.code, 'ADMIN_MAINTENANCE_STATE_UNCONFIRMED');
+  assert.equal(result.error.message,
+    'ADMIN_MAINTENANCE_STATE_UNCONFIRMED {"pressed":false,"warning":true,"blockingMasks":1}');
 });
 
 test('broadcast requires opt-in, respects the 5000 limit and waits for the sender notification', async () => {
@@ -286,7 +315,7 @@ test('user role edits reread the Designer defaults before applying explicit perm
   let saves = 0;
   fix.button(fix.form, 'btnEdit', () => {
     const modal = fix.modal('UserListForm;UserForm', 'bg.admin.view.UserForm');
-    fix.field(modal, 'edtLogin', data.Title, {readOnly: true});
+    fix.field(modal, 'edtLogin', data.Title, {readOnly: false, inputEl: {dom: {readOnly: true}}});
     const flags = Object.fromEntries(Object.keys(data).filter(key => key.startsWith('chk'))
       .map(tid => [tid, fix.field(modal, tid, data[tid])]));
     flags.chkDesigner.setValue = value => {
@@ -326,21 +355,32 @@ test('creating an administrator checks the form default and sets a resolved pass
   fix.grid(fix.form, 'cntTile;ListView', records);
   let applied = 0;
   let appliedPasswordMatches = false;
+  let savedFullName = '';
+  let fullNameReadOnly = false;
   const value = 'synthetic-admin-fixture';
+  const inputReadOnly = {readOnly: false, inputEl: {dom: {readOnly: true}}};
   const open = creating => {
     const modal = fix.modal('UserListForm;UserForm', 'bg.admin.view.UserForm');
     const login = fix.field(modal, 'edtLogin', creating ? '' : 'test-user', {readOnly: !creating});
-    fix.field(modal, 'cbxAuthMode', 1);
+    const fullName = fix.field(modal, 'UserListForm;UserForm;edtFullName', savedFullName,
+      {...inputReadOnly, readOnly: fullNameReadOnly});
+    const auth = fix.field(modal, 'cbxAuthMode', 1, {
+      ...inputReadOnly,
+      valueField: 'Id',
+      getStore: () => fix.makeStore([{data: {Id: 1}}]),
+      select: option => auth.setValue(option.data.Id),
+    });
     fix.field(modal, 'chkAdmin', !creating);
     for (const tid of ['chkDesigner', 'chkViewer', 'chkRunner', 'chkAllowPublish', 'chkAllowPasswordSave',
       'chkGlobalFileStorage', 'chkSchedulerFullAccess', 'chkBlocked', 'chkMustChangePassword']) {
       fix.field(modal, tid, false);
     }
-    const password = fix.field(modal, 'edtPassword', '');
+    const password = fix.field(modal, 'edtPassword', '', inputReadOnly);
     fix.button(modal, 'btnCancel', () => modal.remove());
     fix.button(modal, 'btnApply', () => {
       applied += 1;
       appliedPasswordMatches = password.getValue() === value;
+      savedFullName = fullName.getValue();
       records.push({data: {Title: login.getValue()}});
       modal.remove();
     });
@@ -367,11 +407,25 @@ test('creating an administrator checks the form default and sets a resolved pass
     assert.equal(applied, 0);
   }
   process.env[secretRef.env_var] = value;
-  const result = await fix.run({...request, secretRef});
-  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
-  assert.equal(applied, 1);
-  assert.equal(appliedPasswordMatches, true);
-  assert.equal(JSON.stringify(result).includes(value), false);
+  const createRequest = {...request, secretRef, full_name: 'Test User', auth_mode: 1};
+  await t.test('rejects a read-only ExtJS field and identifies it by data-tid suffix', async () => {
+    fullNameReadOnly = true;
+    const result = await fix.run(createRequest);
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'ADMIN_FIELD_READONLY:edtFullName');
+    assert.equal(result.effect_possible, false);
+    assert.equal(applied, 0);
+    assert.equal(JSON.stringify(result).includes(createRequest.full_name), false);
+  });
+  await t.test('creates a user when the ExtJS controls are writable and their DOM inputs are read-only', async () => {
+    fullNameReadOnly = false;
+    const result = await fix.run(createRequest);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(applied, 1);
+    assert.equal(savedFullName, createRequest.full_name);
+    assert.equal(appliedPasswordMatches, true);
+    assert.equal(JSON.stringify(result).includes(value), false);
+  });
 });
 
 test('folder permissions address one row and preserve Everyone on apply and cancel', async () => {
