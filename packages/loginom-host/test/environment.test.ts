@@ -86,3 +86,20 @@ test("REST secret references only inherit exact allowlisted names", () => {
   expect(runtimeEnvironment(values, "darwin")).toEqual(exact)
   expect(runtimeEnvironment(values, "win32")).toEqual({ ...exact, LOGINOM_REST_SECRET_MIXED: "win-fixture" })
 })
+
+test("Warehouse secret references only inherit exact allowlisted names", () => {
+  const values = {
+    LOGINOM_DW_SECRET_DEMO_2: "synthetic",
+    LOGINOM_DW_SECRETS_DIR: "/fixtures",
+    loginom_dw_secret_mixed: "win-fixture",
+    Loginom_Dw_Secrets_Dir: "/alternate",
+    "LOGINOM_DW_SECRET_A-B": "excluded",
+    LOGINOM_DW_SECRET_: "excluded",
+    LOGINOM_DW_SECRETS_DIR_OTHER: "excluded",
+    LOGINOM_OTHER_SECRET: "excluded",
+  }
+  const exact = { LOGINOM_DW_SECRET_DEMO_2: "synthetic", LOGINOM_DW_SECRETS_DIR: "/fixtures" }
+  expect(runtimeEnvironment(values, "linux")).toEqual(exact)
+  expect(runtimeEnvironment(values, "darwin")).toEqual(exact)
+  expect(runtimeEnvironment(values, "win32")).toEqual({ ...exact, LOGINOM_DW_SECRET_MIXED: "win-fixture" })
+})

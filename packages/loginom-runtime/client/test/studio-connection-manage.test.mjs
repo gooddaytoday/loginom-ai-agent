@@ -344,6 +344,15 @@ test('list returns complete redacted inventory and restores the root in both acc
   assert.equal((await f.run('list')).status, 'NOT_APPLIED');
 });
 
+test('list recognizes a Deductor Warehouse Firebird card', async () => {
+  const f = connectionFixture({ cards: [
+    { icon: 'bg-vendor-icon-fbddwconnection', group: 'Deductor Warehouse [Firebird]', title: 'Warehouse' },
+  ] });
+  const result = await f.run('list');
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.output.connections[0].provider, 'warehouse');
+});
+
 test('list hides labels derived from configured connection paths', async () => {
   const f = connectionFixture({ cards: [
     { icon: rest, path: ' intranet-gw ', title: 'Gateway card', auto: true },
