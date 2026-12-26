@@ -68,6 +68,8 @@ export const soapRequestOp = {
     description:'Inspect a SOAP Request node and its three ports, or edit the prepared Studio 7.4.2 wizard one page at a time. '
       + 'Use action inspect, output, open, read, next, back, apply, cancel, keep_editing, connect, expand, operation, link, '
       + 'auto_link, clear_links, request_time_zone, check, filter, header_add, header_edit, header_delete, settings or description. '
+      + 'Before inspect, select the SOAP node and open its property inspector with dock_canvas_nodes_view action show_inspector. '
+      + 'Before output, open Quick Preview for the requested port and keep it open. Use a port with status active (never inactive or unknown). '
       + 'See references/studio/soap-request.md for page requirements, exact targets and explicit consents.',
     inputSchema:shape({operation_id:id, ...identity, action:{enum:Object.keys(actions)}, ...input},
       ['operation_id', ...Object.keys(identity), 'action']),
@@ -296,6 +298,8 @@ async function runSoapRequest(page, task, runtime, poll, _evaluate, wizard, grap
   } catch (error) {
     const code = error?.failure ?? (effect ? 'SOAP_REQUEST_UNCONFIRMED' : 'SOAP_REQUEST_PREFLIGHT');
     const messages = {
+      SOAP_INSPECTOR_REQUIRED:'Выберите узел SOAP-запрос и откройте инспектор свойств действием show_inspector.',
+      SOAP_OUTPUT_PREVIEW_REQUIRED:'Откройте быстрый просмотр запрошенного активного выхода узла SOAP-запрос.',
       SOAP_XML_3004:'libxml2 3004 при построении схемы SOAP 1.2. Выберите совместимое связывание SOAP 1.1.',
       SOAP_CONTINUE_ANYWAY:'Studio предлагает «Всё равно далее». Для перехода требуется явное allow_warning.',
       SOAP_TIME_ZONE_EMPTY:'Список временных зон ответа пуст (forceSelection в Studio 7.4.2 на Linux).',
@@ -365,7 +369,8 @@ function soapGraph(rt, {task, step}, session, inspectorPanel, inspectorRecords) 
   });
   const result = state => ({page:'graph', warning:null, state});
   if (action === 'inspect') {
-    rt.need(soapRows && !rt.classifyOverlays({prep}).hasBlockingOverlay, 'SOAP inspector is incomplete');
+    rt.need(!rt.classifyOverlays({prep}).hasBlockingOverlay, 'SOAP inspector overlay');
+    if (!soapRows) return {failure:'SOAP_INSPECTOR_REQUIRED'};
     return result({ports:ports.map(p => p.output), properties:rows.map(({data}) => ({
       name:data.text, value:data.text === headers ? '[REDACTED]'
         : data.DisplayValue == null ? null : String(data.DisplayValue).slice(0, 350),
@@ -376,8 +381,9 @@ function soapGraph(rt, {task, step}, session, inspectorPanel, inspectorRecords) 
   const root = preview?.FView?.el?.dom;
   const window = manager?.FPreviewWindow?.FView?.el?.dom;
   const {port, output} = ports[port_index];
-  rt.need(manager?.FPreviewVisible && preview.FCurrentPreviewNode === node && preview.FCurrentPreviewPort === port
-    && rt.visible(root) && !rt.classifyOverlays({prep, expectedModal:window}).hasBlockingOverlay, 'SOAP preview owner');
+  rt.need(!rt.classifyOverlays({prep, expectedModal:window}).hasBlockingOverlay, 'SOAP preview overlay');
+  if (!manager?.FPreviewVisible || preview?.FCurrentPreviewNode !== node || preview.FCurrentPreviewPort !== port
+    || !rt.visible(root)) return {failure:'SOAP_OUTPUT_PREVIEW_REQUIRED'};
   const grid = rt.native(rt.one(rt.all('[data-tid]', root).filter(el => el.getAttribute('data-tid').endsWith(';grdDataTable'))));
   const columns = grid?.getColumnManager?.().getColumns().filter(column => column.dataIndex != null);
   const byIndex = (columns ?? []).map(column => ({data_index:String(column.dataIndex), label:String(column.text ?? '')}));

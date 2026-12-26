@@ -463,6 +463,19 @@ for (const configured of [false, true]) {
   });
 }
 
+test('requires an open SOAP inspector and reports a blocking overlay first', async () => {
+  const f = graphFixture();
+  const command = {action:'inspect'};
+  const result = await run(f, command);
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'SOAP_INSPECTOR_REQUIRED');
+
+  f.addElement(f.document.body, 'div', {className:'x-mask-msg'});
+  const blocked = await run(f, command);
+  assert.equal(blocked.status, 'NOT_APPLIED');
+  assert.equal(blocked.error.code, 'SOAP_REQUEST_PREFLIGHT');
+});
+
 test('rejects a SOAP inspector with the expected row count but missing SOAP properties', async () => {
   for (const labels of [
     ['Other property', ...soapPropertyLabels.slice(1)],
@@ -470,14 +483,28 @@ test('rejects a SOAP inspector with the expected row count but missing SOAP prop
   ]) {
     const result = await run(inspectorFixture(labels), {action:'inspect'});
     assert.equal(result.status, 'NOT_APPLIED');
-    assert.equal(result.error.code, 'SOAP_REQUEST_PREFLIGHT');
+    assert.equal(result.error.code, 'SOAP_INSPECTOR_REQUIRED');
   }
+});
+
+test('requires a quick preview of the requested active SOAP output and reports a blocking overlay first', async () => {
+  const f = graphFixture();
+  const command = {action:'output', port_index:2};
+  const result = await run(f, command);
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'SOAP_OUTPUT_PREVIEW_REQUIRED');
+
+  f.addElement(f.document.body, 'div', {className:'x-mask-msg'});
+  const blocked = await run(f, command);
+  assert.equal(blocked.status, 'NOT_APPLIED');
+  assert.equal(blocked.error.code, 'SOAP_REQUEST_PREFLIGHT');
 });
 
 test('maps preview columns by dataIndex after RawOutput moves ahead of ErrorDesc', async () => {
   const f = graphFixture();
-  const preview = f.addElement(f.document.body, 'div', {tid:'p;PreviewForm'});
-  f.model.FPreviewManager = {FPreviewVisible:true, FPreviewForm:{
+  const previewWindow = f.addElement(f.document.body, 'div', {className:'x-window'});
+  const preview = f.addElement(previewWindow, 'div', {tid:'p;PreviewForm'});
+  f.model.FPreviewManager = {FPreviewVisible:true, FPreviewWindow:{FView:{el:{dom:previewWindow}}}, FPreviewForm:{
     FView:{el:{dom:preview}}, FCurrentPreviewNode:f.node, FCurrentPreviewPort:f.ports[2],
   }};
   const columns = [
@@ -497,6 +524,9 @@ test('maps preview columns by dataIndex after RawOutput moves ahead of ErrorDesc
   assert.equal(result.output.state.columns.ErrorDesc, 'Описание ошибки');
   assert.equal(result.output.state.columns.RawOutput, 'Ответ');
   assert.equal(result.output.state.row_count, 3);
+  const wrongPort = await run(f, {action:'output', port_index:0});
+  assert.equal(wrongPort.status, 'NOT_APPLIED');
+  assert.equal(wrongPort.error.code, 'SOAP_OUTPUT_PREVIEW_REQUIRED');
   assert.equal((await run(f, {action:'output', port_index:1})).status, 'NOT_APPLIED');
 });
 
