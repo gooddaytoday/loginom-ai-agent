@@ -2,7 +2,8 @@
 // the two halves of every link at a port of the submodel become one link again. What the button does is recorded in
 // docs/testing/loginom-ai-agent/group-button-observation.md.
 
-const pointer=/^bg-vendor-icon-(referencenode|execnode)$/;
+import {pointsAtNode} from './node-group.mjs';
+
 const caption=node=>'«'+String(node?.label).slice(0,100)+'»';
 const service=/^IBGModel(Input|Output|Variables)Component/;
 const key=e=>JSON.stringify([e.source,e.output,e.target,e.input]);
@@ -13,6 +14,8 @@ const key=e=>JSON.stringify([e.source,e.output,e.target,e.input]);
  */
 export function planNodeUngroup(graph,id,reading) {
  const refuse=message=>{throw Error(message+' Nothing was changed.');};
+ const pointers=graph.nodes.filter(pointsAtNode);
+ if(pointers.length&&!reading.references)refuse(pointers.map(caption).join(', ')+' refers to another node, and which one could not be read, so the reference might be lost.');
  if(!reading.drawn)refuse('A link of the scenario could not be read, so losing it could not be noticed.');
  const own=reading.nodes.filter(node=>!service.test(node.vendor)),nodes=own.map(node=>node.guid),inside=new Set(nodes);
  const role=kind=>reading.nodes.find(node=>node.vendor.startsWith('IBGModel'+kind+'Component'))?.guid;
@@ -32,7 +35,7 @@ export function planNodeUngroup(graph,id,reading) {
   ...touching.filter(e=>e.target===id).flatMap(e=>links.filter(l=>l.source===into&&l.output===e.input&&l.target!==out).map(l=>({source:e.source,output:e.output,target:l.target,input:l.input}))),
   ...links.filter(l=>l.target===out&&l.source!==into).flatMap(l=>touching.filter(e=>e.source===id&&e.output===l.input).map(e=>({source:l.source,output:l.output,target:e.target,input:e.input}))),
  ];
- return {nodes,links:[...reading.drawn.filter(e=>e.source!==id&&e.target!==id),...links.filter(e=>inside.has(e.source)&&inside.has(e.target)),...joined]};
+ return {nodes,references:reading.references,links:[...reading.drawn.filter(e=>e.source!==id&&e.target!==id),...links.filter(e=>inside.has(e.source)&&inside.has(e.target)),...joined]};
 }
 
 /** What the scenario itself already forbids, before anything is read from Loginom. */
@@ -46,8 +49,6 @@ export function checkNodeUngroup(graph,id,label) {
  // workspace_observe names a node by its data-tid form, the caption with whitespace as '_'.
  if(block.label!==label&&block.label.replace(/\s/g,'_')!==label)refuse('This submodel is called '+caption(block)+', not «'+label+'». Take the reference of the right one.');
  if(block.locked)refuse(caption(block)+' is locked or executing. Wait until it is idle.');
- const pointers=graph.nodes.filter(node=>pointer.test(node.type));
- if(pointers.length)refuse(pointers.map(caption).join(', ')+' refers to another node of this scenario, and which one could not be read, so the reference might be lost.');
  return block;
 }
 

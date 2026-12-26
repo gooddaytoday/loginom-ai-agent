@@ -19,7 +19,7 @@ type Link = Workflow["links"][number]
 export type BlockChain = { module: string; steps: { guid: string; label: string }[] }
 
 const mostPorts = 8
-// A source stays on the diagram, and so does what holds other steps, refers to one, or acts outside the scenario.
+// A source stays on the diagram, and so does what holds other steps, points at one, or acts outside the scenario.
 const outside =
   /^(unknown|IBGImport\w+|IBGRESTClient|IBGReferenceNodeComponentEngine|IBGConditionComponentEngine|IBGLoopComponent|IBGModelGenericComponentEngine|IBGSQLScriptEngine)$/
 const caption = (node: Node) => `«${node.label || node.name}»`
@@ -31,13 +31,14 @@ function graphOf(workflow: Workflow) {
   const ordered = workflow.serviceLinks.filter(
     (link) => portName(nodes.get(link.sourceNodeGuid), link.sourcePortGuid) === "SynchronizationOutputPort",
   )
-  return { nodes, ordered, referred: workflow.serviceLinks.filter((link) => !ordered.includes(link)) }
+  // «Узел-ссылка» and «Выполнение узла» are linked from the node they point at. It may move into a submodel, they stay.
+  return { nodes, ordered, pointing: workflow.serviceLinks.filter((link) => !ordered.includes(link)) }
 }
 
 /** The steps a submodel can take, by GUID. */
 function movable(inspection: Pick<PackageInspection, "modules">, workflow: Workflow) {
   const results = new Set(finalNodes(inspection).map((node) => node.guid))
-  const { nodes, referred } = graphOf(workflow)
+  const { nodes, pointing } = graphOf(workflow)
   const found = workflow.nodes.filter(
     (node) =>
       !node.submodel &&
@@ -45,8 +46,8 @@ function movable(inspection: Pick<PackageInspection, "modules">, workflow: Workf
       ![node.engineKind, ...node.engineInterfaces].some((kind) => outside.test(kind)) &&
       !results.has(node.guid) &&
       workflow.links.some((link) => link.sourceNodeGuid === node.guid) &&
-      // Another node refers to this step, or it is served by a connection.
-      !referred.some((link) => link.sourceNodeGuid === node.guid) &&
+      !pointing.some((link) => link.targetNodeGuid === node.guid) &&
+      // It is served by a connection, which cannot cross the border of a submodel.
       !workflow.links.some(
         (link) =>
           link.targetNodeGuid === node.guid && portName(nodes.get(link.sourceNodeGuid), link.sourcePortGuid) === "Connection",
@@ -87,7 +88,7 @@ export function blockProblems(
   return blocks.flatMap(({ name, guids }) => {
     const workflow = inspection.modules.find((module) => module.workflow.nodes.some((node) => guids.includes(node.guid)))?.workflow
     if (!workflow) return [`«${name}»: its steps are not on the main diagram of a module; inside a submodel no other one can be made`]
-    const { nodes, ordered } = graphOf(workflow)
+    const { nodes, ordered, pointing } = graphOf(workflow)
     const inside = new Set(guids)
     const taken = workflow.nodes.filter((node) => inside.has(node.guid))
     const free = movable(inspection, workflow)
@@ -104,12 +105,14 @@ export function blockProblems(
     const reach = (from: "sourceNodeGuid" | "targetNodeGuid", to: "sourceNodeGuid" | "targetNodeGuid") => {
       const seen = new Set(guids)
       for (const guid of seen)
-        for (const link of [...workflow.links, ...ordered]) if (link[from] === guid) seen.add(link[to])
+        for (const link of [...workflow.links, ...ordered, ...pointing]) if (link[from] === guid) seen.add(link[to])
       return seen
     }
     const below = reach("sourceNodeGuid", "targetNodeGuid")
     const above = reach("targetNodeGuid", "sourceNodeGuid")
     const between = workflow.nodes.filter((node) => !inside.has(node.guid) && below.has(node.guid) && above.has(node.guid))
+    if (between.some((node) => pointing.some((link) => link.targetNodeGuid === node.guid)))
+      return [`«${name}»: ${between.map(caption).join(", ")} points at its step and feeds it, so the block would wait for itself`]
     if (between.length) return [`«${name}»: ${between.map(caption).join(", ")} stands between its steps, take it too or part the block`]
 
     // Loginom draws one port for each output that crosses the border.

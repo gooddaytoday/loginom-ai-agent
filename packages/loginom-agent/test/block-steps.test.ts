@@ -89,11 +89,16 @@ test("what a submodel never takes parts the chains, and each module has its own"
   expect(refused(long, "d", "Скрипт")).toContain("«Скрипт»")
 })
 
-test("a step that another node refers to stays on the diagram, the rest can be gathered", () => {
-  const nodes = [source("Продажи"), node("a"), node("b"), node("c"), node("d"), reference("Ссылка"), node("e"), node("Итог")]
-  const referring = flow(nodes, ["Продажи > a > b > c > d > Итог", "Ссылка > e > Итог"], [], ["b > Ссылка"])
-  expect(chains(referring)).toEqual([["c", "d"]])
-  expect(refused(referring, "a", "b")).toContain("«Блок»: «b» stays outside")
+test("a step that a reference points at can be gathered, the reference itself and what runs another node stay", () => {
+  const nodes = [source("Продажи"), node("a"), node("b"), node("c"), node("d"), reference("Ссылка"), node("Выполнение"), node("e"), node("Итог")]
+  const pointing = flow(nodes, ["Продажи > a > b > c > d > Итог", "Ссылка > e > Итог", "Продажи > Выполнение > Итог"], [], ["b > Ссылка", "a > Выполнение"])
+  expect(chains(pointing)).toEqual([["a", "b", "c", "d"]])
+  expect(refused(pointing, "a", "b")).toBe("")
+  expect(refused(pointing, "a", "Выполнение")).toContain("«Выполнение» stays outside")
+  // The block would wait for the reference, and the reference for the block.
+  const trap = flow(nodes.slice(0, 6).concat(node("Итог")), ["Продажи > a > b > d > Итог", "Ссылка > d"], [], ["a > Ссылка"])
+  expect(refused(trap, "b", "d")).toBe("")
+  expect(refused(trap, "a", "b", "d")).toContain("«Ссылка» points at its step and feeds it")
 })
 
 test("a block that Loginom would not gather is named before the person sees it", () => {

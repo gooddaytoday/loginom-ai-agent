@@ -26,7 +26,15 @@ What it loses or hides, so the runtime refuses before the press
   входной порт для порта "Подключение"». «Развернуть» does not bring it back. Both nodes inside: nothing is lost.
 - An execution-order link over the border: it is no longer drawn; it comes back after «Развернуть». Whether it still works was not seen. Inside: kept.
 - A node without a consumer: its output gets no port.
-- Refused without a probe: a loop, a condition, another submodel, a reference node, «Выполнение узла», control links, variable outputs and data trees over the border.
+- Refused without a probe: a loop, a condition, another submodel, control links, variable outputs and data trees over the border, and «Узел-ссылка» or «Выполнение узла» itself as a chosen node.
+
+References to a collapsed node, seen later the same day
+- «Узел-ссылка» and «Выполнение узла» outside keep the node they point at when it moves into a submodel, after «Развернуть» and in the saved
+  package. The reference gave its rows from the inside of the submodel.
+- Such a reference is a service link of the scenario: «ComponentOutputPort → NodeReference» or «DependentNodeOutputPort → BaseNode». The diagram has it
+  among its links (ports of subtypes 8 and 7, whose parent has no GUID) only while the source is drawn in the same scenario.
+- A reference to a connection is another kind of node in the diagram, bg-vendor-icon-…connection; in a saved package both are the reference engine.
+- Not tried: a reference that points at a chosen node and feeds another chosen one. The submodel would wait for itself, so it is refused.
 
 After it
 - A Calculator with Var.<name> inside gives the same rows after a new run. Entering the submodel, editing a formula, leaving and running works with

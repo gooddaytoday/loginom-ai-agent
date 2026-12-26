@@ -9,7 +9,8 @@ import {exportType,isConnection,sideEffects,typeOfVendor} from './node-read-expo
 // The reader of a submodel's wizard takes no more (supernode-context.mjs).
 export const GROUP_PORTS=8;
 const bodies=/^control\.|^bg-vendor-icon-(modelgeneric|loop|referencenode|execnode)$/;
-const pointer=/^bg-vendor-icon-(referencenode|execnode)$/;
+/** «Узел-ссылка» and «Выполнение узла». They keep their node when it moves into a submodel or out of it. */
+export const pointsAtNode=node=>/^bg-vendor-icon-(referencenode|execnode)$/.test(node.type);
 const caption=node=>'«'+String(node.label).slice(0,100)+'»';
 const captions=nodes=>nodes.slice(0,8).map(caption).join(', ')+(nodes.length>8?' and '+(nodes.length-8)+' more':'');
 const portNames=/\|(Output_[^;|]+)\|.*\|(Input_[^;|]+)$/;
@@ -26,8 +27,18 @@ const reach=(edges,start,from,to)=>{
  return seen;
 };
 
-/** The ports Loginom will draw for these nodes; throws, before any gesture, when the collapse would lose or hide something. */
-export function planNodeGroup(graph,ids,label) {
+/** What is wrong with the references after the press; they were read before it. */
+export const referenceProblem=(graph,before,after)=>{
+ const of=(list,id)=>sorted((list??[]).filter(e=>e.target===id).map(e=>e.source));
+ const changed=graph.nodes.filter(node=>pointsAtNode(node)&&!same(of(before,node.ref.node_id),of(after,node.ref.node_id)));
+ return changed.length?captions(changed)+' refers to another node now':null;
+};
+
+/**
+ * The ports Loginom will draw for these nodes; throws, before any gesture, when the collapse would lose or hide something.
+ * `references` are the nodes that others refer to, null when they could not be read.
+ */
+export function planNodeGroup(graph,ids,label,references=[]) {
  const refuse=message=>{throw Error(message+' Nothing was changed.');};
  const known=new Map(graph.nodes.map(node=>[node.ref.node_id,node])),inside=new Set(ids),name=id=>caption(known.get(id));
  if(graph.nodes.some(node=>node.boundary_role!==undefined))
@@ -39,8 +50,8 @@ export function planNodeGroup(graph,ids,label) {
  const busy=nodes.filter(node=>node.locked);
  if(busy.length)refuse(captions(busy)+' is locked or executing. Wait until it is idle.');
  takeOut(nodes.filter(node=>node.type==='variables.user'),'Loginom gives the submodel a variables input by itself.');
- const pointers=graph.nodes.filter(node=>pointer.test(node.type)&&!inside.has(node.ref.node_id));
- if(pointers.length)refuse(captions(pointers)+' refers to another node of this scenario, and which one could not be read, so the reference might be lost. Leave the nodes as they are.');
+ const pointers=graph.nodes.filter(node=>pointsAtNode(node)&&!inside.has(node.ref.node_id));
+ if(pointers.length&&!references)refuse(captions(pointers)+' refers to another node, and which one could not be read. Leave the nodes as they are.');
  takeOut(nodes.filter(node=>bodies.test(node.type)),'a submodel, a loop, a condition or a node that refers to another one cannot be put into a submodel here.');
  takeOut(nodes.filter(node=>exportType(node.type)),'an export, a program or an SQL script stays visible in the scenario.');
  if(graph.nodes.some(node=>!inside.has(node.ref.node_id)&&node.label===label))
@@ -55,10 +66,15 @@ export function planNodeGroup(graph,ids,label) {
    :'Loginom would lose the connection '+pair+' at the border of the submodel. Add '+name(out)+' to the nodes, or leave both out.');
  }
 
+ // The node behind a reference that is not drawn here may be inside any submodel or loop of this scenario.
+ const holders=graph.nodes.filter(node=>/^control\.supernode$|-loop$|^control\.loop$/.test(node.type)).map(node=>node.ref.node_id);
+ const referring=(references??[]).filter(e=>known.has(e.target)).flatMap(e=>(known.has(e.source)?[e.source]:holders).map(source=>({source,target:e.target})));
  const edges=dataEdges(graph),between=(()=>{
-  const all=[...edges,...foreign],down=reach(all,ids,'source','target'),up=reach(all,ids,'target','source');
+  const all=[...edges,...foreign,...referring],down=reach(all,ids,'source','target'),up=reach(all,ids,'target','source');
   return graph.nodes.filter(({ref:{node_id:id}})=>!inside.has(id)&&down.has(id)&&up.has(id));
  })();
+ const waiting=between.filter(pointsAtNode);
+ if(waiting.length)refuse(captions(waiting)+' refers to the chosen nodes and feeds them, so the submodel would wait for itself. Take out the nodes on one side of it.');
  if(between.length)refuse(captions(between)+' stands between the chosen nodes, and Loginom would cut its links. Add it to the nodes, or take out the nodes on one side of it.');
  const consumed=new Set([...edges,...foreign.filter(e=>!e.order)].map(e=>e.source));
  takeOut(nodes.filter(node=>!consumed.has(node.ref.node_id)),'nothing takes its output, so it is a result, and inside a submodel its output could not be opened.');
@@ -185,8 +201,9 @@ export function nodeGroupRecalculation(graph,blocks,reading) {
 
 /**
  * Runs in the Loginom window: the nodes, links and ports of one submodel read from the live scenario without entering it, what
- * the other submodels hold, which nodes have a result and every drawn link by the GUIDs of its ports, an execution order (its
- * ports have subtype 9) included; `drawn` is null when one of them has no identity. Without node_id the inside is empty. Reads only.
+ * the other submodels hold, which nodes have a result, every drawn link by the GUIDs of its ports, an execution order (its
+ * ports have subtype 9) included, and the nodes that others refer to; `drawn` is null when a link has no identity. Without
+ * node_id the inside is empty. Reads only.
  */
 export async function readNodeGroup(page,task) {
  return page.evaluate(async({request,node_id,origin,build,budget})=>{
@@ -224,10 +241,15 @@ export async function readNodeGroup(page,task) {
    Promise.all(drawn.filter(node=>node!==own[0]&&node.FIconCls==='bg-vendor-icon-modelgeneric')
     .map(async node=>[node.FGuid,await Promise.all((await both(await flowOf(node),'get_Nodes','get_ServiceNodes')).map(vendorOf))])),
   ]);
-  const kinds={1:'table',3:'variables'};
-  const drawnLinks=diagram.FLinks.FCollection.map(({FSourcePort:from,FTargetPort:to})=>({source:from?.parent?.FGuid,output:from?.FGuid,target:to?.parent?.FGuid,input:to?.FGuid,...(from?.FSubType===9?{order:true}:{})}));
+  const kinds={1:'table',3:'variables'},scenario=tab.Controller.FController.FWorkFlow;
+  // A reference is a service link of the scenario, drawn (ports of subtypes 7 and 8) only while its node is on the diagram.
+  const references=scenario?(await Promise.all((await both(scenario,'get_ServiceLinks')).map(async link=>{
+   const port=await ask(link,'get_TargetPort'),[name,[source],[target]]=await Promise.all([ask(port,'get_Name'),end(link,'get_SourcePort'),end(link,'get_TargetPort')]);
+   return name==='SynchronizationInputPort'?[]:[{source,target}];
+  }))).flat():null;
+  const drawnLinks=diagram.FLinks.FCollection.filter(({FSourcePort:from})=>from?.FSubType!==7&&from?.FSubType!==8).map(({FSourcePort:from,FTargetPort:to})=>({source:from?.parent?.FGuid,output:from?.FGuid,target:to?.parent?.FGuid,input:to?.FGuid,...(from?.FSubType===9?{order:true}:{})}));
   const known=drawnLinks.length<=400&&drawnLinks.every(e=>[e.source,e.output,e.target,e.input].every(guid=>typeof guid==='string'&&guid));
-  return {nodes:inside,links,drawn:known?drawnLinks:null,bodies:{...Object.fromEntries(others),...(node_id?{[node_id]:inside.map(node=>node.vendor)}:{})},computed:drawn.filter(node=>node.FStatus===1).map(node=>node.FGuid),
+  return {nodes:inside,links,references,drawn:known?drawnLinks:null,bodies:{...Object.fromEntries(others),...(node_id?{[node_id]:inside.map(node=>node.vendor)}:{})},computed:drawn.filter(node=>node.FStatus===1).map(node=>node.FGuid),
    ports:(own[0]?.FPorts??[]).flatMap(group=>group.FCollection??[]).filter(port=>port.parent===own[0]&&port.FGuid&&kinds[port.FSubType])
     .map(port=>({direction:port.FType===0?'input':'output',kind:kinds[port.FSubType],guid:port.FGuid}))};
  },task);

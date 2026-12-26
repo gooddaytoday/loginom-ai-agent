@@ -53,12 +53,13 @@ function inside(graph,ids) {
 }
 const request=(ids,caption='Расчёт сумм')=>({document_id:'doc',workflow_ref:workflow,target:{kind:'group',refs:ids.map(ref),label:caption},inputs:[]});
 
-function fixture(ids=['filter','sum'],{change=()=>{},press,reading,rename,native}={}) {
+function fixture(ids=['filter','sum'],{change=()=>{},press,reading,rename,native,references}={}) {
  let graph=chain(),pressed=ids,at;change(graph);
  const calls=[],receipts=new Map(),before=copy(graph);
  const adapter={observe:async()=>copy(graph),preflight:async()=>assert.fail('collapsing has no create preflight'),positionMatches:()=>assert.fail('collapsing never matches positions'),
   reconcile:async effect=>{const receipt=receipts.get(effect.id);return {completed:!!receipt,verified:['SUCCEEDED','AMBIGUOUS'].includes(receipt?.status),cleanup_complete:receipt?.cleanup_complete===true,receipt};},
-  readNodeGroup:async()=>{calls.push('read');return reading?reading():inside(at,pressed);},observeNativeLinks:async()=>native?.(graph)??null,
+  readNodeGroup:async id=>{calls.push(id?'read':'references');const pointed=references?.(!!id);
+   return {...(!id?{nodes:[],links:[],ports:[],bodies:{},computed:[]}:reading?reading():inside(at,pressed)),references:pointed===undefined?[]:pointed};},observeNativeLinks:async()=>native?.(graph)??null,
   mutate:async effect=>{
    calls.push(effect.kind);
    if(effect.kind==='rename'){if(rename)return rename(effect);graph.nodes.find(n=>n.ref.node_id===effect.parameters.ref.node_id).label=effect.parameters.label;}
@@ -111,7 +112,6 @@ for(const [name,ids,change,pattern,caption] of [
  ['another submodel',['sum','sub'],g=>add(g,'sub','control.supernode','Блок',[['sum','sub'],['sub','total']]),/Leave «Блок» out/],
  ['a loop',['sum','loop'],g=>add(g,'loop','bg-vendor-icon-loop','Цикл',[['sum','loop'],['loop','total']]),/Leave «Цикл» out/],
  ['a reference node',['sum','link'],g=>add(g,'link','bg-vendor-icon-referencenode','Узел-ссылка',[['sum','link'],['link','total']]),/Leave «Узел-ссылка» out/],
- ['a node outside that points at another one',['filter','sum'],g=>add(g,'link','bg-vendor-icon-execnode','Выполнение узла'),/«Выполнение узла» refers to another node.*reference might be lost/],
  ['a busy node',['filter','sum'],g=>{g.nodes[1].locked=true;},/«Отбор» is locked or executing/],
  ['an absent node',['filter','gone'],()=>{},/not in the open scenario: gone/],
  ['a graph that is not ready',['filter','sum'],g=>{g.interaction_ready=false;},/not ready/],
@@ -127,7 +127,33 @@ for(const [name,ids,change,pattern,caption] of [
 ])test('refuses before any gesture: '+name,async()=>{
  const f=fixture(ids,{change}),before=copy(f.graph),result=await f.run(request(ids,caption));
  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));assert.equal(result.partial_effect,false);assert.equal(result.cleanup_complete,true);
- assert.match(result.error,pattern);assert.match(result.error,/Nothing was changed/);assert.deepEqual(f.calls,[]);assert.deepEqual(f.graph,before);
+ assert.match(result.error,pattern);assert.match(result.error,/Nothing was changed/);assert.deepEqual(f.calls.filter(call=>call!=='references'),[]);assert.deepEqual(f.graph,before);
+});
+
+// Seen in Loginom 7.4.2: a reference and «Выполнение узла» keep their node when it moves into a submodel and back, also in the
+// saved package. The only trap is a reference between the chosen nodes: the submodel would wait for itself.
+const pointing=g=>add(g,'link','bg-vendor-icon-referencenode','↶Отбор',[['link','total']]);
+test('a node that others refer to moves into a submodel, and the references are checked after it',async()=>{
+ const f=fixture(['filter','sum'],{change:pointing,references:()=>[{source:'filter',target:'link'}]}),result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(f.calls.filter(call=>['references','read'].includes(call)),['references','read']);
+ // Without such nodes nothing more is read.
+ const plain=fixture();assert.equal((await plain.run()).status,'SUCCEEDED');assert.ok(!plain.calls.includes('references'));
+});
+test('a reference that leads elsewhere after the collapse is told, the press is not repeated',async()=>{
+ const f=fixture(['filter','sum'],{change:pointing,references:after=>[{source:after?'sales':'filter',target:'link'}]}),result=await f.run();
+ assert.equal(result.status,'FAILED',JSON.stringify(result));assert.match(result.error,/«↶Отбор» refers to another node now/);
+});
+for(const [name,change,references,pattern] of [
+ ['stands between the chosen nodes',g=>add(g,'link','bg-vendor-icon-referencenode','↶Отбор',[['link','sum']]),()=>[{source:'filter',target:'link'}],/«↶Отбор» refers to the chosen nodes and feeds them.*wait for itself/],
+ ['may refer to the inside of a submodel below',g=>{add(g,'sub','control.supernode','Блок',[['sum','sub'],['sub','total']]);add(g,'link','bg-vendor-icon-referencenode','↶Шаг',[['link','sum']]);},()=>[{source:'unseen',target:'link'}],/«↶Шаг» refers to the chosen nodes/],
+ ['could not be read',pointing,()=>null,/«↶Отбор» refers to another node, and which one could not be read/],
+])test('refuses before any gesture: a reference that '+name,async()=>{
+ const f=fixture(['filter','sum'],{change,references}),before=copy(f.graph),result=await f.run();
+ assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));assert.match(result.error,pattern);assert.match(result.error,/Nothing was changed/);assert.deepEqual(f.graph,before);
+});
+test('a reference to a node of another scenario may feed the chosen nodes',async()=>{
+ const f=fixture(['filter','sum'],{change:g=>add(g,'link','bg-vendor-icon-referencenode','↶Справочник',[['link','sum']]),references:()=>[{source:'elsewhere',target:'link'}]});
+ assert.equal((await f.run()).status,'SUCCEEDED');
 });
 
 test('a connection and an execution order that stay inside go with their nodes',async()=>{

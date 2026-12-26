@@ -41,7 +41,7 @@ function fixture({change=()=>{},press}={}) {
  const calls=[],receipts=new Map();
  const adapter={observe:async()=>copy(state.graph),preflight:async()=>assert.fail('expanding has no create preflight'),positionMatches:()=>assert.fail('expanding never matches positions'),
   reconcile:async effect=>{const receipt=receipts.get(effect.id);return {completed:!!receipt,verified:['SUCCEEDED','AMBIGUOUS'].includes(receipt?.status),cleanup_complete:receipt?.cleanup_complete===true,receipt};},
-  readNodeGroup:async id=>{calls.push(id?'read':'results');return {...copy(id?state.reading:{nodes:[],links:[],ports:[],bodies:{},computed:['sales','vars']}),drawn:state.unread?null:copy(state.native)};},
+  readNodeGroup:async id=>{calls.push(id?'read':'results');return {...copy(id?state.reading:{nodes:[],links:[],ports:[],bodies:{},computed:['sales','vars']}),drawn:state.unread?null:copy(state.native),references:state.references?state.references(!!id):[]};},
   mutate:async effect=>{
    calls.push(effect.kind);
    if(press)press(state);
@@ -82,6 +82,12 @@ test('an execution order inside stays, and one that the border hid is drawn agai
  const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);
  const lost=await fixture({change:s=>{s.reading.links.push(['filter','ord','sum','ord-in']);},press:pressed(()=>{})}).run();assert.equal(lost.status,'FAILED');assert.match(lost.error,/lost the links «Отбор» → «Сумма»/);
 });
+test('a reference to a node inside is kept, and one that leads elsewhere afterwards is told',async()=>{
+ const pointed=s=>{const add=graph=>{graph.nodes.push({...node('link'),type:'bg-vendor-icon-referencenode',label:'↶Отбор'});return graph;};add(s.graph);s.press=()=>{s.native=flatLinks();s.graph=drawn(add(scenario([...outer,'filter','sum'])),s.native);};};
+ const run=(after)=>{let own;const f=fixture({change:s=>{own=s;pointed(s);s.references=before=>[{source:before?'filter':after,target:'link'}];},press:()=>own.press()});return f.run();};
+ const kept=await run('filter');assert.equal(kept.status,'SUCCEEDED',kept.error);
+ const moved=await run('sales');assert.equal(moved.status,'FAILED');assert.match(moved.error,/«↶Отбор» refers to another node now/);
+});
 test('a submodel inside stays a submodel',async()=>{
  const f=fixture({change:s=>{s.reading.nodes[1]={guid:'sum',vendor:'IBGModelGenericComponentVendor'};},press:s=>{s.native=flatLinks();s.graph=drawn(scenario([...outer,'filter','sum']),s.native);Object.assign(s.graph.nodes.find(n=>n.ref.node_id==='sum'),{type:'control.supernode',label:'Расчёт'});}});
  const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(result.nodes[1],{node_id:'sum',type:'control.supernode',label:'Расчёт'});
@@ -95,7 +101,7 @@ for(const [name,change,pattern,r] of [
  ['a busy submodel',s=>{s.graph.nodes.find(n=>n.ref.node_id==='block').locked=true;},/locked or executing/],
  ['a graph that is not ready',s=>{s.graph.interaction_ready=false;},/not ready/],
  ['the inside of a submodel',s=>{s.graph.nodes[0].boundary_role='input';},/Leave it first.*direction:"leave"/],
- ['a node that points at another one',s=>{s.graph.nodes.push({...node('link'),type:'bg-vendor-icon-referencenode',label:'Узел-ссылка'});},/«Узел-ссылка» refers to another node/],
+ ['a reference that could not be read',s=>{s.graph.nodes.push({...node('link'),type:'bg-vendor-icon-referencenode',label:'Узел-ссылка'});s.references=()=>null;},/«Узел-ссылка» refers to another node, and which one could not be read/],
  ['an empty submodel',s=>{s.reading.nodes=s.reading.nodes.slice(2);s.reading.links=[];},/has no nodes inside/],
  ['variables of its own',s=>{s.reading.links.push(['inner-vars','v1','sum','vi2']);},/variables of the scenario inside the submodel.*would lose/],
  // Seen in Loginom 7.4.2: the consumer is left without its input.

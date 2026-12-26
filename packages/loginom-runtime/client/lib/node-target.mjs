@@ -5,7 +5,7 @@ import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import {variablesColumnUnionTargetRequest} from './variables-coluniondatavar-parameters.mjs';
 import {checkNodeUngroup,compareNodeUngroup,describeNodeUngroup,nodeUngroupProblem,planNodeUngroup} from './node-ungroup.mjs';
-import {compareNodeGroup,describeNodeGroup,nodeGroupProblem,nodeGroupRecalculation,planNodeGroup,verifyNodeGroup} from './node-group.mjs';
+import {compareNodeGroup,describeNodeGroup,nodeGroupProblem,nodeGroupRecalculation,planNodeGroup,pointsAtNode,referenceProblem,verifyNodeGroup} from './node-group.mjs';
 
 const joinDesignTitle=NODE_TYPES['transform.join_data'].title;
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
@@ -591,7 +591,8 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       if(state.refusals?.some(r=>r.kind==='group_nodes'))throw Error('Loginom did not collapse the nodes. Nothing was changed.');
       if(!state.baseline){
         if(!graph.interaction_ready)throw Error('Graph is not ready for collapsing nodes. Nothing was changed.');
-        planNodeGroup(graph,refs.map(ref=>ref.node_id),label);
+        if(graph.nodes.some(pointsAtNode))state.references=(await adapter.readNodeGroup(undefined,operation.deadline,signal)).references;
+        planNodeGroup(graph,refs.map(ref=>ref.node_id),label,state.references);
         state.native_links=await adapter.observeNativeLinks(request,operation.deadline)??null;
         state.baseline=structuredClone(graph);await commit();
       }
@@ -599,7 +600,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       const effect={kind:'group_nodes',parameters:{refs},before:state.baseline},proof=verifyNodeGroup(effect,graph);
       if(!proof)throw Error('Graph effect needs reconciliation');
       state.targetId=proof.node_id;
-      const reading=await adapter.readNodeGroup(proof.node_id,operation.deadline,signal),problem=nodeGroupProblem(effect,proof,reading,state.native_links);
+      const reading=await adapter.readNodeGroup(proof.node_id,operation.deadline,signal),problem=nodeGroupProblem(effect,proof,reading,state.native_links)??referenceProblem(graph,state.references,state.references&&reading.references);
       const fail=async error=>{await settleGroupFailure({operation,state,graph,record,node_id:proof.node_id,error});return structuredClone(state.result);};
       if(problem)return await fail('Loginom collapsed the nodes, but '+problem+'. The new submodel '+proof.node_id+' stays in the scenario; the press is not repeated');
       if(node(graph,proof.node_id).label!==label){
@@ -631,7 +632,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       if(!compareNodeUngroup({parameters:{ref,nodes:plan.nodes},before:state.baseline},graph)?.intact)throw Error('Graph effect needs reconciliation');
       const reading=await adapter.readNodeGroup(undefined,operation.deadline,signal);
       if(!reading.drawn)throw Error('The links after the expansion could not be read');
-      const problem=nodeUngroupProblem(plan,graph,reading.drawn),message=state.receipts.map(r=>(r.receipt?.receipt??r.receipt)?.message).filter(Boolean).join(' ')||undefined;
+      const problem=nodeUngroupProblem(plan,graph,reading.drawn)??referenceProblem(graph,plan.references,reading.references),message=state.receipts.map(r=>(r.receipt?.receipt??r.receipt)?.message).filter(Boolean).join(' ')||undefined;
       if(problem){
         await settleGroupFailure({operation,state,graph,record,node_id:null,error:'Loginom expanded the submodel «'+plan.label+'», but '+problem+(message?'. Loginom said: '+message:'')+'. The press is not repeated'});
         return structuredClone(state.result);
