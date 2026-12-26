@@ -77,7 +77,7 @@ test('resolves an indirect password once and rejects traversal and symlinks', t 
 });
 
 function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPrompt = false,
-  failReopen = false, retainPassword = false } = {}) {
+  failReopen = false, retainPassword = false, empty = false, collectionStores = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -90,7 +90,9 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
   workflow.ParentNode = module;
   const actions = new Map(), inputs = new Map(), records = [], journal = [], clicks = [];
   const scenarioView = controller.FController;
-  let tick = Date.now(), chosen, store, seq = 0, hydrate, checkedPassword, mode = style;
+  const collection = rows => ({ getRange: () => [...rows], getCount: () => rows.length });
+  let tick = Date.now(), chosen, seq = 0, hydrate, checkedPassword, mode = style;
+  let store = collectionStores ? collection(records) : f.makeStore(records);
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const tid = el => el.getAttribute('data-tid');
@@ -126,7 +128,10 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
     FView: { el: { dom: listRoot } }, Store: {},
     ListView: { getNode: record => record.element, getRecord: element => records.find(r => r.element === element) },
   });
-  globals.bg.ext = { GetStoreSource: () => store, GetSelectedGridRecords: () => chosen ? [chosen] : [] };
+  globals.bg.ext = {
+    GetStoreSource: source => source === view.Store ? store : source,
+    GetSelectedGridRecords: () => chosen ? [chosen] : [],
+  };
   const status = (record, value) => { record.data.ConnectionStatus = value; };
   const navigate = (node, form) => {
     controller.Node.data.node = node;
@@ -154,10 +159,10 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
     } };
     record.element = button(listRoot, C + ';row-' + records.length, '', () => { chosen = record; });
     records.push(record);
-    store = f.makeStore(records);
+    if (!collectionStores) store = f.makeStore(records);
     return record;
   };
-  const base = add({ Title: 'Example DW', ConnectionStatus: initialStatus, ConnectionPath: 'db.example.test/3051:/data/example.fdb' }, {
+  const base = empty ? null : add({ Title: 'Example DW', ConnectionStatus: initialStatus, ConnectionPath: 'db.example.test/3051:/data/example.fdb' }, {
     cbxConnectionTitleMode: false, fldLabel: 'Example DW', DatabasePath: 'db.example.test/3051:/data/example.fdb',
     Login: 'fixture', Password: '********', LoginPrompt: initialLoginPrompt,
   });
@@ -192,9 +197,10 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
       button(host, name + ';DisplayEl', '', () => { values[key] = !values[key]; onEdit?.(); });
     }
     if (choices) {
+      const rows = choices.map(([text, value]) => ({ get: key => key === 'text' ? text : value }));
       Object.assign(cmp(host), {
         valueField: 'value', displayField: 'text',
-        getStore: () => f.makeStore(choices.map(([text, value]) => ({ get: key => key === 'text' ? text : value }))),
+        getStore: () => collectionStores ? collection(rows) : f.makeStore(rows),
       });
       button(host, name + ';trg_picker', '', () => {
         const picker = el(document.body, name + ';boundlist');
@@ -367,6 +373,35 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
     },
   };
 }
+
+test('creates and operates on a warehouse with collection-backed lists and comboboxes', async () => {
+  const f = warehouseFixture({ empty: true, collectionStores: true });
+  assert.equal(f.records.length, 0);
+  const created = await f.run('create', {});
+  assert.equal(created.status, 'SUCCEEDED', JSON.stringify(created));
+  assert.equal(f.records.length, 1);
+  const selector = { connection_id: created.output.connection_id };
+
+  const read = await f.run('read', selector);
+  assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+  assert.equal(read.output.settings.connection_string, '');
+  assert.equal(read.output.settings.label_mode, 'auto');
+
+  const updated = await f.run('update', {
+    ...selector,
+    settings: { label_mode: 'custom', title: 'Collection DW' },
+    connection_dialog: { mode: 'remote', protocol: 'tcpip', server: 'db.example.test/3051', database: '/data/example.fdb' },
+  });
+  assert.equal(updated.status, 'SUCCEEDED', JSON.stringify(updated));
+  assert.equal(updated.output.settings.label_mode, 'custom');
+  assert.equal(updated.output.label, 'Collection DW');
+  assert.equal(updated.output.settings.connection_string, 'db.example.test/3051:/data/example.fdb');
+
+  const tested = await f.run('test', selector);
+  assert.equal(tested.status, 'SUCCEEDED', JSON.stringify(tested));
+  assert.equal(tested.output.test_passed, true);
+  assert.equal(tested.output.package_saved, false);
+});
 
 test('create overwrites the delayed credentials and uses the current row on reopen', async () => {
   const f = warehouseFixture();

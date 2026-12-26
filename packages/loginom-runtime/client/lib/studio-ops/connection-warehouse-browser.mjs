@@ -408,6 +408,21 @@ export function bindWarehouse(task, runtime, guid, safeAddress, spec) {
   const inspectorValueNames = /^(?:кодовая страница|кодировка|системные таблицы|очистить пул соединений|использовать кавычки|настройка кавычек|без клиента)$/iu;
   let target, submission, detailExpanded;
 
+  function completeRows(store, limit = 200) {
+    const source = ext.GetStoreSource?.(store) ?? store;
+    if (store?.isLoading?.() || source?.isLoading?.() || store?.isBufferedStore || source?.isBufferedStore ||
+        store?.getRemoteFilter?.() || store?.getProxy?.()?.enablePaging) return null;
+    const complete = ui.readCompleteStoreRows(source, { maxItems: limit });
+    if (complete.complete) return { source, items: [...complete.items] };
+    // Local Ext collections expose a range without store load markers.
+    if (complete.reason !== 'store_not_loaded' || source.isLoaded !== undefined || source.complete !== undefined ||
+        source.loadCount !== undefined) return null;
+    const rows = source.getRange?.();
+    if (!Array.isArray(rows) || rows.length !== source.getCount?.() || source.getTotalCount?.() > rows.length ||
+        source.isFiltered?.() || rows.length > limit) return null;
+    return { source, items: [...rows] };
+  }
+
   return async (command, value) => {
     ui.need(Date.now() < task.deadline && location.origin === task.origin && location.pathname === task.pathname &&
       globalThis.bg.app === app && app.Version === task.build && globalThis.__loginomDockPreparationV1 === prep &&
@@ -553,8 +568,8 @@ export function bindWarehouse(task, runtime, guid, safeAddress, spec) {
           const picker = cmp.isExpanded && cmp.getPicker?.()?.el?.dom;
           if (!ui.visible(picker)) return null;
           if (name === 'character_set') return control(exact(tid(element) + ';boundlist;' + choice, picker));
-          const store = ui.readCompleteStoreRows(cmp.getStore?.());
-          if (!store.complete) return null;
+          const store = completeRows(cmp.getStore?.(), 100);
+          if (!store) return null;
           const wire = name === 'label_mode' ? String(choice === 'auto') : String(spec.protocols.indexOf(choice));
           const matches = store.items.filter(row => String(row.get(cmp.valueField)) === wire);
           if (matches.length !== 1) return null;
@@ -594,16 +609,17 @@ export function bindWarehouse(task, runtime, guid, safeAddress, spec) {
       if (value === 'vendorExpand') return control(exact(vendorBranch + ';TreeExpander', root));
       if (value === 'vendorsToggle') return control(exact(C + ';tbrActions;btnShowVendors', root));
     }
-    const store = ext.GetStoreSource(view.Store);
-    const inventory = ui.readCompleteStoreRows(store);
-    if (!inventory.complete || view.Store.isLoading?.()) return null;
-    const records = inventory.items;
+    const inventory = completeRows(view.Store, 200);
+    if (!inventory) return null;
+    const { source: store, items: records } = inventory;
     const rows = await Promise.all(records.map(async ({ data }) => ({
       connection_id: await id(data.Data), warehouse: isWarehouse(data), label: data.Title,
       status: statuses[data.ConnectionStatus], path: data.ConnectionPath,
     })));
-    if (!sameView() || store !== ext.GetStoreSource(view.Store) || view.Store.isLoading?.() ||
-        !records.every((record, index) => store.getData?.().items[index] === record) || records.length !== store.getCount() ||
+    if (!sameView()) return null;
+    const after = completeRows(view.Store, 200);
+    if (!after || after.source !== store || after.items.length !== records.length ||
+        !records.every((record, index) => after.items[index] === record) ||
         rows.some(row => !row.connection_id || !row.status) || new Set(rows.map(row => row.connection_id)).size !== rows.length) return null;
     if (command === 'rows') return rows;
     const index = rows.findIndex(row => row.connection_id === target && row.warehouse);
