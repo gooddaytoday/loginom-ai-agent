@@ -314,6 +314,40 @@ test('a change of recipient before confirmation cancels the private message', as
   assert.deepEqual(fx.counts(), {sent: 0, cancelled: 1});
 });
 
+test('executor releases an unsent private message after manual cleanup', async () => {
+  const fx = dispatcherFixture();
+  const error = fx.showErrorDialog();
+  const runtime = adminRuntime(fx);
+  const refused = await runtime.runStudioOp(op(), request('send_message', {
+    mode: 'send', target_session: 'client', text: 'Probe',
+  }));
+  assert.equal(refused.cleanup_complete, false);
+  assert.deepEqual(fx.counts(), {sent: 0, cancelled: 0});
+  const next = () => runtime.runStudioOp(op(), request('access_status', {operation_id: 'admin-2'}));
+  await assert.rejects(next, /Resolve the pending Dock operation/);
+
+  fx.adminTab.classList.remove('x-tab-active');
+  fx.tab.classList.add('x-tab-active');
+  fx.main.Items.Workspace.getActiveTab = () => fx.card;
+  const recover = async () => {
+    const observed = await runtime.observe({scope: 'all'});
+    return runtime.recover('admin-1', {strategy: 'accept_observed_state', recoveryOperationId: 'recover-message',
+      observationId: observed.output.observation_id});
+  };
+  await assert.rejects(recover, /does not prove/);
+  assert.ok(error.isConnected);
+  error.remove();
+
+  const recovered = await recover();
+  assert.equal(recovered.status, 'NOT_APPLIED');
+  assert.equal(recovered.effect_possible, false);
+  assert.equal(recovered.cleanup_complete, true);
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.effect_possible, false);
+  assert.equal((await next()).status, 'SUCCEEDED');
+  assert.deepEqual(fx.counts(), {sent: 0, cancelled: 0});
+});
+
 test('executor recovers a sent private message after manual cleanup without resending', async t => {
   t.mock.timers.enable({apis: ['Date']});
   let error;

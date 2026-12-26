@@ -132,6 +132,13 @@ async function runAdminInspect(page, task, runtime, poll, _evaluate, surface, da
     return success(await step('finish'));
   } catch {
     if (owned) {
+      if (possible) {
+        try {
+          if (await step('dispatch_possible') === false) possible = false;
+        } catch {
+          // Keep dispatch uncertain when the original browser state is unavailable.
+        }
+      }
       try {
         const result = await cleanup();
         possible = result.effect;
@@ -249,6 +256,7 @@ function adminSurface(ui, task, stage, data) {
     return true;
   }
   need(owned, 'The administration operation is unavailable');
+  if (stage === 'dispatch_possible') return !!state.dispatched;
   if (state.navigatorOpened && navigator) state.navigatorSeen = true;
 
   const closeNavigator = () => {
