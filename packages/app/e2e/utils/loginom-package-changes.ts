@@ -47,6 +47,7 @@ const decodeRequest = Schema.decodeUnknownOption(Schema.Struct({ input: Schema.J
 const decodeRecord = Schema.decodeUnknownOption(Schema.Struct({ recordID: Schema.String }))
 
 const decodePath = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.String }))
+
 const decodeSaveSelection = Schema.decodeUnknownOption(Schema.Struct({ fingerprint: Schema.optionalKey(Schema.String) }))
 
 const evidence = (executionId: string, rowCount: number) => ({
@@ -58,7 +59,7 @@ const reviewFixture = fileURLToPath(new URL("../../../loginom-agent/test/fixture
 
 type Case = "changes" | "setting" | "large-setting" | "oversize-setting" | "replaced-import" | "large-replaced-import"
   | "oversize-replaced-import" | "hidden" | "ports" | "large-ports" | "range" | "union" | "credentials" | "fanout" | "snapshot-only"
-  | "encoding" | "empty-copy"
+  | "encoding" | "empty-copy" | "collapsed"
 
 function publishedReview(scenario: Case) {
   type Publication = {
@@ -137,6 +138,7 @@ export async function setupPackageChanges(
   const calls: { method: string; input: unknown }[] = []
   let statusReads = 0
   const state = options.state ?? packageChangesState()
+
   const recordInterruptedReplace = (outcome: CopyOutcome) => {
     state.outcome = {
       kind: "pending",
@@ -229,6 +231,7 @@ export async function setupPackageChanges(
   const savedReceipt = (operationId: string) => ({
     v: 1, operationId, state: "settled", status: "SUCCEEDED", kind: "save", evidence: [{ kind: "saved", path: copy }],
   })
+
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
     assistantMessage([

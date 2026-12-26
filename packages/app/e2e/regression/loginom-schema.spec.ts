@@ -152,16 +152,21 @@ test.describe("dense Loginom links", () => {
       ).toBe(true)
       const paths = diagram.locator('[data-slot="diagram-links"] path')
       await expect(paths).toHaveCount(2)
+
       const [crossing] = await paths.evaluateAll((elements) =>
         elements.flatMap((element) => {
           if (!(element instanceof SVGPathElement)) return []
           const matrix = element.getScreenCTM()
+
           if (!matrix) return []
           const point = element.getPointAtLength(element.getTotalLength() / 2).matrixTransform(matrix)
+
           return [{ x: point.x, y: point.y }]
         }),
       )
+
       if (!crossing) throw new Error("Expected the visible crossing point")
+
       for (const box of [firstBox, secondBox]) {
         expect(
           crossing.x < box.x ||
@@ -686,6 +691,31 @@ for (const width of [1280, 390]) {
     const importer = prior.getByRole("button", { name: "Импорт продаж" })
     await expect(importer).toBeVisible()
     await expect(importer).not.toHaveAccessibleDescription("Изменён")
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`steps collapsed into a submodel are one line and are not marked removed at ${width}px`, async ({ page }) => {
+    const { card } = await setupPackageChanges(page, { review: "collapsed", width })
+    const block = "Подготовка продаж"
+
+    await expect(card.getByRole("list", { name: "Итоги изменений" }).getByRole("listitem")).toHaveText(["+1 добавлено", "~1 изменено"])
+    await card.getByRole("button", { name: "Изменённые узлы (2)" }).click()
+    const rows = card.getByRole("list", { name: "Изменённые узлы" }).getByRole("listitem")
+    await expect(rows).toHaveCount(2)
+    const collapsed = rows.filter({ hasText: `3 шага собраны в подмодель «${block}»` })
+    await collapsed.getByText("Настройки и связи", { exact: true }).click()
+    await expect(collapsed.getByRole("row", { name: /^Шаги/ })).toContainText("Сумма, Отбор, Проверка")
+    await expect(collapsed.getByRole("row", { name: /^Вход «p»/ })).toContainText("← «Продажи»")
+    await expect(rows.filter({ hasText: "Сумма — изменены настройки" })).toBeVisible()
+
+    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+    const schema = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" }) })
+    const diagram = schema.getByRole("region", { name: "Схема пакета с изменениями" })
+    await expect(diagram.getByRole("button")).toHaveText([/^Продажи/, new RegExp(`^Новый${block}`), /^Группы/, /^Итог/])
+    await diagram.getByRole("button", { name: block }).click()
+    await schema.getByRole("button", { name: "Войти в подмодель" }).click()
+    await expect(diagram.getByRole("button")).toHaveText([/^ИзменёнСумма/, /^Отбор/, /^Проверка/])
   })
 }
 

@@ -4,7 +4,8 @@ import { useI18n } from "@opencode/ui/context/i18n"
 import { Icon } from "@opencode/ui/icon"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from "solid-js"
-import { linkKey, schemaNodeChanges, workflowAt } from "../compare-schemas"
+import { collapsedNodes, holderOf, linkKey } from "../collapsed-nodes"
+import { schemaNodeChanges, workflowAt } from "../compare-schemas"
 import { FactsTable, PackageChangesCard } from "../package-changes"
 import type { ReplacementRequests } from "../package-changes-replacements"
 import { nodeRows } from "../package-changes-data"
@@ -377,11 +378,21 @@ function WorkflowView(props: {
     return current && !node.boundary_role ? rowText(current, node, props.t, numberFormat()) : undefined
   }
 
-  const originalEdges = createMemo(
-    () => new Set(workflowAt(diff()?.before.workflows ?? [], path())?.links.map(linkKey)),
+  const addedEdges = createMemo(() => {
+    const pair = diff()
+
+    return pair ? collapsedNodes(pair).added : undefined
+  })
+
+  const currentEdges = createMemo(
+    () => new Set(workflowAt(diff()?.after.workflows ?? [], path())?.links.map((link) => linkKey(link))),
   )
 
-  const currentEdges = createMemo(() => new Set(workflowAt(diff()?.after.workflows ?? [], path())?.links.map(linkKey)))
+  const isAddedEdge = (link: Graph["links"][number]) => {
+    const current = workflow()
+
+    return !!current && !!addedEdges()?.has(linkKey(link, holderOf(current)))
+  }
 
   const [overflow, setOverflow] = createSignal(false)
   const [narrow, setNarrow] = createSignal(false)
@@ -653,7 +664,7 @@ function WorkflowView(props: {
                       return (
                         <path
                           classList={{
-                            "is-added": showingChanges() && !originalEdges().has(linkKey(link.link)),
+                            "is-added": showingChanges() && isAddedEdge(link.link),
                             "is-removed": showingChanges() && !currentEdges().has(linkKey(link.link)),
                           }}
                           d={`M${from.x} ${from.y}C${from.x + bend} ${from.y} ${to.x - bend} ${to.y} ${to.x} ${to.y}`}

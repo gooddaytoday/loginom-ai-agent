@@ -37,6 +37,23 @@ async function sha256Hex(value: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
+function attributeValues(element?: XmlElement) {
+  return JSON.stringify(Array.from(element?.attributes ?? [])
+    .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort())
+}
+
+/**
+ * A setting as the file keeps it, without the indentation between its elements: that one follows the depth of the node,
+ * which changes when Loginom collapses the node into a submodel. Text inside an element is compared as it is.
+ */
+function settingText(element: XmlElement): string {
+  const nested = children(element)
+  const indentedOnly = Array.from(element.childNodes).every(({ nodeType, nodeValue }) =>
+    nodeType === 1 || (nodeType === 3 && /^[ \t\r\n]*$/.test(nodeValue ?? "")))
+  if (!nested.length || !indentedOnly) return String(element)
+  return `<${element.localName}${attributeValues(element)}>${nested.map(settingText).join("")}</${element.localName}>`
+}
+
 /** The key of a node whose GUID is repeated in the package: `owner` is the submodel or module that holds the node. */
 export function repeatedNodeKey(guid: string, owner: string) {
   return `${guid}@${normalizePackageGuid(owner)}`
@@ -99,10 +116,9 @@ function readReviewGraph(bytes: Uint8Array) {
       const rawFilterConditions = filter && items(filter).map(readFilterCondition)
       const facts = reviewNodeFacts(node.element, component, engine, engine_type, file, rawFilterConditions, captions)
       const settings = await sha256Hex(
-        JSON.stringify(Array.from(engine?.attributes ?? [])
-          .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()) +
-        children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join("") +
-        JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()) +
+        attributeValues(engine) +
+        children(engine).filter((field) => field.localName !== "ModelUnit").map(settingText).join("") +
+        JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(settingText).sort()) +
         JSON.stringify([facts.grouping_fields, facts.ports]),
       )
       nodes.push({ owner, node: { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, rawFilterConditions, facts } })
