@@ -1,7 +1,7 @@
 import path from "node:path"
 import { constants } from "node:fs"
 import { lstat, mkdir, open, readdir, readlink, realpath, rename } from "node:fs/promises"
-import { assertProfileClean, profileHistory, waitProfileIdle } from "./profile"
+import { assertProfileClean, connectionGenerations, isTemporaryConnectionCredential, pendingConnection, profileHistory, waitProfileIdle } from "./profile"
 import { writerIdentity, type ProcessCleanup, type UnitBinding, type UnitExitProof } from "./process-supervisor"
 import { readLeaseReceipt, writeLeaseReceipt } from "./lease"
 import { EvalFailure } from "./fail"
@@ -25,6 +25,11 @@ export async function archiveProfileEvidence(profile: string, archive: string, j
     directory === other || directory.startsWith(other + path.sep) || other.startsWith(directory + path.sep))))
     throw new EvalFailure("ARCHIVE_ROOT_OVERLAP", 2)
   if (await writerIdentity(profile) || !await waitProfileIdle(profile, 1_000)) throw new EvalFailure("ARCHIVE_PROFILE_BUSY", 2)
+  const pending = await lstat(path.join(profile, pendingConnection)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined
+    throw error
+  })
+  if (pending) throw new EvalFailure("ARCHIVE_CONNECTION_CREDENTIALS", 2)
   const saved = await readLeaseReceipt(journal).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined
     throw new EvalFailure("ARCHIVE_MANIFEST_INVALID", 2)
@@ -32,6 +37,10 @@ export async function archiveProfileEvidence(profile: string, archive: string, j
   const manifest: Manifest = saved === undefined ? { version: 1, kind: "profile-archive", profile, archive, bindings,
     roots: await Promise.all((await profileHistory(profile)).sort().map(async file => ({ name: path.relative(profile, file), snapshot: await capture(file) }))),
     status: "intent", at: new Date().toISOString() } : requireManifest(saved, profile, archive, bindings)
+  if (manifest.status === "intent" && manifest.roots.some(({ name }) =>
+    name === pendingConnection || isTemporaryConnectionCredential(name) || name === connectionGenerations ||
+    name.startsWith(connectionGenerations + path.sep) || connectionGenerations.startsWith(name + path.sep)))
+    throw new EvalFailure("ARCHIVE_CONNECTION_CREDENTIALS", 2)
   await validateTarget(archive, manifest.roots)
   if (saved === undefined) await writeLeaseReceipt(journal, manifest)
   const locations = await Promise.all(manifest.roots.map(async root => {
