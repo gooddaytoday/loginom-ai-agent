@@ -530,6 +530,26 @@ test('maps preview columns by dataIndex after RawOutput moves ahead of ErrorDesc
   assert.equal((await run(f, {action:'output', port_index:1})).status, 'NOT_APPLIED');
 });
 
+test('rejects cached Quick Preview data for an inactive SOAP output', async () => {
+  const f = graphFixture();
+  const previewWindow = f.addElement(f.document.body, 'div', {className:'x-window'});
+  const preview = f.addElement(previewWindow, 'div', {tid:'p;PreviewForm'});
+  f.model.FPreviewManager = {FPreviewVisible:true, FPreviewWindow:{FView:{el:{dom:previewWindow}}}, FPreviewForm:{
+    FView:{el:{dom:preview}}, FCurrentPreviewNode:f.node, FCurrentPreviewPort:f.ports[1],
+  }};
+  f.addElement(preview, 'div', {tid:'p;grdDataTable', ext:{
+    getColumnManager:() => ({getColumns:() => [{dataIndex:'RequestID', text:'Идентификатор'}]}),
+  }});
+  const source = {};
+  f.addElement(preview, 'div', {tid:'p;DataSetForm', ext:{Controller:{
+    FModelNode:f.node.data, FDataSource:source, FDataTable:{FTotalRowCount:3, FDataSource:source},
+  }}});
+
+  const result = await run(f, {action:'output', port_index:1});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'SOAP_OUTPUT_PREVIEW_REQUIRED');
+});
+
 test('applies Done to the same canvas node with no Save or Save As gesture', async () => {
   const graph = graphFixture();
   const f = wizardFixture('DoneWizard', graph);

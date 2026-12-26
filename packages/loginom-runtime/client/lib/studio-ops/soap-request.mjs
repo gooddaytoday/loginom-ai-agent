@@ -383,7 +383,7 @@ function soapGraph(rt, {task, step}, session, inspectorPanel, inspectorRecords) 
   const {port, output} = ports[port_index];
   rt.need(!rt.classifyOverlays({prep, expectedModal:window}).hasBlockingOverlay, 'SOAP preview overlay');
   if (!manager?.FPreviewVisible || preview?.FCurrentPreviewNode !== node || preview.FCurrentPreviewPort !== port
-    || !rt.visible(root)) return {failure:'SOAP_OUTPUT_PREVIEW_REQUIRED'};
+    || !rt.visible(root) || output.status !== 'active') return {failure:'SOAP_OUTPUT_PREVIEW_REQUIRED'};
   const grid = rt.native(rt.one(rt.all('[data-tid]', root).filter(el => el.getAttribute('data-tid').endsWith(';grdDataTable'))));
   const columns = grid?.getColumnManager?.().getColumns().filter(column => column.dataIndex != null);
   const byIndex = (columns ?? []).map(column => ({data_index:String(column.dataIndex), label:String(column.text ?? '')}));
