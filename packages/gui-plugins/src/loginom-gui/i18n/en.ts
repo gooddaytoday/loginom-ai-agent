@@ -1465,6 +1465,8 @@ export default {
   "changes.links": "connections changed",
   "changes.collapsed.one": "{{count}} step is now in the submodel “{{name}}”",
   "changes.collapsed.other": "{{count}} steps are now in the submodel “{{name}}”",
+  "changes.expanded.one": "{{count}} step was taken out of the submodel “{{name}}”",
+  "changes.expanded.other": "{{count}} steps were taken out of the submodel “{{name}}”",
   "changes.rowsAtOutput": "At output “{{output}}”: {{before}} rows in the original, {{after}} in the copy.",
   "changes.rowsAtSameOutput": "At the same output: {{before}} rows in the original, {{after}} in the copy.",
   "changes.rowsCaveat": "Equal row counts do not prove that the values match.",

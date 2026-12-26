@@ -95,8 +95,7 @@ export function transition(state: State, event: Event): State {
   switch (event.type) {
     case "open-changes": {
       const { before, after } = event.changes.schemaDiff
-      const { previous } = collapsedNodes(event.changes.schemaDiff)
-      const overlay = { ...after, workflows: overlayWorkflows(before.workflows, after.workflows, previous) }
+      const overlay = { ...after, workflows: overlayWorkflows(before.workflows, after.workflows, collapsedNodes(event.changes.schemaDiff)) }
 
       return {
         status: "ready",

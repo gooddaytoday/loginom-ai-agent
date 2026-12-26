@@ -4,7 +4,7 @@ import { cardHeight, cardWidth } from "./package-schema/graph"
 
 type Link = Graph["links"][number]
 
-type Previous = ReturnType<typeof collapsedNodes>["previous"]
+type Moves = Pick<ReturnType<typeof collapsedNodes>, "previous" | "former" | "rerouted">
 
 function key(workflow: Workflow) {
   return JSON.stringify(workflow.key)
@@ -14,8 +14,8 @@ function nodeID(node: Node) {
   return node.boundary_role ? null : node.guid
 }
 
-/** A node that Loginom collapsed into a submodel is in another workflow now, not removed. */
-function removedNodes(before: Workflow, previous: Previous, after?: Workflow) {
+/** A node that Loginom collapsed into a submodel or took out of it is in another workflow now, not removed. */
+function removedNodes(before: Workflow, { previous }: Moves, after?: Workflow) {
   const retained = new Set(after?.nodes.map(nodeID))
 
   return before.nodes.filter((node) => {
@@ -29,11 +29,12 @@ type WorkflowPair = { before?: Workflow; after?: Workflow }
 
 type NodeStatus = "added" | "changed" | "removed"
 
-function pairWorkflows(before: readonly Workflow[], after: readonly Workflow[]): WorkflowPair[] {
-  const originals = new Map(before.map((workflow) => [key(workflow), workflow]))
+function pairWorkflows(before: readonly Workflow[], after: readonly Workflow[], { previous, former }: Moves): WorkflowPair[] {
+  // A submodel that is in another workflow now has its pair there.
+  const originals = new Map(before.flatMap((workflow) => (previous(holderOf(workflow)) ? [] : [[key(workflow), workflow]])))
 
   const pairs: WorkflowPair[] = after.map((workflow) => {
-    const original = originals.get(key(workflow))
+    const original = former(workflow) ?? originals.get(key(workflow))
     originals.delete(key(workflow))
 
     return { before: original, after: workflow }
@@ -42,17 +43,28 @@ function pairWorkflows(before: readonly Workflow[], after: readonly Workflow[]):
   return [...pairs, ...Array.from(originals.values(), (workflow) => ({ before: workflow }))]
 }
 
-export function overlayWorkflows(before: readonly Workflow[], after: readonly Workflow[], previous: Previous): Workflow[] {
-  return pairWorkflows(before, after).flatMap((pair) => {
-    if (!pair.after) return pair.before ? [pair.before] : []
+export function overlayWorkflows(before: readonly Workflow[], after: readonly Workflow[], moves: Moves): Workflow[] {
+  return pairWorkflows(before, after, moves).flatMap((pair) => {
+    const { before, after } = pair
 
-    if (!pair.before) return [pair.after]
-    const after = pair.after
-    const removed = removedNodes(pair.before, previous, after)
+    if (!before) return after ? [{ ...after, submodels: overlayWorkflows([], after.submodels, moves) }] : []
+
+    if (!after) {
+      // The steps taken out of an expanded submodel are drawn where they are now.
+      const nodes = before.nodes.filter((node) => !moves.previous(nodeID(node)))
+
+      if (before.nodes.length && !nodes.length) return []
+
+      return [{ ...before, nodes, submodels: overlayWorkflows(before.submodels, [], moves) }]
+    }
+
+    const removed = removedNodes(before, moves, after)
     const removedIDs = new Set(removed.map(nodeID))
 
-    const links = pair.before.links.filter(
-      (link) => removedIDs.has(link.source.node_guid) || removedIDs.has(link.target.node_guid),
+    const links = before.links.filter(
+      (link) =>
+        (removedIDs.has(link.source.node_guid) || removedIDs.has(link.target.node_guid)) &&
+        !moves.rerouted.has(linkKey(link, holderOf(before))),
     )
 
     return [
@@ -74,7 +86,7 @@ export function overlayWorkflows(before: readonly Workflow[], after: readonly Wo
           })),
         ],
         links: [...after.links, ...links],
-        submodels: overlayWorkflows(pair.before.submodels, after.submodels, previous),
+        submodels: overlayWorkflows(before.submodels, after.submodels, moves),
       },
     ]
   })
@@ -113,7 +125,8 @@ export function workflowAt(workflows: readonly Workflow[], path: readonly Workfl
 
 export function schemaNodeChanges(pair: SchemaPair) {
   const changes = new Map<string, { guid: string; label: string; kind: NodeStatus }>()
-  const { previous, added, removed } = collapsedNodes(pair)
+  const moves = collapsedNodes(pair)
+  const { previous, added, removed } = moves
 
   const set = (node: Node, kind: NodeStatus) => {
     const guid = nodeID(node)
@@ -122,7 +135,7 @@ export function schemaNodeChanges(pair: SchemaPair) {
   }
 
   function compare(before: readonly Workflow[], after: readonly Workflow[]) {
-    for (const pair of pairWorkflows(before, after)) {
+    for (const pair of pairWorkflows(before, after, moves)) {
       const prior = new Map(pair.before?.nodes.map((node) => [nodeID(node), node]))
       const current = new Map(pair.after?.nodes.map((node) => [nodeID(node), node]))
 
@@ -138,7 +151,7 @@ export function schemaNodeChanges(pair: SchemaPair) {
         else if (JSON.stringify(old ?? { ...moved, position: node.position }) !== JSON.stringify(node)) set(node, "changed")
       }
 
-      if (pair.before) for (const node of removedNodes(pair.before, previous, pair.after)) set(node, "removed")
+      if (pair.before) for (const node of removedNodes(pair.before, moves, pair.after)) set(node, "removed")
 
       const markEndpoints = (link: Link) => {
         for (const guid of [link.source.node_guid, link.target.node_guid]) {

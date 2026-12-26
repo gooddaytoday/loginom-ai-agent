@@ -1018,7 +1018,7 @@ export function PackageChangesCard(props: {
                         <strong class="font-medium">
                           <Switch fallback={row.label}>
                             <Match when={row.steps}>
-                              {(count) => ctx.plural("changes.collapsed", count(), { name: row.label })}
+                              {(count) => ctx.plural(row.kind === "removed" ? "changes.expanded" : "changes.collapsed", count(), { name: row.label })}
                             </Match>
                             <Match when={row.kind === "removed"}>
                               <del>{row.label}</del>

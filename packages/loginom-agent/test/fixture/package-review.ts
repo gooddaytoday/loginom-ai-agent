@@ -20,15 +20,16 @@ export async function reviewPackageFile(nodes: string, links: string) {
 const scenarios = [
   "changes", "setting", "large-setting", "oversize-setting", "replaced-import", "large-replaced-import",
   "oversize-replaced-import", "hidden", "ports", "large-ports", "range", "union", "credentials", "fanout", "encoding",
-  "empty-copy", "collapsed",
+  "empty-copy", "collapsed", "expanded",
 ] as const
 type Scenario = (typeof scenarios)[number]
 const source =
   "продажи.csv|https://demoUser:examplePass@example.test/sales.csv?token=stubQueryValue|stubQueryTail#stubFragment|stubFragmentTail"
 
 export async function publishReviewFixture(scenario: Scenario, sessionID: string, turnID: string) {
-  if (scenario === "collapsed") {
-    const [original, copy] = await collapsedPair()
+  if (scenario === "collapsed" || scenario === "expanded") {
+    const [flat, grouped] = await collapsedPair()
+    const [original, copy] = scenario === "collapsed" ? [flat, grouped] : [grouped, flat]
     return publishPackagePair(original, copy, sessionID, turnID)
   }
   if (scenario === "encoding") {

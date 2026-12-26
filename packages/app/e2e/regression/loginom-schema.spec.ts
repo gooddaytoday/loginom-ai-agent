@@ -717,6 +717,30 @@ for (const width of [1280, 390]) {
     await schema.getByRole("button", { name: "Войти в подмодель" }).click()
     await expect(diagram.getByRole("button")).toHaveText([/^ИзменёнСумма/, /^Отбор/, /^Проверка/])
   })
+
+  test(`steps taken out of a submodel are one line and are not marked new at ${width}px`, async ({ page }) => {
+    const { card } = await setupPackageChanges(page, { review: "expanded", width })
+    const block = "Подготовка продаж"
+
+    await expect(card.getByRole("list", { name: "Итоги изменений" }).getByRole("listitem")).toHaveText(["~1 изменено", "−1 удалено"])
+    await card.getByRole("button", { name: "Изменённые узлы (2)" }).click()
+    const rows = card.getByRole("list", { name: "Изменённые узлы" }).getByRole("listitem")
+    await expect(rows).toHaveCount(2)
+    const expanded = rows.filter({ hasText: `3 шага вынесены из подмодели «${block}»` })
+    await expanded.getByText("Настройки и связи", { exact: true }).click()
+    await expect(expanded.getByRole("row", { name: /^Шаги/ })).toContainText("Сумма, Отбор, Проверка")
+    await expect(rows.filter({ hasText: "Сумма — изменены настройки" })).toBeVisible()
+
+    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+    const schema = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" }) })
+    const diagram = schema.getByRole("region", { name: "Схема пакета с изменениями" })
+    await expect(diagram.getByRole("button")).toHaveText([
+      /^Продажи/, /^ИзменёнСумма/, /^Отбор/, /^Проверка/, /^Группы/, /^Итог/, new RegExp(`^Удалён${block}`),
+    ])
+    await diagram.getByRole("button", { name: block }).click()
+    await expect(schema.getByRole("row", { name: /^Шаги/ })).toContainText("Сумма, Отбор, Проверка")
+    await expect(schema.getByRole("button", { name: "Войти в подмодель" })).toBeHidden()
+  })
 }
 
 test("returning from the diagram reads a version undone in another tab", async ({ page, context }) => {
