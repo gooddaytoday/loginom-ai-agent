@@ -34,11 +34,22 @@ test('Dock requires explicit suppression and refuses secret or out-of-scope wiza
   assert.throws(() => prepare({ ...edit, button: 'btnTestConnection' }), /selected connection dialog action/);
 });
 
+test('Dock documents and requires an explicit wizard opening method for common field edits', () => {
+  const { workspaceContext } = createStudioFixture();
+  const { description, inputSchema } = op().tool;
+  assert.match(description, /edit_common_fields requires open_via/);
+  assert.match(inputSchema.properties.open_via.description, /Required for edit_common_fields/);
+  assert.deepEqual(inputSchema.properties.open_via.enum, ['button', 'enter', 'dblclick']);
+  const edit = { ...request, action: 'edit_common_fields', target_label: 'SQLite', finish: 'discard' };
+  assert.throws(() => op().prepare(edit, workspaceContext), /selected connection dialog action/);
+});
+
 function dialogFixture({ cards = [], failApply = false, changeSort = false, changeSortOnApply = false, closeOnlyOnEnter = false,
   studioWarningSuppressed = false, labelFilter, labelFilters = labelFilter ? [{ id: 'Title', value: labelFilter }] : [],
   groupBy, collapsedGroups = [],
   newCard = {}, staleFieldsAfterKeep = false, floatingModePicker = false, replaceRecordOnApply = false,
-  directGuidOnApply = false, filtersAfterApply, reversedRender } = {}) {
+  directGuidOnApply = false, filtersAfterApply, filtersAfterWarning, reversedRender, selectedCards = [],
+  failRestoreSelection = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
@@ -77,13 +88,16 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   const filterWrites = [];
   let applied = false, readbackOpened = false;
   const makeStore = (specs = labelFilters) => {
-    const filters = { items: specs.map(({ id, value, operator, disabled = false }) => ({
-      getId: () => id, getProperty: () => 'Title', getValue: () => value, getAnyMatch: () => true,
+    const filters = { items: specs.map(({ id, property = 'Title', value, operator, disabled = false }) => ({
+      getId: () => id, getProperty: () => property, getValue: () => value, getAnyMatch: () => property === 'Title',
       getOperator: () => operator, getDisabled: () => disabled,
       setDisabled: next => { filterWrites.push(next); disabled = next; },
     })) };
-    const filtered = () => rows().filter(record => filters.items.every(filter =>
-      filter.getDisabled() || record.data.Title.includes(filter.getValue())));
+    const filtered = () => rows().filter(record => filters.items.every(filter => {
+      if (filter.getDisabled()) return true;
+      const actual = record.data[filter.getProperty()];
+      return typeof actual === 'string' ? actual.includes(filter.getValue()) : actual === filter.getValue();
+    }));
     return {
       getRange: filtered, getCount: () => filtered().length, getData: () => ({ items: filtered() }), isLoading: () => false,
       isFiltered: () => filters.items.some(filter => !filter.getDisabled()), getFilters: () => filters,
@@ -103,7 +117,13 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
     el: { dom: listRoot }, getNode: record => filtered().includes(record) && !collapsed.has(record.data[groupBy]) ? record.row : null,
     groupingFeature: { isExpanded: key => !collapsed.has(key), collapse: key => collapsed.add(key), expand: key => collapsed.delete(key) },
     getRecord: row => entries.find(record => record.row === row),
-    getSelectionModel: () => ({ deselectAll: () => { selected = []; }, select: records => { selected = records; } }),
+    getSelectionModel: () => ({
+      deselectAll: () => { selected = []; },
+      select: records => {
+        if (failRestoreSelection) throw Error('Selection cannot be restored');
+        selected = records.filter(record => filtered().includes(record));
+      },
+    }),
   };
   if (reversedRender) {
     view.ListView.getNodes = () => {
@@ -133,6 +153,7 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
     entries.push(record);
   };
   cards.forEach(add);
+  selected = selectedCards.map(index => entries[index]);
   const tree = el(listRoot, base + ';pnlConnectionsTree');
   const providerName = newCard.title ?? 'BigQuery';
   const vendor = el(tree, base + ';pnlConnectionsTree;' + providerName + ';TreeText', providerName, event => {
@@ -164,7 +185,11 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   function configure(record) {
     if (applied) readbackOpened = true;
     if (record.data.ConnectionStatus !== 1) return openWizard(record);
-    const proceed = () => { record.data.ConnectionStatus = 0; openWizard(record); };
+    const proceed = () => {
+      record.data.ConnectionStatus = 0;
+      if (filtersAfterWarning) view.Store = makeStore(filtersAfterWarning);
+      openWizard(record);
+    };
     if (studioWarningSuppressed) return proceed();
     box('Loginom 7.4.2', 'Настройка узла приведет к его деактивации. Вы действительно хотите начать настраивать узел?', [
       ['yes', 'Да', proceed], ['no', 'Да, больше не спрашивать', proceed], ['cancel', 'Нет', () => {}],
@@ -284,7 +309,7 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
   return {
-    entries, clicks, journal, order: () => order, filtered, collapsed, filterWrites,
+    entries, clicks, journal, order: () => order, filtered, collapsed, filterWrites, selected: () => selected,
     filterActive: () => !labelFilters.length || view.Store.isFiltered(),
     filterDisabled: () => view.Store.getFilters().items.map(filter => filter.getDisabled()),
     async run(action, args, cleanupComplete = true) {
@@ -349,6 +374,71 @@ test('maps each active warning decision to its exact scoped ExtJS button and obs
     assert.deepEqual(outcome.output.warning_buttons, ['Да', 'Да, больше не спрашивать', 'Нет']);
     assert.equal(f.clicks.find(tid => tid.startsWith('msgbox-1;tlb;')), 'msgbox-1;tlb;' + button);
   }
+});
+
+test('confirms deactivation of a previously selected XSD already hidden by a filter', async () => {
+  const f = dialogFixture({
+    cards: [{ title: 'XSD', provider: 'xsdfilesconnection', status: 1 }, { title: 'Keep Other' }],
+    labelFilter: 'Keep', selectedCards: [0, 1],
+  });
+  const connection_id = f.entries[0].data.Data.Guid;
+  assert.deepEqual(f.filtered(), [f.entries[1]]);
+  const outcome = await f.run('configure_active_warning', { connection_id, decision: 'yes' });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.connection_id, connection_id);
+  assert.equal(outcome.output.status, 'untested');
+  assert.deepEqual(f.filterDisabled(), [false]);
+  assert.deepEqual(f.filterWrites, [true, false]);
+  assert.deepEqual(f.filtered(), [f.entries[1]]);
+  assert.deepEqual(f.selected(), [f.entries[1]]);
+});
+
+test('confirms XSD deactivation when an active status filter hides the row and Studio re-enables a disabled filter', async () => {
+  const active = { id: 'Active only', property: 'ConnectionStatus', value: 1 };
+  const disabled = { id: 'Title', value: 'Keep', disabled: true };
+  const f = dialogFixture({
+    cards: [{ title: 'XSD', provider: 'xsdfilesconnection', status: 1 }, { title: 'Keep Other', status: 1 }],
+    labelFilters: [active, disabled],
+    filtersAfterWarning: [active, { ...disabled, id: 'Rebuilt Title', disabled: false }],
+    selectedCards: [0, 1],
+  });
+  const connection_id = f.entries[0].data.Data.Guid;
+  assert.equal(f.filtered().length, 2);
+  const outcome = await f.run('configure_active_warning', { connection_id, decision: 'yes' });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.connection_id, connection_id);
+  assert.equal(outcome.output.status, 'untested');
+  assert.deepEqual(f.filterDisabled(), [false, true]);
+  assert.deepEqual(f.filterWrites, [true]);
+  assert.deepEqual(f.filtered(), [f.entries[1]]);
+  assert.deepEqual(f.selected(), [f.entries[1]]);
+});
+
+for (const [labelFilter, filterWrites] of [['XSD', []], ['Keep', [true, false]]]) {
+  test(`declining the warning preserves active XSD under filter ${labelFilter}`, async () => {
+    const f = dialogFixture({
+      cards: [{ title: 'XSD', provider: 'xsdfilesconnection', status: 1 }, { title: 'Keep Other' }],
+      labelFilter, selectedCards: [0],
+    });
+    const connection_id = f.entries[0].data.Data.Guid;
+    const before = f.filtered();
+    const outcome = await f.run('configure_active_warning', { connection_id, decision: 'no' });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.connection_id, connection_id);
+    assert.equal(outcome.output.status, 'on');
+    assert.deepEqual(f.filterDisabled(), [false]);
+    assert.deepEqual(f.filterWrites, filterWrites);
+    assert.deepEqual(f.filtered(), before);
+  });
+}
+
+test('reports the first failed cleanup step after confirming deactivation', async () => {
+  const f = dialogFixture({ cards: [{ status: 1 }], selectedCards: [0], failRestoreSelection: true });
+  const outcome = await f.run('configure_active_warning', { label: 'BigQuery', decision: 'yes' }, false);
+  assert.equal(f.entries[0].data.ConnectionStatus, 0);
+  assert.equal(outcome.status, 'AMBIGUOUS');
+  assert.equal(outcome.error.code, 'CONNECTION_DIALOG_CLEANUP_UNCONFIRMED');
+  assert.match(outcome.error.message, /\(stage=restoreSelection\)/);
 });
 
 test('refuses another active wizard once this session has remembered consent', async () => {
@@ -541,7 +631,7 @@ for (const [label, expectedVisible] of [
       ],
       labelFilters: [{ id: 'Title', value: 'Keep' }, { id: 'Other', value: '', disabled: true }],
       filtersAfterApply: [{ id: 'Other rebuilt', value: '' }, { id: 'Title rebuilt', value: 'Keep' }],
-      replaceRecordOnApply: true,
+      replaceRecordOnApply: true, selectedCards: [0, 1],
     });
     const connection_id = f.entries[0].data.Data.Guid;
     assert.deepEqual(f.filtered().map(record => record.data.Title), ['Keep Alpha', 'Keep Zulu']);
@@ -552,6 +642,8 @@ for (const [label, expectedVisible] of [
     assert.equal(outcome.output.connection_id, connection_id);
     assert.equal(outcome.output.status, 'untested');
     assert.equal(outcome.output.edited.label_mode, 'manual');
+    assert.deepEqual(f.selected().map(record => record.data.Title),
+      label === 'Exclude' ? ['Keep Alpha'] : ['Keep Middle', 'Keep Alpha']);
     assert.equal(outcome.output.edited.label, label);
     assert.equal(outcome.output.edited.comment, 'Updated');
     assert.equal(outcome.output.sort_preserved, true);

@@ -23,7 +23,9 @@ const actions = {
     allow_session_suppression: { const: true }, close_action: { const: 'confirm_discard' },
   },
   edit_common_fields: {
-    ...target, open_via: choices('button', 'enter', 'dblclick'), label_mode: mode, label: text(200),
+    ...target,
+    open_via: { ...choices('button', 'enter', 'dblclick'), description: 'Required for edit_common_fields.' },
+    label_mode: mode, label: text(200),
     comment: text(500), restore_auto_label: { const: true }, finish: choices('discard', 'apply'),
     verify_sort_preserved: bool,
   },
@@ -71,7 +73,7 @@ function sensitive(value) {
 export const connectionDialogOp = {
   tool: {
     name: 'dock_connection_dialog',
-    description: 'Inspect and discard a blank provider wizard, handle the warning before configuring an active card, or edit the common connection title and comment. See references/studio/connections-dialogs.md. Never supply secrets. Package changes stay in memory.',
+    description: 'Inspect and discard a blank provider wizard, handle the warning before configuring an active card, or edit the common connection title and comment. edit_common_fields requires open_via (button, enter, or dblclick). See references/studio/connections-dialogs.md. Never supply secrets. Package changes stay in memory.',
     inputSchema: studioObjectSchema({
       operation_id: STUDIO_ID_SCHEMA, ...scope, ...Object.assign({}, ...Object.values(actions)),
       close_action: close,

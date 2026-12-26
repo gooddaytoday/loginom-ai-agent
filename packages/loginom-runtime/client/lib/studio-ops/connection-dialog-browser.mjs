@@ -4,12 +4,17 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
   const { action, document_id, workflow_id } = args;
   const inspect = action === 'inspect_new_wizard';
   const warning = action === 'configure_active_warning';
+  const trackExposure = warning || args.finish === 'apply';
   let handle, effect = false, clean = true, restoring = false, failure, output, baseline, target;
-  let stage = 'prepare';
-  const read = (command, value) => handle.evaluate((dispatch, [name, arg]) => dispatch(name, arg), [command, value]);
+  let stage = 'prepare', cleanupStage, failedCleanupStage;
+  const read = (command, value) => {
+    if (restoring) cleanupStage = command;
+    return handle.evaluate((dispatch, [name, arg]) => dispatch(name, arg), [command, value]);
+  };
   const deadline = () => Math.min(Date.now() + 4500, task.deadline - (restoring ? 0 : 15000));
   const until = (command, value) => {
-    if (!restoring) stage = command;
+    if (restoring) cleanupStage = command;
+    else stage = command;
     return poll(page, deadline(), () => read(command, value), { label: command });
   };
   const wait = fn => poll(page, deadline(), fn);
@@ -42,7 +47,7 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
   };
   const open = async (via, active = false) => {
     if (!await read('cardRow')) {
-      if (args.finish === 'apply') await until('prepareExposure');
+      if (trackExposure) await until('prepareExposure');
       await until('exposeCard');
     }
     await gesture('cardRow');
@@ -84,7 +89,10 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
   const restore = async steps => {
     for (const step of steps) {
       try { await step(); }
-      catch { clean = false; }
+      catch {
+        clean = false;
+        failedCleanupStage ??= cleanupStage;
+      }
     }
   };
   try {
@@ -93,7 +101,7 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
     await navigateModule();
     await gesture('tile', 'Подключения', { method: 'dblclick' });
     baseline = await listReady();
-    await until('saveSelection');
+    if (!trackExposure) await until('saveSelection');
     if (inspect) {
       await until('prepareCreate');
       if (!baseline.tree_visible) await gesture('button', 'btnShowVendors', { arm: 'catalog' });
@@ -119,10 +127,8 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
         output = { warning_shown: false, connection_id: target.connection_id, status: await until('targetStatus') };
         throw Error('CONNECTION_DIALOG_WARNING_SUPPRESSED');
       }
-      if (args.finish === 'apply') {
-        if (!await read('canApply')) throw Error('CONNECTION_DIALOG_APPLY_REQUIRES_LOCAL_OR_BLANK');
-        await until('snapshotExposure');
-      }
+      if (args.finish === 'apply' && !await read('canApply')) throw Error('CONNECTION_DIALOG_APPLY_REQUIRES_LOCAL_OR_BLANK');
+      if (trackExposure) await until('snapshotExposure');
       await open(warning ? 'button' : args.open_via, warning);
       if (warning) {
         const observed = await until('warning');
@@ -189,7 +195,6 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
           if (!await read('at', 'list')) return;
           await restore([
             () => until('restoreExposure'),
-            () => until('restoreSelection'),
             () => until('restoreCatalogBranches'),
             async () => {
               if (await until('restoreCatalogState') === 'open') {
@@ -221,10 +226,12 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
               }
             },
             async () => {
-              if (!output?.finish) return;
-              output.status = await until('targetStatus');
-              if (output.status === 'on') failure ??= 'CONNECTION_DIALOG_UNEXPECTED_STATUS';
+              if (!output?.finish && !(warning && output)) return;
+              const status = await until('targetStatus');
+              if (warning ? status !== output.status : status === 'on') failure ??= 'CONNECTION_DIALOG_UNEXPECTED_STATUS';
+              output.status = status;
             },
+            () => until('restoreSelection'),
             async () => {
               await until('listCleanup');
               // Check the rendered order once readback and list restoration have finished.
@@ -252,7 +259,7 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
     output: !failure || failure === 'CONNECTION_DIALOG_WARNING_SUPPRESSED'
       ? { document_id, workflow_id, action, ...output } : {},
     effectPossible: effect, cleanupComplete: clean, code: failure,
-    message: failure && 'Connection dialog operation could not be confirmed (stage=' + stage + ')',
+    message: failure && 'Connection dialog operation could not be confirmed (stage=' + (failedCleanupStage ?? stage) + ')',
   });
 }
 
@@ -283,7 +290,10 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
   const warningPrefix = 'Настройка узла приведет к его деактивации.';
   const closeText = 'Вы действительно хотите закрыть мастер настройки?';
   const sqliteIcon = 'bg-vendor-icon-sqliteunidacdbconnection';
-  let target, submission, remembered, originalExposure, exposureAttempt, exposureTouched = false, labelChanged = false;
+  const warning = task.parameters.action === 'configure_active_warning';
+  const trackExposure = warning || task.parameters.finish === 'apply';
+  let target, submission, remembered, originalExposure, exposureAttempt, savedSelection;
+  let exposureTouched = false, targetChanged = false;
   const expandedGroups = new Map();
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
@@ -313,7 +323,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
     const visible = layout.visible_connections.map(row => row.connection_id);
     const { collection, filters, filterKeys, disabled } = filterState(store);
     return {
-      collection, filters,
+      collection, filters, ids,
       snapshot: {
         filterKeys, disabled,
         allIds, filtered: filtered.map(record => ids.get(record)),
@@ -492,7 +502,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       if (command === 'rememberFields') { remembered = fields; return true; }
       if (command === 'appliedFields') {
         if (JSON.stringify(fields) !== JSON.stringify(remembered)) return false;
-        labelChanged = fields.label !== target.title;
+        targetChanged = fields.label !== target.title;
         return true;
       }
       if (command === 'commentPreserved') return fields.comment === remembered?.comment;
@@ -544,29 +554,55 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       }
       const { data } = record;
       const status = statuses[data.ConnectionStatus];
-      if (command === 'targetStatus') return status;
+      if (command === 'targetStatus') {
+        if (warning && status) targetChanged = status !== target.status;
+        return status;
+      }
       if (!status || typeof data.ConnectionPath !== 'string') return null;
       const path = data.ConnectionPath;
       const blank = path === '' && data.ConnectionStatus === 0;
       const sqliteCandidate = data.IconCls === sqliteIcon && !path.includes('/') && sqliteValue(path, 'memory');
       const canApply = data.ConnectionStatus !== 1 && (blank || sqliteCandidate);
       if (command === 'canApply') return canApply;
-      target = { id: wanted, file: original.pkg.PackageFileName, path, blank, canApply, icon: data.IconCls, title: data.Title };
+      target = { id: wanted, file: original.pkg.PackageFileName, path, blank, canApply, icon: data.IconCls, title: data.Title, status };
       return true;
     }
 
-    if (task.parameters.finish === 'apply'
-      && ['snapshotExposure', 'prepareExposure', 'exposeCard', 'restoreExposure'].includes(command)) {
+    if (trackExposure && command === 'restoreSelection') {
+      if (!savedSelection) return true;
+      if (!quiet || !onList) return null;
+      const state = await exposureState(view, 'inventory');
+      const grid = view.ListView, selection = grid.getSelectionModel?.();
+      if (!state || !selection) return null;
+      const current = ext.GetSelectedGridRecords(grid) ?? [];
+      const byId = new Map([...state.ids].map(([record, id]) => [id, record]));
+      if (!savedSelection.every(id => byId.has(id))) return null;
+      // Studio can retain a filtered selection, but cannot select that row again after the wizard clears it.
+      const expected = savedSelection.filter(id =>
+        id !== target.id || state.snapshot.filtered.includes(id) || current.includes(byId.get(id)));
+      if (!same(expected, current.map(record => state.ids.get(record)))) {
+        selection.deselectAll();
+        if (expected.length) selection.select(expected.map(id => byId.get(id)));
+        return null;
+      }
+      savedSelection = null;
+      return true;
+    }
+    if (trackExposure && command === 'listCleanup' && savedSelection) return false;
+    if (trackExposure && ['snapshotExposure', 'prepareExposure', 'exposeCard', 'restoreExposure'].includes(command)) {
       if (command === 'restoreExposure' && !originalExposure) return true;
       if (!quiet || !onList) return null;
       if (command === 'snapshotExposure') {
-        // Studio can re-enable a filter on Done. Inventory does not require rendered row order.
+        // Capture the filter state before the wizard can refresh the list.
         const before = await exposureState(view, 'inventory');
         if (!before?.snapshot.allIds.includes(target.id)) return null;
+        const selected = (ext.GetSelectedGridRecords(view.ListView) ?? []).map(record => before.ids.get(record));
+        if (!selected.every(Boolean)) return null;
+        savedSelection = selected;
         originalExposure = before.snapshot;
         return true;
       }
-      if (command === 'restoreExposure' && !exposureTouched) {
+      if (command === 'restoreExposure' && !exposureTouched && !warning) {
         const { filterKeys, disabled } = filterState(view.Store);
         if (same(originalExposure.filterKeys, filterKeys) && same(originalExposure.disabled, disabled)) return true;
       }
@@ -613,7 +649,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       for (const [key, onlyTarget] of expandedGroups) {
         if (!sameGrouping) return null;
         const group = state.groups.find(group => group.key === key);
-        if (!group && !(labelChanged && onlyTarget)) return null;
+        if (!group && !(targetChanged && onlyTarget)) return null;
         if (group && !group.collapsed) {
           feature?.collapse?.(key);
           return null;
@@ -629,7 +665,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
         setFiltersDisabled(collection, changes);
         return null;
       }
-      const withoutEditedCard = ids => labelChanged ? ids.filter(id => id !== target.id) : ids;
+      const withoutEditedCard = ids => targetChanged ? ids.filter(id => id !== target.id) : ids;
       const groups = state => state.groups.map(group => ({ ...group, ids: withoutEditedCard(group.ids) }))
         .filter(group => group.ids.length);
       if (!sameCards || !sameGrouping || !same(groups(original), groups(state))
