@@ -162,8 +162,18 @@ export async function runWarehouseManage(page, task, runtime, poll, _evaluate, b
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     try {
-      await page.mouse.move(to.x, to.y, {steps: 16});
-      await wait('dropReady');
+      let pointer = to;
+      await page.mouse.move(pointer.x, pointer.y, {steps: 16});
+      await until(async () => {
+        const drop = await read('dropReady');
+        if (!drop) return false;
+        if (drop.incompatible) fail('WAREHOUSE_LINK_INCOMPATIBLE');
+        const {targetCenter, ready} = drop;
+        if (targetCenter.x === pointer.x && targetCenter.y === pointer.y) return ready;
+        await page.mouse.move(targetCenter.x, targetCenter.y, {steps: 1});
+        pointer = targetCenter;
+        return false;
+      });
     } catch (error) {
       await page.mouse.move(from.x, from.y).catch(() => {});
       throw error;
@@ -388,11 +398,16 @@ export function bindWarehouse(task, runtime, guid) {
       }
       if (command === 'dropReady') {
         const handler = graph.connectionHandler;
-        if (!drag || !graph.isMouseDown || !handler?.first || handler.previous?.cell !== drag.from) return false;
+        if (!drag || !graph.isMouseDown || !handler?.first || handler.previous?.cell !== drag.from) return null;
         const compatible = diagram.FValidatedConnectionsCache?.FCache?.[drag.from.id]?.[drag.to.id];
-        if (compatible === false) throw Error('WAREHOUSE_LINK_INCOMPATIBLE');
-        return compatible === true && handler.marker?.validState?.cell === drag.to && handler.error == null
-          && !overlay.hasBlockingOverlay;
+        if (compatible === false) return {incompatible: true};
+        if (overlay.hasBlockingOverlay) return null;
+        const targetCenter = ui.hitPoint(shape(drag.to));
+        if (!targetCenter) return null;
+        return {
+          targetCenter,
+          ready: compatible === true && handler.marker?.validState?.cell === drag.to && handler.error == null,
+        };
       }
       if (command === 'ownPaletteMenu' || command === 'paletteMenu') {
         const item = palette?.record && ownMenu(overlay, 'mniAddConnectionReferenceNode');
