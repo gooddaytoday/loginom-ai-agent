@@ -4,7 +4,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
   const settings = p.settings ?? {};
   const patch = action === 'create' && settings.title !== undefined && settings.label_mode === undefined
     ? { ...settings, label_mode: 'custom' } : settings;
-  const localCreate = action === 'create' && patch.wsdl_source?.startsWith('/');
+  const localWsdl = ['create', 'update'].includes(action) && patch.wsdl_source?.startsWith('/');
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   let browser, initial, target, result, failure, row, effect = false, clean = false, restoring = false;
   let closeSent = false, closeAnswered = false, resultAnswered = false, deactivationAnswered = false;
@@ -178,7 +178,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
         await send('matches', ['label_mode', 'custom']));
     }
     if (patch.title !== undefined && !await send('matches', ['label_mode', 'custom'])) throw Error('SOAP_EDIT_UNAVAILABLE');
-    if (!localCreate && (patch.wsdl_source !== undefined || patch.label_mode === 'auto') &&
+    if (!localWsdl && (patch.wsdl_source !== undefined || patch.label_mode === 'auto') &&
         await send('matches', ['label_mode', 'auto'])) {
       await wait(() => send('autoTitle'));
     }
@@ -190,7 +190,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     for (const [name, value] of Object.entries(patch)) {
       if (!await send('matches', [name, value])) throw Error('SOAP_EDIT_UNAVAILABLE');
     }
-    const trial = await snapshot(localCreate ? 'deferAutoTitle' : undefined);
+    const trial = await snapshot(localWsdl ? 'deferAutoTitle' : undefined);
     if ((auth.wsdl_auth && auth.wsdl_auth.version !== trial.version[1]) ||
         (auth.client_auth && auth.client_auth.version !== trial.version[2])) throw Error('SOAP_EDIT_UNAVAILABLE');
     return trial;
@@ -297,7 +297,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     if (!applying) await close();
     if ((await current()).status === 'on') throw Error('SOAP_UNCONFIRMED');
     await open();
-    const verified = await snapshot(localCreate ? 'verifyAutoTitle' : undefined);
+    const verified = await snapshot(localWsdl ? 'verifyAutoTitle' : undefined);
     if (!same(verified.version, (applying ? trial : before).version)) throw Error('SOAP_UNCONFIRMED');
     await close();
     result = verified.output;
