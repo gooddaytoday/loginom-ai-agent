@@ -182,7 +182,7 @@ test("connection settings stay pending until the short runtime closes and releas
       if ((await readFile(join(f.directory, "runtime.jsonl"), "utf8").catch(() => "")).includes("dashboardRead")) break
       await Bun.sleep(10)
     }
-    const checked = await f.host.api.check({ revision: 1, url: "http://replacement.test", username: "user", apiKey: { operation: "preserve" }, password: { operation: "preserve" } })
+    const checked = await f.host.api.check({ revision: 1, url: "http://replacement.test", username: "user", apiKey: { operation: "preserve" }, password: { operation: "empty" } })
     await f.host.api.save({ revision: 1, validationId: checked.validationId })
     expect(await f.host.api.status()).toMatchObject({ generation: 1, state: "pending" })
     controller.abort()
@@ -207,7 +207,7 @@ test("a previously listed generation cannot delete after a same-origin connectio
     await first.release()
     const checked = await f.host.api.check({
       revision: 1, url: "http://example.test/app/", username: "other",
-      apiKey: { operation: "preserve" }, password: { operation: "preserve" },
+      apiKey: { operation: "preserve" }, password: { operation: "empty" },
     })
     await f.host.api.save({ revision: 1, validationId: checked.validationId })
     await f.host.settled()

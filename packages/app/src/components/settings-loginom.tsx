@@ -132,11 +132,11 @@ export function SettingsLoginom(
                     onChange={(password) =>
                       form.edit({
                         password,
-                        passwordMode: password ? "replace" : form.state.baseline?.hasPassword ? "preserve" : "empty",
+                        passwordMode: !password && form.canPreservePassword() ? "preserve" : "replace",
                       })
                     }
                   />
-                  <Show when={form.state.baseline?.hasPassword}>
+                  <Show when={form.canPreservePassword()}>
                     <p class="text-12-regular text-text-weak">{language.t("loginom.passwordSaved")}</p>
                   </Show>
                   <label class="text-12-regular flex gap-2 items-center">
@@ -144,7 +144,14 @@ export function SettingsLoginom(
                       type="checkbox"
                       checked={form.state.passwordMode === "empty"}
                       onChange={(event) =>
-                        form.edit({ password: "", passwordMode: event.currentTarget.checked ? "empty" : "preserve" })
+                        form.edit({
+                          password: "",
+                          passwordMode: event.currentTarget.checked
+                            ? "empty"
+                            : form.canPreservePassword()
+                              ? "preserve"
+                              : "replace",
+                        })
                       }
                     />
                     {language.t("loginom.emptyPassword")}

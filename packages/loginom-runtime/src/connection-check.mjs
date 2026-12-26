@@ -36,6 +36,22 @@ export function loginomAddress(value) {
   return url.href
 }
 
+class LoginAddressMismatch extends Error {
+  constructor(options) {
+    super("LOGINOM_LOGIN_UNAVAILABLE", options)
+  }
+}
+
+export function requireLoginAddress(page, expected, reload = false) {
+  const current = URL.parse(page.url?.())
+  if (
+    !current || !["http:", "https:"].includes(current.protocol) ||
+    current.origin !== expected.origin || (reload && current.pathname !== expected.pathname)
+  )
+    throw new LoginAddressMismatch()
+  return current
+}
+
 // The passive Network domain observes the existing owned page. Retain only
 // numbers, fixed classes and cache flags; URLs, cookies and bodies never enter diagnostics.
 export async function trackLoginNetwork(page) {
@@ -166,7 +182,7 @@ function trackPageNetwork(page) {
 // It performs login and identity read-back only; no file panel or folder permission probe.
 export async function loginPage(page, candidate, { deadline = Infinity, themeState = { reloaded: false }, onThemeReload, onPhase, reload, signal } = {}) {
   const started = performance.now()
-  let phase = "goto", phaseStarted = started, original
+  let phase = "goto", phaseStarted = started, original, expected
   const emit = async event => { try { await onPhase?.(event) } catch { /* Diagnostics cannot change login. */ } }
   const measure = async (name, action) => {
     const start = performance.now()
@@ -185,17 +201,16 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
     if (left <= 0) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
     return Math.min(limit, left)
   }
-  const requireLoginAddress = () => {
-    if (!reload) return
-    signal?.throwIfAborted()
-    const expected = new URL(loginomAddress(candidate.url))
-    const current = new URL(page.url())
-    if (current.origin !== expected.origin || current.pathname !== expected.pathname) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
-  }
   const network = await trackLoginNetwork(page)
   try {
-    const response = reload ? null : await measure("login.navigation", () => page.goto(loginomAddress(candidate.url),
+    expected = new URL(loginomAddress(candidate.url))
+    const requireCurrentAddress = () => {
+      signal?.throwIfAborted()
+      return requireLoginAddress(page, expected, !!reload)
+    }
+    const response = reload ? null : await measure("login.navigation", () => page.goto(expected.href,
       { waitUntil: "domcontentloaded", timeout: remaining(60_000) }))
+    requireCurrentAddress()
     try {
       const timing = response?.request?.()?.timing?.()
       if (timing) {
@@ -215,6 +230,7 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
       } finally {
         await emit(network.snapshot())
       }
+      requireCurrentAddress()
       phase = "theme"; phaseStarted = performance.now()
       const missing = await measure("login.theme", () => page.evaluate(function themeStylesheetMissing() {
         const missing = [...document.querySelectorAll('link[rel~="stylesheet"][href]')].some(link => {
@@ -227,6 +243,7 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
       }))
       if (missing !== true && missing !== "interacted") break
       themeState.failed = true
+      requireCurrentAddress()
       if (reload || themeState.reloaded || missing === "interacted" || await avatar.isVisible()) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
       // No credential or workspace gesture has happened. Never reload a page
       // handed to MCP, and never give this recovery a fresh time allowance.
@@ -242,6 +259,7 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
           location.reload()
         }),
       ])
+      requireCurrentAddress()
     }
     await network.close()
     phase = "form"; phaseStarted = performance.now()
@@ -252,21 +270,25 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
         || !fresh.account && (!fresh.formVisible || fresh.interacted)) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
       alreadyAuthenticated = fresh.account === candidate.username
     }
+    requireCurrentAddress()
     if (!alreadyAuthenticated && !(await avatar.isVisible())) {
       phase = "submit"; phaseStarted = performance.now()
       await measure("login.username", async () => {
-        requireLoginAddress()
+        requireCurrentAddress()
         await field("edtUsername").locator("input").fill(candidate.username, { timeout: remaining(30_000) })
+        requireCurrentAddress()
         await field("edtUsername").locator("input").press("Tab", { timeout: remaining(30_000) })
       })
       const password = field("edtPassword").locator("input")
       // Passwordless accounts may make an already empty field readonly after username lookup.
       await measure("login.password", async () => {
-        requireLoginAddress()
-        if (candidate.password !== "" || (await password.inputValue()) !== "") await password.fill(candidate.password, { timeout: remaining(30_000) })
+        requireCurrentAddress()
+        if (candidate.password === "" && (await password.inputValue()) === "") return
+        requireCurrentAddress()
+        await password.fill(candidate.password, { timeout: remaining(30_000) })
       })
       await measure("login.submit", () => {
-        requireLoginAddress()
+        requireCurrentAddress()
         if (reload) reload.loginSubmitted = true
         return field("btnLogin").click({ timeout: remaining(30_000) })
       })
@@ -291,18 +313,35 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
       } finally { await response.dispose() }
     }
     phase = "identity"; phaseStarted = performance.now()
-    const identity = await measure("login.identity", () => page.evaluate(
-      () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName ?? null,
-    ))
+    const identity = await measure("login.identity", () => {
+      requireCurrentAddress()
+      return page.evaluate(
+        () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName ?? null,
+      )
+    })
+    requireCurrentAddress()
     if (identity !== candidate.username) throw Error("LOGINOM_ACCOUNT_MISMATCH")
     return { authenticated: true }
   } catch (error) {
     const ended = performance.now()
     // Only the sanitized diagnostic crosses the browser/host boundary. Never
     // retain the original Error/stack: Playwright call logs can echo inputs.
+    const cause = { login: loginFailure(original ?? error, candidate, phase, ended - phaseStarted, ended - started) }
+    if (error instanceof LoginAddressMismatch) throw new LoginAddressMismatch({ cause })
+    if (phase !== "goto") {
+      try {
+        requireLoginAddress(page, expected, !!reload)
+      } catch {
+        throw new LoginAddressMismatch({ cause })
+      }
+    } else if (expected) {
+      // Failed navigation may leave Chromium on its blank or internal error page.
+      const current = URL.parse(page.url?.())
+      if (current && ["http:", "https:"].includes(current.protocol) && current.origin !== expected.origin)
+        throw new LoginAddressMismatch({ cause })
+    }
     const code = ["LOGINOM_LOGIN_REJECTED", "LOGINOM_ACCOUNT_MISMATCH"].includes(error?.message) ? error.message : "LOGINOM_LOGIN_UNAVAILABLE"
-    throw Error(code, { cause: { login: loginFailure(original ?? error, candidate,
-      phase, ended - phaseStarted, ended - started) } })
+    throw Error(code, { cause })
   } finally {
     await network.close()
   }
@@ -506,7 +545,8 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
     if (onContextCreated) await onContextCreated(context)
     const loginStarted = performance.now()
     await phase({ phase: "login", status: "starting", attempt: attempt + 1 })
-    const result = await loginPage(context.pages()[0] ?? (await context.newPage()), candidate, { deadline, themeState, onThemeReload: record, onPhase: phase })
+    const page = context.pages()[0] ?? (await context.newPage())
+    const result = await loginPage(page, candidate, { deadline, themeState, onThemeReload: record, onPhase: phase })
       .then(async result => {
         await phase({ phase: "login", status: "ready", attempt: attempt + 1, duration_ms: Math.round(performance.now() - loginStarted) })
         return result
@@ -515,17 +555,21 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
         throw error
       })
     signal?.throwIfAborted()
+    requireLoginAddress(page, new URL(loginomAddress(candidate.url)))
     if (!keepOpen) {
       await close()
       return result
     }
     // MCP receives this same live context through its public contextGetter API.
-    return { ...result, context }
+    return { ...result, context, page }
   } catch (error) {
     await close().catch(() => { throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED", error?.cause?.login ? { cause: error.cause } : undefined) })
     signal?.throwIfAborted()
     // Only a classified transient login failure may retry, after confirmed close.
-    if (attempt === 0 && !themeState.failed && error?.message === "LOGINOM_LOGIN_UNAVAILABLE" && Date.now() < deadline) {
+    if (
+      attempt === 0 && !themeState.failed && !(error instanceof LoginAddressMismatch) &&
+      error?.message === "LOGINOM_LOGIN_UNAVAILABLE" && Date.now() < deadline
+    ) {
       await record({ phase: "login_retry", attempt: 2, reason: error.message, login: error.cause?.login ?? null })
       continue
     }

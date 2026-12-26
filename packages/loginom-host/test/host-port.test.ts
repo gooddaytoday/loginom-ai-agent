@@ -380,7 +380,7 @@ test.each(["local", "leased"])(
         url: "http://example.test",
         username: "other",
         apiKey: { operation: "preserve" },
-        password: { operation: "preserve" },
+        password: { operation: "empty" },
       })
       expect(await host.api.save({ revision: 1, validationId: validation.validationId })).toMatchObject({
         state: mode === "leased" ? "pending" : "starting",

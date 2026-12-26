@@ -14,6 +14,8 @@ export function loginomError(value: unknown) {
       return "loginom.serverUnavailable"
     case "LOGINOM_LOGIN_REJECTED":
       return "loginom.invalidPassword"
+    case "LOGINOM_PASSWORD_REQUIRED":
+      return "loginom.passwordRequired"
     case "LOGINOM_ACCOUNT_MISMATCH":
       return "loginom.accountMismatch"
     case "LOGINOM_LOGIN_UNAVAILABLE":
@@ -33,6 +35,13 @@ export function loginomBrowserMessage(browser?: Loginom.BrowserStatus) {
 }
 
 const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 1000))
+
+function normalizedAddress(value: string) {
+  if (!URL.canParse(value)) return
+  const url = new URL(value)
+  url.searchParams.delete("testable")
+  return url.href
+}
 
 export function createLoginomConnectionStatus(api: Loginom.API | undefined) {
   const [state, setState] = createStore({ value: undefined as Loginom.View["state"] | undefined })
@@ -98,6 +107,12 @@ export function createLoginomSettings(api: Loginom.API | undefined, saved: (view
   })
   const busy = () => state.phase !== "idle"
   const pending = () => state.view?.state === "pending" || state.view?.state === "starting"
+  const matchesIdentity = (baseline: Loginom.View) => {
+    if (state.username !== baseline.username) return false
+    const url = normalizedAddress(state.url)
+    return url !== undefined && url === normalizedAddress(baseline.url)
+  }
+  const canPreservePassword = () => !!state.baseline?.hasPassword && matchesIdentity(state.baseline)
   const dirty = () =>
     !!state.baseline &&
     (state.url !== state.baseline.url ||
@@ -160,7 +175,18 @@ export function createLoginomSettings(api: Loginom.API | undefined, saved: (view
     }
   }
   function edit(values: Partial<Pick<typeof state, "url" | "username" | "password" | "passwordMode">>) {
+    const identityChanged =
+      (values.url !== undefined && values.url !== state.url) ||
+      (values.username !== undefined && values.username !== state.username)
     setState({ ...values, message: undefined, checkedBrowser: undefined, failed: false })
+    const baseline = state.baseline
+    if (!identityChanged || values.passwordMode !== undefined || !baseline || baseline.generation === 0) return
+    if (!matchesIdentity(baseline)) {
+      if (state.passwordMode !== "replace") setState({ passwordMode: "replace", password: "" })
+      return
+    }
+    if (state.passwordMode === "replace" && !state.password)
+      setState("passwordMode", baseline.hasPassword ? "preserve" : "empty")
   }
   function requestClose() {
     if (busy()) return false
@@ -169,7 +195,15 @@ export function createLoginomSettings(api: Loginom.API | undefined, saved: (view
     return false
   }
   async function submit(save: boolean) {
-    if (!api || disabled() || (save && !canSave())) return
+    if (!api || disabled()) return
+    if (
+      (state.passwordMode === "replace" && !state.password) ||
+      (state.passwordMode === "preserve" && !canPreservePassword())
+    ) {
+      setState({ message: "loginom.passwordRequired", checkedBrowser: undefined, failed: true })
+      return
+    }
+    if (save && !canSave()) return
     setState({ phase: "checking", message: undefined, checkedBrowser: undefined, failed: false })
     try {
       const candidate: Loginom.Candidate = {
@@ -268,6 +302,7 @@ export function createLoginomSettings(api: Loginom.API | undefined, saved: (view
     dirty,
     disabled,
     canSave,
+    canPreservePassword,
     load,
     refresh,
     edit,

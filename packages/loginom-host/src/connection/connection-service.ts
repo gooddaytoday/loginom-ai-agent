@@ -275,12 +275,13 @@ export async function connectionService(
       if (candidate.revision !== state.revision) throw new Error("LOGINOM_REVISION_CONFLICT")
       if (state.applying || state.writing) throw new Error("LOGINOM_APPLICATION_PENDING")
       validateAddress(candidate.url, candidate.username)
-      const password =
-        candidate.password.operation === "preserve"
-          ? ((state.pending ?? state.active)?.password ?? "")
-          : candidate.password.operation === "empty"
-            ? ""
-            : candidate.password.value
+      let password = candidate.password.operation === "replace" ? candidate.password.value : ""
+      if (candidate.password.operation === "preserve") {
+        const active = state.active
+        if (!active || active.username !== candidate.username || !sameAddress(active.url, candidate.url))
+          throw new Error("LOGINOM_PASSWORD_REQUIRED")
+        password = active.password
+      }
       const record = {
         generation: state.generation + 1,
         revision: state.revision + 1,
@@ -453,6 +454,15 @@ function settingsAddress(value: string) {
   if (!url.searchParams.has("testable")) return value
   url.searchParams.delete("testable")
   return url.href
+}
+
+function sameAddress(left: string, right: string) {
+  const normalize = (value: string) => {
+    const url = new URL(value)
+    url.searchParams.delete("testable")
+    return url.href
+  }
+  return normalize(left) === normalize(right)
 }
 
 function validateAddress(url: string, username: string) {

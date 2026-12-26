@@ -59,6 +59,7 @@ export const dict = {
   "loginom.invalidKey": "Встроенный ключ AI-сервера недействителен. Обновите приложение.",
   "loginom.serverUnavailable": "AI-сервер недоступен. Проверьте сеть и повторите попытку.",
   "loginom.invalidPassword": "Loginom не подтвердил вход. Проверьте имя пользователя и пароль.",
+  "loginom.passwordRequired": "Введите пароль для этого адреса и пользователя или выберите пустой пароль.",
   "loginom.accountMismatch": "Открыта сессия другого пользователя Loginom. Подключение не сохранено.",
   "loginom.webUnavailable": "Веб-приложение Loginom недоступно или не ответило вовремя.",
   "loginom.browserFailed": "Не удалось запустить комплектный браузер Loginom.",

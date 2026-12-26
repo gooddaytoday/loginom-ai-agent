@@ -123,7 +123,7 @@ test.each(["ready", "unavailable", "deadline", "release", "interrupt", "close", 
           url: "http://replacement.test",
           username: "user",
           apiKey: { operation: "preserve" },
-          password: { operation: "preserve" },
+          password: { operation: "empty" },
         })
         await host.api.save({ revision: 1, validationId: checked.validationId })
         await host.settled()

@@ -353,6 +353,31 @@ test("unexpected runtime failures do not become a successful browser warning or 
   }
 }, 15_000)
 
+test("private Host IPC reports a password requirement without starting browser validation", async () => {
+  const f = await fixture("")
+  try {
+    const owner = await launchNodeHost({
+      node: process.env.LOGINOM_AI_AGENT_TEST_NODE!,
+      entry: await buildNodeHost(join(f.resources, "host")),
+      root: f.root,
+      resources: f.resources,
+      headless: true,
+      environment: {},
+    })
+    try {
+      await expect(owner.request("connection.check", {
+        ...f.candidate,
+        password: { operation: "preserve" },
+      })).rejects.toMatchObject({ message: "LOGINOM_PASSWORD_REQUIRED", details: { reason: expect.any(String) } })
+      await expect(access(f.marker)).rejects.toMatchObject({ code: "ENOENT" })
+    } finally {
+      await owner.close()
+    }
+  } finally {
+    await f.close()
+  }
+}, 15_000)
+
 test("Host shutdown cancels the pending Help validation before any browser check", async () => {
   const f = await fixture("", "held")
   const checking = f.host.api.check(f.candidate)

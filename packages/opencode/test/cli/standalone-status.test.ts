@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { createHash } from "node:crypto"
 import { buildKeychain } from "../../../loginom-host/script/build-keychain"
 import { cliCredentials } from "@loginom-ai-agent/loginom-host/connection/cli-credentials"
+import { connectionStore } from "@loginom-ai-agent/loginom-host/connection/connection-store"
 import { recoveryStore } from "@loginom-ai-agent/loginom-host/connection/recovery-store"
 import { writeHelp } from "../../../loginom-runtime/client/test/support/help-fixture.mjs"
 import { copyProductSkillsFixture } from "../../../loginom-host/test/fixtures/product-skills"
@@ -447,6 +448,11 @@ test.each(["setup-recovery", "permissions", "outcomes", "read-offset", "cancella
         `
       let prepared = false;
       process.on('message', message => {
+        if (message.operation === 'start' && message.input.validation &&
+            message.input.connection.password === 'fixture-pending') {
+          process.send({ id: message.id, error: 'LOGINOM_LOGIN_REJECTED' });
+          return;
+        }
         if (message.operation === 'start') process.send({ id: message.id, result: {
           protocol: 1, generation: message.input.generation, chat: message.input.chat,
           checked: true, ready: true
@@ -537,6 +543,10 @@ test.each(["setup-recovery", "permissions", "outcomes", "read-offset", "cancella
       )
       if (process.platform !== "linux") expect(JSON.stringify(persisted)).not.toContain("private-setup-key")
       if (phase === "setup-recovery") {
+        expect(await command(["setup", "--stdin-json"], '{"username":"other"}')).toMatchObject({
+          code: 2,
+          result: { ok: false, code: "LOGINOM_PASSWORD_REQUIRED" },
+        })
         expect(await command(["check"])).toMatchObject({ code: 0, result: { code: "LOGINOM_CONNECTION_VALID" } })
         expect(await command(["cancel-pending"])).toMatchObject({
           code: 0,
@@ -546,6 +556,20 @@ test.each(["setup-recovery", "permissions", "outcomes", "read-offset", "cancella
         const journal = await recoveryStore(join(profile, "loginom/recovery"), { strict: true })
         const id = await journal.begin("a".repeat(64), 2)
         await journal.settle(id, false)
+        const root = join(profile, "loginom")
+        const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources: bundle }))
+        await store.savePending({
+          generation: 3, revision: 3, url: "https://pending.example/", username: "other",
+          apiKey: "", password: "fixture-pending",
+        })
+        expect(await command(["check"], "", strictRecovery)).toMatchObject({
+          code: 0,
+          result: { code: "LOGINOM_CONNECTION_VALID", browser: { state: "verified" } },
+        })
+        expect((await store.read())?.generation).toBe(2)
+        expect((await store.pending())?.generation).toBe(3)
+        await command(["cancel-pending"], "", strictRecovery)
+        expect(await store.pending()).toBeUndefined()
         expect(await command(["status"], "", strictRecovery, "default")).toMatchObject({
           code: 0,
           result: expect.stringContaining(
