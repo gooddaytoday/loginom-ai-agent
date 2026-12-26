@@ -9,7 +9,7 @@ import { Config } from "@/config/config"
 import { Shell } from "@opencode-ai/core/shell"
 import { ShellTool } from "../../src/tool/shell"
 import { Filesystem } from "@/util/filesystem"
-import { provideInstance, testInstanceStoreLayer, tmpdirScoped } from "../fixture/fixture"
+import { provideInstance, TestInstance, testInstanceStoreLayer, tmpdirScoped } from "../fixture/fixture"
 import { Agent } from "../../src/agent/agent"
 import { Truncate } from "@/tool/truncate"
 import { SessionID, MessageID } from "../../src/session/schema"
@@ -191,6 +191,72 @@ describe("tool.shell", () => {
         expect(result.metadata.output).toContain("test")
       }),
     ),
+  )
+
+  it.instance(
+    "keeps local server auth out of the child environment after shell.env",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* TestInstance
+        const auth = {
+          LOGINOM_AI_AGENT_SERVER_PASSWORD: "test-parent-password",
+          LOGINOM_AI_AGENT_SERVER_USERNAME: "test-parent-username",
+        }
+        const proxy = {
+          HTTP_PROXY: "http://proxy.example.invalid:8080",
+          HTTPS_PROXY: "http://proxy.example.invalid:8081",
+          NO_PROXY: "localhost",
+        }
+        const inherited = {
+          ...proxy,
+          ...(process.platform !== "win32" && {
+            http_proxy: proxy.HTTP_PROXY,
+            https_proxy: proxy.HTTPS_PROXY,
+            no_proxy: proxy.NO_PROXY,
+          }),
+          SHELL_TOOL_TEST_ENV: "test-parent-value",
+        }
+        const pluginEnv = {
+          loginom_ai_agent_server_password: "test-hook-password",
+          SHELL_TOOL_TEST_HOOK: "test-hook-value",
+        }
+        const absent = [...Object.keys(auth), "loginom_ai_agent_server_password"]
+        const preserved = { ...inherited, SHELL_TOOL_TEST_HOOK: pluginEnv.SHELL_TOOL_TEST_HOOK }
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(test.directory, "shell-env-plugin.mjs"),
+            `export default async () => ({ "shell.env": (_, output) => Object.assign(output.env, ${JSON.stringify(pluginEnv)}) })`,
+          ),
+        )
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(test.directory, "check-env.mjs"),
+            `console.log(JSON.stringify(Object.fromEntries([
+              ...${JSON.stringify(absent)}.map((name) => [name, process.env[name] === undefined]),
+              ...Object.entries(${JSON.stringify(preserved)}).map(([name, value]) => [name, process.env[name] === value]),
+            ])))`,
+          ),
+        )
+
+        const env = { ...auth, ...inherited }
+        const previous = Object.keys(env).map((name) => [name, process.env[name]] as const)
+        try {
+          Object.assign(process.env, env)
+          const prefix = PS.has(sh()) ? "& " : ""
+          const result = yield* run({ command: `${prefix}${bin} check-env.mjs` })
+          expect(result.metadata.exit).toBe(0)
+          expect(Object.entries(env).every(([name, value]) => process.env[name] === value)).toBe(true)
+          expect(JSON.parse(result.output)).toEqual(
+            Object.fromEntries([...absent, ...Object.keys(preserved)].map((name) => [name, true])),
+          )
+        } finally {
+          for (const [name, value] of previous) {
+            if (value === undefined) delete process.env[name]
+            else process.env[name] = value
+          }
+        }
+      }),
+    { config: { plugin: ["./shell-env-plugin.mjs"] } },
   )
 
   it.live("falls back from terminal-only configured shell", () =>

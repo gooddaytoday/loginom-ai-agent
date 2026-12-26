@@ -419,10 +419,18 @@ export const ShellTool = Tool.define(
         { cwd, sessionID: ctx.sessionID, callID: ctx.callID },
         { env: {} },
       )
-      return {
-        ...process.env,
-        ...extra.env,
+      // Bun can expose proxy settings assigned after startup as non-enumerable properties.
+      const inherited = Object.fromEntries(
+        Object.getOwnPropertyNames(process.env).map((key) => [key, process.env[key]]),
+      )
+      const env: NodeJS.ProcessEnv = { ...inherited, ...extra.env }
+      for (const key of Object.keys(env)) {
+        const name = key.toUpperCase()
+        if (name === "LOGINOM_AI_AGENT_SERVER_PASSWORD" || name === "LOGINOM_AI_AGENT_SERVER_USERNAME") {
+          delete env[key]
+        }
       }
+      return env
     })
 
     const run = Effect.fn("ShellTool.run")(function* (
