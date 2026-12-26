@@ -1,9 +1,10 @@
+import { collapsedNodes, linkKey } from "./collapsed-nodes"
 import { uploadName } from "./import-source-label"
 import { compareFacts, peerLabel, portLabel, snapshotFacts, type Direction, type FactRow, type TranslateFacts } from "./package-changes-facts"
 
 import { Option, Schema } from "effect"
 import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
-import { SchemaPair } from "./package-schema/contract"
+import { guid, SchemaPair } from "./package-schema/contract"
 
 const metadata = Schema.Struct({
   loginomPackageChanges: Schema.Struct({
@@ -32,6 +33,57 @@ export function packageChangeDiagram(changes: PackageChanges): SchemaPair | unde
     return decoded
 }
 
+type Edit = PackageChanges["edits"][number]
+
+type EditLink = Extract<Edit, { link: unknown }>["link"]
+
+/** A GUID that the package repeats is written as `guid@holder` in the comparison. */
+function place(value: string) {
+  const [node, holder] = value.split("@")
+
+  return { node: guid(node) ?? node, holder }
+}
+
+/** The submodels that Loginom made of existing steps, and the edits that say nothing more than that. */
+function collapsedSteps(changes: PackageChanges) {
+  // Only a new submodel can hold them, so other comparisons do not decode their diagrams.
+  const pair = changes.edits.some((entry) => entry.kind === "node_added") ? packageChangeDiagram(changes) : undefined
+  const collapsed = pair && collapsedNodes(pair)
+
+  if (!collapsed?.blocks.size) return
+  const { blocks, nodes, rerouted, submodels } = collapsed
+  const steps = new Set([...blocks.values()].flat().map((node) => node.guid))
+
+  const isRerouted = ({ source, output, target, input }: EditLink) => {
+    const from = place(source)
+    const to = place(target)
+
+    return rerouted.has(linkKey({
+      source: { node_guid: from.node, port_guid: guid(output) ?? output },
+      target: { node_guid: to.node, port_guid: guid(input) ?? input },
+    }, from.holder ?? to.holder))
+  }
+
+  const relinked = new Set(changes.edits.flatMap((entry) =>
+    "link" in entry && !isRerouted(entry.link) ? [entry.link.source, entry.link.target] : [],
+  ))
+
+  return {
+    isRerouted,
+    of: (value: string) => blocks.get(place(value).node),
+    covers(entry: Edit) {
+      // The coordinates before and after belong to two different diagrams.
+      if (entry.kind === "node_moved") return steps.has(place(entry.guid).node)
+
+      if (entry.kind !== "node_added") return false
+      const { node, holder = submodels.length === 1 ? submodels[0] : undefined } = place(entry.node.guid)
+
+      // Loginom adds the boundary nodes and the variables of a submodel by itself; the diagram does not list them.
+      return !nodes.has(node) && !!holder && blocks.has(holder) && !relinked.has(entry.node.guid)
+    },
+  }
+}
+
 type Position = { x: number; y: number }
 
 type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "configured" }
@@ -57,6 +109,7 @@ type NodeRow = {
 
 export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "ru") {
   const rows = new Map<string, NodeRow>()
+  const collapsed = collapsedSteps(changes)
 
   const row = (guid: string, label: string) => {
     const existing = rows.get(guid)
@@ -69,6 +122,8 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
   }
 
   for (const entry of changes.edits) {
+    if (collapsed?.covers(entry)) continue
+
     if (entry.kind === "node_added" || entry.kind === "node_removed") {
       const node = row(entry.node.guid, entry.node.label)
       node.kind = entry.kind === "node_added" ? "added" : "removed"
@@ -93,28 +148,33 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
   for (const entry of changes.edits) {
     if (entry.kind !== "link_added" && entry.kind !== "link_removed") continue
     const { source, target, output, input } = entry.link
-    const from = row(source, entry.sourceLabel)
-    const to = row(target, entry.targetLabel)
-    from.links.push({
+    // The submodel's own row tells a link that Loginom rerouted through it.
+    const told = (end: string) => !collapsed?.isRerouted(entry.link) || !!collapsed.of(end)
+    const from = told(source) ? row(source, entry.sourceLabel) : undefined
+    const to = told(target) ? row(target, entry.targetLabel) : undefined
+    from?.links.push({
       kind: entry.kind, direction: "output", port: output, portName: entry.sourcePortName,
       peer: entry.targetLabel, peerPortName: entry.targetPortName,
     })
-    to.links.push({
+    to?.links.push({
       kind: entry.kind, direction: "input", port: input, portName: entry.targetPortName,
       peer: entry.sourceLabel, peerPortName: entry.sourcePortName, soleInputLink: entry.soleInputLink,
     })
 
-    for (const endpoint of [from, to]) {
+    for (const endpoint of [from, to].filter((end) => end !== undefined)) {
       if (endpoint.kind === "changed" && !endpoint.reasons.some((reason) => reason.kind === "links"))
         endpoint.reasons.push({ kind: "links" })
     }
   }
 
-  const snapshots = snapshotFacts(changes.schemas, t, locale)
+  const actual = snapshotFacts(changes.schemas, t, locale)
+  const joined = collapsed ? snapshotFacts(joinRerouted(changes.schemas, collapsed.isRerouted), t, locale) : actual
 
   const coords = ({ x, y }: Position) => `${x}, ${y}`
 
   return [...rows].map(([guid, row]) => {
+    const steps = collapsed?.of(guid)?.map((node) => uploadName(node.label))
+    const snapshots = steps ? actual : joined
     const before = snapshots?.before.get(guid)
     const after = snapshots?.after.get(guid)
     const hasSnapshots = !!snapshots && (row.kind === "added" || !!before) && (row.kind === "removed" || !!after)
@@ -124,9 +184,10 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
 
     const settingsUnavailable = row.kind === "changed"
       ? row.reasons.some((reason) => reason.kind === "configured") && !settings.some((fact) => !fact.same)
-      : !hasSnapshots
+      : !hasSnapshots && !steps
 
-    const facts = [
+    const facts: FactRow[] = [
+      ...(steps ? [{ label: t("facts.steps"), after: steps.join(", "), same: false }] : []),
       ...settings,
       ...(hasPortSnapshots ? compareFacts(before?.ports, after?.ports) : (fallback?.facts ?? [])),
     ]
@@ -152,6 +213,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
       guid,
       label: uploadName(row.label),
       kind: row.kind,
+      steps: steps?.length,
       reasons: row.reasons,
       component: after?.component ?? before?.component,
       facts,
@@ -159,6 +221,21 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
       settingsUnavailable,
     }
   })
+}
+
+/** The snapshots with each link that was cut at the border of a new submodel in one piece again, as it was. */
+function joinRerouted(schemas: PackageChanges["schemas"], isRerouted: (link: EditLink) => boolean) {
+  if (!schemas) return
+
+  const rerouted = ({ source, target }: (typeof schemas)["after"]["links"][number]) =>
+    isRerouted({ source: source.node_guid, output: source.port_guid, target: target.node_guid, input: target.port_guid })
+
+  const links = [
+    ...schemas.after.links.filter((link) => !rerouted(link)),
+    ...schemas.before.links.filter(rerouted),
+  ]
+
+  return { ...schemas, after: { ...schemas.after, links } }
 }
 
 function linkFallback(links: LinkChange[], t: TranslateFacts) {

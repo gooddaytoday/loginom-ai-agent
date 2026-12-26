@@ -104,10 +104,13 @@ export function PackageChangesCard(props: {
   const card = () => props.changes
   const schemaOpenerID = () => `loginom-changes-schema-${card().turnID}`
   const actions = props.actions ?? createPackageChangeActions()
+
   const unchecked = createMemo(() => {
     const data = props.session.server.data.session
+
     return uncheckedEdits(data.message.list(props.session.id), card().originalPath, data.get(props.session.id)?.revert?.messageID)
   })
+
   const { state, send, setState } = actions
 
   const session = () => {
@@ -330,6 +333,7 @@ export function PackageChangesCard(props: {
   })
 
   type ReviewKey = NonNullable<ReturnType<typeof reviewKey>>
+
   const [draftStatus, setDraftStatus] = createSignal<{ key: ReviewKey; value: ReturnType<typeof decodeStatus> }>()
 
   const checkedDraft = () => {
@@ -495,6 +499,7 @@ export function PackageChangesCard(props: {
   createKeyed(reviewKey, (key) => {
     if (key.kind !== "draft") {
       void refreshReview(key)
+
       return
     }
 
@@ -1011,9 +1016,14 @@ export function PackageChangesCard(props: {
                     <div class="min-w-0 flex-1">
                       <span>
                         <strong class="font-medium">
-                          <Show when={row.kind === "removed"} fallback={row.label}>
-                            <del>{row.label}</del>
-                          </Show>
+                          <Switch fallback={row.label}>
+                            <Match when={row.steps}>
+                              {(count) => ctx.plural("changes.collapsed", count(), { name: row.label })}
+                            </Match>
+                            <Match when={row.kind === "removed"}>
+                              <del>{row.label}</del>
+                            </Match>
+                          </Switch>
                         </strong>
                         <Show when={row.reasons.length > 0}>
                           <span class="text-text-weak">

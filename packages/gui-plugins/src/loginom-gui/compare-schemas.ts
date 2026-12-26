@@ -1,31 +1,27 @@
-import type { Endpoint, Graph, Node, SchemaPair, Workflow } from "./package-schema/contract"
+import { collapsedNodes, holderOf, linkKey } from "./collapsed-nodes"
+import type { Graph, Node, SchemaPair, Workflow } from "./package-schema/contract"
 import { cardHeight, cardWidth } from "./package-schema/graph"
 
 type Link = Graph["links"][number]
 
+type Previous = ReturnType<typeof collapsedNodes>["previous"]
+
 function key(workflow: Workflow) {
   return JSON.stringify(workflow.key)
-}
-
-function endpointKey(endpoint: Endpoint) {
-  return [endpoint.node_guid, endpoint.port_guid ?? [endpoint.kind, endpoint.index]]
-}
-
-export function linkKey(link: Link) {
-  return JSON.stringify([endpointKey(link.source), endpointKey(link.target)])
 }
 
 function nodeID(node: Node) {
   return node.boundary_role ? null : node.guid
 }
 
-function removedNodes(before: Workflow, after?: Workflow) {
+/** A node that Loginom collapsed into a submodel is in another workflow now, not removed. */
+function removedNodes(before: Workflow, previous: Previous, after?: Workflow) {
   const retained = new Set(after?.nodes.map(nodeID))
 
   return before.nodes.filter((node) => {
     const guid = nodeID(node)
 
-    return guid !== null && !retained.has(guid)
+    return guid !== null && !retained.has(guid) && !previous(guid)
   })
 }
 
@@ -46,13 +42,13 @@ function pairWorkflows(before: readonly Workflow[], after: readonly Workflow[]):
   return [...pairs, ...Array.from(originals.values(), (workflow) => ({ before: workflow }))]
 }
 
-export function overlayWorkflows(before: readonly Workflow[], after: readonly Workflow[]): Workflow[] {
+export function overlayWorkflows(before: readonly Workflow[], after: readonly Workflow[], previous: Previous): Workflow[] {
   return pairWorkflows(before, after).flatMap((pair) => {
     if (!pair.after) return pair.before ? [pair.before] : []
 
     if (!pair.before) return [pair.after]
     const after = pair.after
-    const removed = removedNodes(pair.before, after)
+    const removed = removedNodes(pair.before, previous, after)
     const removedIDs = new Set(removed.map(nodeID))
 
     const links = pair.before.links.filter(
@@ -78,7 +74,7 @@ export function overlayWorkflows(before: readonly Workflow[], after: readonly Wo
           })),
         ],
         links: [...after.links, ...links],
-        submodels: overlayWorkflows(pair.before.submodels, after.submodels),
+        submodels: overlayWorkflows(pair.before.submodels, after.submodels, previous),
       },
     ]
   })
@@ -117,6 +113,7 @@ export function workflowAt(workflows: readonly Workflow[], path: readonly Workfl
 
 export function schemaNodeChanges(pair: SchemaPair) {
   const changes = new Map<string, { guid: string; label: string; kind: NodeStatus }>()
+  const { previous, added, removed } = collapsedNodes(pair)
 
   const set = (node: Node, kind: NodeStatus) => {
     const guid = nodeID(node)
@@ -134,15 +131,14 @@ export function schemaNodeChanges(pair: SchemaPair) {
 
         if (!guid) continue
         const old = prior.get(guid)
+        const moved = old ? undefined : previous(guid)
 
-        if (!old) set(node, "added")
-        else if (JSON.stringify(old) !== JSON.stringify(node)) set(node, "changed")
+        if (!old && !moved) set(node, "added")
+        // The coordinates in another workflow are not comparable.
+        else if (JSON.stringify(old ?? { ...moved, position: node.position }) !== JSON.stringify(node)) set(node, "changed")
       }
 
-      if (pair.before) for (const node of removedNodes(pair.before, pair.after)) set(node, "removed")
-
-      const beforeLinks = new Set(pair.before?.links.map(linkKey))
-      const afterLinks = new Set(pair.after?.links.map(linkKey))
+      if (pair.before) for (const node of removedNodes(pair.before, previous, pair.after)) set(node, "removed")
 
       const markEndpoints = (link: Link) => {
         for (const guid of [link.source.node_guid, link.target.node_guid]) {
@@ -153,9 +149,12 @@ export function schemaNodeChanges(pair: SchemaPair) {
         }
       }
 
-      for (const link of pair.before?.links ?? []) if (!afterLinks.has(linkKey(link))) markEndpoints(link)
+      const { before: old, after: next } = pair
 
-      for (const link of pair.after?.links ?? []) if (!beforeLinks.has(linkKey(link))) markEndpoints(link)
+      if (old) for (const link of old.links) if (removed.has(linkKey(link, holderOf(old)))) markEndpoints(link)
+
+      if (next) for (const link of next.links) if (added.has(linkKey(link, holderOf(next)))) markEndpoints(link)
+
       compare(pair.before?.submodels ?? [], pair.after?.submodels ?? [])
     }
   }

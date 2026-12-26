@@ -2,6 +2,7 @@ import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } 
 import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import type { PackageRun } from "@loginom-ai-agent/loginom-host/package-review"
 import { dockToolResult } from "../../src/dock"
+import { collapsedPair } from "./collapsed-package"
 
 export async function reviewPackageFile(nodes: string, links: string) {
   const zip = new ZipWriter(new Uint8ArrayWriter())
@@ -19,13 +20,17 @@ export async function reviewPackageFile(nodes: string, links: string) {
 const scenarios = [
   "changes", "setting", "large-setting", "oversize-setting", "replaced-import", "large-replaced-import",
   "oversize-replaced-import", "hidden", "ports", "large-ports", "range", "union", "credentials", "fanout", "encoding",
-  "empty-copy",
+  "empty-copy", "collapsed",
 ] as const
 type Scenario = (typeof scenarios)[number]
 const source =
   "продажи.csv|https://demoUser:examplePass@example.test/sales.csv?token=stubQueryValue|stubQueryTail#stubFragment|stubFragmentTail"
 
 export async function publishReviewFixture(scenario: Scenario, sessionID: string, turnID: string) {
+  if (scenario === "collapsed") {
+    const [original, copy] = await collapsedPair()
+    return publishPackagePair(original, copy, sessionID, turnID)
+  }
   if (scenario === "encoding") {
     const csv = (codePage: number) => reviewPackageFile(
       `<Item Guid="{FC23EE66-98EB-4909-97F6-EC3CF3CCB07D}" DisplayName="Импорт продаж">

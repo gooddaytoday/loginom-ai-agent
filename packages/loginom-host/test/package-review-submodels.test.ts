@@ -95,3 +95,28 @@ test("a package of two modules is compared too", async () => {
   const review = await compare(modules("Total"), modules("Renamed"))
   expect(review?.edits).toEqual([{ kind: "node_renamed", guid: total, from: "Total", to: "Renamed" }])
 })
+
+const indented = (xml: string, depth: number) => xml.replaceAll("><", `>\n${"\t".repeat(depth)}<`)
+const configured = async (before: Promise<Uint8Array>, after: Promise<Uint8Array>) =>
+  (await compare(before, after))?.edits.flatMap((edit) => (edit.kind === "node_configured" ? [edit.label] : [])) ?? []
+
+test("a node collapsed into a submodel lies deeper in the file and keeps its settings", async () => {
+  const bound = (id: string, label: string, formula: string) => calculator(id, label, formula).replace("</Engine>",
+    `</Engine><PropBinder><PropertyBindSavers><Item PropertyPath="FileName"><Value><Name/></Value></Item></PropertyBindSavers></PropBinder>`)
+  const step = (depth: number, formula = "a") => indented(bound(inner.first, "Inner A", formula), depth)
+  const flat = savedPackage(workflow(node(source, "Source") + step(4), link(source, inner.first), ""))
+  const collapsed = (formula?: string) => savedPackage(workflow(
+    node(source, "Source") + submodel(first, "Model A", step(10, formula), link(input, inner.first)), link(source, first), ""))
+
+  expect(await configured(flat, collapsed())).toEqual([])
+  expect(await configured(flat, collapsed("a * 2"))).toEqual(["Inner A"])
+})
+
+test("the text inside a setting is compared to the last character", async () => {
+  const scripted = (script: string, depth: number) => savedPackage(workflow(
+    node(source, "Script", `\n${"\t".repeat(depth)}<Code>\n${"\t".repeat(depth + 1)}<Script>${script}</Script>\n${"\t".repeat(depth)}</Code>\n`, "TBGScript"), "", ""))
+
+  expect(await configured(scripted("a = 1\n  b = 2", 3), scripted("a = 1\n  b = 2", 9))).toEqual([])
+  for (const [before, after] of [["a = 1", "a =  1"], ["a\n b", "a\n  b"], ["a", "a "], [" ", "  "], ["", " "]])
+    expect(await configured(scripted(before, 3), scripted(after, 3))).toEqual(["Script"])
+})

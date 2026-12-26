@@ -1,3 +1,4 @@
+import { collapsedNodes } from "../collapsed-nodes"
 import { overlayWorkflows, pathIn } from "../compare-schemas"
 import type { ChangesWithSchema } from "../package-changes-data"
 import { guid, type Finding, type Node, type SessionSnapshot, type Snapshot, type StepNode, type Workflow } from "./contract"
@@ -94,7 +95,8 @@ export function transition(state: State, event: Event): State {
   switch (event.type) {
     case "open-changes": {
       const { before, after } = event.changes.schemaDiff
-      const overlay = { ...after, workflows: overlayWorkflows(before.workflows, after.workflows) }
+      const { previous } = collapsedNodes(event.changes.schemaDiff)
+      const overlay = { ...after, workflows: overlayWorkflows(before.workflows, after.workflows, previous) }
 
       return {
         status: "ready",
