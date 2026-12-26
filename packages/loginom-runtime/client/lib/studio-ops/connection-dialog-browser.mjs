@@ -41,8 +41,10 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
     return until('inventory');
   };
   const open = async (via, active = false) => {
-    if (args.finish === 'apply') await until('prepareExposure');
-    if (!await read('cardRow')) await until('exposeCard');
+    if (!await read('cardRow')) {
+      if (args.finish === 'apply') await until('prepareExposure');
+      await until('exposeCard');
+    }
     await gesture('cardRow');
     await until('selectedCard');
     const options = { arm: active ? 'warning' : 'open', changes: active };
@@ -220,7 +222,11 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
               output.status = await until('targetStatus');
               if (output.status === 'on') failure ??= 'CONNECTION_DIALOG_UNEXPECTED_STATUS';
             },
-            () => until('listCleanup'),
+            async () => {
+              await until('listCleanup');
+              // Check the rendered order once readback and list restoration have finished.
+              if (output?.finish === 'apply') await until('verifyView');
+            },
           ]);
         },
         async () => {
@@ -298,7 +304,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       collection, filters,
       snapshot: {
         filterKeys: filters.map(filter => JSON.stringify([
-          filter.getId?.(), filter.getProperty?.(), filter.getRoot?.(), filter.getOperator?.(), filter.getValue?.(),
+          filter.getProperty?.(), filter.getRoot?.(), filter.getOperator?.(), filter.getValue?.(),
           filter.getAnyMatch?.(), filter.getExactMatch?.(), filter.getCaseSensitive?.(),
         ], (_key, value) => value instanceof RegExp ? String(value) : value)),
         disabled: filters.map(filter => filter.getDisabled?.()),
@@ -539,19 +545,20 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
     }
 
     if (task.parameters.finish === 'apply' && ['prepareExposure', 'exposeCard', 'restoreExposure'].includes(command)) {
-      if (!quiet || !onList) return null;
       if (command === 'restoreExposure' && !originalExposure) return true;
+      if (!quiet || !onList) return null;
       const currentExposure = await exposureState(view);
       if (!currentExposure) return null;
       const { snapshot: state, filters, collection } = currentExposure;
       const original = originalExposure ?? state;
-      if (!same(original.filterKeys, state.filterKeys)) return null;
+      const originalDisabled = new Map(original.filterKeys.map((key, index) => [key, original.disabled[index]]));
+      if (originalDisabled.size !== original.filterKeys.length || state.filterKeys.length !== originalDisabled.size
+        || new Set(state.filterKeys).size !== state.filterKeys.length
+        || state.filterKeys.some(key => !originalDisabled.has(key))) return null;
       const sameCards = same(original.allIds, state.allIds) && state.allIds.includes(target.id);
       const sameGrouping = original.groupBy === state.groupBy;
       if (command !== 'restoreExposure' && (!sameCards || !sameGrouping)) return null;
       if (command === 'prepareExposure') {
-        // Apply can recreate the list and its filters before the readback wizard opens.
-        originalExposure ??= state;
         exposureAttempt = { filtersDisabled: false, expanded: new Set() };
         return true;
       }
@@ -564,6 +571,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
           const active = filters.filter((_, index) => state.disabled[index] === false);
           if (!active.length || exposureAttempt.filtersDisabled || active.some(filter => !filter.setDisabled))
             throw Error('CONNECTION_HIDDEN_BY_FILTER');
+          originalExposure ??= state;
           exposureAttempt.filtersDisabled = true;
           setFiltersDisabled(collection, active.map(filter => ({ filter, disabled: true })));
           return null;
@@ -572,6 +580,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
         if (!group) return true;
         if (!feature?.expand || !feature?.collapse || exposureAttempt.expanded.has(group.key))
           throw Error('CONNECTION_GROUP_COLLAPSED');
+        originalExposure ??= state;
         exposureAttempt.expanded.add(group.key);
         expandedGroups.set(group.key, group.ids.length === 1 && expandedGroups.get(group.key) !== false);
         feature.expand(group.key);
@@ -588,8 +597,10 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
         }
         expandedGroups.delete(key);
       }
-      const changes = filters.flatMap((filter, index) => state.disabled[index] === original.disabled[index]
-        ? [] : [{ filter, disabled: original.disabled[index] }]);
+      const changes = filters.flatMap((filter, index) => {
+        const disabled = originalDisabled.get(state.filterKeys[index]);
+        return state.disabled[index] === disabled ? [] : [{ filter, disabled }];
+      });
       if (changes.length) {
         if (changes.some(({ filter, disabled }) => !filter.setDisabled || typeof disabled !== 'boolean')) return null;
         setFiltersDisabled(collection, changes);

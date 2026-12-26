@@ -35,9 +35,10 @@ test('Dock requires explicit suppression and refuses secret or out-of-scope wiza
 });
 
 function dialogFixture({ cards = [], failApply = false, changeSort = false, changeSortOnApply = false, closeOnlyOnEnter = false,
-  studioWarningSuppressed = false, labelFilter, groupBy, collapsedGroups = [],
+  studioWarningSuppressed = false, labelFilter, labelFilters = labelFilter ? [{ id: 'Title', value: labelFilter }] : [],
+  groupBy, collapsedGroups = [],
   newCard = {}, staleFieldsAfterKeep = false, floatingModePicker = false, replaceRecordOnApply = false,
-  directGuidOnApply = false, replaceStoreOnApply = false } = {}) {
+  directGuidOnApply = false, filtersAfterApply, reversedRender } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
@@ -73,16 +74,17 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   el(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Сценарий', () => navigate(workflow, model));
   const rows = () => [...entries].sort((a, b) => a.data.Title.localeCompare(b.data.Title) * (order === 'ASC' ? 1 : -1));
   const collapsed = new Set(collapsedGroups);
-  const makeStore = () => {
-    let filterDisabled = false;
-    const filters = { items: labelFilter ? [{
-      getId: () => 'Title', getProperty: () => 'Title', getValue: () => labelFilter, getAnyMatch: () => true,
-      getDisabled: () => filterDisabled, setDisabled: disabled => { filterDisabled = disabled; },
-    }] : [] };
-    const filtered = () => rows().filter(record => !labelFilter || filterDisabled || record.data.Title.includes(labelFilter));
+  let applied = false, readbackOpened = false;
+  const makeStore = (specs = labelFilters) => {
+    const filters = { items: specs.map(({ id, value, operator, disabled = false }) => ({
+      getId: () => id, getProperty: () => 'Title', getValue: () => value, getAnyMatch: () => true,
+      getOperator: () => operator, getDisabled: () => disabled, setDisabled: next => { disabled = next; },
+    })) };
+    const filtered = () => rows().filter(record => filters.items.every(filter =>
+      filter.getDisabled() || record.data.Title.includes(filter.getValue())));
     return {
       getRange: filtered, getCount: () => filtered().length, getData: () => ({ items: filtered() }), isLoading: () => false,
-      isFiltered: () => Boolean(labelFilter && !filterDisabled), getFilters: () => filters,
+      isFiltered: () => filters.items.some(filter => !filter.getDisabled()), getFilters: () => filters,
       getGrouper: () => groupBy ? { getProperty: () => groupBy } : null,
       getGroups: () => ({
         items: [...new Set(filtered().map(record => record.data[groupBy]))].map(key => ({
@@ -101,6 +103,13 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
     getRecord: row => entries.find(record => record.row === row),
     getSelectionModel: () => ({ deselectAll: () => { selected = []; }, select: records => { selected = records; } }),
   };
+  if (reversedRender) {
+    view.ListView.getNodes = () => {
+      const nodes = filtered().map(record => record.row);
+      const reversed = reversedRender === 'after-apply' ? applied : !readbackOpened;
+      return reversed ? nodes.reverse() : nodes;
+    };
+  }
   const source = { getRange: rows, getCount: () => entries.length };
   globals.bg.ext = { GetStoreSource: () => source, GetSelectedGridRecords: () => selected };
   el(listRoot, base + ';btnTable', 'Table').className = 'table';
@@ -151,6 +160,7 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
     return ctrl;
   }
   function configure(record) {
+    if (applied) readbackOpened = true;
     if (record.data.ConnectionStatus !== 1) return openWizard(record);
     const proceed = () => { record.data.ConnectionStatus = 0; openWizard(record); };
     if (studioWarningSuppressed) return proceed();
@@ -233,7 +243,8 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
         attachRow(updated, index);
       }
       if (changeSortOnApply) order = 'DESC';
-      if (replaceStoreOnApply) view.Store = makeStore();
+      if (filtersAfterApply) view.Store = makeStore(filtersAfterApply);
+      applied = true;
       close();
     });
     for (const name of ['btnTestConnection', 'btnURLTest', 'btnConnect', 'btnExecute']) {
@@ -272,7 +283,8 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
   return {
     entries, clicks, journal, order: () => order, filtered, collapsed,
-    filterActive: () => !labelFilter || view.Store.isFiltered(),
+    filterActive: () => !labelFilters.length || view.Store.isFiltered(),
+    filterDisabled: () => view.Store.getFilters().items.map(filter => filter.getDisabled()),
     async run(action, args, cleanupComplete = true) {
       const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'dialog-' + ++index, action, ...args });
       assert.equal(outcome.cleanup_complete, cleanupComplete, JSON.stringify(outcome));
@@ -445,6 +457,25 @@ test('applies to a named SQLite database only when the wizard confirms memory mo
   }
 });
 
+for (const labelFilter of [undefined, 'Keep']) {
+  test(`reopens a visible SQLite after Apply with ${labelFilter ? 'an active filter' : 'no filter'}`, async () => {
+    const f = dialogFixture({
+      cards: [{ title: 'Keep SQLite', provider: 'sqliteunidacdbconnection' }, { title: 'Keep Other' }],
+      labelFilter, reversedRender: 'before-readback',
+    });
+    const connection_id = f.entries[0].data.Data.Guid;
+    const outcome = await f.run('edit_common_fields', {
+      connection_id, open_via: 'button', comment: 'Updated', finish: 'apply', verify_sort_preserved: true,
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.connection_id, connection_id);
+    assert.equal(outcome.output.sort_preserved, true);
+    assert.equal(f.filterActive(), true);
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
+  });
+}
+
 test('confirms the status of an applied memory SQLite by GUID with its original filter restored', async () => {
   const f = dialogFixture({
     cards: [
@@ -468,13 +499,15 @@ for (const [label, expectedVisible] of [
   ['Exclude', ['Keep Alpha', 'Keep Zulu']],
   ['Keep Middle', ['Keep Alpha', 'Keep Middle', 'Keep Zulu']],
 ]) {
-  test(`verifies filtered memory SQLite renamed to ${label} after Apply replaces the store and filter`, async () => {
+  test(`verifies filtered memory SQLite renamed to ${label} after Apply changes both filter IDs`, async () => {
     const f = dialogFixture({
       cards: [
         { title: 'Hidden', provider: 'sqliteunidacdbconnection', path: ':memory:', memory: true },
         { title: 'Keep Alpha' }, { title: 'Keep Zulu' },
       ],
-      labelFilter: 'Keep', replaceStoreOnApply: true, replaceRecordOnApply: true,
+      labelFilters: [{ id: 'Title', value: 'Keep' }, { id: 'Other', value: '', disabled: true }],
+      filtersAfterApply: [{ id: 'Other rebuilt', value: '' }, { id: 'Title rebuilt', value: 'Keep' }],
+      replaceRecordOnApply: true,
     });
     const connection_id = f.entries[0].data.Data.Guid;
     assert.deepEqual(f.filtered().map(record => record.data.Title), ['Keep Alpha', 'Keep Zulu']);
@@ -489,9 +522,36 @@ for (const [label, expectedVisible] of [
     assert.equal(outcome.output.edited.comment, 'Updated');
     assert.equal(outcome.output.sort_preserved, true);
     assert.equal(f.filterActive(), true);
+    assert.deepEqual(f.filterDisabled(), [true, false]);
     assert.deepEqual(f.filtered().map(record => record.data.Title), expectedVisible);
     assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
     assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
+  });
+}
+
+for (const [description, filtersAfterApply] of [
+  ['changed operator', [{ id: 'Other', value: '' }, { id: 'Title', value: 'Keep', operator: 'eq' }]],
+  ['changed value', [{ id: 'Other', value: '' }, { id: 'Title', value: 'Unexpected' }]],
+  ['missing filter', [{ id: 'Title', value: 'Keep' }]],
+  ['duplicate filter semantics', [{ id: 'Other', value: 'Keep' }, { id: 'Title', value: 'Keep' }]],
+]) {
+  test(`refuses to restore exposure after Apply with ${description}`, async () => {
+    const f = dialogFixture({
+      cards: [
+        { title: 'Hidden', provider: 'sqliteunidacdbconnection', path: ':memory:', memory: true },
+        { title: 'Keep Visible' },
+      ],
+      labelFilters: [{ id: 'Title', value: 'Keep' }, { id: 'Other', value: '', disabled: true }],
+      filtersAfterApply,
+    });
+    const outcome = await f.run('edit_common_fields', {
+      connection_id: f.entries[0].data.Data.Guid, open_via: 'button', label: 'Exclude', finish: 'apply',
+    }, false);
+    assert.equal(outcome.status, 'AMBIGUOUS');
+    assert.equal(outcome.error.code, 'CONNECTION_DIALOG_UNCONFIRMED');
+    assert.deepEqual(f.filterDisabled(), filtersAfterApply.map(() => false));
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 1);
   });
 }
 
@@ -534,6 +594,21 @@ test('exposure verification detects an unexpected change to the order of unaffec
   assert.equal(outcome.status, 'AMBIGUOUS');
   assert.equal(outcome.error.code, 'CONNECTION_DIALOG_CLEANUP_UNCONFIRMED');
   assert.equal(f.filterActive(), true);
+});
+
+test('refuses to confirm Apply when rendered row order still disagrees with the store after readback', async () => {
+  const f = dialogFixture({
+    cards: [{ title: 'SQLite', provider: 'sqliteunidacdbconnection' }, { title: 'Other' }],
+    reversedRender: 'after-apply',
+  });
+  const outcome = await f.run('edit_common_fields', {
+    connection_id: f.entries[0].data.Data.Guid, open_via: 'button', comment: 'Updated',
+    finish: 'apply', verify_sort_preserved: true,
+  }, false);
+  assert.equal(outcome.status, 'AMBIGUOUS');
+  assert.equal(outcome.error.code, 'CONNECTION_DIALOG_CLEANUP_UNCONFIRMED');
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
 });
 
 test('uses double click and redacts paths, generated labels and credential-shaped comments on discard', async () => {
