@@ -203,3 +203,14 @@ Loginom Studio 7.4.2 Enterprise (`dev1394277`), веб-клиент, Linux, `ru-
 - **K10.** `scenario-link.mjs`, `scenario-link-remove.mjs`, `scenario-link-retarget.mjs` и `scenario-ports-order.mjs`. `dock_scenario_link` соединяет табличные порты. Подпись и связи по порядку не меняют схему метода или типы переменных.
 - **K11.** `scenario-execution.mjs`, строки 29–52, 421–463, 581–700. `dock_scenario_execution` управляет локальным выполнением, деактивацией, отменой процесса и чтением ошибок. Это не настройка ConfigureBatchProcModesForm.
 - **K12.** `scenario-variable-read.mjs` и `scenario-preview.mjs`, строки 21–28, 255, 373. `dock_scenario_variable_read` разрешает 0, 3, 4 с ограничением на локальные и пакетные переменные. `dock_scenario_preview` открывает активный выход по типу и индексу. Чтение строки RequestId таким способом не доказано.
+
+## Реализованные операторы (пул pool-6)
+
+- **`dock_web_services` (PR #2170, `95a05f4bd3`, QA #4 `LAB-8018` на `18500` `qa-r7`):**
+  - Операции реестра, добавления/редактирования/отмены из `open` и `packages_list`, `refresh`, `expand`/`collapse`, `update_publication`, `cancel_finish`, `finish`, `open_package`, `reveal_in_explorer`.
+  - Валидация выходных квитанций (`validateActionParameters`, 0 `unknown field`, элементы `selection` ограничены 4096 символами).
+  - Зонд `LAB-8009` зафиксировал `TypeError: Cannot read properties of null (reading 'SetPriorNodeInfo')` (`TabForm.js:1423:46`) при удалении вкладок в порядке вставки через `workspace.remove`; исправлено закрытием в обратном порядке (LIFO: `PackagesListForm` → `PublishedPackagesListForm`) через `Controller.Close()` / `close()` (`LAB-8018`: `SETPRIOR_REPRODUCED=no` за `2421`/`2412 мс`).
+  - На `18500` без Integrator и фикстур с опубликованным методом: `PackagesListForm;btnShowInPublished` и `mn;btnShowInPublished` скрыты (`visible=false`, `rect=[0,0,0,0]`, `LAB-7981` / `LAB-8004` / `LAB-8018`) — честный отказ `NOT_APPLIED / PUBLICATION_CONTROL_UNAVAILABLE` (`WS-91` в статусе «Реализовано по коду»); `open_node` (`WS-94`) остаётся «Реализовано по коду» (`NO_METHOD_FIXTURE`).
+- **`dock_web_services_modes` (PR #2171, `353a2b0fd3`, QA4 `LAB-8043` на `18500` `qa-r7`):**
+  - Операции `batch_modes_read`/`set`, `deactivation_read`/`set`, `read_request_id` (`common`/`session`/`both`, без зависимости от `TextEncoder`).
+  - Зонд `LAB-7921` подтвердил, что отвод курсора без клика не снимает `NodesControls` (`0/25` свободных точек на 500 мс), а `btnApply` заменяет SVG `shape` при тех же `node`/`FCell`. Исправлено переиспользованием `canvasNodeBody` (5×5), адресным `clearSelection()` только единственного собственного выделения с восстановлением, проверкой чужого/множественного выделения до `move`/ПКМ (`NEG_FOREIGN_SEL=PASS`, `NEG_MULTI_SEL=PASS` в `LAB-8043`) и повторным поиском узла по `FGuid` перед `verify_reopen`.
