@@ -46,9 +46,9 @@ export function userActionInventory(value) {
   return copy;
 }
 export function userNodeTool(tool) {
-  if (!['dock_node_apply', 'dock_node_resume', 'dock_node_read', 'dock_node_delete', 'dock_node_group'].includes(tool.name)) return tool;
+  if (!['dock_node_apply', 'dock_node_resume', 'dock_node_read', 'dock_node_delete', 'dock_node_group', 'dock_node_ungroup'].includes(tool.name)) return tool;
   const copy = structuredClone(tool);
-  if(['dock_node_delete','dock_node_group'].includes(tool.name)){
+  if(['dock_node_delete','dock_node_group','dock_node_ungroup'].includes(tool.name)){
     // Same compact workflow identity as dock_node_apply; the bridge expands it.
     const workflow=copy.inputSchema.properties.workflow_ref;
     workflow.properties={workflow_id:workflow.properties.workflow_id};workflow.required=['workflow_id'];

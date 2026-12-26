@@ -1,6 +1,6 @@
 # Подмодель
 
-Готовые узлы собирает `loginom_dock_node_group` ([блоки](../blocks.md)); внутри строй, если узлов нет.
+Готовые узлы собирает `loginom_dock_node_group`, выносит обратно `loginom_dock_node_ungroup` ([блоки](../blocks.md)).
 Используй `control.supernode`; запроси `dock_action_describe` с этим node_types
 и нужным mode: `tabular_boundary` или `variable_boundary`. Один уровень.
 Новый узел: `inputs:[]`, `mappings:[]`, `finish:"done"`, без чтения,
@@ -35,7 +35,7 @@ apply на ЕГО существующий ref, `inputs:[{source:<Calculator>,ou
 `inputs:[]`, `mappings:[]`, `finish:"execute"`, `read.ports:[0]`.
 `dock_node_read` читает по локальной квитанции.
 Собранный блок: `tabular_boundary`, `parameters:{}`, до 8 портов, таблицы с переменными.
-В новой границе не поддержаны вложенные Подмодели, разворачивание, лишние порты, деревья, выходные переменные, смешанная граница, Условие/Цикл, service links, обучение.
+В новой границе не поддержаны вложенные Подмодели, лишние порты, деревья, выходные переменные, смешанная граница, Условие/Цикл, service links, обучение.
 
 <!-- mode: tabular_boundary -->
 Один обязательный табличный input 0 и табличный output 0:

@@ -30,9 +30,10 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // A choice in the review card and an agreed plan count as the request to replace or remove a link (+140 full, +70 compact).
  // A caption says what comes out of the node, proved by the node's own settings, with last and only as they are (+490 full, +245 compact).
  // dock_node_group moves finished nodes into a submodel (+1414 full, +1023 compact).
+ // dock_node_ungroup expands a submodel again (+1360 full, +969 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,224951,'fca3bbd78687410b033527947b5b1a09d7c64f9bbb8e41c239165b41a18a9a77'],
-  [nodeApiTools.map(userNodeTool),16780,'1ea1110a3316cfafb4bcb5f58bed389953f72d24fa612286d30830fab5ea4f7f'],
+  [nodeApiTools,226311,'9ec0ead9758af5fc4f382965a2a0ba95537a6d337f734dbce4382d2d24c9fd5a'],
+  [nodeApiTools.map(userNodeTool),17749,'5a96061111ba11aa3e19c8b02ede7a2ba12b31205bb4e32ace7b8797c19fb753'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);

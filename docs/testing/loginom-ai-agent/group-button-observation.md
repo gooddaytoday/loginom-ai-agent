@@ -33,4 +33,15 @@ After it
   two outputs and with a variables input.
 - An annotation nearby stays in its place.
 
+The reverse, «Развернуть подмодель» (the same button with one submodel selected)
+- 0.25 s, no dialog. The submodel disappears first, its nodes are drawn one after another. On a canvas 1280 wide the button has no room next to
+  a selected submodel, so the command is usually taken from the overflow menu.
+- The nodes come back with their GUIDs, captions, settings and links between them; their places shift by 8 points. The two halves of a link at a
+  port of the submodel become one link between the same ports, with a new GUID. A submodel inside stays a submodel: one level at a time.
+- The results of the returned nodes and of everything below are dropped.
+- An execution order inside stays; one that the border hid is drawn again. The diagram gives the ends of such a link by the parent of its port only.
+- Lost without a warning, so the runtime refuses before the press: a link straight from an input to an output of the submodel (the consumer is left
+  without its source), and a link from the variables of the scenario inside the submodel to a node inside.
+- An empty submodel just disappears together with its links.
+
 Not observed: REST and SOAP connections, more than 12 nodes, Windows and macOS.

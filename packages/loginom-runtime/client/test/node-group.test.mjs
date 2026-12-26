@@ -263,7 +263,7 @@ function page({hidden=false,late=false,stuck=false,flaky=0,qtip='Свернут�
    const element={getAttribute:()=>qtip,matches:()=>disabled};
    const own={filter:()=>own,locator:child=>value.locator(child),count:async()=>question||ok?Number(box):item?Number(menu):1,isVisible:async()=>button?!hidden:question||ok?box:true,isEnabled:async()=>true,
     getAttribute:async()=>'msgbox;cnt;cnt;cmp',textContent:async()=>message,waitFor:async()=>{if(item&&!menu)throw Error('menu closed');},
-    evaluate:async fn=>{if(fn.toString().includes('data-qtip')||item)return fn(element);if(covered||ok&&(stuck||flaky-->0))throw Error('Target is covered');return {x:10,y:10};},
+    evaluate:async(fn,arg)=>{if(fn.toString().includes('data-qtip')||item)return fn(element,arg);if(covered||ok&&(stuck||flaky-->0))throw Error('Target is covered');return {x:10,y:10};},
     click:async()=>{if(ok){box=false;clicks.push('ok');}else if(more){menu=true;clicks.push('more');}else press(item?'menu':'button');}};
    return own;
   },

@@ -292,7 +292,7 @@ export const nodeReadOutputSchema=unionObject([nodeJobResultSchema,javascriptSou
 const graphChangeResultSchema=action_key=>({type:'object',required:['operation_id','attempt','state','outcome'],properties:{operation_id:{type:'string'},attempt:{type:'integer',minimum:1},
  state:{type:'string',enum:['settled']},outcome:{type:'object',required:['status','action_key','effect_possible','cleanup_complete'],properties:{
   status:{type:'string',enum:['SUCCEEDED','FAILED','NOT_APPLIED','AMBIGUOUS']},action_key:{type:'string',const:action_key},effect_possible:{type:'boolean'},cleanup_complete:{type:'boolean'}}}}});
-const graphChanges={dock_node_delete:graphChangeResultSchema('node.delete'),dock_node_group:graphChangeResultSchema('node.group')};
+const graphChanges={dock_node_delete:graphChangeResultSchema('node.delete'),dock_node_group:graphChangeResultSchema('node.group'),dock_node_ungroup:graphChangeResultSchema('node.ungroup')};
 const tool=(name,description,inputSchema,readOnlyHint=false)=>({name,description,inputSchema:name==='dock_node_apply'?nodeApplyPublishedSchema:inputSchema,
  outputSchema:name==='dock_node_read'?nodeReadOutputSchema:graphChanges[name]??(name.startsWith('dock_node_')?nodeJobResultSchema:deliveryJobResultSchema),
  annotations:{readOnlyHint,destructiveHint:!readOnlyHint,openWorldHint:false}});
@@ -308,6 +308,8 @@ export const nodeApiTools=Object.freeze([
   object({operation_id:id,document_id:id,workflow_ref:object({workflow_id:id,tab_tid:text(128),prefix:text(128),navigation_path:array(object({tid:text(512),label:{type:'string'}}),32,1)}),node:ref,label:text(200)},['operation_id','document_id','workflow_ref','node'])),
  tool('dock_node_group','Move finished nodes of the prepared workflow into ONE new submodel with a plain-language name, by Loginom’s own «Свернуть узлы в подмодель»: nodes keep their identifiers, settings and links, ports are drawn by Loginom, nothing is rebuilt. nodes: 2 to 50 scoped refs of connected steps that give one result; label: that result in the user’s words («Подготовка продаж»), unlike other captions here. Leave outside: sources and final results, exports, scenario variables, other submodels, loops and conditions. Refused before any change, naming the node, when an unchosen node stands between the chosen ones, a chosen node has no consumer, a connection or an execution order would cross the border, or there would be more than 8 ports. One call per block. Returns the submodel ref, where each port leads, and in recalculation which results to calculate again or why not to. The results of the block and of everything below are dropped. Not saved: call package.save_checkpoint afterwards. AMBIGUOUS: repeat with the SAME operation_id and arguments.',
   object({operation_id:id,document_id:id,workflow_ref:object({workflow_id:id,tab_tid:text(128),prefix:text(128),navigation_path:array(object({tid:text(512),label:{type:'string'}}),32,1)}),nodes:array(ref,50,2),label:text(200)})),
+ tool('dock_node_ungroup','The reverse of dock_node_group: expand ONE submodel of the prepared workflow by Loginom’s own «Развернуть подмодель» when the user asks to take its nodes out or to undo a block. The nodes return to the scenario with their identifiers, settings and every link; only the submodel disappears, and a submodel inside it stays one. node: its scoped ref; label: its present caption. Refused before any change when it is empty or its nodes use its own variables. Returns the nodes and in recalculation which results to calculate again or why not to. Never delete a submodel to take its nodes out: that deletes them too. Not saved: call package.save_checkpoint afterwards. AMBIGUOUS: repeat with the SAME operation_id and arguments.',
+  object({operation_id:id,document_id:id,workflow_ref:object({workflow_id:id,tab_tid:text(128),prefix:text(128),navigation_path:array(object({tid:text(512),label:{type:'string'}}),32,1)}),node:ref,label:text(200)})),
  tool('dock_node_stop','Request native stop only for an identified server execution currently awaited by this node operation. Poll the same worker for confirmed outcome.',operation),
 ]);
 export const deliveryApiTools=Object.freeze([
@@ -380,6 +382,7 @@ export async function dispatchNodeApi(runtime,name,args,{signal,scanReceipt,cont
   case 'dock_node_stop':return runtime.stopNodeApply(args.operation_id);
   case 'dock_node_delete':return runtime.deleteNode(args,{signal});
   case 'dock_node_group':return runtime.groupNodes(args,{signal});
+  case 'dock_node_ungroup':return runtime.ungroupNode(args,{signal});
   case 'dock_artifact_deliver':return runtime.deliverArtifact(args,{signal,requestStartedAt});
   case 'dock_artifact_delivery_cancel':return runtime.cancelArtifactDelivery(args.operation_id);
   case 'dock_artifact_delivery_status':return runtime.artifactDeliveryStatus(args.operation_id);

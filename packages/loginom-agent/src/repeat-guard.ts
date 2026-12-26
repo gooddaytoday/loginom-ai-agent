@@ -21,6 +21,7 @@ const stepNames = new Map<string, { ru: string; en: string }>([
   ["loginom_dock_node_cancel", { ru: "отмену операции над узлом", en: "“Cancel node operation”" }],
   ["loginom_dock_node_delete", { ru: "удаление узла Loginom", en: "“Delete Loginom node”" }],
   ["loginom_dock_node_group", { ru: "сборку шагов в подмодель", en: "“Collapse nodes into a submodel”" }],
+  ["loginom_dock_node_ungroup", { ru: "вынос шагов из подмодели", en: "“Expand a submodel”" }],
   ["loginom_dock_node_resume", { ru: "возобновление операции над узлом", en: "“Resume node operation”" }],
   ["loginom_dock_node_stop", { ru: "остановку выполнения узла", en: "“Stop node execution”" }],
   ["loginom_dock_operation_recover", { ru: "восстановление операции Loginom", en: "“Recover Loginom operation”" }],
@@ -53,6 +54,7 @@ const newOperation = new Set([
   "loginom_dock_node_apply",
   "loginom_dock_node_delete",
   "loginom_dock_node_group",
+  "loginom_dock_node_ungroup",
   "loginom_dock_ui_action",
 ])
 

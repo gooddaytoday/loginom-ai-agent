@@ -18,7 +18,7 @@ test("a scenario built from scratch ends with blocks before exports and Save, a 
   const skill = await read("loginom-automation/SKILL.md")
   expect(skill).toMatch(/до выгрузок и Save, собери схему любого размера в \[логические блоки\]\(references\/blocks\.md\)[^\n]*в пошаговой сборке — по просьбе/)
   const blocks = await read("loginom-automation/references/blocks.md")
-  expect(Buffer.byteLength(blocks)).toBeLessThanOrEqual(3_000)
+  expect(Buffer.byteLength(blocks)).toBeLessThanOrEqual(3_500)
   expect(blocks.indexOf("Подписи узлам дай раньше")).toBeGreaterThan(0)
   expect(blocks).toMatch(/При `allowed:false` или просьбе считать один раз не выполняй/)
   // An export below a block sends the requests of that block again, so with them the export comes first.
@@ -28,6 +28,10 @@ test("a scenario built from scratch ends with blocks before exports and Save, a 
 test("finished nodes are moved into a submodel, never promised to be rebuilt", async () => {
   for (const path of ["package-review/SKILL.md", "workflow-refactor/SKILL.md", "workflow-refactor/references/patterns.md"])
     expect(await read(path)).not.toMatch(/соберёт внутри неё заново|не перенесёт/)
+  // «Вынеси узлы из подмодели» once met the answer that only the collapse exists, and deleting takes the nodes along.
+  for (const file of ["loginom-automation/SKILL.md", "loginom-automation/references/blocks.md", "loginom-automation/references/nodes/control.supernode.md", "workflow-refactor/SKILL.md"])
+    expect(await read(file)).toContain("`loginom_dock_node_ungroup`")
+  expect(await read("loginom-automation/references/nodes/control.supernode.md")).not.toContain("разворачивание")
   expect(await read("workflow-refactor/references/patterns.md")).toContain("`loginom_dock_node_group`")
   expect(await read("loginom-automation/references/nodes/control.supernode.md")).toMatch(/^# Подмодель\n\nГотовые узлы собирает `loginom_dock_node_group`/)
 })

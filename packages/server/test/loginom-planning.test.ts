@@ -49,6 +49,7 @@ const dockChanges = [
   "dock_node_stop",
   "dock_node_delete",
   "dock_node_group",
+  "dock_node_ungroup",
   "dock_action_run",
   "dock_operation_recover",
   "dock_clipboard_transfer",

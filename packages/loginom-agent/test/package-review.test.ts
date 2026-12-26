@@ -521,6 +521,7 @@ describe("package review and workflow refactor access", () => {
       "loginom_dock_action_run",
       "loginom_dock_node_delete",
       "loginom_dock_node_group",
+      "loginom_dock_node_ungroup",
       "loginom_file_admit",
       "loginom_browser_click",
       "dashboard_draft",
@@ -539,6 +540,7 @@ describe("package review and workflow refactor access", () => {
       "loginom_dock_action_run",
       "loginom_dock_node_delete",
       "loginom_dock_node_group",
+      "loginom_dock_node_ungroup",
     ])
       expect(permits("workflow-refactor", tool)).toBe(true)
 

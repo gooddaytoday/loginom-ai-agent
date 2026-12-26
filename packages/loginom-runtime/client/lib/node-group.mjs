@@ -185,7 +185,8 @@ export function nodeGroupRecalculation(graph,blocks,reading) {
 
 /**
  * Runs in the Loginom window: the nodes, links and ports of one submodel read from the live scenario without entering it, what
- * the other submodels hold, and which nodes have a result. Reads only.
+ * the other submodels hold, which nodes have a result and every drawn link by the GUIDs of its ports, an execution order (its
+ * ports have subtype 9) included; `drawn` is null when one of them has no identity. Without node_id the inside is empty. Reads only.
  */
 export async function readNodeGroup(page,task) {
  return page.evaluate(async({request,node_id,origin,build,budget})=>{
@@ -213,19 +214,21 @@ export async function readNodeGroup(page,task) {
    return info?await ask(info,'get_Name'):'';
   };
   const drawn=diagram.FNodes.FCollection,own=drawn.filter(node=>node.FGuid===node_id);
-  if(own.length!==1)throw Error('Submodel identity unavailable');
-  const flow=await flowOf(own[0]),nodes=await both(flow,'get_Nodes','get_ServiceNodes');
+  if(own.length!==(node_id?1:0))throw Error('Submodel identity unavailable');
+  const flow=node_id&&await flowOf(own[0]),nodes=node_id?await both(flow,'get_Nodes','get_ServiceNodes'):[];
   const end=async(link,method)=>{const port=await ask(link,method);
    return Promise.all([(async()=>ask(await ask(await ask(port,'get_Parent'),'get_ParentNode'),'get_Guid'))(),ask(port,'get_Guid')]);};
   const [inside,links,others]=await Promise.all([
    Promise.all(nodes.map(async node=>{const [guid,vendor]=await Promise.all([ask(node,'get_Guid'),vendorOf(node)]);return {guid,vendor};})),
-   both(flow,'get_Links','get_ServiceLinks').then(list=>Promise.all(list.map(async link=>(await Promise.all([end(link,'get_SourcePort'),end(link,'get_TargetPort')])).flat()))),
+   (node_id?both(flow,'get_Links','get_ServiceLinks'):Promise.resolve([])).then(list=>Promise.all(list.map(async link=>(await Promise.all([end(link,'get_SourcePort'),end(link,'get_TargetPort')])).flat()))),
    Promise.all(drawn.filter(node=>node!==own[0]&&node.FIconCls==='bg-vendor-icon-modelgeneric')
     .map(async node=>[node.FGuid,await Promise.all((await both(await flowOf(node),'get_Nodes','get_ServiceNodes')).map(vendorOf))])),
   ]);
   const kinds={1:'table',3:'variables'};
-  return {nodes:inside,links,bodies:{...Object.fromEntries(others),[node_id]:inside.map(node=>node.vendor)},computed:drawn.filter(node=>node.FStatus===1).map(node=>node.FGuid),
-   ports:(own[0].FPorts??[]).flatMap(group=>group.FCollection??[]).filter(port=>port.parent===own[0]&&port.FGuid&&kinds[port.FSubType])
+  const drawnLinks=diagram.FLinks.FCollection.map(({FSourcePort:from,FTargetPort:to})=>({source:from?.parent?.FGuid,output:from?.FGuid,target:to?.parent?.FGuid,input:to?.FGuid,...(from?.FSubType===9?{order:true}:{})}));
+  const known=drawnLinks.length<=400&&drawnLinks.every(e=>[e.source,e.output,e.target,e.input].every(guid=>typeof guid==='string'&&guid));
+  return {nodes:inside,links,drawn:known?drawnLinks:null,bodies:{...Object.fromEntries(others),...(node_id?{[node_id]:inside.map(node=>node.vendor)}:{})},computed:drawn.filter(node=>node.FStatus===1).map(node=>node.FGuid),
+   ports:(own[0]?.FPorts??[]).flatMap(group=>group.FCollection??[]).filter(port=>port.parent===own[0]&&port.FGuid&&kinds[port.FSubType])
     .map(port=>({direction:port.FType===0?'input':'output',kind:kinds[port.FSubType],guid:port.FGuid}))};
  },task);
 }

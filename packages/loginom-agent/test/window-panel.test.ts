@@ -71,8 +71,9 @@ test("the panel appears with the first call that needs the window and tells the 
   call("i", "dock_node_group", { label: "Подготовка продаж", nodes: [] })
   expect(last()).toMatchObject({ now: "Собираю шаги в подмодель: «Подготовка продаж»…" })
   done("i")
-  call("j", "dock_node_apply", node("transform.sorting"))
+  call("j", "dock_node_ungroup", { label: "Подготовка продаж", node: {} })
   expect(last()).toMatchObject({
+    now: "Выношу шаги из подмодели: «Подготовка продаж»…",
     done: ["Упорядочил строки", "Посчитал итоги по группам: «Итоги»", "Собрал шаги в подмодель: «Подготовка продаж»"],
   })
 })

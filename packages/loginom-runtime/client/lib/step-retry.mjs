@@ -4,7 +4,7 @@ import {editedDraftAdvice} from './workspace.mjs';
 
 const idPattern=/^[A-Za-z0-9_.:-]{1,128}$/;
 export function stepWriteTool(name,args) {
-  return ['dock_node_apply','dock_node_delete','dock_node_group','dock_node_resume'].includes(name)
+  return ['dock_node_apply','dock_node_delete','dock_node_group','dock_node_ungroup','dock_node_resume'].includes(name)
     ||name==='dock_action_run'&&['package.save_checkpoint','package.save_as'].includes(args?.action_key);
 }
 
@@ -118,8 +118,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(blocked&&isEditedDraft?.(blocked.id))refuseDraft(blocked);
     if(name==='dock_node_resume'&&original?.retainedDraftChanged)
       return {blocked:facts(original),retainedDraftChanged:true};
-    // These two reconcile an interruption by the same call, as their replies say; nothing is pressed twice.
-    if(blocked&&!(id===blocked.id&&name===blocked.name&&['dock_node_delete','dock_node_group'].includes(name))){
+    // These reconcile an interruption by the same call, as their replies say; nothing is pressed twice.
+    if(blocked&&!(id===blocked.id&&name===blocked.name&&['dock_node_delete','dock_node_group','dock_node_ungroup'].includes(name))){
       const proof=blocked.continuation;
       if(name!=='dock_node_resume'||args?.operation_id!==blocked.id||!proof||now()>=proof.expiresAt
         ||receipt(blocked.id)!==proof.receipt||!sameScope(blocked.scope,workspace()))

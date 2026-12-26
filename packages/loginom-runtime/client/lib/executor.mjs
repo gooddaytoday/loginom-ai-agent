@@ -3343,6 +3343,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const nodeTargetRecord=event=>onRecord({...event,action_key:'node.target.internal',action_revision:'1'});
   // A public tool that changes the graph by one target phase: a busy session refuses before any gesture, and the same
   // operation ID after an interruption reconciles and goes on.
+  // What was collapsed or expanded here before: those results are dropped too, and the last reply answers for all of them.
+  const regrouped=args=>[...operations.values()].filter(o=>['node.group','node.ungroup'].includes(o.action.action_key)&&o.id!==args.operation_id&&o.parameters.document_id===args.document_id)
+    .flatMap(o=>o.targetPhase?.ungroup?.nodes??o.targetPhase?.targetId??[]);
+  const calculateAfter=recalculation=>recalculation.allowed
+    ?'Then calculate once: dock_node_apply with finish:"execute" and unchanged settings on each node of output.block.recalculation.results of the last reply, and compare the rows with those read before.'
+    :'Do not calculate it again on your own: that would also run '+recalculation.because.map(n=>'«'+n.label+'»').join(', ')+'. Tell the user that the results will be calculated at the next run.';
   const runTargetTool=async({id,request,actionKey,signal,refused,blocks})=>{
     const known=operations.get(id),active=nodeJobs.active;
     const settled=(outcome,next)=>({operation_id:id,attempt:1,state:'settled',outcome:{...outcome,action_key:actionKey,...(next?{next_step:next}:{})}});
@@ -5675,24 +5681,36 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       signal?.throwIfAborted();checkId(args.operation_id);
       const request={document_id:args.document_id,workflow_ref:args.workflow_ref,target:{kind:'group',refs:args.nodes,label:args.label},inputs:[]};
       validateNodeTargetRequest(request);
-      // The submodels collapsed here before: their results are dropped too, and the last reply answers for all of them.
-      const blocks=[...operations.values()].filter(o=>o.action.action_key==='node.group'&&o.id!==args.operation_id&&o.parameters.document_id===args.document_id)
-        .flatMap(o=>o.targetPhase?.targetId??[]);
-      const {outcome,settled}=await runTargetTool({id:args.operation_id,request,actionKey:'node.group',signal,refused:'Nothing was collapsed',blocks});
+      const {outcome,settled}=await runTargetTool({id:args.operation_id,request,actionKey:'node.group',signal,refused:'Nothing was collapsed',blocks:regrouped(args)});
       if(outcome.phase==='preconditions')return settled(outcome);
       const {node,nodes,ports,closed_outputs,recalculation,message,error}=outcome.output??{};
       if(outcome.status==='SUCCEEDED')return settled({...outcome,output:{node:node.ref,package_saved:false,output:{status:'grouped',block:{label:node.label,nodes,ports,...(closed_outputs.length?{closed_outputs}:{}),recalculation}},
         warnings:['The nodes were moved, not rebuilt: their identifiers, their links to each other and every link to the rest of the scenario were checked. Loginom dropped the results of the submodel and of everything below it. The package is not saved: use package.save_checkpoint.',
           ...(message?['Loginom showed a message: '+message]:[]),
           ...(closed_outputs.length?['These outputs had no consumer and can only be opened inside the submodel: '+closed_outputs.map(o=>'«'+o.label+'», output '+o.output).join(', ')+'.']:[])]}},
-        {instruction:'If more blocks are to be collapsed, do that first. '+(recalculation.allowed
-          ?'Then calculate once: dock_node_apply with finish:"execute" and unchanged settings on each node of output.block.recalculation.results of the last block, and compare the rows with those read before.'
-          :'Do not calculate it again on your own: that would also run '+recalculation.because.map(n=>'«'+n.label+'»').join(', ')+'. Tell the user that the results will be calculated at the next run.')});
+        {instruction:'If more blocks are to be collapsed, do that first. '+calculateAfter(recalculation)});
       return settled({...outcome,output:{node:null,package_saved:false,warnings:outcome.status==='NOT_APPLIED'?['Nothing was collapsed: '+String(error??'precondition refused')]:[]}},
         outcome.status==='NOT_APPLIED'&&!/^Graph gesture refused before effect|^Loginom did not collapse/.test(String(error))?{tool:'dock_node_group',instruction:'Nothing was collapsed. Correct the choice of nodes as the reason says and ask once more with a NEW operation_id. If it is refused again, leave these nodes as they are and name the reason to the user.'}
           :outcome.status==='NOT_APPLIED'?{tool:'dock_node_group',instruction:'Nothing was collapsed, and the choice of nodes is not the reason. Ask once more with a NEW operation_id. If it is refused again, leave these nodes as they are and name the reason to the user.'}
           :outcome.status==='FAILED'?{tool:'dock_workspace_observe',instruction:'The scenario has changed, but not as asked: read the reason, observe the graph and repair what it names. Do not collapse these nodes again. If it cannot be repaired, tell the user; an agent copy can be opened again from its last save.'}
           :{tool:'dock_node_group',instruction:'The collapse is unresolved. Repeat dock_node_group with the SAME operation_id and arguments to reconcile; never start a new one for these nodes.'});
+    },
+    // The reverse: one submodel is expanded by the same button, and its nodes return to the scenario.
+    async ungroupNode(args,{signal}={}) {
+      signal?.throwIfAborted();checkId(args.operation_id);
+      const request={document_id:args.document_id,workflow_ref:args.workflow_ref,target:{kind:'ungroup',ref:args.node,label:args.label},inputs:[]};
+      validateNodeTargetRequest(request);
+      const {outcome,settled}=await runTargetTool({id:args.operation_id,request,actionKey:'node.ungroup',signal,refused:'Nothing was expanded',blocks:regrouped(args)});
+      if(outcome.phase==='preconditions')return settled(outcome);
+      const {label,nodes,recalculation,message,error}=outcome.output??{};
+      if(outcome.status==='SUCCEEDED')return settled({...outcome,output:{node:null,package_saved:false,output:{status:'ungrouped',block:{label,nodes,recalculation}},
+        warnings:['The submodel is gone and its nodes are in the scenario again, with the same identifiers and settings; every link was checked. Loginom dropped their results and those of everything below. The package is not saved: use package.save_checkpoint.',
+          ...(message?['Loginom showed a message: '+message]:[])]}},
+        {instruction:'If more submodels are to be collapsed or expanded, do that first. '+calculateAfter(recalculation)});
+      return settled({...outcome,output:{node:null,package_saved:false,warnings:outcome.status==='NOT_APPLIED'?['Nothing was expanded: '+String(error??'precondition refused')]:[]}},
+        outcome.status==='NOT_APPLIED'?{tool:'dock_node_ungroup',instruction:'Nothing was expanded. Correct what the reason names and ask once more with a NEW operation_id. If it is refused again, leave the submodel as it is and name the reason to the user.'}
+          :outcome.status==='FAILED'?{tool:'dock_workspace_observe',instruction:'The scenario has changed, but not as asked: read the reason, observe the graph and repair what it names. If it cannot be repaired, tell the user; an agent copy can be opened again from its last save.'}
+          :{tool:'dock_node_ungroup',instruction:'The expansion is unresolved. Repeat dock_node_ungroup with the SAME operation_id and arguments to reconcile; never start a new one for this submodel.'});
     },
     // Host-only until the complete real drivers pass admission. All child
     // phases own the same runtime gate; they cannot re-enter public run/act.
@@ -6222,7 +6240,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
   const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','savedVersion','savedVersionRelease','nodeReadPlan','nodeApplyPlan','saveNodeLabels','waitNodeApply','nodeOutputInput']);
-  const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode','groupNodes']);
+  const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode','groupNodes','ungroupNode']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{
       if((storageNavigating||serverDownloads?.unsettled)&&!['serverDownload','cleanupServerCache'].includes(name)){

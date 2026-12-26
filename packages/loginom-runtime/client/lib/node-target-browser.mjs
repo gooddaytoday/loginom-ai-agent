@@ -883,17 +883,18 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       if((await message.textContent()).trim()!==text||!await selection())throw new Error('Single node confirmation or selection changed');
       deletion={confirmation_text:text.slice(0,200)};
       await yes.click({timeout:remaining()});transient=false;
-    }else if(kind==='group_nodes'){
-      const ids=p.refs.map(ref=>ref.node_id),modelTid=task.request.workflow_ref.prefix+';ModelForm';
+    }else if(kind==='group_nodes'||kind==='ungroup_node'){
+      // One button: with several nodes selected it collapses them, with a submodel selected it expands it.
+      const expand=kind==='ungroup_node',ids=expand?[p.ref.node_id]:p.refs.map(ref=>ref.node_id),title=expand?'Развернуть подмодель':'Свернуть узлы в подмодель',modelTid=task.request.workflow_ref.prefix+';ModelForm';
       const ends=[...before.links,...before.variable_links??[],...before.foreign_link_ends??[]];
       // The same guard as for deletion: a connection the reader does not know could be lost without a provable diff.
       await ensureContext();
       await page.evaluate(({ids,known})=>{
         const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
-        const nodes=ids.map(id=>{const found=d.FNodes.FCollection.filter(n=>n.FGuid===id);if(found.length!==1||found[0].FLocked)throw Error('Exact unlocked nodes to collapse required');return found[0];});
+        const nodes=ids.map(id=>{const found=d.FNodes.FCollection.filter(n=>n.FGuid===id);if(found.length!==1||found[0].FLocked)throw Error('Exact unlocked nodes to select required');return found[0];});
         nodes.forEach((n,i)=>{
           const edges=new Set([...(n.FCell.edges??[]),...(n.FPorts??[]).flatMap(list=>list.FCollection??[]).flatMap(port=>port.FCell?.edges??[])]);
-          if(edges.size!==known[i])throw Error('Node to collapse «'+n.FLabel?.FRawValue+'» has a connection Dock cannot verify ('+edges.size+' native, '+known[i]+' recognized)');
+          if(edges.size!==known[i])throw Error('Node «'+n.FLabel?.FRawValue+'» has a connection Dock cannot verify ('+edges.size+' native, '+known[i]+' recognized)');
         });
         // Selecting is not a graph edit. The nodes may be off screen, where no click reaches them.
         d.SelectItems(nodes,[]);
@@ -906,30 +907,32 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       const button=find(modelTid+';btnComposeExpandGenericModel'),more=find(modelTid+';tlbModel;b');
       const item=page.locator('[data-tid^='+JSON.stringify(modelTid+';tlbModel;b;mn;mn.i')+']:visible').filter({hasText:/^\s*Свернуть узлы в подмодель/});
       const command=async()=>{
-        if(await button.count()!==1||!await button.evaluate(e=>e.getAttribute('data-qtip')==='Свернуть узлы в подмодель'&&!e.matches('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')))return null;
+        if(await button.count()!==1||!await button.evaluate((e,title)=>e.getAttribute('data-qtip')===title&&!e.matches('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]'),title))return null;
         const target=await button.isVisible()?button:more;
         try{await point(target);return target===button?'toolbar':'menu';}catch{return null;}
       };
-      const chosen=await wait('collapse_command_reachable',command,1000);
+      const chosen=await wait(expand?'expand_command_reachable':'collapse_command_reachable',command,1000);
       const selectedGraph=await wait('owned_group_selection_graph_ready',async()=>{
         try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
       },1000);
       const unchanged=async()=>await selection()&&await command()===chosen;
-      if(!sameGraph(before,selectedGraph)||!await unchanged())throw Error('Owned selection, graph or collapse command changed before the press');
+      if(!sameGraph(before,selectedGraph)||!await unchanged())throw Error('Owned selection, graph or command changed before the press');
       gestureBefore=selectedGraph;
       if(chosen==='menu'){
         await more.click({timeout:remaining()});transient=true;
         await item.waitFor({state:'visible',timeout:Math.min(5000,remaining())});
-        if(await item.count()!==1||await item.evaluate(e=>e.matches('.x-menu-item-disabled,[aria-disabled="true"]'))||!await selection())throw Error('Collapse command unavailable in the toolbar menu');
+        if(await item.count()!==1||await item.evaluate(e=>e.matches('.x-menu-item-disabled,[aria-disabled="true"]'))||!await selection())throw Error('The command is unavailable in the toolbar menu');
       }
       await ensureContext();const timeout=remaining();effectPossible=true;
       await (chosen==='menu'?item:button).click({timeout});transient=false;
-      // Loginom draws the submodel first, removes the nodes next and shows its message box last, up to a second later.
+      // Loginom draws the submodel first, removes the nodes next and shows its message box last, up to a second later. The other
+      // way round the submodel goes first and its nodes are drawn one by one.
+      const drawn=graph=>!graph.nodes.some(n=>ids.includes(n.ref.node_id))&&(!expand||p.nodes.every(id=>graph.nodes.some(n=>n.ref.node_id===id)));
       let seen;
-      await wait('nodes_collapsed',async()=>{
+      await wait(expand?'submodel_expanded':'nodes_collapsed',async()=>{
         if(await questionLocator().count()===1){await closeMessage();seen=undefined;return false;}
         let graph;try{graph=await read(page,task);}catch{seen=undefined;return false;}
-        const state=graph.interaction_ready&&!graph.nodes.some(n=>ids.includes(n.ref.node_id))?JSON.stringify(graph):undefined;
+        const state=graph.interaction_ready&&drawn(graph)?JSON.stringify(graph):undefined;
         if(state===undefined||state!==seen?.state){seen={state,at:Date.now()};return false;}
         return Date.now()-seen.at>=1500;
       });
@@ -999,7 +1002,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     if(outcome.error_code==='NODE_GRAPH_CONFLICT')throw Error('Transient UI ownership is unconfirmed after a graph conflict');
     await page.keyboard.press('Escape');
   }
-  if(task.effect.kind==='group_nodes'&&effectPossible&&await questionLocator().count()===1){
+  if(['group_nodes','ungroup_node'].includes(task.effect.kind)&&effectPossible&&await questionLocator().count()===1){
     const end=Date.now()+4000;await closeMessage(()=>Math.max(1,end-Date.now()));
   }
   transient=false;outcome.cleanup_complete=true;}catch(error){outcome={...outcome,status:'AMBIGUOUS',cleanup_complete:false,cleanup_error:String(error.message)};}}

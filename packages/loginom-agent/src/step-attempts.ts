@@ -91,7 +91,8 @@ function stepInput(
   selection?: ReadSelection | "omit",
 ) {
   const target = Predicate.isObject(input.target) ? input.target : undefined
-  const node = tool === "loginom_dock_node_read" && Predicate.isObject(input.node) ? input.node : undefined
+  const named = tool === "loginom_dock_node_read" || tool === "loginom_dock_node_ungroup"
+  const node = named && Predicate.isObject(input.node) ? input.node : undefined
   const ref = Predicate.isObject(target?.ref) ? target.ref : node
   const workflow = Predicate.isObject(input.workflow_ref) ? input.workflow_ref : undefined
   const parameters = Predicate.isObject(input.parameters) ? input.parameters : undefined

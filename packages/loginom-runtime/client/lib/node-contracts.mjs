@@ -144,6 +144,14 @@ export function validateNodeTargetRequest(request) {
     if (!Array.isArray(request.inputs) || request.inputs.length || request.variable_inputs !== undefined || request.remove_inputs !== undefined) throw new Error('Collapsing nodes takes no inputs');
     validateNodeLabel(target.label);
     return request;
+  } else if (target?.kind === 'ungroup') {
+    // Expanding a submodel binds its scoped GUID and its present caption, whatever a person typed there.
+    object(target, ['kind', 'ref', 'label']);
+    validateNodeReference(target.ref);
+    if (target.ref.document_id !== request.document_id || target.ref.workflow_id !== request.workflow_ref.workflow_id) throw new Error('Target belongs to another workflow');
+    if (!Array.isArray(request.inputs) || request.inputs.length || request.variable_inputs !== undefined || request.remove_inputs !== undefined) throw new Error('Expanding a submodel takes no inputs');
+    if (typeof target.label !== 'string' || !target.label || target.label.length > 200) throw new Error('Invalid label of the submodel');
+    return request;
   } else throw new Error('Choose exactly one new or existing node target');
   if (target.label !== undefined) validateNodeLabel(target.label);
   if (target.position !== undefined) {

@@ -61,6 +61,8 @@ export const activity = {
   "activity.done.wait": "Дождался расчёта",
   "activity.now.block": "Собираю шаги в подмодель",
   "activity.done.block": "Собрал шаги в подмодель",
+  "activity.now.unblock": "Выношу шаги из подмодели",
+  "activity.done.unblock": "Вынес шаги из подмодели",
   "activity.now.remove": "Убираю лишний шаг",
   "activity.done.remove": "Убрал лишний шаг",
   "activity.now.stop": "Останавливаю расчёт",

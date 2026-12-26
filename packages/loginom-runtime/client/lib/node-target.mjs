@@ -4,6 +4,7 @@ import { NODE_ADD_ONLY_MODE, NODE_TYPES, validateNodeTargetRequest } from './nod
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import {variablesColumnUnionTargetRequest} from './variables-coluniondatavar-parameters.mjs';
+import {checkNodeUngroup,compareNodeUngroup,describeNodeUngroup,nodeUngroupProblem,planNodeUngroup} from './node-ungroup.mjs';
 import {compareNodeGroup,describeNodeGroup,nodeGroupProblem,nodeGroupRecalculation,planNodeGroup,verifyNodeGroup} from './node-group.mjs';
 
 const joinDesignTitle=NODE_TYPES['transform.join_data'].title;
@@ -76,16 +77,17 @@ export function unchangedLinkAttempt(effect,receipt,before,after){
   ||!before||!sameDomainGraph(before,after))return null;
  return {...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'};
 }
-// The press did nothing: Loginom collapses in half a second, and the gesture waited for it to the end. A gesture that was
-// stopped earlier proves nothing yet.
-const unansweredCollapse=(effect,receipt)=>effect?.kind==='group_nodes'&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true
-  &&String(receipt.error).startsWith('Readiness timeout: nodes_collapsed');
+// The press did nothing: Loginom collapses or expands in half a second, and the gesture waited for it to the end. A gesture
+// that was stopped earlier proves nothing yet.
+const submodelPress={group_nodes:'nodes_collapsed',ungroup_node:'submodel_expanded'};
+const unansweredPress=(effect,receipt)=>!!submodelPress[effect?.kind]&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true
+  &&String(receipt.error).startsWith('Readiness timeout: '+submodelPress[effect.kind]);
 const unchangedAttempt=(effect,receipt,before,after)=>unchangedLinkAttempt(effect,receipt,before,after)
-  ??(unansweredCollapse(effect,receipt)&&after?.complete===true&&after.interaction_ready===true&&before&&sameDomainGraph(before,after)
+  ??(unansweredPress(effect,receipt)&&after?.complete===true&&after.interaction_ready===true&&before&&sameDomainGraph(before,after)
     ?{...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'}:null);
 const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed===true&&recovery.cleanup_complete===true
  &&receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
- &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&['connect','group_nodes'].includes(effect.kind))
+ &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&['connect',...Object.keys(submodelPress)].includes(effect.kind))
  &&sameDomainGraph(effect.before,graph);
 
 const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='connect'
@@ -122,6 +124,7 @@ const foreignLinks=(graph,renamed)=>renamed===undefined?graph.foreign_links:grap
 export function verifyNodeTargetEffect(effect, after, positionMatches) {
   const before=effect.before,p=effect.parameters,kind=effect.kind;
   if(kind==='group_nodes')return verifyNodeGroup(effect,after);
+  if(kind==='ungroup_node'){const found=compareNodeUngroup(effect,after);return found?.intact?found:null;}
   if(kind==='connect')after=normalizeVariablesToTableLinkGraph(before,after,p.edge);
   if(!after.complete || after.dom_epoch!==before.dom_epoch || after.document_id!==before.document_id || !same(after.workflow_ref,before.workflow_ref))return null;
   const keep=(g,ids,edges=[])=>({nodes:g.nodes.filter(n=>!ids.includes(n.ref.node_id)).map(domainNode),links:g.links.filter(e=>!edges.includes(edgeKey(e))),variable_links:(g.variable_links??[]).filter(e=>!edges.includes(edgeKey(e)))});
@@ -306,6 +309,9 @@ async function settleGroupFailure({operation,state,graph,record,node_id,error}){
   return true;
 }
 async function settleGroupMismatch({operation,state,effect,receipt,graph,record}){
+  if(effect.kind==='ungroup_node'&&['SUCCEEDED','AMBIGUOUS'].includes(receipt?.status)&&receipt.cleanup_complete===true&&compareNodeUngroup(effect,graph)?.intact===false)
+    return settleGroupFailure({operation,state,graph,record,node_id:null,error:'Loginom expanded the submodel, but changed something else in the scenario'
+      +(receipt.message?'. Loginom said: '+receipt.message:'')+'. The press is not repeated'});
   if(effect.kind!=='group_nodes'||!['SUCCEEDED','AMBIGUOUS'].includes(receipt?.status)||receipt.cleanup_complete!==true)return false;
   const found=compareNodeGroup(effect,graph);
   if(!found||found.intact)return false;
@@ -455,7 +461,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       let receipt;
       try { receipt = normalizeGraphRefusal(effect,await adapter.mutate(effect, operation.deadline, signal)); }
       catch (error) { await commit(); throw error; }
-      if(releasedWithoutLink(effect,receipt)||unansweredCollapse(effect,receipt)){
+      if(releasedWithoutLink(effect,receipt)||unansweredPress(effect,receipt)){
         state.pending.receipt=structuredClone(receipt);await commit();
         receipt=unchangedAttempt(effect,receipt,before,await observe())??receipt;
       }
@@ -478,7 +484,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // is allowed unless this exact gesture was proved not dispatched.
         // A refused deletion or collapse is reported, never re-dispatched under a new receipt.
         // Unreachable ports repeat the same navigation result; do not retry.
-        if(refresh<2&&!['delete_node','group_nodes'].includes(kind)&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
+        if(refresh<2&&!['delete_node',...Object.keys(submodelPress)].includes(kind)&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
         throw Object.assign(new Error('Graph gesture refused before effect: '+((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition')),
           releasedOffTarget(effect,receipt)?{graph_refusal:'link_target_covered'}:{},
           receipt.placement_refusal?.suggested_position?{suggested_position:structuredClone(receipt.placement_refusal.suggested_position)}:{});
@@ -608,6 +614,31 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       state.completed=true;state.final_graph=structuredClone(graph);
       state.result={status:'SUCCEEDED',phase:'target_grouped',node:node(graph,proof.node_id),...describeNodeGroup(state.baseline,refs,proof),
         recalculation:nodeGroupRecalculation(graph,[proof.node_id,...blocks],reading),...(message?{message}:{}),
+        effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false};
+      await commit();return structuredClone(state.result);
+    }
+    if(request.target.kind==='ungroup'){
+      const {ref,label}=request.target;
+      if(state.refusals?.some(r=>r.kind==='ungroup_node'))throw Error('Loginom did not expand the submodel. Nothing was changed.');
+      if(!state.baseline){
+        if(!graph.interaction_ready)throw Error('Graph is not ready for expanding a submodel. Nothing was changed.');
+        const block=checkNodeUngroup(graph,ref.node_id,label);
+        state.ungroup={label:block.label,...planNodeUngroup(graph,ref.node_id,await adapter.readNodeGroup(ref.node_id,operation.deadline,signal))};
+        state.baseline=structuredClone(graph);await commit();
+      }
+      const plan=state.ungroup;
+      if(!state.receipts.some(r=>r.kind==='ungroup_node'))graph=await change('ungroup_node',{ref,nodes:plan.nodes});
+      if(!compareNodeUngroup({parameters:{ref,nodes:plan.nodes},before:state.baseline},graph)?.intact)throw Error('Graph effect needs reconciliation');
+      const reading=await adapter.readNodeGroup(undefined,operation.deadline,signal);
+      if(!reading.drawn)throw Error('The links after the expansion could not be read');
+      const problem=nodeUngroupProblem(plan,graph,reading.drawn),message=state.receipts.map(r=>(r.receipt?.receipt??r.receipt)?.message).filter(Boolean).join(' ')||undefined;
+      if(problem){
+        await settleGroupFailure({operation,state,graph,record,node_id:null,error:'Loginom expanded the submodel «'+plan.label+'», but '+problem+(message?'. Loginom said: '+message:'')+'. The press is not repeated'});
+        return structuredClone(state.result);
+      }
+      state.completed=true;state.final_graph=structuredClone(graph);
+      state.result={status:'SUCCEEDED',phase:'target_ungrouped',node:null,label:plan.label,nodes:describeNodeUngroup(graph,plan),
+        recalculation:nodeGroupRecalculation(graph,[...plan.nodes,...blocks],reading),...(message?{message}:{}),
         effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false};
       await commit();return structuredClone(state.result);
     }
@@ -956,8 +987,8 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
     }
   }else{
     const checkpoint=state.completed?state.final_graph:(state.last_graph??state.baseline);
-    // Loginom redraws the nodes around a new submodel; that is not an edit.
-    const matches=checkpoint&&(state.graph_conflict_reconciled||request.target.kind==='group'?sameDomainGraph(checkpoint,graph):same(checkpoint,graph));
+    // Loginom redraws the nodes around a new or an expanded submodel; that is not an edit.
+    const matches=checkpoint&&(state.graph_conflict_reconciled||['group','ungroup'].includes(request.target.kind)?sameDomainGraph(checkpoint,graph):same(checkpoint,graph));
     if(!matches){
       if(!graphConflict||!checkpoint||!canKeepCreatedTarget(request,state,checkpoint,graph))
         throw Error('Partial node target graph changed');
