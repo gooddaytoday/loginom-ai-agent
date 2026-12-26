@@ -69,6 +69,22 @@ function adminFixture(name) {
     record: (data, id = data.Title) => ({data, getId: () => id})};
 }
 
+function adminRuntime(fx) {
+  const {studioWorkspace} = fx.workspaceContext;
+  return createActionRuntime({studioWorkspace, now: () => Date.now(), pinned: {actions: new Map(), selectors: new Map()},
+    execute: code => {
+      if (code.includes('function workspaceUiCapability(')) {
+        const activeTabTid = fx.main.Items.Workspace.getActiveTab().tab.el.dom.getAttribute('data-tid');
+        return {status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
+          phase: 'observed', effect_possible: false, error: null, trace: [], output: {
+            authenticated: true, origin: fx.globals.location.origin, loginom_build: fx.globals.bg.app.Version,
+            workflow_ref: {...studioWorkspace.metadata.workflowRef, tab_tid: activeTabTid}, ui: {elements: []},
+          }};
+      }
+      return Function('return ' + code)()(fx.page);
+    }});
+}
+
 test('reads loaded users when ExtJS total is zero and cancels inspection of the exact user', async () => {
   const fx = adminFixture('UserListForm');
   const record = fx.record({Title: 'operator', DisplayName: 'Operator', AuthMode: 1, Roles: 3, MustChangePassword: false});
@@ -194,7 +210,7 @@ test('settings use category and name, strip the Python grouping marker and redac
   assert.deepEqual(hidden.output.items, []);
 });
 
-function dispatcherFixture() {
+function dispatcherFixture({onSend = () => {}} = {}) {
   const fx = adminFixture('SessionsManagerForm');
   fx.globals.MouseEvent = class { constructor(type) { this.type = type; } };
   const packageRow = fx.record({NodeType: 2, Executing: false, Percent: 30, Path: 'draft.lgp'}, 'client/package');
@@ -229,7 +245,11 @@ function dispatcherFixture() {
         box('msgbox;p.h;p.t', {}, broadcast ? 'Отправить сообщение всем' : 'Отправить сообщение пользователю');
         let value = '';
         box('msgbox;cnt;cnt;txtarea', {setValue: next => { value = next; }, getValue: () => value});
-        box('msgbox;tlb;ok', {}).click = () => { sent++; dialog.remove(); };
+        box('msgbox;tlb;ok', {}).click = () => {
+          sent++;
+          dialog.remove();
+          onSend();
+        };
         box('msgbox;tlb;cancel', {}).click = () => { cancelled++; dialog.remove(); };
         onOpen();
       }, {disabled: record !== client});
@@ -292,6 +312,54 @@ test('a change of recipient before confirmation cancels the private message', as
   assert.equal(result.status, 'NOT_APPLIED');
   assert.equal(result.cleanup_complete, true);
   assert.deepEqual(fx.counts(), {sent: 0, cancelled: 1});
+});
+
+test('executor recovers a sent private message after manual cleanup without resending', async t => {
+  t.mock.timers.enable({apis: ['Date']});
+  let error;
+  let mask;
+  const fx = dispatcherFixture({onSend: () => {
+    error = fx.showErrorDialog();
+    mask = fx.addElement(fx.document.body, 'div', {className: 'x-mask-msg'});
+  }});
+  fx.globals.Date = Date;
+  fx.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const runtime = adminRuntime(fx);
+  const failed = await runtime.runStudioOp(op(), request('send_message', {
+    mode: 'send', target_session: 'client', text: 'Probe',
+  }));
+  assert.equal(failed.status, 'AMBIGUOUS');
+  assert.equal(failed.effect_possible, true);
+  assert.equal(failed.cleanup_complete, false);
+  assert.deepEqual(fx.counts(), {sent: 1, cancelled: 0});
+  const next = () => runtime.runStudioOp(op(), request('access_status', {operation_id: 'admin-2'}));
+  await assert.rejects(next, /Resolve the pending Dock operation/);
+
+  fx.adminTab.classList.remove('x-tab-active');
+  fx.tab.classList.add('x-tab-active');
+  fx.main.Items.Workspace.getActiveTab = () => fx.card;
+  const recover = async () => {
+    const observed = await runtime.observe({scope: 'all'});
+    return runtime.recover('admin-1', {strategy: 'accept_observed_state', recoveryOperationId: 'recover-message',
+      observationId: observed.output.observation_id});
+  };
+  await assert.rejects(recover, /does not prove/);
+  assert.ok(error.isConnected && mask.isConnected);
+  error.remove();
+  await assert.rejects(recover, /does not prove/);
+  assert.ok(mask.isConnected);
+  mask.remove();
+
+  const recovered = await recover();
+  assert.equal(recovered.status, 'SUCCEEDED');
+  assert.equal(recovered.effect_possible, true);
+  assert.equal(recovered.cleanup_complete, true);
+  assert.equal(recovered.output.package_saved, false);
+  assert.deepEqual(recovered.output.message, {
+    target_session: 'client', mode: 'send', character_count: 5, confirmed: true,
+  });
+  assert.equal((await next()).status, 'SUCCEEDED');
+  assert.deepEqual(fx.counts(), {sent: 1, cancelled: 0});
 });
 
 test('opens the Navigator to check the admin branch for a Designer and closes it afterwards', async () => {
@@ -495,19 +563,7 @@ test('executor verifies manual settings cleanup from the original scenario tab',
   cmp.getColumnManager = () => ({getColumns: () => [column]});
   const save = fx.button('btnSave', () => assert.fail('save'), {disabled: true});
 
-  const {studioWorkspace} = fx.workspaceContext;
-  const runtime = createActionRuntime({studioWorkspace, now: () => Date.now(), pinned: {actions: new Map(), selectors: new Map()},
-    execute: code => {
-      if (code.includes('function workspaceUiCapability(')) {
-        const activeTabTid = fx.main.Items.Workspace.getActiveTab().tab.el.dom.getAttribute('data-tid');
-        return {status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
-          phase: 'observed', effect_possible: false, error: null, trace: [], output: {
-            authenticated: true, origin: fx.globals.location.origin, loginom_build: fx.globals.bg.app.Version,
-            workflow_ref: {...studioWorkspace.metadata.workflowRef, tab_tid: activeTabTid}, ui: {elements: []},
-          }};
-      }
-      return Function('return ' + code)()(fx.page);
-    }});
+  const runtime = adminRuntime(fx);
   const run = (command, args) => runtime.runStudioOp(op(), request(command, args));
   const failed = await run('server_settings_inspect_editor', {category: 'Python', name: 'PythonEnvs'});
   assert.equal(failed.status, 'NOT_APPLIED');

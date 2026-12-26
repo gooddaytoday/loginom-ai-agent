@@ -135,7 +135,7 @@ async function runAdminInspect(page, task, runtime, poll, _evaluate, surface, da
       try {
         const result = await cleanup();
         possible = result.effect;
-        await step('release');
+        if (!possible) await step('release');
         cleaned = true;
       } catch {
         // A foreign overlay or disconnected session can prevent verified cancellation.
@@ -220,8 +220,16 @@ function adminSurface(ui, task, stage, data) {
   const click = el => clickable(el).click();
   if (stage === 'verify') {
     const proof = prep.adminInspectProof;
-    need(proof?.id === id && proof.tab === tab && idle(navigator), 'The administration receipt is unavailable');
-    return proof.result;
+    need(idle(navigator), 'The administration cleanup is unconfirmed');
+    if (proof?.id === id && proof.tab === tab) return proof.result;
+    // The send step records its result before cleanup, which can be blocked by a foreign overlay.
+    need(owned && state.dispatched && state.output?.message?.confirmed &&
+      (tab === prepared.tab || tab === state.tab) && !visible(state.dialog),
+      'The administration receipt is unavailable');
+    const result = {output: state.output, effect: true};
+    prep.adminInspectProof = {id, tab, result};
+    delete prep.adminInspect;
+    return result;
   }
   if (stage === 'verify_cleanup') {
     need((!state || owned && !state.dispatched && !(state.navigatorOpened && navigator) &&
