@@ -52,10 +52,12 @@ Use `auth.password_ref` for wizard settings or `prompt_auth.password_ref` for
 a test's password prompt. Each reference is either `{env: "LOGINOM_DW_SECRET_NAME"}`
 or `{file: "relative/path"}` under the runtime's `LOGINOM_DW_SECRETS_DIR`.
 Files must be regular UTF-8 files of at most 4096 bytes. A trailing line ending
-is stripped. Use `auth.clear_password: true` to clear an editable password.
-Enabling `settings.login_prompt` disables the password field and Studio drops
-the stored password when the change is applied. Configured creation writes the
-requested login and password or clears the defaults after the form hydrates.
+is stripped. Use `auth.clear_password: true` with an effective `settings.login_prompt: true`
+to clear the field before enabling the prompt. Set `login_prompt: true`
+explicitly for creation or when allowing deactivation. Studio 7.4.2 always
+reopens the field with an eight-character mask, so confirming a clear with
+the prompt disabled would require a network test. Configured creation writes
+the requested login and password or clears the defaults after the form hydrates.
 
 In a test use `prompt_auth: {action: "cancel"}` or provide its password
 reference with optional `login`. An unexpected prompt is cancelled and yields

@@ -86,9 +86,10 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
   const C = prefix + ';ConnectionsViewWizard', W = prefix + ';WizardModelConnectionForm', F = W + ';class_1';
   const R = F + ';pedDatabasePath;InterbasePathForm', P = 'DBLoginPromptForm';
   const vendor = 'Deductor Warehouse [Firebird]';
+  const passwordMask = '\x1b'.repeat(8);
   const module = { ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {} }, connections = module.FConnectionsNode;
   workflow.ParentNode = module;
-  const actions = new Map(), inputs = new Map(), records = [], journal = [], clicks = [];
+  const actions = new Map(), inputs = new Map(), records = [], journal = [], clicks = [], edits = [];
   const scenarioView = controller.FController;
   const collection = rows => ({ getRange: () => [...rows], getCount: () => rows.length });
   let tick = Date.now(), chosen, seq = 0, hydrate, checkedPassword, mode = style;
@@ -121,14 +122,18 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
   adapt(document.body);
   adapt(document);
   const moduleRoot = el(document.body, 'module');
-  const listRoot = el(document.body, C);
+  const listWrapper = el(document.body, 'list-wrapper');
+  const listRoot = el(listWrapper, C);
   const moduleView = { FView: { el: { dom: moduleRoot } } };
   class ConnectionsViewWizard {}
   const view = Object.assign(new ConnectionsViewWizard(), {
     FView: { el: { dom: listRoot } }, Store: {},
     ListView: { getNode: record => record.element, getRecord: element => records.find(r => r.element === element) },
   });
+  const errorBox = { cfg: { title: 'Loginom 7.4.2' } };
+  globals.Ext.Msg = {};
   globals.bg.ext = {
+    errormessage: { ErrorMsg: { FInstance: { FMessageBox: errorBox } } },
     GetStoreSource: source => source === view.Store ? store : source,
     GetSelectedGridRecords: () => chosen ? [chosen] : [],
   };
@@ -164,21 +169,30 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
   };
   const base = empty ? null : add({ Title: 'Example DW', ConnectionStatus: initialStatus, ConnectionPath: 'db.example.test/3051:/data/example.fdb' }, {
     cbxConnectionTitleMode: false, fldLabel: 'Example DW', DatabasePath: 'db.example.test/3051:/data/example.fdb',
-    Login: 'fixture', Password: '********', LoginPrompt: initialLoginPrompt,
+    Login: 'fixture', Password: 'fixture-stored', LoginPrompt: initialLoginPrompt,
   });
   const branch = C + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Хранилища_данных';
   const vendorLeaf = button(listRoot, branch + '>Deductor_Warehouse_[Firebird];TreeText', vendor, () => add());
   vendorLeaf.style.display = 'none';
   button(listRoot, branch + ';TreeExpander', '', () => { vendorLeaf.style.display = ''; });
 
-  const box = (message, buttons, { title = '', details, offscreen = false } = {}) => {
-    const root = el(document.body, null, { title }, '', 'x-window x-message-box');
+  const box = (message, buttons, { error = false, details, technical, stale = false, offscreen = false } = {}) => {
+    const prefix = error || offscreen ? 'msgbox' : 'msgbox-1';
+    const root = el(document.body, prefix, {}, '', 'x-window x-message-box');
     if (offscreen) root.rect.left = -10000;
-    const prefix = offscreen ? 'msgbox' : 'msgbox-1';
-    cmp(root).msg = { el: { dom: el(root, prefix + ';cnt;cnt;cmp', {}, message) } };
-    if (details) button(root, 'DetailPanel;btnDetais', 'Технические подробности', () => {
-      el(root, prefix + ';cnt;cnt;MessagesView', {}, details);
-    });
+    const native = offscreen ? cmp(root) : error ? errorBox : globals.Ext.Msg;
+    native.el = { dom: root };
+    components.set(root.id, native);
+    if (!stale) native.cfg = { title: error ? 'Loginom 7.4.2' : 'Тестирование соединения' };
+    native.msg = { el: { dom: el(root, prefix + ';cnt;cnt;cmp', {}, message) } };
+    if (details) el(root, prefix + ';cnt;cnt;MessagesView', {}, details);
+    if (technical) {
+      const panel = el(root, prefix + ';DetailPanel;cmpDetailText', {}, technical);
+      panel.style.display = 'none';
+      button(root, prefix + ';DetailPanel;btnDetais', 'Технические подробности', () => {
+        panel.style.display = '';
+      });
+    }
     for (const [name, caption, fn] of buttons) button(root, prefix + ';tlb;' + name, caption, () => { root.remove(); fn?.(); });
     return root;
   };
@@ -215,13 +229,21 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
     }
     return host;
   };
-  const failTest = details => box('Ошибка проверки подключения', ok, { details });
+  const showError = (details, options) => box('Тестирование соединения', ok, { ...options, error: true, details });
   const testResult = () => {
     if (mode === 'success') box('Тестирование соединения прошло успешно', ok);
-    else if (mode === 'failure') failTest('Unable to complete network request. Failed to locate host machine.');
-    else if (mode === 'invalid-path') failTest('Не удалось получить путь к БД');
+    else if (mode === 'failure') showError('Unable to complete network request. Failed to locate host machine.');
+    else if (mode === 'invalid-path') showError('Не удалось получить путь к БД');
+    else if (mode === 'empty-path') showError('Не указана строка подключения');
+    else if (mode === 'technical-details') showError('Ошибка Firebird', { technical: 'Не удалось получить путь к БД' });
+    else if (mode === 'stale-error') showError('Не указана строка подключения', { stale: true });
+    else if (mode === 'interrupted-test') {
+      showError('Не удалось получить путь к БД');
+      throw Error('Click interrupted after the result appeared');
+    }
     else {
       const prompt = el(document.body, P, { $className: 'bg.app.view.DBLoginPromptForm', title: 'Подключение к БД' }, '', 'x-window');
+      if (mode === 'stale-prompt-error') errorBox.cfg = { title: 'Loginom 7.4.2' };
       const values = { login: 'fixture', pw: '', path: '/data/example.fdb', tag: 'Example DW' };
       editor(prompt, 'edtDatabasePath', values, 'path', { readOnly: true });
       editor(prompt, 'edtDatabaseTag', values, 'tag', { readOnly: true });
@@ -231,9 +253,12 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
         checkedPassword = values.pw;
         prompt.remove();
         if (mode === 'prompt-success') box('Тестирование соединения прошло успешно', ok);
-        else failTest('Your user name and password are not defined. ' + values.pw);
+        else showError('Your user name and password are not defined. ' + values.pw);
       });
-      button(prompt, P + ';btnCancel', 'Отмена', () => { prompt.remove(); failTest('Подключение прервано'); });
+      button(prompt, P + ';btnCancel', 'Отмена', () => {
+        prompt.remove();
+        showError('Подключение прервано', { stale: mode === 'stale-prompt-error' });
+      });
     }
   };
   const open = record => {
@@ -241,13 +266,13 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
     const wizard = el(document.body, W);
     const form = el(wizard, F);
     navigate({ ParentNode: wizardNode }, { FModelNode: wizardNode.FConnectionNode });
-    const values = { ...record.state };
-    if (record.appliedPassword === undefined && !values.DatabasePath && !values.Login) {
-      hydrate = () => {
+    const values = { ...record.state, Password: '' };
+    hydrate = () => {
+      if (record.appliedPassword === undefined && !values.DatabasePath && !values.Login) {
         values.Login = 'hydrated-default';
-        values.Password = '********';
-      };
-    }
+      }
+      values.Password = passwordMask;
+    };
     const label = () => { if (values.cbxConnectionTitleMode) values.fldLabel = values.DatabasePath || vendor; };
     editor(form, 'cbxConnectionTitleMode', values, 'cbxConnectionTitleMode', {
       choices: [['Автоматическая метка', true], ['Пользовательская метка', false]], onEdit: label,
@@ -259,6 +284,7 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
       const options = key === 'CharacterSet' ? { choices: ['ASCII', 'UTF8', 'WIN1251'].map(v => [v, v]) }
         : { password: key === 'Password', readOnly: key === 'WithoutClient', onEdit: label };
       const host = editor(form, 'ped' + key + ';ValueControl', values, key, options);
+      if (key === 'Password') Object.defineProperty(cmp(host), 'readOnly', { get: () => values.LoginPrompt });
       if (key === 'DatabasePath') button(host, tid(host) + ';trg_picker', '', () => {
         const path = el(document.body, R, { $className: 'bg.wizards.connection.view.InterbasePathForm' }, '', 'x-window');
         const parsed = /^([^:/]+)(?:\/\d+)?:([\s\S]*)$/.exec(values.DatabasePath);
@@ -286,10 +312,10 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
     for (const [name, activate] of [['btnDone', false], ['btnExecute', true]]) {
       button(wizard, W + ';' + name, '', () => {
         record.appliedPassword = values.Password;
-        const password = retainPassword ? record.state.Password : values.Password;
+        const password = retainPassword || values.Password === passwordMask ? record.state.Password : values.Password;
         record.state = {
           ...values, fldLabel: values.fldLabel || vendor,
-          Password: values.LoginPrompt || password ? '********' : '',
+          Password: password,
         };
         record.data.Title = values.fldLabel;
         record.data.ConnectionPath = values.DatabasePath;
@@ -315,7 +341,12 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
   });
   toolbar('btnConnect', row => {
     status(row, row.data.ConnectionStatus === 1 ? 2 : row.data.ConnectionPath ? 1 : 3);
-    if (row.data.ConnectionStatus === 3) box('Не указана строка подключения', ok);
+    if (row.data.ConnectionStatus === 3) {
+      listWrapper.classList.add('bg-mask-message');
+      box('Настройка подключения', [['ok', 'OK', () => listWrapper.classList.remove('bg-mask-message')]], {
+        error: true, details: 'Не указана строка подключения',
+      });
+    }
   });
   toolbar('btnTestConnection', testResult);
   let inspector;
@@ -353,7 +384,18 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
         clicks.push(tid(node));
         actions.get(node)();
       };
-      return { click, dblclick: click, fill: async text => inputs.get(node)(text), press: async () => {} };
+      return {
+        click, dblclick: click,
+        fill: async text => {
+          assert.equal(cmp(node.parentElement).readOnly === true, false);
+          edits.push(tid(node));
+          node.value = text;
+        },
+        press: async key => {
+          assert.equal(key, 'Tab');
+          inputs.get(node)(node.value);
+        },
+      };
     },
   };
   const runtime = createActionRuntime({
@@ -362,13 +404,20 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
   });
   let operation = 0;
   const hidden = box('Ошибка проверки подключения', ok, { offscreen: true });
+  if (mode === 'unarmed-error') showError('Не указана строка подключения');
   return {
-    records, base, clicks, journal, checkedPassword: () => checkedPassword, testStyle: value => { mode = value; },
-    async run(action, args = { label: 'Example DW' }) {
+    records, base, clicks, edits, journal, checkedPassword: () => checkedPassword, testStyle: value => { mode = value; },
+    async run(action, args = { label: 'Example DW' }, { foreignError = false } = {}) {
       const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'warehouse-' + ++operation, action, ...args });
-      assert.equal(outcome.cleanup_complete, true, JSON.stringify(outcome));
-      assert.equal(controller.Node.data.node, workflow);
-      assert.deepEqual(document.querySelectorAll('.x-window'), [hidden]);
+      assert.equal(outcome.cleanup_complete, !foreignError, JSON.stringify(outcome));
+      const windows = document.querySelectorAll('.x-window').filter(node => node !== hidden);
+      if (foreignError) {
+        assert.equal(windows.length, 1);
+        assert.equal(cmp(windows[0]), errorBox);
+      } else {
+        assert.equal(controller.Node.data.node, workflow);
+        assert.deepEqual(windows, []);
+      }
       return outcome;
     },
   };
@@ -462,6 +511,8 @@ test('clear_password confirms an update that enables the login prompt despite th
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.auth.login_prompt, true);
   assert.equal(outcome.output.auth.password_masked, true);
+  assert.equal(f.base.appliedPassword, '');
+  assert.equal(f.base.state.Password, '');
 });
 
 test('clear_password confirms an update with an already enabled login prompt despite the password mask', async () => {
@@ -470,22 +521,38 @@ test('clear_password confirms an update with an already enabled login prompt des
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.auth.login_prompt, true);
   assert.equal(outcome.output.auth.password_masked, true);
+  assert.equal(f.base.appliedPassword, '');
+  assert.equal(f.base.state.Password, '');
 });
 
-test('clear_password requires an empty field on reopen when the login prompt is disabled', async () => {
-  const args = { label: 'Example DW', settings: { login_prompt: false }, auth: { clear_password: true } };
-  const cleared = warehouseFixture();
-  const outcome = await cleared.run('update', args);
-  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
-  assert.equal(outcome.output.auth.login_prompt, false);
-  assert.equal(outcome.output.auth.password_masked, false);
-  assert.equal(cleared.base.state.Password, '');
+test('rejects clear_password before opening Studio when the request cannot confirm the login prompt', async () => {
+  const f = warehouseFixture({ initialStatus: 1 });
+  for (const [action, args] of [
+    ['update', { label: 'Example DW', settings: { login_prompt: false } }],
+    ['update', { label: 'Example DW', allow_deactivate: true }],
+    ['create', {}],
+  ]) {
+    await assert.rejects(() => f.run(action, { ...args, auth: { clear_password: true } }),
+      { code: 'WAREHOUSE_PASSWORD_CLEAR_REQUIRES_LOGIN_PROMPT' });
+  }
+  assert.equal(f.base.data.ConnectionStatus, 1);
+  assert.equal(f.records.length, 1);
+  assert.deepEqual(f.clicks, []);
+  assert.deepEqual(f.edits, []);
+});
 
+test('refuses clear_password on a card with the login prompt disabled before editing or applying', async () => {
   const retained = warehouseFixture({ retainPassword: true });
-  const rejected = await retained.run('update', args);
-  assert.equal(retained.base.appliedPassword, '');
-  assert.equal(rejected.status, 'AMBIGUOUS');
-  assert.equal(rejected.error.code, 'WAREHOUSE_UNCONFIRMED');
+  const rejected = await retained.run('update', { label: 'Example DW', auth: { clear_password: true },
+    settings: { comment: 'must not edit' } });
+  assert.equal(rejected.status, 'NOT_APPLIED');
+  assert.equal(rejected.error.code, 'WAREHOUSE_PASSWORD_CLEAR_REQUIRES_LOGIN_PROMPT');
+  assert.equal(rejected.effect_possible, false);
+  assert.equal(rejected.cleanup_complete, true);
+  assert.equal(retained.base.appliedPassword, undefined);
+  assert.equal(retained.base.state.Password, 'fixture-stored');
+  assert.deepEqual(retained.edits, []);
+  assert.equal(retained.clicks.some(tid => tid.endsWith(';btnDone')), false);
 });
 
 for (const [action, style, stage, button] of [
@@ -529,20 +596,49 @@ test('verified connect checks the wizard before activation and never presses per
   assert.equal(flagOnly.output.live_verified, false);
 });
 
-test('classifies the Studio local database path diagnostic as invalid_path', async () => {
-  const f = warehouseFixture({ style: 'invalid-path' });
-  const outcome = await f.run('test', { label: 'Example DW', settings: { connection_string: '/data/missing.fdb' } });
-  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
-  assert.equal(outcome.output.test_passed, false);
-  assert.equal(outcome.output.test_error_category, 'invalid_path');
+for (const [style, category, connection_string] of [
+  ['invalid-path', 'invalid_path', '/data/missing.fdb'],
+  ['empty-path', 'empty_connection_string', ''],
+  ['technical-details', 'invalid_path', '/data/missing.fdb'],
+]) {
+  test('classifies the Studio test diagnostic for ' + style, async () => {
+    const f = warehouseFixture({ style });
+    const outcome = await f.run('test', { label: 'Example DW', settings: { connection_string } });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.test_passed, false);
+    assert.equal(outcome.output.test_error_category, category);
+    assert.equal(f.clicks.some(tid => tid.endsWith(';btnDetais')), style === 'technical-details');
+  });
+}
+
+for (const [style, action] of [['stale-error', 'test'], ['stale-prompt-error', 'test'], ['unarmed-error', 'read']]) {
+  test('leaves a foreign ErrorMsg open for ' + style, async () => {
+    const f = warehouseFixture({ style });
+    const outcome = await f.run(action, { label: 'Example DW' }, { foreignError: true });
+    assert.equal(outcome.status, 'AMBIGUOUS');
+    assert.equal(outcome.output.test_passed, undefined);
+    assert.equal(f.clicks.includes('msgbox;tlb;ok'), false);
+  });
+}
+
+test('closes the current ErrorMsg during cleanup if the test gesture is interrupted', async () => {
+  const f = warehouseFixture({ style: 'interrupted-test' });
+  const outcome = await f.run('test');
+  assert.equal(outcome.status, 'NOT_APPLIED');
+  assert.equal(outcome.effect_possible, false);
+  assert.ok(f.clicks.includes('msgbox;tlb;ok'));
 });
 
 test('handles password prompts in both scopes and emits sanitized test diagnostics', async () => {
   const f = warehouseFixture({ style: 'prompt-failure' });
   const missing = await f.run('test', { label: 'Example DW', scope: 'list' });
   assert.equal(missing.error.code, 'WAREHOUSE_PASSWORD_PROMPT_REQUIRED', JSON.stringify(missing));
+  const missingInWizard = await f.run('test', { label: 'Example DW', settings: { comment: 'trial' } });
+  assert.equal(missingInWizard.error.code, 'WAREHOUSE_PASSWORD_PROMPT_REQUIRED');
+  assert.equal(missingInWizard.effect_possible, false);
   const cancelled = await f.run('test', { label: 'Example DW', prompt_auth: { action: 'cancel' },
     settings: { comment: 'trial' } });
+  assert.equal(cancelled.output.test_passed, false);
   assert.equal(cancelled.output.test_error_category, 'prompt_cancelled');
   assert.equal(cancelled.output.tested_settings.comment, 'trial');
   assert.equal(f.base.state.fldDescription, '');
@@ -551,11 +647,18 @@ test('handles password prompts in both scopes and emits sanitized test diagnosti
   const old = process.env[env];
   process.env[env] = sample;
   try {
-    const tested = await f.run('test', { label: 'Example DW', prompt_auth: { login: 'fixture', password_ref: { env } } });
+    const args = { label: 'Example DW', prompt_auth: { login: 'fixture', password_ref: { env } } };
+    const tested = await f.run('test', args);
     assert.equal(tested.status, 'SUCCEEDED', JSON.stringify(tested));
     assert.equal(tested.output.test_error_category, 'auth_failed');
     assert.equal(f.checkedPassword(), sample);
     assert.ok(!JSON.stringify(tested).includes(sample));
+    const refused = await f.run('connect', args);
+    assert.equal(refused.status, 'NOT_APPLIED');
+    assert.equal(refused.error.code, 'WAREHOUSE_CONNECT_TEST_FAILED');
+    assert.equal(refused.output.test_error_category, 'auth_failed');
+    assert.equal(f.clicks.some(tid => tid.endsWith(';btnExecute')), false);
+    assert.ok(!JSON.stringify(refused).includes(sample));
     assert.ok(!JSON.stringify(f.journal).includes(sample));
   } finally {
     if (old === undefined) delete process.env[env];
