@@ -102,9 +102,15 @@ export const storageFilesMoveOp = fileChangeOp('move_file', {path: pathSchema, d
   + 'If the destination is inside the source folder, open it in the first tab before opening the source in the second. Either tab can be active.');
 
 export const storageFilesDeleteOp = fileChangeOp('delete_files', {paths: pathsSchema, mode: {enum: ['apply', 'cancel']}},
-  'Delete only the explicitly supplied regular files. Select those exact rows in Studio first. Use mode:"cancel" to answer No and verify no change.');
+  'Select the exact regular files in Studio and use mode:"cancel" to answer No and verify no change. '
+  + 'Apply and the default mode are temporarily refused with STORAGE_FILE_CHANGE_REFUSED until the server protects selected files against replacement.');
 
 async function runFileChange(page, task, runtime, _poll, _evaluate, change, session, table, readback, receipt, actionKey, code, message) {
+  if (!task.destination && task.mode !== 'cancel') {
+    return receipt(task, {actionKey, status: 'NOT_APPLIED', effectPossible: false, cleanupComplete: true,
+      code: 'STORAGE_FILE_CHANGE_REFUSED',
+      message: 'Deletion requires server protection against replacing the selected files.'});
+  }
   const result = await page.evaluate(`(${change.toString()})(${JSON.stringify(task)},${runtime.toString()},${session.toString()},${table.toString()},${readback.toString()})`);
   if (result.verified) {
     const response = receipt(task, {actionKey, status: 'SUCCEEDED', effectPossible: result.applied,

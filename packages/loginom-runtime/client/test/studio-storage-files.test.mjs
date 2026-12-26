@@ -29,6 +29,7 @@ function fixture({
   folderDriftAfterTransfer, destinationDriftBeforeTransfer, firstFilesTab, initialTab = 'source', blockDestinationRefresh = false,
   artifactRoot, archive, archiveEventName = 'kept.zip', failArchiveClick = false,
   archiveItemOutsideMenu = false, archiveDelivery = 'owned', archiveBusy, changeArchiveReceipt, foreignArchive = archive,
+  pageEvaluate,
 } = {}) {
   const sourceSuffix = firstFilesTab === 'source' ? '' : '-1';
   const destinationSuffix = firstFilesTab === 'destination' ? '' : '-2';
@@ -450,10 +451,10 @@ function fixture({
       }, 250);
       downloads.on(event, match);
     }),
-    evaluate: async (fn, input) => {
+    evaluate: pageEvaluate ?? (async (fn, input) => {
       const expression = typeof fn === 'string' ? fn : `(${fn.toString()})(input)`;
       return structuredClone(await runInNewContext(expression, {...f.globals, input}));
-    },
+    }),
   };
   const runtime = createActionRuntime({
     pinned: {actions: new Map(), selectors: new Map()},
@@ -574,24 +575,67 @@ test('STORAGE-92 renames one regular file, verifies the bytes and leaves its nei
   assert.deepEqual(f.events, ['move']);
 });
 
-test('STORAGE-187 and 195 use the owned masked delete prompt to apply or cancel', async t => {
+test('STORAGE-187 and 195 cancel through the owned masked delete prompt', async () => {
   const path = parent + '/kept.csv';
   const neighbor = parent + '/neighbor.txt';
-  for (const [mode, extraSelectedFile] of [['cancel'], ['apply'], ['apply', 'second.txt']]) {
-    await t.test(extraSelectedFile ? 'apply group' : mode, async () => {
+  const f = fixture({unselectedFile: 'neighbor.txt'});
+  const tool = 'dock_storage_delete_files';
+  const paths = [path];
+  const args = {operation_id: 'delete-selection', paths, mode: 'cancel'};
+  const result = await f.run(args, tool);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(result.output, {paths, destination: null, applied: false, package_saved: false});
+  assert.deepEqual([...f.files], [path, neighbor]);
+  assert.deepEqual([...f.directories], [parent, existingDirectory]);
+  assert.deepEqual(await f.run(args, tool), result);
+  assert.deepEqual(f.events, ['open-delete', 'cancel-delete']);
+});
+
+test('STORAGE-187 and 195 refuse deletion before opening a prompt', async t => {
+  const path = parent + '/kept.csv';
+  const neighbor = parent + '/neighbor.txt';
+  const cases = [
+    {label: 'apply single', options: {mode: 'apply'}},
+    {label: 'apply group', options: {mode: 'apply'}, extraSelectedFile: 'second.txt'},
+    {label: 'default mode', options: {}},
+  ];
+  for (const {label, options, extraSelectedFile} of cases) {
+    await t.test(label, async () => {
       const f = fixture({extraSelectedFile, unselectedFile: 'neighbor.txt'});
       const tool = 'dock_storage_delete_files';
       const paths = extraSelectedFile ? [path, parent + '/' + extraSelectedFile] : [path];
-      const args = {operation_id: 'delete-selection', paths, mode};
+      const args = {operation_id: 'delete-selection', paths, ...options};
       const result = await f.run(args, tool);
-      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+      assert.equal(result.error?.code, 'STORAGE_FILE_CHANGE_REFUSED');
       assert.equal(result.cleanup_complete, true);
-      assert.equal(result.effect_possible, mode === 'apply');
-      assert.deepEqual(result.output, {paths, destination: null, applied: mode === 'apply', package_saved: false});
-      assert.deepEqual([...f.files], mode === 'cancel' ? [...paths, neighbor] : [neighbor]);
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual(f.events, []);
+      assert.deepEqual([...f.files], [...paths, neighbor]);
       assert.deepEqual([...f.directories], [parent, existingDirectory]);
       assert.deepEqual(await f.run(args, tool), result);
-      assert.deepEqual(f.events, ['open-delete', mode === 'apply' ? 'delete' : 'cancel-delete']);
+      assert.deepEqual(f.events, []);
+    });
+  }
+});
+
+test('STORAGE-195 refuses deletion before evaluating a navigating page', async t => {
+  const tool = 'dock_storage_delete_files';
+  const args = {operation_id: 'delete-during-navigation', paths: [parent + '/kept.csv']};
+  for (const [label, request] of [['default mode', args], ['apply mode', {...args, mode: 'apply'}]]) {
+    await t.test(label, async t => {
+      const pageEvaluate = t.mock.fn(async () => {
+        throw Error('Execution context was destroyed, most likely because of a navigation');
+      });
+      const f = fixture({pageEvaluate});
+      const result = await f.run(request, tool);
+      assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+      assert.equal(result.error?.code, 'STORAGE_FILE_CHANGE_REFUSED');
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.equal(pageEvaluate.mock.callCount(), 0);
     });
   }
 });
@@ -600,7 +644,7 @@ test('STORAGE-195 refuses a foreign mask or dialog alongside the owned delete pr
   const path = parent + '/kept.csv';
   for (const deleteOverlay of ['mask', 'dialog']) {
     const f = fixture({deleteOverlay});
-    const result = await f.run({operation_id: 'delete-blocked', paths: [path], mode: 'apply'}, 'dock_storage_delete_files');
+    const result = await f.run({operation_id: 'delete-blocked', paths: [path], mode: 'cancel'}, 'dock_storage_delete_files');
     assert.equal(result.status, 'NOT_APPLIED', deleteOverlay);
     assert.match(result.error?.message, /unrelated Studio overlay/);
     assert.equal(result.cleanup_complete, false);
@@ -624,7 +668,9 @@ test('STORAGE-195 refuses foreign overlays while the owned delete prompt settles
   }
 });
 
-test('STORAGE-195 waits for the owned delete prompt and store when rolling back', async () => {
+test('STORAGE-195 waits for the owned delete prompt and store when rolling back', {
+  skip: 'Restore this check when server protection allows delete apply.',
+}, async () => {
   const path = parent + '/kept.csv';
   const f = fixture({deleteApplyDisabled: true});
   const result = await f.run({operation_id: 'delete-rollback', paths: [path], mode: 'apply'}, 'dock_storage_delete_files');
