@@ -3,6 +3,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from io import StringIO
 import json
 from pathlib import Path
+from runpy import run_path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -24,8 +25,20 @@ MERGE_SHA = "d" * 40
 LIVE_BASE_API = "repos/{owner}/{repo}/git/ref/heads/studio-capabilities"
 MERGE_COMMIT_API = f"repos/{{owner}}/{{repo}}/commits/{MERGE_SHA}"
 STUDIO_OPS = "packages/loginom-runtime/client/lib/studio-ops/"
+CLIENT_LIB = "packages/loginom-runtime/client/lib/"
 REGISTRY = STUDIO_OPS + "registry.mjs"
 SKILL = "packages/product/skills/loginom-automation/SKILL.md"
+NODE_REFERENCES = "packages/product/skills/loginom-automation/references/nodes/"
+WAREHOUSE_EXPORT = CLIENT_LIB + "exports-warehouse-node.mjs"
+EXPORT_PATHS_WITHOUT_CONTRACT = (
+    CLIENT_LIB + "exports-database-node.mjs",
+    CLIENT_LIB + "database-export.mjs",
+    CLIENT_LIB + "export-warehouse-database.mjs",
+    NODE_REFERENCES + "exports.database.md",
+    CLIENT_LIB + "exports-odbc-node.mjs",
+    CLIENT_LIB + "exports-odbc/warehouse-export.mjs",
+    CLIENT_LIB + "node-exports-odbc.mjs",
+)
 DEFAULT_CODEX = object()
 
 
@@ -172,7 +185,7 @@ class MergeGateTest(unittest.TestCase):
         new_files=("docs/studio-capabilities/map.md",),
         comment_author="owner", comment_type="member", content="Разрешаю изменение из карточки.",
         merged=True, git=None, head=SHA, base=BASE_SHA, merge_base=None, server_url="https://studio.example.invalid",
-        review_threads=(), codex_state=DEFAULT_CODEX, pr_base=None,
+        review_threads=(), codex_state=DEFAULT_CODEX, pr_base=None, explicit_cases=(),
     ):
         calls = []
         rows = checks if checks is not None else [
@@ -259,6 +272,7 @@ class MergeGateTest(unittest.TestCase):
             if args[0] == "python3":
                 return json.dumps({
                     "head": head, "base": base, "merge_base": merge_base or base, "paths": paths or {},
+                    "explicit_cases": list(explicit_cases),
                 })
             if args[:len(gate.MULTICA)] == gate.MULTICA:
                 args = args[len(gate.MULTICA):]
@@ -1393,7 +1407,7 @@ class MergeGateTest(unittest.TestCase):
                             worker_overrides=None, reviewer_overrides=None, same_file=False,
                             copy_bytes=False, worker_runs=None, reviewer_runs=None,
                             worker_multi=None, reviewer_multi=None, evidence_overrides=None,
-                            relative_paths=False):
+                            relative_paths=False, scenario="dw-case-1"):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
@@ -1421,8 +1435,19 @@ class MergeGateTest(unittest.TestCase):
             timings = []
             if external_write:
                 for row in runs:
-                    for phase_name in ("dw-reset", "dw-snapshot-before", "model", "dw-snapshot-after", "cold", "dw-snapshot-after-cold"):
-                        timings.append({"name": phase_name, "scenario": row.get("scenario"), "started": started + 1.0})
+                    if row.get("status") != "PASS" or row.get("external_write_audit") != "PASS":
+                        continue
+                    for phase_name in (
+                        "setup", "source-package", "dw-reset", "dw-snapshot-before", "dw-count-before",
+                        "fixture-oracle", "model", "fs-expected", "oracle-1", "dw-snapshot-after",
+                        "dw-count-after", "cold", "cold-inputs-audit", "dw-snapshot-after-cold",
+                        "dw-count-after-cold",
+                    ):
+                        phase_started = started + 2 * len(timings)
+                        timings.append({
+                            "name": phase_name, "scenario": row.get("scenario"),
+                            "started": phase_started, "finished": phase_started + 1,
+                        })
             report = {
                 "head": sha,
                 "tree": "c" * 40,
@@ -1449,7 +1474,7 @@ class MergeGateTest(unittest.TestCase):
                     p.write_text(json.dumps(make_report(role, account, item, started=base_ts + idx * 10.0, overrides=overrides)), encoding="utf-8")
                     paths.append(p)
                 return paths
-            runs = default_runs if default_runs is not None else [make_run() for _ in range(3)]
+            runs = default_runs if default_runs is not None else [make_run(scenario) for _ in range(3)]
             # Default fixture splits repeated runs for one scenario into 3 distinct attempt files.
             seen = set()
             has_dup = any((r.get("scenario") in seen) or (seen.add(r.get("scenario")) and False) for r in runs)
@@ -1489,7 +1514,7 @@ class MergeGateTest(unittest.TestCase):
             "reviewed_sha": sha,
             "cli_build_sha256": build_sha256,
             "external_write": external_write,
-            "required_scenarios": ["dw-case-1"],
+            "required_scenarios": [scenario],
             "worker_results": encode(worker_paths),
             "reviewer_results": encode(reviewer_paths),
         }
@@ -1618,10 +1643,193 @@ class MergeGateTest(unittest.TestCase):
             self.assertEqual(code, 1, message)
             self.assertIn("NODE_QA_REQUIRED", message)
 
+    def test_external_write_paths_require_node_evidence_even_with_studio_evidence(self):
+        qa_ev = self.write_qa_evidence(SHA)
+        for path in (
+            "node-warehouse-export.mjs", "dw-warehouse-export.mjs", "database-export.mjs",
+            "exports-odbc/handler.mjs", "node-exports-odbc.mjs",
+        ):
+            with self.subTest(path=path):
+                command, calls = self.services(new_files=[CLIENT_LIB + path])
+                code, message = self.check_pr(command, "--qa-evidence-file", str(qa_ev), "--merge")
+                self.assertEqual(code, 1, message)
+                self.assertIn("NODE_QA_REQUIRED: provide --node-evidence-file", message)
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_warehouse_export_paths_match_real_explicit_case_selection(self):
+        select = run_path(str(gate.ROOT / "scripts/node-acceptance/required-checks.py"))["select_with_explicit"]
+        for path in (
+            WAREHOUSE_EXPORT,
+            CLIENT_LIB + "node-warehouse-export.mjs",
+            CLIENT_LIB + "dw-warehouse-export.mjs",
+            CLIENT_LIB + "warehouse-report-export.mjs",
+            CLIENT_LIB + "export-to-warehouse.mjs",
+            NODE_REFERENCES + "exports.warehouse.md",
+            NODE_REFERENCES + "exports.warehouse.audit.md",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(gate.external_write_scenario_for_path(path), "exports-warehouse")
+                self.assertIn("exports-warehouse", select([path])[2])
+
+        studio_path = STUDIO_OPS + "warehouse-export.mjs"
+        self.assertFalse(gate.is_external_write_path(studio_path))
+        self.assertIsNone(gate.external_write_scenario_for_path(studio_path))
+        self.assertEqual(select([studio_path])[2], ["s1"])
+        self.assertFalse(gate.is_external_write_path(CLIENT_LIB + "warehouse/archive-export.mjs"))
+
+    def test_external_write_paths_without_contract_fail_closed(self):
+        qa_ev = self.write_qa_evidence(SHA)
+        warehouse_ev = self.write_node_evidence(external_write=True, scenario="exports-warehouse")
+        database_ev = self.write_node_evidence(external_write=True, scenario="exports-database")
+        for path in EXPORT_PATHS_WITHOUT_CONTRACT:
+            for other_paths, scenario, evidence in (
+                ([], "exports-warehouse", warehouse_ev),
+                ([], "exports-database", database_ev),
+                ([WAREHOUSE_EXPORT], "exports-warehouse", warehouse_ev),
+            ):
+                with self.subTest(path=path, other_paths=other_paths, scenario=scenario):
+                    command, calls = self.services(new_files=[path, *other_paths], explicit_cases=[scenario])
+                    code, message = self.check_pr(
+                        command, "--qa-evidence-file", str(qa_ev), "--node-evidence-file", str(evidence), "--merge",
+                    )
+                    self.assertEqual(code, 1, message)
+                    self.assertIn("NODE_QA_REQUIRED: no external-write audit contract", message)
+                    self.assertIn(path, message)
+                    self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_mixed_pr_only_requires_external_write_audit_for_warehouse(self):
+        pass_warehouse = {
+            "scenario": "exports-warehouse", "status": "PASS", "model": "openai/gpt-6.1-terra/high",
+            "save": "PASS", "cold": "PASS", "cleanup": "both PASS",
+            "external_write_audit": "PASS", "cold_exports_executed": 0, "external_audit_source": "automated",
+        }
+        pass_s1 = {
+            "scenario": "s1", "status": "PASS", "model": "openai/gpt-6.1-terra/high",
+            "save": "PASS", "cold": "PASS", "cleanup": "both PASS",
+        }
+        fail_s1 = dict(pass_s1, status="FAIL", failure_class="UI_TIMEOUT")
+        attempts = [[pass_warehouse, pass_s1], [pass_warehouse, pass_s1], [pass_warehouse, fail_s1]]
+        node_ev = self.write_node_evidence(
+            external_write=True, worker_multi=attempts, reviewer_multi=attempts,
+            evidence_overrides={"required_scenarios": ["exports-warehouse", "s1"]},
+        )
+        command, _ = self.services(
+            new_files=[WAREHOUSE_EXPORT, STUDIO_OPS + "connection-postgres.mjs"],
+            explicit_cases=["exports-warehouse", "s1"],
+        )
+        code, message = self.check_pr(
+            command, "--qa-evidence-file", str(self.write_qa_evidence(SHA)),
+            "--node-evidence-file", str(node_ev), "--merge",
+        )
+        self.assertEqual(code, 0, message)
+
+    def test_external_write_scenarios_must_agree_with_paths_and_obligations(self):
+        for required, external, obligations, error in (
+            (["exports-warehouse"], ["exports-warehouse", "s1"], {"explicit_cases": ["exports-warehouse"]},
+             "external_write_scenarios must be included in required_scenarios"),
+            (["exports-warehouse", "s1"], ["s1"], {"explicit_cases": ["exports-warehouse"]},
+             "external_write_scenarios missing: exports-warehouse"),
+            (["exports-warehouse"], ["exports-warehouse"], {"explicit_cases": []},
+             "explicit_cases must cover"),
+            (["exports-warehouse"], ["exports-warehouse"], {"explicit_cases": [["exports-warehouse"]]},
+             "explicit_cases must cover"),
+            (["exports-warehouse"], ["exports-warehouse"], None,
+             "explicit_cases must cover"),
+            (["exports-warehouse"], ["exports-warehouse"], ["exports-warehouse"],
+             "explicit_cases must cover"),
+            (["s1"], ["s1"], {"explicit_cases": ["exports-warehouse"]},
+             "required_scenarios missing base-branch scenarios: exports-warehouse"),
+        ):
+            with self.subTest(required=required, external=external, obligations=obligations):
+                node_ev = self.write_node_evidence(
+                    external_write=True, scenario="exports-warehouse",
+                    evidence_overrides={"required_scenarios": required, "external_write_scenarios": external},
+                )
+                with self.assertRaisesRegex(RuntimeError, f"NODE_QA_REQUIRED: {error}"):
+                    gate.verify_node_evidence(node_ev, SHA, {WAREHOUSE_EXPORT}, obligations=obligations)
+
+    def test_external_write_audit_validates_ordered_timings_for_each_pass_report(self):
+        scenario = "exports-warehouse"
+
+        def verify(change):
+            node_ev = self.write_node_evidence(external_write=True, scenario=scenario)
+            evidence = json.loads(node_ev.read_text(encoding="utf-8"))
+            worker_path = Path(evidence["worker_results"][0])
+            report = json.loads(worker_path.read_text(encoding="utf-8"))
+            phases = report["phase_timings"]
+            change(report, phases, {phase["name"]: phase for phase in phases})
+            worker_path.write_text(json.dumps(report), encoding="utf-8")
+            gate.verify_node_evidence(
+                node_ev, SHA, {WAREHOUSE_EXPORT}, obligations={"explicit_cases": [scenario]},
+            )
+
+        def insert_after_model(phases, by_name, name):
+            model = by_name["model"]
+            phases.insert(phases.index(model) + 1, {
+                "name": name, "scenario": scenario,
+                "started": model["finished"], "finished": by_name["fs-expected"]["started"],
+            })
+
+        def add_model_continuation(report, phases, by_name):
+            insert_after_model(phases, by_name, "model-new-month")
+            phases.extend([
+                {"name": "dw-reset", "scenario": None},
+                {"name": "dw-snapshot-post-failure", "scenario": "s1"},
+            ])
+
+        def add_third_model(report, phases, by_name):
+            insert_after_model(phases, by_name, "model-new-month")
+            by_name["fs-expected"]["name"] = "model-sidecar"
+
+        verify(add_model_continuation)
+        bad_timings = {
+            "report missing finished": lambda r, p, n: r.pop("finished"),
+            "report finished equals started": lambda r, p, n: r.update(finished=r["started"]),
+            "unassigned scenario": lambda r, p, n: n["dw-count-after"].update(scenario=None),
+            "other scenario": lambda r, p, n: n["dw-count-after"].update(scenario="s1"),
+            "model continuation alone": lambda r, p, n: n["model"].update(name="model-new-month"),
+            "no model": lambda r, p, n: p.remove(n["model"]),
+            "three model phases": add_third_model,
+            "empty model suffix": lambda r, p, n: insert_after_model(p, n, "model-"),
+            "missing finished": lambda r, p, n: n["cold"].pop("finished"),
+            "finished equals started": lambda r, p, n: n["cold"].update(finished=n["cold"]["started"]),
+            "finished before started": lambda r, p, n: n["cold"].update(finished=n["cold"]["started"] - 1),
+            "equal starts": lambda r, p, n: n["cold"].update(started=n["dw-count-after"]["started"]),
+            "list out of order": lambda r, p, n: p.reverse(),
+            "overlap": lambda r, p, n: n["cold"].update(started=n["dw-count-after"]["finished"] - 0.5),
+            "before report": lambda r, p, n: n["setup"].update(started=r["started"] - 1),
+            "after report": lambda r, p, n: n["dw-count-after-cold"].update(finished=r["finished"] + 1),
+            "invalid intermediate phase name": lambda r, p, n: n["fs-expected"].update(name=""),
+            "non-string phase name": lambda r, p, n: n["fs-expected"].update(name=1),
+        }
+        for name in ("dw-count-before", "dw-count-after", "dw-count-after-cold"):
+            bad_timings[f"missing {name}"] = lambda r, p, n, name=name: p.remove(n[name])
+        for name in ("dw-snapshot-post-failure", "dw-count-post-failure"):
+            bad_timings[name] = lambda r, p, n, name=name: n["oracle-1"].update(name=name)
+
+        def swap_audit_names(report, phases, by_name):
+            by_name["dw-count-before"]["name"] = "dw-count-after"
+            by_name["dw-count-after"]["name"] = "dw-count-before"
+
+        bad_timings["chronological but incorrect audit sequence"] = swap_audit_names
+        for field in ("started", "finished"):
+            for value in (float("nan"), float("inf"), True):
+                bad_timings[f"report {field}={value!r}"] = (
+                    lambda r, p, n, field=field, value=value: r.update({field: value})
+                )
+                bad_timings[f"phase {field}={value!r}"] = (
+                    lambda r, p, n, field=field, value=value: n["cold"].update({field: value})
+                )
+        bad_timings["cold exports false"] = lambda r, p, n: r["runs"][0].update(cold_exports_executed=False)
+        bad_timings["cold exports float"] = lambda r, p, n: r["runs"][0].update(cold_exports_executed=0.0)
+        for label, change in bad_timings.items():
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(RuntimeError, "NODE_QA_REQUIRED"):
+                    verify(change)
+
     def test_node_evidence_rejects_bad_roles_builds_models_thresholds_and_corruption(self):
         import_files = ["packages/loginom-runtime/client/lib/imports-warehouse-node.mjs"]
-        export_files = ["packages/loginom-runtime/client/lib/exports-warehouse-node.mjs"]
-        export_db_files = ["packages/loginom-runtime/client/lib/exports-database-node.mjs"]
+        export_files = [WAREHOUSE_EXPORT]
 
         def pass_row(scenario="dw-case-1", **extra):
             row = {
@@ -1631,6 +1839,11 @@ class MergeGateTest(unittest.TestCase):
             row.update(extra)
             return row
 
+        warehouse_pass = pass_row(
+            "exports-warehouse", external_write_audit="PASS", cold_exports_executed=0,
+            external_audit_source="automated",
+        )
+        warehouse_fail = dict(warehouse_pass, status="FAIL", failure_class="UI_TIMEOUT")
         bad_cases = (
             ("same_results_file", import_files, {"same_file": True}, "NODE_QA_REQUIRED"),
             ("copied_bytes", import_files, {"copy_bytes": True}, "NODE_QA_REQUIRED"),
@@ -1653,16 +1866,17 @@ class MergeGateTest(unittest.TestCase):
                 {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
                 {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
             ]}, "NODE_QA_REQUIRED"),
-            ("export_two_of_three_rejected", export_files, {"external_write": False, "worker_runs": [
-                pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated"),
-                pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated"),
-                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
-            ], "reviewer_runs": [pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="automated") for _ in range(3)]}, "NODE_QA_REQUIRED"),
-            ("export_database_handler_requires_3_of_3", export_db_files, {"external_write": False, "worker_runs": [
-                pass_row(), pass_row(),
-                {"scenario": "dw-case-1", "status": "FAIL", "model": "openai/gpt-6.1-terra/high", "failure_class": "UI_TIMEOUT"},
-            ]}, "NODE_QA_REQUIRED"),
-            ("export_database_cannot_narrow_external_write_scenarios", export_db_files, {"evidence_overrides": {"external_write_scenarios": ["other-case"]}}, "NODE_QA_REQUIRED"),
+            ("export_two_of_three_rejected", export_files, {
+                "external_write": True, "worker_runs": [warehouse_pass, warehouse_pass, warehouse_fail],
+            }, "external write node requires 3/3 PASS"),
+            ("explicit_external_write_without_path_match_requires_3_of_3", import_files, {
+                "external_write": True,
+                "worker_runs": [
+                    dict(warehouse_pass, scenario="dw-case-1"),
+                    dict(warehouse_pass, scenario="dw-case-1"),
+                    dict(warehouse_fail, scenario="dw-case-1"),
+                ],
+            }, "external write node requires 3/3 PASS"),
             ("known_external_scenario_enforced_on_shared_code_path", ["scripts/node-acceptance/run-check.py"], {
                 "external_write": False,
                 "evidence_overrides": {"required_scenarios": ["exports-warehouse"]},
@@ -1691,16 +1905,16 @@ class MergeGateTest(unittest.TestCase):
             ("missing_audit_phases_rejected", export_files, {"external_write": True, "worker_overrides": {"phase_timings": []}}, "NODE_QA_REQUIRED"),
             ("duplicate_report_bytes_within_role", import_files, {"evidence_overrides": {"duplicate_within_role": True}}, "NODE_QA_REQUIRED"),
             ("export_missing_audit_pass", export_files, {"external_write": True, "worker_runs": [
-                pass_row(external_write_audit="FAIL", cold_exports_executed=0, external_audit_source="automated") for _ in range(3)
+                dict(warehouse_pass, external_write_audit="FAIL") for _ in range(3)
             ]}, "NODE_QA_REQUIRED"),
             ("export_missing_automated_source", export_files, {"external_write": True, "worker_runs": [
-                pass_row(external_write_audit="PASS", cold_exports_executed=0) for _ in range(3)
+                pass_row("exports-warehouse", external_write_audit="PASS", cold_exports_executed=0) for _ in range(3)
             ]}, "NODE_QA_REQUIRED"),
             ("export_manual_audit_source_rejected", export_files, {"external_write": True, "worker_runs": [
-                pass_row(external_write_audit="PASS", cold_exports_executed=0, external_audit_source="manual") for _ in range(3)
+                dict(warehouse_pass, external_audit_source="manual") for _ in range(3)
             ]}, "NODE_QA_REQUIRED"),
             ("export_cold_reexecuted", export_files, {"external_write": True, "reviewer_runs": [
-                pass_row(external_write_audit="PASS", cold_exports_executed=1, external_audit_source="automated") for _ in range(3)
+                dict(warehouse_pass, cold_exports_executed=1) for _ in range(3)
             ]}, "NODE_QA_REQUIRED"),
             ("data_corruption_stops_immediately", import_files, {"worker_runs": [
                 pass_row(), pass_row(),
@@ -1717,8 +1931,9 @@ class MergeGateTest(unittest.TestCase):
         )
         for label, files, kwargs, err in bad_cases:
             with self.subTest(case=label):
-                ev = self.write_node_evidence(SHA, **kwargs)
-                command, calls = self.services(new_files=files)
+                cases = ["exports-warehouse"] if files == export_files else []
+                ev = self.write_node_evidence(SHA, scenario=cases[0] if cases else "dw-case-1", **kwargs)
+                command, calls = self.services(new_files=files, explicit_cases=cases)
                 code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
                 self.assertEqual(code, 1, f"{label}: {message}")
                 self.assertIn(err, message)
@@ -1747,8 +1962,8 @@ class MergeGateTest(unittest.TestCase):
             self.assertEqual(code, 0, message)
 
         with self.subTest(case="export_three_of_three_passes"):
-            ev = self.write_node_evidence(SHA, external_write=True)
-            command, _ = self.services(new_files=export_files)
+            ev = self.write_node_evidence(SHA, external_write=True, scenario="exports-warehouse")
+            command, _ = self.services(new_files=export_files, explicit_cases=["exports-warehouse"])
             code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
             self.assertEqual(code, 0, message)
 
