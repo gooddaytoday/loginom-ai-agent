@@ -77,7 +77,7 @@ test('resolves an indirect password once and rejects traversal and symlinks', t 
 });
 
 function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPrompt = false,
-  failReopen = false, retainPassword = false, empty = false, collectionStores = false } = {}) {
+  failReopen = false, ignoreDoneAt, empty = false, collectionStores = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const ref = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.workflow_ref;
@@ -92,7 +92,7 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
   const actions = new Map(), inputs = new Map(), records = [], journal = [], clicks = [], edits = [];
   const scenarioView = controller.FController;
   const collection = rows => ({ getRange: () => [...rows], getCount: () => rows.length });
-  let tick = Date.now(), chosen, seq = 0, hydrate, checkedPassword, mode = style;
+  let tick = Date.now(), chosen, seq = 0, doneAttempts = 0, hydrate, checkedPassword, mode = style;
   let store = collectionStores ? collection(records) : f.makeStore(records);
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
@@ -284,7 +284,7 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
       const options = key === 'CharacterSet' ? { choices: ['ASCII', 'UTF8', 'WIN1251'].map(v => [v, v]) }
         : { password: key === 'Password', readOnly: key === 'WithoutClient', onEdit: label };
       const host = editor(form, 'ped' + key + ';ValueControl', values, key, options);
-      if (key === 'Password') Object.defineProperty(cmp(host), 'readOnly', { get: () => values.LoginPrompt });
+      if (key === 'Password') Object.defineProperty(cmp(host), 'disabled', { get: () => values.LoginPrompt });
       if (key === 'DatabasePath') button(host, tid(host) + ';trg_picker', '', () => {
         const path = el(document.body, R, { $className: 'bg.wizards.connection.view.InterbasePathForm' }, '', 'x-window');
         const parsed = /^([^:/]+)(?:\/\d+)?:([\s\S]*)$/.exec(values.DatabasePath);
@@ -311,8 +311,9 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
       [['yes', 'Да', close], ['no', 'Нет']]));
     for (const [name, activate] of [['btnDone', false], ['btnExecute', true]]) {
       button(wizard, W + ';' + name, '', () => {
-        record.appliedPassword = values.Password;
-        const password = retainPassword || values.Password === passwordMask ? record.state.Password : values.Password;
+        if (name === 'btnDone' && ++doneAttempts === ignoreDoneAt) return;
+        if (values.LoginPrompt === false) record.appliedPassword = values.Password;
+        const password = values.LoginPrompt || values.Password === passwordMask ? record.state.Password : values.Password;
         record.state = {
           ...values, fldLabel: values.fldLabel || vendor,
           Password: password,
@@ -387,7 +388,8 @@ function warehouseFixture({ style = 'success', initialStatus = 0, initialLoginPr
       return {
         click, dblclick: click,
         fill: async text => {
-          assert.equal(cmp(node.parentElement).readOnly === true, false);
+          const field = cmp(node.parentElement);
+          assert.ok(!field.disabled && !field.readOnly);
           edits.push(tid(node));
           node.value = text;
         },
@@ -506,13 +508,23 @@ test('apply preserves an explicit port and cancel verifies the original settings
 
 test('clear_password confirms an update that enables the login prompt despite the password mask', async () => {
   const f = warehouseFixture();
-  const outcome = await f.run('update', { label: 'Example DW', settings: { login_prompt: true },
-    auth: { clear_password: true } });
+  const outcome = await f.run('update', { label: 'Example DW', auth: { clear_password: true },
+    settings: { login_prompt: true, label_mode: 'custom', title: 'Revised DW', login: 'requested',
+      comment: 'revised', character_set: 'WIN1251', system_tables: true, quote_names: false, clear_pool: true },
+    connection_dialog: { mode: 'remote', server: 'db.example.test/3052', database: '/data/revised.fdb' } });
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.auth.login_prompt, true);
   assert.equal(outcome.output.auth.password_masked, true);
-  assert.equal(f.base.appliedPassword, '');
   assert.equal(f.base.state.Password, '');
+  assert.equal(f.base.appliedPassword, '');
+  assert.deepEqual(outcome.output.settings, {
+    login_prompt: true, label_mode: 'custom', title: 'Revised DW', comment: 'revised',
+    connection_string: 'db.example.test/3052:/data/revised.fdb', character_set: 'WIN1251',
+    system_tables: true, quote_names: false, clear_pool: true, without_client: false,
+  });
+  assert.equal(f.base.state.Login, 'requested');
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 2);
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 3);
 });
 
 test('clear_password confirms an update with an already enabled login prompt despite the password mask', async () => {
@@ -521,9 +533,54 @@ test('clear_password confirms an update with an already enabled login prompt des
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.auth.login_prompt, true);
   assert.equal(outcome.output.auth.password_masked, true);
-  assert.equal(f.base.appliedPassword, '');
   assert.equal(f.base.state.Password, '');
+  assert.equal(f.base.appliedPassword, '');
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 2);
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 3);
 });
+
+test('clear_password applies the empty password before enabling the login prompt on create', async () => {
+  const f = warehouseFixture({ empty: true });
+  const outcome = await f.run('create', { settings: { login_prompt: true }, auth: { clear_password: true } });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.auth.login_prompt, true);
+  assert.equal(outcome.output.auth.password_masked, true);
+  assert.equal(f.records[0].appliedPassword, '');
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 2);
+});
+
+for (const action of ['test', 'cancel']) {
+  test('clear_password in ' + action + ' closes the trial without applying it', async () => {
+    const f = warehouseFixture();
+    const outcome = await f.run(action, { label: 'Example DW', settings: { login_prompt: true },
+      auth: { clear_password: true } });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(f.base.state.LoginPrompt, false);
+    assert.equal(f.base.state.Password, 'fixture-stored');
+    assert.equal(f.clicks.some(tid => tid.endsWith(';btnDone')), false);
+  });
+}
+
+for (const [stage, options, openCount, doneCount] of [
+  ['the first Done', { ignoreDoneAt: 1 }, 1, 1],
+  ['reopening before the second step', { failReopen: true }, 2, 1],
+  ['the second Done', { ignoreDoneAt: 2 }, 2, 2],
+]) {
+  test('clear_password returns AMBIGUOUS when ' + stage + ' times out', async () => {
+    const f = warehouseFixture(options);
+    const outcome = await f.run('update', { label: 'Example DW', settings: { login_prompt: true, comment: 'revised' },
+      auth: { clear_password: true } });
+    assert.equal(outcome.status, 'AMBIGUOUS');
+    assert.equal(outcome.error.code, 'WAREHOUSE_UNCONFIRMED');
+    assert.equal(outcome.effect_possible, true);
+    assert.equal(outcome.cleanup_complete, true);
+    assert.equal(f.base.state.LoginPrompt, false);
+    assert.equal(f.base.state.Password, options.ignoreDoneAt === 1 ? 'fixture-stored' : '');
+    assert.equal(f.base.state.fldDescription, options.ignoreDoneAt === 1 ? '' : 'revised');
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, doneCount);
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, openCount);
+  });
+}
 
 test('rejects clear_password before opening Studio when the request cannot confirm the login prompt', async () => {
   const f = warehouseFixture({ initialStatus: 1 });
@@ -542,7 +599,7 @@ test('rejects clear_password before opening Studio when the request cannot confi
 });
 
 test('refuses clear_password on a card with the login prompt disabled before editing or applying', async () => {
-  const retained = warehouseFixture({ retainPassword: true });
+  const retained = warehouseFixture();
   const rejected = await retained.run('update', { label: 'Example DW', auth: { clear_password: true },
     settings: { comment: 'must not edit' } });
   assert.equal(rejected.status, 'NOT_APPLIED');
