@@ -64,7 +64,13 @@ function warehouseFixture(options) {
   page.evaluateHandle = async expression => {
     const dispatch = runInNewContext(expression, f.globals);
     return {
-      evaluate: async (fn, arg) => structuredClone(await fn(dispatch, structuredClone(arg))),
+      async evaluate(fn, arg) {
+        try {
+          return structuredClone(await fn(dispatch, structuredClone(arg)));
+        } catch (error) {
+          throw new Error('jsHandle.evaluate: ' + String(error), {cause: error});
+        }
+      },
       dispose: async () => {},
     };
   };
@@ -404,9 +410,10 @@ function replaceReferenceFixture(initialCompatibility) {
   f.page.mouse.move = async (x, y) => {
     mousePoint = {x, y};
     if (f.graph.isMouseDown) {
-      const atSource = x === fromPoint.x && y === fromPoint.y;
+      const {x: left, y: top, width, height} = target.portDrawing.rect;
+      const atTarget = x >= left && x < left + width && y >= top && y < top + height;
       f.graph.connectionHandler = {first: fromPoint, previous: {cell: added.port.FCell},
-        marker: {validState: atSource ? null : {cell: targetCell}}};
+        marker: {validState: atTarget ? {cell: targetCell} : null}};
     }
   };
   f.page.mouse.down = async () => {
@@ -444,6 +451,38 @@ test('holds the mouse while compatibility is pending and replaces only the reque
   assert.deepEqual(f.links.map(edge => edge.FGuid), ['neighbor-link', 'new-link']);
   assert.deepEqual(actions, ['close', 'confirm-close']);
   assert.equal(section.collapsed, true);
+});
+
+test('follows a moving input port during validation and drops only after approval', async () => {
+  const {f, target, neighbor, drops, setCompatibility} = replaceReferenceFixture();
+  const {x, y, width, height} = target.portDrawing.rect;
+  const heldMoves = [];
+  const move = f.page.mouse.move;
+  f.page.mouse.move = async (x, y, options) => {
+    if (f.graph.isMouseDown) heldMoves.push({x, y, steps: options?.steps});
+    await move(x, y);
+  };
+  let polls = 0;
+  f.page.waitForTimeout = async () => {
+    if (!f.graph.isMouseDown) return;
+    if (++polls === 1) {
+      target.portDrawing.rect = {x: x + 30, y, width: width * 2, height};
+      f.graph.connectionHandler.marker.validState = null;
+    } else {
+      setCompatibility(true);
+    }
+  };
+
+  const result = await f.run('replace_reference', {target_node_id: target.node.FGuid, connection_id: cardId});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(heldMoves, [
+    {x: x + width / 2, y: y + height / 2, steps: 16},
+    {x: x + 30 + width, y: y + height / 2, steps: 1},
+  ]);
+  assert.deepEqual(drops, [{atTarget: true, compatible: true}]);
+  assert.equal(result.output.new_reference_node_id, 'new-ref');
+  assert.equal(f.links[0], neighbor);
+  assert.deepEqual(f.links.map(edge => edge.FGuid), ['neighbor-link', 'new-link']);
 });
 
 test('cancels the drag without creating a link when Studio rejects compatibility', async () => {
