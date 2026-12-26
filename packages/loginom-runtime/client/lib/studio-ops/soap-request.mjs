@@ -160,7 +160,12 @@ async function runSoapRequest(page, task, runtime, poll, _evaluate, wizard, grap
 
   try {
     let before = await observed();
-    if (['inspect', 'output', 'read'].includes(action)) return finish(before);
+    if (['inspect', 'output', 'read'].includes(action)) {
+      if (action !== 'read' && before.page !== 'graph') {
+        throw {failure:action === 'inspect' ? 'SOAP_INSPECTOR_REQUIRED' : 'SOAP_OUTPUT_PREVIEW_REQUIRED'};
+      }
+      return finish(before);
+    }
     if (action === 'open') {
       await click('open');
       return finish(await wait('read', result => result.page !== 'graph'));
@@ -327,8 +332,8 @@ function soapGraph(rt, {task, step}, session, inspectorPanel, inspectorRecords) 
   const control = name => rt.inside(form, prefix + ';ModelForm;' + name);
   const selection = graph.getSelectionCells();
   const selected = selection.length === 1 && selection[0] === node.FCell;
-  const panel = selected ? inspectorPanel(rt, {control, model}) : null;
-  const inspected = panel && inspectorRecords(panel, node);
+  const panel = selected || action === 'inspect' ? inspectorPanel(rt, {control, model}) : null;
+  const inspected = selected && panel?.open ? inspectorRecords(panel, node) : null;
   const rows = inspected?.root.childNodes ?? [];
   const labels = new Set(rows.map(row => row.data?.text));
   const headers = 'Настройки пользовательских заголовков';
@@ -351,6 +356,7 @@ function soapGraph(rt, {task, step}, session, inspectorPanel, inspectorRecords) 
   }
   if (action === 'inspect') {
     rt.need(!rt.classifyOverlays({prep}).hasBlockingOverlay, 'SOAP inspector overlay');
+    if (!selected && panel?.open) rt.need(soapNode && panel.owner.FModelNode === node.data, 'SOAP node type');
     if (!rows.length) return {failure:'SOAP_INSPECTOR_REQUIRED'};
   }
   rt.need(soapNode, 'SOAP node type');

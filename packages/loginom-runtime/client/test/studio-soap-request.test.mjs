@@ -149,6 +149,18 @@ test('refuses to cancel a visible SOAP wizard owned by another node', async () =
   assert.ok(f.wizard.isConnected);
 });
 
+for (const [command, code] of [
+  [{action:'output', port_index:2}, 'SOAP_OUTPUT_PREVIEW_REQUIRED'],
+  [{action:'inspect'}, 'SOAP_INSPECTOR_REQUIRED'],
+]) {
+  test(`rejects ${command.action} while the SOAP settings wizard is open`, async () => {
+    const f = wizardFixture('RequestMethodWizard');
+    const result = await run(f, command);
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, code);
+  });
+}
+
 test('blocks navigation under a wizard overlay, mask message, foreign dialog or menu', async () => {
   const f = wizardFixture('RequestMethodWizard');
   f.wizard.classList.add('bg-mask-message');
@@ -427,7 +439,7 @@ function graphFixture(label = 'SOAP-запрос') {
     FmxGraph:{container:canvas, getSelectionCells:() => [node.FCell],
       view:{getState:cell => ({shape:{node:drawings.get(cell)}})}},
   };
-  return {...f, node, model, ports};
+  return {...f, node, model, ports, drawings};
 }
 
 function inspectorFixture(labels, label = 'SOAP-запрос') {
@@ -489,6 +501,19 @@ test('requires an inspector for a renamed SOAP node and rejects a foreign inspec
   const foreign = await run(inspectorFixture(['Other property', ...soapPropertyLabels.slice(1)], 'Чужой узел'), command);
   assert.equal(foreign.status, 'NOT_APPLIED');
   assert.equal(foreign.error.code, 'SOAP_REQUEST_PREFLIGHT');
+});
+
+test('rejects the selected calculator inspector when inspecting a renamed SOAP node by ID', async () => {
+  const f = inspectorFixture(['Other property'], 'Калькулятор');
+  f.node.FGuid = 'calculator-1';
+  const soap = {FGuid:ids.node_id, data:{}, FCell:{}};
+  const diagram = f.model.FDiagram;
+  diagram.FNodes.FCollection.push(soap);
+  f.drawings.set(soap.FCell, f.addElement(diagram.FmxGraph.container, 'g', {tid:'p;Graph;Пользовательская метка'}));
+
+  const result = await run(f, {action:'inspect'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'SOAP_REQUEST_PREFLIGHT');
 });
 
 test('rejects a SOAP inspector with the expected row count but missing SOAP properties', async () => {
