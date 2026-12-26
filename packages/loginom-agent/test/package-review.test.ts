@@ -395,7 +395,7 @@ describe("package review and workflow refactor skills", () => {
     expect(validateReviewFindings(offer!)).toBeUndefined()
     // The names used to be ordinary findings, one for each node.
     expect(skill).not.toMatch(/`readability` —[^\n]*Узел14/)
-    expect(skill).toMatch(/только это предложение[^\n]*«Замечаний нет»/)
+    expect(skill).toMatch(/только предложения `tidy-scheme` и `group-blocks`[^\n]*«Замечаний нет»/)
     expect(skill).toMatch(/ровно из `stats\.genericNamedNodeGuids`/)
     expect(lines[0]).toMatch(/`evidence` — полный список «было → станет»/)
     // The rules that the report tool and Loginom hold a name to: a review task cannot open the naming reference.
@@ -404,21 +404,37 @@ describe("package review and workflow refactor skills", () => {
     expect(skill).toMatch(/Узел без `settings` пропусти/)
   })
 
+  test("a review offers logical blocks as the finding that the report tool accepts", async () => {
+    const skill = await read("package-review")
+    const line = skill.split("\n").find((line) => line.includes(`\`id: "${groupBlocksFindingId}"\``))!
+    const { label, description, ...told } = Object.fromEntries(
+      [...line.matchAll(/`(\w+): "([^"]+)"`/g)].map(([, name, value]) => [name, value]),
+    )
+    const evidence = /подписи прежние: «([^»]+)»/.exec(line)![1]!
+    const nodes = evidence.split(" ← ")[1]!.split(", ").map((label, index) => ({ label, guid: `guid-${index}`, module: "Модуль1" }))
+    const offer = readPackageReviewReport({
+      ...report,
+      findings: [{ ...told, evidence, nodes, approaches: [{ id: "blocks", label, description }] }],
+    })
+    expect(offer?.findings).toMatchObject([{ id: groupBlocksFindingId, title: "Собрать шаги в блоки" }])
+    expect(validateReviewFindings(offer!)).toBeUndefined()
+  })
+
   test("a review needs no file that its own tools cannot open", async () => {
     // 25.12.2026, end-to-end runs: a review task has no tool that reads a skill's reference.
     expect(permits("package-review", "read")).toBe(false)
     expect(await read("package-review")).not.toContain("](references/")
   })
 
-  test("nodes are named last, nothing is run for it, and the result adds up", async () => {
+  test("nodes are named after the other edits, nothing is run for it, and the result adds up", async () => {
     const skill = await read("workflow-refactor")
-    const step = skill.slice(skill.indexOf(`Пункт \`${tidySchemeFindingId}\``), skill.indexOf(`через \`${packageFixReportTool}\``))
+    const step = skill.slice(skill.indexOf(`Пункт \`${tidySchemeFindingId}\``), skill.indexOf(`Пункт \`${groupBlocksFindingId}\``))
     const order = ["копия сохранена", "ничего не выполняй", "Переименуй", "Сохрани копию"].map((word) => step.indexOf(word))
     expect(order).not.toContain(-1)
     expect(order).toEqual(order.toSorted((a, b) => a - b))
     // A run takes everything before the node: a REST request, a database query or a script would go out for a caption.
     expect(step).not.toContain("execute")
-    expect(skill).toMatch(/только `tidy-scheme`[^\n]*сразу к шагу 6/)
+    expect(skill).toMatch(/только порядок в схеме \(`tidy-scheme`, `group-blocks`\)[^\n]*сразу к шагу 6/)
     expect(step).toMatch(/`parameters: \{\}`[^\n]*`finish: "done"`/)
     expect(step).toMatch(/внутри Подмодели — раньше самой Подмодели/)
     expect(step).toMatch(/только если его подпись та же, что в пункте/)
@@ -429,7 +445,7 @@ describe("package review and workflow refactor skills", () => {
     expect(step).toMatch(/`fixed`[^\n]*14 узлов получили понятные названия\. Ради них расчёт не запускал, формулы и связи не менял\./)
     expect(step).toMatch(/12 из 14 узлов получили понятные названия, «Узел14» и «Фильтр 3» остались прежними/)
     expect(step).toMatch(/`unchecked` — только если работа оборвалась[^\n]*9 узлов из 14/)
-    expect(skill).toMatch(/«Исправил N из M[^\n]*`tidy-scheme` в N и M не входит[^\n]*расчёт не запускал/)
+    expect(skill).toMatch(/«Исправил N из M[^\n]*`tidy-scheme` и `group-blocks` в N и M не входят[^\n]*запускал ли ты расчёт/)
   })
 
   test("the naming reference is short and keeps its own rules", async () => {
@@ -474,6 +490,7 @@ describe("package review and workflow refactor access", () => {
       "loginom_dock_node_apply",
       "loginom_dock_action_run",
       "loginom_dock_node_delete",
+      "loginom_dock_node_group",
       "loginom_file_admit",
       "loginom_browser_click",
       "dashboard_draft",
@@ -491,6 +508,7 @@ describe("package review and workflow refactor access", () => {
       "loginom_dock_node_apply",
       "loginom_dock_action_run",
       "loginom_dock_node_delete",
+      "loginom_dock_node_group",
     ])
       expect(permits("workflow-refactor", tool)).toBe(true)
 
