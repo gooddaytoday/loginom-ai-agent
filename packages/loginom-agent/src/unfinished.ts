@@ -14,6 +14,7 @@ type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][
 export const unfinishedSource = "loginom.unfinished"
 export const calledOffSource = "loginom.called-off"
 export const fixReportSource = "loginom.fix-report"
+export const fixStartSource = "loginom.fix-start"
 const mostRounds = 10
 
 /** Whether the agent has a reason to end the turn: a refusal, a failure, or a card that waits for the person. */
@@ -230,6 +231,36 @@ export function fixReportOwed(messages: Messages) {
       !planningCall(call.name, call.state.input),
   )
 }
+
+/**
+ * Whether a fix from the review card ends before it began. Its tools come only with the skill, and a model that does not
+ * activate it finds none, says «Исправил 0 из 3» and stops. A question, a missing connection and planning end it rightly.
+ */
+export function fixNotBegun(messages: Messages) {
+  const answers = messages.flatMap((message) => (message.type === "assistant" ? [message] : []))
+  const said = (answers.at(-1)?.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
+  const calls = callsOf(messages)
+  return (
+    messages.filter((message) => message.type === "synthetic" && message.metadata?.source === fixStartSource).length < 2 &&
+    answers.length > 0 &&
+    answers.at(-1)?.agent !== planner &&
+    !said.trimEnd().endsWith("?") &&
+    !calls.some(awaitsConnection) &&
+    !calls.some(
+      (call) =>
+        call.name.startsWith("loginom_") &&
+        call.name !== packageFixReportTool &&
+        call.state.status !== "streaming" &&
+        !planningCall(call.name, call.state.input),
+    )
+  )
+}
+
+export const fixStartReminder = (titles: readonly string[]) => `<system-reminder>
+Исправление не начато: в копии ничего не сделано, а человек выбрал в карточке ${titles.map((title) => `«${title}»`).join(", ")}.
+
+Начни прямо сейчас. Инструменты правки появляются только после навыка: вызови skill с id "workflow-refactor", затем открой рабочую копию через loginom_dock_prepare и сделай каждый пункт по навыку. Начать не даёт сам Loginom — покажи его отказ.
+</system-reminder>`
 
 export const fixReportReminder = `<system-reminder>
 Исправление закончено без отчёта: на карточке не видно, что вышло с каждым замечанием. Вызови ${packageFixReportTool} прямо сейчас, по одному пункту на каждое. К чему не приступал, сделай сейчас, а сделанное проверь. Не вышло — unchecked или failed с шагом, в котором Loginom отказал.

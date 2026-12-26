@@ -461,8 +461,13 @@ describe("a fix that ends", () => {
     ["before its open steps goes on with them first", [todos("in_progress"), refusedName, apply("a"), { text: "Черновик." }, apply("b"),
       todos("completed"), { text: "Готово." }, report(fixed("b"), failed), { text: "Готово." }],
       { applied: 2, reminders: ["loginom.unfinished", asked] }],
-    ["without having worked in Loginom is left alone", [{ text: "Какой порог взять?" }, apply("never")],
+    ["with a question before any work is left alone", [{ text: "Какой порог взять?" }, apply("never")],
       { applied: 0, reminders: [] }],
+    // Seen with a small model: it never activated the skill, found no tools, said «Исправил 0 из 3» and stopped.
+    ["before it began is started, and no more than twice", [{ text: "Исправил 0 из 2." }, { text: "Инструментов нет." },
+      { text: "Инструментов нет." }, apply("never")], { applied: 0, reminders: ["loginom.fix-start", "loginom.fix-start"] }],
+    ["before it began goes on after the reminder", [{ text: "Исправил 0 из 2." }, skill(), refusedName, apply("a"),
+      report(fixed("a"), failed), { text: "Готово." }], { applied: 1, reminders: ["loginom.fix-start"], reported: ["completed"] }],
   ] as [string, Step[], { applied: number; reminders: string[]; reported?: ("completed" | "error")[] }][])
     it.live(
       name,

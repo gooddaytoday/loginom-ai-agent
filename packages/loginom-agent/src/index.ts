@@ -122,7 +122,7 @@ export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
   calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  openReport, unfinishedReminder, unfinishedSource, unfinishedSteps,
+  fixNotBegun, fixStartReminder, fixStartSource, openReport, unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -413,6 +413,12 @@ export default (
       const plan = (await turn(sessionID)).fixPlan
       return plan?.selected.length && permits(await profile(sessionID), packageFixReportTool) ? plan : undefined
     }
+    const startReminder = async (sessionID: string) => {
+      const plan = (await turn(sessionID)).fixPlan
+      return plan?.selected.length
+        ? { text: fixStartReminder(plan.selected.map((item) => item.title)), metadata: { source: fixStartSource } }
+        : undefined
+    }
     // A dashboard session sees none of its Location's MCP servers: no tools, resources or prompts (0.4 `allowsMcp`).
     await ctx.mcp.transform((editor) => {
       if (dashboard()) editor.list().forEach(([name]) => editor.remove(name))
@@ -556,7 +562,9 @@ export default (
           ? { text: calledOffReminder(calledOff), metadata: { source: calledOffSource } }
           : fixReportOwed(messages) && (await fixToReport(event.sessionID))
             ? { text: fixReportReminder, metadata: { source: fixReportSource } }
-            : undefined
+            : fixNotBegun(messages)
+              ? await startReminder(event.sessionID)
+              : undefined
         if (reminder) await ctx.session.synthetic({ sessionID: event.sessionID, ...reminder })
         return
       }
