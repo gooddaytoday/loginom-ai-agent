@@ -2,6 +2,8 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
   const p = task.parameters;
   const { action, scope } = p;
   const patch = p.settings ?? {};
+  const clearPassword = p.auth?.clear_password === true;
+  const commitClear = clearPassword && (action === 'create' || action === 'update');
   const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const fail = code => { throw Error(code); };
   let handle, target, card, output, failure, dialogState, tested;
@@ -41,11 +43,12 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
     await ready('module');
   };
   const open = async () => {
+    const priorPending = pending;
     if ((await current()).status === 'on' && !p.allow_deactivate) fail('WAREHOUSE_ACTIVE_DEACTIVATE_REQUIRED');
     await select();
     const row = await current();
     // Opening an active card can deactivate it even when the warning was previously disabled.
-    await gesture('listConfig', 'click', undefined, 'config', () => { pending = row.status === 'on'; });
+    await gesture('listConfig', 'click', undefined, 'config', () => { pending = priorPending || row.status === 'on'; });
     const stage = await wait(async () => await where() === 'wizard' ? 'wizard'
       : await selector('deactivateNo') ? 'warning' : null);
     if (stage === 'warning') {
@@ -54,9 +57,9 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
       pending = true;
     }
     await ready('wizard');
-    if (pending) {
+    if (row.status === 'on' || stage === 'warning') {
       deactivated = changed = true;
-      pending = false;
+      pending = priorPending;
     }
     // Loginom hydrates both credential fields after the initial empty render.
     await wait(() => send('credentialFields'));
@@ -143,7 +146,6 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
   };
 
   const configure = async before => {
-    const clearPassword = p.auth?.clear_password === true;
     if (clearPassword && (patch.login_prompt ?? before.settings.login_prompt) !== true) {
       fail('WAREHOUSE_PASSWORD_CLEAR_REQUIRES_LOGIN_PROMPT');
     }
@@ -172,7 +174,7 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
       await wait(() => send('passwordEquals', password));
       secretApplied = secrets.password !== undefined;
     }
-    if (clearPassword) await set('login_prompt', true, 'check');
+    if (clearPassword && !commitClear) await set('login_prompt', true, 'check');
     return autoTitle();
   };
 
@@ -230,6 +232,17 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
     changed = true;
   };
 
+  const submit = async command => {
+    await gesture(command, 'click', undefined, command, () => {
+      pending = true;
+      if (commitClear) changed = true;
+    });
+    await wait(async () => {
+      if (await selector('activationOK')) await gesture('activationOK');
+      return await where() === 'list' && await send('quiet');
+    });
+  };
+
   try {
     handle = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${guid},${safeAddress},${JSON.stringify(spec)})`);
     await ready('scenario');
@@ -277,29 +290,33 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
       if (action === 'test' || verifiedConnect) tested = await runTest();
       if (verifiedConnect && !tested.test_passed) failure ??= 'WAREHOUSE_CONNECT_TEST_FAILED';
       if (!failure && (action === 'connect' || (['create', 'update'].includes(action) && !blankCreate))) {
-        const command = action === 'connect' ? 'execute' : 'done';
-        await gesture(command, 'click', undefined, command, () => { pending = true; });
-        await wait(async () => {
-          if (await selector('activationOK')) await gesture('activationOK');
-          return await where() === 'list' && await send('quiet');
-        });
+        await submit(action === 'connect' ? 'execute' : 'done');
         card = await current();
-        pending = false;
+        if (!commitClear) pending = false;
         changed = true;
         if (action === 'connect') {
           if (!(verifiedConnect ? card.status === 'on' : ['on', 'error'].includes(card.status))) fail('WAREHOUSE_UNCONFIRMED');
           output = { live_verified: verifiedConnect };
         } else {
+          const expected = { ...trial.settings };
+          if (commitClear) {
+            // Studio skips the disabled password field when the prompt is enabled at Done.
+            const mid = await open();
+            if (mid.settings.login_prompt !== false) fail('WAREHOUSE_UNCONFIRMED');
+            await set('login_prompt', true, 'check');
+            await submit('done');
+            expected.login_prompt = true;
+          }
           const persisted = await open();
           await close();
-          const expected = { ...trial.settings };
+          card = await current();
           // The list retains an empty title; the wizard displays the provider name on reopen.
           if (expected.label_mode === 'custom' && expected.title === '' && card.label === '') expected.title = spec.vendor;
           if (!expected.connection_string.trim() && card.path === '') expected.connection_string = '';
-          const clearUnconfirmed = p.auth?.clear_password &&
-            (persisted.settings.login_prompt !== true || !persisted.passwordMasked);
+          const clearUnconfirmed = commitClear && !persisted.passwordMasked;
           if (!equal(persisted.settings, expected) || persisted.login !== trial.login || card.path !== expected.connection_string ||
               clearUnconfirmed) fail('WAREHOUSE_UNCONFIRMED');
+          pending = false;
           output = { settings: persisted.settings, snapshot: persisted };
         }
       } else {
