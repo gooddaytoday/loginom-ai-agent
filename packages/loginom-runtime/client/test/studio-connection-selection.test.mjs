@@ -41,7 +41,7 @@ const fields = ['Везде', 'Группа', 'Метка', 'Путь подкл
 
 function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false, noButton = true,
   foreignModal = false, changesOnCancel = false, groupMenuOnBackground = false, incompleteForm = false,
-  inputsBranch = 'expandable', delayedInspector = false } = {}) {
+  inputsBranch = 'expandable', inputsTitle = 'Входные порты', delayedInspector = false, extraColumnItems = false } = {}) {
   const f = createStudioFixture();
   const { globals, document, workflow, pkg, controller, components, workspaceContext } = f;
   const body = document.body, model = controller.FController;
@@ -112,12 +112,18 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   view.Items.cntDescription = { el: el(inspector), getCollapsed: () => !openInspector };
   inspector.style.display = 'none';
   const propTree = add(inspector, base + ';PropertyInspector;trpInspector');
-  const branchNode = add(propTree, 'inspector-inputs');
+  const branchNode = add(propTree, 'inspector-inputs', inputsTitle);
+  const variablesNode = add(branchNode, 'inspector-variables', 'Управляющие переменные');
   const detailNode = add(propTree, 'inspector-detail', 'Подключение');
   let expanded = true;
   const propRoot = {};
-  const branch = { parentNode: propRoot, data: { text: 'Входы' }, isLeaf: () => inputsBranch === 'leaf', isExpanded: () => expanded,
-    expand: () => { expanded = true; }, collapse: () => { expanded = false; } };
+  const setExpanded = value => {
+    expanded = value;
+    variablesNode.style.display = value ? '' : 'none';
+  };
+  const branch = { parentNode: propRoot, data: { text: inputsTitle }, isLeaf: () => inputsBranch === 'leaf', isExpanded: () => expanded,
+    expand: () => setExpanded(true), collapse: () => setExpanded(false) };
+  const variables = { parentNode: branch, data: { text: variablesNode.textContent }, isLeaf: () => false, isExpanded: () => false };
   const detail = { parentNode: propRoot, data: { text: 'Подключение' }, isLeaf: () => true };
   let inspectorFrame = 'ready';
   const inspectorUpdates = [];
@@ -134,17 +140,25 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
     visitor(propRoot);
     if (inspectorFrame === 'stub' || inspectorFrame === 'empty') return;
     visitor(detail);
-    if (inspectorFrame === 'ready' && inputsBranch !== 'absent') visitor(branch);
+    if (inspectorFrame === 'ready' && inputsBranch !== 'absent') {
+      visitor(branch);
+      if (!branch.isLeaf()) visitor(variables);
+    }
   };
   Object.assign(cmp(propTree), { getStore: () => ({ getRoot: () => propRoot }),
     getNode: record => record === branch ? branchNode : detailNode, getRecord: node => node === branchNode ? branch : detail });
-  actions.set(branchNode, () => { expanded = !expanded; });
+  actions.set(branchNode, () => setExpanded(!expanded));
 
   let transient;
-  const close = () => { transient?.remove(); transient = null; };
+  const close = () => {
+    if (transient?.matches('.bg-buttonmenu-form.x-layer')) {
+      for (const node of [transient, ...transient.querySelectorAll('[data-tid],input')]) node.style.display = 'none';
+    } else transient?.remove();
+    transient = null;
+  };
   const openMenu = (items, tid = 'mn') => {
     close();
-    transient = add(body, tid, '', null, { className: 'x-menu' });
+    transient = add(body, tid, '', null, { className: 'x-menu', ext: { ownerCt: null } });
     cmp(transient).items = { items: items.map(item => {
       const [id, caption = id] = Array.isArray(item) ? item : [item];
       return cmp(add(transient, tid + ';' + id, caption, null, { className: 'x-menu-item' }));
@@ -214,16 +228,30 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
   let columnMenu, sortMenu;
   const titleHeader = base + ';cntTile;ListView;headercontainer;title';
   const header = add(listDom, titleHeader, 'Метка');
+  const column = { dataIndex: 'Title', getOwnerHeaderCt: () => ({ getMenu: () => columnMenu }) };
   const trigger = add(header, titleHeader + ';HeaderTrg', '', () => {
     columnMenu = openMenu([
-      'ascItem', 'descItem', 'clearItem', 'Показать по группам', 'Группировать по этому полю', 'Фильтр', 'Поиск',
-      ['columnItem', 'Столбцы'], ['extraItem', 'Дополнительный пункт'], ['example.invalid/private', 'example.invalid/private'],
+      ['ascItem', 'Сортировать по возрастанию'], ['descItem', 'Сортировать по убыванию'],
+      ['clearItem', 'Сбросить сортировку'], ['columnItemSeparator', ''], ['columnItem', 'Столбцы'], ['mn.sep', ''],
+      ['groupMenuItem', 'Группировать по этому полю'], ['groupToggleMenuItem', 'Отображать по группам'],
+      ['mn.sep-1', ''], ['mn.sep-2', ''],
+      ...(extraColumnItems ? [['extraItem', 'Дополнительный пункт'], ['example.invalid/private', 'example.invalid/private']] : []),
     ], titleHeader + ';mn');
-    columnMenu.items.items[2].disabled = true;
-    columnMenu.items.items[3].disabled = true;
+    Object.assign(columnMenu, { ownerCmp: column, activeHeader: column, getRefOwner: () => column });
+    const items = columnMenu.items.items;
+    items[2].disabled = true;
+    items[7].disabled = true;
+    items[7].checked = false;
+    for (const [index, kind, caption] of [[9, 'filter', 'Фильтровать'], [11, 'search', 'Найти']]) {
+      const suffix = kind === 'filter' ? '' : '-1';
+      const panel = add(transient, base + ';GridMenuItemController' + suffix, caption,
+        null, { className: 'x-panel bg-buttonmenu-form', ext: { itemId: 'bg-' + kind + '-menu' } });
+      items.splice(index, 0, cmp(panel));
+    }
   });
   trigger.style.display = 'none';
-  list.getColumns = () => [{ dataIndex: 'Title', triggerEl: el(trigger), getOwnerHeaderCt: () => ({ getMenu: () => columnMenu }) }];
+  column.triggerEl = el(trigger);
+  list.getColumns = () => [column];
   const controls = {
     btnMedium: () => { cmp(toolbar.btnTable).pressed = false; },
     btnTable: () => { cmp(toolbar.btnTable).pressed = true; },
@@ -255,33 +283,57 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
     get: () => picked.some(row => row.data.ConnectionStatus === 1),
   });
   Object.assign(cmp(toolbar.btnSortConnections), {
-    getMenu: () => sortMenu, showMenu: () => { sortMenu = openMenu(['mn.i'], base + ';tbrActions;btnSortConnections;mn'); },
+    getMenu: () => sortMenu,
+    showMenu() {
+      sortMenu = openMenu([['mn.i', 'Сброс сортировки']], base + ';tbrActions;btnSortConnections;mn');
+      Object.assign(sortMenu, { ownerCmp: this, getRefOwner: () => this });
+      sortMenu.items.items[0].itemId = '';
+    },
   });
   const form = kind => {
     close();
     const search = kind === 'search', formTid = base + ';GridMenuItemController-' + (search ? 2 : 3);
-    transient = add(body, 'form-menu', '', null, { className: 'x-menu' });
-    const panel = add(transient, incompleteForm || !search ? formTid : null, '', null, { attrs: { role: 'menu' } });
-    const escape = key => { assert.equal(key, 'Escape'); events.push('Escape'); close(); };
-    keys.set(transient, escape);
-    keys.set(panel, escape);
-    if (incompleteForm) return;
+    const panel = transient = add(body, formTid, '', null, {
+      className: 'x-panel bg-buttonmenu-form x-layer', ext: { ownerCt: null, itemId: 'bg-' + kind + '-menu' },
+    });
+    const keyForControl = (node, name) => key => {
+      assert.equal(document.activeElement, node);
+      if (key === 'Escape') {
+        events.push('Escape:' + kind + ':' + name);
+        close();
+        document.activeElement = rows.get(picked[0]) ?? listDom;
+      } else assert.ok(search && name === 'fldInput' && ['ArrowUp', 'ArrowDown'].includes(key));
+    };
     let scope = search ? fields[0] : fields[1], raw = search ? drafts : '', checked = false;
-    const input = add(panel, formTid + ';fldInput');
-    const apply = add(panel, formTid + ';btnApply', search ? 'Найти' : 'Фильтровать');
-    apply.disabled = true;
-    const setRawValue = value => { raw = value; if (search) drafts = value; };
-    Object.assign(cmp(input), { inputEl: el(input), getRawValue: () => raw, setRawValue });
-    const sync = () => { input.disabled = !search && !checked; };
-    if (!search) add(panel, formTid + ';chkItem', '', () => { checked = !checked; sync(); }, { ext: { getValue: () => checked } });
-    add(panel, formTid + ';cbxColumns', '', null, { ext: { getRawValue: () => scope,
+    const combo = add(panel, formTid + ';cbxColumns', '', null, { ext: { getRawValue: () => scope,
       getStore: () => ({ getRange: () => (search ? fields : fields.slice(1)).map(DisplayText => ({ data: { DisplayText } })) }),
       select: option => { scope = option.data.DisplayText; if (!search) { checked = false; raw = ''; sync(); } } } });
-    keys.set(input, key => {
-      if (key === 'Escape') escape(key);
-      else assert.ok(['ArrowUp', 'ArrowDown'].includes(key));
-    });
-    document.activeElement = input;
+    const columnInput = add(combo, null, '', null, { tag: 'input', attrs: { role: 'combobox' } });
+    cmp(combo).inputEl = el(columnInput);
+    keys.set(columnInput, keyForControl(columnInput, 'cbxColumns'));
+    document.activeElement = columnInput;
+    if (incompleteForm) return;
+    const valueFields = add(panel, formTid + ';cntValueFields');
+    const field = add(valueFields, formTid + ';fldInput');
+    const input = add(field, null, '', null, { tag: 'input', attrs: { role: 'textbox' } });
+    const setRawValue = value => { raw = value; if (search) drafts = value; };
+    Object.assign(cmp(field), { inputEl: el(input), getRawValue: () => raw, setRawValue });
+    cmp(input).setRawValue = setRawValue;
+    const sync = () => { input.disabled = !search && !checked; };
+    const footer = add(panel, formTid + ';cnt');
+    add(footer, formTid + ';btnApply', search ? 'Найти' : 'Фильтровать',
+      () => assert.fail('Search or filter must never apply'), { tag: 'a' });
+    if (!search) {
+      const wrapper = add(footer, formTid + ';chkItem', '', null, { ext: { getValue: () => checked } });
+      const check = add(wrapper, formTid + ';chkItem;InputEl', '', () => {
+        document.activeElement = check;
+        checked = !checked;
+        sync();
+      }, { tag: 'input', attrs: { role: 'checkbox' } });
+      keys.set(check, keyForControl(check, 'chkItem'));
+    }
+    keys.set(input, keyForControl(input, 'fldInput'));
+    if (search) document.activeElement = input;
     sync();
   };
 
@@ -324,6 +376,8 @@ function workbench({ titles = ['Alpha', 'Beta', 'Alpha'], promptMismatch = false
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
   return { events, journal, records, initialScenario: () => controller.Node.data.node === workflow,
     selected: () => picked.map(record => record.data.Guid), expandState: () => expanded,
+    visibleFormControls: () => body.querySelectorAll('input,[data-tid]').filter(node => node.checkVisibility()
+      && node.closest('.bg-buttonmenu-form.x-layer')).length,
     selectInitial: (...indexes) => { picked = indexes.map(index => records[index]); },
     setGroup: () => controls.btnGroupConnections(), groupState: () => [grouping, collapsed],
     setTable: () => controls.btnTable(), tableState: () => cmp(toolbar.btnTable).pressed,
@@ -408,7 +462,7 @@ test('exercises selection gestures in both views and restores the inspector bran
     ['clear', {}, []],
     ['click_empty_bottom', {}, []],
   ]) {
-    const f = workbench();
+    const f = workbench({ inputsTitle: 'Входы' });
     const outcome = await f.run('select_and_inspect_menus', { mode, view_mode: 'table', ...targets });
     assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify({ mode, outcome }));
     assert.deepEqual(outcome.output.selected_connection_ids, selected);
@@ -437,7 +491,7 @@ test('reports an absent expandable Inputs branch in the inspector and returns to
   }
 });
 
-test('waits for the selected card inspector before toggling Inputs', async () => {
+test('waits for the selected card inspector before collapsing and restoring Входные порты', async () => {
   const f = workbench({ delayedInspector: true });
   const outcome = await f.run('select_and_inspect_menus', {
     mode: 'single', connection_id: id(2), toggle_inspector_inputs: true,
@@ -524,7 +578,16 @@ test('reads the group menu when right-clicking the tile background without Ctrl'
   assert.ok(f.initialScenario());
 });
 
-test('reads the label column menu including Columns and redacts sensitive metadata on unknown items', async () => {
+const columnCommands = [
+  { command: 'sort_ascending', enabled: true },
+  { command: 'sort_descending', enabled: true },
+  { command: 'reset_sort', enabled: false },
+  { command: 'columns', enabled: true },
+  { command: 'group_by_field', enabled: true },
+  { command: 'show_in_groups', enabled: false, checked: false },
+];
+
+test('reads the live label and sort menus with separators and embedded column forms', async () => {
   const f = workbench();
   f.setTable();
   f.setGroup();
@@ -532,29 +595,26 @@ test('reads the label column menu including Columns and redacts sensitive metada
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.alternate_view, 'tiles');
   assert.equal(outcome.output.groups_preserved, true);
-  const { column_menu } = outcome.output;
-  assert.deepEqual(column_menu.slice(0, 8), [
-    { command: 'sort_ascending', enabled: true },
-    { command: 'sort_descending', enabled: true },
-    { command: 'reset_sort', enabled: false },
-    { command: 'show_in_groups', enabled: false },
-    { command: 'group_by_field', enabled: true },
-    { command: 'filter', enabled: true },
-    { command: 'search', enabled: true },
-    { command: 'columns', enabled: true },
-  ]);
-  const [extra, masked] = column_menu.slice(8);
-  assert.match(extra.data_tid, /;title;mn;extraItem$/);
-  assert.deepEqual(extra, { command: 'unknown', enabled: true, data_tid: extra.data_tid, caption: 'Дополнительный пункт' });
-  assert.deepEqual(masked, { command: 'unknown', enabled: true, data_tid_redacted: true, caption_redacted: true });
-  assert.equal(outcome.output.sort_menu[0].command, 'reset_sort');
+  assert.deepEqual(outcome.output.column_menu, columnCommands);
+  assert.deepEqual(outcome.output.sort_menu, [{ command: 'reset_sort', enabled: true }]);
   assert.deepEqual(f.groupState(), [true, true]);
   assert.equal(f.tableState(), true);
   assert.ok(f.initialScenario());
 });
 
+test('redacts sensitive metadata on unknown label column menu items', async () => {
+  const f = workbench({ extraColumnItems: true });
+  const outcome = await f.run('inspect_view_controls');
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  const [extra, masked] = outcome.output.column_menu.slice(columnCommands.length);
+  assert.match(extra.data_tid, /;title;mn;extraItem$/);
+  assert.deepEqual(extra, { command: 'unknown', enabled: true, data_tid: extra.data_tid, caption: 'Дополнительный пункт' });
+  assert.deepEqual(masked, { command: 'unknown', enabled: true, data_tid_redacted: true, caption_redacted: true });
+});
+
 test('search and filter draft probes close without apply, expose only observations and return to Scenario', async () => {
-  const f = workbench();
+  const f = workbench({ titles: ['XSD'] });
+  f.selectInitial(0);
   const outcome = await f.run('inspect_search_filter_dialogs');
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.filter_unchecked_input_disabled, true);
@@ -563,6 +623,11 @@ test('search and filter draft probes close without apply, expose only observatio
   assert.equal(outcome.output.search_scope_reset, true);
   assert.equal(outcome.output.filter_draft_reset, true);
   assert.equal(outcome.output.applied, false);
+  assert.equal(outcome.output.list_preserved, true);
+  assert.equal(outcome.cleanup_complete, true);
+  assert.deepEqual(f.events, ['Escape:filter:cbxColumns', 'Escape:search:fldInput', 'Escape:filter:cbxColumns']);
+  assert.equal(f.visibleFormControls(), 0);
+  assert.deepEqual(f.selected(), [id(1)]);
   assert.doesNotMatch(JSON.stringify(outcome), /Dock draft/);
   assert.ok(f.initialScenario());
 });
@@ -573,6 +638,7 @@ test('closes an opened form with missing controls and returns to Scenario after 
   assert.equal(outcome.status, 'NOT_APPLIED', JSON.stringify(outcome));
   assert.match(outcome.error.message, /step=form/);
   assert.equal(outcome.cleanup_complete, true);
-  assert.deepEqual(f.events, ['Escape']);
+  assert.deepEqual(f.events, ['Escape:filter:cbxColumns']);
+  assert.equal(f.visibleFormControls(), 0);
   assert.ok(f.initialScenario());
 });
