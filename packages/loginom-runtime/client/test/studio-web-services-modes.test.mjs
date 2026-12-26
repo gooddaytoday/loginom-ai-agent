@@ -244,7 +244,7 @@ function setup(options) {
         const target = document.elementFromPoint(x, y);
         if (target?.getAttribute('data-tid') === body.getAttribute('data-tid')) {
           const hitCell = graph.getCellAt(x - graphRoot.rect.x, y - graphRoot.rect.y);
-          graph.setSelectionCells([hitCell]);
+          if (graph.getSelectionCells().length < 2) graph.setSelectionCells([hitCell]);
           model.FNodeContextMenu = contextMenu('mniNodeBatchMode', openBatch);
           return;
         }
@@ -485,6 +485,24 @@ test('opens the owned batch menu when moving away leaves all 25 body points cove
 });
 
 for (const kind of ['foreign', 'multiple']) {
+  test(`rejects ${kind} selection before interacting with an exposed batch node body`, async t => {
+    const ui = setup();
+    const other = { id: 'other' };
+    const selected = kind === 'foreign' ? [other] : [ui.node.FCell, other];
+    ui.graph.setSelectionCells(selected);
+    const rightClick = t.mock.method(ui.page.mouse, 'click');
+
+    const receipt = await ui.run('batch_modes_read', { node_id: 'model-1' });
+    assert.equal(receipt.status, 'NOT_APPLIED', JSON.stringify(receipt.error));
+    assert.equal(receipt.error.code, 'WEB_SERVICES_TARGET_UNAVAILABLE');
+    assert.equal(receipt.effect_possible, false);
+    assert.equal(receipt.cleanup_complete, true);
+    assert.equal(rightClick.mock.callCount(), 0);
+    assert.equal(ui.model.FNodeContextMenu, undefined);
+    assert.deepEqual(ui.events, []);
+    assert.deepEqual(ui.graph.getSelectionCells(), selected);
+  });
+
   test(`keeps ${kind} selection when all batch node body points are covered`, async () => {
     const ui = setup({ nodeControls: 'full' });
     const other = {};
@@ -493,7 +511,7 @@ for (const kind of ['foreign', 'multiple']) {
     const receipt = await ui.run('batch_modes_read', { node_id: 'model-1' });
     assert.equal(receipt.status, 'NOT_APPLIED');
     assert.equal(receipt.error.code, 'WEB_SERVICES_TARGET_UNAVAILABLE');
-    assert.deepEqual(ui.events, ['move_to_empty_canvas']);
+    assert.deepEqual(ui.events, []);
     assert.deepEqual(ui.graph.getSelectionCells(), selected);
   });
 }

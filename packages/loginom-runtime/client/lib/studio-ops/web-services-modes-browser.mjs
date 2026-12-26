@@ -221,6 +221,8 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
         rt.need(!blocksCanvas(overlay), 'WEB_SERVICES_FORM_BLOCKED');
         if (overlay.hasBlockingOverlay) return null;
 
+        const selected = graph.getSelectionCells();
+        rt.need(!selected.length || isBatchSelection(node, selected), unavailable);
         const canvas = graph?.container;
         const shape = graph?.view?.getState(node.FCell)?.shape?.node;
         const body = canvas && canvasNodeBody(rt, { graph, canvas }, node, shape);
