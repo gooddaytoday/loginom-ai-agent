@@ -177,9 +177,9 @@ function adminSurface(ui, task, stage, data) {
   if (tab === prepared.tab) ui.requireSession({writable: false, allowNested: true});
 
   const find = (tid, root = document) => one(exact(tid, root));
-  const suffix = (root, tid) => root && one(all('[data-tid]', root).filter(el => {
+  const suffix = (root, tid, {includeHidden = false} = {}) => root && one([...root.querySelectorAll('[data-tid]')].filter(el => {
     const value = el.getAttribute('data-tid');
-    return value === tid || value.endsWith(';' + tid);
+    return (value === tid || value.endsWith(';' + tid)) && (includeHidden || visible(el));
   }));
   const mainButton = name => find('MF;cntMain;tlbMainToolbar;btn' + name);
   const sections = {
@@ -228,7 +228,8 @@ function adminSurface(ui, task, stage, data) {
       !visible(state.dialog) && !visible(state.menu) && !visible(state.search) && !state.cellEditor?.editing) &&
       idle(navigator), 'The administration cleanup is unconfirmed');
     if (state?.cellEditor) {
-      need(section === 'server_settings' && form === state.form && disabled(suffix(form, 'btnSave')) === true,
+      // Recovery observes the scenario tab, so the original settings card can be hidden.
+      need(state.form?.isConnected && disabled(suffix(state.form, 'btnSave', {includeHidden: true})) === true,
         'The server settings table is not clean');
     }
     if (owned) delete prep.adminInspect;

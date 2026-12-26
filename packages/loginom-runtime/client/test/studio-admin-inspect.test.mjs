@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
@@ -64,7 +65,8 @@ function adminFixture(name) {
   const modal = (tid, type = tid) => add(tid, {$className: 'bg.admin.view.' + type, modal: true}, fx.document.body, {
     className: 'x-window', attrs: {role: 'dialog'},
   });
-  return {...fx, root, form, formTid, add, button, grid, modal, record: (data, id = data.Title) => ({data, getId: () => id})};
+  return {...fx, adminTab: tab, root, form, formTid, add, button, grid, modal,
+    record: (data, id = data.Title) => ({data, getId: () => id})};
 }
 
 test('reads loaded users when ExtJS total is zero and cancels inspection of the exact user', async () => {
@@ -459,6 +461,90 @@ test('closes each nested settings editor and cancels its original cell without s
   }
   assert.equal(closed, kinds.length);
   assert.equal(cancelled, kinds.length);
+});
+
+test('executor verifies manual settings cleanup from the original scenario tab', async t => {
+  t.mock.timers.enable({apis: ['Date']});
+  const fx = adminFixture('ServerSettingsForm');
+  fx.globals.Date = Date;
+  fx.page.waitForTimeout = async ms => t.mock.timers.tick(ms);
+  const {cmp} = fx.grid('grdSettings', [fx.record({Category: '\u200bPython', Name: 'PythonEnvs', Value: []})]);
+  const column = {dataIndex: 'Value'};
+  let cell;
+  let dialog;
+  let cancelDialog;
+  let error;
+  const plugin = {
+    startEdit(record) {
+      this.editing = true;
+      this.context = {record, column};
+      cell = fx.add('grdSettings;tbl;celleditor');
+      fx.button('grdSettings;tbl;celleditor;list;trg_roles', () => {
+        dialog = fx.modal('StringListEditorForm');
+        cancelDialog = fx.button('StringListEditorForm;btnCancel', () => dialog.remove(), {}, dialog);
+        error = fx.showErrorDialog();
+        fx.document.elementFromPoint = () => error;
+      }, {}, cell);
+    },
+    cancelEdit() {
+      this.editing = false;
+      cell.remove();
+    },
+  };
+  cmp.findPlugin = name => name === 'cellediting' ? plugin : null;
+  cmp.getColumnManager = () => ({getColumns: () => [column]});
+  const save = fx.button('btnSave', () => assert.fail('save'), {disabled: true});
+
+  const {studioWorkspace} = fx.workspaceContext;
+  const runtime = createActionRuntime({studioWorkspace, now: () => Date.now(), pinned: {actions: new Map(), selectors: new Map()},
+    execute: code => {
+      if (code.includes('function workspaceUiCapability(')) {
+        const activeTabTid = fx.main.Items.Workspace.getActiveTab().tab.el.dom.getAttribute('data-tid');
+        return {status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1',
+          phase: 'observed', effect_possible: false, error: null, trace: [], output: {
+            authenticated: true, origin: fx.globals.location.origin, loginom_build: fx.globals.bg.app.Version,
+            workflow_ref: {...studioWorkspace.metadata.workflowRef, tab_tid: activeTabTid}, ui: {elements: []},
+          }};
+      }
+      return Function('return ' + code)()(fx.page);
+    }});
+  const run = (command, args) => runtime.runStudioOp(op(), request(command, args));
+  const failed = await run('server_settings_inspect_editor', {category: 'Python', name: 'PythonEnvs'});
+  assert.equal(failed.status, 'NOT_APPLIED');
+  assert.equal(failed.cleanup_complete, false);
+  assert.ok(error.isConnected && dialog.isConnected && plugin.editing);
+  const next = () => run('access_status', {operation_id: 'admin-2'});
+  await assert.rejects(next, /Resolve the pending Dock operation/);
+  const recover = async () => {
+    const observed = await runtime.observe({scope: 'all'});
+    return runtime.recover('admin-1', {strategy: 'accept_observed_state', recoveryOperationId: 'recover-settings',
+      observationId: observed.output.observation_id});
+  };
+  await assert.rejects(recover, /Observe the original module tab/);
+  fx.adminTab.classList.remove('x-tab-active');
+  fx.tab.classList.add('x-tab-active');
+  fx.main.Items.Workspace.getActiveTab = () => fx.card;
+  for (const element of [fx.root, fx.form, save, cell]) element.style.display = 'none';
+
+  // The error and nested dialog are still open, then only the nested dialog, then the cell editor.
+  await assert.rejects(recover, /does not prove/);
+  error.remove();
+  fx.document.elementFromPoint = undefined;
+  await assert.rejects(recover, /does not prove/);
+  cancelDialog.click();
+  await assert.rejects(recover, /does not prove/);
+  plugin.cancelEdit();
+  const saveModel = fx.components.get(save.id);
+  saveModel.disabled = false;
+  await assert.rejects(recover, /does not prove/);
+  saveModel.disabled = true;
+
+  const recovered = await recover();
+  assert.equal(recovered.status, 'NOT_APPLIED');
+  assert.equal(recovered.effect_possible, false);
+  assert.equal(recovered.cleanup_complete, true);
+  assert.equal(fx.main.Items.Workspace.getActiveTab(), fx.card);
+  assert.equal((await next()).status, 'SUCCEEDED');
 });
 
 test('refuses and cancels a message dialog whose title indicates broadcast', async () => {
