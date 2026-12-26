@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { packageFixReportTool } from "../src/package-review-contract"
 import {
-  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, openReport, unfinishedReminder,
+  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -213,4 +213,17 @@ test("an edit that left the node as it was is not a fix", () => {
   expect(told(items, edit("a", "parse", { expressions: [] }), edit("b", "reason"), save("reason"))).toBeUndefined()
   expect(told(items, edit("b", "reason"), save("reason"), edit("a", "parse"))).toBeUndefined()
   expect(told(items, edit("a", "parse"), edit("b", "reason"))).toBeUndefined()
+})
+
+test("a review that ends on a refused report is reminded of its card, twice at most", () => {
+  const review = (state: object) => ({ type: "assistant", content: [{ type: "tool", name: "loginom_package_review_report", state: { input: {}, ...state } }] })
+  const refused = review({ status: "error", error: { message: "Duplicate finding ID: a." } })
+  const reminder = { type: "synthetic", metadata: { source: reviewReportSource } }
+  const left = (...messages: unknown[]) => reviewReportOwed([{ type: "user", text: "Проверь" }, ...messages] as Messages)
+  expect(left(refused)).toBe(true)
+  expect(left(refused, reminder, refused)).toBe(true)
+  expect(left(refused, reminder, refused, reminder, refused)).toBe(false)
+  expect(left(refused, review({ status: "completed" }))).toBe(false)
+  // Nothing was reported: a missing package or connection ends a review rightly.
+  expect(left({ type: "assistant", content: [{ type: "text", text: "Пакет не найден" }] })).toBe(false)
 })

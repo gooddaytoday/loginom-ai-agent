@@ -4,7 +4,7 @@
 // review card owes one thing more: what came of each finding.
 import type { SessionDomain } from "@opencode/plugin/promise/session"
 import { isRecord } from "@opencode/util/record"
-import { isOffer, packageFixReportTool, type PackageFixReport } from "./package-review-contract"
+import { isOffer, packageFixReportTool, packageReviewReportTool, type PackageFixReport } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
 import { facts, stepShown, type Attempt } from "./step-attempts"
 
@@ -15,6 +15,7 @@ export const unfinishedSource = "loginom.unfinished"
 export const calledOffSource = "loginom.called-off"
 export const fixReportSource = "loginom.fix-report"
 export const fixStartSource = "loginom.fix-start"
+export const reviewReportSource = "loginom.review-report"
 const mostRounds = 10
 
 /** Whether the agent has a reason to end the turn: a refusal, a failure, or a card that waits for the person. */
@@ -308,6 +309,20 @@ export function fixNotBegun(messages: Messages) {
     )
   )
 }
+
+/** Whether a review ends with its report refused and not sent again: the person is left without the card, whatever the text says. */
+export function reviewReportOwed(messages: Messages) {
+  const report = callsOf(messages).findLast((call) => call.name === packageReviewReportTool)
+  return (
+    report?.state.status === "error" &&
+    messages.filter((message) => message.type === "synthetic" && message.metadata?.source === reviewReportSource).length < 2
+  )
+}
+
+export const reviewReportReminder = `<system-reminder>
+Проверка закончена без карточки: последний отчёт не принят, и человек видит только текст. Исправь то, что назвал ответ ${packageReviewReportTool}, и отправь весь отчёт снова прямо сейчас, ничего не спрашивая. Если ответ просил рассмотреть блоки, а подходящих шагов нет, отправь отчёт прежним: теперь он будет принят.
+Последним сообщением повтори итог проверки для человека.
+</system-reminder>`
 
 export const fixStartReminder = (titles: readonly string[]) => `<system-reminder>
 Исправление не начато: в копии ничего не сделано, а человек выбрал в карточке ${titles.map((title) => `«${title}»`).join(", ")}.

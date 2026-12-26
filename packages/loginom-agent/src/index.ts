@@ -124,7 +124,8 @@ export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
   calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  fixNotBegun, fixStartReminder, fixStartSource, openReport, unfinishedReminder, unfinishedSource, unfinishedSteps,
+  fixNotBegun, fixStartReminder, fixStartSource, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
+  unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -562,6 +563,8 @@ export default (
           ? { text: unfinishedReminder(steps), metadata: { source: unfinishedSource } }
           : calledOff
           ? { text: calledOffReminder(calledOff), metadata: { source: calledOffSource } }
+          : reviewReportOwed(messages)
+            ? { text: reviewReportReminder, metadata: { source: reviewReportSource } }
           : fixReportOwed(messages) && (await fixToReport(event.sessionID))
             ? { text: fixReportReminder, metadata: { source: fixReportSource } }
             : fixNotBegun(messages)

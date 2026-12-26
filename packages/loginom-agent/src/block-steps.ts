@@ -164,5 +164,5 @@ export function blockRefusal(messages: readonly Inspecting[], report: PackageRev
     const names = steps.slice(0, 12).map((step) => `«${step.label}»`)
     return `${module}: ${names.join(", ")}${steps.length > names.length ? " …" : ""}`
   })
-  return `${notConsidered}the report has no finding ${groupBlocksFindingId}, and these steps of the diagram are linked (blockSteps of the inspection): ${rows.join("; ")}. Go through each row: two or more linked steps that together give one result you can name in words of the business are a logical block. Add the finding ${groupBlocksFindingId} with every such block and send the whole report again. Only when no two of them give such a result, send the report as it was.`
+  return `${notConsidered}the report has no finding ${groupBlocksFindingId}, and these steps of the diagram are linked (blockSteps of the inspection): ${rows.join("; ")}. Go through each row: two or more linked steps that together give one result you can name in words of the business are a logical block. Add the finding ${groupBlocksFindingId} with every such block and send the whole report again. Only when no two of them give such a result, send the report as it was, now: it will be taken. The person sees no card until then.`
 }

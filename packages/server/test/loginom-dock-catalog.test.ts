@@ -795,6 +795,57 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
   )
 
   it.live(
+    "a review without blocks comes back once, and a turn that ends on a refused report is reminded of the card",
+    () =>
+      Effect.gen(function* () {
+        const port = (guid: string) => ({ guid, name: "DataSet", displayName: "Набор данных" })
+        const node = (label: string, engineKind = "IBGCalcData") => ({
+          guid: label, name: "", label, description: "", engineKind, engineInterfaces: [engineKind], isExport: false,
+          inputPorts: [], outputPorts: [port(`${label}-out`)], serviceInputPorts: [], serviceOutputPorts: [], settings: {},
+        })
+        const names = ["Продажи", "Отбор", "Сумма", "Итог"]
+        const links = names.slice(1).map((name, index) => ({
+          sourceNodeGuid: names[index], sourcePortGuid: `${names[index]}-out`, targetNodeGuid: name, targetPortGuid: `${name}-in`,
+        }))
+        const nodes = names.map((name, index) => node(name, index ? undefined : "IBGImportTextFile"))
+        const host = scriptedHost({ packageInspect: (path) => ({ version: "7.4.2", path, name: "a", isModified: false, truncated: false, exportsPresent: [],
+          modules: [{ id: "m", name: "", label: "Модуль1", workflow: { nodes, serviceNodes: [], links, serviceLinks: [] } }],
+          stats: { moduleCount: 1, nodeCount: 4, submodelCount: 0, linkCount: 3, disconnectedNodeGuids: [], genericNamedNodeGuids: [] } }) })
+        const test = yield* boot(host)
+        const report = (...block: string[]) => ({
+          tool: "loginom_package_review_report",
+          input: {
+            version: 1, packagePath: "/user/a.lgp", packageName: "a", summary: "s", inspectedIn: "headless-browser", exportsPresent: [],
+            findings: !block.length ? [] : [{
+              id: "group-blocks", category: "structure", kind: "note", group: "reading", severity: "low", title: "Собрать шаги в блоки",
+              evidence: `Подготовка продаж ← ${block.join(", ")}`, nodes: block.map((label) => ({ label, guid: label, module: "Модуль1" })),
+              approaches: [{ id: "blocks", label: "Собрать шаги в блоки", description: "Формулы и связи не изменятся." }],
+            }],
+          },
+        })
+        const start = [{ tool: "skill", input: { id: "package-review" } }, { tool: "loginom_package_inspect", input: { path: "/user/a.lgp" } }]
+        const outcomes = (id: Parameters<typeof test.calls>[0]) =>
+          test.calls(id).pipe(Effect.map((calls) => calls.flatMap((call) =>
+            call.name !== "loginom_package_review_report" ? [] : [call.state.status === "error" ? call.state.error.message : call.state.status])))
+        const notYet = expect.stringMatching(/^Submodels are not considered yet: .*Модуль1: «Отбор», «Сумма»\. /)
+
+        const same = yield* test.create("same report again")
+        yield* test.prompt(same, script(...start, report(), report(), { text: "end" }))
+        expect(yield* outcomes(same)).toEqual([notYet, "completed"])
+
+        const offered = yield* test.create("blocks")
+        yield* test.prompt(offered, script(...start, report("Продажи", "Отбор"), report("Отбор", "Сумма"), { text: "end" }))
+        expect(yield* outcomes(offered)).toEqual([expect.stringContaining("«Продажи» stays outside of blocks"), "completed"])
+
+        // Without the reminder the person would be left without a card.
+        const stopped = yield* test.create("stops at the refusal")
+        yield* test.prompt(stopped, script(...start, report(), { text: "Нужно ваше решение?" }, report(), { text: "end" }))
+        expect(yield* outcomes(stopped)).toEqual([notYet, "completed"])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a package check sent while the Host still starts waits for it and is made with the rights of its task",
     () =>
       Effect.gen(function* () {
