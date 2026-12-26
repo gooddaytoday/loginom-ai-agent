@@ -19,6 +19,206 @@ function createTestJwt(payload: object): string {
   return `${header}.${body}.sig`
 }
 
+async function listenOnOAuthPort(port: number) {
+  const server = createServer()
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(port, resolve)
+  })
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  }
+}
+
+async function expectFreeOAuthPort(port: number) {
+  const probe = await listenOnOAuthPort(port)
+  await probe.close()
+}
+
+async function browserOAuth(options: { oauthPort?: number; oauthTimeoutMs?: number; issuer?: string } = {}) {
+  const plugin = await CodexAuthPlugin({} as never, { oauthPort: 0, oauthTimeoutMs: 2000, ...options })
+  const method = plugin.auth?.methods[0]
+  if (method?.type !== "oauth") throw new Error("Missing browser OAuth method")
+  return {
+    dispose: () => plugin.dispose?.(),
+    authorize: async () => {
+      const attempt = await method.authorize()
+      if (attempt.method !== "auto") throw new Error("Expected automatic OAuth")
+      const url = new URL(attempt.url)
+      const redirect = new URL(url.searchParams.get("redirect_uri")!)
+      return {
+        port: Number(redirect.port),
+        callback: attempt.callback,
+        state: url.searchParams.get("state")!,
+        send: (params: Record<string, string>) => {
+          const target = new URL(redirect)
+          target.search = new URLSearchParams(params).toString()
+          return fetch(target, { signal: AbortSignal.timeout(1000) })
+        },
+        cancel: () => fetch(new URL("/cancel", redirect), { signal: AbortSignal.timeout(1000) }),
+      }
+    },
+  }
+}
+
+async function observeUnhandled(run: (errors: unknown[]) => Promise<void>) {
+  const errors: unknown[] = []
+  const onUnhandled = (error: unknown) => errors.push(error)
+  process.on("unhandledRejection", onUnhandled)
+  try {
+    await run(errors)
+  } finally {
+    process.off("unhandledRejection", onUnhandled)
+  }
+}
+
+const fakeTokens = { access_token: "test-access", refresh_token: "test-refresh", id_token: "" }
+
+describe("ChatGPT browser OAuth", () => {
+  test("timeout without a status request handles rejection and releases the port", async () => {
+    await observeUnhandled(async (errors) => {
+      const oauth = await browserOAuth({ oauthTimeoutMs: 30 })
+      try {
+        const attempt = await oauth.authorize()
+        await Bun.sleep(75)
+        const available = await expectFreeOAuthPort(attempt.port).then(
+          () => true,
+          () => false,
+        )
+        expect({ unhandled: errors.length, available }).toEqual({ unhandled: 0, available: true })
+      } finally {
+        await oauth.dispose()
+      }
+    })
+  })
+
+  test("a replacement rejects the earlier attempt and survives its original deadline", async () => {
+    const issuer = Bun.serve({ port: 0, fetch: () => Response.json(fakeTokens) })
+    await observeUnhandled(async (errors) => {
+      const first = await browserOAuth({ oauthTimeoutMs: 250 })
+      const a = await first.authorize()
+      const second = await browserOAuth({ oauthPort: a.port, issuer: issuer.url.origin })
+      try {
+        const b = await second.authorize()
+        await Bun.sleep(275)
+        expect(errors).toEqual([])
+        await expect(a.callback()).rejects.toThrow("superseded")
+        await first.dispose()
+        const response = await b.send({ code: "test-code", state: b.state })
+        expect(response.status).toBe(200)
+        await response.text()
+        await expect(b.callback()).resolves.toMatchObject({ type: "success", access: fakeTokens.access_token })
+        await expectFreeOAuthPort(b.port)
+      } finally {
+        await first.dispose()
+        await second.dispose()
+        await issuer.stop(true)
+      }
+    })
+  })
+
+  test("callbacks with stale or missing state leave the active attempt intact", async () => {
+    const issuer = Bun.serve({ port: 0, fetch: () => Response.json(fakeTokens) })
+    const oauth = await browserOAuth({ issuer: issuer.url.origin })
+    try {
+      const attempt = await oauth.authorize()
+      const result = attempt.callback().then(
+        (value) => value,
+        (error: unknown) => error,
+      )
+      const callbacks: Record<string, string>[] = [
+        { state: "stale", error: "access_denied" },
+        { state: "stale" },
+        { error: "access_denied" },
+      ]
+      for (const params of callbacks) {
+        const response = await attempt.send(params)
+        expect(response.status).toBe(400)
+        expect(await response.text()).toContain("Invalid state")
+      }
+      const response = await attempt.send({ code: "test-code", state: attempt.state })
+      expect(response.status).toBe(200)
+      await response.text()
+      await expect(result).resolves.toMatchObject({ type: "success", access: fakeTokens.access_token })
+      await expectFreeOAuthPort(attempt.port)
+    } finally {
+      await oauth.dispose()
+      await issuer.stop(true)
+    }
+  })
+
+  test.each(["access_denied", "CANARY_OAUTH_SECRET_CODE"])(
+    "filters callback error %s and releases the port",
+    async (code) => {
+      const oauth = await browserOAuth()
+      try {
+        const attempt = await oauth.authorize()
+        const result = attempt.callback().catch((error: unknown) => error)
+        const description = "CANARY_OAUTH_SECRET_DESC"
+        const response = await attempt.send({ state: attempt.state, error: code, error_description: description })
+        expect(response.status).toBe(200)
+        const detail = code === "access_denied" ? "Authorization failed (access_denied)" : "Authorization failed"
+        expect(await result).toEqual(new Error(detail))
+        const html = await response.text()
+        expect(html).toContain(detail)
+        expect(html).not.toContain("CANARY_OAUTH_SECRET")
+        await expectFreeOAuthPort(attempt.port)
+      } finally {
+        await oauth.dispose()
+      }
+    },
+  )
+
+  test.each(["missing code", "cancel", "dispose", "token exchange"] as const)(
+    "releases the port after %s",
+    async (outcome) => {
+      const issuer = Bun.serve({
+        port: 0,
+        fetch: () => Response.json({ error: "invalid_grant" }, { status: 400 }),
+      })
+      const oauth = await browserOAuth({ issuer: issuer.url.origin })
+      try {
+        const attempt = await oauth.authorize()
+        const result = attempt.callback().catch((error: unknown) => error)
+        const expected = {
+          "missing code": "Missing authorization code",
+          cancel: "Login cancelled",
+          dispose: "Login cancelled",
+          "token exchange": "Token exchange failed: HTTP 400 (invalid_grant)",
+        }[outcome]
+        if (outcome === "missing code") await (await attempt.send({ state: attempt.state })).text()
+        if (outcome === "cancel") await (await attempt.cancel()).text()
+        if (outcome === "dispose") await oauth.dispose()
+        if (outcome === "token exchange") await (await attempt.send({ state: attempt.state, code: "test-code" })).text()
+        expect(await result).toEqual(new Error(expected))
+        await expectFreeOAuthPort(attempt.port)
+      } finally {
+        await oauth.dispose()
+        await issuer.stop(true)
+      }
+    },
+  )
+
+  test("can retry after an external listener releases the port", async () => {
+    const occupied = await listenOnOAuthPort(0)
+    const oauth = await browserOAuth({ oauthPort: occupied.port })
+    try {
+      await expect(oauth.authorize()).rejects.toMatchObject({ code: "EADDRINUSE" })
+    } finally {
+      await occupied.close()
+    }
+    try {
+      const attempt = await oauth.authorize()
+      expect((await attempt.cancel()).status).toBe(200)
+      await expect(attempt.callback()).rejects.toThrow("Login cancelled")
+      await expectFreeOAuthPort(attempt.port)
+    } finally {
+      await oauth.dispose()
+    }
+  })
+})
+
 describe("plugin.codex", () => {
   test("OAuth diagnostics expose status and known errors without response secrets", async () => {
     const error = await oauthResponseError(

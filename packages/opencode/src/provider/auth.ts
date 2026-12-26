@@ -176,7 +176,10 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
         }
       }
 
-      const result = yield* Effect.promise(() => method.authorize(input.inputs))
+      const result = yield* Effect.tryPromise({
+        try: () => method.authorize(input.inputs),
+        catch: () => new OauthCallbackFailed({}),
+      })
       pending.set(input.providerID, result)
       return {
         url: result.url,
@@ -195,9 +198,16 @@ const layer: Layer.Layer<Service, never, Auth.Service | Plugin.Service> = Layer.
         return yield* new OauthCodeMissing({ providerID: input.providerID })
       }
 
-      const result = yield* Effect.promise(() =>
-        match.method === "code" ? match.callback(input.code!) : match.callback(),
-      )
+      const result = yield* Effect.tryPromise({
+        try: async () => {
+          try {
+            return await (match.method === "code" ? match.callback(input.code!) : match.callback())
+          } finally {
+            if (pending.get(input.providerID) === match) pending.delete(input.providerID)
+          }
+        },
+        catch: () => new OauthCallbackFailed({}),
+      })
       if (!result || result.type !== "success") return yield* new OauthCallbackFailed({})
 
       if ("key" in result) {

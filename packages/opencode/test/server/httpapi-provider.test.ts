@@ -125,7 +125,10 @@ function writeProviderAuthPlugin(dir: string) {
         `            url: "${oauthURL}",`,
         '            method: "code",',
         `            instructions: "${oauthInstructions}",`,
-        "            callback: async () => ({ type: 'success', key: 'token' }),",
+        "            callback: async (code) => {",
+        "              if (code === 'reject') throw new Error('test callback rejection')",
+        "              return { type: 'success', key: 'token' }",
+        "            },",
         "          }),",
         "        },",
         "      ],",
@@ -348,6 +351,26 @@ describe("provider HttpApi", () => {
       })
     }),
     projectOptions,
+    30000,
+  )
+
+  it.instance(
+    "returns a typed error and clears pending when a provider OAuth callback rejects",
+    Effect.gen(function* () {
+      const directory = (yield* TestInstance).directory
+      const headers = { "x-opencode-directory": directory, "content-type": "application/json" }
+      const input = { providerID, method: 1, headers }
+      expect((yield* requestAuthorize(input)).status).toBe(200)
+      const missingCode = yield* requestCallback(input)
+      expect(JSON.parse(missingCode.body).name).toBe("ProviderAuthOauthCodeMissing")
+      const rejected = yield* requestCallback({ ...input, code: "reject" })
+      expect(rejected.status).toBe(400)
+      expect(JSON.parse(rejected.body)).toEqual({ name: "ProviderAuthOauthCallbackFailed", data: {} })
+      const repeated = yield* requestCallback({ ...input, code: "reject" })
+      expect(repeated.status).toBe(400)
+      expect(JSON.parse(repeated.body)).toEqual({ name: "ProviderAuthOauthMissing", data: { providerID } })
+    }),
+    { ...projectOptions, init: writeProviderAuthPlugin },
     30000,
   )
 

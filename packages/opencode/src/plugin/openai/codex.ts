@@ -112,26 +112,38 @@ interface CodexAuthPluginOptions {
   issuer?: string
   codexApiEndpoint?: string
   experimentalWebSockets?: boolean
+  oauthPort?: number
+  oauthTimeoutMs?: number
+}
+
+const SAFE_OAUTH_ERRORS = [
+  "unsupported_country_region_territory",
+  "invalid_grant",
+  "invalid_client",
+  "token_expired",
+  "access_denied",
+]
+
+function safeOAuthDetail(code: unknown) {
+  // Provider errors can echo authorization codes or tokens.
+  return typeof code === "string" && SAFE_OAUTH_ERRORS.includes(code) ? ` (${code})` : ""
 }
 
 export async function oauthResponseError(response: Response, operation: string) {
   const body: unknown = await response.json().catch(() => undefined)
   const error = body && typeof body === "object" && "error" in body ? body.error : undefined
   const code = error && typeof error === "object" && "code" in error ? error.code : error
-  // Never include raw provider responses: they can echo authorization codes or tokens.
-  const allowed = [
-    "unsupported_country_region_territory",
-    "invalid_grant",
-    "invalid_client",
-    "token_expired",
-    "access_denied",
-  ]
-  const detail = typeof code === "string" && allowed.includes(code) ? ` (${code})` : ""
-  return new Error(`${operation}: HTTP ${response.status}${detail}`)
+  return new Error(`${operation}: HTTP ${response.status}${safeOAuthDetail(code)}`)
 }
 
-async function exchangeCodeForTokens(code: string, redirectUri: string, pkce: PkceCodes): Promise<TokenResponse> {
-  const response = await fetch(`${ISSUER}/oauth/token`, {
+async function exchangeCodeForTokens(
+  code: string,
+  redirectUri: string,
+  pkce: PkceCodes,
+  issuer: string,
+  signal: AbortSignal,
+): Promise<TokenResponse> {
+  const response = await fetch(`${issuer}/oauth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -141,6 +153,7 @@ async function exchangeCodeForTokens(code: string, redirectUri: string, pkce: Pk
       client_id: CLIENT_ID,
       code_verifier: pkce.verifier,
     }).toString(),
+    signal,
   })
   if (!response.ok) {
     throw await oauthResponseError(response, "Token exchange failed")
@@ -168,132 +181,128 @@ async function refreshAccessToken(refreshToken: string, issuer = ISSUER): Promis
 export const renderOAuthError = (error: string) => OauthCallbackPage.error(error, { provider: "ChatGPT" })
 
 interface PendingOAuth {
-  pkce: PkceCodes
-  state: string
-  resolve: (tokens: TokenResponse) => void
-  reject: (error: Error) => void
+  owner: symbol
+  cancel: (error: unknown) => void
 }
 
-let oauthServer: ReturnType<typeof createServer> | undefined
 let pendingOAuth: PendingOAuth | undefined
 
-async function startOAuthServer(): Promise<{ port: number; redirectUri: string }> {
-  if (oauthServer) {
-    return { port: OAUTH_PORT, redirectUri: `http://localhost:${OAUTH_PORT}/auth/callback` }
-  }
+function waitForOAuthCallback(owner: symbol, port: number, timeoutMs: number, issuer: string) {
+  const pkce = generatePKCE()
+  const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)).buffer)
+  const listener = Promise.withResolvers<string>()
+  const tokens = Promise.withResolvers<TokenResponse>()
+  // The dialog can close before the client starts awaiting the callback.
+  void tokens.promise.catch(() => {})
+  const exchange = new AbortController()
+  let exchanging = false
 
-  oauthServer = createServer((req, res) => {
-    const url = new URL(req.url || "/", `http://localhost:${OAUTH_PORT}`)
+  const server = createServer((req, res) => {
+    res.setHeader("Connection", "close")
+    const url = new URL(req.url || "/", "http://localhost")
 
-    if (url.pathname === "/auth/callback") {
-      const code = url.searchParams.get("code")
-      const state = url.searchParams.get("state")
-      const error = url.searchParams.get("error")
-      const errorDescription = url.searchParams.get("error_description")
-
-      if (error) {
-        const errorMsg = errorDescription || error
-        pendingOAuth?.reject(new Error(errorMsg))
-        pendingOAuth = undefined
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
-        res.end(renderOAuthError(errorMsg))
-        return
-      }
-
-      if (!code) {
-        const errorMsg = "Missing authorization code"
-        pendingOAuth?.reject(new Error(errorMsg))
-        pendingOAuth = undefined
-        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" })
-        res.end(renderOAuthError(errorMsg))
-        return
-      }
-
-      if (!pendingOAuth || state !== pendingOAuth.state) {
-        const errorMsg = "Invalid state - potential CSRF attack"
-        pendingOAuth?.reject(new Error(errorMsg))
-        pendingOAuth = undefined
-        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" })
-        res.end(renderOAuthError(errorMsg))
-        return
-      }
-
-      const current = pendingOAuth
-      pendingOAuth = undefined
-
-      exchangeCodeForTokens(code, `http://localhost:${OAUTH_PORT}/auth/callback`, current.pkce)
-        .then((tokens) => current.resolve(tokens))
-        .catch((err) => current.reject(err))
-
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
-      res.end(OauthCallbackPage.success({ provider: "ChatGPT" }))
-      return
-    }
-
-    if (url.pathname === "/cancel") {
-      pendingOAuth?.reject(new Error("Login cancelled"))
-      pendingOAuth = undefined
+    if (url.pathname === "/cancel" && pendingOAuth === attempt) {
       res.writeHead(200)
       res.end("Login cancelled")
+      attempt.cancel(new Error("Login cancelled"))
       return
     }
 
-    res.writeHead(404)
-    res.end("Not found")
-  })
-
-  await new Promise<void>((resolve, reject) => {
-    oauthServer!.listen(OAUTH_PORT, () => {
-      resolve()
-    })
-    oauthServer!.on("error", reject)
-  })
-
-  return { port: OAUTH_PORT, redirectUri: `http://localhost:${OAUTH_PORT}/auth/callback` }
-}
-
-function stopOAuthServer() {
-  if (oauthServer) {
-    oauthServer.close(() => {})
-    oauthServer = undefined
-  }
-}
-
-function waitForOAuthCallback(pkce: PkceCodes, state: string): Promise<TokenResponse> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => {
-        if (pendingOAuth) {
-          pendingOAuth = undefined
-          reject(new Error("OAuth callback timeout - authorization took too long"))
-        }
-      },
-      5 * 60 * 1000,
-    ) // 5 minute timeout
-
-    pendingOAuth = {
-      pkce,
-      state,
-      resolve: (tokens) => {
-        clearTimeout(timeout)
-        resolve(tokens)
-      },
-      reject: (error) => {
-        clearTimeout(timeout)
-        reject(error)
-      },
+    if (url.pathname !== "/auth/callback") {
+      res.writeHead(404)
+      res.end("Not found")
+      return
     }
+
+    const replyError = (status: number, message: string) => {
+      res.writeHead(status, { "Content-Type": "text/html; charset=utf-8" })
+      res.end(renderOAuthError(message))
+    }
+
+    if (pendingOAuth !== attempt || exchanging || url.searchParams.get("state") !== state) {
+      replyError(400, "Invalid state - potential CSRF attack")
+      return
+    }
+
+    const error = url.searchParams.get("error")
+    const code = url.searchParams.get("code")
+    if (error || !code) {
+      const message = error ? `Authorization failed${safeOAuthDetail(error)}` : "Missing authorization code"
+      replyError(error ? 200 : 400, message)
+      attempt.cancel(new Error(message))
+      return
+    }
+
+    exchanging = true
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
+    res.end(OauthCallbackPage.success({ provider: "ChatGPT" }))
+
+    void Promise.all([listener.promise, pkce])
+      .then(([redirectUri, codes]) => exchangeCodeForTokens(code, redirectUri, codes, issuer, exchange.signal))
+      .then((result) => {
+        if (finish()) tokens.resolve(result)
+      }, attempt.cancel)
   })
+
+  const finish = () => {
+    if (pendingOAuth !== attempt) return false
+    pendingOAuth = undefined
+    clearTimeout(timeout)
+    server.close()
+    server.closeIdleConnections?.()
+    return true
+  }
+  const attempt = {
+    owner,
+    cancel(error: unknown) {
+      if (!finish()) return
+      exchange.abort()
+      listener.reject(error)
+      tokens.reject(error)
+    },
+  }
+  const timeout = setTimeout(() => {
+    attempt.cancel(new Error("OAuth callback timeout - authorization took too long"))
+  }, timeoutMs)
+
+  pendingOAuth?.cancel(new Error("OAuth login superseded by a new attempt"))
+  pendingOAuth = attempt
+  server.once("error", attempt.cancel)
+  try {
+    server.listen(port, () => {
+      const address = server.address()
+      if (address && typeof address !== "string") {
+        listener.resolve(`http://localhost:${address.port}/auth/callback`)
+      }
+    })
+  } catch (error) {
+    attempt.cancel(error)
+  }
+
+  return {
+    url: Promise.all([listener.promise, pkce])
+      .then(async ([redirectUri, codes]) => {
+        if (pendingOAuth !== attempt) await tokens.promise
+        return buildAuthorizeUrl(redirectUri, codes, state)
+      })
+      .catch((error: unknown) => {
+        attempt.cancel(error)
+        throw error
+      }),
+    tokens: tokens.promise,
+  }
 }
 
 export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPluginOptions = {}): Promise<Hooks> {
   const issuer = options.issuer ?? ISSUER
   const codexApiEndpoint = options.codexApiEndpoint ?? CODEX_API_ENDPOINT
+  const oauthOwner = Symbol()
   let websocketFetchInstalled = false
   const websocketFetches: Array<ReturnType<typeof OpenAIWebSocketPool.createWebSocketFetch>> = []
 
   return {
     async dispose() {
+      if (pendingOAuth?.owner === oauthOwner) pendingOAuth.cancel(new Error("Login cancelled"))
       for (const websocketFetch of websocketFetches) websocketFetch.close()
       websocketFetches.length = 0
     },
@@ -457,20 +466,18 @@ export async function CodexAuthPlugin(input: PluginInput, options: CodexAuthPlug
           label: "ChatGPT Pro/Plus (browser)",
           type: "oauth",
           authorize: async () => {
-            const { redirectUri } = await startOAuthServer()
-            const pkce = await generatePKCE()
-            const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)).buffer)
-            const authUrl = buildAuthorizeUrl(redirectUri, pkce, state)
-
-            const callbackPromise = waitForOAuthCallback(pkce, state)
-
+            const attempt = waitForOAuthCallback(
+              oauthOwner,
+              options.oauthPort ?? OAUTH_PORT,
+              options.oauthTimeoutMs ?? 5 * 60 * 1000,
+              issuer,
+            )
             return {
-              url: authUrl,
+              url: await attempt.url,
               instructions: "Complete authorization in your browser. This window will close automatically.",
               method: "auto" as const,
               callback: async () => {
-                const tokens = await callbackPromise
-                stopOAuthServer()
+                const tokens = await attempt.tokens
                 const accountId = extractAccountId(tokens)
                 return {
                   type: "success" as const,
