@@ -84,10 +84,12 @@ import {schedulerJobsOp} from './scheduler-jobs.mjs';
 import {schedulerSessionsOp, schedulerRunOp} from './scheduler-sessions.mjs';
 import {visualizerTableWizardPreviewOp} from './visualizer-table-wizard-preview.mjs';
 import {schedulerTriggersOp} from './scheduler-triggers.mjs';
+import {adminManageOp} from './admin-manage.mjs';
 
 export const STUDIO_OPS = Object.freeze([
   schedulerJobsOp, schedulerSessionsOp, schedulerRunOp,
   schedulerTriggersOp,
+  adminManageOp,
   storageCopyOp, moduleScenarioOp, scenarioLinkOp, packageVariableOp, scenarioLinkRemoveOp, scenarioCloneNodeOp, connectionCardOp, scenarioRenameOp, scenarioClipboardOp, scenarioLinkRetargetOp,
   canvasNodesViewOp,
   canvasNodesLayoutOp,
