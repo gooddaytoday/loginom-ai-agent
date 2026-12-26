@@ -1,7 +1,10 @@
 export async function runSoapWizard(page, task, runtime, poll, _evaluate, surface, receipt, guid, spec, secrets, redactor) {
   const p = task.parameters;
   const { action, document_id, workflow_id } = p;
-  const patch = p.settings ?? {};
+  const settings = p.settings ?? {};
+  const patch = action === 'create' && settings.title !== undefined && settings.label_mode === undefined
+    ? { ...settings, label_mode: 'custom' } : settings;
+  const localCreate = action === 'create' && patch.wsdl_source?.startsWith('/');
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   let browser, initial, target, result, failure, row, effect = false, clean = false, restoring = false;
   let closeSent = false, closeAnswered = false, resultAnswered = false, deactivationAnswered = false;
@@ -111,7 +114,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     await edit('file_name', value);
     if (await send('hasFilePreview')) await wait(() => send('matches', ['file_preview', value]));
     await gesture('fileOpen', { arm: 'fileOpen' });
-    await wait(async () => await send('quiet') && await send('matches', [name, value]));
+    await wait(() => send('fileSelected', [name, value]));
     await send('releasePopup', 'file');
   }
 
@@ -137,8 +140,8 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     return observed;
   }
 
-  async function snapshot() {
-    const { settings, version } = await wait(() => send('snapshot'));
+  async function snapshot(autoTitle) {
+    const { settings, version } = await wait(() => send('snapshot', autoTitle));
     const wsdl = await authentication('wsdl_auth');
     const client = settings.client_uses_wsdl_auth ? null : await authentication('client_auth');
     const summary = auth => auth && {
@@ -175,7 +178,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
         await send('matches', ['label_mode', 'custom']));
     }
     if (patch.title !== undefined && !await send('matches', ['label_mode', 'custom'])) throw Error('SOAP_EDIT_UNAVAILABLE');
-    if ((patch.wsdl_source !== undefined || patch.label_mode === 'auto') &&
+    if (!localCreate && (patch.wsdl_source !== undefined || patch.label_mode === 'auto') &&
         await send('matches', ['label_mode', 'auto'])) {
       await wait(() => send('autoTitle'));
     }
@@ -187,7 +190,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     for (const [name, value] of Object.entries(patch)) {
       if (!await send('matches', [name, value])) throw Error('SOAP_EDIT_UNAVAILABLE');
     }
-    const trial = await snapshot();
+    const trial = await snapshot(localCreate ? 'deferAutoTitle' : undefined);
     if ((auth.wsdl_auth && auth.wsdl_auth.version !== trial.version[1]) ||
         (auth.client_auth && auth.client_auth.version !== trial.version[2])) throw Error('SOAP_EDIT_UNAVAILABLE');
     return trial;
@@ -279,8 +282,14 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     const trial = await configure();
     const applying = action === 'create' || action === 'update';
     if (applying) {
-      if (trial.output.settings.wsdl_source === '' && !p.accept_empty) throw Error('SOAP_EMPTY_SOURCE');
+      const empty = trial.output.settings.wsdl_source === '';
+      if (empty && p.accept_empty !== true) throw Error('SOAP_EMPTY_SOURCE');
       await gesture('btnDone', { before() { effect = true; } });
+      if (empty) {
+        const stage = await wait(async () => await send('where') === 'list' ? 'list'
+          : await control('acceptEmptySource') ? 'warning' : null);
+        if (stage === 'warning') await gesture('acceptEmptySource');
+      }
       await state('list');
     }
     const source = p.source ?? 'primary';
@@ -288,7 +297,7 @@ export async function runSoapWizard(page, task, runtime, poll, _evaluate, surfac
     if (!applying) await close();
     if ((await current()).status === 'on') throw Error('SOAP_UNCONFIRMED');
     await open();
-    const verified = await snapshot();
+    const verified = await snapshot(localCreate ? 'verifyAutoTitle' : undefined);
     if (!same(verified.version, (applying ? trial : before).version)) throw Error('SOAP_UNCONFIRMED');
     await close();
     result = verified.output;
@@ -531,6 +540,7 @@ export function soapSurface(task, runtime, guid, spec, redact) {
       if (field === 'file_preview') return typeof raw === 'string' ? raw.replaceAll('\\', '/') : undefined;
       return raw ?? '';
     };
+    if (phase === 'fileSelected') return Boolean(wizard && fileSlot === command && !file && quiet && read(command) === name);
     if (phase === 'hasFileMode') return Boolean(fileWindow && ui.native(fieldEl('file_mode'))?.getValue);
     if (phase === 'hasFilePreview') return Boolean(fileWindow && ui.native(fieldEl('file_preview'))?.getValue);
     if (phase === 'auth' && authWindow) {
@@ -568,9 +578,9 @@ export function soapSurface(task, runtime, guid, spec, redact) {
     }
     if (!quiet) return null;
     if (wizard) {
+      const autoTitle = source => source ? 'SOAP: ' + source : 'SOAP-сервис';
       if (phase === 'autoTitle') {
-        const source = read('wsdl_source');
-        return read('title') === (source ? 'SOAP: ' + source : 'SOAP-сервис');
+        return read('title') === autoTitle(read('wsdl_source'));
       }
       if (phase === 'snapshot') {
         const settings = {};
@@ -580,7 +590,10 @@ export function soapSurface(task, runtime, guid, spec, redact) {
           if (value === undefined) return null;
           settings[name] = value;
         }
-        const identity = version(settings);
+        // Studio can generate a local WSDL title only after Done or reopen.
+        const deferredTitle = settings.label_mode === 'auto' && ['deferAutoTitle', 'verifyAutoTitle'].includes(value);
+        if (deferredTitle && value === 'verifyAutoTitle' && settings.title !== autoTitle(settings.wsdl_source)) return null;
+        const identity = version(deferredTitle ? { ...settings, title: undefined } : settings);
         for (const [key, value] of Object.entries(settings)) {
           if (typeof value !== 'string') continue;
           const sanitized = redactSoapText(value);
@@ -597,6 +610,10 @@ export function soapSurface(task, runtime, guid, spec, redact) {
       if (command === 'titleHover') return selector(ui.native(wizardField('title'))?.inputEl?.dom);
       if (command === 'titleReset') return selector(suffix(wizard, ';fldLabel;trg_trgReturnDefaultConnectionTitle'));
       if (['btnSourceTest', 'btnReserveTest'].includes(command)) return selector(exact(inner + command, wizard));
+      if (command === 'acceptEmptySource' && task.parameters.accept_empty === true && read('wsdl_source') === '') {
+        const button = exact(wizardTid + ';btnDone', wizard);
+        return ui.text(button) === 'Всё равно продолжить' ? selector(button) : null;
+      }
       if (['btnDone', 'btnClose', 'btnExecute'].includes(command)) {
         const button = exact(wizardTid + ';' + command, wizard);
         if (command === 'btnDone' && ui.text(button) !== 'Готово') return null;
