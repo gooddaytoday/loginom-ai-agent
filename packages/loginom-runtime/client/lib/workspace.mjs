@@ -1164,7 +1164,9 @@ async function prepareWorkspace(page, options) {
     }
     const old=await inspect('lookup');
     packageGesture=old.package_gesture===true;
-    if (old.error) return result('NOT_READY',old.error,{authenticated:true});
+    if (old.error) return result('NOT_READY',old.error,{authenticated:true,...(old.error==='OPERATION_CONFLICT'&&{
+      message:'operation_id '+options.operationId+' already belongs to another preparation, so nothing was opened. Call dock_prepare again with the same parameters and a NEW operation_id, or without one.',
+      next_step:{tool:'dock_prepare',new_operation_id_required:true}})});
     if (old.missing) return missingPackage(old);
     if(old.copy_cleanup){
       const cleanup=await waitForCopyControl('copy_recover');
@@ -1771,7 +1773,7 @@ export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare
     // stays unresolved until that same operation reconciles it.
     const restorePressed = ['attempted', 'awaiting_original_attempt', 'gesture_unconfirmed'].includes(previous.state?.connection_restore);
     const replaceRefusal = previous.effect_possible === false && !restorePressed
-      && previous.state?.status === 'NOT_READY' && (previous.state.reason === 'WORKFLOW_LOST' || missingWithoutEffect || request?.intent === 'open_package')
+      && previous.state?.status === 'NOT_READY' && (['WORKFLOW_LOST', 'OPERATION_CONFLICT'].includes(previous.state.reason) || missingWithoutEffect || request?.intent === 'open_package')
       && previous.state.effect_possible === false && previous.state.created_draft === false
       && previous.state.authenticated === true;
     // The page proved that Loginom replaced the native session this attempt
@@ -1792,8 +1794,12 @@ export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare
       && held?.intent === 'existing_workflow' && !!held.graph_navigation && typeof held.workflow_ref?.document_id === 'string';
     const refusedNavigation = navigationExit && request?.intent === 'existing_workflow'
       && request.workflow_ref?.document_id === held.workflow_ref.document_id;
-    if (previous.operation_id === request?.operation_id
-        || !replaceRefusal && !sessionReplaced && !refusedNavigation && (metadata.workspaceReady !== true || previous.state?.status !== 'READY')) {
+    const replaceable = replaceRefusal || sessionReplaced || refusedNavigation
+      || metadata.workspaceReady === true && previous.state?.status === 'READY';
+    if (replaceable && previous.operation_id === request?.operation_id)
+      throw new Error('Preparation operation conflict: operation_id ' + previous.operation_id + ' already belongs to another preparation, '
+        + 'so nothing was opened. Call dock_prepare again with the same parameters and a NEW operation_id, or without one.');
+    if (!replaceable) {
       throw new Error('Preparation operation conflict: reconcile the existing request first. ' + (navigationExit
         ? 'The held operation_id ' + previous.operation_id + ' was a Submodel navigation refused before any gesture; call dock_prepare with a NEW operation_id, '
           + 'intent existing_workflow and the workflow_ref of the same document it was given, without graph_navigation.'

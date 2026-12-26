@@ -1523,6 +1523,23 @@ test('operation identity cannot be reused for a different task or package', asyn
   const fixture=pageFixture({authenticated:true});await execute(fixture);
   const state=await execute(fixture,{sessionId:'other'});
   assert.equal(state.reason,'OPERATION_CONFLICT');assert.equal(fixture.tabs.length,1);
+  assert.match(state.message,/nothing was opened.*NEW operation_id, or without one/);
+  assert.equal(state.next_step.new_operation_id_required,true);
+});
+
+test('a preparation refused for its used ID gives way to the same request under a new one',async()=>{
+  const draft={operation_id:'used',intent:'new_draft',package_path:null,workflow_ref:null},saved={...draft,intent:'open_package',package_path:'/test/Saved.lgp'};
+  const ready={status:'READY',effect_possible:true,created_draft:true,authenticated:true,target:{},workflow_ref:{}};
+  const metadata={skillRevision:'skill'},answers=[ready,ready,{...ready,status:'NOT_READY',reason:'OPERATION_CONFLICT',effect_possible:false,created_draft:false},ready];
+  const run=request=>prepareWorkspaceSession({metadata,request,assertAllowed(){},assertTarget(){},record:async()=>{},save:async()=>{},prepare:async()=>structuredClone(answers.shift())});
+  await run(draft);
+  // The session knows its last ID, the page all of them.
+  await assert.rejects(run(saved),/operation_id used already belongs to another preparation.*NEW operation_id, or without one/);
+  assert.equal(metadata.workspaceReady,true);
+  await run({...saved,operation_id:'opened'});
+  assert.equal((await run(draft)).reason,'OPERATION_CONFLICT');
+  assert.equal((await run({...draft,operation_id:'new'})).status,'READY');
+  assert.equal(answers.length,0);
 });
 
 test('lost browser receipt cannot recreate a nonpersistent draft', async () => {

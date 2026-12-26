@@ -54,16 +54,22 @@ class ExternalClient {
         package_ref:{path,persisted:true,read_only:false}};
     }
     else if(code.includes('async function prepareWorkspace')){
-      const {operationId,packagePath}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
+      const {operationId,packagePath,intent,workflowRef}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
+      // The page answers an ID for good with the preparation that first came under it (inspectPage in workspace.mjs).
+      const asked=JSON.stringify([intent,packagePath,workflowRef]),known=f.receipts?.get(operationId);
+      f.receipts?.set(operationId,known??asked);
+      if(known&&known!==asked)return {content:[{type:'text',text:JSON.stringify({status:'NOT_READY',reason:'OPERATION_CONFLICT',
+        phase:'login_or_workspace',authenticated:true,target:f.catalog.compatibility,operation_id:operationId,created_draft:false,effect_possible:false,trace:[]})}]};
+      const file=f.receipts&&intent==='existing_workflow'?f.copy.active:packagePath;
       if(f.copy){
         assert.equal(packagePath,f.copy.opening ?? null);
-        f.copy.active=packagePath;
+        f.copy.active=file;
         f.copy.opened.push(packagePath);
       }
       value={status:'READY',authenticated:true,target_verified:true,target:f.catalog.compatibility,loginom_account:'test-2',
         operation_id:operationId,document_id:!f.copy&&packagePath?'replacement-doc':'own-doc',created_draft:!packagePath,effect_possible:true,
-        workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},
-        package_ref:{path:packagePath,persisted:packagePath!==null,...(f.copy&&{read_only:false})}};
+        workflow_ref:f.receipts?reopenedWorkflow:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},
+        package_ref:{path:file,persisted:file!==null,...(f.copy&&{read_only:false})}};
     } else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
     else if(f.copyBlock&&code.includes("action_key:'workspace.step'"))
       value={status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',phase:'observed',
@@ -319,6 +325,59 @@ test('a switch refused for unsaved changes keeps the package prepared until its 
     assert.equal(opened.prepared,true,JSON.stringify(opened));
     assert.equal(opened.workspace.previous_package.status,'closed');
     assert.deepEqual(f.switches,[['UNSAVED_CHANGES',false],['UNSAVED_CHANGES',false],['WOULD_CLOSE',false],[null,true]]);
+  }finally{await client.close();await bridge.close();}
+});
+
+// Live 26.12: a model that sends no operation_id built a scenario, saved it and was asked to improve it. Every preparation
+// went under one default ID, so the page refused the copy for good, and the person could not go on.
+test('preparations without an operation_id open one package after another, and a repeated one is the same',async t=>{
+  f.stateReads=1;f.modified=false;f.lost=false;f.saveCalls=0;f.switches=[];f.receipts=new Map();
+  const root='/test-2/packages',other=root+'/Other.lgp',files=new Map([[path,'saved'],[other,'other']]);
+  f.copy={files,opened:[],active:null,opening:null};
+  const directory=await mkdtemp(join(tmpdir(),'prepare-unnamed-'));
+  t.after(async()=>{delete f.copy;delete f.switches;delete f.receipts;await rm(directory,{recursive:true,force:true});});
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const storage={digest:async file=>files.get(file)??null,ensureDirectory:async()=>{},busy:async()=>false,workspace:async()=>null,
+    names:async folder=>[...files.keys()].filter(file=>file.startsWith(folder+'/')).map(file=>file.slice(folder.length+1)),
+    copy:async(source,destination)=>{files.set(destination,files.get(source));},verifiedVersion:async()=>null};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',storageDirectories:{inputs:'/test-2/inputs',packages:root,exports:'/test-2/exports'}},session,{
+    browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root,storage}});
+  const client=new AgentClient({name:'prepare-unnamed',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const prepare=async args=>{
+      const {isError,content}=await client.callTool({name:'dock_prepare',arguments:args});
+      assert.equal(isError,undefined,content[0].text);
+      const reply=JSON.parse(content[0].text);
+      assert.equal(reply.prepared,true,JSON.stringify(reply.workspace));
+      return reply.workspace;
+    };
+    const draft=await prepare({intent:'new_draft'});
+    assert.equal((await prepare({intent:'new_draft'})).operation_id,draft.operation_id);
+    f.copy.active=path;
+    const saved=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',
+      parameters:{path,conflict_policy:'fail'},operation_id:'save-draft'}});
+    assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
+
+    // As after a Save that reopened the package: the last preparation has a name of its own.
+    await prepare({intent:'existing_workflow',operation_id:'named',workflow_ref:{document_id:draft.document_id,...draft.workflow_ref}});
+
+    const copyRequest={intent:'open_package',package_path:path,copy_for_edit:true};
+    const copy=await prepare(copyRequest);
+    assert.notEqual(copy.package_ref.path,path);
+    assert.notEqual(copy.operation_id,draft.operation_id);
+    // The same request again, and the copy by its own path, are the preparation that is there already.
+    assert.equal((await prepare(copyRequest)).operation_id,copy.operation_id);
+    assert.equal((await prepare({intent:'open_package',package_path:copy.package_ref.path})).operation_id,copy.operation_id);
+    const {document_id,workflow_ref}=copy;
+    const inside=await prepare({intent:'existing_workflow',workflow_ref:{document_id,...workflow_ref}});
+    assert.notEqual(inside.operation_id,copy.operation_id);
+    assert.equal(f.receipts.size,4);
   }finally{await client.close();await bridge.close();}
 });
 

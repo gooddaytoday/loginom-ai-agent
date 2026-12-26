@@ -97,6 +97,21 @@ export async function createBridge(config, session, { browserTransport: managedB
   let userBundleDelivered = false;
   // Identity of a READY new draft whose user-v1 reply this bridge refused.
   let undeliveredDraft = null;
+  // The page keeps what first went under an ID for good, so a preparation without an operation_id gets one of its own:
+  // under one default for all, the second package of a conversation never opened. Only the same request sent again keeps
+  // its ID, and its receipt answers it. `unnamed` is the last of them as it was asked for.
+  let unnamed = null;
+  const unnamedPreparationId = (args, preparation) => {
+    const { intent = 'new_draft', package_path = null, workflow_ref = null, graph_navigation, copy_for_edit = false } = args;
+    const asked = { intent, package_path, workflow_ref, ...(graph_navigation ? { graph_navigation } : {}) };
+    const { operation_id: heldId, ...held } = JSON.parse(preparation?.identity ?? '{}');
+    // An agent copy is held under its own path, whichever way it was asked for.
+    const repeated = /^prepare(-[0-9a-f-]{36})?$/.test(heldId) && (!copy_for_edit && isDeepStrictEqual(asked, held)
+      || unnamed?.id === heldId && isDeepStrictEqual({ ...asked, copy_for_edit }, unnamed.asked));
+    const id = repeated ? heldId : unnamed || preparation ? 'prepare-' + randomUUID() : 'prepare';
+    if (id !== unnamed?.id) unnamed = { id, asked: { ...asked, copy_for_edit } };
+    return id;
+  };
   const logResult = async (tool, result) => {
     if (!userProfile || session.metadata.workspaceReady !== true) return;
     // The source receipt is delivered only to the caller. A diagnostics copy
@@ -819,12 +834,14 @@ export async function createBridge(config, session, { browserTransport: managedB
             if(ms<1)throw Error('Local package preparation deadline elapsed');
             return ms;
           };
+          if (args.operation_id === undefined)
+            args = { ...args, operation_id: unnamedPreparationId(args, session.metadata.workspacePreparation) };
           if (userProfile) {
             const previous=session.metadata.workspacePreparation;
             const prior=previous?.identity&&JSON.parse(previous.identity);
             const old=prior?.workflow_ref,supplied=args.workflow_ref;
             const original=prior?.intent==='existing_workflow'&&args.intent===prior.intent
-              &&(args.operation_id??'prepare')===prior.operation_id
+              &&args.operation_id===prior.operation_id
               &&(previous.state?.status==='READY'||previous.refreshVerified===true)
               &&['document_id','workflow_id','tab_tid','prefix'].every(key=>old?.[key]===supplied?.[key])
               &&old?.navigation_path?.length===supplied?.navigation_path?.length
@@ -832,7 +849,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             args=original?{...args,workflow_ref:old}:userWorkflows.normalizePreparation(args);
           }
           await admitHostArtifacts(args.host_context_token, codexInputIdentity(request.params));
-          let preparationRequest = { operation_id: args.operation_id ?? 'prepare', intent: args.intent ?? 'new_draft',
+          let preparationRequest = { operation_id: args.operation_id, intent: args.intent ?? 'new_draft',
             package_path: privatePackage?.upload.destination??args.package_path??null, workflow_ref: args.workflow_ref ?? null,
             ...(args.graph_navigation?{graph_navigation:args.graph_navigation}:{}) };
           // The refused reply never issued this draft. A new_draft retry under
@@ -990,7 +1007,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     copyStarted = true;
                     edit = await copies.execute('begin', {
                       originalPath:requestedPreparation.package_path,
-                      checkedSHA256:extra.checkedCopySHA256,operationId:args.operation_id ?? null,
+                      checkedSHA256:extra.checkedCopySHA256,operationId:request.params.arguments?.operation_id ?? null,
                     }, extra.signal, packageCopy.copyWriteID?.(), undefined, packageCopy.reservedPaths?.() ?? []);
                   }
                   copyOpened = true;
@@ -1839,7 +1856,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           return boundedUserToolReply({isError:true,structuredContent,content:[{type:'text',text:JSON.stringify({
             code:'LOCAL_PACKAGE_OPEN_UNCONFIRMED',message,prepared:false,local_package_upload:localPackageUpload,
             workspace:session.metadata.workspacePreparation?.state??null,
-            next_step:{tool:'dock_prepare',arguments:{intent:'open_package',operation_id:request.params.arguments?.operation_id??'prepare',
+            next_step:{tool:'dock_prepare',arguments:{intent:'open_package',operation_id:request.params.arguments?.operation_id??unnamed.id,
               package_path:localPackageUpload.destination},
               instruction:'Continue with this confirmed server copy and the original operation ID. Reconcile the original opening receipt; never repeat an uncertain open or upload the local file again.'},
           })}]},{tool:'dock_prepare',retainedStructuredContent:structuredContent});
