@@ -31,6 +31,7 @@ import {connectionPostgresOp} from './connection-postgres.mjs';
 import {connectionPostgresManageOp} from './connection-postgres-manage.mjs';
 import {connectionRestWizardOp} from './connection-rest-wizard.mjs';
 import {connectionXsdWizardOp} from './connection-xsd-wizard.mjs';
+import {connectionXsdScenarioOp} from './connection-xsd-scenario.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
 import {scenarioVariableReadOp} from './scenario-variable-read.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
@@ -153,6 +154,7 @@ export const STUDIO_OPS = Object.freeze([
   previewTableOp, previewStructuredOp,
   connectionRestWizardOp,
   connectionXsdWizardOp,
+  connectionXsdScenarioOp,
   visualizerCubeLayoutOp,
   visualizerCubeManageOp,
   visualizerCubeDetailStatsOp,
