@@ -4,7 +4,7 @@ import { createCompatibleApi } from "./server-compat"
 
 function setup(
   protocol: "v1" | "v2" | Promise<"v1" | "v2">,
-  responses?: { vcs?: { branch: string; default_branch: string } },
+  responses?: { vcs?: { branch: string; default_branch: string }; oauthAttempts?: string[] },
 ) {
   const requests: Request[] = []
   const fetcher = Object.assign(
@@ -37,6 +37,13 @@ function setup(
       }
       if (request.method === "GET" && new URL(request.url).pathname === "/vcs")
         return Response.json(responses?.vcs ?? {})
+      if (request.method === "POST" && request.url.endsWith("/oauth/authorize")) {
+        const attempt = responses?.oauthAttempts?.shift()
+        return Response.json(
+          { url: "https://example.com/oauth", method: "auto", instructions: "Finish OAuth" },
+          { headers: attempt ? { "x-opencode-oauth-attempt": attempt } : undefined },
+        )
+      }
       if (request.method === "GET") return Response.json([])
       return new Response(undefined, { status: 204 })
     },
@@ -256,22 +263,44 @@ describe("createCompatibleApi", () => {
     expect(requests[2]!.headers.get("x-opencode-directory")).toBeNull()
   })
 
+  test("sends the matching V1 OAuth attempt on status and completion", async () => {
+    const { api, requests } = setup("v1", { oauthAttempts: ["attempt-a", "attempt-b"] })
+    const oauth = api.integration.oauth
+    const provider = { integrationID: "openrouter", location: { directory: "/repo" } }
+    const input = { ...provider, methodID: "1", inputs: {} }
+    const a = await oauth.connect(input)
+    const b = await oauth.connect(input)
+    expect(a.data.attemptID).not.toBe(b.data.attemptID)
+
+    await oauth.status({ ...provider, attemptID: a.data.attemptID })
+    await oauth.complete({ ...provider, attemptID: b.data.attemptID, code: "test-code" })
+    const callbacks = requests.filter((request) => new URL(request.url).pathname.endsWith("/oauth/callback"))
+    expect(callbacks.map((request) => request.headers.get("x-opencode-oauth-attempt"))).toEqual([
+      "attempt-a",
+      "attempt-b",
+    ])
+    expect(await Promise.all(callbacks.map((request) => request.json()))).toEqual([
+      { method: 1 },
+      { method: 1, code: "test-code" },
+    ])
+  })
+
   test("disposes the V1 instance after completing provider OAuth", async () => {
     const { api, requests } = setup("v1")
-
-    await api.integration.oauth.complete({
-      integrationID: "openrouter",
-      attemptID: "openrouter:0",
-      code: "code",
-      location: { directory: "/repo" },
-    })
+    const provider = { integrationID: "openrouter", location: { directory: "/repo" } }
+    const authorization = await api.integration.oauth.connect({ ...provider, methodID: "0", inputs: {} })
+    expect(authorization.data.attemptID).toBe("openrouter:0")
+    await api.integration.oauth.complete({ ...provider, attemptID: "openrouter:0", code: "code" })
 
     expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
+      "/provider/openrouter/oauth/authorize",
       "/provider/openrouter/oauth/callback",
       "/instance/dispose",
       "/instance/dispose",
     ])
-    expect(requests[1]!.headers.get("x-opencode-directory")).toBe("%2Frepo")
-    expect(requests[2]!.headers.get("x-opencode-directory")).toBeNull()
+    expect(requests[1]!.headers.get("x-opencode-oauth-attempt")).toBeNull()
+    expect(await requests[1]!.json()).toEqual({ method: 0, code: "code" })
+    expect(requests[2]!.headers.get("x-opencode-directory")).toBe("%2Frepo")
+    expect(requests[3]!.headers.get("x-opencode-directory")).toBeNull()
   })
 })
