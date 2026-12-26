@@ -135,14 +135,40 @@ test("a loop of links ends, and a package without tables has no results", () => 
   expect(labels(flow([report]))).toEqual([])
 })
 
-test("steps collected into a submodel still count, so the main result stays the main one", () => {
-  const nodes = ["Продажи", "Фильтр", "Калькулятор", "Слияние", "Итог"].map((label) => node(label))
-  const short = ["Цены", "Отбор", "По городам"].map((label) => node(label))
-  const flat = flow([...short, ...nodes], ["Продажи > Фильтр > Калькулятор > Слияние > Итог", "Цены > Отбор > По городам"])
-  const block = node("Подготовка продаж", "unknown", {
-    submodel: flow(nodes.slice(1, 4), ["Фильтр > Калькулятор > Слияние"]),
+test("steps collected into a submodel count for the results they lead to, so the main result stays the main one", () => {
+  const plain = (...labels: string[]) => labels.map((label) => node(label))
+  const flat = flow(plain("Продажи", "Фильтр", "Калькулятор", "Подпись", "По дням", "Слияние", "Сортировка", "Итог года"), [
+    "Продажи > Фильтр > Калькулятор > Подпись > По дням",
+    "Калькулятор > Слияние > Сортировка > Итог года",
+  ])
+  const wire = (from: string, output: string, to: string, input: string) => ({
+    sourceNodeGuid: from, sourcePortGuid: output, targetNodeGuid: to, targetPortGuid: input,
   })
-  const grouped = flow([...short, nodes[0], block, nodes[4]], ["Продажи > Подготовка продаж > Итог", "Цены > Отбор > По городам"])
-  expect(labels(flat)).toEqual(["Итог", "По городам"])
+  // Loginom gives an outer port of the submodel and the port of its input or output node inside one GUID.
+  const inner = flow(plain("Фильтр", "Калькулятор", "Слияние", "Сортировка"), ["Фильтр > Калькулятор > Слияние > Сортировка"])
+  const block = {
+    ...node("Подготовка", "unknown", {
+      submodel: {
+        ...inner,
+        links: [
+          wire("input-node", "in", "Фильтр", "Фильтр-in"),
+          ...inner.links,
+          wire("Калькулятор", "Калькулятор-0", "output-node", "early"),
+          wire("Сортировка", "Сортировка-0", "output-node", "late"),
+        ],
+      },
+    }),
+    outputPorts: [port("early"), port("late")],
+  }
+  const grouped = {
+    ...flow([...plain("Продажи", "Подпись", "По дням", "Итог года"), block], ["Подпись > По дням"]),
+    links: [
+      wire("Подпись", "Подпись-0", "По дням", "По дням-in"),
+      wire("Продажи", "Продажи-0", "Подготовка", "in"),
+      wire("Подготовка", "early", "Подпись", "Подпись-in"),
+      wire("Подготовка", "late", "Итог года", "Итог года-in"),
+    ],
+  }
+  expect(finalNodes(inspect(flat)).map((item) => [item.label, item.steps])).toEqual([["Итог года", 6], ["По дням", 5]])
   expect(finalNodes(inspect(grouped))).toEqual(finalNodes(inspect(flat)))
 })

@@ -20,8 +20,9 @@ test("a scenario built from scratch ends with blocks before exports and Save, a 
   const blocks = await read("loginom-automation/references/blocks.md")
   expect(Buffer.byteLength(blocks)).toBeLessThanOrEqual(3_000)
   expect(blocks.indexOf("Подписи узлам дай раньше")).toBeGreaterThan(0)
-  expect(blocks).toMatch(/`allowed:false` не выполняй/)
-  expect(blocks).toMatch(/файл запишется один раз/)
+  expect(blocks).toMatch(/При `allowed:false` или просьбе считать один раз не выполняй/)
+  // An export below a block sends the requests of that block again, so with them the export comes first.
+  expect(blocks).toMatch(/запрос, база или программа — сначала выгрузи, потом собери блоки и не пересчитывай/)
 })
 
 test("finished nodes are moved into a submodel, never promised to be rebuilt", async () => {
@@ -38,5 +39,7 @@ test("the refactor skill names nodes first, collapses blocks last and calculates
   expect(blocks).toBeGreaterThan(names)
   expect(skill.indexOf("loginom_package_fix_report", blocks)).toBeGreaterThan(blocks)
   expect(skill.slice(blocks)).toMatch(/После последнего блока один раз выполни узлы из `recalculation\.results`/)
+  // «The same result» is said only when there was something to compare with.
+  expect(skill.slice(blocks)).toMatch(/итог тот же: 8 строк\.» — только если те же строки прочитаны до сборки/)
   expect(skill).toMatch(/общая \(«сделай понятнее», «приведи в порядок»\)[^\n]*узкая \(«поменяй порог»[^\n]*ровно названное/)
 })

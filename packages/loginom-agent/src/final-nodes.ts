@@ -34,8 +34,48 @@ export function finalNodes(inspection: Pick<PackageInspection, "modules">): Fina
     .slice(0, 8)
 }
 
-/** Steps collected into a submodel count as before: which result is the main one does not depend on the drawing. */
-const size = (node: Node): number => Math.max(1, (node.submodel?.nodes ?? []).reduce((sum, inner) => sum + size(inner), 0))
+/**
+ * How many steps this result is calculated from, itself included. A submodel stands for the steps inside it that lead to the
+ * output taken, so collecting steps into one does not change which result is the main one.
+ */
+function stepsTo(workflow: Workflow, result: Node) {
+  const seen = new Set<string>()
+  const steps = new Set<string>()
+  const visit = (flow: Workflow, node: Node, port: string | undefined, outside: (port: string) => void) => {
+    const key = `${node.guid} ${(node.submodel && port) ?? ""}`
+
+    if (seen.has(key)) return
+    seen.add(key)
+    const before = (input?: string) => {
+      for (const link of flow.links) {
+        if (link.targetNodeGuid !== node.guid || (input !== undefined && link.targetPortGuid !== input)) continue
+        const source = flow.nodes.find((item) => item.guid === link.sourceNodeGuid)
+
+        if (source) visit(flow, source, link.sourcePortGuid, outside)
+        else outside(link.sourcePortGuid)
+      }
+    }
+    const inside = node.submodel
+    // The outer port and the port of the output node inside have one GUID.
+    const ends = inside?.links.filter(
+      (link) =>
+        !inside.nodes.some((item) => item.guid === link.targetNodeGuid) &&
+        (port === undefined || link.targetPortGuid === port),
+    )
+
+    if (!inside || !ends?.length) {
+      steps.add(node.guid)
+      return before()
+    }
+    for (const link of ends) {
+      const end = inside.nodes.find((item) => item.guid === link.sourceNodeGuid)
+
+      if (end) visit(inside, end, link.sourcePortGuid, before)
+    }
+  }
+  visit(workflow, result, undefined, () => {})
+  return steps.size
+}
 
 function resultsOf(workflow: Workflow): Omit<FinalNode, "module">[] {
   const nodes = new Map(workflow.nodes.map((node) => [node.guid, node]))
@@ -54,19 +94,12 @@ function resultsOf(workflow: Workflow): Omit<FinalNode, "module">[] {
     !node.engineInterfaces.some((name) => variables.has(name)) &&
     !caption(node).startsWith("Проверка:") &&
     !serves(node)
-  const steps = (node: Node) => {
-    const seen = new Set([node])
-    // A set yields what is added while it is walked.
-    for (const item of seen) before(item).forEach((source) => seen.add(source))
-    return [...seen].reduce((sum, item) => sum + size(item), 0)
-  }
-
   return workflow.nodes.flatMap((node) => {
     // A submodel without a table of its own keeps its results inside.
     if (node.submodel && !node.outputPorts.length)
       return resultsOf(node.submodel).map((result) => ({ ...result, submodel: result.submodel ?? caption(node) }))
     if (!table(node)) return []
-    const result = { guid: node.guid, label: caption(node), steps: steps(node) }
+    const result = { guid: node.guid, label: caption(node), steps: stepsTo(workflow, node) }
     const exported = workflow.links.flatMap((link) => {
       const target = link.sourceNodeGuid === node.guid ? nodes.get(link.targetNodeGuid) : undefined
       if (!target?.isExport) return []

@@ -258,7 +258,8 @@ function wrongBlocks(finding: typeof PackageReviewFinding.Type) {
   const parted = blocks.filter((block) => block.parted)
   const named = parted.filter((block) => block.name)
   const inLine = new Set(blocks.flatMap((block) => block.own))
-  const names = named.map((block) => block.name.toLowerCase())
+  // A name is unique in its scenario, so two modules may have the same one.
+  const names = named.map((block) => JSON.stringify([block.name.toLowerCase(), block.modules]))
   const fits =
     finding.kind === "note" &&
     finding.category === "structure" &&
@@ -287,6 +288,12 @@ function wrongBlocks(finding: typeof PackageReviewFinding.Type) {
         `forbidden sign ; | < > " ' \\ in the block name, write comparisons in words`,
         named.filter((block) => forbiddenSign.test(block.name)).map((block) => `«${block.name}»`),
       ],
+      [
+        "list mark, number or quotes around the block name, the submodel gets this name as it is",
+        named.filter((block) => /^([-–—•*]|\d+[.)])\s|^«[^»]*»$/.test(block.name)).map((block) => block.line),
+      ],
+      ["block name longer than 200 characters", named.filter((block) => block.name.length > 200).map((block) => `«${block.name.slice(0, 60)}…»`)],
+      ["block of more than 50 nodes, divide it", named.filter((block) => block.own.length > 50).map((block) => `«${block.name}»`)],
       ["the same name for two blocks", named.filter((_, index) => names.indexOf(names[index]!) !== index).map((block) => `«${block.name}»`)],
     ]),
   ]

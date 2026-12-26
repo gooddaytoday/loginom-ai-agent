@@ -290,6 +290,18 @@ describe("package review report and plan", () => {
     expect(wrong).toMatch(/same name[^:]*: «продажи за март»/)
     expect(wrong).toMatch(/without « ← »[^:]*: «Свод: Свод 1, Свод 2»;/)
     expect(wrong).toEndWith("Repair all of this and send the whole report again.")
+    const pair = (guid: string, module?: string) => [node("Фильтр 1", `${guid}-1`, module), node("Слияние 1", `${guid}-2`, module)]
+    // The submodel gets the name as it is written.
+    for (const name of ["1. Подготовка", "2) Подготовка", "- Подготовка", "• Подготовка", "«Подготовка»"])
+      expect(validate(pair("G"), `${name} ← Фильтр 1, Слияние 1`)).toContain("gets this name as it is")
+    expect(validate(pair("G"), "Продажи 2026 — «Север» ← Фильтр 1, Слияние 1")).toBeUndefined()
+    expect(validate(pair("G"), `${"я".repeat(201)} ← Фильтр 1, Слияние 1`)).toContain("longer than 200")
+    const many = Array.from({ length: 51 }, (_, index) => node(`Узел ${index}`, `M-${index}`))
+    expect(validate(many, `Подготовка ← ${many.map((item) => item.label).join(", ")}`)).toContain("more than 50 nodes")
+    // A name is unique in its scenario only.
+    const both = ["Подготовка ← Фильтр 1, Слияние 1", "Подготовка ← Фильтр 1, Слияние 1"]
+    expect(validate([...pair("A", "Продажи"), ...pair("B", "Склад")], ...both)).toBeUndefined()
+    expect(validate([...pair("A", "Продажи"), ...pair("B", "Продажи")], ...both)).toContain("same name")
     // One wrong thing is named alone.
     expect(validate([node("Фильтр 1", "G-1"), node("Слияние 1", "G-2")], "Продажи ← Слияние 1, Фильтр 1")).toMatch(
       /in the same order\. line that does not match nodes[^;]*; node in no line[^;]*«Слияние 1» \(G-2\)\. Repair/,
