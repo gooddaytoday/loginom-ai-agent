@@ -63,6 +63,46 @@ test('uses the connection ID when the automatic label collides after redaction',
   assert.deepEqual(f.saves, []);
 });
 
+const wsdl = 'http://example.invalid:9/service.wsdl?a=1&b=2';
+const autoLabel = 'SOAP: ' + wsdl;
+const deletePrompt = 'Действительно удалить подключение ' + autoLabel + '?';
+
+test('deletes a SOAP card by GUID when Studio formats the redacted auto-label in the prompt', async () => {
+  const f = soapFixture({
+    existingSettings: { wsdl_source: wsdl, title: autoLabel, label_mode: true },
+    deleteMessage: { cfg: 'Действительно удалить подключение SOAP: http://<wbr>example.invalid:9/<wbr>service.wsdl?a=1&amp;b=2?',
+      text: deletePrompt },
+  });
+  const connection_id = f.row.data.Data.Guid;
+  const inventory = await f.manage('list');
+  assert.equal(inventory.status, 'SUCCEEDED', inventory.error?.code);
+  assert.partialDeepStrictEqual(inventory.output.connections[0], { connection_id, provider: 'soap', label_redacted: true });
+
+  const result = await f.manage('delete', { connection_id, confirm_delete: true });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.partialDeepStrictEqual(result.output, { connection_id, deleted: true, package_saved: false });
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.saves, []);
+});
+
+test('refuses SOAP deletion when the rendered prompt names a different card', async () => {
+  const f = soapFixture({
+    existingSettings: { wsdl_source: wsdl, title: autoLabel, label_mode: true },
+    deleteMessage: { cfg: deletePrompt, text: 'Действительно удалить подключение Other SOAP?' },
+  });
+  const connection_id = f.row.data.Data.Guid;
+  const result = await f.manage('delete', { connection_id, confirm_delete: true });
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error?.code, 'CONNECTION_DELETE_UNAVAILABLE');
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+
+  const inventory = await f.manage('list');
+  assert.equal(inventory.status, 'SUCCEEDED', inventory.error?.code);
+  assert.equal(inventory.output.connections[0].connection_id, connection_id);
+  assert.deepEqual(f.saves, []);
+});
+
 test('omits credentials in existing WSDL sources, titles and test diagnostics', async () => {
   const wsdl = 'https://example.invalid/primary?X-Goog-Signature=fixture-google-signature' +
     '&X-Goog-Credential=fixture-google-credential';
@@ -244,7 +284,7 @@ test('tests the configured card, connects and disconnects without saving', async
 
 function soapFixture({
   active = false, empty = false, stackedAuth = false, existingSettings = {}, otherSettings,
-  confirmDeactivation = true,
+  confirmDeactivation = true, deleteMessage,
 } = {}) {
   const f = createStudioFixture();
   const { controller, workflow, pkg, document, globals, components, WindowManager } = f;
@@ -269,6 +309,15 @@ function soapFixture({
   const view = dom => ({ FView: { el: { dom } } });
   const moduleRoot = add(document.body, 'module');
   const listRoot = add(document.body, listTid);
+  for (const root of [document.body, moduleRoot]) {
+    const query = root.querySelectorAll.bind(root);
+    root.querySelectorAll = css => {
+      const match = /^\[data-tid([\^*])="([^"]*)"\]$/.exec(css);
+      if (!match) return query(css);
+      const method = match[1] === '^' ? 'startsWith' : 'includes';
+      return query('[data-tid]').filter(el => el.getAttribute('data-tid')[method](match[2]));
+    };
+  }
   class ConnectionsViewWizard {}
   function makeRow(guid, settings, isActive) {
     const stored = {
@@ -282,7 +331,7 @@ function soapFixture({
     const record = {
       stored,
       data: {
-        Data: { Guid: guid, ParentNode: connections, FConnectionNode: {} },
+        Data: { Guid: guid, ParentNode: connections, FConnectionNode: {}, Visibility: 0 },
         Title: stored.title, Group: 'SOAP-сервис', IconCls: 'bg-vendor-icon-wsdlclientconnection',
         ConnectionStatus: isActive ? 1 : 0, ConnectionPath: '', Deletable: true, GeneratedTitle: stored.label_mode,
       },
@@ -294,10 +343,12 @@ function soapFixture({
   const rows = empty ? [] : [row];
   if (otherSettings) rows.push(makeRow('e0000000-0000-4000-8000-000000000002', otherSettings, false));
   const list = Object.assign(new ConnectionsViewWizard(), view(listRoot), {
-    Store: {},
+    Store: { ...f.makeStore(rows), getRange: () => rows, getTotalCount: () => rows.length,
+      getData: () => f.makeStore(rows).getData() },
     ListView: { getNode: record => record.el, getRecord: el => rows.find(record => record.el === el) },
   });
   const scenario = controller.FController;
+  scenario.FDiagram = { FNodes: { FCollection: [] } };
   let selected, tick = Date.now(), opId = 0, draft, wizard, pendingTitle, dispatches = 0;
   f.secretReads = 0;
   f.saves = [];
@@ -307,7 +358,7 @@ function soapFixture({
   globals.Ext.Msg = { cfg: {} };
   const errors = {};
   globals.bg.ext = {
-    GetStoreSource: store => store === list.Store ? f.makeStore(rows) : store,
+    GetStoreSource: store => store,
     GetSelectedGridRecords: () => selected ? [selected] : [],
     errormessage: { ErrorMsg: { FInstance: errors } },
   };
@@ -359,6 +410,7 @@ function soapFixture({
         action?.();
       });
     }
+    return box;
   }
 
   function field(root, tid, model, name, { choices, checkbox, secret, disabled, changed } = {}) {
@@ -482,6 +534,16 @@ function soapFixture({
   control(listRoot, listTid + ';tbrActions;btnConnect', 'Подключить', () => {
     selected.data.ConnectionStatus = selected.data.ConnectionStatus === 1 ? 2 : 1;
   });
+  const remove = control(listRoot, listTid + ';tbrActions;btnDeleteConnection', 'Удалить', () => {
+    const target = selected;
+    const box = message(deleteMessage.text, [['no', 'Нет'], ['yes', 'Удалить', () => {
+      rows.splice(rows.indexOf(target), 1);
+      target.el.remove();
+      selected = undefined;
+    }]], false, 'Удаление подключения');
+    box.cfg.msg = deleteMessage.cfg;
+  });
+  list.FCustomItems = { btnDeleteConnection: cmp(remove) };
   move(workflow, scenario);
 
   const page = {
@@ -495,6 +557,7 @@ function soapFixture({
       pendingTitle = undefined;
     },
     locator(selector) {
+      selector = selector.replace(/:visible$/, '');
       const el = selector.startsWith('#')
         ? [...components.values()].find(cmp => cmp.id === selector.slice(1))?.el.dom
         : document.querySelectorAll(selector)[0];
@@ -513,6 +576,11 @@ function soapFixture({
   });
   return Object.assign(f, {
     row, journal, stored: () => row.stored, dispatches: () => dispatches,
+    manage(action, args = {}) {
+      return runtime.runStudioOp(findStudioOp('dock_connection_manage'), {
+        ...request, operation_id: 'manage-soap-' + ++opId, action, ...args,
+      });
+    },
     run(action, args = {}) {
       return runtime.runStudioOp(soap(), {
         ...request, operation_id: 'soap-' + ++opId, action,

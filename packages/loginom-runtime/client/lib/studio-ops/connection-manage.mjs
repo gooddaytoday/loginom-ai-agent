@@ -650,10 +650,14 @@ const label = task.workflowRef.navigation_path.at(-2)?.label;
         return msgControl('ok', 'OK');
       }
       if (expected === 'delete' && value === 'yes' && box === normal && title(box) === 'Удаление подключения'
-        && deleteSelection.every((record, i) => selectedRecords(view)[i] === record)
-        && message(box) === 'Действительно удалить подключение ' + deleteSelection.map(record => record.data.Title).join(', ') + '?'
-        && selectedTargets.every(row => row.record.data.Deletable === true && row.record.data.Title === row.rawLabel)
-        && msgControl('no', 'Нет')) return msgControl('yes', 'Удалить');
+        && deleteSelection.every((record, i) => selectedRecords(view)[i] === record)) {
+        const renderedMessage = box?.msg?.el?.dom?.textContent;
+        const deleteMessage = typeof renderedMessage === 'string' ? renderedMessage : message(box);
+        const expectedMessage = 'Действительно удалить подключение ' + deleteSelection.map(record => record.data.Title).join(', ') + '?';
+        if (deleteMessage === expectedMessage
+          && selectedTargets.every(row => row.record.data.Deletable === true && row.record.data.Title === row.rawLabel)
+          && msgControl('no', 'Нет')) return msgControl('yes', 'Удалить');
+      }
       if (expected !== 'rename' || box !== normal || title(box) !== 'Переименование подключения' || message(box) !== 'Метка:') return null;
       const field = selectOne(ui.all('[data-tid]', boxEl).filter(el => /^msgbox(?:-\d+)?;cnt;cnt;txt$/.test(tid(el))));
       const input = ui.native(field)?.inputEl?.dom ?? field;
