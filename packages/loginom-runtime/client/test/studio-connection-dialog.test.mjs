@@ -74,11 +74,13 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   el(moduleRoot, prefix + ';ListView;headercontainer;title_2', 'Сценарий', () => navigate(workflow, model));
   const rows = () => [...entries].sort((a, b) => a.data.Title.localeCompare(b.data.Title) * (order === 'ASC' ? 1 : -1));
   const collapsed = new Set(collapsedGroups);
+  const filterWrites = [];
   let applied = false, readbackOpened = false;
   const makeStore = (specs = labelFilters) => {
     const filters = { items: specs.map(({ id, value, operator, disabled = false }) => ({
       getId: () => id, getProperty: () => 'Title', getValue: () => value, getAnyMatch: () => true,
-      getOperator: () => operator, getDisabled: () => disabled, setDisabled: next => { disabled = next; },
+      getOperator: () => operator, getDisabled: () => disabled,
+      setDisabled: next => { filterWrites.push(next); disabled = next; },
     })) };
     const filtered = () => rows().filter(record => filters.items.every(filter =>
       filter.getDisabled() || record.data.Title.includes(filter.getValue())));
@@ -282,7 +284,7 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
   return {
-    entries, clicks, journal, order: () => order, filtered, collapsed,
+    entries, clicks, journal, order: () => order, filtered, collapsed, filterWrites,
     filterActive: () => !labelFilters.length || view.Store.isFiltered(),
     filterDisabled: () => view.Store.getFilters().items.map(filter => filter.getDisabled()),
     async run(action, args, cleanupComplete = true) {
@@ -457,11 +459,15 @@ test('applies to a named SQLite database only when the wizard confirms memory mo
   }
 });
 
-for (const labelFilter of [undefined, 'Keep']) {
-  test(`reopens a visible SQLite after Apply with ${labelFilter ? 'an active filter' : 'no filter'}`, async () => {
+for (const [description, labelFilters] of [
+  ['no filter', []],
+  ['an active filter', [{ id: 'Title', value: 'Keep' }]],
+  ['an unchanged disabled filter', [{ id: 'Title', value: 'Other', disabled: true }]],
+]) {
+  test(`reopens a visible SQLite after Apply with ${description}`, async () => {
     const f = dialogFixture({
       cards: [{ title: 'Keep SQLite', provider: 'sqliteunidacdbconnection' }, { title: 'Keep Other' }],
-      labelFilter, reversedRender: 'before-readback',
+      labelFilters, reversedRender: 'before-readback',
     });
     const connection_id = f.entries[0].data.Data.Guid;
     const outcome = await f.run('edit_common_fields', {
@@ -470,7 +476,35 @@ for (const labelFilter of [undefined, 'Keep']) {
     assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
     assert.equal(outcome.output.connection_id, connection_id);
     assert.equal(outcome.output.sort_preserved, true);
-    assert.equal(f.filterActive(), true);
+    assert.deepEqual(f.filterDisabled(), labelFilters.map(filter => filter.disabled ?? false));
+    assert.deepEqual(f.filterWrites, []);
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
+    assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
+  });
+}
+
+for (const [visibility, title] of [['hides', 'Memory SQLite'], ['still shows', 'Keep SQLite']]) {
+  test(`CONNUI-123 restores the disabled filter when Studio re-enables it and ${visibility} SQLite after Apply`, async () => {
+    const f = dialogFixture({
+      cards: [
+        { title, provider: 'sqliteunidacdbconnection', path: ':memory:', memory: true },
+        { title: 'Keep Other' },
+      ],
+      labelFilters: [{ id: 'Title', value: 'Keep', disabled: true }],
+      filtersAfterApply: [{ id: 'Title rebuilt', value: 'Keep' }],
+    });
+    const connection_id = f.entries[0].data.Data.Guid;
+    assert.equal(f.filtered().length, 2);
+    const outcome = await f.run('edit_common_fields', {
+      connection_id, open_via: 'button', comment: 'Updated', finish: 'apply', verify_sort_preserved: true,
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.connection_id, connection_id);
+    assert.equal(outcome.output.edited.comment, 'Updated');
+    assert.equal(outcome.output.sort_preserved, true);
+    assert.deepEqual(f.filterDisabled(), [true]);
+    assert.deepEqual(f.filterWrites, [true]);
+    assert.equal(f.filtered().length, 2);
     assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 1);
     assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
   });

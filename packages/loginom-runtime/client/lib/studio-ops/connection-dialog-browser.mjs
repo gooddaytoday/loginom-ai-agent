@@ -119,7 +119,10 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
         output = { warning_shown: false, connection_id: target.connection_id, status: await until('targetStatus') };
         throw Error('CONNECTION_DIALOG_WARNING_SUPPRESSED');
       }
-      if (args.finish === 'apply' && !await read('canApply')) throw Error('CONNECTION_DIALOG_APPLY_REQUIRES_LOCAL_OR_BLANK');
+      if (args.finish === 'apply') {
+        if (!await read('canApply')) throw Error('CONNECTION_DIALOG_APPLY_REQUIRES_LOCAL_OR_BLANK');
+        await until('snapshotExposure');
+      }
       await open(warning ? 'button' : args.open_via, warning);
       if (warning) {
         const observed = await until('warning');
@@ -280,13 +283,22 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
   const warningPrefix = 'Настройка узла приведет к его деактивации.';
   const closeText = 'Вы действительно хотите закрыть мастер настройки?';
   const sqliteIcon = 'bg-vendor-icon-sqliteunidacdbconnection';
-  let target, submission, remembered, originalExposure, exposureAttempt, labelChanged = false;
+  let target, submission, remembered, originalExposure, exposureAttempt, exposureTouched = false, labelChanged = false;
   const expandedGroups = new Map();
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
-  const exposureState = async view => {
+  const filterState = store => {
+    const collection = store.getFilters?.();
+    const filters = collection?.items ?? [];
+    const filterKeys = filters.map(filter => JSON.stringify([
+      filter.getProperty?.(), filter.getRoot?.(), filter.getOperator?.(), filter.getValue?.(),
+      filter.getAnyMatch?.(), filter.getExactMatch?.(), filter.getCaseSensitive?.(),
+    ], (_key, value) => value instanceof RegExp ? String(value) : value));
+    return { collection, filters, filterKeys, disabled: filters.map(filter => filter.getDisabled?.()) };
+  };
+  const exposureState = async (view, layoutCommand = 'verifyView') => {
     const store = view.Store, source = store && ext.GetStoreSource(store);
-    const layout = await list('verifyView');
+    const layout = await list(layoutCommand);
     if (!source || !layout || store !== view.Store || source !== ext.GetStoreSource(store)) return null;
     const all = source.getRange(), filtered = store.getRange();
     const ids = new Map(await Promise.all(all.map(async record => [record, await id(record.data.Data)])));
@@ -296,26 +308,25 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       || store !== view.Store || source !== ext.GetStoreSource(store)
       || source.getCount() !== all.length || !source.getRange().every((record, index) => record === all[index])
       || store.getCount() !== filtered.length || !store.getRange().every((record, index) => record === filtered[index])) return null;
-    const groups = layout.groups.length ? store.getGroups?.()?.items ?? [] : [];
-    if (groups.length !== layout.groups.length) return null;
-    const collection = store.getFilters?.();
-    const filters = collection?.items ?? [];
+    const groups = layout.group_by === 'none' ? [] : store.getGroups?.()?.items ?? [];
+    if (layout.groups && groups.length !== layout.groups.length) return null;
+    const visible = layout.visible_connections.map(row => row.connection_id);
+    const { collection, filters, filterKeys, disabled } = filterState(store);
     return {
       collection, filters,
       snapshot: {
-        filterKeys: filters.map(filter => JSON.stringify([
-          filter.getProperty?.(), filter.getRoot?.(), filter.getOperator?.(), filter.getValue?.(),
-          filter.getAnyMatch?.(), filter.getExactMatch?.(), filter.getCaseSensitive?.(),
-        ], (_key, value) => value instanceof RegExp ? String(value) : value)),
-        disabled: filters.map(filter => filter.getDisabled?.()),
+        filterKeys, disabled,
         allIds, filtered: filtered.map(record => ids.get(record)),
-        visible: layout.visible_connections.map(row => row.connection_id),
+        visible,
         groupBy: layout.group_by === 'none' ? null : store.getGrouper?.()?.getProperty?.(),
-        groups: groups.map((group, index) => ({
-          key: String(group.getGroupKey?.() ?? group.getKey?.() ?? ''),
-          collapsed: layout.groups[index].collapsed,
-          ids: (group.getRange?.() ?? group.items).map(record => ids.get(record)),
-        })),
+        groups: groups.map((group, index) => {
+          const members = (group.getRange?.() ?? group.items).map(record => ids.get(record));
+          return {
+            key: String(group.getGroupKey?.() ?? group.getKey?.() ?? ''),
+            collapsed: layout.groups?.[index].collapsed ?? !members.some(member => visible.includes(member)),
+            ids: members,
+          };
+        }),
       },
     };
   };
@@ -544,13 +555,25 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       return true;
     }
 
-    if (task.parameters.finish === 'apply' && ['prepareExposure', 'exposeCard', 'restoreExposure'].includes(command)) {
+    if (task.parameters.finish === 'apply'
+      && ['snapshotExposure', 'prepareExposure', 'exposeCard', 'restoreExposure'].includes(command)) {
       if (command === 'restoreExposure' && !originalExposure) return true;
       if (!quiet || !onList) return null;
+      if (command === 'snapshotExposure') {
+        // Studio can re-enable a filter on Done. Inventory does not require rendered row order.
+        const before = await exposureState(view, 'inventory');
+        if (!before?.snapshot.allIds.includes(target.id)) return null;
+        originalExposure = before.snapshot;
+        return true;
+      }
+      if (command === 'restoreExposure' && !exposureTouched) {
+        const { filterKeys, disabled } = filterState(view.Store);
+        if (same(originalExposure.filterKeys, filterKeys) && same(originalExposure.disabled, disabled)) return true;
+      }
       const currentExposure = await exposureState(view);
       if (!currentExposure) return null;
       const { snapshot: state, filters, collection } = currentExposure;
-      const original = originalExposure ?? state;
+      const original = originalExposure;
       const originalDisabled = new Map(original.filterKeys.map((key, index) => [key, original.disabled[index]]));
       if (originalDisabled.size !== original.filterKeys.length || state.filterKeys.length !== originalDisabled.size
         || new Set(state.filterKeys).size !== state.filterKeys.length
@@ -571,7 +594,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
           const active = filters.filter((_, index) => state.disabled[index] === false);
           if (!active.length || exposureAttempt.filtersDisabled || active.some(filter => !filter.setDisabled))
             throw Error('CONNECTION_HIDDEN_BY_FILTER');
-          originalExposure ??= state;
+          exposureTouched = true;
           exposureAttempt.filtersDisabled = true;
           setFiltersDisabled(collection, active.map(filter => ({ filter, disabled: true })));
           return null;
@@ -580,7 +603,7 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
         if (!group) return true;
         if (!feature?.expand || !feature?.collapse || exposureAttempt.expanded.has(group.key))
           throw Error('CONNECTION_GROUP_COLLAPSED');
-        originalExposure ??= state;
+        exposureTouched = true;
         exposureAttempt.expanded.add(group.key);
         expandedGroups.set(group.key, group.ids.length === 1 && expandedGroups.get(group.key) !== false);
         feature.expand(group.key);
