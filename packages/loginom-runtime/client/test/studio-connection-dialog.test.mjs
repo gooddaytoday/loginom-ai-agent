@@ -35,7 +35,9 @@ test('Dock requires explicit suppression and refuses secret or out-of-scope wiza
 });
 
 function dialogFixture({ cards = [], failApply = false, changeSort = false, changeSortOnApply = false, closeOnlyOnEnter = false,
-  studioWarningSuppressed = false, labelFilter, groupBy, collapsedGroups = [] } = {}) {
+  studioWarningSuppressed = false, labelFilter, groupBy, collapsedGroups = [],
+  newCard = {}, staleFieldsAfterKeep = false, floatingModePicker = false, replaceRecordOnApply = false,
+  directGuidOnApply = false } = {}) {
   const f = createStudioFixture();
   const { document, globals, pkg, workflow, controller, components } = f;
   const model = controller.FController;
@@ -100,26 +102,30 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   el(listRoot, base + ';btnTable', 'Table').className = 'table';
   cmp(listRoot.querySelectorAll('.table')[0]).pressed = true;
   const toolbar = (name, fn) => el(listRoot, base + ';tbrActions;' + name, name, fn);
+  const attachRow = (record, index) => {
+    record.row = el(listRoot, 'row-' + (index + 1), record.data.Title, event => {
+      selected = [record];
+      if (event.double || event.key === 'Enter') configure(record);
+    });
+  };
   const add = ({ title = 'BigQuery', path = '', status = 0, comment = '', generated = true,
     provider = 'bigqueryconnection', applyWarning, memory = false } = {}) => {
     const Data = { Guid: 'd0000000-0000-4000-8000-' + String(entries.length + 1).padStart(12, '0') };
     const icon = 'bg-vendor-icon-' + provider;
     const record = { data: { Data, Title: title, ConnectionPath: path, IconCls: icon, Group: 'BigQuery',
       ConnectionStatus: status, GeneratedTitle: generated, comment }, applyWarning, memory };
-    record.row = el(listRoot, 'row-' + (entries.length + 1), title, event => {
-      selected = [record];
-      if (event.double || event.key === 'Enter') configure(record);
-    });
+    attachRow(record, entries.length);
     entries.push(record);
   };
   cards.forEach(add);
   const tree = el(listRoot, base + ';pnlConnectionsTree');
-  const vendor = el(tree, base + ';pnlConnectionsTree;BigQuery;TreeText', 'BigQuery', event => {
+  const providerName = newCard.title ?? 'BigQuery';
+  const vendor = el(tree, base + ';pnlConnectionsTree;' + providerName + ';TreeText', providerName, event => {
     assert.equal(event.double, true);
-    add();
+    add(newCard);
   });
   const treeRoot = { childNodes: [], isExpanded: () => true };
-  const leaf = { data: { text: 'BigQuery', iconCls: 'bg-vendor-icon-bigqueryconnection' },
+  const leaf = { data: { text: providerName, iconCls: 'bg-vendor-icon-' + (newCard.provider ?? 'bigqueryconnection') },
     isLeaf: () => true, parentNode: { data: { text: 'Database' }, parentNode: treeRoot, isExpanded: () => true } };
   treeRoot.cascadeBy = visit => [treeRoot, leaf].forEach(visit);
   Object.assign(cmp(tree), { getStore: () => ({ getRoot: () => treeRoot }),
@@ -150,7 +156,7 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
   }
   function openWizard(record) {
     const data = record.data, wizard = el(body, wizardTid);
-    const parent = { ParentNode: connections, FConnectionNode: data.Data, Guid: data.Data.Guid };
+    const parent = { ParentNode: connections, FConnectionNode: data.Data, Guid: data.Data.Guid ?? data.Data };
     navigate({ ParentNode: parent }, { FView: { el: { dom: wizard } }, FModelNode: data.Data });
     if (data.IconCls === 'bg-vendor-icon-sqliteunidacdbconnection') {
       for (const [name, value] of [['InMemoryDB', record.memory], ['DatabasePath', data.ConnectionPath]]) {
@@ -172,16 +178,19 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
     const mode = el(wizard, wizardTid + ';cbxConnectionTitleMode');
     cmp(mode).getValue = () => auto;
     el(mode, wizardTid + ';cbxConnectionTitleMode;trg_picker', '', () => {
-      const picker = el(wizard, 'picker');
+      const pickerTid = wizardTid + ';cbxConnectionTitleMode;boundlist';
+      const picker = floatingModePicker ? el(body, pickerTid, '', undefined, { attrs: { role: 'menu' } })
+        : el(wizard, pickerTid);
       cmp(mode).isExpanded = true;
       cmp(mode).getPicker = () => cmp(picker);
       for (const [value, caption] of [[true, 'Автоматическая метка'], [false, 'Пользовательская метка']]) {
-        el(picker, 'picker-' + value, caption, () => {
+        const option = el(picker, pickerTid + ';' + caption.replace(' ', '_'), caption, () => {
           auto = value;
           if (auto) labelInput.value = 'BigQuery';
           cmp(mode).isExpanded = false;
           picker.remove();
         }, { className: 'x-boundlist-item' });
+        if (floatingModePicker) option.id = '';
       }
     });
     const reset = el(label, wizardTid + ';fldLabel;trg_trgReturnDefaultConnectionTitle', '', () => { labelInput.value = 'BigQuery'; });
@@ -190,7 +199,13 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
     el(wizard, wizardTid + ';btnClose', '', ({ key }) => {
       if (closeOnlyOnEnter) assert.equal(key, 'Enter');
       box('Подтвердить', 'Вы действительно хотите закрыть мастер настройки?', [
-        ['yes', 'Да', () => { if (changeSort) order = 'DESC'; close(); }], ['no', 'Нет', () => {}],
+        ['yes', 'Да', () => { if (changeSort) order = 'DESC'; close(); }],
+        ['no', 'Нет', () => {
+          if (!staleFieldsAfterKeep) return;
+          auto = false;
+          cmp(label).getValue = () => data.Title;
+          cmp(description).getValue = () => data.comment;
+        }],
       ]);
     });
     const done = el(wizard, wizardTid + ';btnDone', 'Готово', () => {
@@ -205,6 +220,14 @@ function dialogFixture({ cards = [], failApply = false, changeSort = false, chan
         return;
       }
       Object.assign(data, { Title: labelInput.value, GeneratedTitle: auto, comment: descriptionInput.value });
+      if (directGuidOnApply) data.Data = data.Data.Guid ?? data.Data;
+      if (replaceRecordOnApply) {
+        const index = entries.indexOf(record);
+        const updated = { ...record, data: { ...data } };
+        record.row.remove();
+        entries[index] = updated;
+        attachRow(updated, index);
+      }
       if (changeSortOnApply) order = 'DESC';
       close();
     });
@@ -278,6 +301,21 @@ test('inspect blank BigQuery retains the created card and confirms both close pa
   }
 });
 
+test('confirms the SQLite draft still visible after declining to close the wizard', async () => {
+  const f = dialogFixture({
+    newCard: { title: 'SQLite', provider: 'sqliteunidacdbconnection' },
+    closeOnlyOnEnter: true, staleFieldsAfterKeep: true,
+  });
+  const outcome = await f.run('inspect_new_wizard', {
+    provider_name: 'SQLite', close_action: 'keep_then_discard',
+    draft_label: 'Draft SQLite', draft_comment: 'Temporary comment',
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.kept_open, true);
+  assert.equal(f.entries[0].data.Title, 'SQLite');
+  assert.equal(f.entries[0].data.comment, '');
+});
+
 test('maps each active warning decision to its exact scoped ExtJS button and observes the status', async () => {
   for (const [decision, button, status] of [['no', 'cancel', 'on'], ['yes', 'yes', 'untested'], ['yes_remember', 'no', 'untested']]) {
     const f = dialogFixture({ cards: [{ status: 1 }] });
@@ -336,6 +374,22 @@ test('applies common fields, restores auto label with comment, and verifies pers
   assert.equal(f.entries[0].data.comment, 'Second update');
 });
 
+test('switches SQLite label mode in both directions through the owned floating picker', async () => {
+  for (const label_mode of ['manual', 'auto']) {
+    const f = dialogFixture({
+      cards: [{ title: 'SQLite', provider: 'sqliteunidacdbconnection', generated: label_mode === 'manual', comment: 'Original' }],
+      floatingModePicker: true,
+    });
+    const outcome = await f.run('edit_common_fields', {
+      connection_id: f.entries[0].data.Data.Guid, open_via: 'button', label_mode, finish: 'discard',
+    });
+    assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+    assert.equal(outcome.output.edited.label_mode, label_mode);
+    assert.equal(outcome.output.edited.comment, 'Original');
+    assert.equal(f.entries[0].data.GeneratedTitle, label_mode === 'manual');
+  }
+});
+
 test('applies common fields after the empty REST and SQLite wizard confirmations', async () => {
   for (const [provider, applyWarning] of [
     ['restclientconnection', 'Не указан URL сервиса'],
@@ -350,6 +404,22 @@ test('applies common fields after the empty REST and SQLite wizard confirmations
     assert.equal(f.entries[0].data.comment, 'Updated');
     assert.equal(f.clicks.filter(tid => tid.endsWith(';btnDone')).length, 2);
   }
+});
+
+test('reopens the applied empty card by GUID after the grid replaces and reorders its row', async () => {
+  const f = dialogFixture({
+    cards: [{ title: 'SQLite', provider: 'sqliteunidacdbconnection' }, { title: 'Zebra' }],
+    replaceRecordOnApply: true,
+  });
+  const connection_id = f.entries[0].data.Data.Guid;
+  const outcome = await f.run('edit_common_fields', {
+    target_label: 'SQLite', open_via: 'button', label: 'Zulu', comment: 'Updated', finish: 'apply',
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.connection_id, connection_id);
+  assert.equal(f.filtered()[1].data.Title, 'Zulu');
+  assert.equal(f.filtered()[1].data.comment, 'Updated');
+  assert.equal(f.clicks.filter(tid => tid.endsWith(';btnConfigConnection')).length, 2);
 });
 
 test('applies to a named SQLite database only when the wizard confirms memory mode', async () => {
@@ -367,6 +437,25 @@ test('applies to a named SQLite database only when the wizard confirms memory mo
     assert.equal(f.entries[0].data.comment, status === 'SUCCEEDED' ? 'Updated' : '');
     assert.equal(f.clicks.some(tid => tid.endsWith(';btnDone')), status === 'SUCCEEDED');
   }
+});
+
+test('confirms the status of an applied memory SQLite by GUID with its original filter restored', async () => {
+  const f = dialogFixture({
+    cards: [
+      { title: 'Memory DB', provider: 'sqliteunidacdbconnection', path: 'Memory DB', memory: true, status: 2 },
+      { title: 'Keep Visible' },
+    ],
+    labelFilter: 'Keep', directGuidOnApply: true,
+  });
+  const connection_id = f.entries[0].data.Data.Guid;
+  const outcome = await f.run('edit_common_fields', {
+    connection_id, open_via: 'button', comment: 'Updated', finish: 'apply',
+  });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
+  assert.equal(outcome.output.status, 'off');
+  assert.equal(f.entries[0].data.comment, 'Updated');
+  assert.equal(f.filterActive(), true);
+  assert.deepEqual(f.filtered().map(record => record.data.Title), ['Keep Visible']);
 });
 
 test('restores exposure after renaming a hidden card into the filter or moving it in a collapsed group', async () => {

@@ -103,7 +103,7 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
       await fill('label', args.draft_label);
       await fill('comment', args.draft_comment);
       const kept_open = args.close_action === 'keep_then_discard';
-      if (kept_open) await until('rememberFields');
+      if (kept_open) await until('rememberDraft');
       await discard(kept_open);
       output = {
         provider_name: args.provider_name, ...initial, path_empty: true, kept_open,
@@ -163,7 +163,7 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
           await until('appliedFields');
         }
         await discard();
-        output = { connection_id: target.connection_id, status: await until('targetStatus'), initial, edited, finish: args.finish };
+        output = { connection_id: target.connection_id, initial, edited, finish: args.finish };
       }
     }
   } catch (error) {
@@ -214,6 +214,11 @@ export async function runConnectionDialog(page, task, runtime, poll, _evaluate, 
                 await until('sortResetApplied');
               }
             },
+            async () => {
+              if (!output?.finish) return;
+              output.status = await until('targetStatus');
+              if (output.status === 'on') failure ??= 'CONNECTION_DIALOG_UNEXPECTED_STATUS';
+            },
             () => until('listCleanup'),
           ]);
         },
@@ -251,11 +256,15 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
   const exact = (tid, root) => ui.one(ui.exact(tid, root));
   const ending = (root, suffix) => root && ui.one(ui.all('[data-tid]', root)
     .filter(el => el.getAttribute('data-tid').endsWith(';' + suffix)));
-  const control = (el, cmp = ui.native(el)) => ui.visible(el) && !el.disabled && !el.readOnly && !cmp?.disabled && !cmp?.readOnly
-    && !el.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]') && el.id
-    ? '#' + CSS.escape(el.id) + ':visible' : null;
+  const control = (el, cmp = ui.native(el)) => {
+    if (!ui.visible(el) || el.disabled || el.readOnly || cmp?.disabled || cmp?.readOnly
+      || el.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')) return null;
+    if (el.id) return '#' + CSS.escape(el.id) + ':visible';
+    const tid = el.getAttribute('data-tid');
+    return tid && exact(tid) === el ? '[data-tid=' + JSON.stringify(tid) + ']:visible' : null;
+  };
   const wizardTid = prefix + ';WizardModelConnectionForm';
-  const id = async model => guid(await model?.Guid) ?? guid(await model?.FConnectionNode?.Guid);
+  const id = async model => guid(model) ?? guid(await model?.Guid) ?? guid(await model?.FConnectionNode?.Guid);
   const activeElement = document.activeElement;
   const activeTid = activeElement?.getAttribute('data-tid');
   const statuses = ['untested', 'on', 'off', 'error'];
@@ -385,19 +394,34 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
     }
 
     if (ownedWizard) {
-      if (!quiet) return null;
       const el = suffix => ending(wizardRoot, suffix);
       const field = name => ui.native(el(names[name]));
-      if (command === 'wizardButton' && value === 'btnClose') return control(el(value));
-      const locks = Object.getOwnPropertySymbols(ownedWizard).find(symbol => symbol.description === 'LockQueue');
-      if (ownedWizard[locks]?.IsEmpty === false) return null;
-      if (command === 'modePicker') return control(el('cbxConnectionTitleMode;trg_picker'), field('mode'));
       if (command === 'modeOption') {
         const combo = field('mode');
         const picker = combo?.isExpanded && combo.getPicker?.()?.el?.dom;
+        if (!ui.visible(picker) || dialog || overlays.blockingMasks.length
+          || overlays.menus.some(menu => menu !== picker && !picker.contains(menu))) return null;
         const caption = value === 'auto' ? 'Автоматическая метка' : 'Пользовательская метка';
-        return picker && control(ui.one(ui.all('.x-boundlist-item', picker).filter(el => ui.text(el) === caption)));
+        return control(ui.one(ui.all('.x-boundlist-item', picker).filter(item => ui.text(item) === caption)), combo);
       }
+      if (!quiet) return null;
+      if (command === 'wizardButton' && value === 'btnClose') return control(el(value));
+      const locks = Object.getOwnPropertySymbols(ownedWizard).find(symbol => symbol.description === 'LockQueue');
+      if (ownedWizard[locks]?.IsEmpty === false) return null;
+      if (command === 'rememberDraft' || command === 'fieldsPreserved') {
+        // After closing Ext.Msg, the visible draft can precede the component values.
+        const draft = ['label', 'comment'].map(name => {
+          const input = field(name)?.inputEl?.dom;
+          return ui.visible(input) && wizardRoot.contains(input) ? input.value : undefined;
+        });
+        if (draft.some(value => typeof value !== 'string')) return null;
+        if (command === 'fieldsPreserved') return draft.every((value, index) => value === remembered?.[index]);
+        const expected = [task.parameters.draft_label, task.parameters.draft_comment];
+        if (expected.some((value, index) => value !== undefined && value !== draft[index])) return null;
+        remembered = draft;
+        return true;
+      }
+      if (command === 'modePicker') return control(el('cbxConnectionTitleMode;trg_picker'), field('mode'));
       const readFields = () => {
         const auto = field('mode')?.getValue?.(), label = field('label')?.getValue?.();
         const comment = field('comment')?.getValue?.() ?? (field('comment') ? '' : undefined);
@@ -432,9 +456,9 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       if (!fields) return null;
       if (command === 'fieldMatches') return fields[value[0]] === value[1];
       if (command === 'rememberFields') { remembered = fields; return true; }
-      if (command === 'fieldsPreserved' || command === 'appliedFields') {
+      if (command === 'appliedFields') {
         if (JSON.stringify(fields) !== JSON.stringify(remembered)) return false;
-        if (command === 'appliedFields') labelChanged = fields.label !== target.title;
+        labelChanged = fields.label !== target.title;
         return true;
       }
       if (command === 'commentPreserved') return fields.comment === remembered?.comment;
@@ -455,22 +479,43 @@ export function bindConnectionDialog(task, runtime, bindList, listTask, guid, se
       return null;
     }
 
-    if (['bindTarget', 'targetStatus', 'canApply'].includes(command)) {
+    const configButton = command === 'button' && value === 'btnConfigConnection';
+    if (configButton || ['bindTarget', 'targetStatus', 'canApply', 'cardRow', 'selectedCard'].includes(command)) {
       if (!quiet || !onList) return null;
       const store = view.Store;
       const source = ext.GetStoreSource(store);
       const rows = source?.getRange?.();
       if (!Array.isArray(rows) || store.isLoading?.() || source.isLoading?.() || source.getCount?.() !== rows.length) return null;
-      const wanted = value ?? target?.id;
-      const matching = await Promise.all(rows.map(async ({ data }) => await id(data.Data) === wanted ? data : null));
-      if (card.Controller !== controller || controller.FController !== view || view.Store !== store) return null;
-      const data = ui.one(matching.filter(Boolean), 'target card');
-      if (!data || !statuses[data.ConnectionStatus] || typeof data.ConnectionPath !== 'string') return null;
+      const wanted = command === 'bindTarget' ? value : target?.id;
+      if (!wanted) return null;
+      const matching = await Promise.all(rows.map(async record => await id(record.data.Data) === wanted ? record : null));
+      if (card.Controller !== controller || controller.FController !== view || view.Store !== store
+        || ext.GetStoreSource(store) !== source
+        || source.getCount() !== rows.length || !source.getRange().every((record, index) => record === rows[index])) return null;
+      const record = ui.one(matching.filter(Boolean), 'target card');
+      if (!record) return null;
+      if (configButton || command === 'selectedCard') {
+        const selected = ext.GetSelectedGridRecords(view.ListView);
+        const isTarget = selected?.length === 1 && selected[0] === record;
+        return configButton ? isTarget && list(command, value) : isTarget;
+      }
+      if (command === 'cardRow') {
+        const grid = view.ListView, render = grid.getView?.() ?? grid;
+        let row = render.getNode(record);
+        if (!ui.visible(row) || render.getRecord(row) !== record) {
+          grid.ensureVisible?.(record, { select: false, focus: false, animate: false });
+          row = render.getNode(record);
+        }
+        return row && grid.el?.dom?.contains(row) && render.getRecord(row) === record ? control(row) : null;
+      }
+      const { data } = record;
+      const status = statuses[data.ConnectionStatus];
+      if (command === 'targetStatus') return status;
+      if (!status || typeof data.ConnectionPath !== 'string') return null;
       const path = data.ConnectionPath;
       const blank = path === '' && data.ConnectionStatus === 0;
       const sqliteCandidate = data.IconCls === sqliteIcon && !path.includes('/') && sqliteValue(path, 'memory');
       const canApply = data.ConnectionStatus !== 1 && (blank || sqliteCandidate);
-      if (command === 'targetStatus') return statuses[data.ConnectionStatus];
       if (command === 'canApply') return canApply;
       target = { id: wanted, file: original.pkg.PackageFileName, path, blank, canApply, icon: data.IconCls, title: data.Title };
       return true;
