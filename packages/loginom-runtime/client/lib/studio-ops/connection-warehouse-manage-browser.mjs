@@ -402,8 +402,14 @@ export function bindWarehouse(task, runtime, guid) {
         const compatible = diagram.FValidatedConnectionsCache?.FCache?.[drag.from.id]?.[drag.to.id];
         if (compatible === false) return {incompatible: true};
         if (overlay.hasBlockingOverlay) return null;
-        const targetCenter = ui.hitPoint(shape(drag.to));
-        if (!targetCenter) return null;
+        // The mxGraph drag preview can cover the target port during hit testing.
+        const drawing = shape(drag.to);
+        if (!ui.visible(drawing)) return null;
+        const {x, y, width, height} = drawing.getBoundingClientRect();
+        if (!(width > 0 && height > 0)) return null;
+        const targetCenter = {x: x + width / 2, y: y + height / 2};
+        if (!(targetCenter.x >= 0 && targetCenter.x < innerWidth
+          && targetCenter.y >= 0 && targetCenter.y < innerHeight)) return null;
         return {
           targetCenter,
           ready: compatible === true && handler.marker?.validState?.cell === drag.to && handler.error == null,

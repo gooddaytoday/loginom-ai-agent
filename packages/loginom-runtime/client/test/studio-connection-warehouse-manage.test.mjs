@@ -19,6 +19,8 @@ const inputPort = 'Input_Connection-0';
 function warehouseFixture(options) {
   const f = createStudioFixture(options);
   const {document, addElement, workflow, pkg, controller, page} = f;
+  f.globals.innerWidth = document.body.rect.width;
+  f.globals.innerHeight = document.body.rect.height;
   const module = {ParentNode: pkg, FWorkflowNode: workflow, FConnectionsNode: {}};
   workflow.ParentNode = module;
   const root = addElement(document.body, 'div', {tid: prefix + ';ModelForm'});
@@ -453,13 +455,19 @@ test('holds the mouse while compatibility is pending and replaces only the reque
   assert.equal(section.collapsed, true);
 });
 
-test('follows a moving input port during validation and drops only after approval', async () => {
+test('follows a moving input port under an mxGraph overlay and drops only after approval', async () => {
   const {f, target, neighbor, drops, setCompatibility} = replaceReferenceFixture();
   const {x, y, width, height} = target.portDrawing.rect;
+  const selectedIcon = f.addElement(f.canvas, 'g');
+  selectedIcon.rect = target.portDrawing.rect;
+  selectedIcon.style.display = 'none';
   const heldMoves = [];
   const move = f.page.mouse.move;
   f.page.mouse.move = async (x, y, options) => {
-    if (f.graph.isMouseDown) heldMoves.push({x, y, steps: options?.steps});
+    if (f.graph.isMouseDown) {
+      heldMoves.push({x, y, steps: options?.steps});
+      selectedIcon.style.display = 'block';
+    }
     await move(x, y);
   };
   let polls = 0;
@@ -467,6 +475,7 @@ test('follows a moving input port during validation and drops only after approva
     if (!f.graph.isMouseDown) return;
     if (++polls === 1) {
       target.portDrawing.rect = {x: x + 30, y, width: width * 2, height};
+      selectedIcon.rect = target.portDrawing.rect;
       f.graph.connectionHandler.marker.validState = null;
     } else {
       setCompatibility(true);
@@ -474,6 +483,7 @@ test('follows a moving input port during validation and drops only after approva
   };
 
   const result = await f.run('replace_reference', {target_node_id: target.node.FGuid, connection_id: cardId});
+  assert.equal(f.document.elementFromPoint(x + 30 + width, y + height / 2), selectedIcon);
   assert.equal(result.status, 'SUCCEEDED');
   assert.deepEqual(heldMoves, [
     {x: x + width / 2, y: y + height / 2, steps: 16},
