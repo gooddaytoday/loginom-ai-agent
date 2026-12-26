@@ -10,6 +10,12 @@ export const packageFixMarker = "loginomPackageFix"
 // The offer to give nodes clear names. The card shows it apart from the findings. In the report it is an ordinary note: a
 // report with a field, kind or category that an earlier version of the application does not know has no card there.
 export const tidySchemeFindingId = "tidy-scheme"
+// The offer to gather nodes into submodels, a part of the same offer on the card. `nodes` go block after block, and
+// `evidence` has one line «block ← caption, caption» for each block in the same order.
+export const groupBlocksFindingId = "group-blocks"
+/** The parts of «Навести порядок в схеме», in the order of the work: a block hides its nodes, so they get names before. */
+export const offerFindingIds = [tidySchemeFindingId, groupBlocksFindingId]
+export const isOffer = (findingID: unknown) => offerFindingIds.some((id) => id === findingID)
 
 export const PackageReviewCategory = Schema.Literals(["error", "structure", "readability"])
 export const PackageReviewSeverity = Schema.Literals(["high", "medium", "low"])
@@ -159,7 +165,10 @@ export function validateReviewFindings(report: PackageReviewReport, defaults?: R
 
   const findingIDs = new Set<string>()
   for (const finding of report.findings) {
-    const offer = /^tidy/i.test(finding.id) || /^навести порядок в схеме/i.test(finding.title)
+    const blocks = finding.id === groupBlocksFindingId
+    if (/^group.?blocks/i.test(finding.id) && (!blocks || findingIDs.has(finding.id)))
+      return `Finding ${finding.id}: the package has one offer to gather nodes into blocks; put all its blocks into the one finding ${groupBlocksFindingId}.`
+    const offer = !blocks && (/^tidy/i.test(finding.id) || /^навести порядок в схеме/i.test(finding.title))
     if (offer && (finding.id !== tidySchemeFindingId || findingIDs.has(finding.id)))
       return `Finding ${finding.id}: the package has one offer to tidy the diagram; put all its nodes into the one finding ${tidySchemeFindingId}.`
     if (findingIDs.has(finding.id)) return `Duplicate finding ID: ${finding.id}.`
@@ -170,6 +179,9 @@ export function validateReviewFindings(report: PackageReviewReport, defaults?: R
     const wrong = offer ? wrongNames(finding, defaults) : []
     if (wrong.length)
       return `Finding ${finding.id}: evidence has one line «caption → new name» for each node, and nodes hold only default captions. ${wrong.join("; ")}. Repair all of this and send the whole report again.`
+    const astray = blocks ? wrongBlocks(finding) : []
+    if (astray.length)
+      return `Finding ${finding.id}: nodes go block after block, and evidence has one line «block name ← caption 1, caption 2» for each block, in the same order. ${astray.join("; ")}. Repair all of this and send the whole report again.`
 
     if (finding.confirmed && finding.category !== "error")
       return `Finding ${finding.id}: only category error can be confirmed.`
@@ -194,11 +206,19 @@ function isTidyOffer(finding: typeof PackageReviewFinding.Type) {
   )
 }
 
+type NodeRef = typeof PackageReviewNodeRef.Type
+const nodeKey = (node: NodeRef) => node.guid?.toLowerCase()
+const nodeName = (node: NodeRef) => `«${node.label}»${node.guid ? ` (${node.guid})` : ""}`
+const repeated = (nodes: readonly NodeRef[]) =>
+  nodes.filter((node, index) => node.guid && nodes.findIndex((other) => nodeKey(other) === nodeKey(node)) !== index)
+const linesOf = (evidence: string) => evidence.split("\n").map((line) => line.trim()).filter(Boolean)
+const forbiddenSign = /[;|<>"'\\]/
+const problems = (all: readonly (readonly [problem: string, found: readonly string[]])[]) =>
+  all.flatMap(([problem, found]) => (found.length ? [`${problem}: ${found.join(", ")}`] : []))
+
 /** Everything wrong with the nodes and names of the offer at once, so that one repair is enough. */
 function wrongNames({ nodes, evidence }: typeof PackageReviewFinding.Type, defaults?: ReadonlySet<string>) {
-  const key = (node: (typeof nodes)[number]) => node.guid?.toLowerCase()
-  const told = (node: (typeof nodes)[number]) => `«${node.label}»${node.guid ? ` (${node.guid})` : ""}`
-  const lines = evidence.split("\n").map((line) => line.trim()).filter(Boolean)
+  const lines = linesOf(evidence)
   const unnamed = nodes.filter((node) => {
     const at = lines.findIndex((line) => line.startsWith(`${node.label.trim()} → `))
     if (at < 0) return true
@@ -207,20 +227,78 @@ function wrongNames({ nodes, evidence }: typeof PackageReviewFinding.Type, defau
   })
   const forbidden = evidence.split("\n").flatMap((line) => {
     const name = line.split(" → ").slice(1).join(" → ").trim()
-    return /[;|<>"'\\]/.test(name) ? [`«${name}»`] : []
+    return forbiddenSign.test(name) ? [`«${name}»`] : []
   })
-  const problems: [string, string[]][] = [
-    ["without guid", nodes.filter((node) => !node.guid).map(told)],
-    ["twice", nodes.filter((node, index) => node.guid && nodes.findIndex((other) => key(other) === key(node)) !== index).map(told)],
+  return problems([
+    ["without guid", nodes.filter((node) => !node.guid).map(nodeName)],
+    ["twice", repeated(nodes).map(nodeName)],
     [
       "not in stats.genericNamedNodeGuids of the inspection, take them out",
-      nodes.filter((node) => defaults && node.guid && !defaults.has(key(node)!)).map(told),
+      nodes.filter((node) => defaults && node.guid && !defaults.has(nodeKey(node)!)).map(nodeName),
     ],
-    ["no line in evidence", unnamed.map(told)],
+    ["no line in evidence", unnamed.map(nodeName)],
     ["line of no node", lines.map((line) => `«${line}»`)],
     [`forbidden sign ; | < > " ' \\ in the new name, write comparisons in words`, forbidden],
+  ])
+}
+
+/** The same for the blocks. A line that matches no nodes does not hide what is wrong with the lines after it. */
+function wrongBlocks(finding: typeof PackageReviewFinding.Type) {
+  const { nodes, approaches } = finding
+  let next = 0
+  const blocks = linesOf(finding.evidence).map((line) => {
+    // The spaces keep the arrow whole in a line without a name or without captions.
+    const [name, ...rest] = ` ${line} `.split(" ← ")
+    const captions = rest.join(" ← ").trim()
+    const start = nodes.findIndex((_, index) => index >= next && leading(nodes.slice(index), captions) > 0)
+    const own = start < 0 ? [] : nodes.slice(start, start + leading(nodes.slice(start), captions))
+    if (own.length) next = start + own.length
+    return { line: `«${line}»`, parted: rest.length > 0, name: name.trim(), own, modules: [...new Set(own.flatMap((node) => node.module ?? []))] }
+  })
+  const parted = blocks.filter((block) => block.parted)
+  const named = parted.filter((block) => block.name)
+  const inLine = new Set(blocks.flatMap((block) => block.own))
+  const names = named.map((block) => block.name.toLowerCase())
+  const fits =
+    finding.kind === "note" &&
+    finding.category === "structure" &&
+    finding.group === "reading" &&
+    nodes.length > 0 &&
+    approaches.length === 1 &&
+    !approaches[0]?.keep
+  return [
+    ...(fits ? [] : ['it needs kind "note", category "structure", group "reading", at least one block and exactly one approach, without keep']),
+    ...problems([
+      ["node without guid", nodes.filter((node) => !node.guid).map(nodeName)],
+      ["node twice, it belongs to one block only", repeated(nodes).map(nodeName)],
+      ["line without « ← » between the block name and the captions", blocks.filter((block) => !block.parted).map((block) => block.line)],
+      [
+        "line that does not match nodes, it needs their present captions in the order of nodes, parted by «, »",
+        parted.filter((block) => !block.own.length).map((block) => block.line),
+      ],
+      ["node in no line, name it in the line of its block or take it out of nodes", nodes.filter((node) => !inLine.has(node)).map(nodeName)],
+      ["block of one node, take it out", parted.filter((block) => block.own.length === 1).map((block) => block.line)],
+      [
+        "block with nodes of different modules, a block stays inside one",
+        parted.filter((block) => block.modules.length > 1).map((block) => `«${block.name}» (${block.modules.join(", ")})`),
+      ],
+      ["no block name before « ← »", parted.filter((block) => !block.name).map((block) => block.line)],
+      [
+        `forbidden sign ; | < > " ' \\ in the block name, write comparisons in words`,
+        named.filter((block) => forbiddenSign.test(block.name)).map((block) => `«${block.name}»`),
+      ],
+      ["the same name for two blocks", named.filter((_, index) => names.indexOf(names[index]!) !== index).map((block) => `«${block.name}»`)],
+    ]),
   ]
-  return problems.flatMap(([problem, found]) => (found.length ? [`${problem}: ${found.join(", ")}`] : []))
+}
+
+/** How many nodes from the first on the captions name to their end, or 0. A caption can hold the comma that parts them. */
+function leading(nodes: readonly NodeRef[], captions: string): number {
+  const label = nodes[0]?.label.trim()
+  if (!label) return 0
+  if (captions === label) return 1
+  const rest = captions.startsWith(`${label}, `) ? leading(nodes.slice(1), captions.slice(label.length + 2)) : 0
+  return rest && rest + 1
 }
 
 type Inspecting = {

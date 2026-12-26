@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { next, permits } from "../src/access"
 import {
+  groupBlocksFindingId,
   type PackageFixItem,
   PackageFixStatus,
   packageFixReportTool,
@@ -200,6 +201,99 @@ describe("package review report and plan", () => {
     expect(wrong).toMatch(/line of no node: «Сортировка → По дате»/)
     expect(wrong).toMatch(/forbidden sign[^:]*: «Сумма > 1000»/)
     expect(wrong).not.toMatch(/not in stats[^;]*Фильтр 1/)
+  })
+
+  test("the offer to gather nodes into blocks is one ordinary note beside the names, so an earlier version reads it", () => {
+    const node = (label: string, guid: string, module = "Продажи") => ({ label, guid, module })
+    const blocks = {
+      id: "group-blocks",
+      category: "structure",
+      kind: "note",
+      group: "reading",
+      severity: "low",
+      title: "Собрать шаги в блоки",
+      // A caption can hold the comma that parts the captions.
+      evidence: "Подготовка продаж ← Фильтр 1, Город, область, Слияние 1\nРасчёт скидок ← Фильтр 1, Калькулятор 2",
+      nodes: [
+        node("Фильтр 1", "g-1"), node("Город, область", "g-2"), node("Слияние 1", "g-3"),
+        node("Фильтр 1", "g-4", "Скидки"), node("Калькулятор 2", "g-5", "Скидки"),
+      ],
+      approaches: [{ id: "blocks", label: "Собрать шаги в блоки", description: "Каждый блок станет подмоделью с этим названием." }],
+    } satisfies typeof PackageReviewFinding.Type
+    const names = {
+      ...blocks, id: "tidy-scheme", category: "readability" as const, title: "Навести порядок в схеме",
+      evidence: "Фильтр 1 → Продажи за март", nodes: [node("Фильтр 1", "g-1")],
+    }
+    const validate = (...findings: (typeof PackageReviewFinding.Type)[]) => validateReviewFindings({ ...report, findings }, new Set(["g-1"]))
+    const [approach] = blocks.approaches
+
+    expect(groupBlocksFindingId).toBe("group-blocks")
+    expect(readPackageReviewReport({ ...report, findings: [names, blocks] })).toEqual({ ...report, findings: [names, blocks] })
+    // Nodes that a person named belong to blocks too, unlike the offer of names.
+    for (const findings of [[blocks], [names, blocks], [blocks, names, finding]]) expect(validate(...findings)).toBeUndefined()
+    expect(validate({ ...blocks, title: names.title })).toBeUndefined()
+
+    for (const id of ["group-blocks", "group-blocks-2", "group_blocks", "GroupBlocks"])
+      expect(validate(blocks, { ...blocks, id })).toContain("put all its blocks into the one finding group-blocks")
+    for (const wrong of [
+      { ...blocks, kind: "fix" as const },
+      { ...blocks, kind: undefined },
+      { ...blocks, category: "readability" as const },
+      { ...blocks, group: undefined },
+      { ...blocks, approaches: [approach, { ...approach, id: "other" }] },
+      { ...blocks, approaches: [{ ...approach, keep: true }] },
+      { ...blocks, nodes: [], evidence: "\n" },
+    ])
+      expect(validate(wrong as typeof blocks)).toMatch(
+        /^Finding group-blocks: .*it needs kind "note", category "structure", group "reading", at least one block and exactly one approach, without keep/,
+      )
+  })
+
+  test("a refusal of the blocks names everything wrong with them at once", () => {
+    const node = (label: string, guid?: string, module?: string) => ({ label, ...(guid && { guid }), ...(module && { module }) })
+    const validate = (nodes: ReturnType<typeof node>[], ...lines: string[]) =>
+      validateReviewFindings({
+        ...report,
+        findings: [{
+          id: "group-blocks", category: "structure", kind: "note", group: "reading", severity: "low",
+          title: "Собрать шаги в блоки", evidence: lines.join("\n"), nodes,
+          approaches: [{ id: "blocks", label: "Собрать шаги в блоки", description: "Каждый блок станет подмоделью." }],
+        }],
+      })
+    const wrong = validate(
+      [
+        node("Импорт, март", "G-1"), node("Фильтр 1"),
+        node("Слияние 1", "G-3"), node("Калькулятор 1", "G-4"),
+        node("Импорт, март", "g-1", "Продажи"), node("Группировка 1", "G-6", "Скидки"),
+        node("Сортировка 1", "G-7"),
+        node("Замена 1", "G-8"), node("Замена 2", "G-9"),
+        node("Дата 1", "G-10"), node("Дата 2", "G-11"),
+        node("Свод 1", "G-12"), node("Свод 2", "G-13"),
+      ],
+      "Продажи за март ← Импорт, март, Фильтр 1",
+      // The third caption is not the node's own, and the blocks after it are still read.
+      "Расчёт скидок ← Слияние 1, Калькулятор 7",
+      "Скидки > 10 ← Импорт, март, Группировка 1",
+      "Порядок строк ← Сортировка 1",
+      "← Замена 1, Замена 2",
+      "продажи за март ← Дата 1, Дата 2",
+      "Свод: Свод 1, Свод 2",
+    )!
+    expect(wrong).toMatch(/without guid: «Фильтр 1»;/)
+    expect(wrong).toMatch(/twice[^:]*: «Импорт, март» \(g-1\);/)
+    expect(wrong).toMatch(/does not match nodes[^:]*: «Расчёт скидок ← Слияние 1, Калькулятор 7»;/)
+    expect(wrong).toMatch(/in no line[^:]*: «Слияние 1» \(G-3\), «Калькулятор 1» \(G-4\), «Свод 1» \(G-12\), «Свод 2» \(G-13\);/)
+    expect(wrong).toMatch(/one node[^:]*: «Порядок строк ← Сортировка 1»;/)
+    expect(wrong).toMatch(/different modules[^:]*: «Скидки > 10» \(Продажи, Скидки\);/)
+    expect(wrong).toMatch(/no block name[^:]*: «← Замена 1, Замена 2»;/)
+    expect(wrong).toMatch(/forbidden sign[^:]*: «Скидки > 10»;/)
+    expect(wrong).toMatch(/same name[^:]*: «продажи за март»/)
+    expect(wrong).toMatch(/without « ← »[^:]*: «Свод: Свод 1, Свод 2»;/)
+    expect(wrong).toEndWith("Repair all of this and send the whole report again.")
+    // One wrong thing is named alone.
+    expect(validate([node("Фильтр 1", "G-1"), node("Слияние 1", "G-2")], "Продажи ← Слияние 1, Фильтр 1")).toMatch(
+      /in the same order\. line that does not match nodes[^;]*; node in no line[^;]*«Слияние 1» \(G-2\)\. Repair/,
+    )
   })
 
   test("the inspection of this package in the conversation tells which captions are default ones", () => {

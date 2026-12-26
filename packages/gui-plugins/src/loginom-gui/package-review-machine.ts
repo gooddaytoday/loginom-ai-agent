@@ -1,4 +1,7 @@
 import {
+  groupBlocksFindingId,
+  isOffer,
+  offerFindingIds,
   packageFixMarker,
   packageFixReportTool,
   packageReviewMarker,
@@ -45,14 +48,24 @@ export function findingGroup(finding: Finding) {
   return finding.category === "error" && (finding.kind ?? "fix") === "fix" ? "total" : "future"
 }
 
-/** «Навести порядок в схеме» is an offer beside the findings: no list, question or number on the card has it. */
+/**
+ * «Навести порядок в схеме» is an offer beside the findings: no list, question or number on the card has it. Its names
+ * and blocks are two findings of the report and one offer for the person.
+ */
 export function splitOffer(report: PackageReviewReport) {
-  const offer = report.findings.find((finding) => finding.id === tidySchemeFindingId)
-  return { rest: offer ? { ...report, findings: report.findings.filter((finding) => finding !== offer) } : report, offer }
+  const offer = offerFindingIds.flatMap((id) => report.findings.filter((finding) => finding.id === id))
+  return { rest: offer.length ? { ...report, findings: report.findings.filter((finding) => !isOffer(finding.id)) } : report, offer }
 }
 
 /** Whether these findings are only that offer: the card and the request then speak of the diagram and count nothing. */
-export const onlyOffer = (findingIDs: readonly string[]) => findingIDs.length === 1 && findingIDs[0] === tidySchemeFindingId
+export const onlyOffer = (findingIDs: readonly string[]) => findingIDs.length > 0 && findingIDs.every(isOffer)
+
+/** The blocks and the steps that go into each. The report tool has checked these lines against the nodes. */
+export const blockList = (finding: Finding) =>
+  finding.evidence.split("\n").filter((line) => line.trim()).map((line) => {
+    const [name, ...steps] = line.split(" ← ")
+    return { name: name.trim(), steps: steps.join(" ← ").trim() }
+  })
 
 /** The card's top line. `priced: false` means that numbers could change and nobody has calculated how much. */
 export function reviewHeadline(report: PackageReviewReport) {
@@ -252,7 +265,7 @@ export function buildReviewSubmission(
 ) {
   const { rest, offer } = splitOffer(report)
   // Names come after the fixes, so that they describe what the nodes do in the end.
-  const selected = [...rest.findings, ...(offer ? [offer] : [])].flatMap<PackageReviewPlan["selected"][number]>((finding) => {
+  const selected = [...rest.findings, ...offer].flatMap<PackageReviewPlan["selected"][number]>((finding) => {
     const selection = getFindingSelection(state, finding.id)
     if (!selection) return []
 
@@ -284,8 +297,10 @@ export function formatReviewSubmission(
   context: { answered: ReviewSelectionState["answered"]; outcome?: ReviewOutcome },
 ) {
   const { answered, outcome } = context
-  const tidied = plan.selected.some((item) => item.findingId === tidySchemeFindingId)
-  const fixes = plan.selected.length + plan.customItems.length - (tidied ? 1 : 0)
+  const named = plan.selected.some((item) => item.findingId === tidySchemeFindingId)
+  const gathered = plan.selected.some((item) => item.findingId === groupBlocksFindingId)
+  const tidied = named || gathered
+  const fixes = plan.selected.filter((item) => !isOffer(item.findingId)).length + plan.customItems.length
   const prompt = [
     `Внеси выбранные улучшения в пакет «${plan.packageName}» по пути «${plan.packagePath}».`,
     "Активируй навык workflow-refactor и работай на рабочей копии пакета. Решение о сохранении, замене или отмене оставь аналитику.",
@@ -298,8 +313,13 @@ export function formatReviewSubmission(
       "Это продолжение исправления, начатого в этом разговоре: работай в той же рабочей копии и сделанное не повторяй. Прежде чем править снова, посмотри по схеме, что от прошлой попытки уже есть.",
     )
 
-  if (tidied)
+  if (named)
     prompt.push("Ради названий узлов ничего не выполняй, ни до, ни после: переименование готовый расчёт не сбрасывает.")
+
+  if (gathered)
+    prompt.push(
+      "Блоки собери последними, узлы находи по GUID. Сборка блока сбрасывает готовый расчёт: пересчитай один раз, после всех блоков, и только если навык считает такой запуск безвредным. Иначе не запускай и скажи об этом в итоге.",
+    )
 
   if (fixes && report.exportsPresent.length) {
     const exports = report.exportsPresent.map((node) => node.label).join(", ")
@@ -309,7 +329,7 @@ export function formatReviewSubmission(
   if (plan.selected.length) {
     const findings = plan.selected.map((item, index) => {
       const finding = report.findings.find((finding) => finding.id === item.findingId)
-      const offer = item.findingId === tidySchemeFindingId
+      const offer = isOffer(item.findingId)
       // Default captions repeat, so only the GUID tells such nodes apart.
       const nodes = finding?.nodes.map(
         (node) => (node.module ? `${node.module} → ${node.label}` : node.label) + (offer && node.guid ? ` (${node.guid})` : ""),
@@ -319,7 +339,11 @@ export function formatReviewSubmission(
       const lines = [`${index + 1}. ${item.title}`, `   findingId: ${item.findingId}`]
 
       if (nodes?.length) lines.push(`   Узлы: ${nodes.join(", ")}.`)
-      if (offer && finding) lines.push(`   Было → станет:\n${finding.evidence.replace(/^/gm, "   ")}`)
+      if (offer && finding) {
+        const heading =
+          finding.id === groupBlocksFindingId ? "Блок ← его узлы, подряд из списка выше, подписи до переименования" : "Было → станет"
+        lines.push(`   ${heading}:\n${finding.evidence.replace(/^/gm, "   ")}`)
+      }
       const before = outcome?.items.find((entry) => entry.item.findingId === item.findingId)
       // Who chose the answer of an earlier round is not kept, so a further round does not say.
       const approachTitle =
@@ -350,9 +374,11 @@ export function formatReviewSubmission(
 
   const told = fixes
     ? `«Исправил N из ${fixes}, ваш пакет не тронут», где N — только выполненные и проверенные пункты${tidied ? ", порядок в схеме в этот счёт не входит" : ""}; сами пункты не перечисляй`
-    : "«Навёл порядок в схеме, расчёт не запускал, ваш пакет не тронут», а если вышло не со всеми узлами, скажи, сколько названий готово и сколько осталось"
+    : gathered
+      ? "«Навёл порядок в схеме, ваш пакет не тронут» и добавь, пересчитывал ли результат, а если вышло не всё, скажи, что готово и что осталось"
+      : "«Навёл порядок в схеме, расчёт не запускал, ваш пакет не тронут», а если вышло не со всеми узлами, скажи, сколько названий готово и сколько осталось"
   const rows =
-    " Результат отчёта прочитай на копии до первой правки и после последней; если числа изменились, сразу после этой строки дай таблицу «Было» и «Стало» по строкам отчёта. Ничего ради неё не складывай и не пересчитывай: только прочитанные значения."
+    ` Результат отчёта прочитай на копии до первой правки и после последней${gathered ? ", но раньше сборки блоков" : ""}; если числа изменились, сразу после этой строки дай таблицу «Было» и «Стало» по строкам отчёта. Ничего ради неё не складывай и не пересчитывай: только прочитанные значения.`
   prompt.push(
     `Итог по каждому findingId сдай через ${packageFixReportTool}: карточка покажет его по пунктам. В чате напиши одной строкой ${told}.${fixes ? rows : ""}`,
   )
@@ -462,9 +488,9 @@ export type ReviewOutcome = {
   reported: boolean
 }
 
-/** Whether another round could still do it. A name that cannot be given is told once and does not come back. */
+/** Whether another round could still do it. A name or a block that Loginom refuses is told once and does not come back. */
 export const unfinished = ({ item, status }: ReviewOutcome["items"][number]) =>
-  status !== "fixed" && !(status === "failed" && item.findingId === tidySchemeFindingId)
+  status !== "fixed" && !(status === "failed" && isOffer(item.findingId))
 
 export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
   const items = new Map<string, ReviewOutcome["items"][number]>()
@@ -474,7 +500,7 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
       items.set(item.findingId, { item, status: result?.status, text: result?.text })
     }
   const all = [...items.values()]
-  const findings = all.filter((entry) => entry.item.findingId !== tidySchemeFindingId)
+  const findings = all.filter((entry) => !isOffer(entry.item.findingId))
   return {
     items: all,
     fixed: findings.filter((entry) => entry.status === "fixed").length,
@@ -501,7 +527,7 @@ export function uncheckedEdits(messages: readonly ReviewHistoryMessage[], packag
     const record = message.type === "assistant" && message.content ? fixRecord(message.content) : undefined
     if (!record || !samePackage(record.packagePath, packagePath)) continue
     for (const item of record.items)
-      if (item.status === "unchecked" && item.findingId !== tidySchemeFindingId) open.set(item.findingId, titles.get(item.findingId) ?? item.text)
+      if (item.status === "unchecked" && !isOffer(item.findingId)) open.set(item.findingId, titles.get(item.findingId) ?? item.text)
       else open.delete(item.findingId)
   }
   return [...open.values()]

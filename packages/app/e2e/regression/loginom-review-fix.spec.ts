@@ -87,6 +87,20 @@ const tidy: PackageReviewReport["findings"][number] = {
   approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
 }
 
+const step = (label: string, index: number) => ({ label, guid: `guid-step-${index}`, module: "Продажи" })
+const blocks = (...parts: [name: string, ...labels: string[]][]): PackageReviewReport["findings"][number] => ({
+  id: "group-blocks",
+  category: "structure",
+  kind: "note",
+  group: "reading",
+  severity: "low",
+  title: "Собрать шаги в блоки",
+  evidence: parts.map(([name, ...labels]) => `${name} ← ${labels.join(", ")}`).join("\n"),
+  nodes: parts.flatMap(([, ...labels]) => labels).map(step),
+  approaches: [{ id: "blocks", label: "Собрать шаги в блоки", description: "Каждый блок станет подмоделью с этим названием." }],
+})
+const gather = blocks(["Подготовка продаж", "Фильтр 1", "Город, область", "Слияние 1"], ["Расчёт скидок", "Калькулятор 1", "Калькулятор 2"])
+
 const reviewOf = (published: PackageReviewReport) => [
   userMessage([userText("Проверь пакет «Продажи»")], { id: "msg_1000_ask", created: 1700000000000 }),
   assistantMessage(
@@ -105,7 +119,7 @@ const plan = (...ids: string[]): PackageReviewPlan => ({
   packagePath: report.packagePath,
   packageName: report.packageName,
   mode: "batch",
-  selected: [...report.findings, tidy]
+  selected: [...report.findings, tidy, gather]
     .filter((finding) => ids.includes(finding.id))
     .map((finding) => ({
       findingId: finding.id,
@@ -377,6 +391,131 @@ test("the card says that the agent is naming the nodes", async ({ page }) => {
   await expect(cards.getByText("Навожу порядок в копии. Ваш пакет не изменится.")).toBeVisible()
   await expect(finding(cards, "tidy-scheme")).toContainText("Дать узлам понятные названия")
   await expect(cards.getByRole("button", { name: /Навести|Исправить|Доделать/ })).toHaveCount(0)
+})
+
+for (const width of [1280, 390])
+  test(`names and blocks are one offer that one press sends at ${width}px`, async ({ page }) => {
+    const { prompts, cards } = await open(page, reviewOf({ ...report, findings: [gather, tidy] }), width)
+    await expect(cards.getByRole("heading", { name: "Замечаний нет" })).toBeVisible()
+    await expect(cards.getByText("В копии дам узлам понятные названия и соберу 5 шагов в 2 блока. Формулы не изменятся.")).toBeVisible()
+    await expect(cards.getByText(/Нашёл|на заметку|Исправ/)).toHaveCount(0)
+    await cards.getByRole("button", { name: "Порядок в схеме", exact: true }).click()
+    await expect(cards.getByText("Узел14 → Выручка по филиалам")).toBeVisible()
+    await expect(cards.getByText("Подготовка продаж: Фильтр 1, Город, область, Слияние 1")).toBeVisible()
+    await expect(cards.getByText("Расчёт скидок: Калькулятор 1, Калькулятор 2")).toBeVisible()
+    await expect(cards.getByText(/Узлы: |guid|←/i)).toHaveCount(0)
+    await fits(cards)
+
+    await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
+    await expect.poll(() => prompts.length).toBe(1)
+    expect(prompts[0]!.metadata[packageReviewPlanMarker]).toMatchObject({
+      selected: [{ findingId: "tidy-scheme" }, { findingId: "group-blocks" }],
+    })
+    expect(prompts[0]!.metadata.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
+  })
+
+test("names and blocks join the fix and leave it together, outside its number", async ({ page }) => {
+  const { prompts, cards } = await open(page, reviewOf({ ...report, findings: [tidy, ...report.findings, gather] }))
+  await expect(cards.getByRole("heading", { name: "Нашёл 4 замечания" })).toBeVisible()
+  await expect(cards.getByText("Исправлю 2, 2 на заметку.")).toBeVisible()
+  await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
+  await expect(cards.getByText("Дать узлам понятные названия. Собрать шаги в блоки · вы добавили")).toBeVisible()
+  await expect(cards.getByText("Исправлю · 2")).toBeVisible()
+  await finding(cards, "tidy-scheme").getByRole("button", { name: "Убрать" }).click()
+  await expect(cards.getByRole("button", { name: "Исправить 2", exact: true })).toBeEnabled()
+  await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
+  // One word of the person's own is about the whole offer.
+  await cards.getByRole("button", { name: "Порядок в схеме", exact: true }).click()
+  await cards.getByRole("textbox", { name: "Уточнить своими словами" }).fill("без сокращений")
+  expect(prompts).toEqual([])
+  await cards.getByRole("button", { name: "Исправить 2 и навести порядок" }).click()
+  await expect.poll(() => prompts.length).toBe(1)
+  expect(prompts[0]!.metadata[packageReviewPlanMarker]).toMatchObject({
+    selected: [{ findingId: "period" }, { findingId: "returns" }, { findingId: "tidy-scheme", note: "без сокращений" }, { findingId: "group-blocks", note: "без сокращений" }],
+  })
+})
+
+const labels = (count: number, from = 0) => Array.from({ length: count }, (_, index) => `Узел ${from + index}`)
+
+for (const [told, offer] of [
+  ["В копии соберу 21 шаг в 1 блок. Формулы не изменятся.", blocks(["Подготовка", ...labels(21)])],
+  ["В копии соберу 22 шага в 11 блоков. Формулы не изменятся.",
+    blocks(...Array.from({ length: 11 }, (_, index): [string, ...string[]] => [`Блок ${index}`, ...labels(2, index * 2)]))],
+] as const)
+  test(`an offer of nothing but blocks speaks of blocks alone: ${told}`, async ({ page }) => {
+    const { cards } = await open(page, reviewOf({ ...report, findings: [offer] }))
+    await expect(cards.getByRole("heading", { name: "Замечаний нет" })).toBeVisible()
+    await expect(cards.getByText(told, { exact: true })).toBeVisible()
+    await expect(cards.getByRole("button", { name: "Навести порядок в схеме" })).toBeEnabled()
+  })
+
+const gathered = { findingId: "group-blocks", status: "fixed" as const, text: "5 шагов собраны в 2 блока, формулы и связи прежние.", checkedBy: "op-3" }
+
+test("names and blocks have a result each, and only the unfinished one goes on", async ({ page }) => {
+  const text = "собрал 1 блок из 2, дальше связь с Loginom прервалась"
+  const { prompts, cards } = await open(page, [
+    ...reviewOf({ ...report, findings: [tidy, gather] }),
+    ...fix({ items: [named, { ...gathered, status: "unchecked", text }], sent: ["tidy-scheme", "group-blocks"], names: { "guid-14": "Выручка по городам" } }),
+  ])
+  const card = cards.last()
+  await expect(card.getByRole("heading", { name: "Навёл порядок не до конца" })).toBeVisible()
+  await expect(card.getByText("Правки в рабочей копии.", { exact: true })).toBeVisible()
+  await expect(finding(card, "tidy-scheme")).toHaveText(`Названия · ${named.text}`)
+  await expect(finding(card, "group-blocks")).toHaveText(`Блоки · Сделано не всё: ${text}`)
+  await expect(card.getByText(/ из 0|· 0/)).toHaveCount(0)
+  await card.getByRole("button", { name: "Порядок в схеме", exact: true }).click()
+  await expect(card.getByText("Узел14 → Выручка по городам")).toBeVisible()
+  // The steps at hand do not tell which blocks came out, so the list stays what it was: a promise.
+  await expect(card.getByText("Предлагал блоки:")).toBeVisible()
+  await expect(card.getByText("Подготовка продаж: Фильтр 1, Город, область, Слияние 1")).toBeVisible()
+  await expect(cards.filter({ hasText: "Отправлено: навести порядок в схеме. Итог ниже, под ответом агента." })).toBeVisible()
+  await card.getByRole("button", { name: "Доделать порядок в схеме" }).click()
+  await expect.poll(() => prompts.length).toBe(1)
+  expect(prompts[0]!.text).toContain(`В прошлый раз сделано не всё: ${text}`)
+  expect(prompts[0]!.metadata[packageReviewPlanMarker]).toMatchObject({ selected: [{ findingId: "group-blocks" }] })
+})
+
+test("blocks that Loginom refused are told beside the fixes and do not come back", async ({ page }) => {
+  const { cards } = await open(page, [
+    ...reviewOf({ ...report, findings: [...report.findings, tidy, gather] }),
+    ...fix({
+      items: [items[0]!, { ...items[0]!, findingId: "returns" }, named, { ...gathered, status: "failed", text: "на границе блока больше четырёх связей" }],
+      sent: ["period", "returns", "tidy-scheme", "group-blocks"],
+    }),
+  ])
+  const card = cards.last()
+  await expect(card.getByRole("heading", { name: "Исправил 2 из 2" })).toBeVisible()
+  await expect(finding(card, "group-blocks")).toHaveText("Блоки · Не вышло: на границе блока больше четырёх связей")
+  await expect(card.getByRole("button", { name: /Доделать|Навести/ })).toHaveCount(0)
+})
+
+test("the top line does not call the diagram tidy when only the names came out", async ({ page }) => {
+  const { cards } = await open(page, [
+    ...reviewOf({ ...report, findings: [tidy, gather] }),
+    ...fix({ items: [named, { ...gathered, status: "failed", text: "на границе блока больше четырёх связей" }], sent: ["tidy-scheme", "group-blocks"] }),
+  ])
+  const card = cards.last()
+  await expect(card.getByRole("heading", { name: "Навёл порядок не до конца" })).toBeVisible()
+  await expect(card.getByRole("button", { name: /Доделать|Навести/ })).toHaveCount(0)
+})
+
+test("the numbers leave the names and the blocks out while they are in work", async ({ page }) => {
+  const { cards } = await open(page, [
+    ...reviewOf({ ...report, findings: [...report.findings, tidy, gather] }),
+    ...fix({ completed: false, sent: ["period", "returns", "tidy-scheme", "group-blocks"] }),
+  ])
+  await expect(cards.getByText("Исправляю 2 в копии. Ваш пакет не изменится.")).toBeVisible()
+  await expect(cards.getByText("В работе · 2")).toBeVisible()
+  await expect(finding(cards, "tidy-scheme")).toHaveText("Дать узлам понятные названия")
+  await expect(finding(cards, "group-blocks")).toHaveText("Собрать шаги в блоки")
+})
+
+test("blocks that were not sent with the names are still offered after them", async ({ page }) => {
+  const { cards } = await open(page, [...reviewOf({ ...report, findings: [tidy, gather] }), ...fix({ items: [named], sent: ["tidy-scheme"] })])
+  const card = cards.last()
+  await expect(finding(card, "tidy-scheme")).toHaveText(named.text)
+  await expect(finding(card, "group-blocks")).toContainText("В копии соберу 5 шагов в 2 блока. Формулы не изменятся.")
+  await expect(card.getByRole("button", { name: "Навести порядок в схеме" })).toBeEnabled()
 })
 
 test("review card follows the fix while the agent works", async ({ page }) => {
