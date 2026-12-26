@@ -4,6 +4,7 @@
 // review card owes one thing more: what came of each finding.
 import type { SessionDomain } from "@opencode/plugin/promise/session"
 import { isRecord } from "@opencode/util/record"
+import { builtChains } from "./block-steps"
 import { isOffer, packageFixReportTool, packageReviewReportTool, type PackageFixReport } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
 import { facts, stepShown, type Attempt } from "./step-attempts"
@@ -16,6 +17,7 @@ export const calledOffSource = "loginom.called-off"
 export const fixReportSource = "loginom.fix-report"
 export const fixStartSource = "loginom.fix-start"
 export const reviewReportSource = "loginom.review-report"
+export const blocksSource = "loginom.blocks"
 const mostRounds = 10
 
 /** Whether the agent has a reason to end the turn: a refusal, a failure, or a card that waits for the person. */
@@ -230,7 +232,18 @@ function ending(messages: Messages): { open?: string[]; calledOff?: string[] } |
   }
   if (!changed || agent === planner || !last || blocked(last) || text.trimEnd().endsWith("?")) return
   if (steps.length) return moved && rounds < mostRounds ? { open: steps } : undefined
-  return calledOff.length ? { calledOff } : undefined
+  return calledOff.length ? { calledOff } : {}
+}
+
+/**
+ * The linked steps of a scenario that a turn built from nothing and is about to leave without a single submodel. The skill
+ * asks for the blocks after the last calculation, by when a long build has been compacted and the model no longer has it.
+ */
+export function blocksOwed(messages: Messages) {
+  if (messages.some((message) => message.type === "synthetic" && message.metadata?.source === blocksSource)) return
+  const end = ending(messages)
+  const chains = end && !end.open ? builtChains(callsOf(messages)) : []
+  return chains.length ? chains : undefined
 }
 
 /** What the model reads after a second failure of a read, until that read succeeds. The next failure ends the turn. */
@@ -255,6 +268,16 @@ export const calledOffReminder = (steps: readonly string[]) => `<system-reminder
 Ты отменил шаги: ${steps.map((step) => `«${step}»`).join(", ")}. Отменить можно только то, что невозможно, запрещено правилами навыка или от чего отказался пользователь.
 
 Остальное доделай сейчас: верни шагу in_progress, выполни недостающее, проверь результат на данных и отметь completed. Если все шаги отменены по праву, повтори итог для пользователя без изменений.
+</system-reminder>`
+
+export const blocksReminder = (chains: readonly (readonly { guid: string; label: string }[])[]) => `<system-reminder>
+Сценарий построен, но его шаги не собраны в логические блоки. Связанные шаги обработки, название и node_id:
+${chains.map((chain) => `- ${chain.map(({ guid, label }) => `«${label}» ${guid}`).join("; ")}`).join("\n")}
+
+Блок — два и больше связанных шага с одним результатом, который можно назвать словами дела: «Расчёт задолженности», «Оценка дисциплины платежей». Блоки, которые обещал план, собери под теми же названиями. Источники, итоги и выгрузки остаются снаружи.
+
+Собери блоки прямо сейчас, ничего не спрашивая: на каждый один вызов loginom_dock_node_group, nodes — все его шаги, label — название. Отказ называет узел: исправь выбор и повтори один раз. После последнего блока посмотри recalculation: allowed:true — один раз выполни узлы из results и сверь строки с прочитанными; allowed:false — не выполняй и скажи об этом в итоге. Затем сохрани пакет в тот же файл.
+Последним сообщением повтори итог для пользователя и добавь фразу о блоках: «Схема собрана в 2 блока: …». Общего результата нет ни у каких двух шагов или пользователь просил без подмоделей — ничего не меняй и повтори итог.
 </system-reminder>`
 
 /**

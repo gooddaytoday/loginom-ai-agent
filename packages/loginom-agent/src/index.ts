@@ -123,6 +123,7 @@ import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
+  blocksOwed, blocksReminder, blocksSource,
   calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
   fixNotBegun, fixStartReminder, fixStartSource, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
@@ -559,10 +560,13 @@ export default (
         const messages = await ctx.session.turnMessages({ sessionID: event.sessionID, promptID })
         const steps = unfinishedSteps(messages)
         const calledOff = steps ? undefined : calledOffSteps(messages)
+        const loose = steps || calledOff ? undefined : blocksOwed(messages)
         const reminder = steps
           ? { text: unfinishedReminder(steps), metadata: { source: unfinishedSource } }
           : calledOff
           ? { text: calledOffReminder(calledOff), metadata: { source: calledOffSource } }
+          : loose
+          ? { text: blocksReminder(loose), metadata: { source: blocksSource } }
           : reviewReportOwed(messages)
             ? { text: reviewReportReminder, metadata: { source: reviewReportSource } }
           : fixReportOwed(messages) && (await fixToReport(event.sessionID))

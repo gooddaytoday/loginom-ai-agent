@@ -62,14 +62,17 @@ const boot = Effect.gen(function* () {
   const host = scriptedHost({
     prepared: true,
     catalog: () =>
-      ["dock_node_apply", "dock_node_read", "dock_node_wait", "dock_operation_inspect"].map((name) => ({
+      ["dock_prepare", "dock_node_apply", "dock_node_group", "dock_node_read", "dock_node_wait", "dock_operation_inspect"].map((name) => ({
         name,
         description: `${name} tool`,
         inputSchema: { type: "object", properties: {} },
       })),
     call(input) {
       const id = (input.args as { operation_id: string }).operation_id
-      const value = receipt(String(input.name), id)
+      // A new node is known by the step that made it.
+      const made = input.name === "dock_node_apply" && "target" in (input.args as object)
+      const stepNode = { document_id: "doc", workflow_id: "workflow", node_id: id }
+      const value = { ...receipt(String(input.name), id), ...(made && { stepNode }) }
       return {
         content: [{ type: "text", text: JSON.stringify({ operation_id: id, ...value }) }],
         _meta: { loginom: { v: 1, operationId: id, ...value } },
@@ -483,6 +486,46 @@ describe("a fix that ends", () => {
         }),
       timeout,
     )
+})
+
+describe("a scenario built from nothing", () => {
+  const node = (id: string, type: string, source?: string) => ({
+    tool: "loginom_dock_node_apply",
+    input: { operation_id: id, target: { kind: "new", type, label: id }, inputs: source ? [{ source: { node_id: source }, output: 0, input: 0 }] : [] },
+  })
+  const build = [
+    skill("loginom-automation"),
+    { tool: "loginom_dock_prepare", input: { operation_id: "draft", intent: "new_draft" } },
+    node("sales", "imports.text"),
+    node("paid", "transform.filter_data", "sales"),
+    node("price", "transform.calculator", "paid"),
+    node("total", "transform.group_data", "price"),
+  ]
+  const group = { tool: "loginom_dock_node_group", input: { operation_id: "block", label: "Подготовка продаж" } }
+  const done = { text: "Готово." }
+
+  it.live(
+    "goes back once for its logical blocks when the model ends without them",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        yield* app.prompt(session, [...build, done, group, done])
+        expect(yield* app.reminders(session)).toEqual(["loginom.blocks"])
+        expect(yield* app.calls(session, "loginom_dock_node_group")).toMatchObject([{ status: "completed" }])
+        const told = (yield* app.requests(session)).at(-1)!.messages.map(text).join("\n")
+        expect(told).toContain("- «paid» paid; «price» price")
+
+        // Whether anything there makes a block is for the model to say, and it is not asked twice.
+        const plain = yield* app.create()
+        yield* app.prompt(plain, [...build, done, done])
+        expect(yield* app.reminders(plain)).toEqual(["loginom.blocks"])
+        const gathered = yield* app.create()
+        yield* app.prompt(gathered, [...build, group, done])
+        expect(yield* app.reminders(gathered)).toEqual([])
+      }),
+    timeout,
+  )
 })
 
 function respond(request: LLMRequest) {

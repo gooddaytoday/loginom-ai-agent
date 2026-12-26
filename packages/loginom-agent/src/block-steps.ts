@@ -2,6 +2,7 @@
 // would not gather; the graph answers both. What is refused here is what the action refuses before it touches anything
 // (planNodeGroup in loginom-runtime/client/lib/node-group.mjs).
 import { PackageInspection } from "@loginom-ai-agent/loginom-host/package-inspect"
+import { isRecord } from "@opencode/util/record"
 import { Option, Schema } from "effect"
 import { finalNodes } from "./final-nodes"
 import {
@@ -12,7 +13,9 @@ import {
   type PackageReviewReport,
   packageReviewReportTool,
 } from "./package-review-contract"
+import { facts, succeeded } from "./step-attempts"
 
+type StepCall = Parameters<typeof succeeded>[0]
 type Workflow = PackageInspection["modules"][number]["workflow"]
 type Node = Workflow["nodes"][number]
 type Link = Workflow["links"][number]
@@ -56,28 +59,79 @@ function movable(inspection: Pick<PackageInspection, "modules">, workflow: Workf
   return new Set(found.map((node) => node.guid))
 }
 
-/** The same steps parted into chains of two and more: a block lies within one of them. */
+/** These steps parted into linked groups of two and more: a block lies within one of them. */
+function linked(ids: ReadonlySet<string>, links: readonly { from: string; to: string }[]): Set<string>[] {
+  const left = new Set(ids)
+  const groups: Set<string>[] = []
+  for (const first of left) {
+    const group = new Set([first])
+    // A set visits what is added to it on the way.
+    for (const id of group)
+      for (const { from, to } of links) {
+        if (from === id && left.has(to)) group.add(to)
+        if (to === id && left.has(from)) group.add(from)
+      }
+    for (const id of group) left.delete(id)
+    if (group.size > 1) groups.push(group)
+  }
+  return groups
+}
+
+/** The steps of a saved package that a submodel can take, in linked groups. */
 export function blockChains(inspection: Pick<PackageInspection, "modules">): BlockChain[] {
   return inspection.modules.flatMap(({ workflow, label, name }) => {
-    const left = movable(inspection, workflow)
-    const chains: BlockChain[] = []
-    for (const first of left) {
-      const chain = new Set([first])
-      // A set visits what is added to it on the way.
-      for (const guid of chain)
-        for (const { sourceNodeGuid: from, targetNodeGuid: to } of workflow.links) {
-          if (from === guid && left.has(to)) chain.add(to)
-          if (to === guid && left.has(from)) chain.add(from)
-        }
-      for (const guid of chain) left.delete(guid)
-      if (chain.size > 1)
-        chains.push({
-          module: label || name,
-          steps: workflow.nodes.flatMap((node) => (chain.has(node.guid) ? [{ guid: node.guid, label: node.label || node.name }] : [])),
-        })
-    }
-    return chains
+    const links = workflow.links.map((link) => ({ from: link.sourceNodeGuid, to: link.targetNodeGuid }))
+    return linked(movable(inspection, workflow), links).map((chain) => ({
+      module: label || name,
+      steps: workflow.nodes.flatMap((node) => (chain.has(node.guid) ? [{ guid: node.guid, label: node.label || node.name }] : [])),
+    }))
   })
+}
+
+// The palette groups whose nodes only work on data.
+const processing = /^(transform|preprocessing|research|datamining)\./
+
+/**
+ * The linked steps of a scenario these calls built from nothing and left one by one on the diagram. The calls name every
+ * node and its sources, so the package need not be read for it; a submodel tried once is a decision already made.
+ */
+export function builtChains(calls: readonly StepCall[]): { guid: string; label: string }[][] {
+  const inputOf = (call: StepCall) => (call.state.status === "streaming" ? {} : call.state.input)
+  const fresh = calls.some(
+    (call) =>
+      call.name === "loginom_dock_prepare" &&
+      call.state.status === "completed" &&
+      (inputOf(call).intent ?? "new_draft") === "new_draft",
+  )
+  if (!fresh || calls.some((call) => call.name === "loginom_dock_node_group")) return []
+  const applies = new Map(
+    calls.flatMap((call) => (call.name === "loginom_dock_node_apply" ? [[inputOf(call).operation_id, inputOf(call)] as const] : [])),
+  )
+  const nodes = new Map<string, { type: string; label: string; done: boolean }>()
+  const links: { from: string; to: string }[] = []
+  for (const call of calls) {
+    if (call.name === "loginom_dock_node_delete") {
+      const { node } = inputOf(call)
+      if (succeeded(call) && isRecord(node)) nodes.delete(String(node.node_id))
+      continue
+    }
+    const { operationId, stepNode } = facts(call) ?? {}
+    const apply = applies.get(operationId)
+    if (!apply || !stepNode || !isRecord(apply.target)) continue
+    // A step that failed may have left its node on the diagram, linked, for the next one to set up.
+    const id = stepNode.node_id
+    const known = nodes.get(id)
+    const label = String(apply.target.label ?? known?.label ?? "")
+    nodes.set(id, { type: String(apply.target.type), label, done: known?.done || succeeded(call) })
+    for (const input of Array.isArray(apply.inputs) ? apply.inputs : [])
+      if (isRecord(input) && isRecord(input.source)) links.push({ from: String(input.source.node_id), to: id })
+  }
+  const inner = [...nodes].filter(
+    ([id, { type, done }]) => done && processing.test(type) && links.some((link) => link.from === id && nodes.has(link.to)),
+  )
+  return linked(new Set(inner.map(([id]) => id)), links).map((chain) =>
+    inner.flatMap(([guid, { label }]) => (chain.has(guid) ? [{ guid, label }] : [])),
+  )
 }
 
 /** Why Loginom would not gather these blocks, one phrase for each. */

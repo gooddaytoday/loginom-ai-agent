@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { packageFixReportTool } from "../src/package-review-contract"
 import {
-  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -44,6 +44,64 @@ test("steps called off to end the turn are asked about once", () => {
   expect(off(answer([apply(), todos("cancelled"), apply({ status: "error", error: { message: "denied" } })]))).toBeUndefined()
   expect(off(answer([apply(), todos("completed", "cancelled"), says("Оставить без проверки?")]))).toBeUndefined()
   expect(off(answer([apply(), todos("completed")]))).toBeUndefined()
+})
+
+const node = (id: string, type: string, sources: string[] = [], state: Part = {}) => {
+  const ref = (node_id: string) => ({ document_id: "doc", workflow_id: "wf", node_id })
+  const loginom = { v: 1, operationId: id, state: "settled", status: "SUCCEEDED", stepNode: ref(id) }
+  const input = {
+    operation_id: id,
+    target: { kind: "new", type, label: `Шаг ${id}` },
+    inputs: sources.map((source, index) => ({ source: ref(source), output: 0, input: index })),
+  }
+  return call("loginom_dock_node_apply", input, { metadata: { loginom }, ...state })
+}
+const draft = call("loginom_dock_prepare", { intent: "new_draft" })
+const built = [
+  draft,
+  node("sales", "imports.text"),
+  node("risk", "integration.soap_request", ["sales"]),
+  node("parsed", "transform.calculator", ["risk"]),
+  node("joined", "transform.join_data", ["sales", "parsed"]),
+  node("total", "transform.group_data", ["joined"]),
+]
+const loose = (...messages: unknown[]) => blocksOwed([{ type: "user", text: "Построй" }, ...messages] as Messages)
+const labels = (chains: ReturnType<typeof loose>) => chains?.map((chain) => chain.map((step) => step.guid))
+
+test("a scenario built from nothing is asked once for its logical blocks", () => {
+  const done = answer([says("Готово, итог в таблице.")])
+  // The source, the request and the result stay outside; the steps between them may be a block.
+  expect(labels(loose(answer(built), done))).toEqual([["parsed", "joined"]])
+  expect(blocksReminder(loose(answer(built), done)!)).toContain("- «Шаг parsed» parsed; «Шаг joined» joined")
+  // The compaction of a long build takes nothing away: the turn still has its calls.
+  expect(labels(loose(answer(built.slice(0, 4)), { type: "compaction", summary: "" }, answer(built.slice(4)), done))).toEqual([["parsed", "joined"]])
+  expect(loose(answer(built), done, { type: "synthetic", text: "", metadata: { source: blocksSource } }, answer([apply()]), done)).toBeUndefined()
+  // An unfinished list comes first, and a turn that must not go on is left alone.
+  expect(loose(answer([todos("pending"), ...built]), done)).toBeUndefined()
+  expect(loose(answer([...built, says("Какой порог взять?")]))).toBeUndefined()
+  expect(loose(answer([...built, apply({ status: "error", error: { message: "denied" } })]))).toBeUndefined()
+})
+
+test("blocks are not asked for where there is nothing to gather or the choice is made", () => {
+  const done = answer([says("Готово.")])
+  expect(loose(answer([...built, call("loginom_dock_node_group", { operation_id: "g" }, { status: "error", error: { message: "Leave «Шаг parsed» out" } }), apply()]), done)).toBeUndefined()
+  expect(loose(answer([call("loginom_dock_prepare", { intent: "open_package", package_path: "/user/a.lgp" }), ...built.slice(1)]), done)).toBeUndefined()
+  expect(loose(answer(built.filter((_, index) => index !== 4)), done)).toBeUndefined()
+  // A helper that was deleted, and a step that never succeeded, are not on the diagram.
+  const removed = call("loginom_dock_node_delete", { operation_id: "d", node: { node_id: "joined" } }, {
+    metadata: { loginom: { v: 1, operationId: "d", state: "settled", status: "SUCCEEDED" } },
+  })
+  expect(loose(answer([...built, removed]), done)).toBeUndefined()
+  const failed = node("joined", "transform.join_data", ["sales", "parsed"], { status: "error", error: { message: "FAILED" } })
+  Object.assign((failed.state as { metadata: { loginom: Part } }).metadata.loginom, { status: "FAILED" })
+  expect(loose(answer([...built.slice(0, 4), failed, built[5]!]), done)).toBeUndefined()
+  // It stays on the diagram with its links, so the step that sets it up makes the chain whole.
+  const target = { kind: "existing", type: "transform.join_data", ref: { node_id: "joined" } }
+  const loginom = { v: 1, operationId: "again", state: "settled", status: "SUCCEEDED", stepNode: { document_id: "doc", workflow_id: "wf", node_id: "joined" } }
+  const again = call("loginom_dock_node_apply", { operation_id: "again", target, inputs: [] }, { metadata: { loginom } })
+  expect(loose(answer([...built.slice(0, 4), failed, again, built[5]!]), done)).toEqual([
+    [{ guid: "parsed", label: "Шаг parsed" }, { guid: "joined", label: "Шаг joined" }],
+  ])
 })
 
 test("a turn ends when its last call says why", () => {
