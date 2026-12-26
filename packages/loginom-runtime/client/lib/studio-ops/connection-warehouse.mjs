@@ -185,6 +185,7 @@ export const connectionWarehouseOp = {
       + 'Use create, read, update, cancel, test, connect or disconnect. Except for create, select by GUID or exact label. '
       + 'Wizard connect tests by default. List connect and verify:false only set the activation flag. '
       + 'Supply passwords via LOGINOM_DW_SECRET_* or a relative file under LOGINOM_DW_SECRETS_DIR. '
+      + 'clear_password requires an effective login_prompt: true. '
       + 'Use UTF8 or WIN1251 for Cyrillic DW data. See references/studio/connections-warehouse.md.',
     inputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -217,6 +218,10 @@ export const connectionWarehouseOp = {
         (prompt && (action !== 'test' && !(action === 'connect' && request.scope !== 'list' && request.verify !== false))) ||
         (prompt && (prompt.action === 'cancel' ? prompt.password_ref || prompt.login !== undefined : !prompt.password_ref))) {
       throw Error('Supply only the Warehouse arguments required by the selected action');
+    }
+    if (auth?.clear_password === true && (settings?.login_prompt === false ||
+        ((action === 'create' || request.allow_deactivate === true) && settings?.login_prompt !== true))) {
+      throw refusal('WAREHOUSE_PASSWORD_CLEAR_REQUIRES_LOGIN_PROMPT');
     }
     if ([settings?.connection_string, dialog?.server, dialog?.database].some(value => value !== undefined && !safeAddress(value))) {
       throw Error('Use a Firebird connection string without embedded credentials or control characters');

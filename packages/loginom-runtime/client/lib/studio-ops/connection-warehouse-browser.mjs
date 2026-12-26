@@ -143,6 +143,10 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
   };
 
   const configure = async before => {
+    const clearPassword = p.auth?.clear_password === true;
+    if (clearPassword && (patch.login_prompt ?? before.settings.login_prompt) !== true) {
+      fail('WAREHOUSE_PASSWORD_CLEAR_REQUIRES_LOGIN_PROMPT');
+    }
     if (patch.connection_string !== undefined) await set('connection_string', patch.connection_string);
     if (p.connection_dialog) dialogState = await editPath(p.connection_dialog);
     if (patch.label_mode !== undefined || patch.title !== undefined) {
@@ -158,15 +162,17 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
       if (Object.hasOwn(patch, name)) await set(name, patch[name], spec.fieldKinds[name]);
     }
     if (patch.login !== undefined || action === 'create') await set('login', patch.login ?? '');
-    if (patch.login_prompt !== undefined) await set('login_prompt', patch.login_prompt, 'check');
+    if (clearPassword) await set('login_prompt', false, 'check');
+    else if (patch.login_prompt !== undefined) await set('login_prompt', patch.login_prompt, 'check');
     const prompt = (await field('login_prompt')).value;
     if (secrets.password !== undefined && prompt) fail('WAREHOUSE_PASSWORD_EDIT_UNAVAILABLE');
-    if (!prompt && (secrets.password !== undefined || p.auth?.clear_password || action === 'create')) {
+    if (clearPassword || (!prompt && (secrets.password !== undefined || action === 'create'))) {
       const password = secrets.password ?? '';
       await gesture(['input', 'password'], 'fill', password);
       await wait(() => send('passwordEquals', password));
       secretApplied = secrets.password !== undefined;
     }
+    if (clearPassword) await set('login_prompt', true, 'check');
     return autoTitle();
   };
 
@@ -176,12 +182,12 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
     let noAuth = false;
     if (verdict === 'prompt') {
       noAuth = !p.prompt_auth;
-      if (noAuth || p.prompt_auth.action === 'cancel') await gesture('promptCancel');
+      if (noAuth || p.prompt_auth.action === 'cancel') await gesture('promptCancel', 'click', undefined, 'test');
       else {
         if (p.prompt_auth.login !== undefined) await gesture(['input', 'promptLogin'], 'fill', p.prompt_auth.login);
         await gesture(['input', 'promptPassword'], 'fill', secrets.promptPassword);
         await wait(() => send('promptPasswordEquals', secrets.promptPassword));
-        await gesture('promptApply');
+        await gesture('promptApply', 'click', undefined, 'test');
       }
       verdict = await wait(async () => {
         const result = await send('result');
@@ -290,10 +296,10 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
           // The list retains an empty title; the wizard displays the provider name on reopen.
           if (expected.label_mode === 'custom' && expected.title === '' && card.label === '') expected.title = spec.vendor;
           if (!expected.connection_string.trim() && card.path === '') expected.connection_string = '';
-          // Studio shows a password mask even when the login prompt disables password editing.
-          const passwordNotCleared = p.auth?.clear_password && persisted.settings.login_prompt === false && persisted.passwordSet;
+          const clearUnconfirmed = p.auth?.clear_password &&
+            (persisted.settings.login_prompt !== true || !persisted.passwordMasked);
           if (!equal(persisted.settings, expected) || persisted.login !== trial.login || card.path !== expected.connection_string ||
-              passwordNotCleared) fail('WAREHOUSE_UNCONFIRMED');
+              clearUnconfirmed) fail('WAREHOUSE_UNCONFIRMED');
           output = { settings: persisted.settings, snapshot: persisted };
         }
       } else {
@@ -323,9 +329,12 @@ export async function runWarehouse(page, task, runtime, poll, _evaluate, bind, r
         await wait(where);
         if (await selector('deactivateNo')) await gesture('deactivateNo');
         if (await selector('pathCancel')) await gesture('pathCancel');
-        if (await selector('promptCancel')) await gesture('promptCancel');
+        if (await selector('promptCancel')) {
+          await gesture('promptCancel', 'click', undefined, 'test');
+          await wait(async () => await selector('ownedErrorOK') || await send('quiet'));
+        }
         if (await selector('resultOK')) await gesture('resultOK');
-        if (await selector('activationOK')) await gesture('activationOK');
+        if (await selector('ownedErrorOK')) await gesture('ownedErrorOK');
         if (await selector('closeYes')) await gesture('closeYes');
         if (await where() === 'wizard') await close();
         if (await where() === 'list') await goModule();
@@ -404,7 +413,9 @@ export function bindWarehouse(task, runtime, guid, safeAddress, spec) {
   };
   const isWarehouse = data => data.IconCls === 'bg-vendor-icon-fbddwconnection' && data.Group === spec.vendor;
   const get = el => ui.native(el)?.getValue?.();
+  const errorBox = () => ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
   const resultErrors = spec.errors.map(([key, pattern, message]) => [key, new RegExp(pattern, 'i'), message]);
+  const classifyError = message => resultErrors.find(([, pattern]) => pattern.test(message));
   const inspectorValueNames = /^(?:кодовая страница|кодировка|системные таблицы|очистить пул соединений|использовать кавычки|настройка кавычек|без клиента)$/iu;
   let target, submission, detailExpanded;
 
@@ -454,32 +465,39 @@ export function bindWarehouse(task, runtime, guid, safeAddress, spec) {
     const masks = (dialog ? ui.classifyOverlays({ ownedWizard: ownedRoot, expectedModal: dialog }) : overlays)
       .blockingMasks.filter(onscreen);
     const rootMask = '.bg-mask-message:not(.x-mask):not(.x-mask-msg)';
+    const listMask = where === 'list' && root?.closest?.(rootMask);
     const quiet = !dialogs.length && !masks.length && !overlays.menus.length;
     const modal = dialog && !overlays.menus.length &&
-      masks.every(mask => mask.matches(rootMask) && (mask === root || mask === card.el?.dom));
+      masks.every(mask => mask.matches(rootMask) && (mask === root || mask === card.el?.dom || mask === listMask));
     const box = modal && ui.native(dialog);
     const title = box?.cfg?.title ?? box?.title ?? '';
     const msgTids = box ? ui.all('[data-tid]', dialog).filter(el => messagePrefix.test(tid(el))) : [];
     const msg = (suffix, caption) => control(ui.one(msgTids.filter(el => tid(el).replace(messagePrefix, '') === suffix)), caption);
     const message = ui.text(box?.msg?.el?.dom ?? dialog);
-    const path = wizard && modal && dialog === exact(R) && submission === 'path' &&
+    const armed = submission?.button;
+    const ownedNormal = Boolean(box && box === globalThis.Ext.Msg && submission && box.cfg !== submission.normal);
+    const ownedError = Boolean(box && box === errorBox() && submission && box.cfg !== submission.error);
+    const path = wizard && modal && dialog === exact(R) && armed === 'path' &&
       box?.$className === 'bg.wizards.connection.view.InterbasePathForm';
-    const prompt = modal && dialog === exact(P) && submission === 'test' &&
+    const prompt = modal && dialog === exact(P) && armed === 'test' &&
       box?.$className === 'bg.app.view.DBLoginPromptForm' && title === 'Подключение к БД' &&
       ui.native(exact(P + ';edtDatabaseTag', dialog))?.readOnly === true &&
       ui.native(exact(P + ';edtDatabasePath', dialog))?.readOnly === true;
-    const warning = msgTids.length && where === 'list' && submission === 'config' &&
+    const warning = ownedNormal && where === 'list' && armed === 'config' &&
       message.includes('Настройка узла приведет к его деактивации.');
-    const closeConfirm = msgTids.length && wizard && submission === 'close' &&
+    const closeConfirm = ownedNormal && wizard && armed === 'close' &&
       message.includes('Вы действительно хотите закрыть мастер настройки?');
-    const testBox = msgTids.length && submission === 'test';
-    const passed = testBox && message.includes('Тестирование соединения прошло успешно');
-    const failed = testBox && /ошибка проверки подключения|не указана строка подключения/i.test(message + ' ' + title);
-    const activationError = msgTids.length && ['listConnect', 'execute'].includes(submission) &&
-      /не указана строка подключения/i.test(message);
-    const details = modal && exact('DetailPanel;btnDetais', dialog);
-    const detailText = modal && ui.one(ui.all('[data-tid$=";MessagesView"]', dialog).filter(onscreen));
-    const fullMessage = message + '\n' + ui.text(detailText);
+    const passed = ownedNormal && armed === 'test' && message.includes('Тестирование соединения прошло успешно');
+    const failed = ownedError && armed === 'test';
+    const visibleSuffix = suffix => ui.one(ui.all('[data-tid$=' + JSON.stringify(';' + suffix) + ']', dialog).filter(onscreen));
+    const detailText = ownedError && visibleSuffix('MessagesView');
+    const technicalText = ownedError &&
+      (exact('DetailPanel;cmpDetailText', dialog) ?? visibleSuffix('DetailPanel;cmpDetailText'));
+    const fullMessage = ownedError
+      ? [ui.text(detailText), onscreen(technicalText) ? ui.text(technicalText) : '', ui.text(dialog)].join('\n')
+      : '';
+    const activationError = ownedError && ['listConnect', 'execute'].includes(armed) &&
+      /не указана строка подключения/i.test(fullMessage);
 
     const field = name => {
       if (wizard && quiet && spec.fields[name]) return exact(F + ';' + spec.fields[name], wizard);
@@ -508,7 +526,11 @@ export function bindWarehouse(task, runtime, guid, safeAddress, spec) {
     if (command === 'where') return where;
     if (command === 'quiet') return quiet;
     if (command === 'target') { target = value; return true; }
-    if (command === 'arm') { submission = value; detailExpanded = false; return true; }
+    if (command === 'arm') {
+      submission = { button: value, normal: globalThis.Ext.Msg?.cfg, error: errorBox()?.cfg };
+      detailExpanded = false;
+      return true;
+    }
     if (command === 'markDetails') { detailExpanded = true; return true; }
     if (command === 'credentialFields') return wizard && Boolean(field('login') && field('password'));
     if (command === 'field') return fieldState(value);
@@ -524,7 +546,10 @@ export function bindWarehouse(task, runtime, guid, safeAddress, spec) {
       const settings = Object.fromEntries(values);
       if (settings.without_client !== false) return null;
       const rawPassword = password.getValue();
-      return { settings, login, passwordSet: Boolean(rawPassword), passwordMasked: /^(?:\*{8}|•{8}|●{8})$/u.test(rawPassword) };
+      return {
+        settings, login, passwordSet: Boolean(rawPassword),
+        passwordMasked: /^(?:\x1b{8}|\*{8}|•{8}|●{8})$/u.test(rawPassword),
+      };
     }
     if (command === 'path' && path) {
       const mode = fieldState('mode')?.value, protocol = fieldState('protocol')?.value;
@@ -535,8 +560,8 @@ export function bindWarehouse(task, runtime, guid, safeAddress, spec) {
     if (command === 'result') return prompt ? 'prompt' : passed ? 'passed' : failed ? 'failed' : null;
     if (command === 'testOutput') {
       if (passed) return { test_passed: true, test_message: 'Тестирование соединения прошло успешно' };
-      if (!failed || (detailExpanded && !ui.visible(detailText))) return null;
-      const [test_error_category, , test_message] = resultErrors.find(([, pattern]) => pattern.test(fullMessage));
+      if (!failed || (detailExpanded && !onscreen(technicalText) && !detailText)) return null;
+      const [test_error_category, , test_message] = classifyError(fullMessage);
       return { test_passed: false, test_message, test_error_category };
     }
 
@@ -545,8 +570,12 @@ export function bindWarehouse(task, runtime, guid, safeAddress, spec) {
       if (value === 'closeNo' && closeConfirm) return msg('tlb;no', 'Нет');
       if (value === 'deactivateNo' && warning) return msg('tlb;cancel', 'Нет');
       if (value === 'activationOK' && activationError) return msg('tlb;ok', 'OK');
+      if (value === 'ownedErrorOK' && ownedError) return msg('tlb;ok', 'OK');
       if (value === 'resultOK' && (passed || failed)) return msg('tlb;ok', 'OK');
-      if (value === 'details' && failed && !ui.visible(detailText)) return control(details);
+      if (value === 'details' && failed && !onscreen(technicalText) &&
+          (!detailText || classifyError(ui.text(detailText))[0] === 'other')) {
+        return control(exact('DetailPanel;btnDetais', dialog) ?? visibleSuffix('DetailPanel;btnDetais'));
+      }
       if (path && value === 'pathApply') return control(exact(R + ';btnApply', dialog));
       if (path && value === 'pathCancel') return control(exact(R + ';btnCancel', dialog), 'Отмена');
       if (prompt && value === 'promptApply') return control(exact(P + ';btnApply', dialog), 'Подключиться');
