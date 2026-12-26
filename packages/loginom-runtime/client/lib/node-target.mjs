@@ -595,7 +595,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         try{graph=await change('rename',{ref:node(graph,proof.node_id).ref,label});}
         catch(error){
           if(state.pending||!String(error.message).startsWith('Graph gesture refused before effect'))throw error;
-          return await fail('The nodes are collapsed into the submodel '+proof.node_id+', but it is still called «'+node(graph,proof.node_id).label+'»: '+error.message
+          return await fail('The nodes are collapsed into the submodel '+proof.node_id+', but it is still called «'+node(graph,proof.node_id).label+'»: '+error.message.split('\n')[0]
             +'. Name it by dock_node_apply with target.label «'+label+'»');
         }
       }

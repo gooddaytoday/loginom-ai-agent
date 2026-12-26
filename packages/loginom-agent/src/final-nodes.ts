@@ -34,6 +34,9 @@ export function finalNodes(inspection: Pick<PackageInspection, "modules">): Fina
     .slice(0, 8)
 }
 
+/** Steps collected into a submodel count as before: which result is the main one does not depend on the drawing. */
+const size = (node: Node): number => Math.max(1, (node.submodel?.nodes ?? []).reduce((sum, inner) => sum + size(inner), 0))
+
 function resultsOf(workflow: Workflow): Omit<FinalNode, "module">[] {
   const nodes = new Map(workflow.nodes.map((node) => [node.guid, node]))
   const near = (guid: string, from: "sourceNodeGuid" | "targetNodeGuid", to: "sourceNodeGuid" | "targetNodeGuid") =>
@@ -55,7 +58,7 @@ function resultsOf(workflow: Workflow): Omit<FinalNode, "module">[] {
     const seen = new Set([node])
     // A set yields what is added while it is walked.
     for (const item of seen) before(item).forEach((source) => seen.add(source))
-    return seen.size
+    return [...seen].reduce((sum, item) => sum + size(item), 0)
   }
 
   return workflow.nodes.flatMap((node) => {

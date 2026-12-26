@@ -134,3 +134,15 @@ test("a loop of links ends, and a package without tables has no results", () => 
   expect(labels(flow([node("А"), node("Б"), node("В")], ["А > Б > А", "Б > В"]))).toEqual(["В"])
   expect(labels(flow([report]))).toEqual([])
 })
+
+test("steps collected into a submodel still count, so the main result stays the main one", () => {
+  const nodes = ["Продажи", "Фильтр", "Калькулятор", "Слияние", "Итог"].map((label) => node(label))
+  const short = ["Цены", "Отбор", "По городам"].map((label) => node(label))
+  const flat = flow([...short, ...nodes], ["Продажи > Фильтр > Калькулятор > Слияние > Итог", "Цены > Отбор > По городам"])
+  const block = node("Подготовка продаж", "unknown", {
+    submodel: flow(nodes.slice(1, 4), ["Фильтр > Калькулятор > Слияние"]),
+  })
+  const grouped = flow([...short, nodes[0], block, nodes[4]], ["Продажи > Подготовка продаж > Итог", "Цены > Отбор > По городам"])
+  expect(labels(flat)).toEqual(["Итог", "По городам"])
+  expect(finalNodes(inspect(grouped))).toEqual(finalNodes(inspect(flat)))
+})

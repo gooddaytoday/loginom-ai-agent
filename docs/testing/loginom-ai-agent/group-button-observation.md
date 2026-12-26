@@ -12,6 +12,7 @@ What the press does
 - 0.5 s, no dialog. The submodel is drawn first, the nodes disappear about 0.2 s later. The epoch of the canvas, the other nodes and their places stay.
 - GUIDs, captions, settings and links between the nodes stay (saved packages compared before and after: the XML of a node differs in indentation only).
   Links to the rest get new GUIDs.
+- A message box, when Loginom has something to say, may open up to a second after the nodes are gone and covers the whole window.
 - Ports: one input for each outer output that feeds the nodes, one output for each inner output that somebody outside takes. Two consumers of one
   output share a port. A link from «Переменные сценария» becomes a variables input. Ports have captions and no names.
 - The GUID of an outer port of the submodel equals the GUID of the port of its input or output node inside.

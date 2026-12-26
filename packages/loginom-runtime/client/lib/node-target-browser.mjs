@@ -914,7 +914,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       }
       await ensureContext();const timeout=remaining();effectPossible=true;
       await (chosen==='menu'?item:button).click({timeout});transient=false;
-      // Loginom draws the submodel first, removes the nodes next and reports a lost link last, in its message box.
+      // Loginom draws the submodel first, removes the nodes next and shows its message box last, up to a second later.
       let seen;
       await wait('nodes_collapsed',async()=>{
         const message=questionLocator();
@@ -925,7 +925,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         let graph;try{graph=await read(page,task);}catch{seen=undefined;return false;}
         const state=graph.interaction_ready&&!graph.nodes.some(n=>ids.includes(n.ref.node_id))?JSON.stringify(graph):undefined;
         if(state===undefined||state!==seen?.state){seen={state,at:Date.now()};return false;}
-        return Date.now()-seen.at>=600;
+        return Date.now()-seen.at>=1500;
       });
     }else throw new Error('Graph primitive is not implemented: '+kind);
     await page.mouse.move(10,10);
