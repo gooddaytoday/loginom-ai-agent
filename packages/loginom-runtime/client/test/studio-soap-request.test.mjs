@@ -406,11 +406,11 @@ test('edits the literal header widget, tabs out, and keeps header values out of 
   assert.doesNotMatch(JSON.stringify(journal), /fixture-header-value/);
 });
 
-function graphFixture() {
+function graphFixture(label = 'SOAP-запрос') {
   const f = createStudioFixture({packagePath:'/draft/example.lgp'});
   const model = f.controller.FController;
   const canvas = f.addElement(f.document.body, 'svg', {tid:'p;ModelForm;cmpDiagram'});
-  const bodyTid = 'p;Graph;SOAP-запрос';
+  const bodyTid = 'p;Graph;' + label;
   const node = {FGuid:ids.node_id, data:{}, FCell:{}};
   const drawings = new Map([[node.FCell, f.addElement(canvas, 'g', {tid:bodyTid})]]);
   const ports = [0, 1, 2].map(index => {
@@ -430,15 +430,15 @@ function graphFixture() {
   return {...f, node, model, ports};
 }
 
-function inspectorFixture(labels) {
-  const f = graphFixture();
+function inspectorFixture(labels, label = 'SOAP-запрос') {
+  const f = graphFixture(label);
   const base = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix + ';ModelForm;';
   const panel = f.addElement(f.document.body, 'div', {tid:base + 'PropertyInspector'});
   f.addElement(f.document.body, 'button', {tid:base + 'btnTogglePropInspector', ext:{pressed:true}});
-  const root = {data:{text:'SOAP-запрос'}, childNodes:labels.map(text => ({
+  const root = {data:{text:label}, childNodes:labels.map(text => ({
     data:{text, DisplayValue:text === 'Настройки пользовательских заголовков' ? 'fixture-header-data' : 'fixture property value'},
   }))};
-  f.node.FLabel = {FRawValue:'SOAP-запрос'};
+  f.node.FLabel = {FRawValue:label};
   f.model.FPropertyInspector = {FModelNode:f.node.data, FView:{el:{dom:panel}}};
   f.addElement(panel, 'div', {tid:base + 'PropertyInspector;trpInspector', ext:{
     getStore:() => ({isLoading:() => false, getRange:() => [root, ...root.childNodes], getCount:() => labels.length + 1}),
@@ -474,6 +474,21 @@ test('requires an open SOAP inspector and reports a blocking overlay first', asy
   const blocked = await run(f, command);
   assert.equal(blocked.status, 'NOT_APPLIED');
   assert.equal(blocked.error.code, 'SOAP_REQUEST_PREFLIGHT');
+});
+
+test('requires an inspector for a renamed SOAP node and rejects a foreign inspector', async () => {
+  const command = {action:'inspect'};
+  const label = 'Пользовательская метка';
+  const open = await run(inspectorFixture(soapPropertyLabels, label), command);
+  assert.equal(open.status, 'SUCCEEDED', JSON.stringify(open.error));
+
+  const closed = await run(graphFixture(label), command);
+  assert.equal(closed.status, 'NOT_APPLIED');
+  assert.equal(closed.error.code, 'SOAP_INSPECTOR_REQUIRED');
+
+  const foreign = await run(inspectorFixture(['Other property', ...soapPropertyLabels.slice(1)], 'Чужой узел'), command);
+  assert.equal(foreign.status, 'NOT_APPLIED');
+  assert.equal(foreign.error.code, 'SOAP_REQUEST_PREFLIGHT');
 });
 
 test('rejects a SOAP inspector with the expected row count but missing SOAP properties', async () => {

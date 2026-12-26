@@ -349,6 +349,10 @@ function soapGraph(rt, {task, step}, session, inspectorPanel, inspectorRecords) 
     if (prep.soapRequestWizard?.root) delete prep.soapRequestWizard;
     return rt.classifyOverlays({prep}).hasBlockingOverlay ? null : {page:'graph', warning:null, state:{}};
   }
+  if (action === 'inspect') {
+    rt.need(!rt.classifyOverlays({prep}).hasBlockingOverlay, 'SOAP inspector overlay');
+    if (!rows.length) return {failure:'SOAP_INSPECTOR_REQUIRED'};
+  }
   rt.need(soapNode, 'SOAP node type');
   const outputs = (node.FPorts?.flatMap(group => group.FCollection) ?? []).filter(port =>
     port.parent === node && port.FCell?.parent === node.FCell && port.FType === 1 && port.FSubType === 1);
@@ -369,7 +373,6 @@ function soapGraph(rt, {task, step}, session, inspectorPanel, inspectorRecords) 
   });
   const result = state => ({page:'graph', warning:null, state});
   if (action === 'inspect') {
-    rt.need(!rt.classifyOverlays({prep}).hasBlockingOverlay, 'SOAP inspector overlay');
     if (!soapRows) return {failure:'SOAP_INSPECTOR_REQUIRED'};
     return result({ports:ports.map(p => p.output), properties:rows.map(({data}) => ({
       name:data.text, value:data.text === headers ? '[REDACTED]'
