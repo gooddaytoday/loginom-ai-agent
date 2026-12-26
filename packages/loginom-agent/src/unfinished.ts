@@ -54,21 +54,66 @@ const stepRefused = (calls: readonly Call[], operationID: unknown) =>
         (call.state.status !== "streaming" && call.state.input.operation_id === operationID)),
   )
 
+const filled = (value: unknown): boolean =>
+  Array.isArray(value) ? value.some(filled)
+  : isRecord(value) ? Object.values(value).some(filled)
+  : value !== undefined && value !== null && value !== ""
+
+/** A node GUID as the steps, the review and the comparison all write it; a repeated one carries its holder there. */
+const plainGuid = (value: unknown) => String(value).split("@")[0].toLowerCase()
+
 /**
- * The findings a report leaves open: called failed although no step was refused, or changed without a look at the
- * result. An unchecked offer is not one of them. Loginom's answer to a rename or a collapse is its proof, and nothing is
- * run for the look of the diagram.
+ * The existing nodes that got settings in this turn and still are what they were in the package, with the steps that
+ * wrote them. The saved copy is compared with the package anyway; a turn without such a comparison tells nothing.
  */
-function openFindings(calls: readonly Call[], items: readonly unknown[]) {
-  const open = items.flatMap((item) =>
-    isRecord(item) &&
-    (item.status === "failed" || (item.status === "unchecked" && !isOffer(item.findingId))) &&
-    !stepRefused(calls, item.checkedBy)
-      ? [{ id: String(item.findingId), status: item.status }]
-      : [],
+function untouchedNodes(calls: readonly Call[]) {
+  const at = calls.findLastIndex(
+    (call) => call.state.status === "completed" && isRecord(call.state.metadata?.loginomPackageChanges),
   )
+  const save = calls[at]
+  const changes = save?.state.status === "completed" ? save.state.metadata?.loginomPackageChanges : undefined
+  // A new name or place is no change of what the node does.
+  const edits = (isRecord(changes) && Array.isArray(changes.edits) ? changes.edits.filter(isRecord) : []).filter(
+    ({ kind }) => kind !== "node_renamed" && kind !== "node_moved",
+  )
+  const changed = new Set(
+    edits.flatMap(({ guid, node, link }) => [
+      guid,
+      ...(isRecord(node) ? [node.guid] : []),
+      ...(isRecord(link) ? [link.source, link.target] : []),
+    ]).map(plainGuid),
+  )
+
+  return calls.slice(0, Math.max(at, 0)).flatMap((call) => {
+    if (call.name !== "loginom_dock_node_apply" || call.state.status !== "completed") return []
+    const { operation_id: step, target, parameters, inputs, mappings } = call.state.input
+    const ref = isRecord(target) && target.kind === "existing" && isRecord(target.ref) ? target.ref : undefined
+    const node = plainGuid(ref?.node_id)
+
+    return ref && [parameters, inputs, mappings].some(filled) && !changed.has(node) ? [{ node, step }] : []
+  })
+}
+
+/**
+ * The findings a report leaves open: called failed although no step was refused, changed without a look at the result, or
+ * called fixed although the node still is what it was. An unchecked offer is not one of them. Loginom's answer to a rename
+ * or a collapse is its proof, and nothing is run for the look of the diagram.
+ */
+function openFindings(calls: readonly Call[], items: readonly unknown[], nodesOf: (findingId: string) => readonly string[]) {
+  const untouched = untouchedNodes(calls)
+  const open = items.flatMap((item) => {
+    if (!isRecord(item)) return []
+    const id = String(item.findingId)
+    const nodes = nodesOf(id).map(plainGuid)
+    const left =
+      item.status === "fixed"
+        ? !isOffer(id) && untouched.some(({ node, step }) => step === item.checkedBy || nodes.includes(node))
+        : (item.status === "failed" || !isOffer(id)) && !stepRefused(calls, item.checkedBy)
+
+    return left ? [{ id, status: item.status }] : []
+  })
   const ids = (status: string) => open.filter((item) => item.status === status).map((item) => item.id)
-  return { all: open.map((item) => item.id), untried: ids("failed"), unchecked: ids("unchecked") }
+  return { all: open.map((item) => item.id), untried: ids("failed"), unchecked: ids("unchecked"), same: ids("fixed") }
 }
 
 /**
@@ -79,11 +124,15 @@ function openFindings(calls: readonly Call[], items: readonly unknown[]) {
  * settled meanwhile. A finding sent back becomes `fixed` only by a step begun after that, not by a new name for the same
  * knowledge.
  */
-export function openReport(messages: Messages, report: PackageFixReport) {
+export function openReport(
+  messages: Messages,
+  report: PackageFixReport,
+  nodesOf: (findingId: string) => readonly string[] = () => [],
+) {
   const calls = callsOf(messages)
   const sent = calls.flatMap((call, index) =>
     refusedOpen(call) && call.state.status !== "streaming" && Array.isArray(call.state.input.items)
-      ? [{ index, open: openFindings(calls.slice(0, index), call.state.input.items).all }]
+      ? [{ index, open: openFindings(calls.slice(0, index), call.state.input.items, nodesOf).all }]
       : [],
   )
   const last = sent.at(-1)
@@ -94,7 +143,7 @@ export function openReport(messages: Messages, report: PackageFixReport) {
 
   if (renamed)
     return `Finding ${renamed.findingId} was open in the report before: "fixed" now needs checkedBy of a step you began after it and that showed the result.`
-  const open = openFindings(calls, report.items)
+  const open = openFindings(calls, report.items, nodesOf)
   const work = calls.findLast((call) => call.name.startsWith("loginom_") && call.name !== packageFixReportTool)
 
   if (!open.all.length || (work && awaitsConnection(work)) || sent.length >= mostRounds) return
@@ -107,6 +156,8 @@ export function openReport(messages: Messages, report: PackageFixReport) {
       `${open.untried.join(", ")}: the copy has no such edit, and no step tried it. What counts is the result the person chose, not the tool the approach names. If you lack that node or function, reach the same result with what you have: a Calculator formula with RegExMatch or RegExMatchedSubExp reads XML or JSON kept in a string, a JavaScript node does what formulas cannot.`,
     open.unchecked.length &&
       `${open.unchecked.join(", ")}: the edit is in the copy, but no step showed its result. A row count proves nothing: read the rows of the very case the finding names, a small result whole (sample_rows), a large one through a helper node «Проверка: …» that filters the case. If the data has no such case, show the rule on example values: a helper Calculator «Проверка: …» after the edited node repeats the new formula with the values of the case in place of the fields, one column for each branch. When it gives what was wanted, the finding is fixed: checkedBy is that step, and text says that the data has no such case and the rule was checked on example values. Delete the helper after reading.`,
+    open.same.length &&
+      `${open.same.join(", ")}: called fixed, but the copy still has the settings of the package in the node you edited: what you wrote there was there before. Change it so that the result the person chose comes out, check the very case the finding names, save the copy.`,
   ].filter(Boolean)
 
   return `${openRefusal}${open.all.join(", ")}. The person chose each of them on the card, so do them now, one after another, save the copy, then report every finding again.

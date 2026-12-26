@@ -324,6 +324,19 @@ const decodeInspection = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ path: Schema.String, stats: Schema.Struct({ genericNamedNodeGuids: Schema.Array(Schema.String) }) })),
 )
 
+/** The nodes that the latest review in the conversation names for each finding, by GUID; none when it is no longer there. */
+export function reviewedNodes(messages: readonly Inspecting[]): (findingId: string) => readonly string[] {
+  const nodes = new Map<string, string[]>()
+  for (const { type, content } of messages)
+    for (const part of (type === "assistant" && content) || []) {
+      if (part.type !== "tool" || part.name !== packageReviewReportTool || part.state?.status !== "completed") continue
+      const report = readPackageReviewReport(part.state.input)
+      for (const finding of report?.findings ?? [])
+        nodes.set(finding.id, finding.nodes.flatMap((node) => node.guid ?? []))
+    }
+  return (findingId) => nodes.get(findingId) ?? []
+}
+
 /** The nodes that the latest inspection of this package in the conversation says to have captions of Loginom's own. */
 export function inspectedDefaults(messages: readonly Inspecting[], packagePath: string): ReadonlySet<string> | undefined {
   for (const message of messages.toReversed())

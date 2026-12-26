@@ -177,3 +177,37 @@ test("names of nodes and blocks are never sent back for a check: nothing is run 
   expect(open3([outcome("period", "fixed", "b"), outcome("tidy-scheme", "fixed", "a")], answer([step("a")]), sent, answer([step("b")])))
     .toBeUndefined()
 })
+
+test("an edit that left the node as it was is not a fix", () => {
+  // Seen with a small model: it wrote the old formula again, saw the old result and called the finding fixed.
+  const edit = (operationId: string, node: string, parameters: object = { expressions: [{ name: "Factor", formula: "1" }] }) =>
+    call("loginom_dock_node_apply", { operation_id: operationId, target: { kind: "existing", ref: { node_id: node } }, parameters }, {
+      metadata: { loginom: { v: 1, operationId, state: "settled", status: "SUCCEEDED" } },
+    })
+  const save = (...changed: string[]) =>
+    call("loginom_dock_action_run", { action_key: "package.save_checkpoint", operation_id: "save" }, {
+      metadata: {
+        loginom: { v: 1, operationId: "save", state: "settled", status: "SUCCEEDED" },
+        loginomPackageChanges: {
+          // A new name leaves the settings as they were.
+          edits: [...changed.map((guid) => ({ kind: "node_configured", guid, label: "Узел" })), { kind: "node_renamed", guid: "parse" }],
+        },
+      },
+    })
+  const nodes: Record<string, string[]> = { xml: ["PARSE", "reason"], order: ["reason"] }
+  const told = (items: Outcome[], ...parts: Part[]) =>
+    openReport([{ type: "user", text: "Исправь" }, answer(parts)] as unknown as Messages, { version: 1, items }, (id) => nodes[id] ?? [])
+  const items = [outcome("xml", "fixed", "a"), outcome("order", "fixed", "b")]
+  // The other finding changed a node that both name, and that says nothing for this one.
+  const same = told(items, edit("a", "parse"), edit("b", "reason"), save("reason"))!
+  expect(same).toStartWith("Not finished yet: xml.")
+  expect(same).toMatch(/^xml: .*the copy still has the settings of the package/m)
+  // The same when a later look at the rows is named as the proof.
+  expect(told([outcome("xml", "fixed", "c"), outcome("order", "fixed", "b")], edit("a", "parse"), edit("b", "reason"), save("reason"), step("c")))
+    .toStartWith("Not finished yet: xml.")
+  expect(told(items, edit("a", "parse"), edit("b", "reason"), save("parse", "reason"))).toBeUndefined()
+  // Running a node without new settings is no edit, a later edit is not in the comparison yet, and without one nothing is known.
+  expect(told(items, edit("a", "parse", { expressions: [] }), edit("b", "reason"), save("reason"))).toBeUndefined()
+  expect(told(items, edit("b", "reason"), save("reason"), edit("a", "parse"))).toBeUndefined()
+  expect(told(items, edit("a", "parse"), edit("b", "reason"))).toBeUndefined()
+})

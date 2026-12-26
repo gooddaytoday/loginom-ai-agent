@@ -75,6 +75,7 @@ import {
   packageReviewPlanMarker,
   packageReviewReportTool,
   readPackageReviewPlan,
+  reviewedNodes,
   validateFixReport,
   inspectedDefaults,
   validateReviewFindings,
@@ -843,7 +844,7 @@ export default (
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
           const error =
             validateFixReport(report, plan, (operationId) => stepShown(messages, operationId)) ??
-            openReport(messages, report)
+            openReport(messages, report, reviewedNodes(await ctx.session.context({ sessionID: call.sessionID })))
           if (error) throw new Tool.Error({ message: error })
           return {
             content: "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer.",

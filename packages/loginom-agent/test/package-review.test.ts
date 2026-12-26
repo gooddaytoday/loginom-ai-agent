@@ -14,6 +14,7 @@ import {
   readPackageFixRecord,
   readPackageReviewPlan,
   readPackageReviewReport,
+  reviewedNodes,
   tidySchemeFindingId,
   validateFixReport,
   validateReviewFindings,
@@ -341,6 +342,16 @@ describe("package review report and plan", () => {
     const record = { version: 1, reviewTurnID: "msg_review", packagePath: "/user/a.lgp", items: [fixed, failed] }
     expect(readPackageFixRecord(record)).toEqual(record as never)
     expect(readPackageFixRecord({ ...record, items: [{ ...fixed, status: "done" }] })).toBeUndefined()
+  })
+
+  test("the nodes of a finding are taken from the latest review in the conversation", () => {
+    const review = (guid: string, status = "completed") => ({
+      type: "assistant",
+      content: [{ type: "tool", name: packageReviewReportTool, state: { status, input: { ...report, findings: [{ ...finding, id: "period", nodes: [{ label: "Отбор", guid }, { label: "Без номера" }] }] } } }],
+    })
+    const nodes = reviewedNodes([{ type: "user" }, review("old"), review("g-1"), review("refused", "error")])
+    expect(nodes("period")).toEqual(["g-1"])
+    expect(nodes("other")).toEqual([])
   })
 
   test("blocks that already stand from an interrupted fix are reported by giving one of them its own name again", () => {
