@@ -13,13 +13,29 @@ const setup = Schema.decodeUnknownOption(Schema.fromJsonString(setupSchema))
 const view = Schema.decodeUnknownOption(Loginom.View)
 const validation = Schema.decodeUnknownOption(Loginom.Validation)
 
+function matchesCurrentConnection(current: Loginom.View, url: string, username: string) {
+  if (current.generation <= 0 || username !== current.username) return false
+  const normalize = (value: string) => {
+    const address = URL.parse(value)
+    if (!address) return
+    address.searchParams.delete("testable")
+    return address.href
+  }
+  const address = normalize(url)
+  return address !== undefined && address === normalize(current.url)
+}
+
 export function setupCandidate(json: string, current: Loginom.View): Loginom.Candidate {
   const decoded = setup(json, { onExcessProperty: "error" })
   if (Option.isNone(decoded)) throw new Error("CLI_SETUP_INVALID")
+  const url = decoded.value.url ?? current.url
+  const username = decoded.value.username ?? current.username
+  if (decoded.value.password === undefined && !matchesCurrentConnection(current, url, username))
+    throw new Error("LOGINOM_PASSWORD_REQUIRED")
   return {
     revision: current.revision,
-    url: decoded.value.url ?? current.url,
-    username: decoded.value.username ?? current.username,
+    url,
+    username,
     password:
       decoded.value.password === undefined
         ? { operation: "preserve" }
@@ -155,7 +171,9 @@ async function interactiveSetup(current: Loginom.View): Promise<Loginom.Candidat
     message: "Пароль Loginom",
     output: process.stderr,
     options: [
-      ...(current.hasPassword ? [{ value: "preserve", label: "Сохранить текущий" }] : []),
+      ...(current.hasPassword && matchesCurrentConnection(current, url, username)
+        ? [{ value: "preserve", label: "Сохранить текущий" }]
+        : []),
       { value: "empty", label: "Пустой пароль" },
       { value: "replace", label: "Ввести новый" },
     ],
@@ -163,6 +181,7 @@ async function interactiveSetup(current: Loginom.View): Promise<Loginom.Candidat
   if (typeof mode !== "string") throw new Error("CLI_CANCELLED")
   const secret = mode === "replace" ? await password({ message: "Новый пароль", output: process.stderr }) : ""
   if (typeof secret !== "string") throw new Error("CLI_CANCELLED")
+  if (mode === "replace" && !secret) throw new Error("LOGINOM_PASSWORD_REQUIRED")
   return setupCandidate(
     JSON.stringify({
       url,

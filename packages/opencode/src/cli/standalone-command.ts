@@ -22,6 +22,7 @@ export async function standaloneCommand(args: string[], paths: ReturnType<typeof
       "CLI_STDIN_REQUIRED",
       "CLI_CANCELLED",
       "LOGINOM_CONFIG_REQUIRED",
+      "LOGINOM_PASSWORD_REQUIRED",
       "LOGINOM_RECOVERY_CONFIRMATION_REQUIRED",
       "LOGINOM_BUNDLE_REQUIRED",
       "LOGINOM_BUNDLE_INCOMPLETE",
@@ -51,6 +52,7 @@ export async function standaloneCommand(args: string[], paths: ReturnType<typeof
                   "LOGINOM_CANDIDATE_INVALID",
                   "LOGINOM_URL_INVALID",
                   "LOGINOM_USERNAME_INVALID",
+                  "LOGINOM_PASSWORD_REQUIRED",
                   "LOGINOM_BUNDLE_REQUIRED",
                 ].includes(code)
               ? 2

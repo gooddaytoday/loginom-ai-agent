@@ -32,6 +32,23 @@ test("stdin setup distinguishes missing secrets, explicit empty password and rep
   expect(() => setupCandidate("secret-broken-json", current)).toThrow("CLI_SETUP_INVALID")
 })
 
+test("stdin setup requires an explicit password choice for a new connection identity", () => {
+  for (const edit of [{ url: "http://other.example/app/" }, { username: "User" }]) {
+    expect(() => setupCandidate(JSON.stringify(edit), current)).toThrow("LOGINOM_PASSWORD_REQUIRED")
+    expect(setupCandidate(JSON.stringify({ ...edit, password: "" }), current).password).toEqual({ operation: "empty" })
+    expect(setupCandidate(JSON.stringify({ ...edit, password: "fixture-new" }), current).password).toEqual({
+      operation: "replace",
+      value: "fixture-new",
+    })
+  }
+  expect(() => setupCandidate("{}", { ...current, generation: 0 })).toThrow("LOGINOM_PASSWORD_REQUIRED")
+  expect(
+    setupCandidate('{"url":"http://EXAMPLE.test/?testable=true"}', {
+      ...current, url: "http://example.test", hasPassword: false,
+    }).password,
+  ).toEqual({ operation: "preserve" })
+})
+
 test("setup finishes resource verification before minting its validation token", async () => {
   const source = new URL("../../src/cli/loginom-management.ts", import.meta.url).href
   const child = Bun.spawn(

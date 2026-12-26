@@ -80,6 +80,7 @@ export const LOGINOM_ENGLISH = {
   "loginom.invalidKey": "The built-in AI server key was rejected. Update the application.",
   "loginom.serverUnavailable": "The AI server is unavailable. Check the network and retry.",
   "loginom.invalidPassword": "Loginom did not confirm login. Check your username and password.",
+  "loginom.passwordRequired": "Enter a password for this address and username, or choose an empty password.",
   "loginom.accountMismatch": "The Loginom session belongs to another account. Settings were not saved.",
   "loginom.webUnavailable": "The Loginom web application is unavailable or timed out.",
   "loginom.browserFailed": "Could not start the bundled Loginom browser.",

@@ -47,6 +47,67 @@ async function save(service: Awaited<ReturnType<typeof connectionService>>, inpu
   await service.settled()
 }
 
+test("preserving a password requires the active connection's address and exact username", async () => {
+  const checked: string[] = []
+  const f = await fixture({
+    async check(record) {
+      checked.push(record.password)
+    },
+    async prepare() {
+      return { async close() {} }
+    },
+  })
+  const preserve = { operation: "preserve" as const }
+  try {
+    const defaults = await f.service.api.read()
+    await expect(f.service.api.check({
+      revision: 0, url: defaults.url, username: defaults.username, password: preserve,
+    })).rejects.toThrow("LOGINOM_PASSWORD_REQUIRED")
+    expect(checked).toEqual([])
+
+    await save(f.service, { ...candidate, url: "https://active.example" })
+    checked.length = 0
+    const active = { ...candidate, revision: 1, url: "https://ACTIVE.example/?testable=true", password: preserve }
+    for (const changes of [{ url: "https://other.example" }, { username: "user" }]) {
+      await expect(f.service.api.check({ ...active, ...changes })).rejects.toThrow("LOGINOM_PASSWORD_REQUIRED")
+    }
+    expect(checked).toEqual([])
+    await f.service.api.check(active)
+    expect(checked).toEqual([""])
+  } finally {
+    await f.close()
+  }
+})
+
+test("preserve checks the active credentials while a different connection awaits recovery", async () => {
+  const checked: string[] = []
+  const f = await fixture({
+    async check(record) {
+      checked.push(record.password)
+    },
+    async prepare() {
+      return { async close() {} }
+    },
+  })
+  try {
+    await save(f.service, { ...candidate, password: { operation: "replace", value: "fixture-active" } })
+    const lease = f.service.acquire("pending-connection")!
+    lease.holdRecovery()
+    lease.release()
+    const pending = { revision: 1, url: "https://pending.example", username: "other-user" }
+    await save(f.service, { ...pending, password: { operation: "replace", value: "fixture-pending" } })
+    expect(await f.service.api.status()).toMatchObject({ generation: 1, revision: 2, state: "pending" })
+    checked.length = 0
+    const password = { operation: "preserve" as const }
+    await f.service.api.check({ ...candidate, revision: 2, password })
+    expect(checked).toEqual(["fixture-active"])
+    await expect(f.service.api.check({ ...pending, revision: 2, password })).rejects.toThrow("LOGINOM_PASSWORD_REQUIRED")
+    expect(checked).toEqual(["fixture-active"])
+  } finally {
+    await f.close()
+  }
+})
+
 test("launcher update gate retains active leases and unsettled recovery across release", async () => {
   const f = await fixture()
   try {

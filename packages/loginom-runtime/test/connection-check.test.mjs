@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createRequire } from "node:module"
 
 test("login network diagnostics retain the whole login chain and remain bounded without secrets", async () => {
   const page = new EventEmitter(), trace = await trackLoginNetwork(page)
@@ -145,6 +146,89 @@ test("Loginom URL preserves parameters and replaces testable without credentials
   assert.throws(() => loginomAddress("http://user:secret@example.test/app/"))
 })
 
+function loginAddressFixture({ afterGoto, afterUsername, afterThemeReload, afterSubmit } = {}) {
+  const candidate = { url: "https://example.test/", username: "fixture-user", password: "fixture-password" }
+  const gestures = []
+  let url = "about:blank"
+  let submitted = false
+  const page = {
+    url: () => url,
+    async goto(address) {
+      url = afterGoto ?? address
+    },
+    locator(selector) {
+      const field = selector.split(";").at(-1).split('"')[0]
+      return {
+        or() { return this },
+        first() { return this },
+        locator() { return this },
+        async waitFor() {},
+        async isVisible() { return submitted },
+        async fill() { gestures.push(field) },
+        async press() { if (afterUsername) url = afterUsername },
+        async click() {
+          gestures.push(field)
+          submitted = true
+          if (afterSubmit) url = afterSubmit
+        },
+      }
+    },
+    async waitForEvent() {},
+    async waitForFunction() {
+      return { jsonValue: async () => "authenticated", dispose: async () => {} }
+    },
+    async evaluate(fn) {
+      if (fn.name === "themeStylesheetMissing") return !!afterThemeReload && url !== afterThemeReload
+      if (afterThemeReload && !submitted) url = afterThemeReload
+      return candidate.username
+    },
+  }
+  return { page, candidate, gestures }
+}
+
+for (const [label, navigation, expected] of [
+  ["after goto", { afterGoto: "https://other.example/app/" }, []],
+  ["on a different port", { afterGoto: "https://example.test:444/app/" }, []],
+  ["after protocol downgrade", { afterGoto: "http://example.test/app/" }, []],
+  ["with an invalid address", { afterGoto: "invalid" }, []],
+  ["with a non-HTTP URL", { afterGoto: "blob:https://example.test/token" }, []],
+  ["after theme reload", { afterThemeReload: "https://other.example/app/" }, []],
+  ["between username and password", { afterUsername: "https://other.example/app/" }, ["edtUsername"]],
+  ["before identity verification", { afterSubmit: "https://other.example/app/" }, ["edtUsername", "edtPassword", "btnLogin"]],
+]) test("login stops when the page address changes " + label, async () => {
+  const f = loginAddressFixture(navigation)
+  await assert.rejects(loginPage(f.page, f.candidate), { message: "LOGINOM_LOGIN_UNAVAILABLE" })
+  assert.deepEqual(f.gestures, expected)
+})
+
+test("initial login allows a redirect to another path on the same origin", async () => {
+  const f = loginAddressFixture({ afterGoto: "https://example.test/app/" })
+  assert.deepEqual(await loginPage(f.page, f.candidate), { authenticated: true })
+  assert.deepEqual(f.gestures, ["edtUsername", "edtPassword", "btnLogin"])
+})
+
+for (const keepOpen of [false, true]) test(`origin mismatch closes without retry (keepOpen=${keepOpen})`, async (t) => {
+  const f = loginAddressFixture({ afterGoto: "https://other.example/app/" })
+  const directory = await mkdtemp(join(tmpdir(), "loginom-login-origin-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const { chromium } = createRequire(new URL("../client/package.json", import.meta.url))("playwright-core")
+  let closed = 0
+  const retries = []
+  const launch = t.mock.method(chromium, "launchPersistentContext", async () => ({
+    pages: () => [f.page],
+    async addInitScript() {},
+    async close() { closed++ },
+  }))
+  await assert.rejects(loginBrowser({
+    profile: directory, candidate: f.candidate, headless: true, keepOpen,
+    onRetry: event => retries.push(event),
+  }), { message: "LOGINOM_LOGIN_UNAVAILABLE" })
+  assert.equal(launch.mock.callCount(), 1)
+  assert.equal(closed, 1)
+  assert.deepEqual(retries, [])
+  assert.deepEqual(f.gestures, [])
+})
+
 for (const [initial, password, expected] of [
   ["", "", []],
   ["stale", "", [""]],
@@ -194,6 +278,7 @@ for (const [initial, password, expected] of [
         async waitFor() {},
       })
       const page = {
+        url: () => "http://example.test/app/?testable=true",
         async waitForFunction() {
           return { jsonValue: async () => "authenticated", dispose: async () => {} }
         },

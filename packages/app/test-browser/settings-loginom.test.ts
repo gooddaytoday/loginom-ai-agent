@@ -412,6 +412,55 @@ describe("Loginom settings", () => {
       f.dispose()
     }
   })
+  test.each([{ url: "https://other.example/" }, { username: "User" }])(
+    "editing the connection identity requires a password choice (%j)",
+    async (edit) => {
+      const f = setup({ hasPassword: true })
+      try {
+        await f.form.load()
+        f.form.edit(edit)
+        expect(f.form.state.passwordMode).toBe("replace")
+        for (const save of [false, true]) {
+          await f.form.submit(save)
+          expect(f.form.state.message).toBe("loginom.passwordRequired")
+        }
+        expect(f.checks).toEqual([])
+        expect(f.saves).toEqual([])
+
+        f.form.edit({ url: "http://loginom.test/app/", username: "user" })
+        expect(f.form.state.passwordMode).toBe("preserve")
+        expect(f.form.dirty()).toBe(false)
+        f.form.edit({ url: "http://LOGINOM.test/app/?testable=true" })
+        await f.form.submit(false)
+        expect(f.checks.pop()?.password).toEqual({ operation: "preserve" })
+
+        f.form.edit(edit)
+        f.form.edit({ passwordMode: "empty" })
+        await f.form.submit(false)
+        expect(f.checks.pop()?.password).toEqual({ operation: "empty" })
+        f.form.edit({ password: "fixture-new", passwordMode: "replace" })
+        await f.form.submit(false)
+        expect(f.checks.pop()?.password).toEqual({ operation: "replace", value: "fixture-new" })
+      } finally {
+        f.dispose()
+      }
+    },
+  )
+
+  test("the settings form reports a password requirement from the host", async () => {
+    const f = setup({ hasPassword: true })
+    f.api.check = async () => {
+      throw Error("Error invoking remote method 'loginom-check': Error: LOGINOM_PASSWORD_REQUIRED")
+    }
+    try {
+      await f.form.load()
+      await f.form.submit(false)
+      expect(f.form.state.message).toBe("loginom.passwordRequired")
+    } finally {
+      f.dispose()
+    }
+  })
+
   test("a first save awaiting activation keeps the draft for retry if activation fails", async () => {
     const f = setup({ state: "unconfigured", revision: 0, generation: 0 })
     try {
