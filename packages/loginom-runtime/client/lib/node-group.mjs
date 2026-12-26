@@ -68,7 +68,7 @@ export function planNodeGroup(graph,ids,label,references=[]) {
 
  // The node behind a reference that is not drawn here may be inside any submodel or loop of this scenario.
  const holders=graph.nodes.filter(node=>/^control\.supernode$|-loop$|^control\.loop$/.test(node.type)).map(node=>node.ref.node_id);
- const referring=(references??[]).filter(e=>known.has(e.target)).flatMap(e=>(known.has(e.source)?[e.source]:holders).map(source=>({source,target:e.target})));
+ const referring=(references??[]).filter(e=>pointers.some(node=>node.ref.node_id===e.target)).flatMap(e=>(known.has(e.source)?[e.source]:holders).map(source=>({source,target:e.target})));
  const edges=dataEdges(graph),between=(()=>{
   const all=[...edges,...foreign,...referring],down=reach(all,ids,'source','target'),up=reach(all,ids,'target','source');
   return graph.nodes.filter(({ref:{node_id:id}})=>!inside.has(id)&&down.has(id)&&up.has(id));

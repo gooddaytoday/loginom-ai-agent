@@ -151,6 +151,12 @@ for(const [name,change,references,pattern] of [
  const f=fixture(['filter','sum'],{change,references}),before=copy(f.graph),result=await f.run();
  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));assert.match(result.error,pattern);assert.match(result.error,/Nothing was changed/);assert.deepEqual(f.graph,before);
 });
+test('a connection above the chosen nodes and a submodel below them make no trap',async()=>{
+ const change=g=>{add(g,'pg','bg-vendor-icon-postgresunidacdbconnection','↶PostgreSQL');foreign(g,'↶PostgreSQL|Output_Connection-0|Продажи|Input_Connection-0','pg','sales');
+  add(g,'sub','control.supernode','Блок',[['sum','sub'],['sub','total']]);pointing(g);};
+ const f=fixture(['filter','sum'],{change,references:()=>[{source:'elsewhere',target:'pg'},{source:'filter',target:'link'}]}),result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',result.error);
+});
 test('a reference to a node of another scenario may feed the chosen nodes',async()=>{
  const f=fixture(['filter','sum'],{change:g=>add(g,'link','bg-vendor-icon-referencenode','↶Справочник',[['link','sum']]),references:()=>[{source:'elsewhere',target:'link'}]});
  assert.equal((await f.run()).status,'SUCCEEDED');
