@@ -1,4 +1,6 @@
-export async function runWebServicesModes(page, task, runtime, poll, evaluate, surface, receipt, config, readPreviewRows) {
+export async function runWebServicesModes(
+  page, task, runtime, poll, evaluate, surface, receipt, config, readPreviewRows, canvasNodeBody,
+) {
   function utf8ByteLength(text) {
     let bytes = 0;
     for (const character of text) {
@@ -11,13 +13,17 @@ export async function runWebServicesModes(page, task, runtime, poll, evaluate, s
     return bytes;
   }
 
-  const driver = { toString: () => `(rt,args)=> (${surface})(rt,args,${poll},${readPreviewRows})` };
+  const driver = {
+    toString: () => `(rt,args)=> (${surface})(rt,args,${poll},${readPreviewRows},${canvasNodeBody})`,
+  };
   const step = command => evaluate(page, task, runtime, driver, { task, command, config });
   let next = await step('start');
   while (!next.done) {
     let command = 'next';
     try {
-      await page.mouse.click(next.value.x, next.value.y, { button: 'right' });
+      const { x, y, move } = next.value;
+      if (move) await page.mouse.move(x, y);
+      else await page.mouse.click(x, y, { button: 'right' });
     } catch {
       command = 'gesture_failed';
     }
@@ -31,7 +37,7 @@ export async function runWebServicesModes(page, task, runtime, poll, evaluate, s
   return receipt(task, { actionKey: config.key, output: { package_saved: false }, ...result });
 }
 
-export async function webServicesModesSurface(rt, { task, command, config }, poll, readPreviewRows) {
+export async function webServicesModesSurface(rt, { task, command, config }, poll, readPreviewRows, canvasNodeBody) {
   const p = task.parameters;
   const writable = p.action.endsWith('_set');
   const session = () => rt.requireSession({ writable });
@@ -76,6 +82,7 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
     let pendingForm;
     let menuOwner;
     let previewOwner;
+    let batchSelection;
     let closeTid = (properties ? packageForm : batchForm) + ';btnCancel';
     let applyStarted = false;
     const find = tid => rt.one(rt.exact(tid), tid);
@@ -195,13 +202,60 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
       return { ...flags, own_mode: selected[0][0] };
     };
 
+    const batchNode = () => {
+      rt.need(session().model === model && model.FDiagram === diagram && diagram?.FmxGraph === graph,
+        'WEB_SERVICES_TARGET_UNAVAILABLE');
+      const matches = (diagram?.FNodes?.FCollection ?? []).filter(node => node.FGuid === p.node_id);
+      rt.need(matches.length === 1 && matches[0].FCell, 'WEB_SERVICES_NODE_UNAVAILABLE');
+      return matches[0];
+    };
+
+    const isBatchSelection = (node, selected) => selected.length === 1 && selected[0] != null &&
+      (selected[0] === node.FCell || selected[0] === node.FLabel?.FCell);
+
     async function* showBatch(node) {
-      yield* openMenu(node.FCell, () => {
-        const selected = graph.getSelectionCells();
-        if (selected.length === 1 && (selected[0] === node.FCell || selected[0] === node.FLabel?.FCell)) {
-          return model.FNodeContextMenu;
+      const unavailable = 'WEB_SERVICES_TARGET_UNAVAILABLE';
+      const locate = allowMove => wait(() => {
+        rt.need(batchNode() === node, unavailable);
+        const overlay = overlays();
+        rt.need(!blocksCanvas(overlay), 'WEB_SERVICES_FORM_BLOCKED');
+        if (overlay.hasBlockingOverlay) return null;
+
+        const canvas = graph?.container;
+        const shape = graph?.view?.getState(node.FCell)?.shape?.node;
+        const body = canvas && canvasNodeBody(rt, { graph, canvas }, node, shape);
+        const point = body?.points.find(body.hits);
+        if (point) return { point };
+        const away = allowMove && body?.emptyPoint();
+        return away ? { away } : null;
+      }, unavailable);
+
+      let target = await locate(true);
+      if (target.away) {
+        yield { ...target.away, move: true };
+        target = await locate(true);
+        if (target.away) {
+          const selected = graph.getSelectionCells();
+          rt.need(isBatchSelection(node, selected), unavailable);
+          batchSelection ??= { label: selected[0] !== node.FCell };
+          if (typeof graph.clearSelection === 'function') graph.clearSelection();
+          else diagram.SelectItems([], []);
+          target = await locate(false);
         }
-      });
+      }
+
+      menuOwner = () => isBatchSelection(node, graph.getSelectionCells()) ? model.FNodeContextMenu : null;
+      yield target.point;
+    }
+
+    function restoreBatchSelection() {
+      const node = batchNode();
+      const cell = batchSelection.label ? node.FLabel?.FCell : node.FCell;
+      const selected = graph.getSelectionCells();
+      rt.need(cell && (!selected.length || isBatchSelection(node, selected)), 'WEB_SERVICES_CLEANUP_UNCONFIRMED');
+      if (selected[0] !== cell) graph.setSelectionCells([cell]);
+      const restored = graph.getSelectionCells();
+      rt.need(restored.length === 1 && restored[0] === cell, 'WEB_SERVICES_CLEANUP_UNCONFIRMED');
     }
 
     async function openBatch() {
@@ -292,6 +346,7 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
           session();
           return quiet();
         }, 'WEB_SERVICES_CLEANUP_UNCONFIRMED', true);
+        if (batchSelection) restoreBatchSelection();
       } catch {
         clean = false;
       }
@@ -350,8 +405,7 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
     }
 
     async function* runBatch() {
-      const node = rt.one((diagram?.FNodes?.FCollection ?? []).filter(n => n.FGuid === p.node_id), 'Studio node');
-      rt.need(node?.FCell, 'WEB_SERVICES_NODE_UNAVAILABLE');
+      const node = batchNode();
       yield* showBatch(node);
       const previous = await openBatch();
       let output = { node_id: node.FGuid, ...previous };
@@ -377,7 +431,7 @@ export async function webServicesModesSurface(rt, { task, command, config }, pol
         await closeForm(batchForm + (applied ? ';btnApply' : ';btnCancel'));
         const verified_reopen = p.verify_reopen !== false;
         if (verified_reopen) {
-          yield* showBatch(node);
+          yield* showBatch(batchNode());
           rt.need(same(await openBatch(), expected), 'BATCH_MODES_READBACK_MISMATCH');
         }
         output = { ...output, ...expected, previous, applied, verified_reopen };

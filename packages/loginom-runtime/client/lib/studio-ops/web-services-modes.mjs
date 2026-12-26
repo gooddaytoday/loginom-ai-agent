@@ -1,4 +1,5 @@
 import { USER_PREVIEW_WIRE_BUDGET } from '../user-preview-budget.mjs';
+import { canvasNodeBody } from './canvas-nodes-browser.mjs';
 import {
   STUDIO_ID_SCHEMA, makeStudioBrowserCode, makeStudioReceipt, prepareStudioScenario, studioObjectSchema,
 } from './shared-browser.mjs';
@@ -66,7 +67,7 @@ const output_schema = {
 const browserArgs = [
   webServicesModesSurface, makeStudioReceipt,
   { key, ownModes, batchFields, modes, budget: USER_PREVIEW_WIRE_BUDGET - 2_000 },
-  readPreviewRows,
+  readPreviewRows, canvasNodeBody,
 ];
 
 export const webServicesModesOp = {

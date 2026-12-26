@@ -24,6 +24,7 @@ function setup(options) {
   modelForm.rect = { x: 200, y: 120, width: 640, height: 480 };
   const graphRoot = addElement(modelForm, 'div', { tid: 'MF;TF-1;ModelForm;cmpDiagram' });
   graphRoot.rect = { ...modelForm.rect };
+  graphRoot.scrollLeft = graphRoot.scrollTop = 0;
   if (options?.canvasLoadingPolls) {
     modelForm.setAttribute('class', 'bg-mask-message');
     loadingMasks.set(modelForm, options.canvasLoadingPolls);
@@ -35,18 +36,36 @@ function setup(options) {
   const body = addElement(graphRoot, 'div', { tid: 'MF;TF-1;Graph;Переменные_сценария' });
   body.rect = { x: 400, y: 260, width: 80, height: 40 };
   const shapes = new Map([[cell, body]]);
+  const overlays = [];
+  let selection = [cell];
   if (options?.nodeControls) {
     const controls = addElement(graphRoot, 'div', { tid: body.getAttribute('data-tid') + ';NodesControls' });
-    controls.rect = { x: 430, y: 270, width: 20, height: 20 };
+    controls.rect = options.nodeControls === 'full'
+      ? { ...body.rect, width: 40 }
+      : { x: 430, y: 270, width: 20, height: 20 };
     shapes.set({ parent: cell }, controls);
+    if (options.nodeControls === 'full') {
+      const vertex = addElement(graphRoot, 'div', { tid: body.getAttribute('data-tid') + ';Vertex' });
+      vertex.rect = { ...controls.rect, x: 440 };
+      shapes.set({ parent: cell }, vertex);
+      overlays.push(controls, vertex);
+    }
   }
   const graph = {
     container: graphRoot,
     view: { getState: vertex => ({ shape: { node: shapes.get(vertex) } }) },
-    getSelectionCells: () => [cell],
+    getSelectionCells: () => selection,
+    setSelectionCells(cells) {
+      selection = [...cells];
+      for (const overlay of overlays) overlay.style.display = cells.length ? '' : 'none';
+    },
+    clearSelection() {
+      events.push('clear_selection');
+      graph.setSelectionCells([]);
+    },
     getCellAt: (x, y) => [...shapes].findLast(([, el]) => {
       const box = el.rect;
-      return x + graphRoot.rect.x >= box.x && x + graphRoot.rect.x < box.x + box.width &&
+      return el.checkVisibility() && x + graphRoot.rect.x >= box.x && x + graphRoot.rect.x < box.x + box.width &&
         y + graphRoot.rect.y >= box.y && y + graphRoot.rect.y < box.y + box.height;
     })?.[0],
   };
@@ -84,6 +103,7 @@ function setup(options) {
       events.push('apply_batch');
       batch = draft;
       form.remove();
+      options?.afterBatchApply?.();
     });
     button(form, batchForm + ';btnCancel', () => {
       events.push('cancel_batch');
@@ -214,10 +234,17 @@ function setup(options) {
       return structuredClone(await runInNewContext(code, { ...ui.globals, setTimeout: waitForPoll }));
     },
     mouse: {
+      async move(x, y) {
+        assert.equal(document.elementFromPoint(x, y), graphRoot);
+        assert.equal(graph.getCellAt(x - graphRoot.rect.x, y - graphRoot.rect.y), undefined);
+        events.push('move_to_empty_canvas');
+      },
       async click(x, y, { button: mouseButton }) {
         assert.equal(mouseButton, 'right');
         const target = document.elementFromPoint(x, y);
-        if (target === body) {
+        if (target?.getAttribute('data-tid') === body.getAttribute('data-tid')) {
+          const hitCell = graph.getCellAt(x - graphRoot.rect.x, y - graphRoot.rect.y);
+          graph.setSelectionCells([hitCell]);
           model.FNodeContextMenu = contextMenu('mniNodeBatchMode', openBatch);
           return;
         }
@@ -448,6 +475,88 @@ test('opens the context menu on the node body when NodesControls covers the cent
   assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
   assert.deepEqual(ui.events, ['open_batch', 'cancel_batch']);
 });
+
+test('opens the owned batch menu when moving away leaves all 25 body points covered', async () => {
+  const ui = setup({ nodeControls: 'full' });
+  const receipt = await ui.run('batch_modes_read', { node_id: 'model-1' });
+  assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+  assert.deepEqual(ui.events, ['move_to_empty_canvas', 'clear_selection', 'open_batch', 'cancel_batch']);
+  assert.deepEqual(ui.graph.getSelectionCells(), [ui.node.FCell]);
+});
+
+for (const kind of ['foreign', 'multiple']) {
+  test(`keeps ${kind} selection when all batch node body points are covered`, async () => {
+    const ui = setup({ nodeControls: 'full' });
+    const other = {};
+    const selected = kind === 'foreign' ? [other] : [ui.node.FCell, other];
+    ui.graph.setSelectionCells(selected);
+    const receipt = await ui.run('batch_modes_read', { node_id: 'model-1' });
+    assert.equal(receipt.status, 'NOT_APPLIED');
+    assert.equal(receipt.error.code, 'WEB_SERVICES_TARGET_UNAVAILABLE');
+    assert.deepEqual(ui.events, ['move_to_empty_canvas']);
+    assert.deepEqual(ui.graph.getSelectionCells(), selected);
+  });
+}
+
+test('restores the original label selection when the batch menu gesture fails', async () => {
+  const ui = setup({ nodeControls: 'full' });
+  const labelCell = {};
+  ui.node.FLabel = { FCell: labelCell };
+  ui.graph.setSelectionCells([labelCell]);
+  ui.page.mouse.click = async () => { throw Error('Right click failed'); };
+  const receipt = await ui.run('batch_modes_read', { node_id: 'model-1' });
+  assert.equal(receipt.status, 'NOT_APPLIED');
+  assert.equal(receipt.error.code, 'WEB_SERVICES_TARGET_UNAVAILABLE');
+  assert.equal(receipt.cleanup_complete, true);
+  assert.deepEqual(ui.events, ['move_to_empty_canvas', 'clear_selection']);
+  assert.deepEqual(ui.graph.getSelectionCells(), [labelCell]);
+});
+
+for (const change of ['shape', 'node and cell']) {
+  test(`verifies all three batch values after Apply replaces the ${change}`, async () => {
+    const ui = setup({
+      nodeControls: change === 'shape' ? 'full' : undefined,
+      afterBatchApply() {
+        const oldCell = ui.node.FCell;
+        const oldShape = ui.shapes.get(oldCell);
+        const tid = oldShape.getAttribute('data-tid');
+        const newShape = ui.addElement(ui.graphRoot, 'div', { tid });
+        newShape.rect = { ...oldShape.rect };
+        const cell = change === 'shape' ? oldCell : {};
+        oldShape.remove();
+        if (cell !== oldCell) {
+          ui.shapes.delete(oldCell);
+          ui.model.FDiagram.FNodes.FCollection = [{ ...ui.node, FCell: cell }];
+        }
+        ui.shapes.set(cell, newShape);
+        for (const overlay of ui.graphRoot.querySelectorAll(`[data-tid="${tid};NodesControls"],[data-tid="${tid};Vertex"]`)) {
+          ui.graphRoot.appendChild(overlay);
+        }
+        ui.graph.setSelectionCells([cell]);
+      },
+    });
+    const desired = { run_batch_mode: false, teach_batch_mode: false, own_mode: 'always_run' };
+    const receipt = await ui.run('batch_modes_set', { node_id: 'model-1', ...desired });
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt.error));
+    for (const [field, value] of Object.entries(desired)) assert.equal(receipt.output[field], value);
+    assert.equal(receipt.output.verified_reopen, true);
+    const uncover = change === 'shape' ? ['move_to_empty_canvas', 'clear_selection'] : [];
+    assert.deepEqual(ui.events, [...uncover, 'open_batch', 'apply_batch', ...uncover, 'open_batch', 'cancel_batch']);
+  });
+}
+
+for (const change of ['missing', 'duplicate']) {
+  test(`reports uncertainty without reapplying when the Applied node is ${change}`, async () => {
+    const ui = setup({ afterBatchApply() {
+      ui.model.FDiagram.FNodes.FCollection = change === 'missing' ? [] : [ui.node, { ...ui.node }];
+    } });
+    const receipt = await ui.run('batch_modes_set', { node_id: 'model-1', run_batch_mode: false });
+    assert.equal(receipt.status, 'AMBIGUOUS');
+    assert.equal(receipt.error.code, 'WEB_SERVICES_NODE_UNAVAILABLE');
+    assert.equal(receipt.effect_possible, true);
+    assert.deepEqual(ui.events, ['open_batch', 'apply_batch']);
+  });
+}
 
 test('refuses a masked canvas before opening a node context menu', async () => {
   const ui = setup();
