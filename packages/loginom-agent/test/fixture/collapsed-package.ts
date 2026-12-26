@@ -25,7 +25,7 @@ export const step = (name: Name, { formula = "a", x = 0 } = {}) =>
     <Component><Engine xsi:type="${engines[name] ?? "TBGCalcData"}"><Expressions><Item Name="Value" Expression="${formula}"/></Expressions></Engine></Component>
     <Position Left="${x}" Top="0"/></Item>`
 
-const service = (id: string, label: string) => `<Item Guid="${id}" DisplayName="${label}"/>`
+const service = (id: string, label: string, ports = "") => `<Item Guid="${id}" DisplayName="${label}">${ports}</Item>`
 
 /** «Продажи.out → Сумма.in»; the ports default to the ones of a step. */
 const link = (path: string) => {
@@ -42,10 +42,15 @@ const link = (path: string) => {
 export const workflow = (nodes: string[], links: string[], own = "") =>
   `<WorkFlow><Nodes>${nodes.join("")}</Nodes><Links>${links.map(link).join("")}</Links><ServiceNodes>${service(variables, "Переменные сценария")}${own}</ServiceNodes></WorkFlow>`
 
-export const submodel = (name: Name, { in: inputs = [], out: outputs = [], x = 0 }: { in?: string[]; out?: string[]; x?: number }, nodes: string[], links: string[]) =>
-  `<Item Guid="${guid(name)}" DisplayName="${name}"><InputPorts>${inputs.map(port).join("")}</InputPorts><OutputPorts>${outputs.map(port).join("")}</OutputPorts>
-    <Component><Engine xsi:type="TBGModelGenericComponentEngine"><ModelUnit>${workflow(nodes, links, service(input, "Входной узел") + service(output, "Выходной узел"))}</ModelUnit></Engine></Component>
+/** Each port of a submodel is also, under the same GUID, a port of the boundary node inside. */
+export const submodel = (name: Name, { in: inputs = [], out: outputs = [], x = 0 }: { in?: string[]; out?: string[]; x?: number }, nodes: string[], links: string[]) => {
+  const own = service(input, "Входной узел", `<OutputPorts>${inputs.map(port).join("")}</OutputPorts>`) +
+    service(output, "Выходной узел", `<InputPorts>${outputs.map(port).join("")}</InputPorts>`)
+
+  return `<Item Guid="${guid(name)}" DisplayName="${name}"><InputPorts>${inputs.map(port).join("")}</InputPorts><OutputPorts>${outputs.map(port).join("")}</OutputPorts>
+    <Component><Engine xsi:type="TBGModelGenericComponentEngine"><ModelUnit>${workflow(nodes, links, own)}</ModelUnit></Engine></Component>
     <Position Left="${x}" Top="0"/></Item>`
+}
 
 export const packageFile = async (xml: string) => Buffer.from(await savedPackage(xml)).toString("base64")
 

@@ -29,35 +29,27 @@ function nodesOf(workflows: readonly Workflow[]) {
   return nodes
 }
 
-/**
- * Loginom collapses the chosen nodes into a new submodel: they keep their GUIDs and settings, and each link that crosses
- * the new border is cut in two at a port of the submodel. This finds such submodels and joins the halves again, so that
- * only connections that really appeared or disappeared are left as changes. A half without its pair is such a change.
- */
-export function collapsedNodes(pair: SchemaPair) {
-  const before = everyWorkflow(pair.before.workflows)
-  const after = everyWorkflow(pair.after.workflows)
-  const oldNodes = nodesOf(before)
-  const newNodes = nodesOf(after)
+/** Two ports joined from end to end, each as the JSON of its node and port. */
+type Connection = { from: string; to: string }
 
-  /** The node as it was before the save, in whichever workflow. */
-  const previous = (guid: string | null) => (guid && newNodes.get(guid) && oldNodes.get(guid)) || undefined
-
+/** One side of a comparison: its submodels that the `other` side lacks, and each link with the connections it is part of. */
+function sideOf(workflows: readonly Workflow[], nodes: ReturnType<typeof nodesOf>, other: ReturnType<typeof nodesOf>) {
   const stepsIn = (workflow: Workflow): Node[] =>
     workflow.nodes.flatMap((node) => {
-      if (previous(node.guid)) return [node]
-      const nested = workflow.submodels.find((model) => holderOf(model) === node.guid && !oldNodes.has(holderOf(model)))
+      if (node.guid && nodes.get(node.guid) && other.get(node.guid)) return [node]
+      const nested = workflow.submodels.find((model) => holderOf(model) === node.guid && !other.has(holderOf(model)))
 
       return nested ? stepsIn(nested) : []
     })
 
+  /** The steps in each submodel of this side alone that both sides have. */
   const blocks = new Map<string, readonly Node[]>()
   // The ports of those submodels: a link outside and a link inside meet at each of them.
   const joints = new Set<string>()
 
-  for (const workflow of after) {
+  for (const workflow of workflows) {
     const guid = holderOf(workflow)
-    const submodel = oldNodes.has(guid) ? undefined : newNodes.get(guid)
+    const submodel = other.has(guid) ? undefined : nodes.get(guid)
     const steps = submodel ? stepsIn(workflow) : []
 
     if (!submodel || !steps.length) continue
@@ -66,29 +58,25 @@ export function collapsedNodes(pair: SchemaPair) {
     for (const port of submodel.ports) if (port.kind !== "service") joints.add(JSON.stringify([guid, port.guid]))
   }
 
-  const connections = (workflows: readonly Workflow[]) =>
-    workflows.flatMap((workflow) => {
-      const holder = holderOf(workflow)
-      const own = new Set(workflow.nodes.map((node) => node.guid))
+  const cut = workflows.flatMap((workflow) => {
+    const holder = holderOf(workflow)
+    const own = new Set(workflow.nodes.map((node) => node.guid))
 
-      const point = ({ node_guid, port_guid }: Endpoint) => {
-        const joint = JSON.stringify([holder, port_guid])
+    const point = ({ node_guid, port_guid }: Endpoint) => {
+      const joint = JSON.stringify([holder, port_guid])
 
-        if (own.has(node_guid)) {
-          const shared = node_guid && (oldNodes.get(node_guid) === null || newNodes.get(node_guid) === null)
+      if (own.has(node_guid)) {
+        const shared = node_guid && (nodes.get(node_guid) === null || other.get(node_guid) === null)
 
-          return JSON.stringify([shared ? `${node_guid}@${holder}` : node_guid, port_guid])
-        }
-
-        // The boundary nodes and the variables of a submodel are not among its nodes.
-        return joints.has(joint) ? joint : JSON.stringify([`${node_guid}@${holder}`, port_guid])
+        return JSON.stringify([shared ? `${node_guid}@${holder}` : node_guid, port_guid])
       }
 
-      return workflow.links.map((link) => ({ link, holder, from: point(link.source), to: point(link.target) }))
-    })
+      // The boundary nodes and the variables of a submodel are not among its nodes.
+      return joints.has(joint) ? joint : JSON.stringify([`${node_guid}@${holder}`, port_guid])
+    }
 
-  const oldLinks = connections(before)
-  const newLinks = connections(after)
+    return workflow.links.map((link) => ({ link, holder, from: point(link.source), to: point(link.target) }))
+  })
 
   /** The real ends of a link: a joint stands for whatever is connected on its other side. */
   const ends = (point: string, side: "from" | "to", seen = new Set<string>()): string[] => {
@@ -97,32 +85,63 @@ export function collapsedNodes(pair: SchemaPair) {
     if (seen.has(point)) return []
     seen.add(point)
 
-    return newLinks.flatMap((link) =>
-      link[side === "from" ? "to" : "from"] === point ? ends(link[side], side, seen) : [],
-    )
+    return cut.flatMap((link) => (link[side === "from" ? "to" : "from"] === point ? ends(link[side], side, seen) : []))
   }
 
-  const known = new Set(oldLinks.map(({ from, to }) => from + to))
-  const kept = new Set<string>()
-  const added = new Set<string>()
-  const removed = new Set<string>()
-  const rerouted = new Set<string>()
+  const links = cut.map((link) => ({
+    ...link,
+    whole: ends(link.from, "from").flatMap((from) => ends(link.to, "to").map((to): Connection => ({ from, to }))),
+  }))
 
-  for (const { link, holder, from, to } of newLinks) {
-    const real = ends(from, "from").flatMap((source) => ends(to, "to").map((target) => source + target))
+  return { nodes, blocks, links, submodels: workflows.flatMap((model) => (model.key.length > 1 ? [holderOf(model)] : [])) }
+}
 
-    for (const connection of real) kept.add(connection)
+/**
+ * Loginom collapses the chosen nodes into a new submodel: they keep their GUIDs and settings, and each link that crosses
+ * the new border is cut in two at a port of the submodel. Expanding a submodel does the reverse. This finds such submodels
+ * on both sides and joins the halves again, so that only connections that really appeared or disappeared are left as changes.
+ */
+export function collapsedNodes(pair: SchemaPair) {
+  const oldWorkflows = everyWorkflow(pair.before.workflows)
+  const newWorkflows = everyWorkflow(pair.after.workflows)
+  const oldNodes = nodesOf(oldWorkflows)
+  const newNodes = nodesOf(newWorkflows)
+  const before = sideOf(oldWorkflows, oldNodes, newNodes)
+  const after = sideOf(newWorkflows, newNodes, oldNodes)
 
-    if (!real.length || !real.every((connection) => known.has(connection))) added.add(linkKey(link, holder))
-    else if (joints.has(from) || joints.has(to)) rerouted.add(linkKey(link)).add(linkKey(link, holder))
+  /** The node as it was before the save, in whichever workflow. */
+  const previous = (guid: string | null) => (guid && newNodes.get(guid) && oldNodes.get(guid)) || undefined
+
+  /** The inside of a submodel as it was before the save, in whichever workflow the submodel was. */
+  const former = (workflow: Workflow) =>
+    previous(holderOf(workflow)) && oldWorkflows.find((model) => holderOf(model) === holderOf(workflow))
+
+  /** The links that only go another way now, with the connections each of them is part of. */
+  const rerouted = new Map<string, readonly Connection[]>()
+
+  const changedLinks = (own: typeof before.links, other: typeof before.links) => {
+    const connected = new Set(other.flatMap(({ whole }) => whole.map(({ from, to }) => from + to)))
+    const direct = new Set(other.map(({ from, to }) => from + to))
+    const changed = new Set<string>()
+
+    for (const { link, holder, from, to, whole } of own) {
+      // A new half without its pair is a change. An old one led nowhere, so nothing was lost with its submodel.
+      const paired = whole.length > 0 || own === before.links
+
+      if (!paired || !whole.every((connection) => connected.has(connection.from + connection.to))) changed.add(linkKey(link, holder))
+      else if (!direct.has(from + to)) rerouted.set(linkKey(link), whole).set(linkKey(link, holder), whole)
+    }
+
+    return changed
   }
 
-  const direct = new Set(newLinks.map(({ from, to }) => from + to))
-
-  for (const { link, holder, from, to } of oldLinks) {
-    if (!kept.has(from + to)) removed.add(linkKey(link, holder))
-    else if (!direct.has(from + to)) rerouted.add(linkKey(link)).add(linkKey(link, holder))
+  return {
+    before,
+    after,
+    previous,
+    former,
+    rerouted,
+    added: changedLinks(after.links, before.links),
+    removed: changedLinks(before.links, after.links),
   }
-
-  return { blocks, nodes: newNodes, previous, added, removed, rerouted, submodels: after.filter((model) => model.key.length > 1).map(holderOf) }
 }
