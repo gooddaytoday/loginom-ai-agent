@@ -192,7 +192,9 @@ const skill = (id = "workflow-refactor") => ({ tool: "skill", input: { id } })
 const apply = (id: string) => ({ tool: "loginom_dock_node_apply", input: { operation_id: id } })
 const read = (id: string) => ({ tool: "loginom_dock_node_read", input: { operation_id: id } })
 const fixed = (checkedBy: string) => ({ findingId: "period", status: "fixed", text: "12 месяцев вместо одного", checkedBy })
-const failed = { findingId: "naming", status: "failed", text: "Loginom не принял название" }
+// An edit is reported as failed only with the step that Loginom refused.
+const refusedName = apply("failed-name")
+const failed = { findingId: "naming", status: "failed", text: "Loginom не принял название", checkedBy: "failed-name" }
 const report = (...items: unknown[]) => ({ tool, input: { version: 1, items } })
 const todos = (...statuses: string[]) => ({
   tool: "todowrite",
@@ -208,7 +210,7 @@ describe("the report of a fix", () => {
         const app = yield* boot
         const session = yield* app.create()
         const items = [fixed("check"), failed]
-        yield* app.prompt(session, [skill(), apply("edit"), read("check"), report(...items), { text: "Готово." }], plan)
+        yield* app.prompt(session, [skill(), refusedName, apply("edit"), read("check"), report(...items), { text: "Готово." }], plan)
         expect(yield* app.calls(session, tool)).toMatchObject([
           {
             status: "completed",
@@ -218,7 +220,7 @@ describe("the report of a fix", () => {
           },
         ])
         const requests = yield* app.requests(session)
-        expect(requests.map(offered)).toEqual([false, true, true, true, true])
+        expect(requests.map(offered)).toEqual([false, true, true, true, true, true])
         // The card's prompt names the findings only by their titles.
         const system = requests[1].system.map((part) => part.text).join("\n")
         expect(system).toContain("period — Отчёт берёт только прошлый месяц")
@@ -235,10 +237,11 @@ describe("the report of a fix", () => {
         const app = yield* boot
         const session = yield* app.create()
         const check = { tool: "loginom_dock_operation_inspect", input: { operation_id: "check" } }
-        yield* app.prompt(session, [skill(), read("check"), report(fixed("check"), failed), { text: "Готово." }], plan)
+        yield* app.prompt(session, [skill(), refusedName, read("check"), report(fixed("check"), failed), { text: "Готово." }], plan)
         yield* app.prompt(
           session,
           [
+            refusedName,
             read("failed"),
             read("started"),
             check,
@@ -301,6 +304,33 @@ describe("the report of a fix", () => {
   )
 
   it.live(
+    "goes back with an edit called failed that no step tried, and the work goes on to it",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const waved = { findingId: "naming", status: "failed", text: "Правка в копию не внесена" }
+        const done = { findingId: "naming", status: "fixed", text: "Все узлы названы", checkedBy: "names" }
+        const start = [skill(), todos("in_progress", "pending"), apply("edit"), read("check"), report(fixed("check"), waved)]
+        yield* app.prompt(
+          session,
+          [...start, apply("second"), read("names"), report(fixed("check"), done), { text: "Готово." }],
+          plan,
+        )
+        const back = { status: "error", error: { message: expect.stringMatching(/^Not finished yet: .*naming/) } }
+        expect(yield* app.calls(session, tool)).toMatchObject([
+          back,
+          { status: "completed", metadata: { loginomPackageFix: { items: [fixed("check"), done] } } },
+        ])
+        // The card must not stay without a result when the model insists.
+        const again = yield* app.create()
+        yield* app.prompt(again, [...start, ...[1, 2].map(() => report(fixed("check"), waved)), { text: "Готово." }], plan)
+        expect(yield* app.calls(again, tool)).toMatchObject([back, back, { status: "completed" }])
+      }),
+    timeout,
+  )
+
+  it.live(
     "does not take an unchecked edit for fixed by a step from before it was sent back",
     () =>
       Effect.gen(function* () {
@@ -311,6 +341,7 @@ describe("the report of a fix", () => {
           session,
           [
             skill(),
+            refusedName,
             read("before"),
             report(unchecked, failed),
             report(fixed("before"), failed),
@@ -366,8 +397,8 @@ describe("a fix that ends", () => {
     ["silently may then report an unchecked edit at once", [apply("a"), { text: "Готово." },
       report({ findingId: "period", status: "unchecked", text: "Итог не прочитан" }, failed), { text: "Готово." }],
       { applied: 1, reminders: [asked], reported: ["completed"] }],
-    ["with its report leaves open steps", [todos("in_progress", "pending"), apply("a"), report(fixed("a"), failed),
-      { text: "Готово." }, apply("never")], { applied: 1, reminders: [] }],
+    ["with its report leaves open steps", [todos("in_progress", "pending"), refusedName, apply("a"), report(fixed("a"), failed),
+      { text: "Готово." }, apply("never")], { applied: 2, reminders: [] }],
     ["before its open steps goes on with them first", [todos("in_progress"), apply("a"), { text: "Черновик." }, apply("b"),
       todos("completed"), { text: "Готово." }, report(fixed("b"), failed), { text: "Готово." }],
       { applied: 2, reminders: ["loginom.unfinished", asked] }],

@@ -29,6 +29,59 @@ const awaitsConnection = (call: Call) =>
 const acceptedReport = (call: Call) => call.name === packageFixReportTool && call.state.status === "completed"
 
 const uncheckedRefusal = "Not accepted yet: "
+const untriedRefusal = "Not finished yet: "
+
+const refusedReport = (call: Call, refusal: string) =>
+  call.name === packageFixReportTool && call.state.status === "error" && call.state.error.message.startsWith(refusal)
+
+/** Whether Loginom refused this step or it ended without success, in its own reply or in the one that waited for it. */
+const stepRefused = (calls: readonly Call[], operationID?: string) =>
+  !!operationID &&
+  calls.some(
+    (call) =>
+      blocked(call) &&
+      (facts(call)?.operationId === operationID ||
+        (call.state.status !== "streaming" && call.state.input.operation_id === operationID)),
+  )
+
+/**
+ * Why a report may not call an edit failed yet. The person chose it on the card, and a model, above all at a low effort,
+ * may do the first of the edits, save the copy and report the rest as failed without a single step on them. So `failed`
+ * needs the step that Loginom refused. Without one the report comes back: again after each edit done meanwhile, because
+ * the rest was not reached yet, and once more if nothing was done at all. An edit that was worked on after that and still
+ * is not there has been tried. The card must not stay without a result, so a turn that was reminded of its report, or
+ * whose last step failed, is not sent back.
+ */
+export function untriedReport(messages: Messages, report: PackageFixReport) {
+  if (messages.some((message) => message.type === "synthetic" && message.metadata?.source === fixReportSource)) return
+  const calls = messages.flatMap((message) =>
+    message.type === "assistant" ? message.content.flatMap((part) => (part.type === "tool" ? [part] : [])) : [],
+  )
+  const works = calls.filter(
+    (call) =>
+      call.name.startsWith("loginom_") &&
+      call.name !== packageFixReportTool &&
+      (call.state.status === "streaming" || !planningCall(call.name, call.state.input)),
+  )
+  const last = works.at(-1)
+  const untried = report.items.flatMap((item) =>
+    item.status === "failed" && !stepRefused(calls, item.checkedBy) ? [item.findingId] : [],
+  )
+
+  if (!untried.length || (last && blocked(last))) return
+  const refusals = calls.filter((call) => refusedReport(call, untriedRefusal))
+  const previous = refusals.at(-1)
+
+  if (previous) {
+    const items = previous.state.status !== "streaming" && Array.isArray(previous.state.input.items) ? previous.state.input.items : []
+    const advanced = items.some((item) => isRecord(item) && item.status === "failed" && !untried.includes(String(item.findingId)))
+    const worked = last && calls.indexOf(last) > calls.indexOf(previous)
+
+    if (refusals.length >= mostRounds || (!advanced && (worked || refusals.length > 1))) return
+  }
+
+  return `${untriedRefusal}no step of this turn tried ${untried.join(", ")}. "failed" is for an edit that Loginom refused or that proved impossible, not for one left for later: the person chose it on the card. Do each of them now, one after another: make the edit in the copy, check its result, save the copy, then report again. If Loginom refuses an edit, put the operation_id of that step in checkedBy and say in text what was refused.`
+}
 
 /**
  * Why a report may not leave edits unchecked yet. The check is mostly possible and only skipped, and otherwise the person
@@ -69,9 +122,7 @@ function refusedUnchecked(part: { type: string }): part is Call & { state: Extra
   const call = part as Call
   return (
     part.type === "tool" &&
-    call.name === packageFixReportTool &&
-    call.state.status === "error" &&
-    call.state.error.message.startsWith(uncheckedRefusal)
+    refusedReport(call, uncheckedRefusal)
   )
 }
 
@@ -181,6 +232,6 @@ export function fixReportOwed(messages: Messages) {
 }
 
 export const fixReportReminder = `<system-reminder>
-Исправление закончено без отчёта: на карточке не видно, что вышло с каждым замечанием. Вызови ${packageFixReportTool} прямо сейчас, по одному пункту на каждое. Правка, результат которой не показал ни один шаг, — unchecked; правки в копии нет — failed.
+Исправление закончено без отчёта: на карточке не видно, что вышло с каждым замечанием. Вызови ${packageFixReportTool} прямо сейчас, по одному пункту на каждое. Правка, результат которой не показал ни один шаг, — unchecked; пробовал, а правки в копии нет — failed. К чему не приступал, сделай сейчас.
 Последним сообщением повтори итог для пользователя, а если ждёшь его ответа — вопрос.
 </system-reminder>`

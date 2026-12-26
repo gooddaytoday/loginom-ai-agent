@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { packageFixReportTool } from "../src/package-review-contract"
 import {
   calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, uncheckedReport, unfinishedReminder,
-  unfinishedSource, unfinishedSteps,
+  unfinishedSource, unfinishedSteps, untriedReport,
 } from "../src/unfinished"
 
 type Messages = Parameters<typeof unfinishedSteps>[0]
@@ -125,4 +125,44 @@ test("names of nodes are never sent back for a check: nothing is run for them", 
   // Sent back for the fix, the names finished meanwhile need no step begun after that.
   const sent = answer([call(packageFixReportTool, { items: [period, broken] }, { status: "error", error: { message: back } })])
   expect(uncheckedReport([sent] as unknown as Messages, { version: 1, items: [period, refused] })).toBeUndefined()
+})
+
+const outcome = (findingId: string, status: "fixed" | "unchecked" | "failed", checkedBy?: string) =>
+  ({ findingId, status, text: "Правка в копию не внесена.", ...(checkedBy && { checkedBy }) })
+type Outcome = ReturnType<typeof outcome>
+const untried = (items: Outcome[], ...messages: unknown[]) =>
+  untriedReport([{ type: "user", text: "Исправь" }, ...messages] as Messages, { version: 1, items })
+const notYet = (items: Outcome[], error: string) =>
+  answer([call(packageFixReportTool, { version: 1, items }, { status: "error", error: { message: error } })])
+const step = (operationId: string, status: string) =>
+  call("loginom_dock_node_wait", { operation_id: operationId }, { metadata: { loginom: { v: 1, operationId, state: "settled", status } } })
+
+test("an edit the person chose is not reported as failed before it was tried", () => {
+  // One finding of three was fixed, nothing went wrong, and the other two were waved off.
+  const items = [outcome("first", "fixed", "a"), outcome("second", "failed"), outcome("third", "failed")]
+  const back = untried(items, answer([apply()]))!
+  expect(back).toContain("second, third")
+  expect(back).not.toContain("first")
+  // The refused report is no accepted one: the turn still owes it.
+  expect(owed(answer([apply()]), notYet(items, back), answer([says("Исправил 1 из 3.")]))).toBe(true)
+  // The work goes on item by item: each one done brings the rest back again.
+  const next = [outcome("first", "fixed", "a"), outcome("second", "fixed", "b"), outcome("third", "failed")]
+  expect(untried(next, answer([apply()]), notYet(items, back), answer([apply()]))).toContain("third")
+  // Waving them off again without a step is asked about once more, then the card has to show something.
+  expect(untried(items, answer([apply()]), notYet(items, back))).toContain("second, third")
+  expect(untried(items, answer([apply()]), notYet(items, back), notYet(items, back))).toBeUndefined()
+})
+
+test("an edit that was tried and did not work is reported as failed", () => {
+  const items = [outcome("first", "fixed", "a"), outcome("second", "failed", "b")]
+  expect(untried(items, answer([apply(), step("b", "NOT_APPLIED"), apply()]))).toBeUndefined()
+  // A step that went well proves no failure.
+  expect(untried(items, answer([apply(), step("b", "SUCCEEDED")]))).toContain("second")
+  // Tried after the first refusal, with a result that was not the wanted one: nothing in Loginom refused.
+  const back = untried(items, answer([apply()]))!
+  expect(untried(items, answer([apply()]), notYet(items, back), answer([apply()]))).toBeUndefined()
+  // Loginom is gone, or the turn was already reminded of its report.
+  expect(untried(items, answer([apply(), apply({ status: "error", error: { message: "LOGINOM_CALL_UNCERTAIN" } })]))).toBeUndefined()
+  expect(untried(items, answer([apply()]), { type: "synthetic", text: "", metadata: { source: fixReportSource } })).toBeUndefined()
+  expect(untried([outcome("first", "fixed", "a"), outcome("second", "unchecked")], answer([apply()]))).toBeUndefined()
 })

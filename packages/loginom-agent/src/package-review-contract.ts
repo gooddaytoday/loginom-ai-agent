@@ -94,7 +94,7 @@ export type PackageReviewPlan = typeof PackageReviewPlan.Type
 // What came of a fix, one item for each finding sent to it. A record of its own: a report or a plan with a field that an
 // earlier version of the application does not know has no card there.
 // fixed: the change is in the copy and a step showed the result; unchecked: it is there, and nothing showed the result;
-// failed: the copy has no such change.
+// failed: it was tried and the copy has no such change.
 export const PackageFixStatus = Schema.Literals(["fixed", "unchecked", "failed"])
 
 export const PackageFixItem = Schema.Struct({
@@ -102,7 +102,7 @@ export const PackageFixItem = Schema.Struct({
   status: PackageFixStatus,
   // One phrase for a person who did not build the package: what was checked, what was not, or why it failed.
   text: Schema.NonEmptyString,
-  // The operation_id of the step that showed the result.
+  // The operation_id of the step that showed the result, or of the one that Loginom refused.
   checkedBy: Schema.optionalKey(Schema.NonEmptyString),
 })
 
