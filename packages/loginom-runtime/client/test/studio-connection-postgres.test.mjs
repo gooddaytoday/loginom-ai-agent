@@ -37,7 +37,7 @@ test('rejects credentials, unsafe SSL paths, read-only patches and inapplicable 
 });
 
 function postgresFixture({
-  delayTitles = false, delaySession = false, resultDelay = 0, deactivateDuringEdit = false,
+  delayTitles = false, delaySession = false, resultDelay = 0, createDelay = 0, deactivateDuringEdit = false,
   tabMask = false, dualMasks = false, changeSelection = false, foreignOverlay,
   portRollback, validationMarker = 'icon', validatePortOnTab = false,
 } = {}) {
@@ -50,9 +50,11 @@ function postgresFixture({
   workflow.ParentNode = module;
   const handlers = new Map(), fields = new Map(), records = [], journal = [];
   const deactivationClicks = { yes: 0, no: 0 };
+  const deleteClicks = { button: 0, confirm: 0 };
   const invalidPortPattern = /:(?:65536|-1|abc):demo$/;
-  let tick = Date.now(), chosen, next = 0, operation = 0, tabbed = 0, nativeTest = 'pass', failOpen = false, pendingTitle;
+  let tick = Date.now(), chosen, next = 0, operation = 0, tabbed = 0, nativeTest = 'pass', failOpen, pendingTitle;
   let connectionClicks = 0, doneClicks = 0, pendingResult, interruptClose = false, afterClose;
+  let postgresDoubleClicks = 0, createAt, loseCreateResponse;
   globals.Date = { now: () => tick };
   globals.CSS = { escape: value => value };
   const errorBox = {};
@@ -141,6 +143,11 @@ function postgresFixture({
     } };
     record.element = button(listRoot, listTid + ';row-' + next, '', () => { chosen = record; });
     records.push(record);
+    return record;
+  };
+  const remove = row => {
+    records.splice(records.indexOf(row), 1);
+    row.element.remove();
   };
   const setStatus = (row, value) => {
     row.data.ConnectionStatus = value;
@@ -148,8 +155,15 @@ function postgresFixture({
     row.element.classList.add(value === 1 ? 'bg-icon-connection_on' : 'bg-icon-connection_off');
   };
   const toolbar = (name, action) => button(listRoot, listTid + ';tbrActions;' + name, name, () => action(chosen));
-  button(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>PostgreSQL;TreeText',
-    'PostgreSQL', add);
+  const postgres = button(listRoot, listTid + ';pnlConnectionsTree;headercontainer;text_Источники_данных>Базы_данных>PostgreSQL;TreeText',
+    'PostgreSQL', () => {
+      if (loseCreateResponse) {
+        loseCreateResponse();
+        throw Error('PostgreSQL create response lost');
+      }
+      if (createDelay) createAt = tick + createDelay;
+      else add();
+    });
   toolbar('btnConnect', row => setStatus(row, 2));
   const propertyBranch = 'DisplayValue_PostgreSQL>Подключение>Настройки_подключения_к_БД';
   let inspector, inspectorExpands = 0;
@@ -178,12 +192,15 @@ function postgresFixture({
       }
     });
   });
-  toolbar('btnDeleteConnection', row => box('Удаление подключения', 'Действительно удалить подключение PostgreSQL?', 'Удалить', () => {
-    records.splice(records.indexOf(row), 1);
-    row.element.remove();
-  }));
+  toolbar('btnDeleteConnection', row => {
+    deleteClicks.button++;
+    box('Удаление подключения', 'Действительно удалить подключение PostgreSQL?', 'Удалить', () => {
+      deleteClicks.confirm++;
+      remove(row);
+    });
+  });
   toolbar('btnConfigConnection', row => {
-    if (failOpen) return;
+    if (failOpen) return failOpen(row);
     if (row.data.ConnectionStatus === 1 || (deactivateDuringEdit && operation > 1)) {
       if (deactivateDuringEdit) setStatus(row, 1);
       const masks = dualMasks ? [tabPanel, listRoot] : [tabMask ? tabPanel : listRoot];
@@ -394,6 +411,10 @@ function postgresFixture({
     },
     async waitForTimeout(ms) {
       tick += ms;
+      if (createAt !== undefined && tick >= createAt) {
+        add();
+        createAt = undefined;
+      }
       pendingTitle?.();
       pendingTitle = undefined;
       if (pendingResult && tick >= pendingResult.at) {
@@ -414,16 +435,23 @@ function postgresFixture({
         if (changeSelection && tid(node) === 'msgbox;tlb;yes' && chosen?.data.ConnectionStatus === 1)
           chosen = records.find(record => record !== chosen);
       };
-      return { click, dblclick: click, fill: async value => fields.get(node)(value), focus: async () => {}, press: async () => node.tab?.() };
+      const dblclick = async options => {
+        if (node === postgres && !options.trial) postgresDoubleClicks++;
+        return click(options);
+      };
+      return { click, dblclick, fill: async value => fields.get(node)(value), focus: async () => {}, press: async () => node.tab?.() };
     },
   };
   const runtime = createActionRuntime({ ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() },
     now: () => tick, execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record) });
-  return { records, journal, deactivationClicks, inspectorOpen: () => Boolean(inspector), inspectorExpands: () => inspectorExpands,
+  return { records, journal, deactivationClicks, deleteClicks, inspectorOpen: () => Boolean(inspector), inspectorExpands: () => inspectorExpands,
     toggleInspector: () => handlers.get(inspectorToggle)(), tabbed: () => tabbed, connectionClicks: () => connectionClicks,
+    postgresDoubleClicks: () => postgresDoubleClicks, advanceClock: page.waitForTimeout,
+    scenarioActive: () => controller.Node.data.node === workflow,
+    addBlank: add, removeCard: remove, loseCreateResponse: callback => { loseCreateResponse = callback; },
     doneClicks: () => doneClicks, afterNextCleanClose: callback => { afterClose = callback; },
     interruptClose: () => { interruptClose = true; },
-    failOpen: () => { failOpen = true; }, testResult: value => { nativeTest = value; },
+    failOpen: (callback = () => {}) => { failOpen = callback; }, testResult: value => { nativeTest = value; },
     async run(action, parameters, { cleanup = true } = {}) {
       const receipt = await runtime.runStudioOp(op(), { ...request, operation_id: 'postgres-' + ++operation, action, ...parameters });
       assert.equal(receipt.cleanup_complete, cleanup, JSON.stringify(receipt));
@@ -706,8 +734,61 @@ test('failed creation rolls back only the provisional blank card', async () => {
   const failure = await f.run('create');
   assert.equal(failure.status, 'NOT_APPLIED', JSON.stringify(failure));
   assert.equal(failure.effect_possible, false);
+  assert.deepEqual(f.deleteClicks, { button: 1, confirm: 1 });
   assert.equal(f.records.length, 1);
   assert.equal(await f.records[0].data.Data.Guid, created.output.connection_id);
+});
+
+test('keeps a PostgreSQL create ambiguous when its card appears after the wait', async () => {
+  const f = postgresFixture({ createDelay: 5000 });
+  const failure = await f.run('create', {}, { cleanup: false });
+  assert.equal(failure.status, 'AMBIGUOUS');
+  assert.equal(failure.error.code, 'POSTGRES_UNCONFIRMED');
+  assert.equal(failure.effect_possible, true);
+  assert.equal(failure.operation_id, 'postgres-1');
+  assert.equal(f.postgresDoubleClicks(), 1);
+  assert.equal(f.scenarioActive(), true);
+  assert.equal(f.records.length, 0);
+
+  await f.advanceClock(501);
+  assert.equal(f.records.length, 1);
+  const replay = await f.run('create', { operation_id: failure.operation_id }, { cleanup: false });
+  assert.deepEqual(replay, failure);
+  assert.equal(f.postgresDoubleClicks(), 1);
+  assert.equal(f.scenarioActive(), true);
+});
+
+test('preserves a foreign blank PostgreSQL card when the create response is lost', async () => {
+  const f = postgresFixture();
+  let foreign;
+  f.loseCreateResponse(() => { foreign = f.addBlank(); });
+  const failure = await f.run('create', {}, { cleanup: false });
+
+  assert.deepEqual(f.deleteClicks, { button: 0, confirm: 0 });
+  assert.deepEqual(f.records, [foreign]);
+  assert.equal(failure.status, 'AMBIGUOUS');
+  assert.equal(failure.error.code, 'POSTGRES_UNCONFIRMED');
+  assert.equal(failure.effect_possible, true);
+});
+
+test('keeps a PostgreSQL create ambiguous when the selected card disappears before rollback', async t => {
+  for (const replace of [false, true]) {
+    await t.test(replace ? 'with a foreign blank card' : 'with the original list restored', async () => {
+      const f = postgresFixture();
+      let foreign;
+      f.failOpen(row => {
+        f.removeCard(row);
+        if (replace) foreign = f.addBlank();
+      });
+      const failure = await f.run('create', {}, { cleanup: false });
+
+      assert.deepEqual(f.deleteClicks, { button: 0, confirm: 0 });
+      assert.deepEqual(f.records, replace ? [foreign] : []);
+      assert.equal(failure.status, 'AMBIGUOUS');
+      assert.equal(failure.error.code, 'POSTGRES_UNCONFIRMED');
+      assert.equal(failure.effect_possible, true);
+    });
+  }
 });
 
 test('PG-31 restores the automatic title when only the mode changes', async () => {
