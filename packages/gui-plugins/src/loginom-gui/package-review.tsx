@@ -284,7 +284,7 @@ export function PackageReviewCard(props: {
                 <span class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">
                   {ctx.t(outcome() ? "packageReview.sameCopy" : "packageReview.inCopy")}
                   <Show when={unanswered(open(), state())}>
-                    {(left) => ` ${ctx.t("packageReview.unanswered", { count: left() })}`}
+                    {(left) => <>{" "}{ctx.t("packageReview.unanswered", { count: left() })}</>}
                   </Show>
                 </span>
               </Show>
@@ -390,7 +390,7 @@ function ReviewHeadline(props: { report: PackageReviewReport; lists: ReturnType<
 
   return (
     <Headline title={title()}>
-      <Show when={!props.running && split()}>{(text) => `${text()}. `}</Show>
+      <Show when={!props.running && split()}>{(text) => <>{`${text()}. `}</>}</Show>
       <Show when={!headline().priced}>
         {ctx.t(headline().kind === "clean" ? "packageReview.unproved" : "packageReview.unpriced")}
       </Show>
@@ -566,14 +566,15 @@ function FindingRow(props: { row: ReviewRow; editor?: Editor }) {
   const action = () => {
     const edit = props.editor
     if (!edit) return
-    if (finding().kind === "decision") {
+    const approach = proposedApproach(finding())
+    // Left as is, a question with one way to do it goes into the fix from here; with more, the person has to say which.
+    if (finding().kind === "decision" && (chosen() || finding().approaches.filter((item) => !keeps(item)).length !== 1)) {
       // It waits in the line of questions above.
-      if (props.row.by === "agent" && (asked(finding()) || edit.state.asking === finding().id)) return
+      if (chosen() && props.row.by === "agent" && (asked(finding()) || edit.state.asking === finding().id)) return
       return { label: ctx.t("packageReview.change"), run: () => edit.move((value) => askAgain(value, finding())) }
     }
     if (chosen())
       return { label: ctx.t("packageReview.drop"), run: () => edit.move((value) => chooseApproach(value, finding(), undefined)) }
-    const approach = proposedApproach(finding())
     return approach && { label: ctx.t("packageReview.fixToo"), run: () => edit.move((value) => chooseApproach(value, finding(), approach.id)) }
   }
 

@@ -203,6 +203,55 @@ for (const width of [1280, 390])
   })
 
 for (const width of [1280, 390])
+  test(`every finding can go into the fix from its own line, and the numbers follow at ${width}px`, async ({ page }) => {
+    const [period, returns, name] = report.findings
+    const late = { ...period!, id: "late", title: "Должен ли платёж без суммы вести к проверке?" }
+    // The agent asks and advises to leave it, so the finding starts outside the fix.
+    const day = { ...period!, approaches: period!.approaches.map((item) => ({ ...item, recommended: item.keep })) }
+    const { prompts, cards } = await open(page, reviewOf({ ...report, findings: [returns!, day, late, name!] }), width)
+    await expect(cards.getByText("Исправлю 2, 1 оставлю как есть, 1 на заметку.")).toBeVisible()
+    await expect(cards.getByText("ваш пакет не изменится. Без ответа: 2, сделаю, как советую.")).toBeVisible()
+    await expect(finding(cards, "period")).toContainText("совет агента, вы не ответили")
+
+    await finding(cards, "period").getByRole("button", { name: "Исправить тоже" }).click()
+    await expect(finding(cards, "period")).toContainText("Да, весь день · ваш ответ")
+    await expect(cards.getByText("Исправлю 3, 1 на заметку.")).toBeVisible()
+    await expect(cards.getByText("Без ответа: 1, сделаю, как советую.")).toBeVisible()
+    await finding(cards, "name").getByRole("button", { name: "Исправить тоже" }).click()
+    await expect(cards.getByText("Исправлю 4.")).toBeVisible()
+    await fits(cards)
+
+    await cards.getByRole("button", { name: "Исправить 4" }).click()
+    await expect.poll(() => prompts.length).toBe(1)
+    expect(prompts[0]!.text).toContain("Решение аналитика: Да, весь день")
+    expect(prompts[0]!.metadata[packageReviewPlanMarker]).toMatchObject({
+      selected: [{ findingId: "returns" }, { findingId: "period" }, { findingId: "late" }, { findingId: "name" }],
+    })
+  })
+
+test("a question left as is with more than one way to fix it comes back from its line", async ({ page }) => {
+  const [period, returns] = report.findings
+  const branch = {
+    ...period!,
+    id: "branch",
+    title: "Что делать с заказами без филиала?",
+    approaches: [
+      { id: "keep", label: "Оставить как есть", description: "Не менять.", keep: true, recommended: true },
+      { id: "drop", label: "Не считать", description: "Убрать их из суммы." },
+      { id: "other", label: "Считать отдельно", description: "Вывести строкой «Без филиала»." },
+    ],
+  }
+  const { cards } = await open(page, reviewOf({ ...report, findings: [returns!, period!, branch] }))
+  const question = cards.getByRole("group")
+  await expect(question).toContainText("Считать 31 марта целиком?")
+  await finding(cards, "branch").getByRole("button", { name: "Изменить" }).click()
+  await expect(question).toContainText("Что делать с заказами без филиала?")
+  await question.getByRole("button", { name: "Считать отдельно" }).click()
+  await expect(finding(cards, "branch")).toContainText("Считать отдельно · ваш ответ")
+  await expect(cards.getByText("Исправлю 3.")).toBeVisible()
+})
+
+for (const width of [1280, 390])
   test(`review card gives each sent finding its result and sends the rest again at ${width}px`, async ({ page }) => {
     const { prompts, cards } = await open(page, [...review, ...fix({ items })], width)
     const card = cards.filter({ has: page.getByText("Отправлено · 3") })
