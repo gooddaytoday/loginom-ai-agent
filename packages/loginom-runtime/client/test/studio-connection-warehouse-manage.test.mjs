@@ -36,7 +36,7 @@ function warehouseFixture(options) {
     const body = addElement(drawing, 'rect');
     const FCell = {geometry: {x: 120, y: 120, width: 90, height: 45}};
     const node = {FGuid: id, FIconCls: marker, FCell, data: {SourceNode: source}};
-    const portCell = {parent: FCell, edges: []};
+    const portCell = {id: `${id};${portName}`, parent: FCell, edges: []};
     const port = {parent: node, FCell: portCell};
     node.FPorts = [{FCollection: [port]}];
     const portDrawing = addElement(canvas, 'g', {tid: nodeTid + ';' + portName});
@@ -324,7 +324,7 @@ test('closes the wizard of a non-DW node without advancing it', async () => {
   assert.deepEqual(actions, ['close', 'confirm-close']);
 });
 
-test('replaces just the requested input of a shared orphan reference', async () => {
+function replaceReferenceFixture(initialCompatibility) {
   const f = warehouseFixture();
   const target = f.addNode('dw-import');
   const sibling = f.addNode('dw-export');
@@ -333,6 +333,8 @@ test('replaces just the requested input of a shared orphan reference', async () 
   const neighbor = f.link('neighbor-link', previous, sibling);
   const actions = consumerWizard(f, target, {state: 'error'});
   const model = f.controller.FController, section = {collapsed: true};
+  const cache = {};
+  model.FDiagram.FValidatedConnectionsCache = {FCache: cache};
   const formTid = prefix + ';ModelForm';
   const address = {Guid: cardId, ParentNode: f.module.FConnectionsNode, Active: false};
   const treeElement = f.addElement(f.root, 'div', {tid: formTid + ';pnlConnections'});
@@ -378,6 +380,7 @@ test('replaces just the requested input of a shared orphan reference', async () 
   button(menu, 'mn;mniAddConnectionReferenceNode', 'Добавить узел-ссылку', () => {
     menu.style.display = 'none';
     added = f.addNode('new-ref', {marker: icon, portName: outputPort, source: address});
+    cache[added.port.FCell.id] = {[target.port.FCell.id]: initialCompatibility};
   });
   let selection = [];
   f.graph.setSelectionCell = cell => { selection = [cell]; };
@@ -395,12 +398,15 @@ test('replaces just the requested input of a shared orphan reference', async () 
       dialog.remove();
     });
   });
+  const drops = [];
+  const targetCell = target.port.FCell;
   let mousePoint, fromPoint;
   f.page.mouse.move = async (x, y) => {
     mousePoint = {x, y};
     if (f.graph.isMouseDown) {
+      const atSource = x === fromPoint.x && y === fromPoint.y;
       f.graph.connectionHandler = {first: fromPoint, previous: {cell: added.port.FCell},
-        marker: {validState: {cell: target.port.FCell}}};
+        marker: {validState: atSource ? null : {cell: targetCell}}};
     }
   };
   f.page.mouse.down = async () => {
@@ -409,9 +415,26 @@ test('replaces just the requested input of a shared orphan reference', async () 
   };
   f.page.mouse.up = async () => {
     f.graph.isMouseDown = false;
-    f.link('new-link', added, target);
+    const atTarget = f.graph.connectionHandler.marker.validState?.cell === targetCell;
+    const compatible = cache[added.port.FCell.id][targetCell.id];
+    drops.push({atTarget, compatible});
+    if (atTarget && compatible === true) f.link('new-link', added, target);
+  };
+  const setCompatibility = value => { cache[added.port.FCell.id][targetCell.id] = value; };
+  return {f, target, previous, neighbor, actions, section, drops, setCompatibility};
+}
+
+test('holds the mouse while compatibility is pending and replaces only the requested input after approval', async () => {
+  const {f, target, previous, neighbor, actions, section, drops, setCompatibility} = replaceReferenceFixture();
+  const pendingLinks = [];
+  f.page.waitForTimeout = async () => {
+    if (!f.graph.isMouseDown) return;
+    pendingLinks.push(f.links.map(edge => edge.FGuid));
+    setCompatibility(true);
   };
   const result = await f.run('replace_reference', {target_node_id: target.node.FGuid, connection_id: cardId});
+  assert.deepEqual(drops, [{atTarget: true, compatible: true}]);
+  assert.deepEqual(pendingLinks, [['neighbor-link']]);
   assert.equal(result.status, 'SUCCEEDED');
   assert.match(result.output.new_reference_node_id, /^new-ref$/);
   assert.equal(result.output.old_reference_node_id, previous.node.FGuid);
@@ -421,6 +444,18 @@ test('replaces just the requested input of a shared orphan reference', async () 
   assert.deepEqual(f.links.map(edge => edge.FGuid), ['neighbor-link', 'new-link']);
   assert.deepEqual(actions, ['close', 'confirm-close']);
   assert.equal(section.collapsed, true);
+});
+
+test('cancels the drag without creating a link when Studio rejects compatibility', async () => {
+  const {f, target, neighbor, drops} = replaceReferenceFixture(false);
+  let waitedForCompatibility = false;
+  f.page.waitForTimeout = async () => { waitedForCompatibility ||= f.graph.isMouseDown; };
+  const result = await f.run('replace_reference', {target_node_id: target.node.FGuid, connection_id: cardId});
+  assert.equal(waitedForCompatibility, false);
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WAREHOUSE_LINK_INCOMPATIBLE');
+  assert.deepEqual(drops, [{atTarget: false, compatible: false}]);
+  assert.deepEqual(f.links, [neighbor]);
 });
 
 test('resolves a regular secret file under the configured directory and rejects traversal', async t => {

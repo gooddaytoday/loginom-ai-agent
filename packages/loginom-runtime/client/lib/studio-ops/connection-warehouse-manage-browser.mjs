@@ -388,9 +388,10 @@ export function bindWarehouse(task, runtime, guid) {
       }
       if (command === 'dropReady') {
         const handler = graph.connectionHandler;
-        return drag && graph.isMouseDown && handler?.first && handler.previous?.cell === drag.from
-          && handler.marker?.validState?.cell === drag.to && handler.error == null
-          && diagram.FValidatedConnectionsCache?.FCache?.[drag.from.id]?.[drag.to.id] !== false
+        if (!drag || !graph.isMouseDown || !handler?.first || handler.previous?.cell !== drag.from) return false;
+        const compatible = diagram.FValidatedConnectionsCache?.FCache?.[drag.from.id]?.[drag.to.id];
+        if (compatible === false) throw Error('WAREHOUSE_LINK_INCOMPATIBLE');
+        return compatible === true && handler.marker?.validState?.cell === drag.to && handler.error == null
           && !overlay.hasBlockingOverlay;
       }
       if (command === 'ownPaletteMenu' || command === 'paletteMenu') {
