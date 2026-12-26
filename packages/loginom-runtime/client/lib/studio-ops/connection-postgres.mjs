@@ -577,14 +577,12 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
         if (await control('confirm')) await gesture('confirm');
         if (await dispatch('where') === 'wizard') await close();
         else if (await control('resultOK')) await gesture('resultOK');
-        if (failure && attemptedCreate && !committed) {
-          if (!same(initial, await rows())) {
-            const blank = await wait(newBlank);
-            await select(blank);
-            await gesture('btnDeleteConnection');
-            await gesture('deleteConfirm');
-            await wait(async () => same(initial, await rows()));
-          }
+        if (failure && attemptedCreate && !committed && target) {
+          const blank = await wait(newBlank);
+          await select(blank);
+          await gesture('btnDeleteConnection');
+          await gesture('deleteConfirm');
+          await wait(async () => same(initial, await rows()));
           effect = false;
         }
         if (deactivatedForEdit) await wait(async () => (await rowAfter()).status !== 'on');
@@ -598,10 +596,11 @@ async function runPostgres(page, task, runtime, poll, _evaluate, surface, receip
         if (await dispatch('where') === 'module') await gesture('scenario', 'dblclick');
         await requireState('scenario');
       }
-      clean = true;
+      clean = !(attemptedCreate && !target);
     } catch { failure ??= 'POSTGRES_UNCONFIRMED'; }
     try { await handle?.dispose(); } catch {}
   }
+  if (failure && attemptedCreate && effect) failure = 'POSTGRES_UNCONFIRMED';
   const failedConnect = clean && failure === 'POSTGRES_CONNECT_TEST_FAILED';
   const failedValidation = clean && failure === 'POSTGRES_VALIDATION_FAILED';
   const resultOutput = clean && !failure ? output : failedConnect ? { test_passed: false, test_error_category: testErrorCategory }
