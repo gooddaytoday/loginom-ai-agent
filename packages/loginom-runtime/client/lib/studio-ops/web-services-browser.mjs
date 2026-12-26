@@ -94,13 +94,20 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       if (activeCard() !== card) workspace.setActiveTab(card);
       await wait(() => activeCard() === card, 'original Studio tab');
       await show(active);
-      for (const [created, name] of opened) {
+      // Closing the registry first can reactivate Packages while it is about to close.
+      for (const [created, name] of [...opened].reverse()) {
         const view = created.Controller?.FController?.FView?.el?.dom;
         if (named(view, name) && workspace.items?.items?.includes(created)) {
-          workspace.remove(created);
-          need(!workspace.items.items.includes(created), 'Owned Studio tab did not close');
+          need(!seen().dialogs.length, 'A Studio dialog remains open');
+          if (typeof created.Controller?.Close === 'function') await created.Controller.Close();
+          else await created.close();
+          await wait(() => {
+            need(!seen().dialogs.length, 'A Studio dialog remains open');
+            return !workspace.items.items.includes(created);
+          }, 'owned Studio tab closure');
         }
       }
+      need(activeCard() === card && !seen().dialogs.length, 'Studio tab cleanup unconfirmed');
       ui.requireSession({writable});
     });
 

@@ -72,6 +72,7 @@ function registryFixture(initial = [data], packagePath = file) {
     setActiveTab(tab) { active = tab; root.style.display = tab === reg ? '' : 'none'; },
     remove(tab) { this.items.items = this.items.items.filter(item => item !== tab); },
   };
+  reg.Controller.Close = () => workspace.remove(reg);
   f.main.Items.Workspace = workspace;
   button(main, 'MF;cntMain;tlbMainToolbar;btnWebService', () => {
     if (!workspace.items.items.includes(reg)) workspace.items.items.push(reg);
@@ -588,6 +589,7 @@ function enablePackagesList(f, action, onClick, {keepNavigator = false} = {}) {
   const packagesTid = 'MF;TF-3;PackagesListForm';
   const root = f.addElement(main, 'div', {tid: packagesTid});
   const packages = {Controller: {FController: {FView: {el: {dom: root}}}}};
+  packages.Controller.Close = () => f.workspace.remove(packages);
   const packageRecord = {data: {Path: f.pkg.PackageFileName ?? '', PackageNode: f.pkg,
     Published: action === 'btnShowInPublished'}};
   const row = f.addElement(root, 'div');
@@ -628,7 +630,7 @@ function enablePackagesList(f, action, onClick, {keepNavigator = false} = {}) {
       if (!keepNavigator) closeNavigator();
     }, {text: 'Пакеты'});
   });
-  return {row, button};
+  return {row, button, packages};
 }
 
 for (const packagePath of [file, null]) {
@@ -663,6 +665,57 @@ test('cancel_form waits for the Packages mask to clear before reopening the regi
   assert.equal(f.workspace.getActiveTab(), f.card);
 });
 
+test('cancel_form closes owned tabs in reverse order and reports cleanup failures', async t => {
+  for (const failure of [null, 'close exception', 'error dialog']) {
+    await t.test(failure ?? 'clean close', async () => {
+      const f = formFixture();
+      const {packages} = enablePackagesList(f, 'btnPublish', f.openFromPackages);
+      const {workspace, card, reg} = f;
+      const tabs = workspace.items;
+      const names = new Map([[card, 'ModelForm'], [reg, 'PublishedPackagesListForm'], [packages, 'PackagesListForm']]);
+      const closed = [];
+      const reactivated = [];
+      const remove = workspace.remove.bind(workspace);
+      const setActiveTab = workspace.setActiveTab.bind(workspace);
+      workspace.setActiveTab = tab => {
+        if (closed.length) reactivated.push(names.get(tab));
+        setActiveTab(tab);
+      };
+      workspace.remove = tab => {
+        const index = tabs.items.indexOf(tab);
+        closed.push(['workspace.remove', names.get(tab)]);
+        remove(tab);
+        workspace.setActiveTab(tabs.items[index] ?? card);
+      };
+      packages.Controller.Close = () => {
+        assert.deepEqual(tabs.items.map(tab => names.get(tab)), ['ModelForm', 'PublishedPackagesListForm', 'PackagesListForm']);
+        closed.push(['Controller.Close', 'PackagesListForm']);
+        if (failure === 'close exception') throw Error('Studio tab close failed');
+        setTimeout(() => remove(packages), 10);
+      };
+      reg.Controller.Close = () => {
+        assert.deepEqual(tabs.items.map(tab => names.get(tab)), ['ModelForm', 'PublishedPackagesListForm']);
+        closed.push(['Controller.Close', 'PublishedPackagesListForm']);
+        setTimeout(() => {
+          remove(reg);
+          if (failure === 'error dialog') message(f, 'Studio tab close failed', {ok: () => {}});
+        }, 10);
+      };
+
+      const result = await run(f, 'cancel_form', {package_source: 'packages_list', form: 'add', file_name: file});
+      assert.equal(result.status, failure ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.cleanup_complete, !failure);
+      if (failure) assert.equal(result.error.code, 'WEB_SERVICES_CLEANUP_UNCONFIRMED');
+      else assert.equal(result.output.cancelled, true);
+      assert.deepEqual(closed, [['Controller.Close', 'PackagesListForm'],
+        ...(failure === 'close exception' ? [] : [['Controller.Close', 'PublishedPackagesListForm']])]);
+      assert.deepEqual(reactivated, []);
+      assert.deepEqual(tabs.items, failure === 'close exception' ? [card, reg, packages] : [card]);
+      assert.equal(workspace.getActiveTab(), card);
+    });
+  }
+});
+
 function navigationFixture({showInMenuAfterMs} = {}) {
   const f = registryFixture();
   const [record] = f.roots;
@@ -679,6 +732,8 @@ function navigationFixture({showInMenuAfterMs} = {}) {
   };
   const filesRoot = f.addElement(f.document.body, 'div', {tid: 'FileStorageForm'});
   const filesCard = {Controller: {FController: {FView: {el: {dom: filesRoot}}}}};
+  editorCard.Controller.Close = () => f.workspace.remove(editorCard);
+  filesCard.close = () => f.workspace.remove(filesCard);
   const fileRow = f.addElement(filesRoot, 'div');
   f.addElement(filesRoot, 'div', {tid: 'FileStorageForm;pnlFileStorage;tbl', ext: {
     getStore: () => ({isLoading: () => false}), getNode: () => fileRow,
