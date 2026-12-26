@@ -27,9 +27,11 @@ export async function webServicesForm(ctx) {
   const control = name => ui.one(ui.exact(prefix + ';' + name), name);
   const form = element.closest('.x-window,.bg-dialog,[role="dialog"]') ?? ui.one(ui.exact(prefix));
   const modal = form?.matches('.x-window,.bg-dialog,[role="dialog"]') ? form : null;
-  // Studio leaves the registry panel marked as masked while its own modal is open.
-  const formParent = modal?.getAttribute('data-tid') === prefix &&
-    prefix === state.root.getAttribute('data-tid') + ';' + formName ? state.root : null;
+  // Studio leaves the opening panel marked as masked while its own modal is open.
+  const parentTid = prefix.slice(0, prefix.lastIndexOf(';'));
+  const parent = modal?.getAttribute('data-tid') === prefix
+    ? ui.one(ui.exact(parentTid), 'publication form parent') : null;
+  const formParent = named(parent, 'PublishedPackagesListForm') || named(parent, 'PackagesListForm') ? parent : null;
   const allowance = {modal, behind: form, formParent};
   const combo = native(element);
   const disabled = field => field?.disabled === true || field?.isDisabled?.() === true;

@@ -76,7 +76,7 @@ export const webServicesOp = {
       ...identity, package_saved: {const: false}, web_services_available: bool,
       empty: bool, publication_count: count, publications: {type: 'array', items: publication},
       buttons: studioObjectSchema({btnAdd: buttonState, btnRefresh: buttonState, ...menuFields}),
-      menu: studioObjectSchema(menuFields), selection: {type: 'array', items: string},
+      menu: studioObjectSchema(menuFields), selection: {type: 'array', items: text},
       publication, form: publicationForm, destination,
       cancelled: bool, removed: bool, remaining_match_count: count, warning: text,
     }, [...Object.keys(identity), 'package_saved']),

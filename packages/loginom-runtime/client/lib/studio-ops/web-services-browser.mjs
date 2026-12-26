@@ -302,8 +302,12 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
     }
 
     if (command === 'refresh') {
+      const beforeRefresh = fingerprint(snapshot(state));
       click(button('btnRefresh'));
-      state = await settled(() => true, 'refreshed publication tree');
+      // shortcut: allow 500 ms for an unmasked reply, use a request completion signal if needed for slower replies.
+      const unchangedUntil = Date.now() + 500;
+      state = await settled(current => Date.now() >= unchangedUntil ||
+        fingerprint(snapshot(current)) !== beforeRefresh, 'refreshed publication tree');
     } else if (command === 'expand' || command === 'collapse') {
       const record = target(state);
       const expand = command === 'expand';

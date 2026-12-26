@@ -109,6 +109,29 @@ test('reads tree roots and leaves, expands/collapses and returns to the original
   assert.equal(f.workspace.getActiveTab(), f.card);
 });
 
+test('refresh returns the publication updated by an asynchronous reply without a loading mask', async () => {
+  const f = registryFixture();
+  let reply;
+  f.commands.btnRefresh.click = () => {
+    reply = setTimeout(() => { f.roots[0].data.Comment = 'Refreshed comment'; }, 300);
+  };
+  try {
+    const result = await run(f, 'refresh');
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.publications[0].comment, 'Refreshed comment');
+  } finally {
+    clearTimeout(reply);
+  }
+});
+
+test('publication receipts limit each selection entry to 4096 characters', async () => {
+  const {output} = await run(registryFixture(), 'list');
+  const schema = op.action.output_schema;
+  assert.doesNotThrow(() => validateActionParameters(schema, {...output, selection: ['x'.repeat(4096)]}, 'output'));
+  assert.throws(() => validateActionParameters(schema, {...output, selection: ['x'.repeat(4097)]}, 'output'),
+    /Invalid output\.selection\[0\]: string is too long/);
+});
+
 test('empty publication roots report their actual expansion state without invoking ExtJS', async t => {
   for (const [command, expanded] of [['expand', false], ['collapse', true]]) {
     await t.test(command, async () => {
@@ -271,13 +294,8 @@ for (const delay of [0, 300]) {
 function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false,
   published = data, namespaceMode = 'package', otherPublications = [], parentMask = false, overlay, title} = {}) {
   const f = registryFixture(editing || duplicatePath ? [published, ...otherPublications] : [], packagePath);
-  const actions = (root, adding, fileFromList, backdrop) => {
+  const actions = (root, adding, fileFromList, close) => {
     const prefix = root.getAttribute('data-tid') + ';';
-    const close = () => {
-      root.remove();
-      backdrop?.remove();
-      f.root.classList.remove('bg-mask-message');
-    };
     let bound = adding ? fileFromList ?? null : published.FileName;
     let mode = adding ? 'package' : namespaceMode;
     let preview = adding ? (bound ? namespace + '/tmp_ws_run_пакет' : '') : published.Namespace;
@@ -342,12 +360,16 @@ function formFixture({editing = false, packagePath = file, warning = false, refu
     });
   };
   const makeForm = (adding, opener = f.root, fileFromList) => {
-    if (parentMask) f.root.classList.add('bg-mask-message');
+    if (parentMask) opener.classList.add('bg-mask-message');
     const backdrop = parentMask ? f.addElement(f.document.body, 'div', {className: 'x-mask x-border-box'}) : null;
     const form = f.addElement(f.document.body, 'div', {
       tid: opener.getAttribute('data-tid') + ';PublishedPackagesAddForm', className: 'x-window x-layer x-window-default',
     });
-    actions(form, adding, fileFromList, backdrop);
+    actions(form, adding, fileFromList, () => {
+      form.remove();
+      backdrop?.remove();
+      opener.classList.remove('bg-mask-message');
+    });
     if (overlay === 'foreign dialog') f.addElement(f.document.body, 'div', {className: 'x-window'});
     if (overlay === 'loading mask') f.addElement(form, 'div', {className: 'x-mask x-mask-msg'});
     if (overlay === 'masked form') form.classList.add('bg-mask-message');
@@ -520,15 +542,23 @@ test('cleanup closes the owned form over a masked registry after a pre-submit re
   assert.deepEqual(f.events, ['close']);
 });
 
-for (const overlay of ['foreign dialog', 'loading mask', 'masked form']) {
-  test(`a ${overlay} still blocks publication form interaction and cleanup`, async () => {
-    const f = formFixture({parentMask: true, overlay});
-    const result = await run(f, 'add', {file_name: file, namespace_mode: 'custom', custom_namespace: 'urn:test'});
-    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
-    assert.equal(result.cleanup_complete, false);
-    assert.equal(result.effect_possible, false);
-    assert.deepEqual(f.events, []);
-  });
+for (const package_source of ['open', 'packages_list']) {
+  for (const overlay of ['foreign dialog', 'loading mask', 'masked form']) {
+    test(`a ${overlay} still blocks publication form interaction and cleanup (${package_source})`, async () => {
+      const f = formFixture({parentMask: true, overlay});
+      const events = [];
+      if (package_source === 'packages_list') {
+        enablePackagesList(f, 'btnPublish', f.openFromPackages);
+        events.push('open Navigator', 'Пакеты', 'btnPublish');
+      }
+      const result = await run(f, 'add', {file_name: file, package_source,
+        namespace_mode: 'custom', custom_namespace: 'urn:test'});
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.equal(result.cleanup_complete, false);
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual(f.events, events);
+    });
+  }
 }
 
 test('empty namespace, draft and duplicate publication are settled refusals', async () => {
@@ -597,14 +627,15 @@ function enablePackagesList(f, action, onClick, {keepNavigator = false} = {}) {
 }
 
 for (const packagePath of [file, null]) {
-  test(`add from the Packages workspace restores the workflow after ${packagePath ? 'publication' : 'draft refusal'}`, async () => {
-    const f = formFixture({packagePath});
+  test(`add from a masked Packages workspace restores the workflow after ${packagePath ? 'publication' : 'draft refusal'}`, async () => {
+    const f = formFixture({packagePath, parentMask: true});
     enablePackagesList(f, 'btnPublish', f.openFromPackages, {keepNavigator: true});
     const result = await run(f, 'add', {package_source: 'packages_list', ...(packagePath ? {file_name: file} : {})});
     assert.equal(result.status, packagePath ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
     if (packagePath) assert.equal(result.output.publication.file_name, file);
     else assert.equal(result.error.code, 'PUBLICATION_DRAFT');
     assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(f.document.querySelectorAll('.x-window,.x-mask,.bg-mask-message'), []);
     assert.deepEqual(f.events, ['open Navigator', 'Пакеты', 'close Navigator', 'btnPublish', 'publish',
       ...(packagePath ? [] : ['ok', 'close'])]);
     assert.deepEqual(f.workspace.items.items, [f.card]);
