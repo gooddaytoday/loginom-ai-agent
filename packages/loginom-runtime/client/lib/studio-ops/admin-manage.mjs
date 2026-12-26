@@ -31,7 +31,8 @@ const inputs = {
   pool_clean: [],
   maintenance_set: ['enabled', 'message'],
   send_message_to_all: ['message', 'allow_broadcast'],
-  server_settings_edit: ['category', 'name', 'value', 'secretRef', 'clear'],
+  server_settings_edit: ['category', 'name', 'value'],
+  server_settings_edit_secret: ['category', 'name', 'secretRef', 'clear'],
   server_settings_nested_edit: ['category', 'name', 'items', 'url_mode', 'mode'],
   server_settings_save: [],
   server_settings_test: ['category', 'name'],
@@ -44,15 +45,30 @@ const string = (maxLength, minLength = 0) => ({type: 'string', minLength, maxLen
 const secretRefSchema = studioObjectSchema({
   env_var: {...string(128, 1), pattern: '^LOGINOM_ADMIN_SECRET_[A-Z0-9_]+$'},
 });
-const privateSettings = new Set([
+const privateSettings = [
   'Password', 'OpenIDSecret', 'LogFileName', 'Bind', 'UnixSocket', 'SSLCertificateFile', 'SSLPrivateKeyFile',
   'UserStorageDirectory', 'SessionBackupDirectory', 'Host', 'Account', 'BaseDN', 'Filter',
   'RedirectURI', 'OpenIDClient', 'AuthEndpoint', 'TokenEndpoint', 'UserInfoEndpoint', 'PythonExe',
-].map(name => name.toLowerCase()));
-const privateNames = [...privateSettings].map(name =>
-  Array.from(name, letter => letter === 'k' ? '[kK\\u212A]' : `[${letter}${letter.toUpperCase()}]`).join('')
-).join('|');
-const privateNamePattern = `\\s*(?:${privateNames})\\s*$`;
+];
+// Distinct non-private ServerSettingsForm Name keys from administration/technical.md (E101–E131).
+const publicSettings = [
+  'Port', 'ConnectionSecurity', 'UseSASL', 'NoCheckCertificate', 'AccountAuth',
+  'NameAttribute', 'FullNameAttribute', 'DefaultUserRole', 'ldap-test',
+  'OpenIDProviderName', 'OpenIDScope', 'UserNameFromToken', 'UserNameClaim', 'UserFullNameClaim',
+  'RolesClaim', 'UserRoleNameMap', 'ClaimsToVariables', 'FoldersClaim', 'AutoGetToken',
+  'UpdateUserName', 'UpdateUserRole', 'AllowUsersWithoutRole', 'ResponseMode', 'openid-test',
+  'AlwaysVerifySSLCerts', 'AlwaysVerifyHTTPSCerts', 'IdleLockTimeout', 'IdleDisconnectTimeout',
+  'ProhibitReconnectChangeIP', 'ReconnectRequiresAuth', 'FailedLoginCountLimit', 'FailedLoginTimeout',
+  'DisableUserMultiSession', 'AdminMultiSessionRestriction', 'AllowedImageURLs', 'AllowedLinkURLs',
+  'PolicyPreset', 'MinLength', 'MaxLength', 'Digits', 'Lowercase', 'Uppercase', 'Special',
+  'LoggerType', 'MinLogLevel', 'TraceExceptions', 'NeedPackageName', 'LogRowCount', 'LogFileOperations',
+  'NeedDN', 'LogFileRewrite', 'LogFileMaxSize', 'LogFileMaxIndex',
+  'UnixSocketMode', 'WSPort', 'WSSPort', 'PingPeriod', 'SessionKeepAlive',
+  'RAMLimitKB', 'RAMLimitRatio', 'PackagePoolSize', 'ThreadPoolSize', 'PublishedPackagesUpdatePeriod',
+  'StopTimeout', 'MaxSchedulerHistoryDays', 'DeactivateUpstreamOnCompletion', 'LocaleName',
+  'Disabled', 'PythonExePassEnv', 'PythonPyEnv', 'PythonEnvs', 'PythonAllowUnknownEnvs',
+  'PythonPyEnvUsageType', 'PythonContainerCLI',
+];
 const resolvedSecrets = new WeakMap();
 const checks = keys => studioObjectSchema(Object.fromEntries(keys.map(name => [name, bool])), []);
 const command = {enum: Object.keys(inputs)};
@@ -80,25 +96,24 @@ const properties = {
 };
 const {value: scalarValue, clear: clearPrivate, ...nonScalarProperties} = properties;
 const setting = {
-  operation_id: properties.operation_id, ...identity,
-  command: {const: 'server_settings_edit'}, category: properties.category,
+  operation_id: properties.operation_id, ...identity, category: properties.category,
 };
-const privateSetting = {...setting, name: {...properties.name, pattern: `^${privateNamePattern}`}};
-function variant(fields, requiredFields) {
-  // Dock closes object shapes by default. JSON Schema uses the root closure and forbids unused fields per branch.
-  const excluded = Object.keys(properties).filter(field => !Object.hasOwn(fields, field));
-  return {type: 'object', properties: fields, required: requiredFields,
-    not: {anyOf: excluded.map(field => ({required: [field]}))}};
-}
+const privateSetting = {
+  ...setting, command: {const: 'server_settings_edit_secret'}, name: {enum: privateSettings},
+};
+const settingRequired = [...required, 'category', 'name'];
+// OpenAI and Azure preserve enums and object closure when lowering schemas.
 const inputSchema = {
   ...studioObjectSchema(properties, required),
   oneOf: [
-    variant({...nonScalarProperties, command: {enum: command.enum.filter(name => name !== 'server_settings_edit')}}, required),
-    variant({...setting, name: {...properties.name, pattern: `^(?!${privateNamePattern})`}, value: scalarValue},
-      [...required, 'category', 'name', 'value']),
-    variant({...privateSetting, secretRef: secretRefSchema},
-      [...required, 'category', 'name', 'secretRef']),
-    variant({...privateSetting, clear: clearPrivate}, [...required, 'category', 'name', 'clear']),
+    studioObjectSchema({
+      ...nonScalarProperties,
+      command: {enum: command.enum.filter(name => name !== 'server_settings_edit' && name !== 'server_settings_edit_secret')},
+    }, required),
+    studioObjectSchema({...setting, command: {const: 'server_settings_edit'}, name: {enum: publicSettings}, value: scalarValue},
+      [...settingRequired, 'value']),
+    studioObjectSchema({...privateSetting, secretRef: secretRefSchema}, [...settingRequired, 'secretRef']),
+    studioObjectSchema({...privateSetting, clear: clearPrivate}, [...settingRequired, 'clear']),
   ],
 };
 const needsIsolation = ({command, mode}) => ['shared_dir_create', 'pool_clean', 'maintenance_set', 'server_settings_save'].includes(command)
@@ -114,8 +129,9 @@ export const adminManageOp = {
     description: 'Manage Studio users, shared folders, sessions and server settings from a prepared Administrator session. '
       + 'E299 can leave Studio unresponsive: user_and_data deletion, shared-folder creation/deletion, pool cleanup, maintenance and server settings Save '
       + 'require explicit approval and both allow_server_mutation=true and confirm_isolated_stand=true on a temporary isolated stand. '
-      + 'Broadcast requires allow_broadcast=true and reaches the sender too. Use secretRef.env_var for passwords and private scalar settings, '
-      + 'or clear=true to clear a private server setting. Supply only a LOGINOM_ADMIN_SECRET_* variable name. '
+      + 'Broadcast requires allow_broadcast=true and reaches the sender too. Use server_settings_edit for public scalar settings. '
+      + 'Use server_settings_edit_secret with secretRef.env_var or clear=true for private settings. '
+      + 'For secretRef, supply only a LOGINOM_ADMIN_SECRET_* variable name. '
       + 'Creating a local administrator requires a password reference. '
       + 'See references/studio/admin-manage.md.',
     inputSchema,
@@ -176,15 +192,13 @@ export const adminManageOp = {
     if (inputs[command].includes('category') && (!category?.replace(/^\u200B+/, '') || !name?.trim()))
       throw Error('Choose the exact category and setting name');
     if (command === 'server_settings_edit') {
-      const hasClear = Object.hasOwn(request, 'clear');
-      if (privateSettings.has(name.trim().toLowerCase())) {
-        if (Object.hasOwn(request, 'value') || (hasClear ? clear !== true || secretRef : !secretRef))
-          throw Error('Private server settings require exactly one of secretRef or clear=true');
-      } else {
-        if (secretRef || hasClear) throw Error('Use a scalar value for this server setting');
-        if (value === undefined || !Number.isFinite(value) && typeof value === 'number')
-          throw Error('Specify a scalar value');
-      }
+      if (!publicSettings.includes(name)) throw Error('Choose a public server setting name');
+      validateActionParameters(scalarValue, value, 'value');
+    }
+    if (command === 'server_settings_edit_secret') {
+      if (!privateSettings.includes(name)) throw Error('Choose a private server setting name');
+      if (Object.hasOwn(request, 'clear') ? clear !== true || secretRef : !secretRef)
+        throw Error('Private server settings require exactly one of secretRef or clear=true');
     }
     if (command === 'server_settings_test' && !['ldap-test', 'openid-test'].includes(name))
       throw Error('Choose ldap-test or openid-test');
@@ -235,7 +249,7 @@ export const adminManageOp = {
     const {output} = outcome;
     const expected = parameters.mode === 'cancel' ? ['cancelled']
       : parameters.command === 'server_settings_test' ? ['test_observed']
-        : ['server_settings_edit', 'server_settings_nested_edit'].includes(parameters.command) ? ['draft']
+        : ['server_settings_edit', 'server_settings_edit_secret', 'server_settings_nested_edit'].includes(parameters.command) ? ['draft']
           : ['server_settings_save', 'maintenance_set'].includes(parameters.command) ? ['applied', 'unchanged'] : ['applied'];
     if (output.command !== parameters.command || output.document_id !== parameters.document_id
       || output.workflow_id !== parameters.workflow_id || output.package_saved

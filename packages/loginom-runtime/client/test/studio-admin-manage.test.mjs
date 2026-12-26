@@ -448,9 +448,34 @@ test('admin input schema rejects inline values for private settings before prepa
       assert.throws(() => validateActionParameters(schema, input));
     }
   }
-  const ordinary = {...request, name: 'RMaxMemory', value: 'public-fixture-value'};
+  const ordinary = {...request, name: 'RAMLimitKB', value: 307200};
   assert.equal(validate(ordinary).valid, true);
   assert.doesNotThrow(() => validateActionParameters(schema, ordinary));
+});
+
+test('OpenAI schema lowering preserves the public and private setting boundaries', () => {
+  // ProviderTransform.schema for OpenAI and Azure drops pattern and not.
+  const lowered = JSON.parse(JSON.stringify(op.tool.inputSchema),
+    (key, value) => (key === 'pattern' || key === 'not') ? undefined : value);
+  const validate = new AjvJsonSchemaValidator().getValidator(lowered);
+  const setting = {...identity, category: 'Параметры OpenID', name: 'OpenIDSecret'};
+  const publicEdit = {...setting, command: 'server_settings_edit'};
+  const privateEdit = {...setting, command: 'server_settings_edit_secret'};
+  const secretRef = {env_var: 'LOGINOM_ADMIN_SECRET_FIXTURE'};
+
+  assert.equal(validate({...publicEdit, value: 'synthetic'}).valid, false, 'private name in public edit');
+  assert.equal(validate({...privateEdit, value: 'synthetic'}).valid, false, 'inline value in private edit');
+  assert.equal(validate({...privateEdit, secretRef, value: 'synthetic'}).valid, false, 'inline value with reference');
+  assert.equal(validate({...privateEdit, clear: true, value: 'synthetic'}).valid, false, 'inline value with clear');
+  assert.equal(validate({...privateEdit, secretRef, clear: true}).valid, false, 'ambiguous private edit');
+  assert.equal(validate({...privateEdit, clear: false}).valid, false, 'clear requires true');
+  const ordinary = {...publicEdit, name: 'OpenIDScope', value: 'openid profile'};
+  assert.equal(validate({...ordinary, secretRef}).valid, false, 'reference in public edit');
+  assert.equal(validate({...ordinary, clear: true}).valid, false, 'clear in public edit');
+  assert.equal(validate({...privateEdit, name: ordinary.name, secretRef}).valid, false, 'public name in private edit');
+  assert.equal(validate(ordinary).valid, true, 'public scalar edit');
+  assert.equal(validate({...privateEdit, secretRef}).valid, true, 'private reference edit');
+  assert.equal(validate({...privateEdit, clear: true}).valid, true, 'private clear edit');
 });
 
 test('clear=true empties a private setting draft without an environment reference', async () => {
@@ -458,7 +483,7 @@ test('clear=true empties a private setting draft without an environment referenc
   const record = {data: {Category: 'Synthetic category', Name: 'OpenIDSecret', Value: 'synthetic-current-value'}};
   const plugin = cellEditor(fix, row => fix.field(fix.form, 'txt', row.data.Value));
   fix.grid(fix.form, 'grdSettings', [record], [{itemId: 'colValue', dataIndex: 'Value'}], {findPlugin: () => plugin});
-  const request = {command: 'server_settings_edit', category: record.data.Category, name: record.data.Name};
+  const request = {command: 'server_settings_edit_secret', category: record.data.Category, name: record.data.Name};
   const schema = op.tool.inputSchema;
   const validate = new AjvJsonSchemaValidator().getValidator(schema);
   assert.equal(validate({...identity, ...request, clear: true}).valid, true);
@@ -471,12 +496,12 @@ test('clear=true empties a private setting draft without an environment referenc
     {clear: false},
     {clear: true, secretRef: {env_var: 'LOGINOM_ADMIN_SECRET_FIXTURE'}},
     {clear: true, value: ''},
-    {clear: true, name: 'RMaxMemory'},
+    {clear: true, name: 'RAMLimitKB'},
   ]) {
     const input = {...identity, ...request, ...invalid};
     assert.equal(validate(input).valid, false);
     assert.throws(() => validateActionParameters(schema, input));
-    assert.throws(() => prepare(input, fix), /secretRef|scalar value/);
+    assert.throws(() => prepare(input, fix), /secretRef|Unexpected admin command parameter|private server setting name/);
   }
 });
 
@@ -496,9 +521,9 @@ test('private settings require references and omit resolved values from preparat
     else process.env[secretRef.env_var] = previous;
   });
   for (const record of records) {
-    const request = {command: 'server_settings_edit', category: record.data.Category, name: record.data.Name};
-    assert.throws(() => prepare({...request, value}), /secretRef/);
-    assert.throws(() => prepare({...request, secretRef, value}), /secretRef/);
+    const request = {command: 'server_settings_edit_secret', category: record.data.Category, name: record.data.Name};
+    assert.throws(() => prepare({...request, value}), /Unexpected admin command parameter/);
+    assert.throws(() => prepare({...request, secretRef, value}), /Unexpected admin command parameter/);
     const admitted = prepare({...request, secretRef});
     assert.equal(JSON.stringify(admitted).includes(value), false);
     assert.equal(JSON.stringify(admitted.parameters).includes(secretRef.env_var), false);
