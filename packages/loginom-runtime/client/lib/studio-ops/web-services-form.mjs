@@ -27,7 +27,10 @@ export async function webServicesForm(ctx) {
   const control = name => ui.one(ui.exact(prefix + ';' + name), name);
   const form = element.closest('.x-window,.bg-dialog,[role="dialog"]') ?? ui.one(ui.exact(prefix));
   const modal = form?.matches('.x-window,.bg-dialog,[role="dialog"]') ? form : null;
-  const allowance = {modal, behind: form};
+  // Studio leaves the registry panel marked as masked while its own modal is open.
+  const formParent = modal?.getAttribute('data-tid') === prefix &&
+    prefix === state.root.getAttribute('data-tid') + ';' + formName ? state.root : null;
+  const allowance = {modal, behind: form, formParent};
   const combo = native(element);
   const disabled = field => field?.disabled === true || field?.isDisabled?.() === true;
   const closeForm = async () => {
@@ -72,7 +75,7 @@ export async function webServicesForm(ctx) {
     const open = await wait(() => find('DialogForm;btnOpen') ?? find('OpenDialogForm;btnOpen'), 'publication file dialog');
     const dialog = open.closest('.x-window,.bg-dialog,[role="dialog"]');
     ui.need(dialog && dialog !== form, 'Publication file picker is not a separate dialog');
-    const picker = {modal: dialog, behind: form};
+    const picker = {...allowance, modal: dialog};
     const field = find('edtFileName', dialog);
     const close = find('btnCancel', dialog);
     cleanups.push(() => { if (visible(dialog)) click(close, picker); });
@@ -144,7 +147,7 @@ export async function webServicesForm(ctx) {
   }, 'publication form result');
   if (!result.closed) {
     const code = codeOf(result.value);
-    click(result.ok, {modal: result.box, behind: form});
+    click(result.ok, {...allowance, modal: result.box});
     await wait(() => !visible(result.box), 'publication message closure');
     if (code !== 'PUBLICATION_NO_METHODS') {
       await closeForm();

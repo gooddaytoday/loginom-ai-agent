@@ -12,8 +12,28 @@ const namespaceMode = {enum: ['common', 'package', 'package_version', 'custom']}
 const text = {type: 'string', maxLength: 4096};
 const bool = {type: 'boolean'};
 const count = {type: 'integer', minimum: 0};
-const record = {type: 'object'};
 const identity = {document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA, command};
+const string = {type: 'string'};
+const nullableString = {oneOf: [string, {const: null}]};
+const buttonState = studioObjectSchema({visible: bool, disabled: bool});
+const menuFields = {btnEdit: buttonState, btnUpdatePublication: buttonState, btnFinish: buttonState};
+const method = studioObjectSchema({
+  global_node_id: nullableString, name: nullableString, file_name: nullableString,
+  label: nullableString, comment: nullableString,
+});
+const publication = studioObjectSchema({
+  name: nullableString, file_name: nullableString, file_age: nullableString,
+  namespace: nullableString, version: nullableString, comment: nullableString,
+  publish_mcp_server: bool, auto_refresh: bool, is_file_access: bool, icon_cls: nullableString,
+  expanded: bool, child_count: count, children: {type: 'array', items: method},
+});
+const publicationForm = studioObjectSchema({
+  namespace_mode: namespaceMode, namespace: string, publish_mcp_server: bool,
+  auto_refresh: bool, auto_refresh_disabled: bool, file_locked: bool, file_name: nullableString,
+});
+const destination = studioObjectSchema({
+  kind: navigation, file_name: string, global_node_id: string,
+}, ['kind', 'file_name']);
 
 function normalizePublishedName(stem) {
   return stem.replaceAll('-', '_');
@@ -54,9 +74,10 @@ export const webServicesOp = {
     action_key: key, revision: '1', capability: key, timeout_ms: 60_000,
     output_schema: studioObjectSchema({
       ...identity, package_saved: {const: false}, web_services_available: bool,
-      empty: bool, publication_count: count, publications: {type: 'array', items: record},
-      buttons: record, menu: record, selection: {type: 'array', items: text},
-      publication: record, form: record, destination: record,
+      empty: bool, publication_count: count, publications: {type: 'array', items: publication},
+      buttons: studioObjectSchema({btnAdd: buttonState, btnRefresh: buttonState, ...menuFields}),
+      menu: studioObjectSchema(menuFields), selection: {type: 'array', items: string},
+      publication, form: publicationForm, destination,
       cancelled: bool, removed: bool, remaining_match_count: count, warning: text,
     }, [...Object.keys(identity), 'package_saved']),
   },

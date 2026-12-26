@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
@@ -17,6 +18,7 @@ async function run(fixture, command, options = {}, verifyOnly = false) {
   }};
   const code = verifyOnly ? op.verifyCode(task) : 'async page => ' + op.browserCode(task);
   const outcome = structuredClone(await runInNewContext(code)(page));
+  validateActionParameters(op.action.output_schema, outcome.output, 'output');
   op.validateReceipt(prepared, outcome);
   return outcome;
 }
@@ -105,6 +107,25 @@ test('reads tree roots and leaves, expands/collapses and returns to the original
   assert.equal(refreshed.output.publication_count, 1, JSON.stringify(refreshed));
   assert.deepEqual(f.events, ['btnRefresh']);
   assert.equal(f.workspace.getActiveTab(), f.card);
+});
+
+test('empty publication roots report their actual expansion state without invoking ExtJS', async t => {
+  for (const [command, expanded] of [['expand', false], ['collapse', true]]) {
+    await t.test(command, async () => {
+      const f = registryFixture();
+      const [root] = f.roots;
+      root.childNodes = [];
+      root.expanded = expanded;
+      root.getId = () => undefined;
+      root[command] = () => root.getId().id;
+      const result = await run(f, command, {file_name: file});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.publication.expanded, expanded);
+      assert.equal(result.output.publication.child_count, 0);
+      assert.deepEqual(result.output.publication.children, []);
+      assert.equal(f.workspace.getActiveTab(), f.card);
+    });
+  }
 });
 
 test('Designer without AllowPublish can expand a publication by literal or hyphenated namespace', async () => {
@@ -248,14 +269,21 @@ for (const delay of [0, 300]) {
 }
 
 function formFixture({editing = false, packagePath = file, warning = false, refusal, duplicatePath = false,
-  published = data, namespaceMode = 'package', otherPublications = []} = {}) {
+  published = data, namespaceMode = 'package', otherPublications = [], parentMask = false, overlay, title} = {}) {
   const f = registryFixture(editing || duplicatePath ? [published, ...otherPublications] : [], packagePath);
-  const actions = (root, adding) => {
-    const prefix = 'PublishedPackagesAddForm;';
-    let bound = adding ? null : published.FileName;
+  const actions = (root, adding, fileFromList, backdrop) => {
+    const prefix = root.getAttribute('data-tid') + ';';
+    const close = () => {
+      root.remove();
+      backdrop?.remove();
+      f.root.classList.remove('bg-mask-message');
+    };
+    let bound = adding ? fileFromList ?? null : published.FileName;
     let mode = adding ? 'package' : namespaceMode;
-    let preview = adding ? '' : published.Namespace;
+    let preview = adding ? (bound ? namespace + '/tmp_ws_run_пакет' : '') : published.Namespace;
     let mcp = false;
+    f.addElement(root, 'div', {tid: prefix + 'p.h;p.t',
+      text: title ?? (adding ? 'Добавление веб-сервиса' : 'Редактирование веб-сервиса')});
     const candidate = {get: key => ({FileName: bound, id: bound})[key]};
     f.addElement(root, 'div', {tid: prefix + 'cbxPackage', ext: {
       disabled: !adding, valueField: 'id', getSelection: () => bound && candidate,
@@ -297,7 +325,7 @@ function formFixture({editing = false, packagePath = file, warning = false, refu
     f.addElement(root, 'div', {tid: prefix + 'chbRefreshOnSave', ext: {getValue: () => true, disabled: true}});
     f.addElement(root, 'div', {tid: prefix + 'chbPublishMcpServer', ext: {getValue: () => mcp}});
     f.button(root, prefix + 'chbPublishMcpServer;DisplayEl', () => { mcp = !mcp; });
-    f.button(root, prefix + 'btnClose', () => { f.events.push('close'); root.remove(); });
+    f.button(root, prefix + 'btnClose', () => { f.events.push('close'); close(); });
     f.button(root, prefix + 'btnPublish', () => {
       f.events.push('publish');
       const error = refusal ?? (!bound ? 'Не указан путь к файлу пакета' :
@@ -309,15 +337,24 @@ function formFixture({editing = false, packagePath = file, warning = false, refu
       const fields = {...data, FileName: bound, Namespace: preview, PublishMcpServer: mcp};
       if (adding) f.roots.push(f.makeRoot(fields, !warning));
       else Object.assign(f.roots[0].data, fields);
-      root.remove();
+      close();
       if (warning) message(f, 'Пакет не содержит ни одного опубликованного узла', {ok: () => f.events.push('ok')});
     });
   };
-  const makeForm = adding => actions(f.addElement(f.document.body, 'div', {
-    tid: 'PublishedPackagesAddForm', className: 'x-window',
-  }), adding);
+  const makeForm = (adding, opener = f.root, fileFromList) => {
+    if (parentMask) f.root.classList.add('bg-mask-message');
+    const backdrop = parentMask ? f.addElement(f.document.body, 'div', {className: 'x-mask x-border-box'}) : null;
+    const form = f.addElement(f.document.body, 'div', {
+      tid: opener.getAttribute('data-tid') + ';PublishedPackagesAddForm', className: 'x-window x-layer x-window-default',
+    });
+    actions(form, adding, fileFromList, backdrop);
+    if (overlay === 'foreign dialog') f.addElement(f.document.body, 'div', {className: 'x-window'});
+    if (overlay === 'loading mask') f.addElement(form, 'div', {className: 'x-mask x-mask-msg'});
+    if (overlay === 'masked form') form.classList.add('bg-mask-message');
+  };
   f.commands.btnAdd.click = () => makeForm(true);
   f.commands.btnEdit.click = () => makeForm(false);
+  f.openFromPackages = root => makeForm(true, root, packagePath);
   return f;
 }
 
@@ -453,11 +490,52 @@ test('apply:false and cancel_form leave the add/edit registry state intact', asy
   }
 });
 
+test('a masked registry behind its own publication form permits add, edit and cancellation', async t => {
+  for (const [command, options, events] of [
+    ['add', {package_source: 'file'}, ['trg_trgOpen', 'file-open', 'publish']],
+    ['edit', {}, ['publish']],
+    ['cancel_form', {form: 'add'}, ['picker', 'close']],
+    ['cancel_form', {form: 'edit'}, ['close']],
+  ]) {
+    await t.test(`${command} ${options.form ?? ''}`.trim(), async () => {
+      const editing = command === 'edit' || options.form === 'edit';
+      const f = formFixture({editing, parentMask: true});
+      const result = await run(f, command, {file_name: file, ...options});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.cleanup_complete, true);
+      assert.deepEqual(f.document.querySelectorAll('.x-window'), []);
+      assert.deepEqual(f.events, events);
+      assert.equal(f.workspace.getActiveTab(), f.card);
+    });
+  }
+});
+
+test('cleanup closes the owned form over a masked registry after a pre-submit refusal', async () => {
+  const f = formFixture({parentMask: true, title: 'Неожиданная форма'});
+  const result = await run(f, 'add', {file_name: file});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.message, 'Unexpected publication form title');
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(f.document.querySelectorAll('.x-window,.x-mask,.bg-mask-message'), []);
+  assert.deepEqual(f.events, ['close']);
+});
+
+for (const overlay of ['foreign dialog', 'loading mask', 'masked form']) {
+  test(`a ${overlay} still blocks publication form interaction and cleanup`, async () => {
+    const f = formFixture({parentMask: true, overlay});
+    const result = await run(f, 'add', {file_name: file, namespace_mode: 'custom', custom_namespace: 'urn:test'});
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.cleanup_complete, false);
+    assert.equal(result.effect_possible, false);
+    assert.deepEqual(f.events, []);
+  });
+}
+
 test('empty namespace, draft and duplicate publication are settled refusals', async () => {
   for (const [fixture, options, code, events] of [
     [formFixture(), {file_name: file, namespace_mode: 'custom', custom_namespace: ''},
       'PUBLICATION_EMPTY_NAMESPACE', ['picker', 'publish', 'ok', 'close']],
-    [formFixture({packagePath: null}), {}, 'PUBLICATION_DRAFT', ['publish', 'ok', 'close']],
+    [formFixture({packagePath: null, parentMask: true}), {}, 'PUBLICATION_DRAFT', ['publish', 'ok', 'close']],
     [formFixture({refusal: 'Пакет с именем tmp_ws_run_пакет уже опубликован'}), {file_name: file},
       'PUBLICATION_DUPLICATE', ['picker', 'publish', 'ok', 'close']],
     [formFixture({duplicatePath: true}), {file_name: file}, 'PUBLICATION_DUPLICATE', []],
@@ -470,6 +548,70 @@ test('empty namespace, draft and duplicate publication are settled refusals', as
     assert.equal(fixture.workspace.getActiveTab(), fixture.card);
   }
 });
+
+function enablePackagesList(f, action, onClick, {keepNavigator = false} = {}) {
+  const main = f.document.body;
+  f.pkg.ParentNode = {};
+  const packagesTid = 'MF;TF-3;PackagesListForm';
+  const root = f.addElement(main, 'div', {tid: packagesTid});
+  const packages = {Controller: {FController: {FView: {el: {dom: root}}}}};
+  const packageRecord = {data: {Path: f.pkg.PackageFileName ?? '', PackageNode: f.pkg}};
+  const row = f.addElement(root, 'div');
+  let selection = [];
+  f.addElement(root, 'div', {tid: packagesTid + ';grdPackagesList', ext: {
+    getStore: () => f.makeStore([packageRecord]),
+    getSelectionModel: () => ({select: record => { selection = [record]; }, getSelection: () => selection}),
+    getView: () => ({getNode: () => row}),
+  }});
+  f.button(root, packagesTid + ';' + action, () => {
+    assert.equal(f.workspace.getActiveTab(), packages);
+    assert.deepEqual(selection, [packageRecord]);
+    f.events.push(action);
+    onClick(root);
+  });
+  const setActiveTab = f.workspace.setActiveTab;
+  f.workspace.setActiveTab = tab => {
+    setActiveTab(tab);
+    root.style.display = tab === packages ? '' : 'none';
+  };
+  root.style.display = 'none';
+  let navigator;
+  let backdrop;
+  const closeNavigator = () => { navigator.remove(); backdrop.remove(); navigator = null; };
+  f.button(main, 'MF;cntMain;tlbMainToolbar;btnNavigator', () => {
+    if (navigator) {
+      f.events.push('close Navigator');
+      closeNavigator();
+      return;
+    }
+    f.events.push('open Navigator');
+    backdrop = f.addElement(main, 'div', {className: 'x-mask x-border-box'});
+    navigator = f.addElement(main, 'div', {tid: 'MF;MapTreeForm', className: 'x-window'});
+    f.button(navigator, 'MF;MapTreeForm;colNavigation_Сервер>Пакеты;TreeText', () => {
+      f.events.push('Пакеты');
+      f.workspace.items.items.push(packages);
+      f.workspace.setActiveTab(packages);
+      if (!keepNavigator) closeNavigator();
+    }, {text: 'Пакеты'});
+  });
+}
+
+for (const packagePath of [file, null]) {
+  test(`add from the Packages workspace restores the workflow after ${packagePath ? 'publication' : 'draft refusal'}`, async () => {
+    const f = formFixture({packagePath});
+    enablePackagesList(f, 'btnPublish', f.openFromPackages, {keepNavigator: true});
+    const result = await run(f, 'add', {package_source: 'packages_list', ...(packagePath ? {file_name: file} : {})});
+    assert.equal(result.status, packagePath ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
+    if (packagePath) assert.equal(result.output.publication.file_name, file);
+    else assert.equal(result.error.code, 'PUBLICATION_DRAFT');
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(f.events, ['open Navigator', 'Пакеты', 'close Navigator', 'btnPublish', 'publish',
+      ...(packagePath ? [] : ['ok', 'close'])]);
+    assert.deepEqual(f.workspace.items.items, [f.card]);
+    assert.equal(f.workspace.getActiveTab(), f.card);
+    assert.equal(f.controller.Node.data.node, f.workflow);
+  });
+}
 
 function navigationFixture() {
   const f = registryFixture();
@@ -522,27 +664,10 @@ function navigationFixture() {
       to(editorCard);
     },
   });
-  const packages = {};
-  f.pkg.ParentNode = packages;
-  const model = f.controller.FController;
-  const packagesRoot = f.addElement(f.document.body, 'div', {tid: 'PackagesListForm'});
-  const packageRecord = {data: {Path: file, PackageNode: f.pkg}};
-  let selection = [];
-  f.addElement(packagesRoot, 'div', {tid: 'PackagesListForm;grdPackagesList', ext: {
-    getStore: () => f.makeStore([packageRecord]),
-    getSelectionModel: () => ({select: record => { selection = [record]; }, getSelection: () => selection}),
-    getView: () => ({getNode: () => fileRow}),
-  }});
-  f.button(packagesRoot, 'PackagesListForm;btnShowInPublished', () => {
-    assert.deepEqual(selection, [packageRecord]);
+  enablePackagesList(f, 'btnShowInPublished', () => {
     to(f.reg);
     f.selection.select(record);
   });
-  f.controller.FMapStore = {GetNodeByRef: node => ({data: {node}})};
-  f.controller.DoShowNode = rec => {
-    f.controller.Node = rec;
-    f.controller.FController = rec.data.node === packages ? {FView: {el: {dom: packagesRoot}}} : model;
-  };
   return f;
 }
 
@@ -566,6 +691,10 @@ test('each navigation command proves its exact destination and restores the work
     assert.equal(f.workspace.getActiveTab(), f.card);
     assert.equal(f.controller.Node.data.node, f.workflow);
     if (navigation === 'open_node') assert.deepEqual(f.events, ['colLabel_Root>0>0']);
+    if (navigation === 'show_in_published') {
+      assert.deepEqual(f.events, ['open Navigator', 'Пакеты', 'btnShowInPublished']);
+      assert.deepEqual(f.workspace.items.items, [f.card]);
+    }
     if (navigation === 'reveal_in_explorer') assert.deepEqual(f.workspace.items.items, [f.card]);
   }
 });

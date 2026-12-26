@@ -34,9 +34,10 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       'Original Studio session unavailable');
     };
     const seen = (modal, ownedWizard) => ui.classifyOverlays({prep, expectedModal: modal, ownedWizard});
-    const clear = ({modal, behind = modal, menu} = {}) => {
-      const overlays = seen(modal, behind);
-      return overlays.blockingMasks.length === 0 && overlays.menus.every(el => el === menu) &&
+    const clear = ({modal, behind = modal, formParent, menu} = {}) => {
+      const overlays = seen(modal, behind === modal ? null : behind);
+      return overlays.blockingMasks.every(el => el === formParent &&
+        el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) && overlays.menus.every(el => el === menu) &&
         overlays.foreignDialogs.every(el => el === behind);
     };
     const disabled = el => !visible(el) || native(el)?.isDisabled?.() === true;
@@ -201,17 +202,33 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       return {box, ...controls, value};
     };
     const entry = async filename => {
-      if (activeCard() !== card) {
-        need(clear(), 'Studio is busy before visiting Packages');
-        workspace.setActiveTab(card);
-        await wait(() => activeCard() === card, 'prepared package tab');
-      }
-      await show(pkg.ParentNode);
-      const root = activeView();
-      need(named(root, 'PackagesListForm'), 'Packages list unavailable');
-      const grid = native(find('grdPackagesList', root));
-      const {complete, items} = ui.readCompleteStoreRows(grid?.getStore?.());
-      need(complete, 'Incomplete Packages list');
+      const navigator = () => one(exact('MF;MapTreeForm'), 'Navigator');
+      const toggle = () => one(exact('MF;cntMain;tlbMainToolbar;btnNavigator'), 'Navigator toggle');
+      const existing = navigator();
+      if (!existing) click(toggle());
+      const panel = existing ?? await wait(navigator, 'Navigator');
+      const allowance = {modal: panel};
+      const closeNavigator = async () => {
+        if (!visible(panel)) return;
+        click(toggle(), allowance);
+        await wait(() => !visible(panel), 'Navigator closure');
+      };
+      if (!existing) cleanups.push(closeNavigator);
+      const link = await wait(() => clear(allowance) &&
+        one(exact('MF;MapTreeForm;colNavigation_Сервер>Пакеты;TreeText', panel), 'Packages link'), 'Packages link');
+      click(link, allowance);
+      const root = await wait(() => {
+        const view = activeView();
+        return visible(view) && named(view, 'PackagesListForm') && view;
+      }, 'Packages workspace tab');
+      rememberTab('PackagesListForm');
+      if (!existing) await closeNavigator();
+      const {grid, items} = await wait(() => {
+        if (!clear() || activeView() !== root) return null;
+        const grid = native(find('grdPackagesList', root));
+        const {complete, items} = ui.readCompleteStoreRows(grid?.getStore?.());
+        return complete && {grid, items};
+      }, 'loaded Packages list');
       const record = one(items.filter(({data}) => pathOf(data.Path) === filename &&
         (filename || data.PackageNode === pkg || data.Data === pkg)), 'package row');
       need(record, 'Package not found in Packages');
@@ -291,11 +308,13 @@ export async function webServicesInStudio(ui, task, poll, formAction, navigate, 
       const record = target(state);
       const expand = command === 'expand';
       need(clear(), 'Publication tree blocked');
-      record[command]();
-      state = await wait(() => {
-        const current = clear() && registry();
-        return current && target(current).isExpanded() === expand && current;
-      }, 'publication expansion');
+      if (record.childNodes.length > 0) {
+        record[command]();
+        state = await wait(() => {
+          const current = clear() && registry();
+          return current && target(current).isExpanded() === expand && current;
+        }, 'publication expansion');
+      }
       output.publication = publication(target(state));
     } else if (command === 'add' || command === 'edit' || command === 'cancel_form') {
       Object.assign(output, await formAction(formContext()));
