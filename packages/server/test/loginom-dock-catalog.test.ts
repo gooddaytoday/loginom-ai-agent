@@ -50,7 +50,7 @@ const timeout = 30_000
 const bundled = ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"]
 const fileTools = ["loginom_file_admit", "loginom_file_profile", "loginom_file_sample", "loginom_file_scan"]
 // What the product itself gives a task with automation, whatever the Host lists.
-const own = ["loginom_file_profile", "loginom_file_scan", "loginom_package_inspect"]
+const own = ["loginom_file_profile", "loginom_file_scan", "loginom_package_find", "loginom_package_inspect"]
 
 type PluginContext = Parameters<Parameters<typeof define>[0]["effect"]>[0]
 type Host = ReturnType<typeof scriptedHost>
@@ -546,7 +546,7 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const automation = yield* test.create("automation")
         yield* test.wizard(automation, script({ text: "end" }))
         const [granted] = yield* test.requests(automation)
-        expect(loginom(granted)).toEqual(["loginom_dock_action_describe", ...fileTools, "loginom_find", "loginom_package_inspect"].toSorted())
+        expect(loginom(granted)).toEqual(["loginom_dock_action_describe", ...fileTools, "loginom_find", "loginom_package_find", "loginom_package_inspect"].toSorted())
         const ordinary = yield* test.create("default")
         yield* test.prompt(ordinary, script({ text: "end" }))
         const [plain] = yield* test.requests(ordinary)
@@ -894,12 +894,74 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           call.state.status === "error" ? call.state.error.message : call.state.status,
         )
         expect(messages).toEqual([
-          expect.stringMatching(/^LOGINOM_PACKAGE_NOT_FOUND: .*пакета нет.*спросите верный/),
+          expect.stringMatching(/^LOGINOM_PACKAGE_NOT_FOUND: .*пакета нет.*loginom_package_find.*спросите верный/),
           expect.stringMatching(/^LOGINOM_PACKAGE_ACCESS_DENIED: .*нет доступа/),
           expect.stringMatching(/^LOGINOM_PACKAGE_INSPECT_FAILED: .*Повторите проверку один раз/),
           expect.stringMatching(/^LOGINOM_PACKAGE_INSPECT_TIMEOUT: .*не успел/),
           "LOGINOM_CONFIG_REQUIRED: Call loginom_connection_required and stop the review.",
         ])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a package named without its path is found by name, without a question, or the model reads why it could not look",
+    () =>
+      Effect.gen(function* () {
+        const host = scriptedHost()
+        const connection = { state: "ready" }
+        const read: unknown[] = []
+        const test = yield* boot({
+          ...host,
+          connect: async () => ({
+            ...(await host.connect()),
+            async request(method: string, input: unknown) {
+              if (method === "connection.status")
+                return { generation: 3, url: "https://loginom.example/", username: "user", folder: "/user", state: connection.state }
+              if (method !== "packages.list") throw Error(method)
+              const { folder } = input as { folder: string }
+              read.push(input)
+              if (folder === "/ivanov") throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+              if (folder === "/common/closed") throw Error("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
+              if (folder === "/common/busy") throw Error("LOGINOM_PACKAGE_FOLDER_CANCELLED")
+              const name = "Продажи по магазинам.lgp"
+              const entry = { kind: "package", name, path: `${folder}/${name}`, modifiedAt: "2026-12-20T09:00:00.000Z", sizeBytes: 7 }
+              return { listings: [{ folder, entries: [entry], slow: false }], skippedFolders: [], truncated: false }
+            },
+          }),
+        })
+        const find = (input: { name: string; folder?: string }) => ({ tool: "loginom_package_find", input })
+        const id = yield* test.create("find a package")
+        yield* test.wizard(
+          id,
+          script(
+            find({ name: "продажи" }),
+            find({ name: "продажи", folder: "/ivanov" }),
+            find({ name: "продажи", folder: "/common/closed" }),
+            find({ name: "продажи", folder: "/common/busy" }),
+            { text: "end" },
+          ),
+        )
+        const offered = (yield* test.requests(id))[0].tools.find((tool) => tool.name === "loginom_package_find")
+        const description = offered && "description" in offered ? (offered.description ?? "") : ""
+        expect(description).toContain("without its full path, call this before asking")
+        expect(description.length).toBeLessThan(600)
+        const [found] = yield* test.calls(id)
+        expect(found.state).toMatchObject({
+          status: "completed",
+          content: [{ type: "text", text: JSON.stringify({ packages: [{ path: "/user/Продажи по магазинам.lgp", modifiedAt: "2026-12-20T09:00:00.000Z" }] }) }],
+        })
+        expect(read[0]).toEqual({ folder: "/user", generation: 3, query: "продажи" })
+        connection.state = "unconfigured"
+        yield* test.prompt(id, script(find({ name: "продажи" }), { text: "end" }))
+        const failed = (yield* test.calls(id)).flatMap((call) => call.state.status === "error" ? [call.state.error.message] : [])
+        expect(failed).toEqual([
+          expect.stringMatching(/^LOGINOM_PACKAGE_FOLDER_INVALID: .*\/user/),
+          expect.stringMatching(/^LOGINOM_PACKAGE_FOLDER_UNAVAILABLE: .*Папку не удалось прочитать/),
+          expect.stringMatching(/^LOGINOM_PACKAGE_FOLDER_CANCELLED: .*Повторите/),
+          expect.stringMatching(/^LOGINOM_CONFIG_REQUIRED: .*loginom_connection_required/),
+        ])
+        expect(read).toHaveLength(4)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

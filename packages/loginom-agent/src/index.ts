@@ -40,7 +40,7 @@ import { ConversationSkillRpc, skillDraftMarker, skillDraftSchema, skillDraftToo
 import { Dashboard } from "./dashboard"
 import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
-import { packageListHandlers } from "./package-list"
+import { findPackages, packageListHandlers } from "./package-list"
 import { dashboardPage } from "./dashboard-page-tool"
 import { dashboardPageTool } from "./dashboard-page-contract"
 import { dashboardSources } from "./dashboard-sources"
@@ -72,6 +72,7 @@ import {
   PackageReviewReport,
   packageFixMarker,
   packageFixReportTool,
+  packageFindTool,
   packageInspectTool,
   packageReviewMarker,
   packageReviewPlanMarker,
@@ -824,6 +825,23 @@ export default (
           // The Host bounds this JSON. Generic text truncation would cut it in the middle of a value.
           const found = { finalNodes: finalNodes(inspection), blockSteps: blockChains(inspection) }
           return { content: JSON.stringify({ ...found, ...inspection }), metadata: { truncated: inspection.truncated } }
+        },
+      })
+      editor.add({
+        name: packageFindTool,
+        description:
+          "Find saved Loginom packages by name. When the user names a package without its full path, call this before asking them for the path: the answer has the full paths for the tools that open or inspect a package. name: a part of the package name, in any case. folder: where to look, with its subfolders: /user is the user's own folder (default), /common the shared one. Returns up to 20 packages, the newest first. If several fit equally, ask the user which one and give their paths. It only reads.",
+        input: Schema.Struct({
+          name: Schema.String.check(Schema.isMaxLength(1024)),
+          folder: Schema.optionalKey(Schema.String),
+        }),
+        options: { codemode: false },
+        execute: async (input, { signal }) => {
+          const found = await findPackages(input, signal).catch((error: unknown) => {
+            signal.throwIfAborted()
+            throw dockHostFailure(error)
+          })
+          return { content: JSON.stringify(found) }
         },
       })
       editor.add({

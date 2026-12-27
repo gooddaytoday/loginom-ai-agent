@@ -1,6 +1,7 @@
 import { Option, Schema } from "effect"
 
 export const packageInspectTool = "loginom_package_inspect"
+export const packageFindTool = "loginom_package_find"
 export const packageReviewReportTool = "loginom_package_review_report"
 export const packageReviewMarker = "loginomPackageReview"
 export const packageReviewPlanMarker = "loginomPackageReviewPlan"

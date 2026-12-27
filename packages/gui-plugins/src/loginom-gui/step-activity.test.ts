@@ -28,6 +28,7 @@ test.each([
   ],
   ["loginom_dock_node_apply", { target: { type: "unknown.kind" } }, "Настраиваю шаг сценария"],
   ["loginom_file_profile", { path: "C:\\data\\sales.xlsx" }, "Смотрю данные файла «sales.xlsx»"],
+  ["loginom_package_find", { name: "Продажи" }, "Ищу пакет в Loginom"],
   ["loginom_dock_action_run", { action_key: "link.create" }, "Соединяю шаги сценария"],
   ["loginom_dock_action_run", { action_key: "package.save_as" }, "Сохраняю пакет"],
   ["loginom_dock_workspace_observe", {}, "Осматриваю сценарий"],

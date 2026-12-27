@@ -37,6 +37,8 @@ export const activity = {
   "activity.named": "{{phrase}}: “{{name}}”",
   "activity.now.open": "Opening Loginom",
   "activity.done.open": "Opened Loginom",
+  "activity.now.find": "Looking for the package in Loginom",
+  "activity.done.find": "Looked for the package in Loginom",
   "activity.now.load": "Loading data",
   "activity.done.load": "Loaded data",
   "activity.now.load.named": "Loading data from “{{name}}”",

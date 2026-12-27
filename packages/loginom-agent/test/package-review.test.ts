@@ -5,6 +5,7 @@ import {
   type PackageFixItem,
   PackageFixStatus,
   packageFixReportTool,
+  packageFindTool,
   packageInspectTool,
   PackageReviewFinding,
   inspectedDefaults,
@@ -508,6 +509,7 @@ describe("package review and workflow refactor access", () => {
   test("package-review can only use review tools, help, diagnostics and user interaction", () => {
     for (const tool of [
       packageInspectTool,
+      packageFindTool,
       packageReviewReportTool,
       "loginom_connection_required",
       "loginom_find",
@@ -546,6 +548,7 @@ describe("package review and workflow refactor access", () => {
   test("workflow-refactor can use automation tools and inspection", () => {
     for (const tool of [
       packageInspectTool,
+      packageFindTool,
       "loginom_dock_prepare",
       "loginom_dock_node_apply",
       "loginom_dock_action_run",
@@ -559,13 +562,15 @@ describe("package review and workflow refactor access", () => {
       expect(permits("workflow-refactor", tool)).toBe(false)
   })
 
-  test("the report tool belongs to package-review and inspection also works in automation", () => {
+  test("the report tool belongs to package-review; inspection and the search by name also work in automation", () => {
     for (const profile of ["default", "loginom-automation", "workflow-refactor", "loginom-dashboard"] as const)
       expect(permits(profile, packageReviewReportTool)).toBe(false)
 
-    expect(permits("loginom-automation", packageInspectTool)).toBe(true)
-    expect(permits("default", packageInspectTool)).toBe(false)
-    expect(permits("loginom-dashboard", packageInspectTool)).toBe(false)
+    for (const tool of [packageInspectTool, packageFindTool]) {
+      expect(permits("loginom-automation", tool)).toBe(true)
+      expect(permits("default", tool)).toBe(false)
+      expect(permits("loginom-dashboard", tool)).toBe(false)
+    }
   })
 
   test("a fix is reported only by a task that works in Loginom, never by a review, a plan or a dashboard", () => {

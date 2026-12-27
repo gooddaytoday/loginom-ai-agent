@@ -8,7 +8,7 @@ import { connectionRequiredTool } from "@loginom-ai-agent/loginom-host/settings-
 import { isRecord } from "@opencode/util/record"
 import { local } from "./access"
 import { skillDraftTool } from "./conversation-skill"
-import { packageInspectTool, packageReviewReportTool } from "./package-review-contract"
+import { packageFindTool, packageInspectTool, packageReviewReportTool } from "./package-review-contract"
 import { readPlan } from "./plan-contract"
 
 export const planner = "plan"
@@ -29,6 +29,7 @@ const reads: ReadonlySet<string> = new Set([
   "subagent",
   skillDraftTool,
   connectionRequiredTool,
+  packageFindTool,
   packageInspectTool,
   packageReviewReportTool,
   ...local,
@@ -82,7 +83,7 @@ export const planningStarted = `<system-reminder>
 
 # Изучение
 
-Прочитай то, от чего зависит план: тогда спрашивать останется только о том, чего в данных нет. Файл с данными — loginom_file_profile. Сохранённый пакет — ${packageInspectTool}. Пакет, открытый в этом разговоре, — loginom_dock_workspace_observe. Что умеет узел — справка Loginom, а пока пакет открыт, ещё и loginom_dock_action_describe с его типом. Эти инструменты открывает skill: loginom-automation для сценария и правки пакета, package-review для разбора чужого. Возьми из skill знания, его шаги сборки оставь на выполнение.
+Прочитай то, от чего зависит план: тогда спрашивать останется только о том, чего в данных нет. Файл с данными — loginom_file_profile. Сохранённый пакет — ${packageInspectTool}; назван без пути — сначала ${packageFindTool}. Пакет, открытый в этом разговоре, — loginom_dock_workspace_observe. Что умеет узел — справка Loginom, а пока пакет открыт, ещё и loginom_dock_action_describe с его типом. Эти инструменты открывает skill: loginom-automation для сценария и правки пакета, package-review для разбора чужого. Возьми из skill знания, его шаги сборки оставь на выполнение.
 
 # Интервью
 

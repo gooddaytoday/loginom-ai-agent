@@ -799,7 +799,7 @@ describe("loginom.product access and tool gate (G1)", () => {
         yield* test.prompt(review, script({ text: "end" }), ["package-review"])
         yield* test.prompt(review, script({ tool: probe }, { text: "end" }))
         const followUp = (yield* test.requests(review)).at(-1)
-        expect(names(followUp)).toContain("loginom_package_inspect")
+        expect(names(followUp)).toEqual(expect.arrayContaining(["loginom_package_inspect", "loginom_package_find"]))
         expect(names(followUp)).not.toContain(probe)
         expect(test.ran(review)).toBe(0)
         // «Исправить» sends a review plan: that task starts outside the read-only review, so workflow-refactor can grant it.

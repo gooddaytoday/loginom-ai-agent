@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import type { FolderReadResult } from "@loginom-ai-agent/loginom-host/package-folder"
+import type { FolderListing, FolderReadResult } from "@loginom-ai-agent/loginom-host/package-folder"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { ServiceHost } from "./host"
 import type { Definition, Search } from "./package-list-contract"
@@ -17,6 +17,8 @@ type Continuation = {
 
 const normalize = (text: string) => text.normalize("NFC").toLocaleLowerCase("ru")
 const messages = { en, ru }
+const matching = (listing: FolderListing, query: string) =>
+  listing.entries.filter((entry) => entry.kind === "package").filter((entry) => normalize(entry.name).includes(query))
 const isCode = (error: unknown, code: string) => error instanceof Error && error.message === code
 
 function readError(cause: unknown, pinned: boolean, text: Record<keyof typeof ru, string>) {
@@ -73,9 +75,8 @@ export function packageListHandlers(host = ServiceHost.packageFolders): RpcHandl
         const index = continuation?.index ?? 0
         const result = read.listings[index]
         if (!result) throw Error("LOGINOM_REPLY_INVALID")
-        const entries = result.entries.filter((entry) => entry.kind === "package").filter((entry) => normalize(entry.name).includes(query))
         const page = {
-          folder: result.folder, entries, slow: result.slow,
+          folder: result.folder, entries: matching(result, query), slow: result.slow,
           ...(read.truncated ? { truncated: true as const } : {}),
           ...(read.skippedFolders.length ? { skippedFolders: read.skippedFolders } : {}),
         }
@@ -96,5 +97,34 @@ export function packageListHandlers(host = ServiceHost.packageFolders): RpcHandl
         return error(type, message)
       }
     },
+  }
+}
+
+const longest = 20
+
+/** What the agent reads about packages the person named without a path. `/user` is the person's own folder. */
+export async function findPackages(
+  { name, folder = "/user" }: { readonly name: string; readonly folder?: string },
+  signal: AbortSignal,
+  host = ServiceHost.packageFolders,
+) {
+  const root = folder.replace(/\/+$/, "")
+  const { listings, truncated, skippedFolders } = await host.read(
+    { folder: root, generation: await host.generation(), query: name },
+    signal,
+  )
+  const found = listings
+    .flatMap((listing) => matching(listing, normalize(name.trim())))
+    .toSorted((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))
+  return {
+    packages: found.slice(0, longest).map(({ path, modifiedAt }) => ({ path, modifiedAt })),
+    ...(found.length > longest && { more: found.length - longest }),
+    ...(!found.length && {
+      note: `No package with this name was found in ${root}. Before asking the user, try a shorter part of the name or folder /common.`,
+    }),
+    ...(truncated && {
+      incomplete: "Not every subfolder was read, so packages may be missing here. Search a narrower folder.",
+    }),
+    ...(skippedFolders.length > 0 && { unreadFolders: skippedFolders }),
   }
 }
