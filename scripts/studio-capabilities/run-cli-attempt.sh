@@ -4,6 +4,7 @@ import ctypes
 import fcntl
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -11,13 +12,108 @@ import tempfile
 import time
 from contextlib import ExitStack
 
+ALLOWED_ENV_KEYS = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL",
+    "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "NODE_USE_ENV_PROXY",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+    "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "STUDIO_CONFIG", "STUDIO_QA_DIRECTORY", "STUDIO_XSD_PATH", "STUDIO_REST_QA_STOPPED_URL",
+    "CHART_LIVE_SAVE_REOPEN", "TABLE_MANAGE_SAVE_REOPEN",
+})
+ALLOWED_ENV_PREFIXES = ("LOGINOM_AI_AGENT_", "LOGINOM_DOCK_")
+RESERVED_ISOLATION_KEYS = frozenset({
+    "ATTEMPT_DIR", "LOGINOM_AI_AGENT_CLI_PROFILE",
+    "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+})
+ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+LAB_LGP_RE = re.compile(r"(?i)[^/\s\"']*lab-\d+[^/\s\"']*\.lgp(?=$|[\s\"',;:\)\]])")
+USAGE = "usage: run-cli-attempt.sh <lock-dir> <timeout-sec> [--pass-env NAME]... -- <command...>"
+
+
+def parse_args(argv):
+    if len(argv) < 5 or not argv[2].isascii() or not argv[2].isdecimal() or int(argv[2]) < 1:
+        print(USAGE, file=sys.stderr)
+        return None
+    idx = 3
+    pass_env = set()
+    while idx < len(argv) and argv[idx] != "--":
+        if argv[idx] != "--pass-env" or idx + 1 >= len(argv):
+            print(USAGE, file=sys.stderr)
+            return None
+        name = argv[idx + 1]
+        if not ENV_NAME_RE.fullmatch(name):
+            print(f"invalid --pass-env name: {name}", file=sys.stderr)
+            return None
+        if name.upper().startswith("MULTICA_") or name in RESERVED_ISOLATION_KEYS:
+            print(f"forbidden --pass-env name: {name}", file=sys.stderr)
+            return None
+        pass_env.add(name)
+        idx += 2
+    if idx >= len(argv) or argv[idx] != "--" or idx + 1 >= len(argv):
+        print(USAGE, file=sys.stderr)
+        return None
+    return Path(argv[1]).resolve(), int(argv[2]), frozenset(pass_env), argv[idx + 1:]
+
+
+def _points_to_forbidden_studio_config(value, forbidden_root):
+    normalized = value.replace("\\", "/")
+    if ".config/loginom-studio" in normalized:
+        return True
+    if not value or value.startswith("-") or "\x00" in value:
+        return False
+    try:
+        resolved = Path(value).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return resolved == forbidden_root or resolved.is_relative_to(forbidden_root)
+
+
+def validate_hygiene(command_args, source_env):
+    home = Path(source_env.get("HOME") or Path.home()).expanduser().resolve()
+    forbidden_root = home / ".config" / "loginom-studio"
+    studio_config = source_env.get("STUDIO_CONFIG")
+    if studio_config is not None and _points_to_forbidden_studio_config(studio_config, forbidden_root):
+        print("forbidden STUDIO_CONFIG path under $HOME/.config/loginom-studio", file=sys.stderr)
+        return False
+    for arg in command_args:
+        if LAB_LGP_RE.search(arg):
+            print("forbidden LAB-* .lgp filename in QA command arguments; use a neutral name", file=sys.stderr)
+            return False
+        if _points_to_forbidden_studio_config(arg, forbidden_root):
+            print("forbidden path under $HOME/.config/loginom-studio in QA command arguments", file=sys.stderr)
+            return False
+    return True
+
+
+def build_child_env(source_env, pass_env, attempt):
+    env = {
+        key: value
+        for key, value in source_env.items()
+        if not key.upper().startswith("MULTICA_")
+        and key not in RESERVED_ISOLATION_KEYS
+        and (key in ALLOWED_ENV_KEYS or key.startswith(ALLOWED_ENV_PREFIXES) or key in pass_env)
+    }
+    env["ATTEMPT_DIR"] = attempt
+    env["LOGINOM_AI_AGENT_CLI_PROFILE"] = str(Path(attempt) / "cli-profile")
+    for key, name in (("TMPDIR", "tmp"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache")):
+        directory = Path(attempt) / name
+        directory.mkdir()
+        env[key] = str(directory)
+    return env
+
 
 def main():
-    if len(sys.argv) < 5 or sys.argv[3] != "--" or not sys.argv[2].isascii() or not sys.argv[2].isdecimal() or int(sys.argv[2]) < 1:
-        print("usage: run-cli-attempt.sh <lock-dir> <timeout-sec> -- <command...>", file=sys.stderr)
+    parsed = parse_args(sys.argv)
+    if parsed is None:
         return 2
-    root = Path(sys.argv[1]).resolve()
-    timeout = int(sys.argv[2])
+    root, timeout, pass_env, command_args = parsed
+    if not validate_hygiene(command_args, os.environ):
+        return 2
     interrupted = 0
 
     def interrupt(signum, _frame):
@@ -39,7 +135,7 @@ def main():
                     continue
                 if not interrupted:
                     with tempfile.TemporaryDirectory(prefix="run-", dir=root / "attempts") as attempt:
-                        status = run_attempt(attempt, timeout, lambda: interrupted)
+                        status = run_attempt(attempt, timeout, pass_env, command_args, lambda: interrupted)
                     return 128 + interrupted if interrupted else status
                 break
             if not interrupted:
@@ -47,12 +143,8 @@ def main():
     return 128 + interrupted
 
 
-def run_attempt(attempt, timeout, interrupted):
-    env = dict(os.environ, ATTEMPT_DIR=attempt, LOGINOM_AI_AGENT_CLI_PROFILE=str(Path(attempt) / "cli-profile"))
-    for key, name in (("TMPDIR", "tmp"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache")):
-        directory = Path(attempt) / name
-        directory.mkdir()
-        env[key] = str(directory)
+def run_attempt(attempt, timeout, pass_env, command_args, interrupted):
+    env = build_child_env(os.environ, pass_env, attempt)
     try:
         pressure = Path("/proc/pressure/io").read_text().splitlines()
     except OSError:
@@ -68,7 +160,7 @@ def run_attempt(attempt, timeout, interrupted):
     if interrupted():
         return 128 + interrupted()
     try:
-        child = subprocess.Popen(sys.argv[4:], env=env, start_new_session=True)
+        child = subprocess.Popen(command_args, env=env, start_new_session=True)
     except FileNotFoundError as error:
         print(error, file=sys.stderr)
         return 127

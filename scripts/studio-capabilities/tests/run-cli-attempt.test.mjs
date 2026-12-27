@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -171,4 +171,153 @@ test("two slots admit at most two attempts and release a slot after SIGTERM", as
     active.child.kill()
     assert.deepEqual(await active.done, [143, null])
   }
+})
+
+test("strict env allowlist strips MULTICA and unrelated secrets while keeping allowlisted vars", (t) => {
+  const root = fixture(t)
+  const fakeHome = join(root, "fake-home")
+  const qaDir = join(fakeHome, ".local", "share", "studio-qa")
+  mkdirSync(qaDir, { recursive: true })
+  const studioConfig = join(qaDir, "shared-18500-qa-r7.json")
+  writeFileSync(studioConfig, "{}")
+  const result = spawnSync(wrapper, [root, "5", "--", "node", "-e", `
+    console.log(JSON.stringify({
+      keys: Object.keys(process.env).sort(),
+      httpProxy: process.env.HTTP_PROXY,
+      noProxy: process.env.NO_PROXY,
+      studioConfig: process.env.STUDIO_CONFIG,
+      browser: process.env.LOGINOM_DOCK_TEST_BROWSER,
+      pure: process.env.LOGINOM_AI_AGENT_PURE,
+    }))
+  `], {
+    encoding: "utf8",
+    timeout: 5000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: fakeHome,
+      HTTP_PROXY: "http://127.0.0.1:2080",
+      NO_PROXY: "localhost,127.0.0.1",
+      STUDIO_CONFIG: studioConfig,
+      LOGINOM_DOCK_TEST_BROWSER: "/opt/browser/chrome",
+      LOGINOM_AI_AGENT_PURE: "1",
+      MULTICA_CLI_PATH: "/opt/multica/bin/multica",
+      MULTICA_ISSUE_ID: "LAB-8116",
+      MULTICA_API_TOKEN: "synthetic-multica-token",
+      MULTICA_SERVER_URL: "https://multica.invalid",
+      CODEX_THREAD_ID: "thread-123",
+      GH_TOKEN: "synthetic-gh-token",
+      BW_SESSION: "synthetic-bw-session",
+      DEBUG: "*",
+      UNRELATED_SECRET: "synthetic-secret",
+    },
+  })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  const data = JSON.parse(result.stdout)
+  for (const forbidden of [
+    "MULTICA_CLI_PATH",
+    "MULTICA_ISSUE_ID",
+    "MULTICA_API_TOKEN",
+    "MULTICA_SERVER_URL",
+    "CODEX_THREAD_ID",
+    "GH_TOKEN",
+    "BW_SESSION",
+    "DEBUG",
+    "UNRELATED_SECRET",
+  ]) {
+    assert.equal(data.keys.includes(forbidden), false, `leaked ${forbidden}`)
+  }
+  assert.equal(data.httpProxy, "http://127.0.0.1:2080")
+  assert.equal(data.noProxy, "localhost,127.0.0.1")
+  assert.equal(data.studioConfig, studioConfig)
+  assert.equal(data.browser, "/opt/browser/chrome")
+  assert.equal(data.pure, "1")
+})
+
+test("--pass-env forwards explicit custom env var and rejects MULTICA or reserved keys", (t) => {
+  const root = fixture(t)
+  const ok = spawnSync(wrapper, [root, "5", "--pass-env", "QA_SHELL_ENV_PRESERVED", "--", "node", "-e", `
+    console.log(JSON.stringify({
+      preserved: process.env.QA_SHELL_ENV_PRESERVED,
+      hasMultica: Object.keys(process.env).some((k) => k.toUpperCase().startsWith("MULTICA_")),
+    }))
+  `], {
+    encoding: "utf8",
+    timeout: 5000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: root,
+      QA_SHELL_ENV_PRESERVED: "ok",
+      MULTICA_ISSUE_ID: "LAB-8116",
+    },
+  })
+  assert.ifError(ok.error)
+  assert.equal(ok.status, 0, ok.stderr)
+  assert.deepEqual(JSON.parse(ok.stdout), { preserved: "ok", hasMultica: false })
+
+  for (const badName of ["MULTICA_ISSUE_ID", "multica_token", "LOGINOM_AI_AGENT_CLI_PROFILE", "ATTEMPT_DIR"]) {
+    const res = spawnSync(wrapper, [root, "5", "--pass-env", badName, "--", "true"], {
+      encoding: "utf8",
+      timeout: 5000,
+    })
+    assert.equal(res.status, 2, `expected exit 2 for ${badName}, got ${res.status}: ${res.stderr}`)
+  }
+})
+
+test("command args reject LAB-* .lgp names and accept neutral .lgp names", (t) => {
+  const root = fixture(t)
+  for (const badArg of ["/qa-r7/LAB-8116-B3-1735.lgp", "copy-lab-42.lgp"]) {
+    const marker = join(root, "ran-bad")
+    const res = spawnSync(wrapper, [root, "5", "--", "bash", "-c", `touch "$1"`, "fixture", marker, badArg], {
+      encoding: "utf8",
+      timeout: 5000,
+    })
+    assert.equal(res.status, 2, `${badArg}: ${res.stderr}`)
+    assert.equal(existsSync(marker), false, `child spawned for ${badArg}`)
+  }
+  const ok = spawnSync(wrapper, [root, "5", "--", "echo", "/qa-r7/qa-shell-env-b3-1735.lgp"], {
+    encoding: "utf8",
+    timeout: 5000,
+  })
+  assert.equal(ok.status, 0, ok.stderr)
+})
+
+test("blocks $HOME/.config/loginom-studio/* via STUDIO_CONFIG, symlink, and command args", (t) => {
+  const root = fixture(t)
+  const fakeHome = join(root, "fake-home")
+  const forbiddenDir = join(fakeHome, ".config", "loginom-studio")
+  const forbiddenFile = join(forbiddenDir, "designer.json")
+  const symlinkPath = join(root, "innocent.json")
+  const qaDir = join(fakeHome, ".local", "share", "studio-qa")
+  const allowedFile = join(qaDir, "shared-18500-qa-r7.json")
+  mkdirSync(forbiddenDir, { recursive: true })
+  mkdirSync(qaDir, { recursive: true })
+  writeFileSync(forbiddenFile, "{}")
+  writeFileSync(allowedFile, "{}")
+  symlinkSync(forbiddenFile, symlinkPath)
+
+  const envBase = { PATH: process.env.PATH, HOME: fakeHome }
+  for (const [label, args, extraEnv] of [
+    ["direct STUDIO_CONFIG", ["bash", "-c", 'touch "$1"', "f", join(root, "s1")], { STUDIO_CONFIG: forbiddenFile }],
+    ["symlink STUDIO_CONFIG", ["bash", "-c", 'touch "$1"', "f", join(root, "s2")], { STUDIO_CONFIG: symlinkPath }],
+    ["arg absolute path", ["bash", "-c", 'touch "$1"', "f", join(root, "s3"), forbiddenFile], {}],
+    ["arg relative path", ["bash", "-c", 'touch "$1"', "f", join(root, "s4"), ".config/loginom-studio/designer.json"], {}],
+  ]) {
+    const res = spawnSync(wrapper, [root, "5", "--", ...args], {
+      encoding: "utf8",
+      timeout: 5000,
+      env: { ...envBase, ...extraEnv },
+    })
+    assert.equal(res.status, 2, `${label}: ${res.stderr}`)
+  }
+  for (const marker of ["s1", "s2", "s3", "s4"]) {
+    assert.equal(existsSync(join(root, marker)), false, `child spawned for ${marker}`)
+  }
+
+  const ok = spawnSync(wrapper, [root, "5", "--", "echo", allowedFile], {
+    encoding: "utf8",
+    timeout: 5000,
+    env: { ...envBase, STUDIO_CONFIG: allowedFile },
+  })
+  assert.equal(ok.status, 0, ok.stderr)
 })
