@@ -237,3 +237,57 @@ test("durable archive: unusual names and symlink objects retain bytes without re
     expect(await Bun.file(path.join(context.root, "other/control")).text()).toBe("other-data")
   } finally { await context.close() }
 })
+
+test("durable archive: refuses when loginom/connection/pending.json exists without creating a manifest", async () => {
+  const context = await fixture()
+  const pending = "loginom/connection/pending.json"
+  try {
+    await mkdir(path.dirname(path.join(context.profile, pending)), { recursive: true, mode: 0o700 })
+    await Bun.write(path.join(context.profile, pending), '{"secrets":"synthetic"}')
+    await expect(archiveProfileEvidence(context.profile, context.archive, context.journal)).rejects.toMatchObject({
+      message: "ARCHIVE_CONNECTION_CREDENTIALS", exitCode: 2,
+    })
+    expect(await Bun.file(context.journal).exists()).toBe(false)
+    expect(await Bun.file(path.join(context.profile, pending)).exists()).toBe(true)
+    expect(await Bun.file(path.join(context.profile, "data/loginom-ai-agent.db")).text()).toBe("database")
+  } finally { await context.close() }
+})
+
+test.each([
+  "loginom/connection/pending.json",
+  "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp",
+  "loginom/connection/pending.json.3710123c-512b-43a1-a683-7f3bbd6d71be.tmp",
+  "loginom/connection/generations",
+  "loginom/connection/generations/1.json",
+  "loginom/connection",
+  "loginom",
+])("durable archive: saved intent containing %s is rejected before moving credentials", async (forbidden) => {
+  const context = await fixture()
+  const legacy = "loginom/connection/legacy-generations"
+  try {
+    await Promise.all([
+      path.join(context.profile, legacy),
+      path.join(context.archive, "data"),
+    ].map(directory => mkdir(directory, { recursive: true, mode: 0o700 })))
+    await Bun.write(path.join(context.profile, legacy, "1.json"), "synthetic private generation")
+    await chmod(path.join(context.archive, "data"), 0o500)
+    await expect(archiveProfileEvidence(context.profile, context.archive, context.journal)).rejects.toThrow("EACCES")
+    await chmod(path.join(context.archive, "data"), 0o700)
+    const raw = await Bun.file(context.journal).text()
+    const rewritten = raw.replace(legacy, forbidden)
+    expect(rewritten).not.toBe(raw)
+    await Bun.write(context.journal, rewritten)
+    await rename(path.join(context.profile, "data/loginom-ai-agent.db"), path.join(context.archive, "data/loginom-ai-agent.db"))
+
+    await expect(archiveProfileEvidence(context.profile, context.archive, context.journal)).rejects.toMatchObject({
+      message: "ARCHIVE_CONNECTION_CREDENTIALS", exitCode: 2,
+    })
+    expect(await Bun.file(path.join(context.archive, "data/loginom-ai-agent.db")).text()).toBe("database")
+    expect(await Bun.file(path.join(context.profile, "data/loginom-ai-agent.db-wal")).text()).toBe("wal")
+    expect(await Bun.file(path.join(context.profile, legacy, "1.json")).exists()).toBe(true)
+    expect(await Bun.file(context.journal).text()).toBe(rewritten)
+  } finally {
+    await chmod(path.join(context.archive, "data"), 0o700).catch(() => {})
+    await context.close()
+  }
+})

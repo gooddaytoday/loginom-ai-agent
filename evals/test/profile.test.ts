@@ -7,7 +7,7 @@ import os from "node:os"
 import { spawn } from "node:child_process"
 import { loadConfig, repoRoot } from "../src/config"
 import { agentCommand } from "../src/cli"
-import { agentConfigJson, archiveProfileHistory, assertProfileClean, assertAuth, ensureProfile, management, pruneRuntimeAttempts, recoverIfNeeded, releaseStaleWriter, resetProfile, setupProfile, verifyProfile, waitProfileIdle } from "../src/profile"
+import { agentConfigJson, archiveProfileHistory, assertProfileClean, assertAuth, ensureProfile, management, profileHistory, pruneRuntimeAttempts, recoverIfNeeded, releaseStaleWriter, resetProfile, setupProfile, verifyProfile, waitProfileIdle } from "../src/profile"
 import { EvalFailure } from "../src/fail"
 import { writerIdentity } from "../src/process-supervisor"
 import { Database } from "bun:sqlite"
@@ -252,6 +252,52 @@ test.each(["loginom/recovery/operation.json", "loginom/connection/pending.json",
     } finally { await rm(dir, { recursive: true, force: true }) }
   },
 )
+
+test("profileHistory: excludes connection generations and temporary credential files while retaining other evidence", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-history-secrets-"))
+  const profile = path.join(dir, "profile")
+  const connectionTmp = "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  const pendingTmp = "loginom/connection/pending.json.3710123c-512b-43a1-a683-7f3bbd6d71be.tmp"
+  const generation = "loginom/connection/generations/1.json"
+  const evidence = "loginom/connection/recovery-note.json"
+  const nonV4Tmp = "loginom/connection/connection.json.3710123c-512b-13a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Promise.all([connectionTmp, pendingTmp, generation, evidence, nonV4Tmp].map(async (file) => {
+      await mkdir(path.dirname(path.join(profile, file)), { recursive: true, mode: 0o700 })
+      await writeFile(path.join(profile, file), "synthetic", { mode: 0o600 })
+    }))
+    const files = (await profileHistory(profile)).map((file) => path.relative(profile, file)).sort()
+    expect(files).toEqual([nonV4Tmp, evidence].sort())
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test.each([
+  { name: "symlinked generations directory", target: "outside", entry: "loginom/connection/generations", kind: "symlink-dir" as const, message: "Каталог настроек профиля имеет неверный тип" },
+  { name: "regular file generations entry", target: "", entry: "loginom/connection/generations", kind: "file" as const, message: "Каталог настроек профиля имеет неверный тип" },
+  { name: "symlinked connection tmp credential", target: "outside/secret", entry: "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp", kind: "symlink-file" as const, message: "Постоянный файл профиля не является обычным файлом" },
+  { name: "symlinked pending tmp credential", target: "outside/secret", entry: "loginom/connection/pending.json.3710123c-512b-43a1-a683-7f3bbd6d71be.tmp", kind: "symlink-file" as const, message: "Постоянный файл профиля не является обычным файлом" },
+  { name: "directory connection tmp credential", target: "", entry: "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bc.tmp", kind: "dir" as const, message: "Постоянный файл профиля не является обычным файлом" },
+])("profileHistory: rejects $name", async (scenario) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-history-symlink-"))
+  const profile = path.join(dir, "profile")
+  const entry = path.join(profile, scenario.entry)
+  try {
+    await mkdir(path.dirname(entry), { recursive: true, mode: 0o700 })
+    if (scenario.kind === "symlink-dir") {
+      await mkdir(path.join(dir, scenario.target), { recursive: true, mode: 0o700 })
+      await symlink(path.join(dir, scenario.target), entry)
+    }
+    if (scenario.kind === "symlink-file") {
+      const target = path.join(dir, scenario.target)
+      await mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      await writeFile(target, "synthetic", { mode: 0o600 })
+      await symlink(target, entry)
+    }
+    if (scenario.kind === "file") await writeFile(entry, "synthetic", { mode: 0o600 })
+    if (scenario.kind === "dir") await mkdir(entry, { mode: 0o700 })
+    await expect(profileHistory(profile)).rejects.toMatchObject({ message: scenario.message, exitCode: 2 })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
 
 const stateFile = async (view: object) => {
   const file = path.join(await mkdtemp(path.join(os.tmpdir(), "evals-state-")), "view.json")
