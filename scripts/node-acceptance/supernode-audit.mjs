@@ -1,4 +1,5 @@
 import {readFile,writeFile} from 'node:fs/promises';
+import {parseArgs} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {makeSupernodeConfigureCode} from '../../packages/loginom-runtime/client/lib/supernode-procedure.mjs';
@@ -14,29 +15,44 @@ function* objects(value){
  if(!Array.isArray(value))yield value;
  for(const item of Object.values(value))yield* objects(item);
 }
+const id=n=>n.ref?.node_id??n.node_id,label=n=>n.node_ref?.node_label??n.label;
+const tableLink=(graph,source,target,nativeInput=0)=>graph.links.some(e=>typeof e==='string'
+ ?e.endsWith(';Graph;'+label(source)+'|Output_Data-0|'+label(target)+'|Input_Data-'+nativeInput)
+ :e&&e.source===id(source)&&e.output===0&&e.target===id(target)&&e.input===0
+  &&(e.kind===undefined||e.kind==='table')&&(!source.output_kinds||source.output_kinds[0]==='data')&&(!target.input_kinds||target.input_kinds[0]==='data'));
+
+function checkExternalLink(graph,source,container){
+ const from=graph?.nodes.filter(n=>id(n)===source),to=graph?.nodes.filter(n=>id(n)===container);
+ need(source&&container&&source!==container&&from?.length===1&&to.length===1
+  &&(!from[0].type||from[0].type==='imports.text')&&(!to[0].type||to[0].type==='control.supernode')
+  &&Array.isArray(graph.links)&&tableLink(graph,from[0],to[0]),'EXTERNAL_LINK');
+}
+
 export function checkSupernodeGraph(graph,calculatorId,converterId,restId,encoderIds=[]){
  need(Array.isArray(graph.nodes)&&Array.isArray(graph.links),'GRAPH_INCOMPLETE');
  const input=graph.nodes.filter(n=>n.boundary_role==='input'),output=graph.nodes.filter(n=>n.boundary_role==='output');
- const id=n=>n.ref?.node_id??n.node_id,label=n=>n.node_ref?.node_label??n.label;
  const calculator=graph.nodes.filter(n=>calculatorId?id(n)===calculatorId:n.type==='transform.calculator');
  need(input.length===1&&output.length===1&&calculator.length===1,'BOUNDARIES_AND_CALCULATOR');
- const edge=(source,target)=>graph.links.some(e=>typeof e==='string'
-  ?e.endsWith(';Graph;'+label(source)+'|Output_Data-0|'+label(target)+'|Input_Data-'+(id(target)===restId?2:0))
-  :e.source===id(source)&&e.output===0&&e.target===id(target)&&e.input===0);
+ const edge=(...args)=>tableLink(graph,...args);
  const converters=graph.nodes.filter(n=>converterId?id(n)===converterId:n.type==='variables.to_table');
+ const expected=[input[0],calculator[0],output[0]];
  if(converters.length){
-  const rest=restId&&graph.nodes.filter(n=>id(n)===restId);
-  const encoders=rest?.length===1?graph.nodes.filter(n=>encoderIds.includes(id(n))&&edge(calculator[0],n)&&edge(n,rest[0])):[];
+  const rest=graph.nodes.filter(n=>restId&&id(n)===restId);
+  const encoders=rest.length===1?graph.nodes.filter(n=>encoderIds.includes(id(n))&&edge(calculator[0],n)&&edge(n,rest[0],2)):[];
   need(converters.length===1&&edge(converters[0],calculator[0])
-   &&(restId?rest.length===1&&(edge(calculator[0],rest[0])||encoders.length===1)&&edge(rest[0],output[0]):edge(calculator[0],output[0])),'LOCAL_LINKS');
+   &&(restId?rest.length===1&&(edge(calculator[0],rest[0],2)?encoders.length===0:encoders.length===1)&&edge(rest[0],output[0]):edge(calculator[0],output[0])),'LOCAL_LINKS');
   for(const target of [converters[0],calculator[0]])need((graph.variable_links??graph.links).some(e=>typeof e==='string'
    ?e.endsWith(';Graph;'+label(input[0])+'|Output_Var-0|'+label(target)+'|Input_Var-'+(target===calculator[0]?1:0))
-   :e.source===id(input[0])&&e.target===id(target)&&e.kind==='variables'&&e.input===0&&e.output===0),'LOCAL_VARIABLE_LINKS');
- }else need(!converterId&&edge(input[0],calculator[0])&&edge(calculator[0],output[0]),'LOCAL_LINKS');
+   :e&&e.source===id(input[0])&&e.target===id(target)&&e.kind==='variables'&&e.input===0&&e.output===0),'LOCAL_VARIABLE_LINKS');
+  expected.push(converters[0],...rest,...encoders);
+ }else need(!converterId&&!restId&&edge(input[0],calculator[0])&&edge(calculator[0],output[0]),'LOCAL_LINKS');
+ need(graph.nodes.length===expected.length,'UNEXPECTED_NODES');
+ const ids=expected.map(id);
+ need(ids.every(v=>typeof v==='string'&&v.trim())&&new Set(ids).size===ids.length,'BOUNDARY_IDENTITY');
  return {input:id(input[0]),calculator:id(calculator[0]),output:id(output[0])};
 }
 
-export async function observeSupernodeSaved({execute,adapter,prepared,origin,session,platform,makeWorkspacePrepareCode,record,expected,loopFor=false}){
+export async function observeSupernodeSaved({execute,adapter,prepared,origin,session,platform,makeWorkspacePrepareCode,record,expected,args,loopFor=false}){
  const outer=await adapter.observe({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},Date.now()+30000);
  const nodes=outer.nodes.filter(n=>n.type==='control.supernode');need(nodes.length===1,'ONE_SAVED_CONTAINER');
  const navigate=async(direction,node)=>{
@@ -55,6 +71,15 @@ export async function observeSupernodeSaved({execute,adapter,prepared,origin,ses
  }
  const graph=await navigate('enter',nodes[0].ref),topology=checkSupernodeGraph(graph,undefined,undefined,loopFor?graph.nodes.find(n=>n.type==='integration.rest_request')?.ref.node_id:undefined,
   loopFor?graph.nodes.filter(n=>n.type==='programming.javascript').map(n=>n.ref.node_id):[]);
+ if(!loopFor){
+  // run-check puts the main audit next to the stage's --expected file.
+  const path=parseArgs({args,strict:false,options:{expected:{type:'string'}}}).values.expected;
+  const main=JSON.parse(await readFile(new URL('supernode-audit.json',pathToFileURL(path)),'utf8'));
+  need(graph.nodes.length===(expected?.supernode_variables?4:3),'UNEXPECTED_NODES');
+  need(main.status==='PASS'&&main.container===id(nodes[0]),'COLD_CONTAINER_CHANGED');
+  need(['input','calculator','output'].every(k=>topology[k]===main.topology[0][k]),'COLD_BOUNDARY_IDENTITY');
+  if(!expected?.supernode_variables)checkExternalLink(outer,main.source,main.container);
+ }
  await record({phase:'supernode_saved_nested_graph',graph,topology,settings_applied:false});
  const returned=await navigate('leave');
  need(returned.nodes.some(n=>n.type==='control.supernode'&&n.ref.node_id===nodes[0].ref.node_id),'COLD_CONTAINER_CHANGED');
@@ -78,23 +103,41 @@ export async function checkSupernodeRun(eventsFile,expectedDirectory,journalFile
  const variable=expected.supernode_variables,converters=all.filter(r=>r.value.kind==='variables_to_table');
  if(variable)need(ids(converters).size===1,'VARIABLE_CONVERTER_IDENTITY');
  const converter=variable?[...ids(converters)][0]:undefined;
+ for(const {value} of containers){
+  const input=value.boundary?.input,output=value.boundary?.output;
+  need(variable?value.mode==='variable_boundary'&&input?.kind==='variables'&&input.name==='Params'&&input.label==='Параметры'
+   :value.mode==='tabular_boundary'&&input?.kind==='table'&&input.name==='Input'&&input.label==='Исходные данные'&&input.requirement==='required','BOUNDARY_PORTS');
+  need(output?.kind==='table'&&output.name===(variable?'Answers':'Output')&&output.label===(variable?'Ответы':'Результат'),'BOUNDARY_PORTS');
+ }
  let definitions;
  if(variable){
-  const observed=containers.filter(r=>r.value.mode==='variable_boundary').map(r=>r.value.boundary?.input);
-  need(observed.length>0&&observed.every(p=>p?.kind==='variables'&&typeof p.port_guid==='string'&&JSON.stringify(p.definitions.map(d=>({name:d.name,type:d.type,value:d.value})))===JSON.stringify(variable)),'SAVED_DEFINITIONS');
+  const observed=containers.map(r=>r.value.boundary.input);
+  need(observed.every(p=>typeof p.port_guid==='string'&&p.port_guid.trim()&&JSON.stringify(p.definitions?.map(d=>({name:d.name,type:d.type,value:d.value})))===JSON.stringify(variable)),'SAVED_DEFINITIONS');
   need(new Set(observed.map(p=>JSON.stringify(p))).size===1,'DEFINITION_IDENTITIES');
   definitions={port_guid:observed[0].port_guid,native_index:0,kind:'variables',definitions:observed[0].definitions};
  }
+ const imports=all.filter(r=>r.value.kind==='text_import');
+ const sourceName=r=>r.value.source?.source_path?.split('/').at(-1).replace(/^[a-f0-9]{64}-[0-9]+-/,'');
+ const replacement=imports.find(r=>sourceName(r)==='replacement.csv');
+ const source=imports[0]?.value.node?.node_id;
  const graphs=[];
+ let outer,switched;
  for(const file of journalFiles)for(const [index,line] of (await readFile(file,'utf8')).split('\n').entries()){
   let event;try{event=JSON.parse(line);}catch{continue;}
+  if(event.phase==='node_phase_completed'&&event.receipt?.phase==='finish'&&event.receipt.status==='verified'
+   &&replacement?.value.receipt_ids?.includes(event.receipt.receipt_id))switched={file,line:index+1};
   if(!['observation_completed','node_observation_completed'].includes(event.phase)||event.outcome?.status!=='SUCCEEDED')continue;
   const value=event.outcome.output;
-  if(Array.isArray(value?.nodes)&&value.nodes.some(n=>n.boundary_role==='input'))graphs.push({file,line:index+1,value});
+  if(!Array.isArray(value?.nodes))continue;
+  if(value.nodes.some(n=>n.boundary_role))graphs.push({file,line:index+1,value});
+  else if(value.nodes.some(n=>id(n)===container))outer=value;
  }
  const topology=[];
  for(const r of graphs){
-  try{topology.push({file:r.file,line:r.line,...checkSupernodeGraph(r.value,calculator,converter)});}
+  try{
+   if(!variable)need(r.value.nodes.length===3,'UNEXPECTED_NODES');
+   topology.push({file:r.file,line:r.line,...checkSupernodeGraph(r.value,calculator,converter)});
+  }
   catch(error){
    // Enter and construction observe incomplete graphs. Once the local chain
    // is complete, every subsequent observation must retain that topology.
@@ -104,10 +147,11 @@ export async function checkSupernodeRun(eventsFile,expectedDirectory,journalFile
  need(topology.length>0,'MAIN_NESTED_OBSERVATION');
  need(topology.every(t=>t.calculator===calculator),'CALCULATOR_IDENTITY');
  need(new Set(topology.map(t=>JSON.stringify([t.input,t.calculator,t.output]))).size===1,'BOUNDARY_IDENTITY');
- const imports=all.filter(r=>r.value.kind==='text_import');
- const sourceName=r=>r.value.source?.source_path?.split('/').at(-1).replace(/^[a-f0-9]{64}-[0-9]+-/,'');
- if(!variable)need(ids(imports).size===1&&imports.some(r=>sourceName(r)==='input.csv')
-  &&imports.some(r=>sourceName(r)==='replacement.csv'),'IMPORT_REPLACEMENT_IDENTITY');
+ if(!variable){
+  need(ids(imports).size===1&&replacement&&imports.some(r=>sourceName(r)==='input.csv'&&r.line<replacement.line),'IMPORT_REPLACEMENT_IDENTITY');
+  need(switched&&topology.some(t=>t.file===switched.file&&t.line>switched.line),'REPLACEMENT_OBSERVATION');
+  checkExternalLink(outer,source,container);
+ }
  const initial=!variable&&JSON.parse(await readFile(new URL('expected-initial.json',expectedDirectory),'utf8')).outputs[0];
  const final=expected.outputs[0];
  let previous=0;
@@ -121,7 +165,7 @@ export async function checkSupernodeRun(eventsFile,expectedDirectory,journalFile
   }
   need(found,'COMPLETE_TYPED_TABLE_'+expected.rows.length);previous=found.line;tables.push(found.line);
  }
- return {status:'PASS',container,calculator,topology,tables,...(definitions?{variable_boundary:definitions}:{})};
+ return {status:'PASS',container,calculator,topology,tables,...(definitions?{variable_boundary:definitions}:{source})};
 }
 export async function observeLoopForSaved({graph,prepared,execute,origin,channelFor,record}){
  const bodies=graph.nodes.filter(n=>n.type==='control.supernode'),loops=graph.nodes.filter(n=>n.type==='control.loop');

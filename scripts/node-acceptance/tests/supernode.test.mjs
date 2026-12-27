@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {checkSupernodeGraph,checkSupernodeRun,checkLoopForRun} from '../supernode-audit.mjs';
+import {checkSupernodeGraph,checkSupernodeRun,checkLoopForRun,observeSupernodeSaved} from '../supernode-audit.mjs';
 import {createHash} from 'node:crypto';
 
 const graph={nodes:[{ref:{node_id:'input'},boundary_role:'input'},{ref:{node_id:'calc'},type:'transform.calculator'},
@@ -15,6 +15,20 @@ test('supernode audit requires both native boundaries and both local links',()=>
  assert.throws(()=>checkSupernodeGraph({...graph,nodes:graph.nodes.filter(n=>n.boundary_role!=='output')}),/BOUNDARIES/);
  assert.throws(()=>checkSupernodeGraph({...graph,links:[...graph.links.slice(0,1),{source:'foreign-calc',output:0,target:'output',input:0}]}),/LOCAL_LINKS/);
 });
+test('only table ports may carry local data links',()=>{
+ const links=kind=>graph.links.map(e=>({...e,kind}));
+ for(const kind of ['variables','tree','control'])assert.throws(()=>checkSupernodeGraph({...graph,links:links(kind)}),/LOCAL_LINKS/);
+ assert.equal(checkSupernodeGraph({...graph,links:links('table')}).calculator,'calc');
+ assert.equal(checkSupernodeGraph({...graph,nodes:graph.nodes.map(n=>({...n,output_kinds:['data','tree']}))}).calculator,'calc');
+ const nodes=graph.nodes.map(n=>({...n,output_kinds:['tree']}));
+ assert.throws(()=>checkSupernodeGraph({...graph,nodes}),/LOCAL_LINKS/);
+});
+test('boundary GUIDs must be present and distinct within the nested graph',()=>{
+ for(const node_id of [undefined,'','output']){
+  const nodes=[{...graph.nodes[0],ref:{node_id}},...graph.nodes.slice(1)];
+  assert.throws(()=>checkSupernodeGraph({nodes,links:[{...graph.links[0],source:node_id},graph.links[1]]}),/BOUNDARY_IDENTITY/);
+ }
+});
 test('supernode audit consumes an ordinary NW1 workspace observation',()=>{
  const nodes=graph.nodes.map(n=>({node_id:n.ref.node_id,node_ref:{node_label:n.ref.node_id},...(n.boundary_role?{boundary_role:n.boundary_role}:{})}));
  const links=graph.links.map(e=>'MF;TF-2;Graph;'+e.source+'|Output_Data-0|'+e.target+'|Input_Data-0');
@@ -23,7 +37,10 @@ test('supernode audit consumes an ordinary NW1 workspace observation',()=>{
 });
 test('supernode audit requires the requested Calculator even when a typed Calculator is present',()=>{
  assert.throws(()=>checkSupernodeGraph(graph,'foreign-calc'),/BOUNDARIES_AND_CALCULATOR/);
- assert.equal(checkSupernodeGraph({...graph,nodes:[...graph.nodes,{ref:{node_id:'other'},type:'transform.calculator'}]},'calc').calculator,'calc');
+ for(const type of ['transform.calculator','transform.sorting','control.supernode']){
+  const nodes=[...graph.nodes,{ref:{node_id:'other'},type}];
+  assert.throws(()=>checkSupernodeGraph({...graph,nodes},'calc'),/UNEXPECTED_NODES/);
+ }
 });
 test('supernode-calc delivers only the two approved inputs and excludes empty',()=>{
  const result=JSON.parse(execFileSync('python3',['-c',`import runpy,json; from pathlib import Path
@@ -33,50 +50,112 @@ print(json.dumps(dict(files=s['input_files'],supernode=s['supernode'],initial=s[
  assert.deepEqual(result.files,['input.csv','replacement.csv']);assert.equal(result.supernode,true);
  assert.equal(result.initial,'expected-initial.json');assert.ok(result.source.endsWith('control-supernode/acceptance'));
 });
-test('main audit recognizes original names after the stock attachment admission prefix',async t=>{
- const directory=await mkdtemp(join(tmpdir(),'supernode-audit-'));t.after(()=>rm(directory,{recursive:true,force:true}));
- const replies=[{kind:'supernode',node:{node_id:'parent'}},{kind:'calculator',node:{node_id:'calc'}},
-  {kind:'text_import',node:{node_id:'import'},source:{source_path:'/worker/'+'a'.repeat(64)+'-0-input.csv'}},
-  {kind:'text_import',node:{node_id:'import'},source:{source_path:'/worker/'+'b'.repeat(64)+'-0-replacement.csv'}},
-  {nodes:graph.nodes.map(n=>({node_id:n.ref.node_id,node_ref:{node_label:n.ref.node_id},...(n.boundary_role?{boundary_role:n.boundary_role}:{})})),
-   links:graph.links.map(e=>'MF;TF-1;Graph;'+e.source+'|Output_Data-0|'+e.target+'|Input_Data-0')}];
- const events=join(directory,'events.jsonl');
- await writeFile(events,replies.map(reply=>JSON.stringify({type:'tool_use',part:{state:{status:'completed',output:JSON.stringify(reply)}}})).join('\n'));
- const journal=join(directory,'execution-events.jsonl');
- await writeFile(journal,JSON.stringify({phase:'observation_completed',outcome:{status:'SUCCEEDED',output:replies.at(-1)}}));
- await assert.rejects(checkSupernodeRun(events,new URL('../../../docs/node-development/nodes/control-supernode/acceptance/',import.meta.url),[journal]),/COMPLETE_TYPED_TABLE_5/);
-});
+const parent={kind:'supernode',node:{node_id:'parent'},mode:'tabular_boundary',boundary:{
+ input:{kind:'table',name:'Input',label:'Исходные данные',requirement:'required'},output:{kind:'table',name:'Output',label:'Результат'}}};
+const outer={nodes:[{ref:{node_id:'import'},type:'imports.text'},{ref:{node_id:'parent'},type:'control.supernode'}],
+ links:[{source:'import',output:0,target:'parent',input:0}]};
+const replaced={phase:'node_phase_completed',receipt:{phase:'finish',status:'verified',receipt_id:'replacement.csv:finish'}};
+const observed=output=>({phase:'observation_completed',outcome:{status:'SUCCEEDED',output}});
+const journalLines=(...events)=>events.map(e=>JSON.stringify(e)).join('\n');
 
 const expectedDirectory=new URL('../../../docs/node-development/nodes/control-supernode/acceptance/',import.meta.url);
-async function mainFixture(t){
+const variableGraph={nodes:[...graph.nodes,{ref:{node_id:'convert'},type:'variables.to_table'}],
+  links:[{source:'convert',output:0,target:'calc',input:0},graph.links[1]],
+  variable_links:[{source:'input',target:'convert',kind:'variables',output:0,input:0},{source:'input',target:'calc',kind:'variables',output:0,input:0}]};
+async function mainFixture(t,container=parent,root=outer){
  const directory=await mkdtemp(join(tmpdir(),'supernode-private-audit-'));t.after(()=>rm(directory,{recursive:true,force:true}));
- const replies=[{kind:'supernode',node:{node_id:'parent'}},{kind:'calculator',node:{node_id:'calc'}},
-  ...['input.csv','replacement.csv'].map(name=>({kind:'text_import',node:{node_id:'import'},source:{source_path:'/worker/'+name}}))];
- for(const file of ['expected-initial.json','expected.json']){
+ const variable=container.mode==='variable_boundary';
+ const replies=[container,{kind:'calculator',node:{node_id:'calc'}}];
+ if(variable)replies.push({kind:'variables_to_table',node:{node_id:'convert'}});
+ for(const file of variable?['variables/expected.json']:['expected-initial.json','expected.json']){
   const expected=JSON.parse(await readFile(new URL(file,expectedDirectory),'utf8')).outputs[0];
   const data={row_count:expected.rows.length,sample_complete:true,precision:{numbers_verified:true},schema:expected.columns.map((c,index)=>({index,name:c.name,type:c.type})),
    sample:expected.rows.map(row=>expected.columns.map(c=>({type:c.type,value:row[c.name]===null?null:c.type==='integer'?String(row[c.name]):row[c.name],is_null:row[c.name]===null,
     ...(c.type==='datetime'?{precision:'millisecond',representation:'local_datetime',timezone:'unspecified'}:{})})))};
+  const name=file==='expected-initial.json'?'input.csv':'replacement.csv';
+  if(!variable)replies.push({kind:'text_import',node:{node_id:'import'},receipt_ids:[name+':finish'],source:{source_path:'/worker/'+'a'.repeat(64)+'-0-'+name}});
   replies.push({status:'SUCCEEDED',node:{node_id:'parent'},output:{ports:[data]}});
  }
  const events=join(directory,'model.stdout'),journal=join(directory,'execution-events.jsonl');
  await writeFile(events,replies.map(reply=>JSON.stringify({type:'tool_use',part:{state:{status:'completed',output:JSON.stringify(reply)}}})).join('\n'));
- const observation={phase:'observation_completed',outcome:{status:'SUCCEEDED',output:graph}};
- await writeFile(journal,JSON.stringify(observation));
- return {events,journal,observation};
+ const observation=observed(variable?variableGraph:graph);
+ await writeFile(journal,variable?journalLines(observation):journalLines(observation,replaced,observation,observed(root)));
+ return {directory,events,journal,observation};
 }
-test('main audit takes topology from the private journal with no public nodes array',async t=>{
+test('main audit checks both observed ports against the task',async t=>{
+ for(const [side,change] of [['input',{name:'X'}],['input',{requirement:'optional'}],['output',{label:'Wrong'}],['output',{kind:'tree'}]]){
+  const altered=structuredClone(parent);Object.assign(altered.boundary[side],change);
+  const f=await mainFixture(t,altered);
+  await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/BOUNDARY_PORTS/);
+ }
+});
+test('main audit checks variable boundary names and nonempty port GUID',async t=>{
+ const dir=new URL('variables/',expectedDirectory);
+ const definitions=JSON.parse(await readFile(new URL('expected.json',dir))).supernode_variables;
+ const container={...parent,mode:'variable_boundary',boundary:{input:{kind:'variables',name:'Params',label:'Параметры',port_guid:'vars',definitions},
+  output:{kind:'table',name:'Answers',label:'Ответы'}}};
+ const f=await mainFixture(t,container);
+ assert.equal((await checkSupernodeRun(f.events,dir,[f.journal])).status,'PASS');
+ for(const [side,change] of [['input',{label:'Wrong'}],['output',{name:'X'}],['input',{port_guid:''}]]){
+  const altered=structuredClone(container);Object.assign(altered.boundary[side],change);
+  const bad=await mainFixture(t,altered);
+  await assert.rejects(checkSupernodeRun(bad.events,dir,[bad.journal]),/BOUNDARY_PORTS|SAVED_DEFINITIONS/);
+ }
+});
+test('main audit requires a complete graph after the verified replacement in the same journal',async t=>{
+ const f=await mainFixture(t);
+ for(const events of [[f.observation,replaced],[f.observation,{...replaced,receipt:{...replaced.receipt,status:'failed'}},f.observation]]){
+  await writeFile(f.journal,journalLines(...events,observed(outer)));
+  await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/REPLACEMENT_OBSERVATION/);
+ }
+});
+test('main audit rejects a variable graph in the tabular scenario',async t=>{
+ const f=await mainFixture(t);
+ await writeFile(f.journal,journalLines(observed(variableGraph),replaced,observed(variableGraph),observed(outer)));
+ await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/MAIN_NESTED_OBSERVATION/);
+});
+test('main audit binds the external table link to the same import and container',async t=>{
+ for(const links of [[],[{...outer.links[0],source:'other'}],[{...outer.links[0],input:1}],[{...outer.links[0],kind:'variables'}]]){
+  const f=await mainFixture(t,parent,{...outer,links});
+  await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/EXTERNAL_LINK/);
+ }
+});
+test('main audit resolves an untyped external link by its observed labels',async t=>{
+ const nodes=outer.nodes.map(n=>({node_id:n.ref.node_id,node_ref:{node_label:'name-'+n.ref.node_id}}));
+ const links=['MF;TF-1;Graph;name-import|Output_Data-0|name-parent|Input_Data-0'];
+ const f=await mainFixture(t,parent,{nodes,links});
+ assert.equal((await checkSupernodeRun(f.events,expectedDirectory,[f.journal])).source,'import');
+ const wrong=await mainFixture(t,parent,{...outer,nodes:[{...outer.nodes[0],type:'transform.sorting'},outer.nodes[1]]});
+ await assert.rejects(checkSupernodeRun(wrong.events,expectedDirectory,[wrong.journal]),/EXTERNAL_LINK/);
+});
+test('main audit recognizes prefixed attachments and takes topology from the private journal',async t=>{
  const f=await mainFixture(t),r=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
  assert.equal(r.status,'PASS');assert.equal(r.topology[0].file,f.journal);assert.equal(r.topology[0].line,1);assert.equal(r.tables.length,2);
+});
+test('saved graph keeps the main container, nested GUIDs and external import link',async t=>{
+ const f=await mainFixture(t),main=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
+ const run=async (audit,root=outer)=>{
+  await writeFile(join(f.directory,'supernode-audit.json'),JSON.stringify(audit));
+  const graphs=[root,graph,root];
+  return observeSupernodeSaved({args:['--config','config.json','--expected',join(f.directory,'expected.json')],prepared:{document_id:'doc',workflow_ref:{}},
+   execute:async()=>({status:'READY',created_draft:false,workflow_ref:{}}),makeWorkspacePrepareCode:()=>'',record:async()=>{},
+   adapter:{observe:async()=>graphs.shift()}});
+ };
+ assert.deepEqual(await run(main),outer);
+ await assert.rejects(run({...main,container:'changed'}),/COLD_CONTAINER_CHANGED/);
+ for(const key of ['input','calculator','output']){
+  await assert.rejects(run({...main,topology:[{...main.topology[0],[key]:'changed'}]}),/COLD_BOUNDARY_IDENTITY/);
+ }
+ await assert.rejects(run(main,{...outer,links:[]}),/EXTERNAL_LINK/);
 });
 test('main audit permits construction observations before the first complete nested graph',async t=>{
  // Live LAB-1664 execution-events.jsonl:554 (enter) and :579 (Calculator source link).
  const f=await mainFixture(t),empty=structuredClone(f.observation),partial=structuredClone(f.observation);
  empty.outcome.output.nodes.splice(1,1);empty.outcome.output.links=[];
  partial.outcome.output.links.pop();
- await writeFile(f.journal,[empty,partial,f.observation].map(x=>JSON.stringify(x)).join('\n'));
+ await writeFile(f.journal,journalLines(empty,partial,f.observation,replaced,f.observation,observed(outer)));
  const result=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
- assert.equal(result.status,'PASS');assert.deepEqual(result.topology.map(t=>t.line),[3]);
+ assert.equal(result.status,'PASS');assert.deepEqual(result.topology.map(t=>t.line),[3,5]);
 });
 test('main audit retains MAIN_NESTED_OBSERVATION when the private journal has no graph',async t=>{
  const f=await mainFixture(t);await writeFile(f.journal,JSON.stringify({phase:'completed',outcome:{status:'SUCCEEDED'}}));
@@ -115,10 +194,9 @@ test('supernode frozen DateTime uses ISO civil representation checked by its ind
 });
 
 test('variable body requires BOTH observed variable links and converter table chain',()=>{
- const g={nodes:[...graph.nodes,{ref:{node_id:'convert'},type:'variables.to_table'}],
-  links:[{source:'convert',output:0,target:'calc',input:0},graph.links[1]],
-  variable_links:[{source:'input',target:'convert',kind:'variables',output:0,input:0},{source:'input',target:'calc',kind:'variables',output:0,input:0}]};
+ const g=variableGraph;
  assert.equal(checkSupernodeGraph(g).calculator,'calc');
+ assert.throws(()=>checkSupernodeGraph({...g,nodes:[...g.nodes,{ref:{node_id:'extra'},type:'transform.sorting'}]}),/UNEXPECTED_NODES/);
  for(const i of [0,1])assert.throws(()=>checkSupernodeGraph({...g,variable_links:g.variable_links.filter((_,n)=>n!==i)}),/LOCAL_VARIABLE_LINKS/);
  assert.throws(()=>checkSupernodeGraph({...g,links:[graph.links[0],graph.links[1]]}),/LOCAL_LINKS/);
  const raw={nodes:g.nodes.map(n=>({...n,node_ref:{node_label:n.ref.node_id}})),links:[
@@ -139,6 +217,11 @@ test('FOR REST topology uses observed IDs when the private graph omits node type
   'MF;TF-1;Graph;convert|Output_Data-0|calc|Input_Data-0','MF;TF-1;Graph;calc|Output_Data-0|encoder|Input_Data-0',
   'MF;TF-1;Graph;encoder|Output_Data-0|rest|Input_Data-2','MF;TF-1;Graph;rest|Output_Data-0|output|Input_Data-0']};
  assert.equal(checkSupernodeGraph(g,'calc','convert','rest',['encoder']).calculator,'calc');
+ assert.throws(()=>checkSupernodeGraph({...g,nodes:[...g.nodes,{node_id:'extra',type:'transform.sorting'}]},'calc','convert','rest',['encoder']),/UNEXPECTED_NODES/);
+ const direct='MF;TF-1;Graph;calc|Output_Data-0|rest|Input_Data-2';
+ assert.throws(()=>checkSupernodeGraph({...g,links:[...g.links,direct]},'calc','convert','rest',['encoder']),/LOCAL_LINKS/);
+ const plain={nodes:g.nodes.filter(n=>n.node_id!=='encoder'),links:[...g.links.filter(e=>!e.includes('encoder')),direct]};
+ assert.equal(checkSupernodeGraph(plain,'calc','convert','rest').calculator,'calc');
  assert.throws(()=>checkSupernodeGraph(g,'calc','convert','rest',['foreign']),/LOCAL_LINKS/);
  assert.throws(()=>checkSupernodeGraph({...g,links:g.links.slice(0,-1)},'calc','convert','rest',['encoder']),/LOCAL_LINKS/);
  assert.throws(()=>checkSupernodeGraph({...g,links:g.links.map(e=>e.replace('rest|Input_Data-2','rest|Input_Data-0'))},'calc','convert','rest',['encoder']),/LOCAL_LINKS/);
