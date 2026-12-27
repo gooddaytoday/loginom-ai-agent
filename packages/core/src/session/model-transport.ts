@@ -23,6 +23,9 @@ const ROTATE_AFTER_MS = 55 * 60 * 1000
 const CONNECT_TIMEOUT = "15 seconds"
 // Reasoning models can stream nothing for several minutes while still working.
 const IDLE_TIMEOUT = "30 minutes"
+// The first frame only acknowledges the request, so even a long-reasoning model sends it at once. Without one the
+// connection is dead, although it may look open for a quarter of an hour, and the request must be sent on a new one.
+const FIRST_FRAME_TIMEOUT = Duration.seconds(90)
 /** Consecutive exchanges lost to the socket before the Session stays on HTTP. */
 const MAX_STREAM_FAILURES = 5
 const events = Metric.counter("opencode_session_websocket_events_total", {
@@ -413,6 +416,23 @@ export const makeLayer = (connector: WebSocketConnector) =>
 
         let terminal: ChannelObservation | undefined
         const token = {}
+        const unanswered = Effect.sleep(FIRST_FRAME_TIMEOUT).pipe(
+          Effect.andThen(
+            Effect.suspend(() =>
+              active.delivery === "send-attempted"
+                ? Effect.fail(
+                    transportError("The provider did not start to answer", {
+                      url: exchange.connect.url,
+                      operation: "read",
+                      code: "first-frame-timeout",
+                      phase: "receive",
+                      delivery: "ambiguous",
+                    }),
+                  )
+                : Effect.never,
+            ),
+          ),
+        )
         const frames = Stream.fromQueue(active.queue).pipe(
           Stream.timeoutOrElse({
             duration: idleTimeout === false ? Duration.infinity : (idleTimeout ?? IDLE_TIMEOUT),
@@ -427,6 +447,7 @@ export const makeLayer = (connector: WebSocketConnector) =>
                 }),
               ),
           }),
+          Stream.interruptWhen(idleTimeout === false ? Effect.never : unanswered),
           Stream.mapEffect((frame) => (interceptor?.receive ? interceptor.receive(frame) : Effect.succeed(frame))),
           Stream.mapEffect((frame) => exchange.driver.observe(create, frame)),
           Stream.tap((observation) =>
