@@ -53,15 +53,12 @@ export function isPreparedGraphBusy({receipt,observation,action}) {
 
 // A part of the prepared node lies past the window, or under the splitter or a panel beside the diagram. A sliver of the
 // body or the label can still have a point, while the settings button, the visualizers or a port cannot be clicked.
-// Only the rest of the same scenario form is the edge of the diagram: hover controls and other nodes are in the graph; a
-// tooltip, a menu, a message and the console lie over it, and moving the view does not remove them; a loading mask passes.
+// What lies over the diagram (hover controls, a tooltip, the console) is not its edge; a loading mask passes by itself.
 // The label and the floating note do not count: nothing but the selection uses the label, and at the very top it cannot be shown.
 export function isPreparedNodeCut(state) {
-  const {tid}=state.prepared_node_context,graph=state.graph_identity,form=graph?.native_prefix?.replace(/Graph;$/,'');
-  const beside=c=>{const at=c.tid??c.anchor_tid;return !!form&&typeof at==='string'&&at.startsWith(form)
-    &&!at.startsWith(graph.native_prefix)&&at!==graph.container_tid;};
+  const {tid}=state.prepared_node_context;
   return state.ui.elements.some(e=>(e.tid===tid||e.tid?.startsWith(tid+';')&&!/^(?:Label|Note)(?:;|$)/.test(e.tid.slice(tid.length+1)))
-    &&(e.interaction?.state==='outside_viewport'||e.interaction?.state==='point_not_observed'&&!state.ui.masks?.length&&e.interaction.covering?.some(beside)));
+    &&(e.interaction?.state==='outside_viewport'||e.interaction?.beyond_diagram===true&&!state.ui.masks?.length));
 }
 
 // Every gesture on the node or its controls starts from the whole node: navigate the view once, then observe again.

@@ -3855,6 +3855,11 @@ function readRenderedInputMapping(observation) {
       const centerOnly=(wideImport&&!importCell||wideTextOutputGrid&&!wideOutputCell)&&wizardForms[0].contains(element);
       const interaction = interactionOf(element, dateTimeCells.get(state.ids.get(element))?.role==='format_cell' ? hit=>!hit.closest('img.x-grid-checkcolumn') : undefined,
         importCell||wideOutputCell?scrollHitBounds(element.parentElement):undefined,centerOnly);
+      // A graph part under a panel beside the diagram, unlike one under a tooltip, is reached by moving the view.
+      if(interaction.state==='point_not_observed'&&ownedGraph(element)){
+        const area=boxOf(graphContainer),box=boxOf(element),x=box.x+box.width/2-area.x,y=box.y+box.height/2-area.y;
+        if(x<0||y<0||x>=area.width||y>=area.height)interaction.beyond_diagram=true;
+      }
       const checkState=checkStateOf(element);
       const calculatorEditor=calculatorEditorOf(element);
       const combo=comboPart(element);

@@ -10,13 +10,13 @@ export function graphEdgeFixture({x,y=193,selected=false,without=[],keepsSelecti
  // The same nine points as the product: inside the part of the box that is within the window.
  const interaction=([bx,by,width,height])=>{
   if(bx>=page.width||by>=page.height||bx+width<=0||by+height<=0)return {state:'outside_viewport',point:null};
-  const left=Math.max(0,bx),right=Math.min(page.width,bx+width),top=Math.max(0,by),bottom=Math.min(page.height,by+height),covering=[];
+  const inside=(x,y)=>x>=canvas.left&&x<canvas.right&&y>=canvas.top&&y<canvas.bottom;
+  const left=Math.max(0,bx),right=Math.min(page.width,bx+width),top=Math.max(0,by),bottom=Math.min(page.height,by+height);
   for(const fy of [.5,.25,.75])for(const fx of [.5,.25,.75]){
    const point={x:left+(right-left)*fx,y:top+(bottom-top)*fy};
-   if(point.x>=canvas.left&&point.x<canvas.right&&point.y>=canvas.top&&point.y<canvas.bottom)return {state:'point_observed',point};
-   covering.push({tag:'div',tid:'MF;TF-1;ModelForm;pnlWorkarea;bordersplitter',anchor_tid:null,role:null});
+   if(inside(point.x,point.y))return {state:'point_observed',point};
   }
-  return {state:'point_not_observed',point:null,covering:covering.slice(0,1)};
+  return {state:'point_not_observed',point:null,covering:[{tag:'div',tid:null,anchor_tid:null,role:null}],...(inside(bx+width/2,by+height/2)?{}:{beyond_diagram:true})};
  };
  const state=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1'},dom_epoch:{document:'dom',revision},
   graph_identity:{status:'observed',container_tid:'MF;TF-1;ModelForm;cmpDiagram',native_prefix:'MF;TF-1;Graph;'},

@@ -6671,6 +6671,17 @@ test('a graph caption with a credential word hides nothing of its exact native n
  }
 });
 
+// Hunt 27.12: the component palette covers the left part of a scrolled diagram with elements that have no data-tid of their
+// own or above them, and a tooltip can look the same. Only the place tells them apart: beyond the diagram or over it.
+test('a covered part of a graph node tells whether it is beyond the visible diagram',async()=>{
+ const f=scriptGraphFixture('Sum','bg-vendor-icon-calcdata'),{page}=f,canvas=f.body.parentElement;canvas.box={x:90,y:60,width:200,height:300};Object.assign(page.context,{innerWidth:1000,innerHeight:800});
+ page.add('div',null,'',{x:0,y:0,width:90,height:400});page.add('div',null,'',{x:215,y:105,width:40,height:30});
+ const s=await page.observe(),part=name=>s.ui.elements.find(e=>e.tid===f.tid+name).interaction;
+ assert.equal(part(';Input_Data-0').state,'point_not_observed');assert.equal(part(';Input_Data-0').beyond_diagram,true);
+ assert.equal(part(';Output_Data-0').state,'point_not_observed');assert.equal(part(';Output_Data-0').beyond_diagram,undefined);
+ assert.equal(part('').state,'point_observed');assert.equal(part('').beyond_diagram,undefined);
+});
+
 test('the model reads a node caption with a credential word, never a password field beside it',async()=>{
  const {page,tid,node}=scriptGraphFixture('Пароль_клиента','bg-vendor-icon-restclient');
  node.FGuid='f4e7502e-9fbb-4bff-8188-2e907fed167c';node.FLabel.FRawValue='Пароль клиента';

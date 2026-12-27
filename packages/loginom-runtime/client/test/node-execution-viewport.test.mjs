@@ -9,7 +9,7 @@ const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
 async function execution({fault,offscreen=true,selectedInitially=false,hidden={state:'outside_viewport'}}={}) {
  let opened=true,menu=false,selected=selectedInitially,revealed=!offscreen,launchRequest;
  const calls=[],el=(tid,allowed_actions=['click'],extra={})=>({tid,ref:tid,signature:{tid},enabled:true,allowed_actions,...extra});
- const state=()=>({graph_identity:{status:'observed',container_tid:'MF;TF-1;ModelForm;cmpDiagram',native_prefix:'MF;TF-1;Graph;'},prepared_node_context:{...node,node_id:revealed&&fault==='owner'?'foreign':'node',verified:true,surface:'graph',locked:false,tid:'body'},wizard:{status:'absent'},
+ const state=()=>({prepared_node_context:{...node,node_id:revealed&&fault==='owner'?'foreign':'node',verified:true,surface:'graph',locked:false,tid:'body'},wizard:{status:'absent'},
   node_outputs:{verified:true,node_selected:selected},node_processes:{node_context:{...node,verified:true,surface:'graph'},verified:opened,inventory_complete:true,root_id:'root',show_completed:true,processes:[]},
   ui:{elements:[el('MF;cntMain;tlbMainToolbar;btnProgress'),...(opened?[el('ConsoleForm;ProgressForm;trpProgress;grd;tbl',['right_click']),el('ConsoleForm;btnClose')]:[]),
    ...(menu?[el('mnContextMenu;mniShowCompletedProcesses',['click','press'])]:[]),
@@ -240,7 +240,7 @@ for(const launched of [false,true])test('D75 console gesture forwards running se
 
 // Hunt run 01a: the launch control is in the toolbar, but the selection before it clicks the body, which can lie under the splitter.
 test('launch shows a node under the splitter before selecting it and leaves a selected one where it is',async()=>{
- const hidden={state:'point_not_observed',point:null,covering:[{tag:'div',tid:'MF;TF-1;ModelForm;pnlWorkarea;bordersplitter',anchor_tid:null,role:null}]};
+ const hidden={state:'point_not_observed',point:null,covering:[],beyond_diagram:true};
  for(const selectedInitially of [false,true]){
   const f=await execution({hidden,selectedInitially});await f.driver.launchGraph();
   assert.deepEqual(f.calls,selectedInitially?['execute_graph_node:launch']:['reveal','click:body','execute_graph_node:launch']);
