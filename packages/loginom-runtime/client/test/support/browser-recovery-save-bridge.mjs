@@ -121,6 +121,22 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
         .find(v=>v.kind==='dock_saved_package_state');
       assert.equal(pending?.state,'unavailable',JSON.stringify(later));
       await assertRecoveryLeavesChangesUntouched(client,'later-save');
+
+      f.stateReads=0;f.modified=false;
+      const savedForInspect=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',
+        parameters:{path,conflict_policy:'replace'},operation_id:'inspected-save'}});
+      const pendingInspect=savedForInspect.content.map(c=>{try{return JSON.parse(c.text);}catch{return {};}})
+        .find(v=>v.kind==='dock_saved_package_state');
+      assert.equal(pendingInspect?.state,'unavailable',JSON.stringify(savedForInspect));
+      const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'inspected-save'}});
+      const observed=inspected.content.map(c=>{try{return JSON.parse(c.text);}catch{return {};}})
+        .find(v=>v.kind==='dock_saved_package_state');
+      assert.equal(observed?.modified,false,JSON.stringify(inspected));
+      assert.equal(observed.next_step,undefined);
+
+      f.modified=true;
+      const staleRecovery=await client.callTool({name:'dock_browser_recovery',arguments:{action:'start',operation_id:'inspected-save'}});
+      assert.equal(staleRecovery.isError,true,JSON.stringify(staleRecovery));
     }
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
