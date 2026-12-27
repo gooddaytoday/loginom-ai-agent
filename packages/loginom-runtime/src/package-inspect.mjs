@@ -76,6 +76,8 @@ async function readBrowserInspection(input, redact) {
   }
 
   const proxies = new Set()
+  // What Loginom refused to give about the node being read: a missing setting must not look like an unset one.
+  const unread = new Set()
   const own = (value) => {
     if (value && typeof value.dispose === "function") proxies.add(value)
     if (Array.isArray(value)) for (const item of value) {
@@ -90,6 +92,7 @@ async function readBrowserInspection(input, redact) {
       return own(await object[method](...args))
     } catch (error) {
       if (!optional) throw error
+      if (/^get_/.test(method)) unread.add(method[4].toLowerCase() + method.slice(5))
     } finally { check() }
   }
   const together = async (reads) => {
@@ -219,21 +222,20 @@ async function readBrowserInspection(input, redact) {
     return inOrder(await itemsOf(collection, 64, true), item => scalar(item) ?? values(item, fields, decode))
   }
 
-  // A saved package keeps a grouping mask in the column's extension rather than in the column itself.
-  async function extensionFunctions(column) {
-    for (const entry of await itemsOf(await invoke(column, "get_Extensions", true), 8, true)) {
-      const extension = await invoke(entry, "get_Extension", true) ?? entry
-      const mask = scalar(await invoke(extension, "get_GroupFunctions", true))
-      if (mask !== undefined) return mask
-    }
+  // The function mask of a measure is in an extension of its column. Loginom hands an extension out as IBGExtension,
+  // which offers only QueryInterface.
+  const aggregations = {
+    IBGGroupDataEngine: ["IBGGroupDataColumnDefExtension", "GroupFunctions", "groupFunctions"],
+    IBGCrossTabEngine: ["IBGCrossTabColumnDefExtension", "AggregationTypes", "aggregationTypes"],
   }
 
-  async function groupingRows(collection) {
-    const columns = await itemsOf(collection, 64, true)
-    return inOrder(columns, async column => {
-      const row = await values(column, [...columnFields, "GroupFunctions"])
-      const mask = row.groupFunctions ?? await extensionFunctions(column)
-      return mask === undefined ? row : { ...row, groupFunctions: mask }
+  async function measuredRows(collection, [kind, property, key]) {
+    return inOrder(await itemsOf(collection, 64, true), async column => {
+      const row = await values(column, columnFields)
+      if (row.usageType !== 7) return row
+      const extensions = await inOrder(await itemsOf(await invoke(column, "get_Extensions", true), 8, true),
+        entry => invoke(entry, "QueryInterface", true, [bg[kind]]))
+      return { ...row, [key]: scalar(await invoke(extensions.find(Boolean), `get_${property}`, true)) ?? null }
     })
   }
 
@@ -279,11 +281,11 @@ async function readBrowserInspection(input, redact) {
       }
     }
     // Any engine kind: its fields with their roles, then its settable scalar properties.
-    // A grouping field also carries the bit mask of its aggregation functions.
+    const measured = Object.keys(aggregations).find(name => matched.has(name))
     const readColumns = async () => {
       for (const engine of matched.values()) {
         const columns = await invoke(engine, "get_ColumnDefs", true)
-        if (columns) return { rows: matched.has("IBGGroupDataEngine") ? await groupingRows(columns)
+        if (columns) return { rows: measured ? await measuredRows(columns, aggregations[measured])
           : await settingRows(columns, columnFields) }
       }
     }
@@ -371,10 +373,12 @@ async function readBrowserInspection(input, redact) {
           if (include) {
             // Port reads alone change portBytes, so service ports still follow the data ports.
             const readDetail = detailBytes < maxBytes
+            unread.clear()
             const [inputPorts, outputPorts, description, settings] = await together([
               portsOf(node, "Input"), portsOf(node, "Output"),
               readDetail ? invoke(node, "get_Description", true) : undefined, readDetail ? settingsOf(matched) : undefined,
             ])
+            if (readDetail && unread.size) settings.unread = [...unread].sort()
             const detail = readDetail ? { description: text(description), settings } : { description: "", settings: {} }
             if (detailBytes < maxBytes) {
               detailBytes += encoder.encode(JSON.stringify(detail)).length

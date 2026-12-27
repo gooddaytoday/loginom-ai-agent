@@ -1,3 +1,5 @@
+import { CROSSTABLE_FUNCTIONS } from '../client/lib/crosstable-parameters.mjs';
+import { GROUPING_FUNCTIONS } from '../client/lib/grouping-parameters.mjs';
 import { isStandardCaption } from '../client/lib/node-captions.mjs';
 import { packageStoragePath } from './package-folder-path.mjs';
 
@@ -73,9 +75,8 @@ const dataTypeLabels = {
   0: 'undefined', 1: 'boolean', 2: 'datetime', 3: 'float', 4: 'integer', 5: 'string', 6: 'variant',
 };
 const sortDirectionLabels = {0: 'ASC', 1: 'DESC'};
-// Grouping function names in the bit order of the factor mask, as dock_node_apply takes them.
-const aggregationNames = ['sum', 'count', 'min', 'max', 'avg', 'median', 'mode', 'stddev', 'unique_count', 'null_count',
-  'first', 'last', 'only', 'concat'];
+// The function mask of a measure: a grouping and a cross table number their functions differently.
+const aggregationFunctions = {groupFunctions: GROUPING_FUNCTIONS, aggregationTypes: CROSSTABLE_FUNCTIONS};
 
 function enrichSettingRow(sectionKey, row) {
   const enriched = {...row};
@@ -93,12 +94,11 @@ function enrichSettingRow(sectionKey, row) {
       enriched.concatenationLabel = concatenationLabels[row.concatenationType];
   }
   if (sectionKey === 'columns') {
-    // The mask means a function only on a measure; a field keeps a stale one in other roles.
-    const mask = row.groupFunctions;
-    if (row.usageType !== 7) delete enriched.groupFunctions;
-    else if (Number.isInteger(mask) && mask > 0 && mask < 1 << aggregationNames.length) {
-      enriched.aggregation = aggregationNames.filter((_, bit) => mask & (1 << bit)).join(', ');
-      delete enriched.groupFunctions;
+    for (const [key, functions] of Object.entries(aggregationFunctions).filter(([key]) => key in row)) {
+      const mask = row[key], names = Object.keys(functions);
+      const known = Number.isInteger(mask) && mask >= 0 && mask < 1 << names.length;
+      enriched.aggregation = known ? names.filter(name => mask & functions[name].bit).join(', ') || 'none' : 'unread';
+      if (known || mask === null) delete enriched[key];
     }
     if (typeof row.usageType === 'number' && row.usageType in usageTypeLabels)
       enriched.usageLabel = usageTypeLabels[row.usageType];

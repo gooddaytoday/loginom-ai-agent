@@ -11,6 +11,7 @@ import {
   normalizePackageInspection,
   redactInspectUrl,
 } from "../src/package-inspect.mjs"
+import { CROSSTABLE_FUNCTIONS } from "../client/lib/crosstable-parameters.mjs"
 import { GROUPING_FUNCTIONS } from "../client/lib/grouping-parameters.mjs"
 
 const origin = "https://loginom.test"
@@ -209,6 +210,9 @@ function nativeFixture({ modified = false, connected = true, account = username,
     IBGCalcData: Symbol("IBGCalcData"),
     IBGDataRecoveryEngine: Symbol("IBGDataRecoveryEngine"),
     IBGGroupDataEngine: Symbol("IBGGroupDataEngine"),
+    IBGGroupDataColumnDefExtension: Symbol("IBGGroupDataColumnDefExtension"),
+    IBGCrossTabEngine: Symbol("IBGCrossTabEngine"),
+    IBGCrossTabColumnDefExtension: Symbol("IBGCrossTabColumnDefExtension"),
   }
   if (missingInterface) delete interfaces[missingInterface]
   // A fixed delay per native call stands in for the server round trip of the web client.
@@ -293,7 +297,7 @@ function nativeFixture({ modified = false, connected = true, account = username,
   const pkg = {
     get_DisplayName: async () => "Stored",
     get_ModelUnits: async () => collection("units", scan
-      ? scan({ component, flow, edge, module, proxy, storedExport })
+      ? scan({ component, flow, edge, module, proxy, storedExport, interfaces })
       : [module(0)]),
     dispose: async () => { events.push("dispose package") },
   }
@@ -360,7 +364,7 @@ test("evaluates native Loginom inspection in an isolated realm and closes the re
   assert.deepEqual(main.nodes[0].outputPorts, [{ guid: guid(101), name: "Orders", displayName: "Orders" }])
   assert.deepEqual(main.nodes[0].serviceOutputPorts, [{ guid: guid(103), name: "Control", displayName: "Control" }])
   assert.deepEqual(main.nodes[0].settings, {
-    fileName: "https://source.test/orders.csv", delimiter: ",", rowsToSkip: 2, firstLineAsTitle: true,
+    fileName: "https://source.test/orders.csv", delimiter: ",", rowsToSkip: 2, firstLineAsTitle: true, unread: ["codePage"],
   })
   assert.equal(main.nodes[1].submodel.nodes[0].isExport, true)
   assert.equal(main.nodes[1].submodel.nodes[0].settings.fileName, "https://store.test/out.csv")
@@ -513,66 +517,72 @@ test("reads the fields and settable scalar properties of an engine without its o
 })
 
 // Without the function a report cannot tell a sum from a count, and a row-number condition looks like a broken one.
-// The getter names are the property names of the wizard records that client/lib reads (GroupFunctions, RowNumberer).
-test("says what each grouping measure computes and which filter condition is by row number", async () => {
+// Loginom 7.4.2 hands out every extension of a column as IBGExtension, which offers only QueryInterface; the function mask
+// is behind the extension's own interface, and an extension of another kind answers null.
+const measured = ({ proxy, interfaces }, kind, columns) => {
+  const items = (name, rows) => proxy(name, { get_Count: async () => rows.length, getItem: async (index) => proxy(`${name} ${index}`, rows[index]) })
+  const extension = (own, methods) => ({ QueryInterface: async (iid) => iid === interfaces[own] ? proxy(own, methods()) : null })
+  return { get_ColumnDefs: async () => items("columns", columns.map(([name, usageType, methods]) => ({
+    get_Name: async () => name, get_UsageType: async () => usageType,
+    get_Extensions: async () => items(`${name} extensions`, [extension("IBGOtherExtension", () => ({})), ...methods ? [extension(kind, methods)] : []]),
+  }))) }
+}
+const functionsOf = (node) => node.settings.columns.map(({ name, aggregation, ...column }) => [name, aggregation, column.groupFunctions ?? column.aggregationTypes])
+
+test("says what each measure of a grouping and of a cross table computes, and which one could not be read", async () => {
+  const mask = (getter, value) => () => ({ [getter]: async () => value })
+  const fixture = nativeFixture({ scan: (native) => {
+    const grouping = native.component(1, "GroupOrders", "Group orders", {
+      IBGGroupDataEngine: measured(native, "IBGGroupDataColumnDefExtension", [
+        ["city", 6, mask("get_GroupFunctions", 2)], ["sum", 7, mask("get_GroupFunctions", 1)], ["both", 7, mask("get_GroupFunctions", 2 | 256)],
+        ["none", 7, mask("get_GroupFunctions", 0)], ["newer", 7, mask("get_GroupFunctions", 1 << 14)], ["absent", 7],
+        ["refused", 7, () => ({ get_GroupFunctions: async () => { throw Error("Property unavailable") } })],
+      ]),
+    })
+    const cross = native.component(2, "CrossOrders", "Cross orders", {
+      IBGCrossTabEngine: measured(native, "IBGCrossTabColumnDefExtension", [
+        ["city", 3, mask("get_AggregationTypes", 1)], ["amount", 7, mask("get_AggregationTypes", 32 | 128)], ["absent", 7],
+      ]),
+    })
+    return [native.module(0, () => native.flow("main workflow", [grouping, cross]))]
+  } })
+
+  const [grouping, cross] = (await inspectStoredPackage(fixture.page, options())).modules[0].workflow.nodes
+
+  assert.deepEqual(functionsOf(grouping), [
+    ["city", undefined, undefined], ["sum", "sum", undefined], ["both", "count, unique_count", undefined],
+    ["none", "none", undefined], ["newer", "unread", 1 << 14], ["absent", "unread", undefined], ["refused", "unread", undefined],
+  ])
+  assert.deepEqual(functionsOf(cross), [["city", undefined, undefined], ["amount", "stddev, unique_count", undefined], ["absent", "unread", undefined]])
+})
+
+// The getter name is the property name of the wizard records that client/lib reads (RowNumberer).
+test("says which filter condition is by row number", async () => {
   const fixture = nativeFixture({ scan: ({ component, flow, module, proxy }) => {
     const items = (name, rows) => proxy(name, { get_Count: async () => rows.length, getItem: async (index) => proxy(`${name} ${index}`, rows[index]) })
-    const column = (name, usageType, mask) => ({
-      get_Name: async () => name, get_UsageType: async () => usageType, get_GroupFunctions: async () => mask,
-    })
-    const grouping = component(1, "GroupOrders", "Group orders", { IBGGroupDataEngine: {
-      get_ColumnDefs: async () => items("columns", [column("city", 6, 0), column("sum", 7, 1), column("both", 7, 2 | 8), column("unread", 7)]),
-    } })
     const condition = (name, byRow) => ({
       get_Name: async () => name, get_DisplayName: async () => name, get_RelationType: async () => 1, get_RowNumberer: async () => byRow,
     })
     const filter = component(2, "FilterOrders", "Filter orders", {
       IBGFilterDataEngine: { get_Filter: async () => items("filter", [condition("", 1), condition("total", 0)]) },
     })
-    return [module(0, () => flow("main workflow", [grouping, filter]))]
+    return [module(0, () => flow("main workflow", [filter]))]
   } })
 
-  const [grouping, filter] = (await inspectStoredPackage(fixture.page, options())).modules[0].workflow.nodes
+  const [filter] = (await inspectStoredPackage(fixture.page, options())).modules[0].workflow.nodes
 
-  assert.deepEqual(grouping.settings.columns.map(({ name, aggregation, groupFunctions }) => ({ name, aggregation, groupFunctions })), [
-    { name: "city", aggregation: undefined, groupFunctions: undefined },
-    { name: "sum", aggregation: "sum", groupFunctions: undefined },
-    { name: "both", aggregation: "count, max", groupFunctions: undefined },
-    { name: "unread", aggregation: undefined, groupFunctions: undefined },
-  ])
   assert.deepEqual(filter.settings.conditions, [
     { rowNumber: true, relationType: 1, relationLabel: "<=" },
     { name: "total", displayName: "total", relationType: 1, relationLabel: "<=" },
   ])
 })
 
-// A saved package keeps the mask in the column's extension (TBGGroupDataColumnDefExtension.GroupFunctions).
-test("finds the grouping function in the column extension and keeps an unreadable mask as it is", async () => {
-  const fixture = nativeFixture({ scan: ({ component, flow, module, proxy }) => {
-    const items = (name, rows) => proxy(name, { get_Count: async () => rows.length, getItem: async (index) => proxy(`${name} ${index}`, rows[index]) })
-    const column = (name, fields) => ({ get_Name: async () => name, get_UsageType: async () => 7, ...fields })
-    const extended = (mask) => ({ get_Extensions: async () => items("extensions", [
-      { get_Extension: async () => proxy("extension", { get_GroupFunctions: async () => mask }) },
-    ]) })
-    const grouping = component(1, "GroupOrders", "Group orders", { IBGGroupDataEngine: {
-      get_ColumnDefs: async () => items("columns", [column("amount", extended(2)), column("other", { get_GroupFunctions: async () => "gfSum" })]),
-    } })
-    return [module(0, () => flow("main workflow", [grouping]))]
-  } })
-
-  const [grouping] = (await inspectStoredPackage(fixture.page, options())).modules[0].workflow.nodes
-
-  assert.deepEqual(grouping.settings.columns.map(({ name, aggregation, groupFunctions }) => ({ name, aggregation, groupFunctions })), [
-    { name: "amount", aggregation: "count", groupFunctions: undefined },
-    { name: "other", aggregation: undefined, groupFunctions: "gfSum" },
-  ])
-})
-
-test("names every grouping function the agent can set", () => {
-  const measures = Object.values(GROUPING_FUNCTIONS).map(({ bit }) => ({ usageType: 7, groupFunctions: bit }))
-  const result = normalizePackageInspection(inspection([workflow({ nodes: [node(1, { settings: { columns: measures } })] })]))
-  assert.deepEqual(result.modules[0].workflow.nodes[0].settings.columns.map((column) => column.aggregation),
-    Object.keys(GROUPING_FUNCTIONS))
+test("names every function the agent can set in a grouping and in a cross table", () => {
+  for (const [key, functions] of [["groupFunctions", GROUPING_FUNCTIONS], ["aggregationTypes", CROSSTABLE_FUNCTIONS]]) {
+    const measures = Object.values(functions).map(({ bit }) => ({ usageType: 7, [key]: bit }))
+    const result = normalizePackageInspection(inspection([workflow({ nodes: [node(1, { settings: { columns: measures } })] })]))
+    assert.deepEqual(result.modules[0].workflow.nodes[0].settings.columns.map((column) => column.aggregation), Object.keys(functions))
+  }
 })
 
 // Live P2a (36 nodes) took 50-120 s at ~52 ms per native call and exceeded the product budget: the reader waited
