@@ -589,6 +589,14 @@ export async function createBridge(config, session, { browserTransport: managedB
           schemaResetDocument=undefined;
       }catch{ /* A lost reset reply must not expose old receipts. */ }
     }
+    // A Save refused before it began leaves nothing else in the journal, and the next one is refused for the same reason.
+    const recordSaveRefusal = async (args, reply) => {
+      let outcome;
+      try { outcome = JSON.parse(reply.content[0].text); } catch { outcome = {error:{message:String(reply?.content?.[0]?.text).slice(0,500)}}; }
+      if (outcome.status === 'SUCCEEDED') return;
+      await recordExecution({phase:'package_save_refused', operation_id:args?.operation_id ?? null, action_key:args?.action_key,
+        status:outcome.status, effect_possible:outcome.effect_possible, error:outcome.error}).catch(() => {});
+    };
     const executePackageSave = async (kind, path, operationId, signal) => {
       const response = await invokeCopyTool('dock_action_run', {
         operation_id:operationId, action_key:kind, parameters:{path, conflict_policy:'replace'},
@@ -2233,6 +2241,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           await stepRetry.finish(name,args,null,admitted?.step,signal);
           throw error;
         }
+        if(name==='dock_action_run')await recordSaveRefusal(args,reply);
         return stepRetry.finish(name,args,reply,admitted?.step,signal);
       },
       async resumeCheckedStep(args,continuation,extra){

@@ -271,13 +271,36 @@ test("without the person's standing permission nothing is saved and nothing is a
   expect(said.join()).not.toContain("черновик")
 })
 
-test("a refused autosave leaves the step as it was, is tried at the next one and is given up after three", async () => {
+test("a refused autosave leaves the step as it was and is tried at the next one; the same refusal three times waits for six more nodes", async () => {
   const app = await build({ save: () => refused })
   await app.open("new_draft")
-  const said = await app.nodes("n1", "n2", "n3", "n4", "n5", "n6", "n7")
+  const said = await app.nodes("n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10")
   expect(app.saves()).toHaveLength(3)
   expect(said[2]).toBe(said[0].replaceAll("n1", "n3"))
   expect(app.calls.some(({ name }) => name === "dock_operation_inspect")).toBe(false)
+  await app.nodes("n11")
+  expect(app.saves()).toHaveLength(4)
+})
+
+test("refusals for different reasons do not add up", async () => {
+  const other = { ...refused, error: { code: "CAPABILITY_ERROR", message: "Graph is blocked" } }
+  const app = await build({ save: (_, index) => (index % 2 ? other : refused) })
+  await app.open("new_draft")
+  await app.nodes("n1", "n2", ..."abcdef")
+  expect(app.saves()).toHaveLength(6)
+})
+
+test("a save refused in one scheme is tried again as soon as another scheme of the package is opened", async () => {
+  const app = await build({ save: ({ parameters }, index) => (index < 3 ? refused : saved(parameters.path)) })
+  await app.open("new_draft")
+  await app.nodes("n1", "n2", "n3", "n4", "n5")
+  expect(app.saves()).toHaveLength(3)
+  expect(told(await app.open("existing_workflow"))).toContain("Черновик сохранён автоматически")
+  expect(app.saves()).toHaveLength(4)
+  // Without a refusal the way through the schemes saves nothing by itself.
+  await app.nodes("n6", "n7", "n8")
+  await app.open("existing_workflow")
+  expect(app.saves()).toHaveLength(4)
 })
 
 test("an uncertain autosave is looked up once and never repeated", async () => {
@@ -349,7 +372,9 @@ test("a step that stops and a refused release name the last save and what came a
   const app = await build()
   await app.open("new_draft")
   await app.nodes("n1", "n2")
-  expect(await stopped(app, apply)).toBe("")
+  expect(await stopped(app, apply)).toBe(
+    "Этот сценарий ещё ни разу не сохранён. Изменено узлов: 2, без остановленного шага; они не сохранены. Если продолжить не удастся, скажи пользователю прямо, что пропадёт.",
+  )
   await app.nodes("n3", "n4", "n5")
   await app.execute("dock_node_wait", { operation_id: "block", reply: { action_key: "node.group" } })
   await app.execute("dock_node_wait", { operation_id: "gone", document_id: "doc-1", reply: { action_key: "node.delete", node: null } })
@@ -372,4 +397,32 @@ test("a lost connection names the last save too, a refusal before the start does
     expect(message).toContain(code)
     expect(message.includes("Последнее сохранение: /lab/Опоздания перевозчиков черновик.lgp")).toBe(says)
   }
+})
+
+test("a stop in a copy that was never saved since it was opened says so", async () => {
+  const stopped = (app: Awaited<ReturnType<typeof build>>) =>
+    app.execute("dock_node_wait", { operation_id: "stopped", reply: { status: "AMBIGUOUS", cleanup_complete: false } }).then(() => "", (error: Error) => told(error.message))
+  const app = await build({ save: () => refused })
+  await app.openCopy()
+  expect(await stopped(app)).toBe("")
+  await app.nodes(..."abcdefghi")
+  expect(await stopped(app)).toBe(
+    `С открытия рабочей копии ${copy} она ни разу не сохранена. Изменено узлов: 9, без остановленного шага; они не сохранены. Если продолжить не удастся, скажи пользователю прямо, что пропадёт.`,
+  )
+  const unsure = await build({ save: () => uncertain })
+  await unsure.openCopy()
+  await unsure.saveResult(copy).catch(() => undefined)
+  await unsure.nodes("a")
+  expect(await stopped(unsure)).toBe("")
+})
+
+test("a result saved as a separate file leaves the working copy under the autosave", async () => {
+  const result = "/lab/Итог.lgp"
+  const app = await build({ save: ({ parameters }) => parameters.path === result
+    ? { ...saved(result), output: { package_ref: { path: result, active_identity: copy }, saved_copy: { path: result, from: copy } } } : saved(parameters.path) })
+  await app.openCopy()
+  await app.nodes(..."abcdef")
+  expect(told(await app.saveResult(result, "fail"))).toBe("")
+  await app.nodes(..."ghijkl")
+  expect(app.saves().map(({ path }) => path)).toEqual([copy, result, copy])
 })

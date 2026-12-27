@@ -1250,6 +1250,9 @@ test('Desktop Save step distinguishes release pending, known preflight rejection
    assert.equal(refused._meta.loginomFields.step.outcome,'not_applied');
    assert.equal(refused._meta.loginomFields.step.retryAvailable,true);
    assert.equal(refused._meta.loginomFields.step.persistence,'step_unsaved');
+   const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trimEnd().split('\n').map(JSON.parse);
+   assert.deepEqual(journal.filter(event=>event.phase==='package_save_refused').map(({operation_id,status,error})=>[operation_id,status,error.code]),
+     [['refused-save','NOT_APPLIED','SAVED_PACKAGE_READ_CLEANUP_PENDING']]);
    f.savedReadReleased=true;
    f.savedReadRejected=true;
    const settled=await save('refused-read');

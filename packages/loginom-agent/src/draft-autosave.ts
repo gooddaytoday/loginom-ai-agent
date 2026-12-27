@@ -21,11 +21,14 @@ type Draft = {
   path?: string
   /** The nodes changed since the last save. */
   nodes: Set<string>
-  /** The last confirmed save of this work, by the product or by the agent. */
-  saved?: { path: string; at: Date; own: boolean }
+  /** The last confirmed save of this work, by the product or by the agent; null after one that may have been carried out. */
+  saved?: { path: string; at: Date; own: boolean } | null
   /** The model has read the full note. */
   told?: boolean
-  refusals: number
+  /** Why Loginom refused the last autosave, before doing anything, and how often in a row. */
+  refused?: { reason: string; times: number }
+  /** With how many changed nodes the refused autosave is tried again. */
+  due?: number
   /** The open package is the agent copy of the person's one, not a draft of ours. */
   copy: boolean
   /** Not ours to save: an original, a file that holds a result of the agent, or a save that nobody could confirm. */
@@ -64,8 +67,14 @@ const resultNote = (path: string) =>
   "Дальнейшие изменения не сохраняются, пока ты не сохранишь их по просьбе пользователя."
 
 /** What of the work is safe, for a step that Loginom did not finish: the model cannot know it and says that nothing is saved. */
-function stoppedNote({ saved, nodes }: Draft) {
-  if (!saved) return
+function stoppedNote({ saved, nodes, copy, path }: Draft) {
+  if (saved === null || !saved && !nodes.size) return
+  if (!saved)
+    return (
+      (copy ? `С открытия рабочей копии ${path} она ни разу не сохранена. ` : "Этот сценарий ещё ни разу не сохранён. ") +
+      `Изменено узлов: ${nodes.size}, без остановленного шага; они не сохранены. ` +
+      "Если продолжить не удастся, скажи пользователю прямо, что пропадёт."
+    )
   const at = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" }).format(saved.at)
   return (
     `Последнее сохранение: ${saved.path}, ${at}${saved.own ? ", автоматически" : ""}. После него ` +
@@ -93,7 +102,9 @@ export function draftAutosave(options: {
       let result = await ask("dock_action_run", { action_key: "package.save_checkpoint", operation_id, parameters })
       if (record(result.output).conflict === true && !draft.path) continue
       if (result.effect_possible === false && result.cleanup_complete === true && result.status !== "SUCCEEDED") {
-        draft.off = ++draft.refusals >= mostRefusals
+        const reason = JSON.stringify(result.error)
+        const times = draft.refused?.reason === reason ? draft.refused.times + 1 : 1
+        Object.assign(draft, { refused: { reason, times }, due: draft.nodes.size + (times < mostRefusals ? 1 : nextNodes) })
         return
       }
       if (result.status !== "SUCCEEDED") {
@@ -105,7 +116,7 @@ export function draftAutosave(options: {
         draft.off = true
         return `Автосохранение ${path} не подтверждено (operation_id ${operation_id}). Не повторяй его; продолжай со следующего шага.`
       }
-      Object.assign(draft, { path, refusals: 0, saved: { path, at: new Date(), own: true } })
+      Object.assign(draft, { path, refused: undefined, due: undefined, saved: { path, at: new Date(), own: true } })
       const said = savedNote(draft)
       draft.told = true
       draft.nodes.clear()
@@ -114,13 +125,24 @@ export function draftAutosave(options: {
     draft.off = true
   }
 
+  const saveWhenDue = async (draft: Draft, call: ToolContext, send: Send) => {
+    if (draft.off || draft.nodes.size < (draft.due ?? (draft.path ? nextNodes : firstNodes)) || call.signal.aborted) return
+    if (await options.allowed(call)) return save(draft, call, send)
+  }
+
   /** Follows a call and, when the build has grown enough, saves its draft. Returns what the model is told. Without a reply the call was lost. */
   return async (name: string, args: Record<string, unknown>, reply: typeof DockReply.Type | undefined, call: ToolContext, send: Send) => {
     const result = reply ? receipt(reply) : {}
     const draft = drafts.get(call.sessionID)
     if (name === "dock_prepare") {
       const workspace = record(result.workspace)
-      if (result.prepared !== true || draft?.document === workspace.document_id && args.intent === "existing_workflow") return
+      if (result.prepared !== true) return
+      if (draft && draft.document === workspace.document_id && args.intent === "existing_workflow") {
+        // What refused the save may have been the scheme that was open.
+        if (!draft.refused) return
+        Object.assign(draft, { refused: undefined, due: undefined })
+        return saveWhenDue(draft, call, send)
+      }
       const { persisted, read_only, ...ref } = record(workspace.package_ref)
       const path = text(ref.path)
       const folder = text(record(result.storage_directories).packages)
@@ -129,7 +151,7 @@ export function draftAutosave(options: {
       const own = path === undefined ? persisted !== true
         : (copy || draft?.path === path && !draft.off) && !(await options.agentSaved(call.sessionID, path).catch(() => true))
       drafts.set(call.sessionID, {
-        document: workspace.document_id, folder: folder ?? "", path, nodes: new Set(), refusals: 0, copy,
+        document: workspace.document_id, folder: folder ?? "", path, nodes: new Set(), copy,
         off: !folder || read_only === true || !own,
       })
       return
@@ -137,10 +159,12 @@ export function draftAutosave(options: {
     if (!draft) return
     if (name === "dock_action_run") {
       if (record(result.output).conflict === true || result.effect_possible === false && result.status !== "SUCCEEDED") return
+      // The result went to a file of its own; the copy that is open is still work in progress.
+      if (result.status === "SUCCEEDED" && record(result.output).saved_copy) return
       // A file the agent saved, or may have saved, holds a result. Another name for the draft would need this file saved
       // first or the open package renamed, so the rest of the work goes on without the autosave.
       const kept = !draft.off
-      Object.assign(draft, { off: true, saved: undefined })
+      Object.assign(draft, { off: true, saved: null })
       const { path, active_identity } = record(record(result.output).package_ref)
       if (result.status !== "SUCCEEDED" || typeof path !== "string") return
       Object.assign(draft, { path: active_identity, saved: { path, at: new Date(), own: false } })
@@ -153,8 +177,7 @@ export function draftAutosave(options: {
     // A deletion and an expanded submodel leave no node to name.
     if ((node.document_id ?? args.document_id) !== draft.document) return
     draft.nodes.add(String(node.node_id ?? args.operation_id))
-    if (draft.off || draft.nodes.size < (draft.path ? nextNodes : firstNodes) || call.signal.aborted) return
-    if (await options.allowed(call)) return save(draft, call, send)
+    return saveWhenDue(draft, call, send)
   }
 }
 

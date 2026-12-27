@@ -1073,10 +1073,16 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if(prefixes.length>1)throw new Error('Multiple native graph namespaces in the active container');
       const native=prefixes[0]??null,tids=graph.map(e=>e.getAttribute('data-tid')),tidSet=new Set(tids);
       const linkedVariables=tids.some(t=>t.startsWith(native+'Переменные_сценария|Output_Var-'));
+      const diagram=saveSnapshot&&globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram;
+      // The nodes of a submodel are linked to its two border nodes, which Loginom draws without captions.
+      const borders=diagram?.FIsSubmodel===true&&diagram.FmxGraph?.container===element
+        ?[diagram.GenericInputNode,diagram.GenericOutputNode].map(node=>node&&diagram.FmxGraph.view?.getState?.(node.FCell)?.shape?.node?.getAttribute('data-tid'))
+          .filter(t=>t?.startsWith(native)&&tids.includes(t)):[];
       const labels=[...new Set([
         ...tids.filter(t=>t.endsWith(';Label;Label')).map(t=>t.slice(native.length).replace(/;Label;Label$/,''))
           .filter(t=>t && t!=='Переменные_сценария'),
-        ...(linkedVariables && tids.includes(native+'Переменные_сценария')?['Переменные_сценария']:[])
+        ...(linkedVariables && tids.includes(native+'Переменные_сценария')?['Переменные_сценария']:[]),
+        ...borders.map(t=>t.slice(native.length))
       ])].sort();
       const portsByLabel=new Map(labels.map(label=>[label,[]])),links=[];
       const actionable=tids.filter(t=>{
@@ -1105,7 +1111,6 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           return t+' x'+items.length+' {'+items.slice(0,2).map(describe).join('; ')+'}';}).join(' | ')).slice(0,1600));
       }
       const nodeKeys=[];
-      const diagram=saveSnapshot&&globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram;
       if(diagram?.FmxGraph?.container===element&&Array.isArray(diagram.FNodes?.FCollection)){
         // Open can add or remove suffixes of rendered node TIDs. Keep the
         // cached label and GUID of each node we can bind to this graph's DOM.
@@ -1863,7 +1868,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         if(restReference&&(!nativeNodes?.length||nativeNodes.some(n=>typeof n[0]!=='string'||!n[0])||new Set(nativeNodes.map(n=>n[0])).size!==nativeNodes.length))throw Error('Saved REST graph native identities unavailable');
         return { path: typeof path === 'string' ? path : null, name: node.PackageName ?? null, read_only: node.ReadOnly === true,
           running: node.HasRunningNodes?.() === true,
-          rest_reference: restReference,...(nativeNodes?{native_nodes:nativeNodes}:{}) };
+          rest_reference: restReference,submodel:diagrams[0]?.FIsSubmodel===true,...(nativeNodes?{native_nodes:nativeNodes}:{}) };
       }
       node = node.ParentNode;
     }
@@ -2325,6 +2330,11 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         .map(item => item.workflow_ref.workflow_id);
       if (workflowIds.length) return saveCurrentCheckpoint(before, workflowIds);
     }
+    // Another name rebuilds the navigation of the open scheme, and a reopened package shows the root one.
+    if (before.package_identity.submodel)
+      throw new Error('A submodel is open: from here the package can only be saved in place, with package.save_checkpoint to its current path. '
+        + 'To give it another name or to reopen it, first leave the submodel with dock_prepare(intent:"existing_workflow", '
+        + 'graph_navigation:{direction:"leave"}). No save request was sent.');
     // Closing the package loses its calculated outputs: too much for a draft nobody asked for.
     const normalizeRest = task.autosave !== true && before.package_identity.rest_reference === true
       && ['packages.close','packages.open'].every(symbol => task.action.selector_symbols.includes(symbol));

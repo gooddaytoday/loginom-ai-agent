@@ -178,7 +178,7 @@ class Page extends EventEmitter {
         const nodeTid = (this.graphPrefix??this.prefix) + ';Graph;' + node.label;
         const box = { x: 300 + node.x * this.viewScale - this.graph.scrollLeft, y: 100 + node.y * this.viewScale - this.graph.scrollTop, width: 100 * this.viewScale, height: 60 * this.viewScale };
         result.push(this.element(nodeTid, { box, children: [this.element('', { tag: 'rect', box, attributes: { x: String(node.x * this.viewScale), y: String(node.y * this.viewScale) } })] }));
-        result.push(this.element(nodeTid + ';Label;Label', { box, label: node.label, visible: !(this.hideLabelWhileEditing && this.editor?.label === node.label) }));
+        result.push(this.element(nodeTid + ';Label;Label', { box, label: node.label, visible: !node.captionHidden && !(this.hideLabelWhileEditing && this.editor?.label === node.label) }));
         node.ports.forEach((port, index) => result.push(this.element(nodeTid + ';' + port, {
           kind: 'port', node: node.label, port,
           box: { x: box.x + (port.startsWith('Output') ? 100 : 0), y: box.y + 5 + index * 10, width: 8, height: 8 },
