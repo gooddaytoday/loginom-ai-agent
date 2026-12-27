@@ -1,6 +1,5 @@
 """Regression checks for the bundled package-linter (Python 3.9–3.11 and lxml)."""
 
-import io
 from pathlib import Path
 import struct
 import sys
@@ -12,6 +11,7 @@ from unittest import mock
 from xml.etree import ElementTree
 import zipfile
 from zipfile import ZipFile
+import zlib
 
 product = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(product / "skills/package-linter/scripts"))
@@ -105,53 +105,78 @@ class PackageLinterTest(unittest.TestCase):
             self.write_spoofed_zip(source, [("Unit_0/Unit.xml", xml)], compression=zipfile.ZIP_DEFLATED, spoof_file_size=100)
             tracemalloc.start()
             try:
-                with self.assertRaisesRegex(ValueError, "Cannot safely read package: Bad CRC-32"):
+                with self.assertRaisesRegex(ValueError, "ZIP member byte count mismatch"):
                     package_linter.inspect(source)
                 _, peak = tracemalloc.get_traced_memory()
             finally:
                 tracemalloc.stop()
             self.assertLess(peak, 4 * 1024 * 1024)
 
+    def test_rejects_truncated_deflate_stream_with_valid_xml_and_matching_crc(self):
+        prefix = b"<Unit><WorkFlow/></Unit>"
+        compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+        compressed = compressor.compress(prefix) + compressor.flush(zlib.Z_SYNC_FLUSH)
+        with TemporaryDirectory() as directory:
+            source = Path(directory).resolve() / "truncated-deflate.lgp"
+            self.write_raw_deflated_zip(source, "Unit_0/Unit.xml", compressed, len(prefix), zlib.crc32(prefix) & 0xffffffff)
+            with self.assertRaisesRegex(ValueError, "Truncated ZIP DEFLATE stream"):
+                package_linter.inspect(source)
+
+    def test_rejects_overlong_and_trailing_deflate_streams_with_valid_xml_prefix_and_matching_crc(self):
+        prefix = b"<Unit><WorkFlow/></Unit>"
+        crc = zlib.crc32(prefix) & 0xffffffff
+        with self.subTest(case="overlong"), TemporaryDirectory() as directory:
+            compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+            compressed = compressor.compress(prefix + b" " * 500) + compressor.flush()
+            source = Path(directory).resolve() / "overlong-deflate.lgp"
+            self.write_raw_deflated_zip(source, "Unit_0/Unit.xml", compressed, len(prefix), crc)
+            with self.assertRaisesRegex(ValueError, "ZIP member byte count mismatch"):
+                package_linter.inspect(source)
+
+        with self.subTest(case="trailing"), TemporaryDirectory() as directory:
+            compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+            compressed = compressor.compress(prefix) + compressor.flush() + b"\x00\x01\x02"
+            source = Path(directory).resolve() / "trailing-deflate.lgp"
+            self.write_raw_deflated_zip(source, "Unit_0/Unit.xml", compressed, len(prefix), crc)
+            with self.assertRaisesRegex(ValueError, "Trailing bytes after ZIP DEFLATE stream"):
+                package_linter.inspect(source)
+
     def test_read_zip_member_enforces_streaming_member_total_and_ratio_limits(self):
-        class CountingStream(io.BytesIO):
-            def __init__(self, data):
-                super().__init__(data)
-                self.bytes_read = 0
+        def deflate(data):
+            compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+            return compressor.compress(data) + compressor.flush()
 
-            def read(self, size=-1):
-                chunk = super().read(size)
-                self.bytes_read += len(chunk)
-                return chunk
+        def info(raw, file_size, crc=0):
+            return types.SimpleNamespace(
+                filename="Unit_0/Unit.xml",
+                compress_size=len(raw),
+                file_size=file_size,
+                CRC=crc,
+            )
 
-        class FakeArchive:
-            def __init__(self, stream):
-                self.stream = stream
-
-            def open(self, _item):
-                return self.stream
-
-        member_stream = CountingStream(b"x" * (200 * 1024))
+        member_payload = b"x" * (200 * 1024)
+        member_raw = deflate(member_payload)
         with mock.patch.object(package_linter, "MAX_MEMBER", 128 * 1024):
             with self.assertRaisesRegex(ValueError, "ZIP member byte limit exceeded"):
-                package_linter.read_zip_member(FakeArchive(member_stream), types.SimpleNamespace(compress_size=1024), 0)
-            self.assertLessEqual(member_stream.bytes_read, 128 * 1024 + 1)
+                package_linter.decompress_deflated(member_raw, info(member_raw, len(member_payload)), 0)
 
-        total_stream = CountingStream(b"x" * (150 * 1024))
+        total_payload = b"x" * (150 * 1024)
+        total_raw = deflate(total_payload)
         with mock.patch.multiple(package_linter, MAX_MEMBER=256 * 1024, MAX_TOTAL=300 * 1024):
             with self.assertRaisesRegex(ValueError, "ZIP expanded byte limit exceeded"):
-                package_linter.read_zip_member(FakeArchive(total_stream), types.SimpleNamespace(compress_size=1024), 200 * 1024)
-            self.assertLessEqual(total_stream.bytes_read, 100 * 1024 + 1)
+                package_linter.decompress_deflated(total_raw, info(total_raw, len(total_payload)), 200 * 1024)
 
-        ratio_stream = CountingStream(b"x" * (1200 * 1024))
+        ratio_payload = b"x" * (1200 * 1024)
+        ratio_raw = deflate(ratio_payload)
         with self.assertRaisesRegex(ValueError, "ZIP compression ratio limit exceeded"):
-            package_linter.read_zip_member(FakeArchive(ratio_stream), types.SimpleNamespace(compress_size=10), 0)
-        self.assertLessEqual(ratio_stream.bytes_read, 1024 * 1024 + 1)
+            package_linter.decompress_deflated(ratio_raw, info(ratio_raw, len(ratio_payload)), 0)
 
         boundary_payload = b"y" * (128 * 1024)
+        boundary_raw = deflate(boundary_payload)
         with mock.patch.multiple(package_linter, MAX_MEMBER=128 * 1024, MAX_TOTAL=256 * 1024):
-            data, total = package_linter.read_zip_member(
-                FakeArchive(CountingStream(boundary_payload)),
-                types.SimpleNamespace(compress_size=1024),
+            data, total = package_linter.decompress_deflated(
+                boundary_raw,
+                info(boundary_raw, len(boundary_payload), zlib.crc32(boundary_payload) & 0xffffffff),
                 128 * 1024,
             )
             self.assertEqual(data, boundary_payload)
@@ -169,6 +194,21 @@ class PackageLinterTest(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "ZIP compressed byte limit exceeded"):
                 package_linter.inspect(source)
+
+    @staticmethod
+    def write_raw_deflated_zip(source, name, compressed, file_size, crc):
+        encoded_name = name.encode("utf-8")
+        lfh = struct.pack(
+            "<4sHHHHHIIIHH",
+            b"PK\x03\x04", 20, 0, zipfile.ZIP_DEFLATED, 0, 0, crc, len(compressed), file_size, len(encoded_name), 0,
+        ) + encoded_name + compressed
+        cd_offset = len(lfh)
+        cdh = struct.pack(
+            "<4sHHHHHHIIIHHHHHII",
+            b"PK\x01\x02", 20, 20, 0, zipfile.ZIP_DEFLATED, 0, 0, crc, len(compressed), file_size, len(encoded_name), 0, 0, 0, 0, 0, 0,
+        ) + encoded_name
+        eocd = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(cdh), cd_offset, 0)
+        source.write_bytes(lfh + cdh + eocd)
 
     @staticmethod
     def write_spoofed_zip(source, entries, compression, spoof_file_size=None, spoof_compress_size=None):
