@@ -780,6 +780,20 @@ class RunCheckV2Tests(unittest.TestCase):
                         self.assertIn(field, result["detail"])
                         self.assertEqual(phases, [])
 
+    def test_warehouse_rejects_non_linux_before_model(self):
+        for platform in ("darwin", "win32"):
+            for case in ("imports-warehouse", "exports-warehouse"):
+                with self.subTest(platform=platform, case=case), tempfile.TemporaryDirectory() as directory:
+                    with patch.object(runner.sys, "platform", platform):
+                        instance, phases = self._run_warehouse_case(Path(directory), case)
+                    report = instance.out / "results.json"
+                    result = runner.read(report)["runs"][0]
+                    self.assertEqual(result["status"], "FAIL", result)
+                    self.assertEqual(result["failure_class"], "DW_LINUX_ONLY_REQUIRED")
+                    self.assertEqual(phases, [])
+                    self.assertNotIn("LOGINOM_DW_SECRET_STAND", instance.env)
+                    self.assertNotIn("test-secret-value", report.read_text())
+
     def test_warehouse_export_stops_before_reset_if_audit_shares_model_password(self):
         with tempfile.TemporaryDirectory() as directory:
             instance, phases = self._run_warehouse_case(Path(directory), "exports-warehouse", audit_shares_password=True)

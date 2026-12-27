@@ -347,6 +347,9 @@ def pair_login(config, source, expected_url=None):
 
 
 def require_dw_connection(login):
+    # macOS MDM policy loads independently of the isolated managed config directory.
+    if sys.platform != 'linux':
+        raise ValueError('DW_LINUX_ONLY_REQUIRED: warehouse secret isolation requires Linux')
     missing = [field for field in ('dw_connection_string', 'dw_user', 'dw_password')
                if not isinstance(login.get(field), str) or not login[field].strip() or '\0' in login[field]]
     if missing:
