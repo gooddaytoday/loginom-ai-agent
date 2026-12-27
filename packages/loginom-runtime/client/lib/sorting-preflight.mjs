@@ -2,6 +2,7 @@ import {managedJavascriptPreviewAdmission} from './javascript-output-preview.mjs
 import {makeJavascriptManagedSelectionReadCode,dispatchManagedJavascriptBody} from './javascript-managed-selection.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
 import {openNodeSchemaPreview,closeNodeSchemaPreview} from './grouping-preflight.mjs';
+import {showCutSource} from './node-graph-selection.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {resolveSortingParameters} from './sorting-parameters.mjs';
@@ -44,7 +45,8 @@ export async function preflightTabularSource(options,ctx,config,{required,resolv
  const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,preparedNodeContext:binding,
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
  const graph=s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent';
- let s=await channel.observe({condition:'upstream graph before '+label+' validation',readOutputs:true,ready:s=>graph(s)&&s.node_outputs?.verified===true});
+ const upstream=()=>channel.observe({condition:'upstream graph before '+label+' validation',readOutputs:true,ready:s=>graph(s)&&s.node_outputs?.verified===true});
+ let s=await showCutSource(channel,await upstream(),upstream);
  const ports=s.node_outputs.ports.filter(p=>p.index===input.output);
  if(ports.length!==1){
   const priorEffect=operation.nodeApply?.target_preflight_effect_possible===true;

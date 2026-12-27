@@ -975,10 +975,10 @@ for(const direction of ['input','output'])for(const cut of [false,true])test('of
 
 // Hunt run 05a: the values of the scenario variables open their port inside one browser call, past openPort. The view stood at
 // the other end of a long scenario, so the port lay 79 px left of the window and the step was refused without any effect.
-for(const fault of [null,'still hidden','effect','other refusal','covered in view'])test('a private step whose port is out of sight runs again after its node is shown: '+(fault??'shown'),async()=>{
+for(const fault of [null,'variables preview','still hidden','effect','other refusal','covered in view'])test('a private step whose port is out of sight runs again after its node is shown: '+(fault??'shown'),async()=>{
  const workflow_ref={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]};
  const node={document_id:'doc',workflow_id:'flow',node_id:'node'},steps=[],records=[];let revealed=false;
- const message=fault==='other refusal'?'Existing user variable type differs; no edits applied':'page.evaluate: Error: Port has no observed interaction point: {"port_tid":"body;Output_Var-4","port_box":[-79,152,6,9]}';
+ const message=fault==='other refusal'?'Existing user variable type differs; no edits applied':fault==='variables preview'?'page.evaluate: Error: Variable read target covered':'page.evaluate: Error: Port has no observed interaction point: {"port_tid":"body;Output_Var-4","port_box":[-79,152,6,9]}';
  const channel=createNodeProcedure({operation:{id:'values',deadline:100000,action:{action_key:'node.apply',revision:'1'}},preparedNodeContext:{document_id:'doc',workflow_ref,node},
   targetOrigin:'http://example.test',targetBuild:'7.4.2',now:()=>1,wait:async()=>{},record:async e=>{records.push(e.phase);return structuredClone(e);},
   wrapMutation:(code,r)=>({code,r}),execute:async code=>{
@@ -990,6 +990,10 @@ for(const fault of [null,'still hidden','effect','other refusal','covered in vie
    if(!revealed||fault==='still hidden')return reply('NOT_APPLIED',{effect_possible:fault==='effect',output:{verified:false},error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message}});
    return reply('SUCCEEDED',{effect_possible:true,output:{verified:true,node_context:node}});
   }});
+ if(fault==='variables preview'){
+  assert.equal((await channel.readBuiltinVariablesPreview({port_guid:'port'})).verified,true);
+  assert.deepEqual(steps,['user_runtime_read','reveal','user_runtime_read']);return;
+ }
  const run=channel.configureUserVariables([{name:'Month',type:'string',value:'2026-10'}],'done');
  if(fault)await assert.rejects(run,e=>e.receipt?.error?.message===message);else assert.equal((await run).verified,true);
  assert.deepEqual(steps,fault&&fault!=='still hidden'?['user_values']:['user_values','reveal','user_values']);

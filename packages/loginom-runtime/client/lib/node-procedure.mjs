@@ -294,7 +294,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     // Such a step opens its port inside one browser call, past openPort. Refused without any effect because the port is out
     // of sight, it runs once more after the node is shown.
     if(!shown&&result.status==='NOT_APPLIED'&&result.effect_possible===false&&operation.cleanupConfirmed
-      &&String(result.error?.message).includes('Port has no observed interaction point')){
+      &&/Port has no observed interaction point|Variable read target covered/.test(result.error?.message)){
       const graph=await channel.observe({condition:'prepared graph after a port out of sight',ready:s=>s.prepared_node_context?.surface==='graph'&&s.prepared_node_context.locked===false});
       if(isPreparedNodeCut(graph)){
         await channel.revealGraphNode({scroll:true});

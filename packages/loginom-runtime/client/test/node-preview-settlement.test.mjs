@@ -7,6 +7,7 @@ import {createActionRuntime,withBrowserReceipt} from '../lib/executor.mjs';
 import {NODE_RELEASE_BUDGET_MS} from '../lib/node-pending-release.mjs';
 import {createNodeProcedure,NodeReadinessTimeout} from '../lib/node-procedure.mjs';
 import {openOwnedNativePreview} from '../lib/collapse-native-output.mjs';
+import {preflightGroupingSource} from '../lib/grouping-preflight.mjs';
 
 function fixture(fault='none'){
  const workflow={workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]},
@@ -24,12 +25,16 @@ function fixture(fault='none'){
  // The hint of the port comes up over it after the selecting click and leaves by itself five seconds later.
  let hintFrom=Infinity,moved=false;
  const hinted=()=>time>=hintFrom&&(fault==='hint_stays'||time<hintFrom+5000);
+ // Run 08a: the source at the left of a long scheme whose view stands at its right end.
+ let shown=!fault.startsWith('away'),reveals=0;
+ const away={interaction:{state:'outside_viewport',point:null}};
  const loading=()=>busy>0||fault==='slow_loading'&&time<21000||fault==='late_settle'&&time<50000||['journal_deadline','schema_timeout'].includes(fault)&&!release||fault==='never_ready';
  const state=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,
   dom_epoch:{document:'document',revision:1},wizard:{status:'absent'},prepared_node_context:owner,scan:{complete:true},
   nodes:[{bounding_box:{x:100,y:100,width:50,height:50},node_id:'source',node_ref:{node_label:'Source',workflow_ref:workflow},ports:[{tid,ui_ref:'ui-port'}]}],
   ui:{elements:[{ref:'ui-graph',tid:'MF;TF-1;ModelForm;cmpDiagram'},
-   {ref:'ui-port',tid,kind:'port',allowed_actions:['click','press'],...(!fault.startsWith('hint')?{}:{interaction:hinted()
+   ...(fault.startsWith('away')?[{ref:'ui-body',tid:owner.tid,graph_node:{part:'body'},allowed_actions:['click'],...(shown?{interaction:{state:'point_observed',point:{x:400,y:300}}}:away)}]:[]),
+   {ref:'ui-port',tid,kind:'port',allowed_actions:['click','press'],...(shown?{}:away),...(!fault.startsWith('hint')?{}:{interaction:hinted()
     ?{state:'point_not_observed',point:null,covering:[{tag:'i',tid:null,anchor_tid:null,role:null}]}:{state:'point_observed',point:{x:1485.5,y:808.5}}})},
    ...(preview?[{ref:'ui-preview',tid:root},{ref:'ui-close',tid:root+';p.h;close',allowed_actions:['click'],...(fault.startsWith('twin')?{signature:{dialog_ref:fault==='twin_foreign'?'other':'ui-preview'}}:{})}]:[])],
    // With a second, hidden window of the same name in the page the name no longer identifies the dialog.
@@ -57,12 +62,25 @@ function fixture(fault='none'){
    return preview?{verified:true,settings_changed:false,node_id:fault==='foreign_preview'?'other':'source',
     port_guid:'output-guid',port:0,root_tid:root,fields:[{name:'SKU',type:'string',label:'SKU'}],inventory_complete:true}:{verified:false};
   }
+  if(code.includes('async function revealPreparedGraphNode')){
+   reveals++;shown=fault!=='away_stuck';
+   const id=operation.lastReceipt.id,r={status:shown?'SUCCEEDED':'FAILED',operation_id:id,action_key:'node.viewport.reveal.internal',action_revision:'1',phase:'node_viewport',
+    effect_possible:true,cleanup_complete:true,trace:[],output:{verified:shown,graph_unchanged:true,fully_visible:shown,settings_applied:false,node},
+    error:shown?null:{code:'NODE_VIEWPORT_NOT_REVEALED',message:'Prepared node viewport: node not revealed'}};
+   receipts.set(id,structuredClone(r));return r;
+  }
   const task=JSON.parse(code.match(/(\{"mode":.*"kind":"workspace-ui"\})/s)[1]);
   if(release&&fault==='deadline')time=10001;
   if(task.mode==='observe')return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,output:state()};
   actions.push(task.action);
   const r={status:'SUCCEEDED',operation_id:task.operation_id,action_key:'ui.act',action_revision:'1',phase:'applied',
    cleanup_complete:true,effect_possible:true,output:state(),trace:[],error:null};
+  if(!shown){
+   Object.assign(r,{status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,error:{code:'UI_REFERENCE_OBSCURED',message:'The observed control has no verified visible interaction point'},
+    trace:[{event:'ui_action_failed',at_ms:100,code:'UI_REFERENCE_OBSCURED'}]});
+   receipts.set(r.operation_id,structuredClone(r));return r;
+  }
+  if(task.action.key==='F3'&&fault==='away'){preview=true;receipts.set(r.operation_id,structuredClone(r));return r;}
   if(task.action.key==='F3'&&fault.startsWith('hint')&&hintFrom===Infinity)hintFrom=time;
   if(task.action.key==='F3'&&fault.startsWith('hint')&&hinted()){
    const error=fault!=='hint_at_once'&&!moved?{code:'UI_EPOCH_CHANGED',message:'The document changed since this observation'}
@@ -95,7 +113,7 @@ function fixture(fault='none'){
  },preflight:async()=>{},activateWorkflow:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
  verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow})};
  const drivers=createSortingNodeSupport(config).nodeApplyDriverFactory(options);
- return {operation,records,actions,options,config,binding,beginRelease:()=>{release=true;},clock:()=>time,previewReads:()=>previewReads,publicRuntime(){
+ return {operation,records,actions,options,config,binding,reveals:()=>reveals,beginRelease:()=>{release=true;},clock:()=>time,previewReads:()=>previewReads,publicRuntime(){
   return createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},now:()=>time,
    targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,execute:options.execute,onRecord:options.onRecord,
    nodeTargetAdapterFactory:()=>adapter,
@@ -196,4 +214,21 @@ test('an own preview window with a name that is not unique is closed by the rele
 test('an unnamed dialog without the Close button of the preview stays a blocker',async()=>{
  const f=fixture('twin_foreign');await assert.rejects(f.preflight(),/blocked by a mask or dialog/);
  assert.equal(f.actions.filter(a=>a.ref==='ui-close').length,0);
+});
+
+const nativeChannel=f=>createNodeProcedure({operation:f.operation,execute:f.options.execute,record:f.options.onRecord,now:f.options.now,...f.config,preparedNodeContext:f.binding,
+ wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...f.options.receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
+for(const [name,check] of [
+ ['sorting and every other table preflight',f=>f.preflight()],
+ ['grouping',f=>{f.operation.deadline=60000;f.operation.parameters.parameters={group_by:[{kind:'input_field',name:'SKU'}],measures:[{field:{kind:'input_field',name:'SKU'},function:'count',name:'Rows',label:'Rows'}]};return preflightGroupingSource(f.options,{deadline:60000},f.config);}],
+ ['exact output',f=>{f.operation.deadline=60000;return openOwnedNativePreview(nativeChannel(f),{node:f.binding.node});}],
+])test('a source out of the view is shown before its port is clicked: '+name,async()=>{
+ const f=fixture('away');await check(f);
+ assert.equal(f.reveals(),1);assert.deepEqual(f.actions.slice(0,2).map(a=>a.key??a.verb+' '+a.ref),['click ui-port','F3']);
+});
+test('a source that cannot be shown is refused before any effect and leaves nothing to release',async()=>{
+ const f=fixture('away_stuck'),runtime=f.publicRuntime();runtime.startNodeApply(f.request);
+ const job=await runtime.waitNodeApply('group',{timeoutMs:1000});
+ assert.equal(job.outcome.status,'NOT_APPLIED',JSON.stringify(job.outcome.error));assert.equal(job.outcome.effect_possible,false);assert.equal(job.outcome.cleanup_complete,true);
+ assert.match(job.outcome.error.message,/source node cannot be brought into view.*target\.position/s);assert.equal(f.actions.length,0);
 });

@@ -69,6 +69,19 @@ export async function showCutNode(channel,state,observe) {
   return observe();
 }
 
+// The source of a node that does not exist yet: a view left at the other end of a long scheme hides it. If it cannot be shown,
+// only the view has moved, so the refusal is settled and leaves nothing to inspect or release.
+export async function showCutSource(channel,state,observe) {
+  try {return await showCutNode(channel,state,observe);}
+  catch(error) {
+    if(error?.receipt?.action_key!=='node.viewport.reveal.internal'||error.receipt.cleanup_complete!==true)throw error;
+    const refusal=Error('The source node cannot be brought into view at the smallest scale. No node or link was created. '
+      +'Move the source closer to the other nodes (dock_node_apply on it with target.position), execute it, then repeat this request with a NEW operation_id.');
+    refusal.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+    throw refusal;
+  }
+}
+
 // The key goes to the port a click has just selected, so the pointer rests there. Loginom then shows the hint of the port,
 // and beside a node in the corner of the diagram there is no room for it: it covers the port itself. The refused gesture
 // pressed nothing and the hint leaves by itself, so wait for the port and press once more. Otherwise the refusal stands.
