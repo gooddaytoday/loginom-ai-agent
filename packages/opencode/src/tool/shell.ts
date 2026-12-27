@@ -25,6 +25,7 @@ import { BashArity } from "@/permission/arity"
 export { Parameters } from "./shell/prompt"
 
 const MAX_METADATA_LENGTH = 30_000
+const SHELL_SECRET_ENV = /^LOGINOM_(?:AI_AGENT_SERVER_(?:PASSWORD|USERNAME)$|(?:DW|REST|SOAP)_(?:SECRETS_DIR$|SECRET_))/
 const CWD = new Set(["cd", "chdir", "popd", "pushd", "push-location", "set-location"])
 const FILES = new Set([
   ...CWD,
@@ -308,6 +309,19 @@ function cmd(shell: string, command: string, cwd: string, env: NodeJS.ProcessEnv
     detached: process.platform !== "win32",
   })
 }
+
+function sanitizedEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  // Bun can expose proxy settings assigned after startup as non-enumerable properties.
+  const inherited = Object.fromEntries(Object.getOwnPropertyNames(process.env).map((key) => [key, process.env[key]]))
+  const env: NodeJS.ProcessEnv = { ...inherited, ...extra }
+  for (const key of Object.keys(env)) {
+    if (SHELL_SECRET_ENV.test(key.toUpperCase())) {
+      delete env[key]
+    }
+  }
+  return env
+}
+
 const parser = lazy(async () => {
   const { Parser } = await import("web-tree-sitter")
   const { default: treeWasm } = await import("web-tree-sitter/tree-sitter.wasm" as string, {
@@ -348,7 +362,7 @@ export const ShellTool = Tool.define(
 
     const cygpath = Effect.fn("ShellTool.cygpath")(function* (shell: string, text: string) {
       const lines = yield* spawner
-        .lines(ChildProcess.make(shell, ["-lc", 'cygpath -w -- "$1"', "_", text]))
+        .lines(ChildProcess.make(shell, ["-lc", 'cygpath -w -- "$1"', "_", text], { env: sanitizedEnv() }))
         .pipe(Effect.catch(() => Effect.succeed([] as string[])))
       const file = lines[0]?.trim()
       if (!file) return
@@ -419,18 +433,7 @@ export const ShellTool = Tool.define(
         { cwd, sessionID: ctx.sessionID, callID: ctx.callID },
         { env: {} },
       )
-      // Bun can expose proxy settings assigned after startup as non-enumerable properties.
-      const inherited = Object.fromEntries(
-        Object.getOwnPropertyNames(process.env).map((key) => [key, process.env[key]]),
-      )
-      const env: NodeJS.ProcessEnv = { ...inherited, ...extra.env }
-      for (const key of Object.keys(env)) {
-        const name = key.toUpperCase()
-        if (name === "LOGINOM_AI_AGENT_SERVER_PASSWORD" || name === "LOGINOM_AI_AGENT_SERVER_USERNAME") {
-          delete env[key]
-        }
-      }
-      return env
+      return sanitizedEnv(extra.env)
     })
 
     const run = Effect.fn("ShellTool.run")(function* (
