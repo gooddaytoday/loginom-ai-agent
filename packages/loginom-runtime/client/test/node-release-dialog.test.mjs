@@ -233,3 +233,36 @@ test('release never answers a message box that is not a plain Loginom error: '+f
 test('a lost reply after dismissing the Loginom error message stops the release',async()=>{
  const f=errorMessageFixture('lost-reply');await assert.rejects(f.run());assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-ok'}]);
 });
+
+// Hunt run 12d, 2026-12-27: the question of a Join stayed open over the scheme. Its settings were opened in the phase «finish», and
+// only the opening of an import or of a variables calculator was released.
+for(const [type,phase] of [['transform.join_data','finish'],['transform.calculator','open'],['transform.group_data','configure']])
+for(const fault of [null,'answered-late','refused-answer','foreign-node','foreign-dialog','other-question','busy','changed-path','foreign-control','unknown-receipt','foreign-receipt','unsettled','other-gesture','lost-reply'])
+test(type+' release answers No to the deactivation question of its own opening in the phase '+phase+': '+fault,async()=>{
+ const operation={id:'again',deadline:10000,action:{action_key:'node.apply',revision:'1'},nodeApply:{node,pending:{phase},request:{document_id:'doc',workflow_ref:workflow,target:{type}}}};
+ const f=stoppedImportOpen(operation,fault);
+ // The opening saw the question and the work was stopped before the answer, or the answer was refused before its gesture.
+ if(fault==='answered-late')Object.assign(f.receipt,{status:'SUCCEEDED',error:null});
+ if(fault==='refused-answer')Object.assign(f.receipt,{status:'NOT_APPLIED',effect_possible:false,phase:'preconditions',error:{code:'UI_EPOCH_CHANGED'},trace:[]});
+ if([null,'answered-late','refused-answer'].includes(fault)){
+  const proof=await f.run();assert.equal(proof.cleanup_complete,true);assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-cancel'}]);assert.equal(proof.node_context.surface,'graph');
+ }else{await assert.rejects(f.run());assert.equal(f.gestures.length,fault==='lost-reply'?1:0);}
+});
+for(const text of ['Узел "Условия клиента" не существует','Нет способа отобразить "Условия клиента.Настройка"','Конфигурация узла изменилась'])
+test('release closes the notice that Loginom shows instead of the settings: '+text,async()=>{
+ const operation={id:'again',deadline:10000,action:{action_key:'node.apply',revision:'1'},nodeApply:{node,pending:{phase:'finish'},request:{document_id:'doc',workflow_ref:workflow,target:{type:'transform.join_data'}}}};
+ const f=stoppedImportOpen(operation,null,{notice:text}),proof=await f.run();
+ assert.equal(proof.cleanup_complete,true);assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-ok'}]);
+});
+for(const [text,buttons] of [['Пакет Package1 был закрыт из диспетчера',{ok:'OK'}],['Конфигурация узла изменилась',{ok:'OK',cancel:'Отмена'}],['Сеанс потерян. Восстановить сессию?',{yes:'Восстановить',no:'Закрыть'}]])
+test('release leaves another message of the shared box and names it by its words: '+text,async()=>{
+ const operation={id:'again',deadline:10000,action:{action_key:'node.apply',revision:'1'},nodeApply:{node,pending:{phase:'finish'},request:{document_id:'doc',workflow_ref:workflow,target:{type:'transform.join_data'}}}};
+ const f=stoppedImportOpen(operation,null,{notice:text,buttons}),labels=Object.values(buttons);
+ await assert.rejects(f.run(),error=>{
+  for(const said of [error.message,error.userAction]){assert.ok(said.includes('«'+text+'»'),said);for(const label of labels)assert.ok(said.includes('«'+label+'»'),said);}
+  return true;
+ });
+ assert.deepEqual(f.gestures,[]);
+ const saved=f.events.find(e=>e.phase==='node_blocking_window_native');
+ assert.equal(saved.snapshot.windows[0].text,text);assert.deepEqual(saved.snapshot.windows[0].buttons,labels);
+});

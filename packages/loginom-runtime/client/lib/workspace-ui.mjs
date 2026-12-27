@@ -18,6 +18,18 @@ function readBlockingWindows({refs,origin,build}) {
   if(state?.document!==document)return {status:'document_changed'};
   const roots=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')];
   const short=v=>typeof v==='string'?v.slice(0,512):null;
+  const shown=e=>{const box=e.getBoundingClientRect();return box.width>0&&box.height>0&&getComputedStyle(e).visibility!=='hidden';};
+  const words=text=>(text??'').replace(/\s+/g,' ').trim();
+  // What a person sees in the window. Only a message box gives its text: other dialogs can list files or data.
+  const face=(root,component)=>{
+    const title=words([...root.querySelectorAll('[role="heading"],.x-title-text')].find(shown)?.textContent).slice(0,120);
+    const buttons=[...new Set([...root.querySelectorAll('[data-tid*=";tlb;"],.x-btn')].filter(shown).map(e=>words(e.textContent).slice(0,60)).filter(Boolean))].slice(0,6);
+    if(component?.xtype!=='messagebox')return {title,buttons};
+    let text=words(root.innerText??root.textContent);
+    if(title&&text.startsWith(title))text=text.slice(title.length).trim();
+    for(const label of [...buttons].reverse())if(text.endsWith(label))text=text.slice(0,-label.length).trim();
+    return {title,text:text.slice(0,400),buttons};
+  };
   return {status:'observed',viewport:{width:innerWidth,height:innerHeight,scroll_x:globalThis.scrollX??null,scroll_y:globalThis.scrollY??null,
     visual_offset_top:globalThis.visualViewport?.offsetTop??null,visual_offset_left:globalThis.visualViewport?.offsetLeft??null},
     windows:refs.map(ref=>{
@@ -26,7 +38,7 @@ function readBlockingWindows({refs,origin,build}) {
       const root=found[0],box=root.getBoundingClientRect(),style=getComputedStyle(root);
       const component=globalThis.Ext?.getCmp?.(root.id??root.getAttribute('id')),prep=globalThis.__loginomDockPreparationV1;
       return {ref,status:'observed',tid:short(root.getAttribute('data-tid')),id:short(root.id??root.getAttribute('id')),
-        class_name:short(root.getAttribute('class')),bounding_box:{x:box.x,y:box.y,width:box.width,height:box.height},
+        ...face(root,component),class_name:short(root.getAttribute('class')),bounding_box:{x:box.x,y:box.y,width:box.width,height:box.height},
         style:Object.fromEntries(['display','visibility','opacity','position','top','left','width','height','transform','zIndex'].map(k=>[k,short(style[k])])),
         native_owner:{class_name:short(component?.$className),xtype:short(component?.xtype),exact_dom:component?.el?.dom===root,
           hidden:typeof component?.hidden==='boolean'?component.hidden:null,
@@ -1146,7 +1158,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       // components to this graph GUID; verify that exact component still
       // belongs to the active workflow before retaining its overflow caption.
       const pending=component?._node?.data?.node;
-      if(wizard.status==='absent'&&['bg-vendor-icon-calcvariables','bg-vendor-icon-importtextfile','bg-vendor-icon-importexcelfile'].some(c=>icons[0].classList.contains(c))
+      // Any node can be cut off, the deeper its workflow the sooner: its crumb carries the icon of the same node on the scheme.
+      const drawn=(app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram?.FNodes?.FCollection??[]).filter(n=>n.FGuid===preparedNodeId);
+      if(wizard.status==='absent'&&drawn.length===1&&!!drawn[0].FIconCls&&icons[0].classList.contains(drawn[0].FIconCls)
         &&preparedPendingWizardNode?.tid===getTid(element)&&preparedPendingWizardNode.label===element.textContent.trim()
         &&app?.ModelNodeTreeNode&&pending instanceof app.ModelNodeTreeNode&&pending.FGuid===preparedNodeId
         &&component?.el?.dom===element&&node&&pending.ParentNode===node)return true;
@@ -5489,7 +5503,9 @@ function readRenderedInputMapping(observation) {
                   questionReads++;record('wizard_question_wait',{attempt:questionReads});
                   await page.waitForTimeout(Math.min(100,timeout()));timeout();continue;
                 }
-                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region');
+                const [window]=fresh.ui.dialogs.filter(d=>d.identity?.anchor_tid!=='toast');
+                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region'
+                  +(window?.text&&window.text!=='[outside selected root]'?'. Loginom shows: «'+window.text.slice(0,300)+'»':''));
               }
               return fresh;
             } catch(error) {

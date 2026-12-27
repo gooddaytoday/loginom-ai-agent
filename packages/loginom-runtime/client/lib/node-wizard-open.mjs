@@ -96,6 +96,18 @@ export function boundWizardDeactivationConfirmation(state,binding,requireControl
     &&e.allowed_actions?.includes('click')).length===1);
 }
 
+// What Loginom 7.4.2 says in the same shared box when it does not open the settings at all. It only informs, OK changes nothing.
+const notice=/^(?:Узел ".+" не существует|Нет способа отобразить ".+"|Конфигурация узла изменилась) OK$/;
+export function boundOpeningNotice(state,binding,requireControls=true) {
+ if(!binding?.release_opening||!wizardDeactivationDialogOwner(state,binding))return false;
+ const ui=state.ui,d=ui.dialogs[0],title='Loginom '+state.loginom_build;
+ if(d.title!==title||!d.text.startsWith(title+' ')||!notice.test(d.text.slice(title.length+1)))return false;
+ if(!requireControls)return true;
+ const buttons=ui.elements.filter(e=>/^msgbox(?:-\d+)?;tlb;/.test(e.tid??''));
+ return buttons.length===1&&/;tlb;ok$/.test(buttons[0].tid)&&buttons[0].label==='OK'&&buttons[0].signature?.dialog_ref===d.ref
+  &&buttons[0].allowed_actions?.includes('click')===true;
+}
+
 export async function openPreparedWizard(channel) {
  let s=await channel.observe({condition:'prepared graph available for settings',ready:s=>s.prepared_node_context?.verified===true
   &&s.prepared_node_context.surface==='graph'&&s.wizard?.status==='absent'&&s.ui.dialogs.length===0&&s.ui.masks.length===0});

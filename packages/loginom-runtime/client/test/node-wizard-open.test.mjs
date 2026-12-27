@@ -20,7 +20,10 @@ import {edges,graphEdgeFixture} from './support/graph-edge-fixture.mjs';
 const hiddenPendingSources=[
  {name:'variables calculator',icon:'calcvariables',label:'Params',wizard:'CalcVariablesWizard;btnAddExpr',stage:'variables_calculator'},
  {name:'text import',icon:'importtextfile',label:'Import',wizard:'ImportTextFilePreviewWizard;edtFileName',stage:'text_import_file'},
- {name:'excel import',icon:'importexcelfile',label:'Book',wizard:'ImportExcelFilePreviewWizard;edtFileName',stage:'excel_import_file'}];
+ {name:'excel import',icon:'importexcelfile',label:'Book',wizard:'ImportExcelFilePreviewWizard;edtFileName',stage:'excel_import_file'},
+ // Hunt run 12d, 2026-12-27: deep in a submodel the crumb of a Join was cut off too. Its question was taken for an unknown window.
+ {name:'join',icon:'joindata',label:'Terms',wizard:'JoinDataWizard;grdSourceColumns;tbl',stage:'join'},
+ {name:'calculator',icon:'calcdata',label:'Debt',wizard:'CalcDataWizard;btnAddExpr',stage:'calculator'}];
 for(const source of hiddenPendingSources)
 for(const fault of [null,'node','document','workflow','native','component','label','hidden','icon','question','button','duplicate','parent'])
 test(source.name+' hidden native pending breadcrumb uses the existing deactivation confirmation: '+fault,async()=>{
@@ -40,7 +43,7 @@ test(source.name+' hidden native pending breadcrumb uses the existing deactivati
  const initial=await page.observe(),settings=initial.ui.elements.find(e=>e.wizard_open),binding=wizardOpenBinding(initial),click=page.mouse.click;
  page.mouse.click=async(...args)=>{await click(...args);
   if(mode==='graph'){
-   mode='question';crumb=page.add('a',pending.tid,fault==='label'?'Other':source.label,undefined,panel);crumb.style.display='none';crumb.id='pending-source';if(fault==='hidden')crumb.attrs.hidden='';page.add('span',null,'',undefined,crumb).attrs.class='bg-vendor-icon-'+(fault==='icon'?'joindata':source.icon);
+   mode='question';crumb=page.add('a',pending.tid,fault==='label'?'Other':source.label,undefined,panel);crumb.style.display='none';crumb.id='pending-source';if(fault==='hidden')crumb.attrs.hidden='';page.add('span',null,'',undefined,crumb).attrs.class='bg-vendor-icon-'+(fault==='icon'?'sorting':source.icon);
    page.context.Ext={getCmp:id=>id===crumb.id&&fault!=='component'?{el:{dom:crumb},_node:{data:{node:native}}}:null};
    mask=page.add('div','MF;TF-1','Загрузка');mask.attrs.class='bg-mask-message';
    dialog=page.add('div',null,'',{x:400,y:200,width:500,height:260});dialog.attrs.class='x-window x-message-box';page.add('h1',null,'Loginom '+build,undefined,dialog).attrs.role='heading';
@@ -55,6 +58,7 @@ test(source.name+' hidden native pending breadcrumb uses the existing deactivati
  };
  const opened=await page.execute({mode:'act',operation_id:'begin',action:{verb:'begin_wizard',ref:settings.ref},snapshot:initial});
  assert.equal(opened.status,fault?'AMBIGUOUS':'SUCCEEDED',String(fault)+JSON.stringify({error:opened.error,pending:opened.output.wizard_pending_owner,navigation:opened.output.workflow_navigation}));assert.equal(page.events.filter(e=>e==='click').length,1);
+ if(fault==='question')assert.match(opened.error.message,/Loginom shows: «.*Удалить пакет\?/);
  if(!fault){
   const s=opened.output,yes=s.ui.elements.find(e=>e.tid==='msgbox;tlb;yes');assert.ok(yes.wizard_deactivation_confirmation);assert.ok(yes.allowed_actions.includes('confirm_wizard_deactivation'));s.node_wizard_confirmation=binding;
   const confirmed=await page.execute({mode:'act',operation_id:'confirm',action:{verb:'confirm_wizard_deactivation',ref:yes.ref},snapshot:s});

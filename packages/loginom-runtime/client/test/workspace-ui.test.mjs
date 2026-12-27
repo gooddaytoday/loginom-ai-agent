@@ -10100,6 +10100,19 @@ test('D70 blocking window diagnostics retain native visibility and geometry with
  assert.equal(page.events.filter(e=>e==='click').length,0);
 });
 
+test('a blocking message box gives its words and visible buttons, without the hidden ones',async()=>{
+ const page=new Page(),box=page.add('div',null,'',{x:500,y:300,width:400,height:140});box.attrs.class='x-window x-message-box';box.id='messagebox-1001';
+ page.context.innerWidth=1280;page.context.innerHeight=800;
+ page.add('div',null,'Loginom '+build,{x:510,y:305,width:200,height:20},box).attrs.class='x-title-text';
+ page.add('div',null,'Пакет  "Долги"\nбыл закрыт',{x:510,y:340,width:300,height:40},box);
+ for(const [name,label,width] of [['ok','OK',75],['yes','Удалить',0]])page.add('a','msgbox;tlb;'+name,label,{x:600,y:400,width,height:width?26:0},box);
+ box.innerText='Loginom '+build+'\nПакет  "Долги"\nбыл закрыт\nOK';
+ page.context.Ext={getCmp:id=>id===box.id?{el:{dom:box},$className:'Ext.window.MessageBox',xtype:'messagebox',hidden:false}:null};
+ const ref=(await page.observe()).ui.dialogs[0].ref,code=makeBlockingWindowDiagnosticCode({refs:[ref],origin,build});
+ const result=await vm.runInNewContext('('+code+')',{})({evaluate:async(fn,arg)=>{page.context.diagnosticArg=arg;return vm.runInContext('('+fn.toString()+')(diagnosticArg)',page.context);}});
+ const {title,text,buttons}=clone(result.windows[0]);assert.deepEqual({title,text,buttons},{title:'Loginom '+build,text:'Пакет "Долги" был закрыт',buttons:['OK']});
+});
+
 // LAB-454 nav-preflight:2332-2342: Join input0 Close keeps nine exact
 // native breadcrumbs, but Scenario, node and input ancestry all overflow.
 test('D2 Join long native ancestry keeps typed Close for both input roles',async()=>{

@@ -1,6 +1,6 @@
 import {closePreparedWizard,wizardCloseBinding} from './node-wizard-close.mjs';
 import {returnFromNodeViews} from './node-output-procedure.mjs';
-import {boundWizardDeactivationConfirmation} from './node-wizard-open.mjs';
+import {boundWizardDeactivationConfirmation,boundOpeningNotice} from './node-wizard-open.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
 
 const requireValue=(value,message)=>{if(!value)throw new Error(message);};
@@ -96,29 +96,35 @@ export function unionWizardOpeningRefusal(operation,receipt){
 function deactivationOpeningBinding(operation,r){
  const state=operation.nodeApply,ref=operation.lastReceipt,n=r?.output?.prepared_node_context;
  const gestures=r?.trace?.filter(e=>e.event==='ui_gesture_applied')??[];
- if(operation.transportUncertain||state?.pending?.phase!=='open'||!['imports.text','imports.excel','variables.calculator'].includes(state.request.target?.type)
-  ||r?.action_key!=='ui.act'||ref?.action_key!=='ui.act'||typeof ref.operation_id!=='string'||r.operation_id!==ref.operation_id
+ // The settings of any node are opened in several phases, and the work can stop before the question is answered.
+ const opened=gestures.length===1&&gestures[0].verb==='begin_wizard'&&r.effect_possible===true
+  &&(r.status==='AMBIGUOUS'&&r.error?.code==='WIZARD_CONTEXT_CHANGED'||r.status==='SUCCEEDED')
+  &&r.trace.filter(e=>e.event==='ui_preconditions_verified'&&e.verb==='begin_wizard').length===1;
+ const refusedAnswer=r?.status==='NOT_APPLIED'&&r.effect_possible===false&&Array.isArray(r.trace)&&!r.trace.some(e=>e.event==='ui_gesture_applied');
+ if(operation.transportUncertain||!state?.pending||!opened&&!refusedAnswer||r?.action_key!=='ui.act'||ref?.action_key!=='ui.act'||typeof ref.operation_id!=='string'||r.operation_id!==ref.operation_id
   ||r.operation_id!==ref.id||!r.operation_id.startsWith(operation.id+':n')
-  ||r.status!=='AMBIGUOUS'||r.effect_possible!==true||r.cleanup_complete!==true||r.error?.code!=='WIZARD_CONTEXT_CHANGED'
-  ||gestures.length!==1||gestures[0].verb!=='begin_wizard'
-  ||r.trace.filter(e=>e.event==='ui_preconditions_verified'&&e.verb==='begin_wizard').length!==1
-  ||!sameNode(n,state.node)||n.surface!=='graph'||n.locked!==false||typeof n.tid!=='string'
-  ||typeof n.pending_wizard_node?.tid!=='string'||!n.pending_wizard_node.label)return null;
- const s=r.output,path=s.workflow_navigation?.path;
+  ||r.cleanup_complete!==true
+  ||!sameNode(n,state.node)||n.surface!=='graph'||n.locked!==false||typeof n.tid!=='string')return null;
+ const s=r.output,path=s.workflow_navigation?.path,crumb=n.pending_wizard_node;
  if(s.authenticated!==true||s.workflow_navigation?.status!=='observed'||!path?.length
   ||!same(path,state.request.workflow_ref.navigation_path)
-  ||!(same(s.workflow_navigation.current_path,[...path,n.pending_wizard_node])||same(s.workflow_navigation.current_path,path))
-  ||!n.pending_wizard_node.tid.startsWith(path.at(-1).tid+'>')
+  ||!(crumb&&same(s.workflow_navigation.current_path,[...path,crumb])||same(s.workflow_navigation.current_path,path))
   ||typeof s.dom_epoch?.document!=='string'||typeof s.active_tab_ref!=='string'||s.ui?.dialogs?.length!==1)return null;
  const binding={kind:'deactivation',release_opening:{node:n,workflow_ref:s.workflow_ref,document:s.dom_epoch.document,
   origin:s.origin,build:s.loginom_build,active_tab_ref:s.active_tab_ref,package_identity:s.package_identity,
   navigation:s.workflow_navigation,dialog:s.ui.dialogs[0],native_pending_overflow:true}};
- return boundWizardDeactivationConfirmation(s,binding)?structuredClone(binding):null;
+ const asked=typeof crumb?.tid==='string'&&!!crumb.label&&crumb.tid.startsWith(path.at(-1).tid+'>')&&boundWizardDeactivationConfirmation(s,binding);
+ return asked||boundOpeningNotice(s,binding)?structuredClone(binding):null;
 }
 
 export function variablesCalculatorDeactivationRefusal(operation,receipt){
  return operation.nodeApply?.request?.target?.type==='variables.calculator'&&!!deactivationOpeningBinding(operation,receipt);
 }
+
+// The words of the window that blocks the release, when they were read; otherwise the general advice.
+const askAboutWindow=(error,otherwise)=>error.windowWords
+ ?'Loginom shows '+error.windowWords+'. Tell the user these words, ask them to answer this window in Loginom themselves with the answer that changes nothing and to return to this scenario graph.'+retry
+ :otherwise;
 
 export class NodeReleaseBlocked extends Error {
  constructor(message,userAction) {super(message);this.userAction=userAction;}
@@ -334,9 +340,9 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  const observeSurface=()=>channel.observe({condition:'stopped node release surface',releaseWizard:true,
   ...(openingConfirmation??ownQuestion?{wizardConfirmation:openingConfirmation??ownQuestion}:{}),...(settleWizard?{settleWizard}:{}),
   ready:s=>['absent','observed'].includes(s.wizard?.status)}).catch(error=>{
-   const message='The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300);
+   const message='The Loginom workspace could not be observed for release: '+String(error.message).slice(0,700);
    throw inputRelease?.opening.surface==='wizard'?inputWizardBlocked(message):new NodeReleaseBlocked(message,
-    'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
+    askAboutWindow(error,'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry));});
  // Loginom 7.4.2 shows a refused Calculator variable mapping in a wizard that the
  // generic observer neither stages nor owns; only its opening receipt binds it.
  // Close it through the mapping's own Close/confirm sequence, or accept that the
@@ -347,8 +353,8 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   const mappings=requestedVariableMappings(state),icon=NODE_TYPES[state.request.target?.type]?.icon_class;
   const draft=await channel.observe({condition:'refused variable mapping surface',
    ready:s=>['absent','observed'].includes(s.wizard?.status)}).catch(error=>{
-    throw new NodeReleaseBlocked('The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300),
-     'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
+    throw new NodeReleaseBlocked('The Loginom workspace could not be observed for release: '+String(error.message).slice(0,700),
+     askAboutWindow(error,'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry));});
   if(draft.wizard.status==='observed'){
    requireValue(mappings.length===1&&icon&&sameNode(draft.prepared_node_context,node)&&draft.prepared_node_context.surface==='wizard'
     &&draft.prepared_node_context.input_port?.node_icon_class===icon
@@ -372,9 +378,10 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  if(beforeSettlement)requireValue(same(beforeSettlement,await readReleaseGraph(operation,node,settleWizard.deadline,now)),
   'The graph changed while the original wizard gesture settled; no cleanup was authorized');
  if(openingConfirmation){
+  // No to the question, OK to a notice: neither changes anything.
   await channel.perform({condition:'cancel only the stopped opening deactivation question',initialObservation:current,
-   ready:s=>boundWizardDeactivationConfirmation(s,openingConfirmation),identity:()=>openingConfirmation,
-   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>/^msgbox(?:-\d+)?;tlb;cancel$/.test(e.tid??'')&&e.signature?.dialog_ref===s.ui.dialogs[0].ref).ref})});
+   ready:s=>boundWizardDeactivationConfirmation(s,openingConfirmation)||boundOpeningNotice(s,openingConfirmation),identity:()=>openingConfirmation,
+   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>(boundOpeningNotice(s,openingConfirmation)?/^msgbox(?:-\d+)?;tlb;ok$/:/^msgbox(?:-\d+)?;tlb;cancel$/).test(e.tid??'')&&e.signature?.dialog_ref===s.ui.dialogs[0].ref).ref})});
  }
  if(draftReceipt)requireValue(current.ui?.dialogs?.length===0&&current.ui?.masks?.length===0,
   'The stopped draft has a blocking dialog or mask');
@@ -489,8 +496,8 @@ async function verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup
  let first;
  try{first=await channel.observe({condition:'released node rests on its unlocked graph',quietGraph:true,ready:quiet});}
  catch(error){
-  throw new NodeReleaseBlocked('The node is not on a quiet unlocked graph: '+String(error.message).slice(0,300),
-   'Ask the user to dismiss any open port context menu. Warn them that unsaved wizard settings will be lost if they use Cancel to close an open Loginom dialog or wizard, then ask them to return to this scenario graph without saving.'+retry);
+  throw new NodeReleaseBlocked('The node is not on a quiet unlocked graph: '+String(error.message).slice(0,700),
+   askAboutWindow(error,'Ask the user to dismiss any open port context menu. Warn them that unsaved wizard settings will be lost if they use Cancel to close an open Loginom dialog or wizard, then ask them to return to this scenario graph without saving.'+retry));
  }
  const graph=await readReleaseGraph(operation,node,deadline,now);
  const second=await channel.observe({condition:'released node graph remains quiet',quietGraph:true,ready:quiet});

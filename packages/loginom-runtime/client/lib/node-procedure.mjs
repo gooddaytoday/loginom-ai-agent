@@ -66,9 +66,12 @@ import {makeNodeVariableOutputCode,makeBuiltinVariablesPreviewCode,makeNodePortO
 import {makeExcelSourceReadCode} from './imports-excel-procedure.mjs';
 import {makeNodeTableContextCode} from './node-table-context.mjs';
 import {boundWizardCloseConfirmation,wizardCloseDialogOwner,wizardCloseBinding,boundInputMappingConflict,boundNativeError} from './node-wizard-close.mjs';
-import {boundWizardDeactivationConfirmation,wizardDeactivationDialogOwner} from './node-wizard-open.mjs';
+import {boundWizardDeactivationConfirmation,wizardDeactivationDialogOwner,boundOpeningNotice} from './node-wizard-open.mjs';
 import {isUnchangedTransformExecution} from './node-read-contract.mjs';
-const boundWizardConfirmation=(...args)=>boundWizardCloseConfirmation(...args)||boundWizardDeactivationConfirmation(...args)||boundInputMappingConflict(...args)||boundNativeError(...args);
+const boundWizardConfirmation=(...args)=>boundWizardCloseConfirmation(...args)||boundWizardDeactivationConfirmation(...args)||boundInputMappingConflict(...args)||boundNativeError(...args)||boundOpeningNotice(...args);
+// A person finds the window by what is written in it.
+const windowWords=snapshot=>(snapshot?.windows??[]).filter(w=>w.status==='observed'&&(w.text||w.title)).map(w=>'«'+(w.text||w.title).slice(0,200)+'»'
+  +(w.buttons?.length?' with the buttons '+w.buttons.map(b=>'«'+b+'»').join(', '):'')).join('; ');
 const wizardConfirmationOwner=(...args)=>wizardCloseDialogOwner(...args)||wizardDeactivationDialogOwner(...args);
 
 export class NodeReadinessTimeout extends Error {
@@ -930,11 +933,12 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           // a usable snapshot or authorize a gesture.
           await entry('node_observation_context_refused', {step, sample, internal_operation_id:id,
             condition, reason:error.message, outcome:structuredClone(result)});
-          const dialogs=result.output.ui?.dialogs;
+          const dialogs=result.output.ui?.dialogs;let words='';
           if(error.message==='Node procedure is blocked by a mask or dialog'&&dialogs?.length
               &&!signal?.aborted&&observationNow()+MIN_OBSERVATION_READ_MS<deadline) {
             try {
               const snapshot=await read(makeBlockingWindowDiagnosticCode({refs:dialogs.map(d=>d.ref),origin:targetOrigin,build:targetBuild}),{timeout:readTimeout()});
+              words=windowWords(snapshot);
               await entry('node_blocking_window_native',{step,sample,internal_operation_id:id,condition,snapshot});
             } catch {
               await entry('node_blocking_window_native_unavailable',{step,sample,internal_operation_id:id,condition}).catch(()=>{});
@@ -955,6 +959,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
                 condition,dialog_ref:blocker.ref,reason:String(inspectionError?.message??inspectionError)}).catch(()=>{});
             }
           }
+          if(words){error.windowWords=words;error.message+='. Loginom shows '+words;}
           throw error;
         }
         // Reporting a failure without toast ownership grants no UI action, including dismiss.
@@ -1386,7 +1391,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         throw error;
       }
       const mappingConflict=snapshotWizardConfirmation&&boundInputMappingConflict(snapshot,snapshotWizardConfirmation);
-      const nativeError=snapshotWizardConfirmation&&boundNativeError(snapshot,snapshotWizardConfirmation);
+      const nativeError=snapshotWizardConfirmation&&(boundNativeError(snapshot,snapshotWizardConfirmation)||boundOpeningNotice(snapshot,snapshotWizardConfirmation));
       const cancelOpening=snapshotWizardConfirmation?.release_opening;
       if(snapshotWizardConfirmation && (action.verb!==(mappingConflict||nativeError||cancelOpening?'click':snapshotWizardConfirmation.kind==='close'?'confirm_wizard_close':'confirm_wizard_deactivation')
         || !(snapshotWizardConfirmation.kind==='close'&&!mappingConflict&&!nativeError
