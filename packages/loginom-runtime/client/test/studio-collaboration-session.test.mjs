@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
@@ -187,8 +188,19 @@ test('timer cancel restores initial settings and invalid periods produce no gest
     assert.equal(result.error.code, 'AUTOSAVE_INVALID_PERIOD');
   }
   const operation = findStudioOp(autosave);
+  assert.match(operation.tool.inputSchema.properties.period_minutes.description ?? '', /AUTOSAVE_INVALID_PERIOD/);
+  assert.match(operation.tool.inputSchema.properties.period_minutes.description ?? '', /REQUEST_REJECTED/);
+  const runtime = createActionRuntime({
+    ...f.workspaceContext,
+    pinned: {actions: new Map(), selectors: new Map()},
+    execute: () => assert.fail('schema rejection must happen before browser work'),
+  });
   for (const period_minutes of [1.5, '2', null]) {
     const request = {document_id: 'doc-1', workflow_id: 'wf-1', operation_id: 'attempt', command: 'configure', enabled: true, period_minutes};
+    const rejected = await runtime.runStudioOp(operation, request).catch(error => runtime.requestFailure(error));
+    assert.equal(rejected.status, 'FAILED');
+    assert.equal(rejected.effect_possible, false);
+    assert.equal(rejected.error.code, 'REQUEST_REJECTED');
     assert.throws(() => validateActionParameters(operation.tool.inputSchema, request), /expected integer/);
     const prepared = operation.prepare(request, f.workspaceContext);
     const task = {...prepared.browserTask, operationId: request.operation_id, deadline: Date.now() + 1800};

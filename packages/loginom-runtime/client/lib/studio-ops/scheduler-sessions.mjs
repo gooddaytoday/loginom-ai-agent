@@ -56,7 +56,7 @@ const extra = {
       'omit on return, panel_state, show_details, hide_details, and all other commands.'},
   job_guid: {...guid, description: 'Job GUID for a row command. For stop_session, one owned jobs address can supply it instead.'},
   entry_guid: guid, session_id: integer(-1, Number.MAX_SAFE_INTEGER),
-  property: {oneOf: [{type: 'string', enum: [...Object.keys(columns.active), ...Object.keys(columns.log)]}, {const: null}]},
+  property: {anyOf: [{type: 'string', enum: [...Object.keys(columns.active), ...Object.keys(columns.log)]}, {type: 'null'}]},
   direction: {enum: ['ASC', 'DESC']}, source: {enum: ['active', 'log']},
   max_pages: integer(1, 20),
   limit: {...integer(1, 500),

@@ -1665,6 +1665,28 @@ export function schema(model: Provider.Model, schema: JSONSchema7): JSONSchema7 
       ].some((key) => key in node)
     }
 
+    const normalizeGeminiConst = (node: Record<string, any>) => {
+      if (!("const" in node)) return
+      const literal = node.const
+      delete node.const
+      if (literal === null) {
+        node.type = "null"
+        return
+      }
+      if (typeof literal === "string") {
+        node.type = "string"
+        node.enum = [literal]
+        return
+      }
+      if (typeof literal === "boolean") {
+        node.type = "boolean"
+        return
+      }
+      if (typeof literal === "number") {
+        node.type = Number.isInteger(literal) ? "integer" : "number"
+      }
+    }
+
     const sanitizeGemini = (obj: any): any => {
       if (obj === null || typeof obj !== "object") {
         return obj
@@ -1683,20 +1705,39 @@ export function schema(model: Provider.Model, schema: JSONSchema7): JSONSchema7 
         result[key] = value
       }
 
+      normalizeGeminiConst(result)
+
       if (Array.isArray(result.enum)) {
-        const hasNull = result.enum.some((v: unknown) => v === null)
+        const typeHasNull = Array.isArray(result.type) && result.type.includes("null")
+        const hasNull = result.enum.some((v: unknown) => v === null) || typeHasNull
         const nonNull = result.enum.filter((v: unknown) => v !== null)
         if (hasNull) result.nullable = true
         if (nonNull.length > 0) {
           result.enum = nonNull.map((v: unknown) => String(v))
-          if (result.type === "integer" || result.type === "number" || result.type === undefined) {
+          if (
+            result.type === "integer" ||
+            result.type === "number" ||
+            result.type === undefined ||
+            Array.isArray(result.type)
+          ) {
             result.type = "string"
           }
         }
         if (nonNull.length === 0) {
           delete result.enum
-          if (hasNull && result.type === undefined) result.type = "null"
+          if (hasNull && (result.type === undefined || Array.isArray(result.type))) result.type = "null"
         }
+      }
+
+      if (
+        Array.isArray(result.oneOf) &&
+        result.oneOf.some(
+          (branch: unknown) =>
+            isPlainObject(branch) && branch.type === "null" && !("enum" in branch) && !("properties" in branch),
+        )
+      ) {
+        result.anyOf = result.oneOf
+        delete result.oneOf
       }
 
       // Gemini requires a single `type`, not a JSON Schema type array such as

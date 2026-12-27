@@ -310,4 +310,46 @@ describe("toolContributor", () => {
       expect(serialized).not.toContain("host_context_token")
     }
   })
+
+  test.each([
+    { name: "anthropic", model: { api: { id: "claude-sonnet-4-5", npm: "@ai-sdk/anthropic" }, providerID: "anthropic", capabilities: { input: { image: false } } } },
+    { name: "generic", model: { api: { id: "m" }, providerID: "test", capabilities: { input: { image: false } } } },
+    { name: "openai", model: { api: { id: "gpt-4.1", npm: "@ai-sdk/openai" }, providerID: "openai", capabilities: { input: { image: false } } } },
+    { name: "gemini", model: { api: { id: "gemini-2.5-pro", npm: "@ai-sdk/google" }, providerID: "google", capabilities: { input: { image: false } } } },
+  ])("preserves properties: {} on dockBootstrapTools and plain object stubs without properties ($name)", async ({ model }) => {
+    const stubs: ListToolsResult["tools"] = [
+      ...dockBootstrapTools(true),
+      { name: "dock_bare_object", description: "bare object", inputSchema: { type: "object" } },
+    ]
+    const tools: Record<string, AITool> = {}
+    await Effect.runPromise(
+      toolContributor.contribute({
+        tools,
+        loginom: {
+          generation: 1,
+          async tools() {
+            return { tools: stubs }
+          },
+          async call() {
+            return { content: [] }
+          },
+        },
+        model: model as Provider.Model,
+        history: [],
+        task: { sessionID, taskMessageID, profile: "loginom-automation" },
+        profile: "loginom-automation",
+        plugin: { trigger: () => Effect.void },
+        run: { promise: Effect.runPromise },
+        truncate: { output: (content: string) => Effect.succeed({ content, truncated: false }) },
+        context: () => ({ sessionID, messageID: taskMessageID, callID: "x", ask: () => Effect.void }),
+        processor: { message: { id: taskMessageID } },
+      } as unknown as ContributeInput),
+    )
+    for (const stub of stubs) {
+      const lowered = (tools[`loginom_${stub.name}`].inputSchema as unknown as { jsonSchema: Record<string, unknown> })
+        .jsonSchema
+      expect(lowered.type).toBe("object")
+      expect(lowered.properties).toEqual({})
+    }
+  })
 })

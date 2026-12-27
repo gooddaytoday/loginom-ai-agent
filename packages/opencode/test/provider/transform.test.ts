@@ -1928,6 +1928,29 @@ describe("ProviderTransform.schema - gemini enum normalization", () => {
     })
   })
 
+  test("normalizes enum combined with nullable type arrays without emitting anyOf", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        code: { type: ["integer", "null"], enum: [1, 2, null] },
+        label: { type: ["string", "null"], enum: ["a", "b"] },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.code).toEqual({
+      type: "string",
+      enum: ["1", "2"],
+      nullable: true,
+    })
+    expect(result.properties.label).toEqual({
+      type: "string",
+      enum: ["a", "b"],
+      nullable: true,
+    })
+  })
+
   test("keeps the four P1-1 studio-ops round-trip compatible with validateActionParameters on Gemini and OpenAI", async () => {
     const { findStudioOp } = await import("../../../loginom-runtime/client/lib/studio-ops/registry.mjs")
     const { validateActionParameters } = await import("../../../loginom-runtime/client/lib/action-catalog.mjs")

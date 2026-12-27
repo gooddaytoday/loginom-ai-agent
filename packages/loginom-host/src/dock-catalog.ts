@@ -39,6 +39,6 @@ export function dockBootstrapTools(browserRecovery: boolean) {
   return names.map((name) => ({
     name,
     description: DOCK_BOOTSTRAP_DESCRIPTION,
-    inputSchema: { type: "object" as const },
+    inputSchema: { type: "object" as const, properties: {} },
   }))
 }

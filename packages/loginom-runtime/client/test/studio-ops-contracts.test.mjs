@@ -107,6 +107,14 @@ test('all STUDIO_OPS have unique identities, flat provider-safe inputSchemas, an
       }
     });
   }
+
+  const scheduler = STUDIO_OPS.find(op => op.tool.name === 'dock_scheduler_sessions');
+  const propertySchema = scheduler.tool.inputSchema.properties.property;
+  assert.ok(Array.isArray(propertySchema.anyOf), 'dock_scheduler_sessions.property must use anyOf');
+  assert.ok(propertySchema.anyOf.some(branch => branch.type === 'null'),
+    'dock_scheduler_sessions.property must allow null via type:"null"');
+  assert.equal(propertySchema.anyOf.some(branch => Object.hasOwn(branch, 'const') && branch.const === null), false,
+    'dock_scheduler_sessions.property must not use {const:null} (breaks @ai-sdk/google)');
 });
 
 test('all STUDIO_OPS respect description and inputSchema UTF-8 byte budgets with ratchet allowlists', () => {

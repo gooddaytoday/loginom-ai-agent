@@ -446,6 +446,13 @@ export function validateActionParameters(schema, value, where = 'parameters') {
     if(matching.length===1)throw attempts[matching[0].index].failure;
     error('expected exactly one permitted request shape');
   }
+  if (schema.anyOf) {
+    if (schema.anyOf.some(branch => {
+      try { validateActionParameters(branch, value, where); return true; }
+      catch { return false; }
+    })) return value;
+    error('value did not match any permitted request shape');
+  }
   if (schema.const !== undefined && !Object.is(schema.const,value)) error('value differs from the required constant');
   if (schema.enum && !schema.enum.some(item => Object.is(item, value))) {
     const allowed=JSON.stringify(schema.enum);
@@ -474,7 +481,9 @@ export function validateActionParameters(schema, value, where = 'parameters') {
     if (typeof value !== 'number' || !Number.isFinite(value)) error('expected finite number');
   } else if (schema.type === 'string') {
     if (typeof value !== 'string') error('expected string');
-  } else if (schema.type === 'boolean' && typeof value !== 'boolean') error('expected boolean');
+  } else if (schema.type === 'boolean') {
+    if (typeof value !== 'boolean') error('expected boolean');
+  } else if (schema.type === 'null' && value !== null) error('expected null');
   if (typeof value === 'number') {
     if (schema.minimum !== undefined && value < schema.minimum) error(`must be >= ${schema.minimum}`);
     if (schema.maximum !== undefined && value > schema.maximum) error(`must be <= ${schema.maximum}`);

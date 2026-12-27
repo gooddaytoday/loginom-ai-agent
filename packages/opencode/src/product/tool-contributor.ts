@@ -328,7 +328,7 @@ function stripHostContextToken(schema: JSONSchema7, extraProperties?: Record<str
   }
 
   delete next.properties
-  if (schema.properties || extraProperties) {
+  if (schema.properties || extraProperties || (!hasCombiner && schema.type === "object")) {
     const merged = {
       ...Object.fromEntries(Object.entries(schema.properties ?? {}).filter(([name]) => name !== "host_context_token")),
       ...extraProperties,

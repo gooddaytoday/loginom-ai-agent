@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { createGoogleGenerativeAI } from "@ai-sdk/google"
+import { generateText, jsonSchema, type Tool as AITool } from "ai"
 import { Effect } from "effect"
-import type { Tool as AITool } from "ai"
 import type { ListToolsResult } from "@modelcontextprotocol/sdk/types.js"
 import { MessageID, SessionID } from "@/session/schema"
 import type { Provider } from "@/provider/provider"
@@ -61,11 +62,22 @@ function checkEnumRoundTrip(original: unknown, lowered: unknown, path: string) {
   }
   for (const combiner of ["oneOf", "anyOf", "allOf"]) {
     const originalBranches = original[combiner]
-    const loweredBranches = lowered[combiner]
+    const loweredBranches = lowered[combiner] ?? (combiner === "oneOf" ? lowered.anyOf : undefined)
     if (!Array.isArray(originalBranches) || !Array.isArray(loweredBranches)) continue
     loweredBranches.forEach((branch, index) =>
       checkEnumRoundTrip(originalBranches[index], branch, `${path}.${combiner}[${index}]`),
     )
+  }
+  for (const defs of ["$defs", "definitions"]) {
+    const originalDefs = original[defs]
+    const loweredDefs = lowered[defs]
+    if (!isRecord(originalDefs) || !isRecord(loweredDefs)) continue
+    for (const [key, child] of Object.entries(loweredDefs)) {
+      checkEnumRoundTrip(originalDefs[key], child, `${path}.${defs}.${key}`)
+    }
+  }
+  if (isRecord(original.additionalProperties) && isRecord(lowered.additionalProperties)) {
+    checkEnumRoundTrip(original.additionalProperties, lowered.additionalProperties, `${path}.*`)
   }
 }
 
@@ -151,9 +163,83 @@ describe("STUDIO_OPS Tier 0 schema contract", () => {
       for (const op of STUDIO_OPS) {
         const entry = tools[`loginom_${op.tool.name}`]
         expect(entry, `${provider} missing loginom_${op.tool.name}`).toBeDefined()
-        const jsonSchema = (entry.inputSchema as { jsonSchema: unknown }).jsonSchema
-        assertRootObjectSchema(jsonSchema, `loginom_${op.tool.name} (${provider})`)
+        const lowered = (entry.inputSchema as { jsonSchema: unknown }).jsonSchema
+        assertRootObjectSchema(lowered, `loginom_${op.tool.name} (${provider})`)
       }
+    }
+  })
+
+  test("all registered STUDIO_OPS serialize to valid @ai-sdk/google FunctionDeclarations without null enums", async () => {
+    const serializeWithGoogle = async (tools: Record<string, { description: string; inputSchema: unknown }>) => {
+      let body: { tools?: { functionDeclarations?: { name: string; parameters?: Record<string, unknown> }[] }[] } = {}
+      const provider = createGoogleGenerativeAI({
+        apiKey: "test-only",
+        fetch: Object.assign(
+          async (_url: string | URL | Request, init?: RequestInit) => {
+            body = JSON.parse(String(init?.body))
+            return Response.json({
+              candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+              usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+            })
+          },
+          { preconnect: () => undefined },
+        ),
+      })
+      await generateText({
+        model: provider("gemini-2.5-pro"),
+        prompt: "test",
+        maxRetries: 0,
+        tools: Object.fromEntries(
+          Object.entries(tools).map(([name, entry]) => [
+            name,
+            { description: entry.description, inputSchema: jsonSchema(entry.inputSchema as Parameters<typeof jsonSchema>[0]) },
+          ]),
+        ),
+      })
+      return body.tools?.[0]?.functionDeclarations ?? []
+    }
+
+    const scheduler = STUDIO_OPS.find((op) => op.tool.name === "dock_scheduler_sessions")!
+    const direct = await serializeWithGoogle({
+      dock_scheduler_sessions: {
+        description: scheduler.tool.description,
+        inputSchema: scheduler.tool.inputSchema,
+      },
+    })
+    const directProperty = ((direct[0]?.parameters?.properties as Record<string, unknown>) ?? {}).property as Record<
+      string,
+      unknown
+    >
+    expect(directProperty.nullable).toBe(true)
+    expect(directProperty.type).toBe("string")
+    expect(Array.isArray(directProperty.enum)).toBe(true)
+    expect(directProperty.enum).not.toContain(null)
+    expect(directProperty.enum).not.toContain("null")
+
+    const loweredTools = Object.fromEntries(
+      STUDIO_OPS.map((op) => [
+        op.tool.name,
+        {
+          description: op.tool.description,
+          inputSchema: ProviderTransform.schema(
+            geminiModel,
+            op.tool.inputSchema as Parameters<typeof ProviderTransform.schema>[1],
+          ),
+        },
+      ]),
+    )
+    const declarations = await serializeWithGoogle(loweredTools)
+    expect(declarations.length).toBe(STUDIO_OPS.length)
+    for (const declaration of declarations) {
+      walkSchema(declaration.parameters, declaration.name, (node, path) => {
+        expect(Object.keys(node).length, `${path} must not be empty {}`).toBeGreaterThan(0)
+        expect(node.type, `${path} must not emit type: "null"`).not.toBe("null")
+        if (!Array.isArray(node.enum)) return
+        expect(
+          node.enum.every((item) => typeof item === "string"),
+          `${path} Google enum must contain strings only, got ${JSON.stringify(node.enum)}`,
+        ).toBe(true)
+      })
     }
   })
 })

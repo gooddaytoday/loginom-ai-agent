@@ -22,6 +22,18 @@ test('enum refusal supplies bounded allowed values and parameter path without ec
   assert.throws(()=>validateActionParameters({enum:values},'private-input'),e=>e.message==='Invalid parameters: value is not in the allowed enum');
  }
 });
+test('validateActionParameters supports type:null and anyOf',()=>{
+ assert.equal(validateActionParameters({type:'null'},null),null);
+ for(const invalid of ['null','',0,false,undefined]){
+  assert.throws(()=>validateActionParameters({type:'null'},invalid),/expected null/);
+ }
+ const nullableColumn={anyOf:[{type:'string',enum:['colA','colB']},{type:'null'}]};
+ assert.equal(validateActionParameters(nullableColumn,'colA'),'colA');
+ assert.equal(validateActionParameters(nullableColumn,null),null);
+ for(const invalid of ['null','colC',1]){
+  assert.throws(()=>validateActionParameters(nullableColumn,invalid),/did not match any permitted request shape/);
+ }
+});
 const testRuntime = { clientRevision: 'd'.repeat(64), playwright: 'test-playwright', chromiumRevision: 'test-chromium' };
 const pinActionCatalog = (remote, options = {}) => pinRemoteActionCatalog(remote, { runtimeIdentity: testRuntime, ...options });
 
