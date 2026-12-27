@@ -20,10 +20,23 @@ const op=()=>findStudioOp('dock_submodel_structure');
 const prefix='MF;TF-1', wizardTid=prefix+';WizrdMCF', form=wizardTid+';GenericModelComponentWizard', grid=form+';grdModelPorts';
 const scope={document_id:'doc',workflow_id:'wf'};
 const portRequest={...scope,operation_id:'port',mode:'configure_port',node_id:'submodel',direction:'input',port_kind:'table',name:'Sales'};
-class InheritanceLink {}
+class InheritancePort {
+  constructor(id) {
+    this.FGuid=id;
+    this.parent={};
+  }
+}
+class InheritanceLink {
+  constructor(id) {
+    this.FGuid=id;
+    this.FSourcePort=new InheritancePort('inheritance-source');
+    this.FTargetPort=new InheritancePort('inheritance-target');
+  }
+}
 
 function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmClose=false,modalMask=false,
-  changeConfirmation,failRestore=false,rejectNext=false,initialPorts=[],modelQueueWaits=0,toolbarWaits=0}={}) {
+  changeConfirmation,failRestore=false,rejectNext=false,initialPorts=[],modelQueueWaits=0,toolbarWaits=0,
+  exportInheritanceLink=true}={}) {
   const page=new Page(), app=page.app, gestures=[], handlers=new Map(), ext=new Map();
   let waitTicks=0, toolbarReadyAt=0;
   const add=(parent,tid,handler,text='',klass='')=>{
@@ -265,7 +278,7 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
   page.context.bg.selectAll=()=>null;
   page.context.bg.selectAsyncValue=async(value,_selector,read)=>read(value);
   page.context.Ext={getCmp:id=>ext.get(id)};
-  page.context.mx={link:{InheritanceLink}};
+  page.context.mx={link:exportInheritanceLink?{InheritanceLink}:{}};
   page.location.pathname='/app/';
   let time=Date.now();
   page.context.Date={now:()=>time};
@@ -355,23 +368,27 @@ for (const nodeIds of [['A','B'],['A','B','C']]) {
   });
 }
 
-test('SCNC-140 excludes inheritance from cycle detection and retains it in the graph stamp',async t=>{
-  const f=fixture(t);
-  mixedChain(f);
-  const inheritance=Object.assign(new InheritanceLink(),f.links[1],{FGuid:'inheritance'});
-  f.links[1]=inheritance;
+for (const exportInheritanceLink of [true,false]) {
+  const detection=exportInheritanceLink?'exported constructor':'native constructor names';
+  test('SCNC-140 collapses a linked pair with native inheritance detected by '+detection,async t=>{
+    const f=fixture(t,{exportInheritanceLink});
+    mixedChain(f);
+    const inheritance=new InheritanceLink('inheritance');
+    f.links.push(inheritance);
 
-  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['A','C']});
+    const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['A','B']});
 
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
-  assert.deepEqual(result.output.node_ids,['A','C']);
-  assert.deepEqual(f.gestures,['collapse']);
-  const {before,stamp}=f.prep.submodelStructureReceipts.get('collapse');
-  const edge=before.edges.find(edge=>edge.id==='inheritance');
-  assert.equal(edge?.from.node,'B');
-  assert.equal(edge.to.node,'C');
-  assert.ok(JSON.parse(stamp)[1].includes(JSON.stringify(edge)));
-});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.node_ids,['A','B']);
+    assert.deepEqual(f.gestures,['collapse']);
+    assert.ok(f.links.includes(inheritance));
+    const {before,stamp}=f.prep.submodelStructureReceipts.get('collapse');
+    const link={id:'inheritance',from:'inheritance-source',to:'inheritance-target'};
+    assert.deepEqual(structuredClone(before.inheritance),[link]);
+    assert.ok(JSON.parse(stamp)[2].includes(JSON.stringify(link)));
+    assert.deepEqual(Array.from(before.edges,edge=>edge.id),['data','order']);
+  });
+}
 
 test('SCN-09 refuses collapse without clicking when ModelFormQueue stays busy',async t=>{
   const f=fixture(t,{modelQueueWaits:Infinity});

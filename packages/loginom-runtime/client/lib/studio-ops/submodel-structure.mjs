@@ -268,6 +268,12 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
     && !graph.isMouseDown && !graph.cellEditor?.editingCell && !model.FDraggedNode && !model.FCreateDraggedNodeStarted
     && !model.FDraggingOverGraph && !(model.FSynchronizeCount>0) && !(graph.model?.updateLevel>0) && !modelFormQueueBusy();
   const requireGraph=()=>need(graphReady && (!r || r.graph===graph && r.root===root),'The original diagram is unavailable');
+  const InheritanceLink=globalThis.mx?.link?.InheritanceLink;
+  const nativeType=value=>value && Object.getPrototypeOf(value)?.constructor?.name;
+  // Studio draws ancestry with ports that have no parent node GUID.
+  const isInheritanceLink=link=>typeof InheritanceLink==='function' ? link instanceof InheritanceLink
+    : nativeType(link)==='InheritanceLink' && nativeType(link.FSourcePort)==='InheritancePort'
+      && nativeType(link.FTargetPort)==='InheritancePort';
   const nativeGraph=()=>{
     requireGraph();
     const nodes=diagram.FNodes?.FCollection, links=diagram.FLinks?.FCollection;
@@ -280,9 +286,19 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
         && typeof port.FGuid==='string' && port.FGuid,'A link endpoint has no native port GUID');
       return {node:node.FGuid,port:port.FGuid,kind:port.FSubType};
     };
-    const edges=links.map(l=>({id:l.FGuid,from:endpoint(l.FSourcePort,1),to:endpoint(l.FTargetPort,0)}));
-    need(edges.every(l=>typeof l.id==='string' && l.id) && new Set(edges.map(l=>l.id)).size===edges.length,'Native graph link GUIDs are unavailable');
-    return {nodes:[...nodes],edges};
+    const edges=[], inheritance=[], linkIds=new Set();
+    for (const link of links) {
+      const id=link?.FGuid;
+      need(typeof id==='string' && id && !linkIds.has(id),'Native graph link GUIDs are unavailable');
+      linkIds.add(id);
+      if (isInheritanceLink(link)) {
+        const from=link.FSourcePort?.FGuid, to=link.FTargetPort?.FGuid;
+        inheritance.push({id,from:typeof from==='string'?from:null,to:typeof to==='string'?to:null});
+        continue;
+      }
+      edges.push({id,from:endpoint(link.FSourcePort,1),to:endpoint(link.FTargetPort,0)});
+    }
+    return {nodes:[...nodes],edges,inheritance};
   };
   function wouldCollapseCycle(ids, edges) {
     const selected = new Set(ids);
@@ -336,7 +352,9 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
   };
   const ids=nodes=>nodes.map(node=>node.FGuid).sort();
   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  const stamp=({nodes,edges})=>JSON.stringify([ids(nodes),edges.map(e=>JSON.stringify(e)).sort()]);
+  const stamp=({nodes,edges,inheritance})=>JSON.stringify([
+    ids(nodes),edges.map(e=>JSON.stringify(e)).sort(),inheritance.map(link=>JSON.stringify(link)).sort(),
+  ]);
   const boundary=(edges,set)=>edges.filter(e=>set.has(e.from.node)!==set.has(e.to.node))
     .map(e=>JSON.stringify(set.has(e.from.node)?['output',e.to,e.from.kind]:['input',e.from,e.to.kind])).sort();
   const toolbar=name=>{
@@ -355,24 +373,15 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
     if (selection.some(node=>!node || system(node) || node.FLocked===true)
       || (p.mode==='collapse' ? selection.length===1 && generic(selection[0]) : !generic(selection[0])))
       return {refused:'Select eligible nodes to collapse, or identify one exact submodel to expand or configure'};
-    if (p.mode==='collapse') {
-      // Definition ancestry stays in the graph stamp but does not affect execution.
-      const InheritanceLink=globalThis.mx?.link?.InheritanceLink;
-      let executionEdges=before.edges;
-      if (typeof InheritanceLink==='function') {
-        const inheritanceIds=new Set(diagram.FLinks.FCollection
-          .filter(link=>link instanceof InheritanceLink).map(link=>link.FGuid));
-        executionEdges=before.edges.filter(edge=>!inheritanceIds.has(edge.id));
-      }
-      if (wouldCollapseCycle(p.node_ids,executionEdges))
-        return {refused:'Collapsing this selection would create a cycle in the scenario graph'};
-    }
+    if (p.mode==='collapse' && wouldCollapseCycle(p.node_ids,before.edges))
+      return {refused:'Collapsing this selection would create a cycle in the scenario graph'};
     const target=selection[0], nodeTree=p.mode==='configure_port'?treeFor(target):null;
     if (p.mode==='configure_port' && !nodeTree) return null;
     const inner=p.mode==='expand'?await innerGraph(target):null;
     if (p.mode==='expand') {
       if (!inner) return null;
-      if (before.nodes.length-1+inner.nodeIds.length>200 || before.edges.length+inner.linkCount>400
+      if (before.nodes.length-1+inner.nodeIds.length>200
+        || before.edges.length+before.inheritance.length+inner.linkCount>400
         || inner.nodeIds.some(id=>before.nodes.some(node=>node.FGuid===id)))
         return {refused:'Expansion cannot be verified within the graph limits and native GUID scope'};
       need(stamp(nativeGraph())===stamp(before),'The graph changed while reading the submodel');
