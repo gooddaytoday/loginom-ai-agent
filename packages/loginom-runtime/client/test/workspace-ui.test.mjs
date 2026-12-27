@@ -9789,6 +9789,20 @@ test('bound preview schema controls do not enumerate data rows but retain blocke
 });
 
 
+// Run 03b: the scenario around a submodel keeps its preview window in the page, hidden. The observation of the shown window
+// alone does not see it, but its Close button has the same name.
+for(const outer of ['hidden','shown'])test('the Close button of the shown preview is clicked beside an outer preview window: '+outer,async()=>{
+ const page=new Page(),base='MF;TF-1;ModelForm;PreviewWindow';
+ const add=x=>{const root=page.add('div',base,'',{x,y:100,width:300,height:300});root.attrs.class='x-window';page.add('button',base+';p.h;close','Close',{x:x+250,y:110,width:20,height:20},root);return root;};
+ const other=add(100);add(500);other.style.display='none';
+ const whole=await page.observe(),root=whole.ui.dialogs[0]?.ref??whole.ui.elements.find(e=>e.tid===base+';p.h;close').signature.dialog_ref;
+ const seen=await page.execute({mode:'observe',root_ref:root}),buttons=seen.output.ui.elements.filter(e=>e.tid===base+';p.h;close');
+ assert.equal(buttons.length,1);assert.equal(buttons[0].bounding_box.x,750);assert.equal(buttons[0].identity.anchor_tid,base+';p.h;close');
+ if(outer==='shown')other.style.display='';
+ const result=await page.act({verb:'click',ref:buttons[0].ref},seen.output);
+ assert.equal(result.status,outer==='hidden'?'SUCCEEDED':'NOT_APPLIED',JSON.stringify(result.error));
+});
+
 test('duplicate overview keys require a matching prepared native navigation identity',async()=>{
  for(const mode of ['bound','unbound','foreign']){
   const {page,panel}=await nodeOverviewContextFixture(),crumb=panel.children.at(-1);

@@ -189,8 +189,12 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       &&category[0].values.Factor>=0&&category[0].values.Factor<=1
       &&dialog.identity?.anchor_tid===state.wizard.root_tid+';FactorEditDialog';
   };
+  // A second, hidden preview window in the page (that of the scenario around a submodel) leaves the shown one without a unique
+  // name in the observation. Its own Close button then tells which dialog it is.
+  const previewDialog=(dialog,state,root)=>dialog.identity?.anchor_tid===root||dialog.identity?.anchor_tid===null
+    &&state.ui.elements?.filter(e=>e.tid===root+';p.h;close'&&e.signature?.dialog_ref===dialog.ref).length===1;
   const allowedPreview=(dialog,state)=>state.node_preview_schema?.verified===true
-    &&dialog.identity?.anchor_tid===state.node_preview_schema.root_tid
+    &&previewDialog(dialog,state,state.node_preview_schema.root_tid)
     &&state.node_preview_schema.node_id===preparedNodeContext?.node.node_id;
   const allowedCalculatorPreview=(dialog,state)=>state.prepared_node_context?.surface==='wizard'
     &&state.wizard?.stage==='calculator'&&state.wizard.calculator_preview?.status==='observed'
@@ -199,7 +203,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
   const pendingPreviewDialog=(dialog,state)=>{
     const root=preparedNodeContext?.workflow_ref.prefix+';ModelForm;PreviewWindow';
     return !!preparedNodeContext&&state.prepared_node_context?.surface==='graph'
-      &&state.node_preview_schema?.verified===false&&dialog.identity?.anchor_tid===root
+      &&state.node_preview_schema?.verified===false&&previewDialog(dialog,state,root)
       &&state.ui.masks?.some(m=>m.kind==='busy'&&m.dialog_ref===dialog.ref
         &&[root+';PreviewForm',root+';PreviewForm;DataSetForm'].includes(m.target_tid));
   };

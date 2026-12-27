@@ -4831,7 +4831,9 @@ function readRenderedInputMapping(observation) {
     const scopedGraph=current.scope==='graph'&&observedGraph?.status==='observed'
       &&typeof observedGraph.native_prefix==='string'&&current.tid?.startsWith(observedGraph.native_prefix)
       &&current.identity.anchor_tid?.startsWith(observedGraph.native_prefix)?observedGraph:null;
-    const locator = locatorFor(current.identity,scopedGraph);
+    // An observation of one window does not see a hidden window of the same name (the preview of the scenario around a
+    // submodel). The reference below still proves the element.
+    const named = locatorFor(current.identity,scopedGraph), locator = await named.count() > 1 ? named.filter({visible:true}) : named;
     if (await locator.count() !== 1) fail('UI_REFERENCE_STALE', 'Observed control is no longer unique');
     const handle = await locator.elementHandle({ timeout: timeout() });
     if (!handle) fail('UI_REFERENCE_STALE', 'Observed control is detached');

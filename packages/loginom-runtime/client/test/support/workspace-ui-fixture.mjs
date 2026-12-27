@@ -226,6 +226,8 @@ export class Page {
     let elements = root.querySelectorAll(anchor);
     for (const step of steps) { const index = Number(step.match(/nth-child\((\d+)\)/)[1]) - 1; elements = elements.map(element => element.children[index]).filter(Boolean); }
     return { count: async () => elements.length, elementHandle: async () => new Handle(this, elements[0]),
+      filter: () => { const shown=elements.filter(e=>{for(let n=e;n;n=n.parentElement)if(n.style?.display==='none')return false;return true;});
+        return { count: async () => shown.length, elementHandle: async () => new Handle(this, shown[0]) }; },
       locator: child=>this.locator(child,{querySelectorAll:query=>elements.flatMap(e=>e.querySelectorAll(query))}) };
   }
   async execute(options) { return clone(await vm.runInContext(`(${makeWorkspaceUiCode({ expected_build: build, expected_origin: origin, ...options })})`, this.context)(this)); }

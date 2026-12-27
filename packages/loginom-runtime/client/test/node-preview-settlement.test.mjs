@@ -31,8 +31,9 @@ function fixture(fault='none'){
   ui:{elements:[{ref:'ui-graph',tid:'MF;TF-1;ModelForm;cmpDiagram'},
    {ref:'ui-port',tid,kind:'port',allowed_actions:['click','press'],...(!fault.startsWith('hint')?{}:{interaction:hinted()
     ?{state:'point_not_observed',point:null,covering:[{tag:'i',tid:null,anchor_tid:null,role:null}]}:{state:'point_observed',point:{x:1485.5,y:808.5}}})},
-   ...(preview?[{ref:'ui-preview',tid:root},{ref:'ui-close',tid:root+';p.h;close',allowed_actions:['click']}]:[])],
-   dialogs:preview?[{ref:'ui-preview',identity:{anchor_tid:root}}]:[],
+   ...(preview?[{ref:'ui-preview',tid:root},{ref:'ui-close',tid:root+';p.h;close',allowed_actions:['click'],...(fault.startsWith('twin')?{signature:{dialog_ref:fault==='twin_foreign'?'other':'ui-preview'}}:{})}]:[])],
+   // With a second, hidden window of the same name in the page the name no longer identifies the dialog.
+   dialogs:preview?[{ref:'ui-preview',identity:{anchor_tid:fault.startsWith('twin')?null:root}}]:[],
    masks:preview&&loading()?[{kind:'busy',dialog_ref:'ui-preview',target_tid:root+';PreviewForm;DataSetForm'}]:[],
    truncated:{dialogs:false,masks:false,elements:false}}});
  const config={targetOrigin:'http://example.test',targetBuild:'7.4.2',wait:async ms=>{time+=ms;}},ctx={deadline:10000};
@@ -69,6 +70,7 @@ function fixture(fault='none'){
    moved=true;Object.assign(r,{status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,output:state(),error,
     trace:[{event:'ui_observation_started',at_ms:0},{event:'ui_action_failed',at_ms:116,code:error.code}]});
   }else if(task.action.key==='F3'&&fault.startsWith('hint'))preview=true;
+  else if(task.action.key==='F3'&&fault.startsWith('twin')&&fault!=='twin_failed'){preview=true;busy=1;}
   else if(task.action.key==='F3'){
    if(['late_settle','late_after_deadline','journal_deadline'].includes(fault))time=28800;
    preview=fault!=='no_preview';busy=fault==='loading'?1:0;
@@ -177,4 +179,21 @@ test('The exact output preview waits for the hint in the same way',async()=>{
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...options.receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
  const opened=await openOwnedNativePreview(channel,{node:f.binding.node});
  assert.equal(opened.preview.verified,true);assert.equal(f.actions.filter(a=>a.key==='F3').length,2);
+});
+
+// Run 03b: inside a submodel the page also holds the hidden preview window of the outer scenario.
+test('an own preview window is known by its Close button when its name is not unique, also while it loads',async()=>{
+ const f=fixture('twin'),proof=await f.preflight();
+ assert.equal(proof.verified,true);assert.equal(f.previewReads()>=2,true);assert.equal(f.actions.filter(a=>a.ref==='ui-close').length,1);
+});
+test('an own preview window with a name that is not unique is closed by the release',async()=>{
+ const f=fixture('twin_failed'),runtime=f.publicRuntime();runtime.startNodeApply(f.request);
+ assert.equal((await runtime.waitNodeApply('group',{timeoutMs:1000})).outcome.status,'AMBIGUOUS');
+ f.beginRelease();
+ const result=await runtime.recover('group',{strategy:'abandon_operation',recoveryOperationId:'release'});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));assert.equal(f.actions.filter(a=>a.ref==='ui-close').length,1);
+});
+test('an unnamed dialog without the Close button of the preview stays a blocker',async()=>{
+ const f=fixture('twin_foreign');await assert.rejects(f.preflight(),/blocked by a mask or dialog/);
+ assert.equal(f.actions.filter(a=>a.ref==='ui-close').length,0);
 });

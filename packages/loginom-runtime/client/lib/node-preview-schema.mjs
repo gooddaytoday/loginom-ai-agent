@@ -11,9 +11,10 @@ export function readPreviewSchemaBrowser(binding){
  const exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
  const model=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController;
  const manager=model?.FPreviewManager,form=manager?.FPreviewForm,node=form?.FCurrentPreviewNode,port=form?.FCurrentPreviewPort;
- const rootTid=prefix+';ModelForm;PreviewWindow',roots=exact(rootTid);
+ // The scenario around an entered submodel keeps its own preview window in the page, hidden, under the same data-tid.
+ const rootTid=prefix+';ModelForm;PreviewWindow',roots=exact(rootTid).filter(e=>e.checkVisibility({checkVisibilityCSS:true}));
  if(manager?.constructor?.name!=='PreviewModelFormManager'||form?.constructor?.name!=='PreviewForm'||manager.FPreviewVisible!==true
-  ||roots.length!==1||!roots[0].checkVisibility({checkVisibilityCSS:true})||manager.FPreviewWindow?.FView?.el?.dom!==roots[0]
+  ||roots.length!==1||manager.FPreviewWindow?.FView?.el?.dom!==roots[0]
   ||node?.FGuid!==binding.node.node_id||port?.parent!==node||port.FType!==1||port.FSubType!==1
   ||manager.FShowDataLastCall?.Node!==node||manager.FShowDataLastCall?.Port!==port)return fail('preview_binding');
  // Persisted ports may omit FPortIndex. For multiple outputs, bind every
