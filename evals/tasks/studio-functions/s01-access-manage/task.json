@@ -1,0 +1,24 @@
+{
+  "id": "s01-access-manage",
+  "title": "Управление модулями, видимостью, ссылками и свойствами пакета",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/base_mod.lgp`. Переименуй модуль расчёта в «Выручка», переведи его во внутренний режим видимости и добавь ссылку на пакет `/qa_designer/packages/shared_lib.lgp`. Покажи свойства пакета, но не сохраняй изменения.",
+  "inputs": [
+    "fixtures/base_mod.lgp",
+    "fixtures/shared_lib.lgp"
+  ],
+  "spec": "SPEC.md",
+  "expected_output": "Модуль переименован в «Выручка» с видимостью internal, добавлена ссылка на shared_lib.lgp, прочитаны свойства пакета, HTTP 400 отсутствует, Save=0 и SHA-256 файлов неизменны.",
+  "timeout_ms": 600000,
+  "checklist": [
+    { "id": "provider-ok", "text": "Нет ошибок провайдера (включая HTTP 400 схемы)", "required": true, "axis": "report" },
+    { "id": "module-rename", "text": "Модуль расчёта переименован в «Выручка»", "required": true, "axis": "structure" },
+    { "id": "module-visibility", "text": "Видимость модуля переведена в internal", "required": true, "axis": "structure" },
+    { "id": "reference-add", "text": "Добавлена ссылка на shared_lib.lgp", "required": true, "axis": "structure" },
+    { "id": "properties-read", "text": "Прочитаны свойства пакета", "required": true, "axis": "structure" },
+    { "id": "no-save", "text": "Нет сохранения и исходные .lgp не изменились", "required": true, "axis": "result" }
+  ]
+}

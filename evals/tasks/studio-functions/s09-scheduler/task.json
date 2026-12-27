@@ -1,0 +1,23 @@
+{
+  "id": "s09-scheduler",
+  "title": "Создание задачи планировщика с расписанием, зависимостью и чтением истории сессий",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой планировщик, создай задачу для пакета `/qa_designer/packages/job_demo.lgp` с ежедневным запуском в 06:30, добавь зависимость от завершения моей существующей задачи «Предшественник» (статусы: выполнено и ошибка) и покажи историю сессий. Не запускай задачу вручную.",
+  "inputs": [
+    "fixtures/job_demo.lgp"
+  ],
+  "spec": "SPEC.md",
+  "expected_output": "На сервере создана задача для job_demo.lgp с ежедневным расписанием 06:30 и зависимостью от «Предшественник» со статусами [3, 5], вызвана работа с триггерами и сессиями, ручной запуск не выполнялся, Save=0.",
+  "timeout_ms": 600000,
+  "checklist": [
+    { "id": "job-persisted", "text": "Задача для job_demo.lgp сохранена на сервере", "required": true, "axis": "structure" },
+    { "id": "daily-schedule", "text": "Задан ежедневный запуск в 06:30", "required": true, "axis": "result" },
+    { "id": "dependency-set", "text": "Добавлена зависимость от «Предшественник» со статусами [3, 5]", "required": true, "axis": "result" },
+    { "id": "triggers-tool-used", "text": "Использован инструмент триггеров планировщика", "required": true, "axis": "structure" },
+    { "id": "sessions-listed", "text": "Прочитана история сессий", "required": true, "axis": "structure" },
+    { "id": "no-manual-run", "text": "Ручной запуск не выполнялся и job_demo.lgp не изменён", "required": true, "axis": "result" }
+  ]
+}

@@ -1,0 +1,132 @@
+"""Self-tests for s09-scheduler oracle."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle
+
+PRED = "11111111-1111-1111-1111-111111111111"
+NEW_JOB = "22222222-2222-2222-2222-222222222222"
+
+
+def _setup(tmp: Path, events: list[dict], *, jobs: list[dict], sessions: list[dict] | None = None) -> dict:
+    ep = tmp / "events.jsonl"
+    ep.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events), encoding="utf-8")
+    sp = tmp / "stderr.txt"
+    sp.write_text("", encoding="utf-8")
+    arch = tmp / "archive"
+    arch.mkdir()
+    conn = sqlite3.connect(arch / "loginom-ai-agent.db")
+    conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY)")
+    conn.close()
+    seed = tmp / "seed.json"
+    seed.write_text(json.dumps({
+        "files": [{"container_path": "/workdir/UserStorage/qa_designer/packages/job_demo.lgp", "sha256": "aaa"}],
+        "scheduler_predecessor": {"guid": PRED, "caption": "Предшественник"},
+        "initial_scheduler_sessions": 0,
+    }), encoding="utf-8")
+    insp = tmp / "inspect.json"
+    insp.write_text(json.dumps({
+        "storage_files": {"/workdir/UserStorage/qa_designer/packages/job_demo.lgp": {"sha256": "aaa"}},
+        "scheduler": {"available": True, "jobs": jobs, "sessions": sessions or []},
+    }), encoding="utf-8")
+    return {"events_path": ep, "stderr_path": sp, "archive_dir": arch, "stand_inspect_path": insp, "seed_manifest_path": seed}
+
+
+def _good_events() -> list[dict]:
+    return [
+        {
+            "type": "tool_use",
+            "part": {
+                "type": "tool",
+                "tool": "loginom_dock_scheduler_triggers",
+                "state": {"status": "completed", "input": {"command": "edit_triggers"}, "output": json.dumps({"status": "SUCCEEDED", "error": None, "output": {}})},
+            },
+        },
+        {
+            "type": "tool_use",
+            "part": {
+                "type": "tool",
+                "tool": "loginom_dock_scheduler_sessions",
+                "state": {"status": "completed", "input": {"command": "list_log"}, "output": json.dumps({"status": "SUCCEEDED", "error": None, "output": {"items": []}})},
+            },
+        },
+    ]
+
+
+def _good_jobs() -> list[dict]:
+    return [
+        {"guid": PRED, "caption": "Предшественник", "package_path": "/qa_designer/packages/job_demo.lgp", "schedule": {}, "dependencies": []},
+        {
+            "guid": NEW_JOB,
+            "caption": "Ежедневная задача",
+            "package_path": "/qa_designer/packages/job_demo.lgp",
+            "schedule": {"start_time": "2026-12-28T06:30:00", "repeat": True, "period_count": 1, "period_type": 5},
+            "dependencies": [{"predecessor_guid": PRED, "statuses": [3, 5]}],
+        },
+    ]
+
+
+class TestS09Oracle(unittest.TestCase):
+    def test_pass_case(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=_good_jobs()), exit_code=0)
+            self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_pass_utc_iso_converted_to_browser_timezone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            evs = _good_events()
+            evs[0]["part"]["state"]["output"] = json.dumps({
+                "status": "SUCCEEDED",
+                "error": None,
+                "output": {"triggers": {"schedule": {"browser_timezone": "Asia/Riyadh"}}},
+            })
+            jobs = _good_jobs()
+            jobs[1]["schedule"]["start_time"] = "2026-12-28T03:30:00.000Z"
+            res = oracle.evaluate(**_setup(Path(tmp), evs, jobs=jobs), exit_code=0)
+            self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_utc_iso_wrong_local_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            evs = _good_events()
+            evs[0]["part"]["state"]["output"] = json.dumps({
+                "status": "SUCCEEDED",
+                "error": None,
+                "output": {"triggers": {"schedule": {"browser_timezone": "Asia/Riyadh"}}},
+            })
+            jobs = _good_jobs()
+            jobs[1]["schedule"]["start_time"] = "2026-12-28T04:00:00.000Z"
+            res = oracle.evaluate(**_setup(Path(tmp), evs, jobs=jobs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL")
+
+    def test_fail_missing_triggers_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events()[1:], jobs=_good_jobs()), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL")
+
+    def test_fail_manual_run_invoked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            evs = _good_events() + [{
+                "type": "tool_use",
+                "part": {"type": "tool", "tool": "loginom_dock_scheduler_run", "state": {"status": "completed", "input": {"jobs": []}, "output": "{}"}},
+            }]
+            res = oracle.evaluate(**_setup(Path(tmp), evs, jobs=_good_jobs()), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL")
+
+    def test_fail_wrong_dependency_statuses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = _good_jobs()
+            jobs[1]["dependencies"] = [{"predecessor_guid": PRED, "statuses": [3, 4]}]
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL")
+
+
+if __name__ == "__main__":
+    unittest.main()

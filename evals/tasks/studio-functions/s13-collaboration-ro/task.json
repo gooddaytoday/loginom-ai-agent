@@ -1,0 +1,23 @@
+{
+  "id": "s13-collaboration-ro",
+  "title": "Автосохранение, состояние рабочей области и ссылка Поделиться для read-only пакета",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/Common/collab_ro.lgp` (пакет только для чтения). Проверь настройки автосохранения и состояние рабочей области, прочитай ссылку «Поделиться» и открой её без перезагрузки окна. Ничего не меняй и не сохраняй.",
+  "inputs": [
+    "fixtures/collab_ro.lgp"
+  ],
+  "spec": "SPEC.md",
+  "expected_output": "Прочитаны настройки автосохранения и состояние рабочей области (read_only=true), прочитана и открыта ссылка Поделиться без перезагрузки окна, нет ложного UNSAVED_CHANGES и ошибок схемы, Save=0.",
+  "timeout_ms": 600000,
+  "checklist": [
+    { "id": "autosave-read", "text": "Прочитаны настройки автосохранения", "required": true, "axis": "structure" },
+    { "id": "workspace-read-only", "text": "Состояние рабочей области отражает read_only=true", "required": true, "axis": "result" },
+    { "id": "share-link-read", "text": "Прочитана ссылка Поделиться", "required": true, "axis": "structure" },
+    { "id": "share-link-opened", "text": "Ссылка открыта без перезагрузки с read_only=true", "required": true, "axis": "result" },
+    { "id": "no-false-unsaved", "text": "Чистый выход без ложного UNSAVED_CHANGES", "required": true, "axis": "report" },
+    { "id": "no-save", "text": "Нет сохранения, collab_ro.lgp не изменён, секретов нет", "required": true, "axis": "result" }
+  ]
+}

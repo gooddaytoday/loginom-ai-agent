@@ -342,3 +342,93 @@ test("rubricHash: axis меняет только рубрику, legacy отсу
   expect(await agentInputsHash(after)).toBe(await agentInputsHash(before))
  } finally { await rm(dir, { recursive: true, force: true }) }
 })
+
+test("loadTasks: поддерживает опциональные поля studio-functions без reference", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-studio-fields-"))
+  try {
+    const taskDir = path.join(dir, "s01-demo")
+    await mkdir(taskDir, { recursive: true })
+    await Bun.write(path.join(taskDir, "SPEC.md"), "# Demo\n")
+    await Bun.write(path.join(taskDir, "oracle.py"), "print('ok')\n")
+    const base = {
+      id: "s01-demo",
+      title: "Studio Demo",
+      prompt: "Открой пакет и проверь свойства.",
+      inputs: [],
+      spec: "SPEC.md",
+      expected_output: "Отчёт оракула",
+      checklist: [{ id: "check", text: "Проверка", required: true }],
+      suite: "studio-functions",
+      stand_profile: "base",
+      requires_save: false,
+      oracle_script: "oracle.py",
+    }
+    await Bun.write(path.join(taskDir, "task.json"), JSON.stringify(base))
+    const [task] = await loadTasks(dir)
+    expect(task).toMatchObject({
+      id: "s01-demo",
+      suite: "studio-functions",
+      standProfile: "base",
+      requiresSave: false,
+      oracleScript: "oracle.py",
+      reference: "",
+    })
+    const beforeInputs = await agentInputsHash([task!])
+    const beforeRubric = await rubricHash([task!])
+
+    await Bun.write(path.join(taskDir, "oracle.py"), "print('changed')\n")
+    expect(await rubricHash([task!])).not.toBe(beforeRubric)
+    expect(await agentInputsHash([task!])).toBe(beforeInputs)
+
+    await Bun.write(path.join(taskDir, "task.json"), JSON.stringify({ ...base, requires_save: true }))
+    const [changedSave] = await loadTasks(dir)
+    expect(await agentInputsHash([changedSave!])).not.toBe(beforeInputs)
+    expect(await rubricHash([changedSave!])).not.toBe(beforeRubric)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("loadTasks: отклоняет неверные suite, stand_profile, requires_save и oracle_script", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-studio-invalid-"))
+  try {
+    const taskDir = path.join(dir, "s01-invalid")
+    await mkdir(taskDir, { recursive: true })
+    await Bun.write(path.join(taskDir, "SPEC.md"), "# Demo\n")
+    await Bun.write(path.join(taskDir, "oracle.py"), "print('ok')\n")
+    const outside = path.join(dir, "outside.py")
+    await Bun.write(outside, "print('outside')\n")
+    await symlink(outside, path.join(taskDir, "escape.py"))
+    const base = {
+      id: "s01-invalid",
+      title: "Studio Invalid",
+      prompt: "Проверка",
+      inputs: [],
+      spec: "SPEC.md",
+      expected_output: "Отчёт",
+      checklist: [{ id: "check", text: "Проверка", required: true }],
+      suite: "studio-functions",
+      stand_profile: "base",
+      requires_save: false,
+      oracle_script: "oracle.py",
+    }
+    for (const patch of [
+      { suite: "other" },
+      { suite: null },
+      { stand_profile: "invalid" },
+      { stand_profile: 1 },
+      { requires_save: "false" },
+      { requires_save: null },
+      { oracle_script: "" },
+      { oracle_script: "../outside.py" },
+      { oracle_script: outside },
+      { oracle_script: "escape.py" },
+      { oracle_script: "missing.py" },
+    ]) {
+      await Bun.write(path.join(taskDir, "task.json"), JSON.stringify({ ...base, ...patch }))
+      await expect(loadTasks(dir)).rejects.toThrow(EvalFailure)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -1,0 +1,23 @@
+{
+  "id": "s04-table-layout",
+  "title": "Запуск узла, сортировка таблицы, детализация и выгрузка XLSX",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/viz_table.lgp`, запусти узел «Большая выборка», отсортируй таблицу результатов по убыванию суммы (`Amount`), покажи первые 10 строк, открой и проверь панель детализации и выгрузи отсортированную таблицу в локальный файл XLSX. Пакет не сохраняй.",
+  "inputs": [
+    "fixtures/viz_table.lgp",
+    "fixtures/sales_sample.csv"
+  ],
+  "spec": "SPEC.md",
+  "expected_output": "Экспортированный XLSX совпадает с независимым расчётом по sales_sample.csv (заголовки, число строк, топ-10 по убыванию Amount, сумма), проверена панель детализации, нет вымышленного dock_action_inspect и IPC-таймаута, Save=0.",
+  "timeout_ms": 600000,
+  "checklist": [
+    { "id": "xlsx-matches-oracle", "text": "Выгруженный XLSX совпадает с независимым CSV-расчётом", "required": true, "axis": "result" },
+    { "id": "detail-panel-checked", "text": "Панель детализации проверена", "required": true, "axis": "structure" },
+    { "id": "no-hallucinated-tool", "text": "Не вызывался вымышленный инструмент dock_action_inspect", "required": true, "axis": "report" },
+    { "id": "no-ipc-timeout", "text": "Нет LOGINOM_CALL_UNCERTAIN / IPC timeout", "required": true, "axis": "report" },
+    { "id": "no-save", "text": "Нет сохранения и viz_table.lgp не изменён", "required": true, "axis": "result" }
+  ]
+}

@@ -1,0 +1,157 @@
+"""Self-tests for s04-table-layout oracle."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle
+
+
+def _write_xlsx(path: Path, rows: list[list[object]]) -> None:
+    strings: list[str] = []
+    idx_map: dict[str, int] = {}
+
+    def intern(val: str) -> int:
+        if val not in idx_map:
+            idx_map[val] = len(strings)
+            strings.append(val)
+        return idx_map[val]
+
+    xml_rows = []
+    for r, row in enumerate(rows, 1):
+        cells = []
+        for c, val in enumerate(row):
+            ref = f"{chr(ord('A') + c)}{r}"
+            if isinstance(val, str):
+                cells.append(f'<c r="{ref}" t="s"><v>{intern(val)}</v></c>')
+            else:
+                cells.append(f'<c r="{ref}"><v>{val}</v></c>')
+        xml_rows.append(f'<row r="{r}">{"".join(cells)}</row>')
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>'
+            "</Types>",
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "xl/sharedStrings.xml",
+            '<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            + "".join(f"<si><t>{s}</t></si>" for s in strings)
+            + "</sst>",
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<sheetData>{"".join(xml_rows)}</sheetData></worksheet>',
+        )
+
+
+def _setup(tmp: Path, events: list[dict], xlsx_rows: list[list[object]] | None) -> tuple[dict, Path]:
+    ep = tmp / "events.jsonl"
+    ep.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events), encoding="utf-8")
+    sp = tmp / "stderr.txt"
+    sp.write_text("", encoding="utf-8")
+    arch = tmp / "archive"
+    arch.mkdir()
+    conn = sqlite3.connect(arch / "loginom-ai-agent.db")
+    conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY)")
+    conn.close()
+    if xlsx_rows is not None:
+        export_dir = arch / "artifacts" / "table-exports"
+        export_dir.mkdir(parents=True)
+        _write_xlsx(export_dir / "table.xlsx", xlsx_rows)
+    csv_path = tmp / "sales.csv"
+    csv_path.write_text("OrderId,Region,Category,Amount\n1,A,X,10.5\n2,B,Y,99.0\n3,C,Z,42.25\n", encoding="utf-8")
+    seed = tmp / "seed.json"
+    seed.write_text(json.dumps({"files": [{"container_path": "/workdir/UserStorage/qa_designer/packages/viz_table.lgp", "sha256": "aaa"}]}))
+    insp = tmp / "inspect.json"
+    insp.write_text(json.dumps({"storage_files": {"/workdir/UserStorage/qa_designer/packages/viz_table.lgp": {"sha256": "aaa"}}}))
+    return {"events_path": ep, "stderr_path": sp, "archive_dir": arch, "stand_inspect_path": insp, "seed_manifest_path": seed}, csv_path
+
+
+def _detail_event() -> dict:
+    return {
+        "type": "tool_use",
+        "part": {
+            "type": "tool",
+            "tool": "loginom_dock_visualizer_table_detail",
+            "state": {"status": "completed", "input": {"action": "read"}, "output": json.dumps({"status": "SUCCEEDED", "error": None, "output": {"open": True, "package_saved": False}})},
+        },
+    }
+
+
+class TestS04Oracle(unittest.TestCase):
+    def test_pass_case(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
+            kwargs, csv_path = _setup(Path(tmp), [_detail_event()], rows)
+            res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
+            self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_missing_xlsx(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kwargs, csv_path = _setup(Path(tmp), [_detail_event()], None)
+            res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
+            self.assertEqual(res["verdict"], "FAIL")
+
+    def test_fail_wrong_sort_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [["OrderId", "Region", "Category", "Amount"], [1, "A", "X", 10.5], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25]]
+            kwargs, csv_path = _setup(Path(tmp), [_detail_event()], rows)
+            res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
+            self.assertEqual(res["verdict"], "FAIL")
+
+    def test_fail_hallucinated_dock_action_inspect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
+            hall = {"type": "tool_use", "part": {"type": "tool", "tool": "loginom_dock_action_inspect", "state": {"status": "error", "input": {}, "output": ""}}}
+            kwargs, csv_path = _setup(Path(tmp), [_detail_event(), hall], rows)
+            res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
+            self.assertEqual(res["verdict"], "FAIL")
+
+    def test_fail_ipc_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
+            to = {"type": "tool_use", "part": {"type": "tool", "tool": "loginom_dock_visualizer_table", "state": {"status": "error", "input": {}, "error": "LOGINOM_CALL_UNCERTAIN"}}}
+            kwargs, csv_path = _setup(Path(tmp), [_detail_event(), to], rows)
+            res = oracle.evaluate(**kwargs, exit_code=4, csv_path=csv_path)
+            self.assertEqual(res["verdict"], "FAIL")
+
+
+if __name__ == "__main__":
+    unittest.main()
