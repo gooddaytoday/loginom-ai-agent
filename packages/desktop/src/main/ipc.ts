@@ -84,16 +84,18 @@ export function registerIpcHandlers(deps: Deps) {
       error instanceof Error && "errstr" in error && typeof error.errstr === "string" ? error.errstr : undefined
     write("main", "draft persistence failed", { reason }, "error")
     if (draftErrorShown) return
-    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().at(-1)
+    const win =
+      BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().findLast((candidate) => !candidate.isDestroyed())
     if (!win || win.isDestroyed()) return
     draftErrorShown = true
     try {
       await dialog.showMessageBox(win, {
         type: "error",
-        message: nativeT("desktop.dialog.saveFile"),
-        detail: reason ? `${draftFile}\n${reason}` : draftFile,
+        message: nativeT("desktop.drafts.error.saveFailed"),
+        detail: draftFile,
       })
     } catch {
+      draftErrorShown = false
       write("main", "draft error dialog failed", undefined, "warn")
     }
   }
