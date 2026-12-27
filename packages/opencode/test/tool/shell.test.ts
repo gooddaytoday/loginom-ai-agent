@@ -2,6 +2,8 @@ import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { describe, expect } from "bun:test"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { Cause, Effect, Exit, Layer } from "effect"
+import type { ChildProcess } from "effect/unstable/process"
+import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import type * as Scope from "effect/Scope"
 import os from "os"
 import path from "path"
@@ -272,6 +274,66 @@ describe("tool.shell", () => {
         }
       }),
     { config: { plugin: ["./shell-env-plugin.mjs"] } },
+  )
+
+  it.instance("keeps Loginom secrets out of the Windows cygpath helper environment", () =>
+    Effect.gen(function* () {
+      const { directory } = yield* TestInstance
+      const shell = path.join(directory, "bash")
+      yield* Effect.promise(() => Bun.write(shell, ""))
+      const secrets = [
+        "LOGINOM_AI_AGENT_SERVER_PASSWORD",
+        "LOGINOM_AI_AGENT_SERVER_USERNAME",
+        "LOGINOM_DW_SECRET_STAND",
+        "LOGINOM_DW_SECRETS_DIR",
+        "LOGINOM_REST_SECRET_APP",
+        "LOGINOM_REST_SECRETS_DIR",
+        "Loginom_Soap_Secret_App",
+        "LOGINOM_SOAP_SECRETS_DIR",
+      ]
+      const preserved = {
+        HTTP_PROXY: "http://proxy.example.invalid:8080",
+        HTTPS_PROXY: "http://proxy.example.invalid:8081",
+        NO_PROXY: "localhost",
+        LOGINOM_DW_SECRETS_DIR_OTHER: "test-other-directory",
+        LOGINOM_AI_AGENT_SERVER_PASSWORD_OTHER: "test-other-value",
+      }
+      const env = { ...Object.fromEntries(secrets.map((name) => [name, "test-secret"])), ...preserved }
+      const previous = Object.keys(env).map((name) => [name, process.env[name]] as const)
+      const platform = Object.getOwnPropertyDescriptor(process, "platform")
+      const helpers: ChildProcess.Command[] = []
+      const spawner = Layer.mock(ChildProcessSpawner, {
+        lines: (command) =>
+          Effect.sync(() => {
+            helpers.push(command)
+            return [directory]
+          }),
+      })
+      const tool = yield* withShell({ shell, label: "bash" }, initShell().pipe(Effect.provide(spawner)))
+      const stop = new Error("stop after resolving the working directory")
+      try {
+        Object.assign(process.env, env)
+        Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+        const exit = yield* tool
+          .execute({ command: "echo test", workdir: "/tmp/test" }, capture([], stop))
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(stop)
+        expect(helpers).toHaveLength(1)
+        const [helper] = helpers
+        if (helper._tag !== "StandardCommand") throw new Error("expected a single cygpath command")
+        const helperEnv = helper.options.env
+        expect(helperEnv).toBeDefined()
+        for (const name of secrets) expect(helperEnv).not.toHaveProperty(name)
+        expect(helperEnv).toMatchObject(preserved)
+        expect(Object.entries(env).every(([name, value]) => process.env[name] === value)).toBe(true)
+      } finally {
+        if (platform) Object.defineProperty(process, "platform", platform)
+        for (const [name, value] of previous) {
+          if (value === undefined) delete process.env[name]
+          else process.env[name] = value
+        }
+      }
+    }),
   )
 
   it.live("falls back from terminal-only configured shell", () =>
