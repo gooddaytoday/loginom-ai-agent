@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { runtimeCallTimeout } from "../src/call-timeout.mjs"
+import { STUDIO_OPS } from "../client/lib/studio-ops/registry.mjs"
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 const { Client } = require("@modelcontextprotocol/sdk/client/index.js")
@@ -91,4 +92,94 @@ test("prepare IPC expiry remains uncertain and never repeats the call", async (t
   t.mock.timers.tick(155_000)
   assert.match((await response).error, /Request timed out/)
   assert.equal(calls, 1)
+})
+
+test("Studio operations above 90 s get operation timeout plus reply margin while short ops stay at 105 s", () => {
+  const longOps = STUDIO_OPS.filter(op => op.action.timeout_ms > 90_000)
+  assert.ok(longOps.length >= 11, `expected at least 11 long Studio ops, got ${longOps.length}`)
+  for (const op of STUDIO_OPS) {
+    const expected = op.action.timeout_ms > 90_000 ? op.action.timeout_ms + 15_000 : 105_000
+    assert.equal(runtimeCallTimeout(op.tool.name, {}), expected, op.tool.name)
+  }
+})
+
+test("explicit operation timeout extends outer limit only for valid bounded durations", () => {
+  assert.equal(runtimeCallTimeout("dock_custom_op", {}, 120_000), 135_000)
+  assert.equal(runtimeCallTimeout("dock_custom_op", {}, 100_000), 115_000)
+  assert.equal(runtimeCallTimeout("dock_custom_op", {}, 30_000), 105_000)
+  for (const operationTimeoutMs of [0, -1, 300_001, 1.5, Infinity, NaN, "120000", null]) {
+    assert.equal(runtimeCallTimeout("dock_custom_op", {}, operationTimeoutMs), 105_000, String(operationTimeoutMs))
+  }
+  assert.equal(runtimeCallTimeout("dock_visualizer_table", {}, "120000"), 135_000)
+})
+
+for (const elapsed of [104_000, 110_000, 126_000]) {
+  test(`dock_visualizer_table delivers its bounded reply at ${elapsed} ms without replay`, async (t) => {
+    const client = new Client({ name: "table-owner", version: "1" })
+    const server = new Server({ name: "table-runtime", version: "1" }, { capabilities: { tools: {} } })
+    const pending = Promise.withResolvers()
+    let calls = 0
+    server.setRequestHandler(CallToolRequestSchema, async () => {
+      calls++
+      return pending.promise
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    t.after(async () => { await client.close(); await server.close() })
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
+    const response = client.callTool({ name: "dock_visualizer_table", arguments: {} }, undefined,
+      { timeout: runtimeCallTimeout("dock_visualizer_table", {}) })
+      .then(value => ({ value }), error => ({ error: error.message }))
+    for (let n = 0; n < 10; n++) await Promise.resolve()
+    assert.equal(calls, 1)
+    t.mock.timers.tick(elapsed)
+    pending.resolve({ content: [{ type: "text", text: JSON.stringify({ status: "SUCCEEDED", cleanup_complete: true }) }] })
+    const outcome = await response
+    assert.equal(outcome.error, undefined)
+    assert.deepEqual(JSON.parse(outcome.value.content[0].text), { status: "SUCCEEDED", cleanup_complete: true })
+    assert.equal(calls, 1)
+  })
+}
+
+test("dock_visualizer_table expires at 135 s while short dock_storage_browse expires at 105 s", async (t) => {
+  const runCase = async (name, deliverAt, shouldTimeout, expireAt) => {
+    const client = new Client({ name: "op-owner", version: "1" })
+    const server = new Server({ name: "op-runtime", version: "1" }, { capabilities: { tools: {} } })
+    const pending = Promise.withResolvers()
+    let calls = 0
+    server.setRequestHandler(CallToolRequestSchema, async () => {
+      calls++
+      return pending.promise
+    })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await server.connect(serverTransport)
+    await client.connect(clientTransport)
+    try {
+      t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
+      const response = client.callTool({ name, arguments: {} }, undefined,
+        { timeout: runtimeCallTimeout(name, {}) })
+        .then(value => ({ value }), error => ({ error: error.message }))
+      for (let n = 0; n < 10; n++) await Promise.resolve()
+      if (shouldTimeout) {
+        t.mock.timers.tick(expireAt)
+        const outcome = await response
+        assert.match(outcome.error, /Request timed out/)
+        pending.resolve({ content: [] })
+      } else {
+        t.mock.timers.tick(deliverAt)
+        pending.resolve({ content: [{ type: "text", text: JSON.stringify({ status: "SUCCEEDED" }) }] })
+        const outcome = await response
+        assert.equal(outcome.error, undefined)
+      }
+      assert.equal(calls, 1)
+    } finally {
+      t.mock.timers.reset()
+      await client.close()
+      await server.close()
+    }
+  }
+  await runCase("dock_visualizer_table", 0, true, 135_000)
+  await runCase("dock_storage_browse", 104_000, false, 0)
+  await runCase("dock_storage_browse", 0, true, 105_000)
 })

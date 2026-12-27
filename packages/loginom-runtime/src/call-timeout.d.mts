@@ -1,1 +1,1 @@
-export function runtimeCallTimeout(name: string, args: unknown): number
+export function runtimeCallTimeout(name: string, args: unknown, operationTimeoutMs?: number): number

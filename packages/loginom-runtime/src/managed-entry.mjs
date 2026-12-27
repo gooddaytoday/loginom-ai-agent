@@ -363,7 +363,7 @@ async function handle(message) {
       // deadlines. Other tools retain room for a 60-second dock_node_wait.
       const options = {
         signal: controller.signal,
-        timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
+        timeout: runtimeCallTimeout(message.input.name, message.input.arguments, state.bridge.toolTimeout?.(message.input.name)),
       }
       const result = message.input.packageArtifact !== undefined
         ? await state.bridge.prepareLocalPackage(message.input.arguments, message.input.packageArtifact, {

@@ -22,10 +22,11 @@ server.listen(0,'127.0.0.1');await once(server,'listening');
 browser.listen(0,'127.0.0.1');await once(browser,'listening');
 const pending=Promise.withResolvers();
 const closeSocket=handle=>new Promise((resolve,reject)=>handle.close(error=>error?reject(error):resolve()));
-const state={browserProfile:profile,session:{directory:scenario==='diagnostic-unwritable'?join(profile,'owned-profile'):diagnostic},
+const state={browserProfile:profile,startupCleanupFailed:scenario==='startup-cleanup-failed',
+  session:{directory:scenario==='diagnostic-unwritable'?join(profile,'owned-profile'):diagnostic},
   client:{async close(){calls.push('client');if(scenario==='client-reject')throw Error('private injected failure');}},
   browserServer:{async close(){calls.push('server');if(scenario==='server-reject')throw Error('private injected failure');await closeSocket(server);}},
-  browser:{async close(){calls.push('browser');await closeSocket(browser);}}
+  browser:{async close(){calls.push('browser');if(scenario==='browser-reject')throw Error('private injected failure');await closeSocket(browser);}}
 };
 if(scenario!=='unprepared')state.bridge={async close(){
   calls.push('bridge');
@@ -54,7 +55,7 @@ process.on('message',message=>{
 process.send({kind:'ready',profile,diagnostic});
 `
 
-for (const scenario of ["success", "package-blocked", "transport-false", "process-false", "retained", "missing", "reject", "client-reject", "server-reject", "unprepared", "diagnostic-unwritable"]) {
+for (const scenario of ["success", "package-blocked", "transport-false", "process-false", "retained", "missing", "reject", "client-reject", "server-reject", "browser-reject", "startup-cleanup-failed", "unprepared", "diagnostic-unwritable"]) {
   test(`managed resource close drains admitted work and checks bridge ACK: ${scenario}`, async (t) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", CHILD,
       new URL("../src/managed-resources-close.mjs", import.meta.url).href, scenario],
@@ -86,16 +87,10 @@ for (const scenario of ["success", "package-blocked", "transport-false", "proces
       assert.equal(actual.error, "LOGINOM_RUNTIME_CLEANUP_FAILED")
       assert.equal(actual.closed, undefined)
       assert.equal(JSON.stringify(actual).includes("private injected failure"), false)
-      if (!["client-reject", "server-reject", "package-blocked"].includes(scenario)) {
-        assert.equal(actual.server, true)
-        assert.equal(actual.browser, true)
-        assert.deepEqual(actual.calls, ["client", "bridge"])
-        assert.equal((await stat(ready.profile)).isDirectory(), true)
-      } else {
-        assert.equal(actual.browser, false)
-        assert.deepEqual(actual.calls, ["client", "bridge", "server", "browser"])
-        if (scenario === "package-blocked") assert.equal((await stat(ready.profile)).isDirectory(), true)
-      }
+      assert.equal(actual.server, scenario === "server-reject")
+      assert.equal(actual.browser, scenario === "browser-reject")
+      assert.deepEqual(actual.calls, ["client", "bridge", "server", "browser"])
+      assert.equal((await stat(ready.profile)).isDirectory(), true)
     }
     if (scenario !== "diagnostic-unwritable") {
       const file = ready.diagnostic + "/resource-close.jsonl"
@@ -105,9 +100,19 @@ for (const scenario of ["success", "package-blocked", "transport-false", "proces
       assert.equal(JSON.stringify(records).includes("private injected failure"), false)
       for (const row of records) assert.deepEqual(Object.keys(row).sort(), ["recorded_at", "stage", "status", "version"])
       const last = records.at(-1)
-      const blocked = ["transport-false", "process-false", "retained", "missing", "reject"].includes(scenario)
-      assert.equal(last.stage, blocked ? "bridge_ack" : "complete")
-      assert.equal(last.status, ["success", "unprepared"].includes(scenario) ? "fulfilled" : "rejected")
+      const bridgeFailed = ["transport-false", "process-false", "retained", "missing", "reject"].includes(scenario)
+      const succeeded = ["success", "unprepared"].includes(scenario)
+      if (!succeeded) assert.equal(records.some(row => row.stage === "profile"), false)
+      if (bridgeFailed) {
+        assert.ok(records.some(row => row.stage === "bridge_ack" && row.status === "rejected"))
+        assert.ok(records.some(row => row.stage === "browser_server"))
+        assert.ok(records.some(row => row.stage === "browser"))
+      }
+      if (scenario === "browser-reject") {
+        assert.ok(records.some(row => row.stage === "browser" && row.status === "rejected"))
+      }
+      assert.equal(last.stage, "complete")
+      assert.equal(last.status, succeeded ? "fulfilled" : "rejected")
     }
     const exited = once(child, "exit", { signal: AbortSignal.timeout(5000) })
     child.send("dispose")

@@ -21,18 +21,17 @@ export async function closeManagedResources(state, requests) {
   await record("client", "started")
   const results = await Promise.allSettled([Promise.resolve().then(() => state.client?.close())])
   await record("client", results[0].status)
+  let bridgeFailed = false
   let packageCleanupFailed = false
   if (state.bridge) {
     await record("bridge", "started")
     const bridge = await Promise.allSettled([Promise.resolve().then(() => state.bridge.close())])
     await record("bridge", bridge[0].status)
-    if (bridge[0].status !== "fulfilled" || bridge[0].value?.browser_transport_closed !== true
-      || bridge[0].value.browser_process_terminated !== true || bridge[0].value.clipboard_leases_retained !== 0) {
-      await record("bridge_ack", "rejected")
-      throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
-    }
-    await record("bridge_ack", "fulfilled")
-    const cleanup = bridge[0].value.package_cleanup
+    const bridgeValue = bridge[0].status === "fulfilled" ? bridge[0].value : undefined
+    bridgeFailed = bridge[0].status !== "fulfilled" || bridgeValue?.browser_transport_closed !== true
+      || bridgeValue.browser_process_terminated !== true || bridgeValue.clipboard_leases_retained !== 0
+    await record("bridge_ack", bridgeFailed ? "rejected" : "fulfilled")
+    const cleanup = bridgeValue?.package_cleanup
     packageCleanupFailed = ["last_confirmed_own_save", "opened_saved_package", "unsaved_draft"].includes(cleanup?.policy)
       && !(cleanup.status === "SKIPPED_UNPREPARED" && cleanup.policy === "last_confirmed_own_save"
         || cleanup.status === "SUCCEEDED" && cleanup.package_closed === true && cleanup.logged_out === true)
@@ -43,9 +42,11 @@ export async function closeManagedResources(state, requests) {
     results.push(...closed)
     await record(stage, closed[0].status)
   }
-  // Closing the browser releases resources; it cannot certify native package
-  // closure. Keep the profile and failed ACK available for ordinary recovery.
-  if (packageCleanupFailed) {
+  // Closing the browser releases resources; it cannot certify bridge cleanup,
+  // native package closure, or a clean browser exit. Retain the profile and
+  // failed ACK for recovery whenever any earlier stage failed.
+  if (bridgeFailed || packageCleanupFailed || state.startupCleanupFailed
+    || results.some((result) => result.status === "rejected")) {
     await record("complete", "rejected")
     throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
   }
@@ -55,6 +56,6 @@ export async function closeManagedResources(state, requests) {
     results.push(...removed)
     await record("profile", removed[0].status)
   }
-  await record("complete", state.startupCleanupFailed || results.some((result) => result.status === "rejected") ? "rejected" : "fulfilled")
-  if (state.startupCleanupFailed || results.some((result) => result.status === "rejected")) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
+  await record("complete", results.some((result) => result.status === "rejected") ? "rejected" : "fulfilled")
+  if (results.some((result) => result.status === "rejected")) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
 }

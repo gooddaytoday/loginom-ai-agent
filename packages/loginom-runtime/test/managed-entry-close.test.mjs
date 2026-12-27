@@ -211,3 +211,98 @@ for (const scenario of ["unstarted", "invalid-start", "signal"]) {
     assert.deepEqual(await exited, [0, null])
   })
 }
+
+for (const scenario of ["success", "bridge-false", "bridge-reject", "browser-reject", "package-logout-false", "package-blocked"]) {
+  test(`managed entry coordinates browser close and temp profile retention on close: ${scenario}`, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "managed-close-policy-"))
+    const tempRoot = join(directory, "tmp")
+    await mkdir(tempRoot, { recursive: true })
+    const eventsPath = join(directory, "events.jsonl")
+    const recordEvent = `import { appendFileSync } from "node:fs"; const rec = e => appendFileSync(${JSON.stringify(eventsPath)}, e + "\\n");`
+    const recordEventCjs = `const { appendFileSync } = require("node:fs"); const rec = e => appendFileSync(${JSON.stringify(eventsPath)}, e + "\\n");`
+    for (const name of ["managed-entry", "managed-resources-close", "start-input", "call-timeout", "dashboard-storage"]) {
+      await mkdir(join(directory, "src"), { recursive: true })
+      await copyFile(new URL(`../src/${name}.mjs`, import.meta.url), join(directory, "src", `${name}.mjs`))
+    }
+    await mkdir(join(directory, "client/lib"), { recursive: true })
+    await copyFile(new URL("../client/lib/browser-downloads.mjs", import.meta.url), join(directory, "client/lib/browser-downloads.mjs"))
+    const bridgeCloseBody = scenario === "bridge-reject"
+      ? `throw Error("private bridge error")`
+      : scenario === "bridge-false"
+        ? `return {browser_transport_closed:false,browser_process_terminated:true,clipboard_leases_retained:0}`
+        : scenario === "package-logout-false"
+          ? `return {browser_transport_closed:true,browser_process_terminated:true,clipboard_leases_retained:0,package_cleanup:{policy:"opened_saved_package",status:"SUCCEEDED",package_closed:true,logged_out:false}}`
+          : scenario === "package-blocked"
+            ? `return {browser_transport_closed:true,browser_process_terminated:true,clipboard_leases_retained:0,package_cleanup:{policy:"opened_saved_package",status:"BLOCKED"}}`
+            : `return {browser_transport_closed:true,browser_process_terminated:true,clipboard_leases_retained:0,package_cleanup:{policy:"opened_saved_package",status:"SUCCEEDED",package_closed:true,logged_out:true}}`
+    const files = {
+      "src/resources.mjs": "export async function verifyResources() { return {manifestHash:'fixture',manifest:{}} }",
+      "src/connection-check.mjs": `${recordEvent}
+        export const loginomAddress = value => value;
+        export { requireLoginAddress } from ${JSON.stringify(new URL("../src/connection-check.mjs", import.meta.url).href)};
+        export async function loginBrowser({ candidate }) {
+          return { page: { url: () => candidate.url }, context: { close: async () => { rec("browser-close"); ${scenario === "browser-reject" ? 'throw Error("private browser error");' : ""} } } }
+        }
+        export async function reauthenticateReloadedPage() { throw Error('close fixture does not log in again') }`,
+      "client/package.json": '{"type":"module"}',
+      "client/lib/session.mjs": `export async function createSession(config,{managed}) { return {
+        directory:managed.directory,browserConfig:${JSON.stringify(join(directory, "browser.json"))},
+        metadata:{client:'fixture',clientRevision:'fixture',workspaceReady:false}} }`,
+      "client/lib/execution-journal.mjs": "export const createExecutionJournal=()=>async()=>{}",
+      "client/lib/catalog.mjs": "export const startupDiagnostic=()=>undefined",
+      "client/lib/artifacts.mjs": "export const admitStartupArtifacts=async()=>[]; export const artifactFailure=()=>undefined",
+      "client/lib/bridge.mjs": `${recordEvent}
+        export async function createBridge(){return {
+          server:{connect:async()=>{}},close:async()=>{rec("bridge-close");${bridgeCloseBody}}}}`,
+      "client/node_modules/@modelcontextprotocol/sdk/package.json": '{"type":"commonjs"}',
+      "client/node_modules/@modelcontextprotocol/sdk/client/index.js": `${recordEventCjs} exports.Client=class {async connect(){} async close(){rec("client-close")}}`,
+      "client/node_modules/@modelcontextprotocol/sdk/inMemory.js": "exports.InMemoryTransport={createLinkedPair:()=>[{},{}]}",
+      "client/node_modules/@playwright/mcp/package.json": '{"type":"commonjs","main":"index.js"}',
+      "client/node_modules/@playwright/mcp/index.js": `${recordEventCjs} exports.createConnection=async()=>({connect:async()=>{},close:async()=>{rec("server-close")}})`,
+      "browser.json": "{}",
+    }
+    for (const [name, contents] of Object.entries(files)) {
+      await mkdir(dirname(join(directory, name)), { recursive: true })
+      await writeFile(join(directory, name), contents)
+    }
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `
+      Object.defineProperty(process, "platform", { value: "win32" });
+      await import(${JSON.stringify(pathToFileURL(join(directory, "src/managed-entry.mjs")).href)});
+    `], {
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      env: { ...process.env, TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot },
+    })
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, "exit")
+        child.kill("SIGKILL")
+        await exited
+      }
+      await rm(directory, { recursive: true, force: true })
+    })
+    const ready = once(child, "message", { signal: AbortSignal.timeout(5000) })
+    child.send({ id: "start", operation: "start", input: { protocol: 1, generation: 1, chat: "fixture",
+      stateDir: join(directory, "state"), resources: directory, endpoint: "http://example.test",
+      connection: { url: "http://example.test", username: "fixture", password: "", apiKey: "fixture" } } })
+    assert.equal((await ready)[0].result?.ready, true)
+    const profiles = await readdir(tempRoot)
+    assert.equal(profiles.length, 1)
+    const reply = once(child, "message", { signal: AbortSignal.timeout(5000) })
+    const exited = once(child, "exit", { signal: AbortSignal.timeout(5000) })
+    child.send({ id: "close", operation: "close" })
+    const closeReply = (await reply)[0]
+    const exitResult = await exited
+    const events = (await readFile(eventsPath, "utf8")).trim().split("\n")
+    assert.deepEqual(events, ["client-close", "bridge-close", "server-close", "browser-close"])
+    const remainingProfiles = await readdir(tempRoot)
+    if (scenario === "success") {
+      assert.deepEqual(closeReply, { id: "close", result: { closed: true } })
+      assert.deepEqual(exitResult, [0, null])
+      assert.deepEqual(remainingProfiles, [])
+    } else {
+      assert.deepEqual(closeReply, { id: "close", error: "LOGINOM_RUNTIME_CLEANUP_FAILED" })
+      assert.deepEqual(exitResult, [1, null])
+      assert.deepEqual(remainingProfiles, profiles)
+    }
+  })
+}

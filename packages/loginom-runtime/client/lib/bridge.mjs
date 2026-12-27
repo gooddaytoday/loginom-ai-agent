@@ -1248,6 +1248,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         return callTool({params:{name:'dock_prepare',arguments:args}},extra,artifact);
       },
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
+      toolTimeout: name => findStudioOp(name)?.action.timeout_ms,
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
       hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close() {
       shutdownStarted = true;
