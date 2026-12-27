@@ -261,7 +261,8 @@ export async function editTriggerGrid(steps, grid, operations) {
     const valueType = data_type ?? inferredType;
     const destinationTypes = new Set(selected.map(item => {
       if (item.DestDataType != null || !item.DestDisplayName) return item.DestDataType;
-      // Studio drops DestDataType on reopen. A single NULL row has no saved type to compare.
+      // Studio 7.4.2 clears DestDataType on reopen, so DataType 0 (NULL) leaves the destination type unknown.
+      // Keep 0 in edit_multi to block Integer writes to Boolean destinations (SCHED-268). Use single edit to recover.
       if (op === 'edit_multi' || (data_type !== undefined && item.DataType !== 0)) return item.DataType;
       return null;
     }).filter(type => type != null));
