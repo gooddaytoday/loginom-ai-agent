@@ -594,7 +594,10 @@ export async function createBridge(config, session, { browserTransport: managedB
           facts: ['saved_package_path_observed', state.modified ? 'package_modified_after_save' : 'package_unmodified_after_save'] };
         await recordExecution({ phase: 'browser_recovery_receipt', operation_id: input.operationId, receipt });
         saveRecoveries.delete(input.operationId);
-        return { status: receipt.status, facts: receipt.facts, receipt_id: receipt.id, state,
+        const verification = { status: receipt.status, facts: receipt.facts, receipt_id: receipt.id, state };
+        if (state.modified && !save.fresh) return { ...verification,
+          instruction: 'The earlier save succeeded. The package now has unsaved changes. Leave them untouched unless the user requests a new save.' };
+        return { ...verification,
           next_step: state.modified ? { tool: 'dock_action_run', instruction: 'The open package has changes after the save. '
             + 'Save it again with package.save_checkpoint, the same path and a NEW operation_id.' }
             : { tool: 'dock_action_run', instruction: 'The saved package is confirmed unmodified. Continue the task.' } };
@@ -1064,6 +1067,10 @@ export async function createBridge(config, session, { browserTransport: managedB
               savedPackages.set(admission.path,confirmedSave.operation_id);
               lastSavedPackage={path:admission.path,operation_id:confirmedSave.operation_id,
                 document_id:admission.document_id,sequence:admission.sequence};
+              for (const [id, entry] of saveRecoveries) {
+                if (id !== confirmedSave.operation_id && entry.document_id === admission.document_id)
+                  saveRecoveries.delete(id);
+              }
               if(confirmedSave.output?.reopened===true||confirmedSave.trace?.some(e=>e.event==='save_continuations_observed'
                 &&e.recovered_reopen===true&&e.native_identity_verified===true))
                 reopenedSave={path:admission.path,preparation:session.metadata.workspacePreparation};
@@ -1122,20 +1129,23 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Save As can reopen a package that Loginom immediately marks
               // modified. Report this while the model can still checkpoint it,
               // rather than discovering it only during isolated shutdown.
+              const fresh = newSave && savedOutcome.operation_id === operationId && admission === saveAdmission;
               try{
                 const prepared=session.metadata.workspacePreparation?.state;
                 const options={sessionId:session.metadata.sessionId,documentId:prepared?.document_id,
                   account:prepared?.loginom_account??config.replayLoginUser,packagePath:savedOutcome.output.package_ref.path,
                   loginomUrl:config.loginomUrl,loginomBuild:session.metadata.targetIdentity.loginom_build};
                 const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code:makeSavedPackageStateCode(options)}},undefined,{timeout:15000});
-                const state=parseSavedPackageState(response,options),advice=savedPackageStateAdvice(state,savedOutcome);
+                const state=parseSavedPackageState(response,options);
+                saveRecoveries.delete(savedOutcome.operation_id);
+                const advice=savedPackageStateAdvice(state,savedOutcome,fresh);
                 await recordExecution({phase:'saved_package_state_observed',operation_id:savedOutcome.operation_id,state,advice});
                 reply.content.push({type:'text',text:JSON.stringify(advice)});
               }catch{
                 // A read failure must not erase the completed save or invite
                 // a retry of an uncertain save gesture.
                 if(recovery.enabled)saveRecoveries.set(savedOutcome.operation_id,{path:savedOutcome.output.package_ref.path,
-                  document_id:session.metadata.workspacePreparation?.state?.document_id});
+                  document_id:session.metadata.workspacePreparation?.state?.document_id,fresh});
                 reply.content.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_state',save_operation_id:savedOutcome.operation_id,
                   package_path:savedOutcome.output.package_ref.path,modified:null,state:'unavailable',
                   instruction:'The save receipt remains valid, but the current open package dirty state could not be verified. Do not claim that session cleanup is confirmed.',

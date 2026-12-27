@@ -66,12 +66,15 @@ export function parseSavedPackageState(response,expected) {
  }
  throw Error('Bound saved package state missing');
 }
-export function savedPackageStateAdvice(state,outcome) {
+export function savedPackageStateAdvice(state,outcome,fresh=false) {
  const path=outcome.output?.package_ref?.path;
  if(outcome.status!=='SUCCEEDED'||!['package.save_as','package.save_checkpoint'].includes(outcome.action_key)
   ||state.package_path!==path||typeof state.modified!=='boolean')throw Error('Confirmed matching save required');
- return {kind:'dock_saved_package_state',save_operation_id:outcome.operation_id,package_path:path,modified:state.modified,
-  persisted_content_verified:false,
+ const facts={kind:'dock_saved_package_state',save_operation_id:outcome.operation_id,package_path:path,modified:state.modified,
+  persisted_content_verified:false};
+ if(state.modified&&!fresh)return {...facts,
+  instruction:'The earlier save succeeded. The package now has unsaved changes. Leave them untouched unless the user requests a new save.'};
+ return {...facts,
   ...(state.modified?{next_step:{tool:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'}},
    instruction:'Loginom reports unsaved changes after this completed save/reopen. Before finishing, save this same owned package using the checkpoint operation with a NEW operation_id. Do not discard the changes or repeat save_as. This read does not audit persisted calculations.'}}
    :{instruction:'The saved package is clean. If the analysis is complete, report from the verified outcome receipts and exports. Reopening can clear active outputs. Execute again only for a requested fresh calculation.'})};
