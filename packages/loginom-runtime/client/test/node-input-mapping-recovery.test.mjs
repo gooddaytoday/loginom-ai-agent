@@ -63,6 +63,50 @@ test('Calculator mapping admits two native REST service edges to different unloc
   assert.throws(()=>inputMappingGraph(bad,node),/complete prepared graph/);
  }
 });
+function warehouseGraph(downstreamType,source,warehouseType='imports.warehouse'){
+ return {complete:true,document_id:'d',workflow_ref:{workflow_id:'w'},foreign_links:[],
+  rest_connection_links:[{tid:'warehouse-edge',source:'connection',target:'warehouse',output:'connection:0',input:'connection:0'}],
+  links:[{source,output:0,target:'n',input:0}],
+  nodes:[['n',downstreamType],['text','imports.text'],['warehouse',warehouseType],['connection','bg-vendor-icon-fbddwconnection']]
+   .map(([id,type])=>({ref:{...node,node_id:id},type,label:id,inputs:[0],outputs:[0],locked:false}))};
+}
+for(const downstreamType of ['transform.calculator','transform.filter_data']){
+ for(const source of ['warehouse','text']){
+  test(`${downstreamType} from ${source} retains the warehouse service edge`,()=>{
+   const graph=warehouseGraph(downstreamType,source);
+   const snapshot=inputMappingGraph(graph,node);
+   assert.deepEqual(snapshot.rest_connection_links,graph.rest_connection_links);
+   assert.deepEqual(snapshot.links,graph.links);
+  });
+ }
+}
+test('input mapping retains both native warehouse and REST service edges',()=>{
+ const graph=warehouseGraph('transform.calculator','text','bg-vendor-icon-ddwimport');
+ graph.foreign_links.push('rest-edge');
+ graph.rest_connection_links.push({tid:'rest-edge',source:'rest-connection',target:'rest',output:'connection:0',input:'connection:0'});
+ graph.nodes.push({ref:{...node,node_id:'rest-connection'},type:'bg-vendor-icon-restclientconnection',locked:false},
+  {ref:{...node,node_id:'rest'},type:'integration.rest_request',locked:false});
+ assert.deepEqual(inputMappingGraph(graph,node).rest_connection_links,graph.rest_connection_links);
+});
+for(const [fault,change] of [
+ ['warehouse edge marked foreign',g=>g.foreign_links.push('warehouse-edge')],
+ ['unrelated foreign edge',g=>g.foreign_links.push('unknown')],
+ ['locked warehouse connection',g=>g.nodes[3].locked=true],
+ ['locked warehouse import',g=>g.nodes[2].locked=true],
+ ['wrong connection type',g=>g.nodes[3].type='bg-vendor-icon-restclientconnection'],
+ ['wrong import type',g=>g.nodes[2].type='imports.text'],
+ ['wrong output port',g=>g.rest_connection_links[0].output='connection:1'],
+ ['wrong input port',g=>g.rest_connection_links[0].input='connection:1'],
+ ['duplicate service tid',g=>g.rest_connection_links.push({...g.rest_connection_links[0]})],
+ ['duplicate connection node',g=>g.nodes.push(structuredClone(g.nodes[3]))],
+ ['duplicate import node',g=>g.nodes.push(structuredClone(g.nodes[2]))],
+]){
+ test(`warehouse service validation rejects ${fault}`,()=>{
+  const graph=warehouseGraph('transform.filter_data','text');
+  change(graph);
+  assert.throws(()=>inputMappingGraph(graph,node),/complete prepared graph required/);
+ });
+}
 test('reconciliation accepts the phase only after durable proof, retaining original ID and no execution',async()=>{
  const op=operation();op.nodeApplyDrivers={recoverInputMapping:async()=>({verified:true,cleanup_complete:true,finish:{settings_applied:true,execution_started:false},recovery:{verified:true}})};
  const events=[];await reconcileInputMappingPhase({operation:op,now:()=>1,record:async e=>{events.push(e);return structuredClone(e);}});
