@@ -357,11 +357,6 @@ page = context.pages()[0]
    ||Boolean(variableInventory&&state.variableInventory&&state.variableInventory.outputs.length===variableInventory.outputs.length&&state.variableInventory.outputs.length>0)
    ||(typeof externalEffects!=='undefined'&&externalEffects!==null))
    ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:expected.condition_audit?.node_id??(multiple&&expectedOutputs.length>1?undefined:saved.node)});
-  if(expected.condition_audit&&conditionGraph){
-   state.conditionSavedSettings=await observeColdConditionSavedSettings({load,channel:channelFor(conditionGraph.node,'condition-saved'),execute,
-    binding:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:conditionGraph.node},expected:expected.condition_audit});
-   await record({phase:'cold_condition_saved_settings',node:conditionGraph.node,...state.conditionSavedSettings});
-  }
   if(expected.tree_outputs){
    for(const contract of expected.tree_outputs){
     const matches=graph.nodes.filter(n=>n.type===contract.output_node_type&&(contract.output_node_label===undefined||n.label===contract.output_node_label));
@@ -374,6 +369,11 @@ page = context.pages()[0]
    if(nodes.length!==1)throw Error('SORTING_MODES_ONE_SAVED_NODE');
    const settings=await observeSortingSaved({load,channel:channelFor(nodes[0].ref,'sorting-saved'),mode:expected.sorting_mode});
    await record({phase:'sorting_saved_settings',node:nodes[0].ref,...settings});
+  }
+  if(expected.condition_audit&&conditionGraph){
+   state.conditionSavedSettings=await observeColdConditionSavedSettings({load,channel:channelFor(conditionGraph.node,'condition-saved'),execute,
+    binding:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:conditionGraph.node},expected:expected.condition_audit});
+   await record({phase:'cold_condition_saved_settings',node:conditionGraph.node,...state.conditionSavedSettings});
   }
   if(expected.col_union_settings){
    const nodes=graph.nodes.filter(n=>n.type==='transform.col_union_data');
