@@ -3747,8 +3747,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const operation=operations.get(id);
     if(operation){operation.agentDraft=true;delete operation.retainedDraftChanged;}
   };
+  // Asked again before every release: the person can come to the window after an inspection.
+  const untouchedDraft=async operation=>{
+    if(operation.startedAt===undefined)return operation.agentDraft===true;
+    if(await personTouched?.(operation.startedAt)===false){disownDraft(operation.id);return true;}
+    delete operation.agentDraft;
+    return false;
+  };
   const checkDraftBeforeRelease=async(operation,signal)=>{
-    if(operation.agentDraft)return;
+    if(await untouchedDraft(operation))return;
     const reference=operation.inputOpeningRelease?.reference??operation.lastReceipt;
     const actionKey=reference?.action_key;
     if(!operation.retainedDraftChanged&&retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(actionKey)){
@@ -4326,6 +4333,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       finally { running = false; }
       return view(operation, outcome);
     }
+    if(retainedWorkspace&&operation.nodeApply?.pending&&!running&&!leased&&!nodeJobs.busy)await untouchedDraft(operation);
     // The browser receipt can settle transport while the host write is still pending.
     if(observeOnly&&operation.transportUncertain&&!running&&!leased&&!nodeJobs.busy)
       await inspectNodeReleaseReceipt(operation,signal);
@@ -6298,7 +6306,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     closeNodeOperations:()=>nodeJobs.close(),
     // An operation that stopped without an outcome and holds the window.
     stoppedOperation,settleQuietStep,
-    disownDraft,markEditedDraft,settleEditedDraft,isEditedDraft:id=>!!operations.get(id)?.retainedDraftChanged,
+    disownDraft,markEditedDraft,settleEditedDraft,isEditedDraft:id=>!!operations.get(id)?.retainedDraftChanged,isAgentDraft:id=>operations.get(id)?.agentDraft===true,
     manualGraphEditObserved:id=>operations.get(id)?.targetPhase?.manualEditObserved===true,
     stepReceipt:id=>operations.get(id)?.outcome,
     stepReboundScope:id=>operations.get(id)?.reboundScope,

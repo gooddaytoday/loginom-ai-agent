@@ -97,6 +97,15 @@ const ownedColumnCancel=(s,binding)=>{
  return controls.length===1?controls[0]:null;
 };
 
+// The small editor of one Calculator expression hides Close in the same way. Its Cancel is bound like that of a column.
+const ownedExpressionCancel=(s,binding)=>{
+ const editor=s.wizard?.expression_parameters;
+ if(!wizardCloseDialogOwner(s,binding)||editor?.status!=='observed'||s.ui.dialogs[0].ref!==editor.root_ref)return null;
+ const controls=s.ui.elements.filter(e=>e.expression_cancel?.root_ref===editor.root_ref&&e.expression_cancel.wizard_root_ref===binding.root_ref
+  &&e.signature?.dialog_ref===editor.root_ref&&e.allowed_actions?.includes('cancel_expression_parameters'));
+ return controls.length===1?controls[0]:null;
+};
+
 export async function closePreparedWizard(channel,{initialObservation}={}) {
  let s=initialObservation??await channel.observe({condition:'prepared wizard can be cancelled',
   ready:s=>closeControl(s)||ownedListOptions(s).length>0});
@@ -122,6 +131,16 @@ export async function closePreparedWizard(channel,{initialObservation}={}) {
    ready:s=>!!ownedColumnCancel(s,binding),identity:()=>binding,
    resolve:s=>({verb:'cancel_output_column',ref:ownedColumnCancel(s,binding).ref})});
   s=await channel.observe({condition:'owned column editor cancelled',
+   ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&closeControl(s)});
+ }
+ if(ownedExpressionCancel(s,binding)) {
+  await channel.perform({condition:'cancel the owned expression editor before Close',initialObservation:s,
+   ready:s=>!!ownedExpressionCancel(s,binding),identity:()=>binding,
+   resolve:s=>({verb:'cancel_expression_parameters',ref:ownedExpressionCancel(s,binding).ref})}).catch(error=>{
+   // Loginom can redraw the expression row after Cancel. This close needs only the closed editor, which the next observation proves.
+   if(error.receipt?.error?.code!=='EXPRESSION_CANCEL_NOT_CONFIRMED'||error.receipt.cleanup_complete!==true)throw error;
+  });
+  s=await channel.observe({condition:'owned expression editor cancelled',
    ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&closeControl(s)});
  }
  if(boundInputMappingConflict(s,binding)) {

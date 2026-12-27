@@ -83,7 +83,7 @@ function inspectedOutcome(reply,id) {
     &&result.output?.state==='resolved'&&result.output.cleanup_confirmed===true&&original?.operation_id===id)return original;
 }
 
-export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,manualGraphEditObserved,settleEditedDraft,settleQuietStep,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
+export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,isAgentDraft,manualGraphEditObserved,settleEditedDraft,settleQuietStep,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
   const steps=new Map();
   let blocked, completed, saved;
   let sequence=0;
@@ -102,7 +102,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
   };
 
   function refuseDraft(step) {
-    if(step.agentDraft)return;
+    if(step.agentDraft||isAgentDraft?.(step.id))return;
     if(!step.retainedDraftChanged){
       step.retainedDraftChanged=true;
       markEditedDraft?.(step.id);
@@ -143,6 +143,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     const step=steps.get(id);
     if(!step)return reply;
     if(isEditedDraft?.(id))refuseDraft(step);
+    // This call found that nobody touched the window: an earlier window check saw only what Loginom redrew.
+    else if(isAgentDraft?.(id))delete step.retainedDraftChanged;
     const current=receipt(id)??replyReceipt(reply,id);
     const rejection=!current&&step.save&&admitted===step?replyReceipt(reply,null):undefined;
     if(rejection?.request_rejected===true&&rejection.action_key==='request.validate'&&rejection.effect_possible===false){

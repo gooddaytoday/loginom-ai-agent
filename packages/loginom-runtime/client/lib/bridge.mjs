@@ -508,7 +508,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       receipt:id=>actionRuntime.stepReceipt(id),
       rebound:id=>actionRuntime.stepReboundScope(id),
       checkContinuation:(id,signal,graph)=>actionRuntime.checkStepContinuation(id,signal,graph),
-      markEditedDraft:actionRuntime.markEditedDraft,isEditedDraft:actionRuntime.isEditedDraft,
+      markEditedDraft:actionRuntime.markEditedDraft,isEditedDraft:actionRuntime.isEditedDraft,isAgentDraft:actionRuntime.isAgentDraft,
       manualGraphEditObserved:actionRuntime.manualGraphEditObserved,
       settleEditedDraft:actionRuntime.settleEditedDraft,
       settleQuietStep:actionRuntime.settleQuietStep,
