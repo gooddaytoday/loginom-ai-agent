@@ -40,6 +40,18 @@ export function triggersSchedule(stage, ctx) {
     return set(cmp, date, {focus: true});
   };
 
+  if (stage === 'default_filter_tab') {
+    if (!ui.visible(element(panel))) return {};
+    return {default_filter_tab: ctx.activeTab(tabs)};
+  }
+  const timeWindow = () => Object.fromEntries(Object.entries(timeFields).map(([name, id]) => [name, clock(id)]));
+  if (stage === 'period_state') {
+    const period_type = value(ids.period_type);
+    const filters_visible = ui.visible(element(panel));
+    const timeTab = filters_visible ? field(tabs.time) : null;
+    return {period_type, filters_visible, time_disabled: (timeTab?.tab ?? timeTab)?.isDisabled?.(),
+      time: period_type === 4 && filters_visible ? timeWindow() : null};
+  }
   if (stage === 'read') {
     const schedule = Object.fromEntries(Object.entries(ids).map(([key, id]) => [key, value(id)]));
     schedule.browser_timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -50,7 +62,7 @@ export function triggersSchedule(stage, ctx) {
         const cmp = field(tid);
         return [key, {visible: ui.visible(cmp.tab?.el?.dom ?? cmp.el.dom), enabled: available(key)}];
       })),
-      time: Object.fromEntries(Object.entries(timeFields).map(([name, id]) => [name, clock(id)])),
+      time: timeWindow(),
       days_of_week: buttons.days_of_week.filter(pressed).map(name => name.slice(3, 6).toLowerCase()),
       days_of_month: buttons.days_of_month.flatMap((id, i) => pressed(id) ? [i + 1] : []),
       last_day_of_month: pressed('btnLastDayOfMonth'),

@@ -1,44 +1,46 @@
 # Scheduler triggers and task variables
 
-Use `dock_scheduler_triggers` in a prepared Studio 7.4.2 workspace. First use
-`dock_scheduler_jobs` to open the scheduler and locate the exact visible task.
-Pass `operation_id`, `document_id`, `workflow_id`, `command`, and
-`jobs: [{user_name, guid}]`. The task must belong to the authenticated user.
-For `return`, omit `jobs`.
+In prepared Studio 7.4.2, use `dock_scheduler_jobs` to open and list tasks.
+Pass `operation_id`, `document_id`, `workflow_id`, `command`, and exactly one
+owned task in `jobs: [{user_name, guid}]`. Use a fresh operation ID per request.
 
-- `inspect_triggers` reads the four editor tabs and closes the editor. Read
-  `triggers.main`, `schedule`, `dependencies`, `startup`, `variables`, and
-  `execution` before deciding what to edit. It reports destination selector
-  availability and OpenID button visibility. A disabled task may show a null
-  `schedule.next_start_time`.
-- `list_predecessors` returns the complete available choices as `Guid` and
-  `DisplayText`, plus `current_task_available`. It discards its temporary row.
+- `inspect_triggers` reads main settings, schedule, dependencies, startup,
+  variables, execution, destination selector and OpenID button availability.
+- `edit_triggers` applies supplied sections of one task draft.
+  `cancel_edit_triggers` exercises the draft and discards it. Both reopen to
+  verify the task. Oversized edits omit transient UI metadata.
+- All three report `triggers.default_editor_tab` as `main`, `triggers`,
+  `variables`, or `execution` before tab traversal. If Triggers opened, read
+  `default_trigger_tab` (`schedule`, `dependencies`, `startup`). If schedule
+  filters opened, read `default_filter_tab` (`time`, `days_of_week`,
+  `days_of_month`, `months`). A disabled task can have null next start.
+- `list_predecessors` returns all choices (`Guid`, `DisplayText`) and
+  `current_task_available`, then discards its temporary row.
 - `list_dest_variables` returns `Index, Name, DisplayName, DataType, Value,
-  Selected`. Pass `refresh: true` to reload. An empty package path can disable
-  the selector with `SCHEDULER_DEST_VARIABLES_UNAVAILABLE`.
-- `edit_triggers` edits the supplied sections in a single draft and applies
-  the task definition. `cancel_edit_triggers` tests the same draft actions and
-  discards them. Both reopen the task to verify its state, including neighboring
-  fields and the next start. Large edit receipts may omit transient UI metadata.
-  Use a fresh operation ID for each request.
-- `return` reactivates the prepared scenario.
+  Selected`. Pass `refresh: true` to reload. An empty package path can cause
+  `SCHEDULER_DEST_VARIABLES_UNAVAILABLE`.
+- `return` reactivates the prepared scenario. Omit `jobs`.
 
 ## Schedule and startup
 
-Schedule dates and DateTime variables use ISO timestamps in whole seconds.
-Studio accepts .000 and rejects nonzero fractions. An ISO timestamp without
-an offset uses the browser zone (`browser_timezone`).
-Use null to clear a schedule date. Set `repeat: false`
-for one start and `start_if_missed: true` for catch-up. Clearing the start
-disables both switches. Set `period_count` and `period_type` for a repeated
-start. Codes 1–7 mean milliseconds, seconds, minutes, hours, days, weeks, and
-months. The minimum count is 10 for milliseconds and 1 for other units.
+Dates and DateTime variables use whole-second ISO timestamps (.000 is valid).
+Without an offset, the browser time zone applies (`browser_timezone`).
+Clear dates with null. `repeat: false` clears an existing end unless the
+request supplies `end_time`. Clearing the start disables repeat and
+`start_if_missed` (catch-up). To restore repetition, set a start, `repeat: true`,
+and the period. Codes 1–7 are milliseconds, seconds, minutes, hours, days,
+weeks, months. Minimum count is 10 for milliseconds, otherwise 1.
 
-In `schedule.filters`, pass `collapsed` to exercise panel collapse/expand.
-Use `time: {start, end}` with local HH:MM or HH:MM:SS. An overnight window
-such as 22:00–06:00 is valid. Clear both ends with null. Time filters are
-available through hours, disabled for days, and the panel is hidden for weeks
-and months. `SCHEDULER_FILTER_UNAVAILABLE` means the draft was discarded.
+Use `schedule.filters.collapsed` to exercise panel collapse/expand.
+Set `time: {start, end}` in local HH:MM or HH:MM:SS. Overnight windows are
+valid. Clear both ends with null. A single bound causes
+`SCHEDULER_APPLY_REFUSED`. Time is disabled for days, and all filters are
+hidden for weeks and months (`SCHEDULER_FILTER_UNAVAILABLE` if edited).
+
+Pass `verify_period_round_trip: true` on `cancel_edit_triggers` with an hourly
+schedule and both bounds set in the task or draft. `period_round_trip` confirms
+Time is disabled at days, filters are hidden at weeks, and both bounds return
+at hours. The editor closes by Cancel.
 
 Use `days_of_week` with `mon` through `sun` or `btnMonday` through
 `btnSunday`, `days_of_month` with integers 1–31, and `months` with 1–12.
@@ -58,11 +60,10 @@ Pass an ordered `dependencies` array with one or more commands.
 - `{op:"replace_all", entries:[{predecessor_guid,statuses}]}` replaces the
   links in order. An empty array removes all links.
 
-The tool finishes editing by leaving the cell and checks the stored status
-array and mask. Read `validation` and `self_reference` to distinguish a
-missing, deleted, or self predecessor. On enabled tasks the tool refuses
-self links, cycles, and predecessor chains it cannot prove. Keep every
-predecessor in the chain visible in the scheduler tree during the edit.
+The tool verifies the status array and mask after leaving the cell. Read
+`validation` and `self_reference` for missing, deleted, or self predecessors.
+Enabled tasks reject self links, cycles, and unverified chains. Keep every
+predecessor visible in the scheduler tree.
 
 ## Task variables
 
@@ -84,11 +85,12 @@ current `Index`.
 - `{op:"move_up", target}`, `{op:"move_down", target}`, and
   `{op:"remove", target}` operate on a single row.
 
-Set `is_null: true` alone for a missing value (DataType 0, Value null).
-Types 1–5 mean Boolean, DateTime, Float, Integer, and String. Studio may store
-a whole Float as Integer (4). False, 0, and empty text are values. Blank names,
-spaces, and case-insensitive duplicates are refused. A destination label may
-persist with a null type.
+Set `is_null: true` alone for DataType 0, Value null. To restore a value, set
+`is_null: false`, `data_type` and `value`. Types 1–5 are Boolean, DateTime,
+Float, Integer and String. Studio may store whole Floats as Integer. False,
+0 and empty text are values. Destination labels may persist with a null
+destination type. Incompatible destination types, invalid values, blank
+names, whitespace and case-insensitive duplicates are refused before Apply.
 
 ## Apply and verify
 
@@ -99,7 +101,6 @@ enabled task with Save package checked, adding or changing triggers requires
 `allow_save_package: true` and explicit user intent for the future writes.
 The edit itself applies the task definition with `package_saved: false`.
 
-`SCHEDULER_APPLY_REFUSED` means Studio refused the draft. For an ambiguous
-Apply, inspect the receipt and task before any further edit. To establish
-actual execution, correlate the exact task, session, outcome and independent
-output using the scheduler execution tools and an isolated control task.
+`SCHEDULER_APPLY_REFUSED` includes the validation reason. For ambiguous Apply,
+inspect the receipt and task before editing again. Verify actual execution
+with the task, session, outcome and independent output of an isolated task.

@@ -61,6 +61,8 @@ for (const [command, options, message] of [
     /Section parameters .* only valid for edit_triggers or cancel_edit_triggers, not "inspect_triggers"/],
   ['inspect_triggers', {variables: [{op: 'add', name: 'Example'}]},
     /Section parameters .* only valid for edit_triggers or cancel_edit_triggers, not "inspect_triggers"/],
+  ['edit_triggers', {startup: true, verify_period_round_trip: true},
+    /"verify_period_round_trip" is only valid for command="cancel_edit_triggers"/],
   ['inspect_triggers', {refresh: true}, /"refresh" is only valid for command="list_dest_variables"/],
   ['cancel_edit_triggers', {startup: false, allow_save_package: true},
     /"allow_save_package" is only valid for command="edit_triggers"/],
@@ -98,7 +100,8 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
   mirrorJobGuid = false, ambiguousTypeList = false, variableDraftValue,
   destMouseOnly = false, destInitiallySelected = false, includeNullDestination = false, coldNamePicker = false,
   cellSelection = false, delayedTimeClear = false, canonicalizeFloat = false, deletedCellOnly = false,
-  disableVariableTypeTrigger = false, delayedEndVisibility = false, ignoreEndClear = false} = {}) {
+  disableVariableTypeTrigger = false, delayedEndVisibility = false, ignoreEndClear = false,
+  defaultTabs = ['t.br;tb', 'tabSchedule', 'tabTime'], forgetTimeOnWeeks = false, variableValueError} = {}) {
   const fixture = createStudioFixture({packagePath});
   const {addElement, document, components, makeStore, main, tab} = fixture;
   let number = 0;
@@ -255,15 +258,28 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       return name !== 'tabTime' || draft.cbbPeriodType < 5;
     };
     const pendingTabs = [];
-    for (const name of ['t.br;tb', 't.br;tb-1', 't.br;tb-2', 'tabTriggers', 'tabSchedule',
-      'pnlTriggers;t.br;tb', 'tabStartOnServerStartup', 'tabTime', 'tabWeek', 'tabDaysOfMonth', 'tabMonth']) {
-      const addTab = () => button(form, j + ';' + name, () => {
-        if (name !== 'tabSchedule' || !injectScheduleMask) return;
-        const mask = el(form, null, {}, {className: 'x-mask'});
-        delay = () => mask.remove();
-      }, {isDisabled: () => !active(name)});
-      if (name.endsWith('t.br;tb') && delayedMainTab) pendingTabs.push(addTab);
-      else addTab();
+    const tabGroups = [
+      ['t.br;tb', 't.br;tb-1', 't.br;tb-2', 'tabTriggers'],
+      ['tabSchedule', 'pnlTriggers;t.br;tb', 'tabStartOnServerStartup'],
+      ['tabTime', 'tabWeek', 'tabDaysOfMonth', 'tabMonth'],
+    ];
+    for (const [index, group] of tabGroups.entries()) {
+      const tabs = [];
+      for (const name of group) {
+        const addTab = () => {
+          const tab = button(form, j + ';' + name, () => {
+            for (const sibling of tabs) sibling.classList.remove('x-tab-active');
+            tab.classList.add('x-tab-active');
+            if (name !== 'tabSchedule' || !injectScheduleMask) return;
+            const mask = el(form, null, {}, {className: 'x-mask'});
+            delay = () => mask.remove();
+          }, {isDisabled: () => !active(name)});
+          if (defaultTabs[index] === name) tab.classList.add('x-tab-active');
+          tabs.push(tab);
+        };
+        if (name.endsWith('t.br;tb') && delayedMainTab) pendingTabs.push(addTab);
+        else addTab();
+      }
     }
     if (pendingTabs.length) delay = () => pendingTabs.forEach(addTab => addTab());
     const changePeriod = value => {
@@ -318,6 +334,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         ({Value}) => {
           period.setValue(Value);
           changePeriod(Value);
+          if (Value === 6 && forgetTimeOnWeeks) controls.edtTimeFilterEnd.setValue(null);
           if (Value === 1 && draft.edtPeriodCount < 10) controls.edtPeriodCount.setValue(10);
           picker.el.dom.remove();
         });
@@ -552,7 +569,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       const name = field(modal, tid + ';' + editorName + ';edtName', multi ? null : selected[0]?.data.Name ?? '', {
         disabled: () => multi, valid: () => typeof name.getValue() === 'string' && !/\s/.test(name.getValue()) && !!name.getValue(),
       });
-      if (coldNamePicker && adding) {
+      if (coldNamePicker && !multi) {
         const nameTid = tid + ';' + editorName + ';edtName';
         let picker;
         name.getPicker = () => picker;
@@ -586,6 +603,8 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
         const valueTid = tid + ';pgcValue;' + ['cbx', 'datetimefield', 'num', 'Int64Field', 'txt'][dataType - 1];
         val = field(modal, valueTid, initial, {
           disabled: () => nullValue.getValue(),
+          valid: () => !variableValueError,
+          getActiveError: () => variableValueError,
           change(next) {
             if (dataType === 2) assert.equal(Object.prototype.toString.call(next), '[object Date]');
             else if (dataType === 4) assert.ok(Number.isInteger(next) || /^[+-]?\d+$/.test(next));
@@ -682,6 +701,22 @@ test('reads the addressed task and all editor tabs, including deleted predecesso
   assert.equal(output.triggers.execution.edtHistoryCount, 123);
   assert.equal(fixture.cancelled, 1);
   assert.equal(fixture.applied, 0);
+});
+
+test('reports the tabs selected on open before traversing the editor', async () => {
+  for (const [command, options, defaults, expected] of [
+    ['inspect_triggers', {}, ['tabTriggers', 'tabSchedule', 'tabTime'], ['triggers', 'schedule', 'time']],
+    ['inspect_triggers', {}, ['tabTriggers', 'tabSchedule', 'tabMonth'], ['triggers', 'schedule', 'months']],
+    ['inspect_triggers', {}, ['t.br;tb'], ['main', undefined, undefined]],
+    ['edit_triggers', {startup: true}, ['tabTriggers', 'pnlTriggers;t.br;tb'], ['triggers', 'dependencies', undefined]],
+    ['cancel_edit_triggers', {startup: true}, ['t.br;tb-1'], ['variables', undefined, undefined]],
+  ]) {
+    const fixture = schedulerFixture({defaultTabs: defaults});
+    const result = await run(fixture, command, {jobs: [address], ...options});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    const {default_editor_tab, default_trigger_tab, default_filter_tab} = result.output.triggers;
+    assert.deepEqual([default_editor_tab, default_trigger_tab, default_filter_tab], expected);
+  }
 });
 
 test('Studio 7.4.2 reads through passive scheduler mask markers', async () => {
@@ -972,12 +1007,16 @@ test('includes filter evidence in the reply budget before clicking Apply', async
 
 test('keeps a verified receipt when reloaded row metadata grows past the reply budget', async () => {
   const fixture = schedulerFixture({variables: [['Payload', 5, 'x'.repeat(10000)]],
+    defaultTabs: ['tabTriggers', 'tabSchedule', 'tabTime'],
     onApply: settings => { settings.variables[0].$id += 'x'.repeat(1200); }});
   const result = await run(fixture, 'edit_triggers', {jobs: [address], startup: true});
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.equal(fixture.applied, 1);
   assert.equal(result.output.triggers.variables[0].Value, 'x'.repeat(10000));
   assert.equal(result.output.triggers.variables[0].$id, undefined);
+  assert.equal(result.output.triggers.default_editor_tab, 'triggers');
+  assert.equal(result.output.triggers.default_trigger_tab, 'schedule');
+  assert.equal(result.output.triggers.default_filter_tab, 'time');
   assert.equal(result.output.triggers.schedule.next_start_time, null);
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 12000);
 });
@@ -1030,6 +1069,35 @@ test('accepts the default period after turning off a two-hour repeat', async () 
   const {repeat, period_count, period_type} = result.output.triggers.schedule;
   assert.deepEqual({repeat, period_count, period_type}, {repeat: false, period_count: 1, period_type: 5});
   assert.equal(fixture.applied, 1);
+});
+
+test('turns off repeat, clears its end, then restores the short schedule and filters', async () => {
+  const fixture = schedulerFixture({disableFiltersWithoutStart: true});
+  Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), edtEndTime: new Date(scheduleEnd),
+    edtPeriodCount: 2, cbbPeriodType: 4, edtTimeFilterStart: new Date(1899, 11, 30, 22),
+    edtTimeFilterEnd: new Date(1899, 11, 30, 6)});
+  const cleared = await run(fixture, 'edit_triggers', {jobs: [address],
+    schedule: {repeat: false, start_time: null}});
+  assert.equal(cleared.status, 'SUCCEEDED', cleared.error?.message);
+  const inactive = cleared.output.triggers.schedule;
+  assert.equal(inactive.start_time, null);
+  assert.equal(inactive.end_time, null);
+  assert.equal(inactive.repeat, false);
+  assert.equal(inactive.filters.tabs.time.enabled, false);
+
+  const restored = await run(fixture, 'edit_triggers', {operation_id: 'restore-schedule', jobs: [address],
+    schedule: {start_time: scheduledStart, repeat: true, period_count: 2, period_type: 4,
+      filters: {days_of_week: ['mon']}}});
+  assert.equal(restored.status, 'SUCCEEDED', restored.error?.message);
+  const active = restored.output.triggers.schedule;
+  assert.equal(active.start_time, new Date(scheduledStart).toISOString());
+  assert.equal(active.end_time, null);
+  assert.equal(active.repeat, true);
+  assert.equal(active.period_type, 4);
+  assert.equal(active.period_count, 2);
+  assert.equal(active.filters.tabs.time.enabled, true);
+  assert.deepEqual(active.filters.time, {start: '22:00', end: '06:00'});
+  assert.deepEqual(active.filters.days_of_week, ['mon']);
 });
 
 test('accepts the default period after clearing both dates and turning off repeat', async () => {
@@ -1157,6 +1225,25 @@ for (const [label, start, repeat, code, message] of [
     assert.equal(fixture.cancelled, 1);
   });
 }
+
+test('cancels the draft when just one overnight boundary is cleared', async () => {
+  for (const boundary of ['start', 'end']) {
+    const fixture = schedulerFixture();
+    Object.assign(fixture.primary.settings, {
+      edtTimeFilterStart: new Date(1899, 11, 30, 22), edtTimeFilterEnd: new Date(1899, 11, 30, 6),
+    });
+    const before = structuredClone(fixture.primary.settings);
+    const result = await run(fixture, 'edit_triggers', {jobs: [address],
+      schedule: {filters: {time: {[boundary]: null}}}});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+    assert.match(result.error.message, /both time filter boundaries/);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.applied, 0);
+    assert.equal(fixture.cancelled, 1);
+    assert.deepEqual(fixture.primary.settings, before);
+  }
+});
 
 test('waits for both overnight time boundaries to clear before reading cross-field errors', async () => {
   const fixture = schedulerFixture({delayedTimeClear: true});
@@ -1408,24 +1495,57 @@ test('edits a selected package variable using its locked type', async () => {
   assert.deepEqual([row.Name, row.DataType, row.Value], ['Flag', 1, true]);
 });
 
-for (const [label, fixtureOptions, variables] of [
+test('rebinds a Boolean package variable to an Integer destination', async () => {
+  const fixture = schedulerFixture({coldNamePicker: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'select_dest', names: ['Flag']},
+    {op: 'edit', target: 'Flag', name: 'Target', name_source: 'destination', data_type: 4, value: 7},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(fixture.applied, 1);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]), [['Target', 4, 7]]);
+});
+
+for (const [label, patch, message] of [
+  ['type', {data_type: 1, value: true}, /incompatible with the destination type/],
+  ['value', {data_type: 4, value: true}, /Invalid integer variable value/],
+]) {
+  test(`refuses an incompatible ${label} for the newly picked Integer destination`, async () => {
+    const fixture = schedulerFixture({variables: [['Flag', 1, false]], coldNamePicker: true});
+    fixture.primary.settings.variables[0].DestDataType = 1;
+    const before = structuredClone(fixture.primary.settings);
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+      {op: 'edit', target: 'Flag', name: 'Target', name_source: 'destination', ...patch},
+    ]});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+    assert.match(result.error.message, message);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.variableApplied, 0);
+    assert.equal(fixture.variableCancelled, 1);
+    assert.equal(fixture.applied, 0);
+    assert.deepEqual(fixture.primary.settings, before);
+  });
+}
+
+for (const [label, fixtureOptions, variables, code, message] of [
   ['different package type', {}, [
     {op: 'select_dest', names: ['Flag']},
     {op: 'edit', target: 'Flag', data_type: 5, value: 'x'},
-  ]],
+  ], 'SCHEDULER_APPLY_REFUSED', /incompatible with the destination type/],
   ['matching manual type', {variables: [['Flag', 1, false]], disableVariableTypeTrigger: true}, [
     {op: 'edit', target: 'Flag', data_type: 1, value: true},
-  ]],
+  ], 'SCHEDULER_STATE_UNVERIFIED', /The variable type trigger is disabled/],
   ['different type on destination add', {coldNamePicker: true}, [
     {op: 'add', name: 'Target', name_source: 'destination', data_type: 5, value: 'x'},
-  ]],
+  ], 'SCHEDULER_APPLY_REFUSED', /incompatible with the destination type/],
 ]) {
   test(`refuses a ${label} when the variable type trigger is disabled`, async () => {
     const fixture = schedulerFixture(fixtureOptions);
     const result = await run(fixture, 'edit_triggers', {jobs: [address], variables});
     assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
-    assert.equal(result.error.code, 'SCHEDULER_STATE_UNVERIFIED');
-    assert.match(result.error.message, /The variable type trigger is disabled/);
+    assert.equal(result.error.code, code);
+    assert.match(result.error.message, message);
     assert.equal(fixture.variableApplied, 0);
     assert.equal(fixture.applied, 0);
   });
@@ -1642,6 +1762,19 @@ for (const [data_type, value, message] of [
   });
 }
 
+test('reports Studio value validation without echoing the entered value', async () => {
+  const value = 'private fixture value';
+  const fixture = schedulerFixture({variableValueError: 'Rejected value: ' + value});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [{op: 'add', name: 'Example', value}]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.equal(result.error.message, 'Studio rejected the string variable value');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.variableApplied, 0);
+  assert.equal(fixture.variableCancelled, 1);
+  assert.equal(fixture.applied, 0);
+});
+
 test('cancels the variable editor when two type menus are visible', async () => {
   const fixture = schedulerFixture({ambiguousTypeList: true});
   const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
@@ -1656,13 +1789,20 @@ test('cancels the variable editor when two type menus are visible', async () => 
 });
 
 test('refuses blank, whitespace and duplicate names before applying', async () => {
-  for (const name of ['', 'A B', 'Existing', 'existing']) {
+  for (const [name, message] of [
+    ['', /name is required/], ['  ', /name is required/], ['A B', /name cannot contain whitespace/],
+    ['Existing', /name already exists/], ['existing', /name already exists/],
+  ]) {
     const fixture = schedulerFixture({variables: [['Existing', 4, 0]]});
     const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [{op: 'add', name}]});
     assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
     assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+    assert.match(result.error.message, message);
     assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.variableApplied, 0);
+    assert.equal(fixture.variableCancelled, 1);
     assert.equal(fixture.applied, 0);
+    assert.equal(fixture.cancelled, 1);
   }
 });
 
@@ -1719,14 +1859,77 @@ test('edits variables individually and in bulk, verifies hidden selection and de
     [['BY', 0, null], ['A2', 4, 9]]);
 });
 
-test('edits mixed variable types through the bulk Int64Field type menu', async () => {
-  const fixture = schedulerFixture({variables: [['vInt', 4, 42], ['vFloat', 3, 3.5]]});
+test('edits a String and an Integer to the same Integer without renaming them', async () => {
+  const fixture = schedulerFixture({variables: [['vText', 5, 'x'], ['vInt', 4, 42]]});
+  fixture.primary.settings.variables[0].DestDisplayName = null;
   const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
-    {op: 'edit_multi', targets: ['vInt', 'vFloat'], data_type: 4, value: 99},
+    {op: 'edit_multi', targets: ['vText', 'vInt'], data_type: 4, value: 7},
   ]});
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]),
-    [['vInt', 4, 99], ['vFloat', 4, 99]]);
+    [['vText', 4, 7], ['vInt', 4, 7]]);
+  assert.equal(fixture.variableApplied, 1);
+  assert.equal(fixture.applied, 1);
+});
+
+test('refuses bulk changes across incompatible destination types before variable Apply', async () => {
+  const fixture = schedulerFixture({variables: [['Target', 4, 0], ['Flag', 1, false]]});
+  fixture.primary.settings.variables[0].DestDataType = 4;
+  fixture.primary.settings.variables[1].DestDataType = 1;
+  const before = structuredClone(fixture.primary.settings);
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'edit_multi', targets: ['Target', 'Flag'], data_type: 4, value: 7},
+  ]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.match(result.error.message, /incompatible with the destination type/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.variableApplied, 0);
+  assert.equal(fixture.variableCancelled, 1);
+  assert.equal(fixture.applied, 0);
+  assert.deepEqual(fixture.primary.settings, before);
+});
+
+test('refuses bulk changes to incompatible bound variables after reopening the task', async () => {
+  const fixture = schedulerFixture({variables: [['Flag', 1, false], ['Target', 4, 0]]});
+  for (const row of fixture.primary.settings.variables) row.DestDisplayName = row.Name;
+  const before = structuredClone(fixture.primary.settings);
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'edit_multi', targets: ['Flag', 'Target'], data_type: 4, value: 7},
+  ]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.match(result.error.message, /incompatible with the destination type/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.variableApplied, 0);
+  assert.equal(fixture.variableCancelled, 1);
+  assert.equal(fixture.applied, 0);
+  assert.deepEqual(fixture.primary.settings, before);
+});
+
+test('refuses an explicit type conflict for a bound variable after reopening the task', async () => {
+  const fixture = schedulerFixture({variables: [['Flag', 1, false]]});
+  fixture.primary.settings.variables[0].DestDisplayName = 'Flag';
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'edit', target: 'Flag', data_type: 4, value: 7},
+  ]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.equal(fixture.variableApplied, 0);
+  assert.equal(fixture.applied, 0);
+});
+
+test('unlocks a single bound NULL variable and reads its explicit value on reopen', async () => {
+  const fixture = schedulerFixture({variables: [['Empty', 0, null], ['Other', 5, 'keep']]});
+  fixture.primary.settings.variables[0].DestDisplayName = 'Empty';
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'edit', target: 'Empty', is_null: false, data_type: 4, value: 7},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]),
+    [['Empty', 4, 7], ['Other', 5, 'keep']]);
+  assert.equal(fixture.variableApplied, 1);
+  assert.equal(fixture.applied, 1);
 });
 
 test('rejects a type-only bulk change that would overwrite distinct values', async () => {
@@ -1757,6 +1960,40 @@ test('deselects all numbered days while preserving the separately selected last 
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output.triggers.schedule.filters.days_of_month, []);
   assert.equal(result.output.triggers.schedule.filters.last_day_of_month, true);
+});
+
+test('verifies the period round trip in one draft and cancels without Apply', async () => {
+  const fixture = schedulerFixture({disableFiltersWithoutStart: true});
+  Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart), edtPeriodCount: 2,
+    edtTimeFilterStart: new Date(1899, 11, 30, 22), edtTimeFilterEnd: new Date(1899, 11, 30, 6), Day1: true});
+  const before = structuredClone(fixture.primary.settings);
+  const result = await run(fixture, 'cancel_edit_triggers', {
+    jobs: [address], verify_period_round_trip: true,
+  });
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.deepEqual(result.output.period_round_trip, {
+    days_time_disabled: true, weeks_filters_hidden: true, hours_time: {start: '22:00', end: '06:00'},
+  });
+  assert.equal(result.output.cancelled, true);
+  assert.equal(result.effect_possible, false);
+  assert.equal(fixture.applied, 0);
+  assert.equal(fixture.cancelled, 2);
+  assert.deepEqual(fixture.primary.settings, before);
+});
+
+test('cancels the round-trip draft if a time boundary fails to return', async () => {
+  const fixture = schedulerFixture({forgetTimeOnWeeks: true});
+  Object.assign(fixture.primary.settings, {edtStartTime: new Date(scheduledStart),
+    edtTimeFilterStart: new Date(1899, 11, 30, 22), edtTimeFilterEnd: new Date(1899, 11, 30, 6)});
+  const before = structuredClone(fixture.primary.settings);
+  const result = await run(fixture, 'cancel_edit_triggers', {jobs: [address], verify_period_round_trip: true});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_STATE_UNVERIFIED');
+  assert.match(result.error.message, /hourly time boundaries did not return/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.applied, 0);
+  assert.equal(fixture.cancelled, 1);
+  assert.deepEqual(fixture.primary.settings, before);
 });
 
 test('retains the calendar and overnight window through hours, days, weeks and hours again', async () => {

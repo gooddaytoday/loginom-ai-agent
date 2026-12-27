@@ -1,6 +1,6 @@
 export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, browser, receipt, editSchedule, editGrid) {
   const request = task.parameters;
-  const {command, schedule, dependencies, startup, variables, refresh} = request;
+  const {command, schedule, dependencies, startup, variables, refresh, verify_period_round_trip} = request;
   const address = request.jobs?.[0];
   const surface = {toString: () => browser};
   const result = options => receipt(task, {actionKey: task.key, ...options});
@@ -108,14 +108,15 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
       if (!sameAfterReopen(original, await snapshot(await open(address))))
         refuse('SCHEDULER_STATE_UNVERIFIED', 'The target changed while checking predecessor definitions.');
     }
-    if (schedule || dependencies || startup !== undefined) await tab('tabTriggers');
+    if (schedule || verify_period_round_trip || dependencies || startup !== undefined) await tab('tabTriggers');
+    if (schedule || verify_period_round_trip) await tab('tabSchedule');
     if (schedule) {
-      await tab('tabSchedule');
       const days = schedule.filters?.days_of_week;
       const patch = Array.isArray(days) ? {...schedule, filters: {...schedule.filters,
         days_of_week: days.map(day => day.startsWith('btn') ? day.slice(3, 6).toLowerCase() : day)}} : schedule;
       await editSchedule(helper, patch, original.schedule);
     }
+    const period_round_trip = verify_period_round_trip ? await verifyPeriodRoundTrip() : undefined;
     if (dependencies) {
       await tab('pnlTriggers;t.br;tb');
       await editGrid(helper, 'dependencies', dependencies);
@@ -135,7 +136,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     if (draft.schedule.period_type === 1 && draft.schedule.period_count < 10)
       refuse('SCHEDULER_APPLY_REFUSED', 'Millisecond intervals require a period count of at least 10.');
     const editReceipt = triggers => succeed({triggers, ...(commit ? {} : {cancelled: true}),
-      ...(filters?.length ? {filters} : {})}, commit);
+      ...(filters?.length ? {filters} : {}), ...(period_round_trip ? {period_round_trip} : {})}, commit);
     const changed = commit && !sameAfterReopen(draft, original);
     if (commit) {
       checkSafety(draft, original, graph);
@@ -177,7 +178,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     const outcome = editReceipt(persisted);
     if (commit && oversized(outcome)) {
       // Reloaded store IDs and other UI metadata can grow independently of the verified definition.
-      const compact = persistence(persisted);
+      const compact = persistence(persisted, true);
       compact.schedule.next_start_time = persisted.schedule.next_start_time;
       return await observed(editReceipt(compact), persisted);
     }
@@ -265,6 +266,7 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
   }
 
   async function snapshot(row) {
+    const defaults = await step('editor:defaults');
     await tab('t.br;tb');
     const main = await step('editor:main');
     if (main.caption !== row.caption || main.package_path !== row.package_path || main.node_key !== row.node_key ||
@@ -282,7 +284,32 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     const {entries: variables, dest_variables_available, openid_variables_visible} = await step('grid:read', {grid: 'variables'});
     await tab('t.br;tb-2');
     const execution = await step('editor:execution');
-    return {main, schedule, dependencies, startup, variables, dest_variables_available, openid_variables_visible, execution};
+    return {...defaults, main, schedule, dependencies, startup, variables, dest_variables_available,
+      openid_variables_visible, execution};
+  }
+
+  async function verifyPeriodRoundTrip() {
+    const state = () => step('schedule:period_state');
+    const before = await state();
+    if (before.period_type !== 4 || !before.filters_visible || before.time_disabled !== false ||
+        before.time.start === null || before.time.end === null)
+      refuse('SCHEDULER_APPLY_REFUSED', 'The period round trip requires an hourly repeat with both time boundaries.');
+    const select = async type => {
+      await step('schedule:period_open');
+      await step('schedule:period_pick', type);
+      return state();
+    };
+    const days = await select(5);
+    if (days.period_type !== 5 || !days.filters_visible || days.time_disabled !== true)
+      refuse('SCHEDULER_STATE_UNVERIFIED', 'The Time tab was not disabled for a daily repeat.');
+    const weeks = await select(6);
+    if (weeks.period_type !== 6 || weeks.filters_visible)
+      refuse('SCHEDULER_STATE_UNVERIFIED', 'The filter panel was not hidden for a weekly repeat.');
+    const hours = await select(4);
+    if (hours.period_type !== 4 || !hours.filters_visible || hours.time_disabled !== false ||
+        !same(before.time, hours.time))
+      refuse('SCHEDULER_STATE_UNVERIFIED', 'The hourly time boundaries did not return after switching periods.');
+    return {days_time_disabled: days.time_disabled, weeks_filters_hidden: !weeks.filters_visible, hours_time: hours.time};
   }
 
   async function readGraph(current) {
@@ -372,10 +399,12 @@ export async function runSchedulerTriggers(page, task, runtime, poll, evaluate, 
     return fields.length || !path ? fields : [path];
   }
 
-  function persistence(snapshot) {
+  function persistence(snapshot, keepDefaults = false) {
+    const {default_editor_tab, default_trigger_tab, default_filter_tab, ...definition} = snapshot;
     const {next_start_time, filters, ...schedule} = snapshot.schedule;
     const {collapsed, visible, tabs, ...persistedFilters} = filters;
-    return {...snapshot, schedule: {...schedule, filters: persistedFilters},
+    return {...(keepDefaults ? {default_editor_tab, default_trigger_tab, default_filter_tab} : {}),
+      ...definition, schedule: {...schedule, filters: persistedFilters},
       variables: snapshot.variables.map(({DestDataType, $id, validation, invalid, ...item}) => item),
       dependencies: snapshot.dependencies.map(({ $id, ...item }) => item)};
   }

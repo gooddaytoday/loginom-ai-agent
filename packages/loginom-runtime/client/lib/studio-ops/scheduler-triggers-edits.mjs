@@ -5,6 +5,8 @@ export async function editTriggerSchedule(steps, patch, original) {
     await page.mouse.move(point.x, point.y);
   };
   const {filters = {}, ...fields} = patch;
+  if (fields.repeat === false && fields.end_time === undefined && original.end_time !== null)
+    fields.end_time = null;
   const setDate = async name => {
     const desired = fields[name];
     if (desired !== null || original[name] !== null) {
@@ -57,12 +59,15 @@ export async function editTriggerSchedule(steps, patch, original) {
     };
     if (filters.time) {
       await tab('time');
+      const time = {...original.filters.time, ...filters.time};
+      if ((time.start === null) !== (time.end === null))
+        refuse('SCHEDULER_APPLY_REFUSED', 'Set or clear both time filter boundaries.');
       for (const [name, desired] of Object.entries(filters.time)) {
         if (desired === null && original.filters.time?.[name] === null) continue;
         if (desired === null) await hoverDate(name);
         await step('schedule:time_set', {name, desired});
       }
-      const reply = await step('schedule:time_check', filters.time);
+      const reply = await step('schedule:time_check', time);
       if (reply.invalid) refuse('SCHEDULER_APPLY_REFUSED', 'Studio rejected the time filter.');
     }
     for (const kind of ['days_of_week', 'days_of_month', 'months']) {
@@ -254,6 +259,18 @@ export async function editTriggerGrid(steps, grid, operations) {
         (typeof value === 'boolean' ? 1 : typeof value === 'string' ? 5 : Number.isInteger(value) ? 4 : 3)
       : undefined;
     const valueType = data_type ?? inferredType;
+    const destinationTypes = new Set(selected.map(item => {
+      if (item.DestDataType != null || !item.DestDisplayName) return item.DestDataType;
+      // Studio 7.4.2 clears DestDataType on reopen, so DataType 0 (NULL) leaves the destination type unknown.
+      // Keep 0 in edit_multi to block Integer writes to Boolean destinations (SCHED-268). Use single edit to recover.
+      if (op === 'edit_multi' || (data_type !== undefined && item.DataType !== 0)) return item.DataType;
+      return null;
+    }).filter(type => type != null));
+    // A picked destination is validated by its value editor after name_pick.
+    if (name_source !== 'destination' && (value !== undefined || valueType !== undefined) &&
+        (destinationTypes.size > 1 || destinationTypes.size === 1 && valueType !== undefined && !destinationTypes.has(valueType)))
+      refuse('SCHEDULER_APPLY_REFUSED', 'The requested variable edit is incompatible with the destination type.');
+    const originalNames = selected.map(item => item.Name);
     if (name_source === 'destination') {
       await step('variable:name_open');
       const picked = await step('variable:name_pick', name);
@@ -262,14 +279,16 @@ export async function editTriggerGrid(steps, grid, operations) {
         await step('variable:name_pick', name);
       }
     } else if (name !== undefined) {
-      await step('variable:set_name', name);
+      const updated = await step('variable:set_name', {name, originalNames});
+      if (updated.invalid) refuse('SCHEDULER_APPLY_REFUSED', updated.invalid);
     }
     if (is_null !== undefined || value !== undefined || data_type !== undefined)
       await step('variable:null', is_null === true);
     if (valueType !== undefined) {
       const locked = name_source === 'destination' ||
         (selected.length > 0 && selected.every(item => item.DestDataType != null && item.DestDataType === valueType));
-      const {already, point: trigger} = await step('variable:type_open', {valueType, locked});
+      const {already, invalid, point: trigger} = await step('variable:type_open', {valueType, locked});
+      if (invalid) refuse('SCHEDULER_APPLY_REFUSED', invalid);
       if (!already) {
         await page.mouse.click(trigger.x, trigger.y);
         const {point: option} = await step('variable:type_pick', valueType);
@@ -281,7 +300,7 @@ export async function editTriggerGrid(steps, grid, operations) {
       const updated = await step('variable:value', value);
       if (updated.invalid) refuse('SCHEDULER_APPLY_REFUSED', updated.invalid);
     }
-    const reply = await step('variable:apply', {originalNames: selected.map(item => item.Name)});
+    const reply = await step('variable:apply', {originalNames});
     if (reply.invalid) refuse('SCHEDULER_APPLY_REFUSED', reply.invalid);
     await step('variable:closed');
     const after = await read();
