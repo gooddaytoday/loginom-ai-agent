@@ -3,13 +3,14 @@ import {readFileSync} from 'node:fs';
 const journalReceipt=JSON.parse(readFileSync(new URL('./fixtures/d68c-sort-preview-deadline.json',import.meta.url)));
 import assert from 'node:assert/strict';
 import {createSortingNodeSupport} from '../lib/sorting-node.mjs';
+import {createJoinNodeSupport} from '../lib/join-node.mjs';
 import {createActionRuntime,withBrowserReceipt} from '../lib/executor.mjs';
 import {NODE_RELEASE_BUDGET_MS} from '../lib/node-pending-release.mjs';
 import {createNodeProcedure,NodeReadinessTimeout} from '../lib/node-procedure.mjs';
 import {openOwnedNativePreview} from '../lib/collapse-native-output.mjs';
 import {preflightGroupingSource} from '../lib/grouping-preflight.mjs';
 
-function fixture(fault='none'){
+function fixture(fault='none',{join=false}={}){
  const workflow={workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]},
   node={document_id:'doc',workflow_id:'workflow',node_id:'source'},
   binding={document_id:'doc',workflow_ref:workflow,node},root='MF;TF-1;ModelForm;PreviewWindow',
@@ -19,22 +20,27 @@ function fixture(fault='none'){
   inputs:[{source:node,output:0,input:0}],mappings:[],parameters:{keys:[{field:{kind:'input_field',name:'SKU'},direction:'ASC',case_sensitive:true}]}};
  const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,dom_epoch:'document',
   nodes:[{ref:node,type:'imports.text',label:'Source',locked:false,position:{x:100,y:100},inputs:[],outputs:[0]}],links:[],foreign_links:[]};
+ if(join)Object.assign(request,{target:{kind:'new',type:'transform.join_data'},inputs:[0,1].map(input=>({source:node,output:0,input})),
+  parameters:{keys:[{left:'SKU',right:'SKU'}],case_sensitive:true,include_joined_keys:false}});
  let operation={id:'group',parameters:request,deadline:10000,action:{action_key:'node.apply',revision:'1'},
   nodeApply:{request,node:null,pending:{phase:'target'}}},records=[],actions=[],receipts=new Map();
  let preview=false,busy=0,time=1000,release=false,previewReads=0;
  // The hint of the port comes up over it after the selecting click and leaves by itself five seconds later.
- let hintFrom=Infinity,moved=false;
+ let hintFrom=Infinity,moved=false,clicks=0,stopped=false;
  const hinted=()=>time>=hintFrom&&(fault==='hint_stays'||time<hintFrom+5000);
  // Run 08a: the source at the left of a long scheme whose view stands at its right end.
  let shown=!fault.startsWith('away'),reveals=0;
- const away={interaction:{state:'outside_viewport',point:null}};
+ const away={interaction:fault==='away_beyond'?{state:'point_not_observed',point:null,beyond_diagram:true,
+  covering:[{tag:'div',tid:null,anchor_tid:null,role:'presentation'}]}:{state:'outside_viewport',point:null}};
+ // Run 02c: the click that selects the port (of input 1, once input 0 has been read) is refused before the act.
+ const refusing=()=>fault==='away_refused'&&shown||fault.startsWith('click_')&&clicks>=(join?1:0)&&fault!=='click_ambiguous'&&(fault!=='click_hint'||time<6000);
  const loading=()=>busy>0||fault==='slow_loading'&&time<21000||fault==='late_settle'&&time<50000||['journal_deadline','schema_timeout'].includes(fault)&&!release||fault==='never_ready';
  const state=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,
   dom_epoch:{document:'document',revision:1},wizard:{status:'absent'},prepared_node_context:owner,scan:{complete:true},
   nodes:[{bounding_box:{x:100,y:100,width:50,height:50},node_id:'source',node_ref:{node_label:'Source',workflow_ref:workflow},ports:[{tid,ui_ref:'ui-port'}]}],
   ui:{elements:[{ref:'ui-graph',tid:'MF;TF-1;ModelForm;cmpDiagram'},
    ...(fault.startsWith('away')?[{ref:'ui-body',tid:owner.tid,graph_node:{part:'body'},allowed_actions:['click'],...(shown?{interaction:{state:'point_observed',point:{x:400,y:300}}}:away)}]:[]),
-   {ref:'ui-port',tid,kind:'port',allowed_actions:['click','press'],...(shown?{}:away),...(!fault.startsWith('hint')?{}:{interaction:hinted()
+   {ref:'ui-port',tid,kind:'port',allowed_actions:['click','press'],...(shown?{}:away),...(!fault.startsWith('hint')&&fault!=='click_hint'?{}:{interaction:hinted()||fault==='click_hint'&&refusing()
     ?{state:'point_not_observed',point:null,covering:[{tag:'i',tid:null,anchor_tid:null,role:null}]}:{state:'point_observed',point:{x:1485.5,y:808.5}}})},
    ...(preview?[{ref:'ui-preview',tid:root},{ref:'ui-close',tid:root+';p.h;close',allowed_actions:['click'],...(fault.startsWith('twin')?{signature:{dialog_ref:fault==='twin_foreign'?'other':'ui-preview'}}:{})}]:[])],
    // With a second, hidden window of the same name in the page the name no longer identifies the dialog.
@@ -71,16 +77,23 @@ function fixture(fault='none'){
   }
   const task=JSON.parse(code.match(/(\{"mode":.*"kind":"workspace-ui"\})/s)[1]);
   if(release&&fault==='deadline')time=10001;
+  if(task.mode==='observe'&&fault==='lost_after_click'&&stopped&&!release)throw new NodeReadinessTimeout('selected upstream output preview command');
   if(task.mode==='observe')return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,output:state()};
   actions.push(task.action);
   const r={status:'SUCCEEDED',operation_id:task.operation_id,action_key:'ui.act',action_revision:'1',phase:'applied',
    cleanup_complete:true,effect_possible:true,output:state(),trace:[],error:null};
-  if(!shown){
+  if(!shown||refusing()&&task.action.ref==='ui-port'&&task.action.verb==='click'){
+   stopped=true;
    Object.assign(r,{status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,error:{code:'UI_REFERENCE_OBSCURED',message:'The observed control has no verified visible interaction point'},
     trace:[{event:'ui_action_failed',at_ms:100,code:'UI_REFERENCE_OBSCURED'}]});
    receipts.set(r.operation_id,structuredClone(r));return r;
   }
-  if(task.action.key==='F3'&&fault==='away'){preview=true;receipts.set(r.operation_id,structuredClone(r));return r;}
+  if(task.action.ref==='ui-port'&&task.action.verb==='click'&&clicks++>=(join?1:0)&&['click_ambiguous','lost_after_click'].includes(fault)){
+   stopped=true;
+   if(fault==='click_ambiguous')Object.assign(r,{status:'AMBIGUOUS',phase:'applying',error:{code:'UI_DEADLINE_EXCEEDED',message:'Observed UI action deadline exceeded'}});
+   receipts.set(r.operation_id,structuredClone(r));return r;
+  }
+  if(task.action.key==='F3'&&(fault.startsWith('away')||fault.startsWith('click_')||fault==='lost_after_click')){preview=true;receipts.set(r.operation_id,structuredClone(r));return r;}
   if(task.action.key==='F3'&&fault.startsWith('hint')&&hintFrom===Infinity)hintFrom=time;
   if(task.action.key==='F3'&&fault.startsWith('hint')&&hinted()){
    const error=fault!=='hint_at_once'&&!moved?{code:'UI_EPOCH_CHANGED',message:'The document changed since this observation'}
@@ -106,7 +119,11 @@ function fixture(fault='none'){
   receipts.set(r.operation_id,structuredClone(r));return r;
  }};
  const adapter=operation.nodeTargetAdapter={observe:async()=>{
+  // The scheme cannot be read under an open window, and once here while the check settles its own stop.
+  if(preview)throw Error('Graph is blocked');
+  if(stopped&&!release&&(fault.endsWith('_unread')||fault==='click_changed'))throw Error('Graph is blocked');
   const g=structuredClone(graph);
+  if(release&&fault==='click_changed')g.nodes[0].position={x:900,y:100};
   if(release&&fault==='foreign_effect')g.nodes[0].label='Changed';
   if(release&&fault==='locked')g.nodes[0].locked=true;
   return g;
@@ -114,13 +131,14 @@ function fixture(fault='none'){
  verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow})};
  const drivers=createSortingNodeSupport(config).nodeApplyDriverFactory(options);
  return {operation,records,actions,options,config,binding,reveals:()=>reveals,beginRelease:()=>{release=true;},clock:()=>time,previewReads:()=>previewReads,publicRuntime(){
+  const type=request.target.type,support=join?createJoinNodeSupport:createSortingNodeSupport;
   return createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},now:()=>time,
    targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,execute:options.execute,onRecord:options.onRecord,
    nodeTargetAdapterFactory:()=>adapter,
-   nodeApplyHandlers:new Map([['transform.sorting',{revision:'1',modes:['keys'],validate:()=>{},configure:()=>assert.fail('No target configuration')}]]),
+   nodeApplyHandlers:new Map([[type,{revision:'1',modes:['keys'],validate:()=>{},configure:()=>assert.fail('No target configuration')}]]),
    nodeApplyDriverFactory:({operation:current,readReceipt})=>{
     operation=current;options.operation=current; if(readReceipt)options.readReceipt=readReceipt;
-    const currentDrivers=createSortingNodeSupport(config).nodeApplyDriverFactory(options);
+    const currentDrivers=support(config).nodeApplyDriverFactory(options);
     return {...currentDrivers,
      // Inject only the read clock for long waits; the immediate regression
      // keeps the production factory hook as well as the executor's budget.
@@ -178,14 +196,37 @@ test('F3 waits until the hint of the selected port leaves the port: '+fault,asyn
  assert.equal(f.actions.filter(a=>a.verb==='click'&&a.ref==='ui-port').length,1);
  assert.ok(f.clock()>=6000&&f.clock()<8000,'waited '+f.clock());
 });
-test('A hint that never leaves keeps the refusal of F3, and the operation is still released',async()=>{
- const f=fixture('hint_stays'),runtime=f.publicRuntime();runtime.startNodeApply(f.request);
- const job=await runtime.waitNodeApply('group',{timeoutMs:1000});
- assert.equal(job.outcome.status,'AMBIGUOUS');assert.equal(job.outcome.error.cause.code,'UI_REFERENCE_OBSCURED');
- assert.equal(f.actions.filter(a=>a.key==='F3').length,2);
- f.beginRelease();
- const result=await runtime.recover('group',{strategy:'abandon_operation',recoveryOperationId:'release'});
- assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+// Run 02c: the join read input 0, then the click on the source of input 1 was refused before the act. Nothing had changed, yet
+// the outcome was called unknown, and every release refused it.
+const finished=async(f,runtime=f.publicRuntime())=>{runtime.startNodeApply(f.request);return {runtime,outcome:(await runtime.waitNodeApply('group',{timeoutMs:1000})).outcome};};
+const released=(f,runtime)=>{f.beginRelease();return runtime.recover('group',{strategy:'abandon_operation',recoveryOperationId:'release'});};
+for(const [name,fault,options] of [['the click on the only source',"click_refused"],['the click on the second source after the first was read','click_refused',{join:true}],
+ ['the click on a source that was brought into view','away_refused'],['F3 under a hint that never leaves','hint_stays']])
+test('a check stopped by a gesture that was refused before the act ends without effect: '+name,async()=>{
+ const f=fixture(fault,options),{runtime,outcome}=await finished(f);
+ assert.deepEqual([outcome.status,outcome.effect_possible,outcome.cleanup_complete],['NOT_APPLIED',false,true],JSON.stringify(outcome.error));
+ assert.equal(outcome.error.cause.code,'UI_REFERENCE_OBSCURED');assert.doesNotMatch(outcome.error.message,/inspect before retry/);
+ assert.match(outcome.error.message,/scheme is unchanged/);assert.match(outcome.output.next_step.instruction,/NEW operation_id/);
+ assert.equal(outcome.output.pending_phase,null);assert.equal(runtime.hasUnsettledWork(),false);
+ assert.equal(f.actions.filter(a=>a.ref==='ui-close').length,options?.join?1:0);
+});
+test('the click on the source waits until a hint leaves its port',async()=>{
+ const f=fixture('click_hint'),proof=await f.preflight();
+ assert.equal(proof.verified,true);assert.ok(f.clock()>=6000&&f.clock()<8000,'waited '+f.clock());
+});
+for(const [name,fault,options] of [['refused click, the scheme could not be read at once','click_unread',{join:true}],['confirmed click, then nothing more could be read','lost_after_click',{join:true}]])
+test('a stopped check whose steps are all confirmed or refused before the act is released: '+name,async()=>{
+ const f=fixture(fault,options),{runtime,outcome}=await finished(f);
+ assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome.error));
+ const result=await released(f,runtime);
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));assert.equal(result.output.original_outcome.output.node,null);
+});
+for(const [name,fault,message] of [['a click with an unknown outcome','click_ambiguous',/no settled checkpoint/],['the scheme has changed','click_changed',/differs from its settled checkpoint/]])
+test('a stopped check stays held: '+name,async()=>{
+ const f=fixture(fault,{join:true}),{runtime,outcome}=await finished(f);
+ assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome.error));
+ const result=await released(f,runtime);
+ assert.equal(result.error?.code,'NODE_RELEASE_REFUSED',JSON.stringify(result));assert.match(result.error.message,message);
 });
 test('Any other refusal of F3 is not repeated',async()=>{
  const f=fixture('primary_not_applied');await assert.rejects(f.preflight());
@@ -222,10 +263,10 @@ for(const [name,check] of [
  ['sorting and every other table preflight',f=>f.preflight()],
  ['grouping',f=>{f.operation.deadline=60000;f.operation.parameters.parameters={group_by:[{kind:'input_field',name:'SKU'}],measures:[{field:{kind:'input_field',name:'SKU'},function:'count',name:'Rows',label:'Rows'}]};return preflightGroupingSource(f.options,{deadline:60000},f.config);}],
  ['exact output',f=>{f.operation.deadline=60000;return openOwnedNativePreview(nativeChannel(f),{node:f.binding.node});}],
-])test('a source out of the view is shown before its port is clicked: '+name,async()=>{
- const f=fixture('away');await check(f);
+]){for(const fault of ['away','away_beyond'])test('a source out of the view is shown before its port is clicked: '+name+', '+fault,async()=>{
+ const f=fixture(fault);await check(f);
  assert.equal(f.reveals(),1);assert.deepEqual(f.actions.slice(0,2).map(a=>a.key??a.verb+' '+a.ref),['click ui-port','F3']);
-});
+});}
 test('a source that cannot be shown is refused before any effect and leaves nothing to release',async()=>{
  const f=fixture('away_stuck'),runtime=f.publicRuntime();runtime.startNodeApply(f.request);
  const job=await runtime.waitNodeApply('group',{timeoutMs:1000});

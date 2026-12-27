@@ -41,9 +41,10 @@ function fixture(phase='target',type='imports.text'){
         }
         if(phase==='target_source_child'){
           state.preflightCalls=(state.preflightCalls??0)+1;
-          assert.ok(events.find(e=>e.phase==='node_target_checkpoint'&&e.target_state.last_graph));
+          assert.ok(state.anyTarget||events.find(e=>e.phase==='node_target_checkpoint'&&e.target_state.last_graph));
+          if(state.preflightChanged)operation.nodeApply.target_preflight_effect_possible=true;
           operation.nodeEffectPossible=true;operation.cleanupConfirmed=false;
-          operation.lastReceipt={id:'apply:n1',operation_id:'apply:n1',action_key:'ui.act',signature:'signature'};
+          operation.lastReceipt={id:'apply:n1',operation_id:'apply:n1',action_key:state.stepKey??'ui.act',signature:'signature'};
           if(state.preflightSuccess)return ok();
         }
         throw Error('Injected preflight failure before creation');
@@ -454,6 +455,26 @@ for(const fault of ['none','foreign-source','foreign-port'])test('existing Impor
     assert.throws(()=>f.runtime.assertPreparationAllowed());
   }
   assert.deepEqual(f.calls,[]);
+});
+
+// Every type checks its inputs through the same place. A step that looks and was refused before the act ends the request; a step
+// whose effect is not on the scheme, an unknown one, and one after a recorded change of a node stay for the release.
+for(const kind of ['new','existing'])for(const [type,key,status,ends] of [['transform.join_data','node.input_port.open.internal','NOT_APPLIED',true],
+ ['transform.union_data','node.input_port.open.internal','NOT_APPLIED',true],['transform.enrich_data','ui.act','NOT_APPLIED',true],['transform.group_data','ui.act','NOT_APPLIED',true],
+ ['transform.join_data','ui.act','AMBIGUOUS',false],['transform.join_data','ui.act','changed',false],['imports.database','node.database.reference.internal','NOT_APPLIED',false]])
+test('a check of the inputs stopped by a step refused before the act: '+[kind,type,key,status].join(' '),async()=>{
+  const f=fixture('target_source_child',type),refused=status!=='AMBIGUOUS';
+  if(kind==='existing'){
+    f.request.target={kind,type,ref:node};
+    f.state.graph.nodes.push({ref:node,type,label:'Target',inputs:[0],outputs:[0],position:{x:320,y:280},locked:false});
+  }
+  f.state.anyTarget=true;f.state.stepKey=key;f.state.preflightChanged=status==='changed';
+  f.state.receiptResult={state:'completed',receipt:{status:refused?'NOT_APPLIED':status,action_key:key,action_revision:'1',operation_id:'apply:n1',phase:'preconditions',
+    effect_possible:!refused,output:{},error:{code:'UI_REFERENCE_OBSCURED',message:'covered'},trace:[],cleanup_complete:true}};
+  f.runtime.startNodeApply(f.request);
+  const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+  assert.deepEqual([outcome.status,outcome.cleanup_complete],ends?['NOT_APPLIED',true]:['AMBIGUOUS',false],JSON.stringify(outcome.error));
+  assert.equal(f.runtime.hasUnsettledWork(),!ends);assert.deepEqual(f.calls,[]);
 });
 
 test('completed parent callback without cleanup admits handoff but retains strict early release',async()=>{

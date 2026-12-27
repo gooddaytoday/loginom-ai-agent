@@ -13,7 +13,7 @@ import {artifactVerificationExtensions,makeArtifactDiscoveryDownloadCode,verifie
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
-import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
+import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, refusedBeforeAct, sourceCheckKnown, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
 import {isRecoverableInputOpening,settledRecoverableInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
@@ -3009,6 +3009,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const state=operation.nodeApply;
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
     // D60: recent step references let a stopped release prove that no gesture after its own console menu right click changed the menu.
+    operation.sourceCheck?.steps.add(key);
     operation.receiptTrail = [...operation.receiptTrail ?? [], operation.lastReceipt].slice(-24);
     return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
       ...(retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(key)&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
@@ -3659,6 +3660,22 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref,signal,deadline),
       settleChild:operation.nodeApplyDrivers?.settleBeforeTarget,deadline,signal,now});
   }:undefined;
+  // A step of a source check that was refused before the act did nothing, and every step before it is confirmed. The same reads
+  // that release a stopped check then prove the scheme as it was, and the request ends here with nothing left to release.
+  const settleRefusedCheck=async(operation,error,ctx)=>{
+    if(error.nodePhaseRefusal||!operation.lastReceipt)return;
+    const deadline=Math.min(ctx.deadline,now()+15000);
+    try{
+      const last=await readReceipt(operation,operation.lastReceipt,ctx.signal,deadline);
+      if(last?.state!=='completed'||!refusedBeforeAct(last.receipt)||!sourceCheckKnown(operation,last.receipt))return;
+      await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,readReceipt:async()=>last,deadline,signal:ctx.signal,now});
+      delete operation.groupingPreview;
+      const instruction='Nothing was created or changed, so no inspection or release is needed. Repeat this request with a NEW operation_id.';
+      error.message='The check of the inputs stopped at a gesture that was refused before it acted'
+        +(last.receipt.error?.message?': '+String(last.receipt.error.message).slice(0,400):'')+'. The scheme is unchanged. '+instruction;
+      error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
+    }catch{ /* Without that proof the stopped check stays as it is, for the inspection and the release. */ }
+  };
   const nodeReleaseStep=operation=>!operation.transportUncertain&&!nodeJobs.busy&&(earlyNodePhase(operation)
     ||operation.nodeApply?.pending&&(!operation.nodeApplyDrivers?.releasePendingPhases||operation.nodeApplyDrivers.releasePendingPhases.includes(operation.nodeApply.pending.phase))
     &&operation.nodeApply.node&&typeof operation.nodeApplyDrivers?.releasePending==='function')?{tool:'dock_operation_recover',
@@ -6052,7 +6069,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                 if(sourceGraph?.complete!==true||sourceGraph.document_id!==graph.document_id
                   ||JSON.stringify(sourceGraph.workflow_ref)!==JSON.stringify(graph.workflow_ref))
                   throw Error('Complete owned graph required before node preflight');
-                if(!existingRead)preflight=await operation.nodeApplyDrivers.beforeTarget(ctx);
+                if(!existingRead){
+                  operation.sourceCheck={graph:structuredClone(sourceGraph),steps:new Set()};
+                  try{preflight=await operation.nodeApplyDrivers.beforeTarget(ctx);}
+                  catch(error){await settleRefusedCheck(operation,error,ctx);throw error;}
+                }
               }
             };
             try{

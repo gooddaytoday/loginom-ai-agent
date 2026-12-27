@@ -29,6 +29,17 @@ test('FOR preflight accepts the observed NW1 variable port object, never an ordi
   else{await assert.rejects(run,/Supernode/);assert.equal(calls,0,'unsupported port must refuse before opening a source wizard');}
  }
 });
+// The body is only looked at. A look that was refused before the act, or one that shows another body, changed nothing.
+for(const [name,inputs,reply,refused] of [['another boundary',[],null,true],['a refused look',null,{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:'port covered'},true],
+ ['a stale definition',null,{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,variable_boundary:{port_guid:'input-guid',definitions:[]}},true],
+ ['a look with an unknown end',null,{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false,error:'lost'},false]])
+test('Loop leaves nothing to release after its check of the body unless the look itself is unknown: '+name,async()=>{
+ const node={ref:body,type:'control.supernode',inputs:[],outputs:[0],variable_inputs:inputs??[{kind:'variables',port:0,port_guid:'input-guid',native_index:0}],variable_outputs:[]};
+ const operation={parameters:{...request,mode:'for',parameters:forParameters},nodeTargetAdapter:{observe:async()=>({complete:true,nodes:[node]})}};
+ const driver=createLoopNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'}).nodeApplyDriverFactory({operation,execute:async()=>reply});
+ await assert.rejects(driver.verifySource({}, {deadline:Date.now()+60000}),error=>{
+  assert.deepEqual(error.nodePhaseRefusal,refused?{phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true}:undefined);return true;});
+});
 test('FOR reaches the production handler with an observed variable definition identity',()=>{
  const handlers=createCandidateNodeSupport({}).nodeApplyHandlers;
  const r={...request,mode:'for',parameters:forParameters};

@@ -1038,6 +1038,17 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
     resume_available:!state.add_only_unowned_links};
 }
 
+// The steps by which a check looks at a source: select a port or node, open and close its preview or wizard, move the view.
+// Database, REST and variable steps are not among them: what they change is not on the scheme.
+const LOOKING_STEPS=new Set(['ui.act','node.viewport.reveal.internal','node.input_port.open.internal','node.output_port.open.internal',
+  'node.javascript.preview.capture.internal','node.javascript.preview.select.internal','node.javascript.preview.open.internal','javascript.selection.body']);
+export const refusedBeforeAct=receipt=>receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true;
+// A check stops at its first step that is not confirmed. So when the last one is confirmed or was refused before the act, all
+// of them are known, and the scheme from before the check decides whether anything changed.
+export const sourceCheckKnown=(operation,receipt)=>!!operation.sourceCheck&&operation.nodeApply?.target_preflight_effect_possible!==true
+  &&[receipt?.action_key,...operation.sourceCheck.steps].every(key=>LOOKING_STEPS.has(key))
+  &&(refusedBeforeAct(receipt)||receipt?.status==='SUCCEEDED'&&receipt.cleanup_complete===true);
+
 // A pre-target release observes only. In particular, it cannot finish creation,
 // repair links, cancel a foreign draft or infer a target from its label.
 export async function releaseNodeTarget({operation,adapter,record,readReceipt,settleChild,deadline,signal,now=Date.now,checkedPreCreateGraph}) {
@@ -1056,7 +1067,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   };
   const check=()=>{signal?.throwIfAborted();if(now()>=deadline)throw Error('Pre-target release deadline elapsed');};
   check();
-  let childCleanup;
+  let childCleanup,checkKnown=false;
   const receiptRequired='Pre-target release requires confirmed browser completion and cleanup';
   if(checkpointedExistingPreflight&&!operation.lastReceipt&&(operation.nodeEffectPossible||state.target_preflight_effect_possible))
     throw preflightBlocker(receiptRequired,true);
@@ -1076,10 +1087,11 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     }
     if(response?.state!=='completed'||response.receipt?.cleanup_complete!==true&&!childCleanup)
       throw preflightBlocker(receiptRequired,true);
+    checkKnown=operation.nodeEffectPossible===true&&sourceCheckKnown(operation,response.receipt);
   }
   // Reading the source of a binding only opens and closes it: its last gesture has confirmed the cleanup above, and the
   // graph from before it is compared below.
-  if(!operation.targetPhase&&operation.nodeEffectPossible===true&&operation.cleanupConfirmed!==true&&!childCleanup
+  if(!operation.targetPhase&&operation.nodeEffectPossible===true&&operation.cleanupConfirmed!==true&&!childCleanup&&!checkKnown
     &&!(operation.lastReceipt&&operation.sourceReadGraph))
     throw Error('Pre-target child effects have no settled checkpoint');
   check();
@@ -1106,7 +1118,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     &&g.nodes.every(n=>n.locked===false&&n.ref.document_id===request.document_id&&n.ref.workflow_id===request.workflow_ref.workflow_id)
     &&new Set(g.nodes.map(n=>n.ref.node_id)).size===g.nodes.length;
   if(!quiet(first))throw Error('Complete quiet original graph required for pre-target release');
-  const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph??operation.sourceReadGraph;
+  const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph??operation.sourceReadGraph??(checkKnown?operation.sourceCheck.graph:undefined);
   if(checkedPreCreateGraph?!sameObservedNodeGraph(checkedPreCreateGraph,first):baseline&&!sameDomainGraph(baseline,first))
     throw preflightBlocker('Pre-target graph differs from its settled checkpoint');
   if(!baseline&&(target?.effect_possible||target?.receipts?.length||target?.targetId))
