@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "packages/loginom-runtime/client/**"
+      - "packages/loginom-runtime/src/**"
       - "scripts/node-acceptance/**"
       - ".github/workflows/loginom-client-full.yml"
 
