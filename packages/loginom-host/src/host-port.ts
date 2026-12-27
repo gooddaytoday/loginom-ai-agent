@@ -91,7 +91,9 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       catalogRevision: number
       catalog?: { runtime: Runtime; names?: Set<string> }
       admitted: Set<string>
-      packagePreparation?: AbortController
+      dispatchControllers: Set<AbortController>
+      interrupting?: Promise<void>
+      preparing?: boolean
       dashboardController?: AbortController
       // Operation of a browser recovery attempt that still holds the page.
       recovery?: string
@@ -100,6 +102,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
   const acquiring = new Map<string, string>()
   const state = { closed: false, stopping: undefined as Promise<void> | undefined }
   const pending = new Set<Promise<void>>()
+  function cancelCalls(run: NonNullable<ReturnType<typeof runs.get>>) {
+    for (const controller of run.dispatchControllers)
+      controller.abort(new Error(state.closed ? "LOGINOM_HOST_CLOSED" : "LOGINOM_RUN_ABORTED"))
+    run.dashboardController?.abort()
+  }
   async function abandon(run: NonNullable<ReturnType<typeof runs.get>>) {
     for (const id of run.active) await service.journal.settle(id, false)
     const retained = [...run.active].filter((id) => service.journal.pending().includes(id))
@@ -145,7 +152,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     return service.runtime(generation, run.chat)
   }
   async function refreshBrowserTools(run: NonNullable<ReturnType<typeof runs.get>>, runtime: Runtime) {
-    if (run.packagePreparation) return
+    if (run.preparing) return
     const revision = run.catalogRevision
     const listed = await runtime.request("list").catch((error) => {
       if (service.hasRuntime(run.lease?.generation ?? -1, run.chat)) throw error
@@ -275,6 +282,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             applyingScope: false,
             catalogRevision: 0,
             admitted: new Set(),
+            dispatchControllers: new Set(),
           })
           reply({ id: data.id, result: { generation: status.generation } })
         } finally {
@@ -286,8 +294,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       if (!run || run.released) throw new Error("LOGINOM_RUN_INVALID")
       if (data.method === "release") {
         run.released = true
-        run.packagePreparation?.abort()
-        run.dashboardController?.abort()
+        cancelCalls(run)
         if (!run.calls) {
           await release(input.run, run)
         }
@@ -417,9 +424,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       // own journal and lease; a known no-dispatch refusal is not uncertainty.
       if ((data.method === "call" || referenceCall) && run.dispatching) throw new Error("LOGINOM_CALL_BUSY")
       if (data.method === "call" || referenceCall) run.dispatching = true
+      const controller =
+        data.method === "call" || data.method === "admit" || data.method === "referenceAdmit"
+          ? new AbortController()
+          : undefined
+      if (controller) run.dispatchControllers.add(controller)
       const preparing = data.method === "call" && "name" in input && input.name === prepareTool.name
       if (preparing) {
-        run.packagePreparation = new AbortController()
+        run.preparing = true
         run.catalogRevision++
         run.catalog = undefined
       }
@@ -435,15 +447,28 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 (typeof timeout === "number" && Number.isInteger(timeout) && timeout >= 1 && timeout <= 120_000
                   ? timeout
                   : 120_000),
-              signal: run.packagePreparation!.signal,
+              signal: controller!.signal,
               waited: false,
             }
           : undefined
-      const packageAborted = () =>
-        packageInput && (state.closed || run.released || run.packagePreparation?.signal.aborted)
+      const dispatchError = () => {
+        if (state.closed) return "LOGINOM_HOST_CLOSED"
+        if (run.released || controller?.signal.aborted)
+          return preparation?.waited ? "LOGINOM_CONNECTION_NOT_READY" : "LOGINOM_RUN_ABORTED"
+        if (preparation?.waited && Date.now() >= preparation.deadline) return "LOGINOM_CONNECTION_NOT_READY"
+      }
+      const checkDispatch = () => {
+        const error = dispatchError()
+        if (error) throw new Error(error)
+      }
       if (browserCall || referenceCall) run.browserDispatching = true
       run.calls++
       try {
+        // A delayed interrupt must reach the runtime before this call can become its target.
+        if (controller && run.interrupting) {
+          await run.interrupting.catch(() => undefined)
+          checkDispatch()
+        }
         if (data.method === "tools") {
           if (run.scope?.profile === "loginom-dashboard") {
             reply({ id: data.id, result: { tools: [] } })
@@ -498,13 +523,15 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (input.files.some((file) => file.name.toLowerCase().endsWith(".lgp")))
             throw new Error("LOGINOM_SCOPE_DENIED")
           const lease = await connectionLease(input.run, run)
+          checkDispatch()
           const runtime = await service.runtime(lease.generation, run.chat)
+          checkDispatch()
           const files = await service.inputs(lease.generation, run.chat, input.userMessage, input.files)
+          checkDispatch()
           if (run.admitted.has(input.userMessage)) {
             reply({ id: data.id, result: [] }, lease.generation)
             return
           }
-          if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
           const result = await runtime.request("admit", { files, userMessage: input.userMessage })
           run.admitted.add(input.userMessage)
           reply(
@@ -550,30 +577,30 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (!("reference" in input) || !input.reference || typeof input.reference !== "object")
             throw Error("LOGINOM_INPUT_INVALID")
           const reference = await service.references.commit(owner, input.reference as FileReference)
-          if (state.closed || run.released) throw Error("LOGINOM_HOST_CLOSED")
+          checkDispatch()
           const runtime = await service.runtime(lease.generation, run.chat)
+          checkDispatch()
           const result = await runtime.request("admitReference", { reference })
           reply({ id: data.id, result }, lease.generation)
           return
         }
         if (data.method === "interrupt") {
-          run.packagePreparation?.abort()
-          run.dashboardController?.abort()
-          if (!run.lease) {
-            const status = await service.api.status()
-            if (service.hasRuntime(status.generation, run.chat)) await connectionLease(input.run, run)
-          }
-          if (!run.lease) {
-            reply({ id: data.id, result: true })
-            return
-          }
-          await service.knowledge(run.lease.generation).request("interrupt", { run: `${owner}:${input.run}` })
-          if (!service.hasRuntime(run.lease.generation, run.chat)) {
-            reply({ id: data.id, result: true })
-            return
-          }
-          const runtime = await service.runtime(run.lease.generation, run.chat)
-          await runtime.request("interrupt")
+          cancelCalls(run)
+          const runID = input.run
+          run.interrupting ??= (async () => {
+            if (!run.lease) {
+              const status = await service.api.status()
+              if (service.hasRuntime(status.generation, run.chat)) await connectionLease(runID, run)
+            }
+            if (!run.lease) return
+            await service.knowledge(run.lease.generation).request("interrupt", { run: `${owner}:${runID}` })
+            if (!service.hasRuntime(run.lease.generation, run.chat)) return
+            const runtime = await service.runtime(run.lease.generation, run.chat)
+            await runtime.request("interrupt")
+          })().finally(() => {
+            run.interrupting = undefined
+          })
+          await run.interrupting
           reply({ id: data.id, result: true })
           return
         }
@@ -587,6 +614,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           throw new Error("LOGINOM_CALL_INVALID")
         if (knowledgeTools.has(input.name)) {
           const lease = await connectionLease(input.run, run)
+          checkDispatch()
           const result = await service.knowledge(lease.generation).request("call", {
             run: `${owner}:${input.run}`,
             id: data.id,
@@ -598,6 +626,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         }
         if (input.name === "dock_diagnostics") {
           const status = await service.api.status()
+          checkDispatch()
           reply(
             {
               id: data.id,
@@ -616,6 +645,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         if (!preparing) {
           // Recheck only after prepare or a change of runtime clears the cached proof.
           if (existing && run.catalog?.runtime !== existing) await refreshBrowserTools(run, existing)
+          checkDispatch()
           const names = existing && run.catalog?.runtime === existing ? run.catalog.names : undefined
           if (!names && bootstrapNames.has(input.name)) {
             const result = { code: "NOT_PREPARED", next_step: prepareTool.name }
@@ -628,6 +658,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (!names?.has(input.name)) throw new Error("LOGINOM_SCOPE_DENIED")
         }
         const lease = await connectionLease(input.run, run, preparation)
+        checkDispatch()
         if (input.name !== prepareTool.name && !service.hasRuntime(lease.generation, run.chat))
           throw new Error("LOGINOM_SCOPE_DENIED")
         const recovery = { id: undefined as string | undefined }
@@ -638,50 +669,40 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 files: await service.inputs(lease.generation, run.chat, packageInput.admissionID, [packageInput.file]),
               }
             : undefined
-          if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
+          checkDispatch()
           // A dead runtime is replaced before admission. Past the relaunch limit this
           // is a known refusal, not an uncertain dispatch.
           if (!service.hasRuntime(lease.generation, run.chat)) {
             run.admitted.clear()
           }
           const runtime = existing ?? (await service.runtime(lease.generation, run.chat, preparation))
-          if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
+          checkDispatch()
           const packageArtifact = packageAdmission
             ? await runtime.request("admit", packageAdmission).then((value) => {
                 const [artifact] = Schema.decodeUnknownSync(PackageAdmission)(value)
                 return { artifactID: artifact.artifact_id, uploadGrantID: artifact.upload.grant_id }
               })
             : undefined
-          if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
+          checkDispatch()
           for (const admission of admissions) {
             const files = await service.inputs(lease.generation, run.chat, admission.userMessage, [...admission.files])
+            checkDispatch()
             if (run.admitted.has(admission.userMessage)) continue
             await runtime.request("admit", { files, userMessage: admission.userMessage })
             run.admitted.add(admission.userMessage)
           }
-          if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
-          if (
-            preparation?.waited &&
-            (state.closed || run.released || preparation.signal.aborted || Date.now() >= preparation.deadline)
-          )
-            throw new Error("LOGINOM_CONNECTION_NOT_READY")
+          checkDispatch()
           recovery.id = await service.journal.begin(run.chat, lease.generation)
           run.active.add(recovery.id)
-          if (!service.hasRuntime(lease.generation, run.chat) || packageAborted()) {
-            // Exit during journal admission precedes dispatch. Settle this unused
-            // record, and require explicit preparation before a replacement owner.
-            await service.journal.settle(recovery.id, true)
-            run.active.delete(recovery.id)
-            recovery.id = undefined
-            throw new Error(packageAborted() ? "LOGINOM_RUN_ABORTED" : "LOGINOM_SCOPE_DENIED")
-          }
-          if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
+          const blocked =
+            dispatchError() ?? (!service.hasRuntime(lease.generation, run.chat) ? "LOGINOM_SCOPE_DENIED" : undefined)
           const remaining = preparation?.waited ? preparation.deadline - Date.now() : undefined
-          if (remaining !== undefined && (remaining <= 0 || preparation!.signal.aborted || run.released)) {
+          if (blocked || (remaining !== undefined && remaining <= 0)) {
+            // Cancellation or runtime exit during journal admission precedes dispatch.
             await service.journal.settle(recovery.id, true)
             run.active.delete(recovery.id)
             recovery.id = undefined
-            throw new Error("LOGINOM_CONNECTION_NOT_READY")
+            throw new Error(blocked ?? "LOGINOM_CONNECTION_NOT_READY")
           }
           const result = await runtime.request(
             "call",
@@ -718,7 +739,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
           reply({ id: data.id, result: result.result }, lease.generation)
         } catch (error) {
-          if (error instanceof Error && error.message === "LOGINOM_RUNTIME_UNAVAILABLE") throw error
           // A journal write failure precedes runtime dispatch and cannot establish
           // an uncertain external operation without an admitted journal identity.
           if (!recovery.id) throw hostException(error)
@@ -727,10 +747,9 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           throw new Error("LOGINOM_CALL_UNCERTAIN")
         }
       } finally {
-        if (data.method === "call" || referenceCall) {
-          run.dispatching = false
-          run.packagePreparation = undefined
-        }
+        if (data.method === "call" || referenceCall) run.dispatching = false
+        if (preparing) run.preparing = false
+        if (controller) run.dispatchControllers.delete(controller)
         if (browserCall || referenceCall) run.browserDispatching = false
         run.calls--
         if (run.released && !run.calls) {
@@ -755,8 +774,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     state.closed = true
     runs.forEach((run) => {
       run.released = true
-      run.packagePreparation?.abort()
-      run.dashboardController?.abort()
+      cancelCalls(run)
     })
     // In-flight operations retain their leases until their finally handlers run.
     state.stopping = Promise.all([...pending]).then(async () => {
