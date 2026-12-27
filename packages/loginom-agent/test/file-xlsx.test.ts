@@ -328,7 +328,10 @@ test("late mismatch outside quick prefix and deterministic reservoir", async () 
   await fixture(rows, async (path, dir) => {
     const p = await profile(path, dir)
     expect(p.status).toBe("partial")
+    // Repeated rows are counted over the whole sheet only.
+    expect(p.notes).toBeUndefined()
     const scan = await scanFile(p.profile_id, dir)
+    expect(scan.notes?.join()).toContain("in every column: 99999 (row 3 repeats row 2, row 4 repeats row 2, …)")
     expect(scan.records).toBe(100001)
     expect(scan.first_violation).toMatchObject({ row: 100002, column: 2, logical_record: 100001 })
     const a = await sampleFile(p.profile_id, dir, { seed: 42, max_records: 40, max_bytes: 10000 })
@@ -389,13 +392,20 @@ test("large SST has a bounded quick prefix and exact scan resolves its disk inde
     (_, i) => `<si><t>${i}-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789</t></si>`,
   ).join("")
   await fixture(
-    header + '<row r="2"><c r="A2" t="s"><v>75000</v></c>' + num("B", 2, "1.25") + "</row>",
+    header +
+      [75000, 74999]
+        .map((text, i) => `<row r="${i + 2}"><c r="A${i + 2}" t="s"><v>${text}</v></c>${num("B", i + 2, "1.25")}</row>`)
+        .join(""),
     async (path, dir) => {
       const p = await profile(path, dir)
       expect(p.settings_complete).toBe(false)
       expect(p.settings_incomplete_reason).toContain("Shared strings")
+      // Both texts are still unread: the rows only look alike.
+      expect(p.notes).toBeUndefined()
       expect(p.coverage.bytes_read).toBeLessThanOrEqual(8388608)
-      expect((await scanFile(p.profile_id, dir)).records).toBe(1)
+      const scan = await scanFile(p.profile_id, dir)
+      expect(scan.records).toBe(2)
+      expect(scan.notes).toBeUndefined()
       const full = await profilePage(p.profile_id, dir)
       expect(full.settings_complete).toBe(true)
       const sample = await sampleFile(p.profile_id, dir)
@@ -680,6 +690,54 @@ test("merged cells in the data are named in the profile: only the first cell hol
     },
     { merged: ["A2:A3", "B4:C4", "A4:A5", "A6:A7"] },
   )
+})
+
+// Run 12d (27.12), the same for a sheet. A note, not an anomaly: an anomaly makes the settings incomplete.
+test("a sheet names its rows that repeat another row completely, in the profile and in the scan", async () => {
+  const shared = (col: string, row: number) => `<c r="${col}${row}" t="s"><v>0</v></c>`
+  const rows =
+    header +
+    `<row r="2">${text("A", 2, "North")}${num("B", 2, "10")}</row>` +
+    `<row r="3">${text("A", 3, "South")}${num("B", 3, "10")}</row><row r="4"/><row r="5"/>` +
+    `<row r="7">${shared("A", 7)}${num("B", 7, "10")}</row>` +
+    `<row r="8">${text("A", 8, "South")}</row><row r="9">${text("B", 9, "South")}</row>` +
+    `<row r="10">${text("A", 10, "")}${text("B", 10, " ")}</row><row r="11">${text("A", 11, "")}${text("B", 11, " ")}</row>`
+  const note = expect.stringContaining("Rows that repeat another row in every column: 1 (row 7 repeats row 2).")
+  await fixture(rows, async (path, dir) => {
+    const p = await profile(path, dir)
+    expect(p.status).toBe("sampled")
+    expect(p.notes).toEqual([note])
+    expect(p.anomalies).toEqual([])
+    expect(p.settings_complete).toBe(true)
+    expect((await scanFile(p.profile_id, dir)).notes).toEqual([note])
+  })
+  // A formula without a cached value leaves the row unknown.
+  const formula = (row: number) => `<row r="${row}">${text("A", row, "North")}<c r="B${row}"><f>1+${row}</f></c></row>`
+  await fixture(header + formula(2) + formula(3), async (path, dir) => {
+    const p = await profile(path, dir)
+    expect(p.notes).toBeUndefined()
+    expect((await scanFile(p.profile_id, dir)).notes).toBeUndefined()
+  })
+})
+
+// A cell merged down over several rows keeps its value in the first one: the others look alike and are not.
+test("rows under cells merged down are not called repeats, a merged totals row changes nothing", async () => {
+  const rows =
+    header +
+    ["North", "", "South", ""]
+      .map((region, i) => `<row r="${i + 2}">${region && text("A", i + 2, region)}${num("B", i + 2, "10")}</row>`)
+      .join("")
+  for (const [merged, repeated] of [[["A2:A3", "A4:A5"], false], [["A5:B5"], true]] as const)
+    await fixture(
+      rows,
+      async (path, dir) => {
+        const p = await profile(path, dir)
+        const scan = await scanFile(p.profile_id, dir)
+        expect(p.notes?.some((note) => note.includes("row 5 repeats row 3"))).toBe(repeated)
+        expect(scan.notes?.length ?? 0).toBe(repeated ? 1 : 0)
+      },
+      { merged: [...merged] },
+    )
 })
 
 test("merged header cells give the names that Loginom gives", async () => {

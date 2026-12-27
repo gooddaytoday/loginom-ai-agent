@@ -14,6 +14,7 @@ import {
 import { resolveTextImportEncoding } from "../../loginom-runtime/client/lib/text-import-encoding.mjs"
 import type { XlsxOptions } from "./file-xlsx"
 import { addDay, textDay, type Days } from "./file-days"
+import { Repeats } from "./file-repeats"
 
 const MiB = 1024 * 1024
 const MAX_BYTES = 8 * MiB
@@ -90,6 +91,7 @@ type Stored = ProfileSource & {
   first_line_as_title: boolean
   columns: Column[]
   anomalies: string[]
+  notes?: string[]
   confidence: string
   coverage: {
     bytes_read: number
@@ -106,6 +108,7 @@ type Stored = ProfileSource & {
     status: "exact" | "partial"
     records?: number
     records_observed: number
+    notes?: string[]
     bytes_read: number
     sha256?: string
     first_violation?: Violation
@@ -455,26 +458,28 @@ function fields(record: RecordBytes, encoding: Encoding, delimiter: string, qual
   const text = decode(record.bytes, encoding).replace(/(?:\r\n|\r|\n)$/, "")
   const values: string[] = []
   let value = ""
+  let from = 0
   let quoted = false
   for (let i = 0; i < text.length; i++) {
     const c = text[i]
-    if (c === qualifier && qualifier) {
+    if (c === qualifier) {
+      value += text.slice(from, i)
+      // Of a doubled qualifier the second one stays in the value.
       if (quoted && text[i + 1] === qualifier) {
-        value += c
-        i++
+        from = ++i
         continue
       }
       quoted = !quoted
+      from = i + 1
       continue
     }
     if (!quoted && c === delimiter) {
-      values.push(value)
+      values.push(value + text.slice(from, i))
       value = ""
-      continue
+      from = i + 1
     }
-    value += c
   }
-  values.push(value)
+  values.push(value + text.slice(from))
   return values
 }
 
@@ -755,6 +760,7 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
     let offset = 0
     let logical = 0
     let records = 0
+    const repeats = new Repeats("line")
     while (offset < prefixLimit && performance.now() - started < 4400) {
       options.signal?.throwIfAborted()
       const bytes = offset === 0 ? initial : Buffer.alloc(Math.min(BLOCK, prefixLimit - offset))
@@ -774,6 +780,7 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
         }
         logical++
         const values = fields(r, encoding.name, p.dialect.delimiter, p.dialect.text_qualifier)
+        repeats.add(r.line, values)
         if (values.length !== p.columns.length && !p.anomalies.includes("Inconsistent field count"))
           p.anomalies.push("Inconsistent field count")
         for (let i = 0; i < p.columns.length; i++) {
@@ -815,6 +822,8 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
     }
     p.quick_records = logical
     p.coverage.observed_records = logical
+    // Not an anomaly: the text import card takes the settings of a profile only without anomalies.
+    if (p.coverage.confirmed_bytes === original.size) p.notes = repeats.notes()
     p.coverage.windows.push({ offset: 0, bytes: p.coverage.confirmed_bytes, boundaries_confirmed: true })
     if (offset > p.coverage.confirmed_bytes)
       p.coverage.windows.push({
@@ -876,6 +885,7 @@ function reply(p: Stored, cursor = 0) {
           interval: [Math.max(observed, Math.floor(estimate * 0.5)), Math.ceil(estimate * 1.5)],
           method: "confirmed prefix byte density; heuristic interval, not a statistical guarantee",
         },
+    notes: p.notes,
     anomalies: p.anomalies,
     scan: p.scan ? { ...p.scan, index: undefined } : undefined,
     columns: [] as Omit<Column, "nulls">[],
@@ -954,7 +964,11 @@ export async function profilePage(id: string, dir: string, continuation = "0") {
   return reply(p, Number(continuation))
 }
 
-export async function scanFile(id: string, dir: string, options: { signal?: AbortSignal; chunk_bytes?: number } = {}) {
+export async function scanFile(
+  id: string,
+  dir: string,
+  options: { signal?: AbortSignal; chunk_bytes?: number; different_rows?: number } = {},
+) {
   const p = await loadProfile(id, dir)
   if (p.format === "xlsx") {
     const { scanXlsx } = await import("./file-xlsx")
@@ -970,6 +984,7 @@ export async function scanFile(id: string, dir: string, options: { signal?: Abor
   await save(p, dir)
   let row = 0
   let complete = false
+  const repeats = new Repeats("line", options.different_rows)
   const digest = createHash("sha256")
   const parser = new Records(p.encoding.name, p.dialect.delimiter, p.dialect.text_qualifier, p.encoding.bom_bytes)
   let bom = p.encoding.bom_bytes
@@ -992,6 +1007,7 @@ export async function scanFile(id: string, dir: string, options: { signal?: Abor
         if (row <= p.rows_to_skip + Number(p.first_line_as_title)) continue
         p.scan.records_observed++
         const values = fields(r, p.encoding.name, p.dialect.delimiter, p.dialect.text_qualifier)
+        repeats.add(r.line, values)
         const violation = mismatch(p, r, values, p.scan.records_observed)
         p.scan.first_violation ??= violation
         indices.push(boundaryBytes(r))
@@ -1003,6 +1019,7 @@ export async function scanFile(id: string, dir: string, options: { signal?: Abor
     await checkHandle(input, p.identity)
     if (complete) {
       p.scan.status = "exact"
+      p.scan.notes = repeats.notes()
       p.scan.records = p.scan.records_observed
       p.scan.sha256 = digest.digest("hex")
       p.scan.index = indexPath

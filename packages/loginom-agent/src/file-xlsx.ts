@@ -8,6 +8,7 @@ import { Parser } from "htmlparser2"
 import { ZipReader, ZipWriter, TextReader, type Entry } from "@zip.js/zip.js"
 import { readProfileFileIdentity, verifyProfileFileIdentity, type ProfileSource } from "./file-profile-core"
 import { addDay, serialDay, textDay, type Days } from "./file-days"
+import { Repeats } from "./file-repeats"
 
 const MiB = 1024 * 1024
 const CELL = MiB
@@ -52,6 +53,7 @@ type Scan = {
   status: "partial" | "exact"
   records?: number
   records_observed: number
+  notes?: string[]
   bytes_read: number
   elapsed_ms: number
   sha256?: string
@@ -77,6 +79,7 @@ type Stored = ProfileSource & {
   columns: Column[]
   quick_records: number
   first_rows: { row: number; values: (string | null)[] }[]
+  repeats?: string[]
   formulas: number
   missing_cached_values: number
   shared_strings_complete: boolean
@@ -669,6 +672,8 @@ class Layout {
   rows = 0
   private right = 0
   bottom = 0
+  // A data cell merged down: the rows it covers have its value and do not show it, so they cannot be compared.
+  down = false
   add(row: number, col: number, text: string) {
     const column = this.texts.get(col) ?? { length: 0, rows: new Map() }
     this.texts.set(col, column)
@@ -695,6 +700,7 @@ class Layout {
     }
     if (range.bottom < headerEnd) return
     count(this.merged.data)
+    if (range.bottom > range.top) this.down = true
     const first = range.bottom > range.top ? range.left : range.left + 1
     // The import takes up to 64 columns.
     for (let col = first; col <= Math.min(range.right, 64); col++) this.columns.add(col)
@@ -756,6 +762,8 @@ function violation(p: Stored, r: Row, logical: number, column: number, expected:
     example: example.slice(0, 80),
   }
 }
+/** Every cell has its value: a formula without a cached one could be anything. */
+const known = (r: Row) => r.cells.every((c) => !c.formula || c.cached)
 function dimension(first: number, last: number, width: number) {
   return first ? `A${first}:${letters(width || 1)}${last}` : ""
 }
@@ -805,6 +813,7 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
     let previous = 0,
       width = 0
     const layout = new Layout()
+    const repeats = new Repeats("row")
     const eof = await book.rows(
       sheet,
       async (r) => {
@@ -836,6 +845,9 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
           const blanks = p.blank_rows === "import" ? Math.max(0, r.number - Math.max(previous + 1, headerEnd)) : 0
           const count = p.blank_rows === "import" || values.size ? 1 : 0
           p.quick_records += blanks + count
+          const cells: string[] = []
+          for (const [col, cell] of values) cells[col - 1] = cell.value
+          if (known(r)) repeats.add(r.number, cells)
           for (const [i, col] of p.columns.entries()) {
             const v = values.get(i + 1)
             col.observations += blanks + count
@@ -861,6 +873,7 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
       (range) => layout.merge(range, p.first_row + p.header_rows),
     )
     layout.name(p)
+    if (eof && book.sstComplete && !layout.down) p.repeats = repeats.notes()
     if (eof) p.merged = layout.summary()
     else p.names_pending = layout.pending(p)
     const tail = layout.tail(p, p.last_row, p.first_row + p.header_rows)
@@ -933,6 +946,7 @@ function xlsxReply(p: Stored, cursor = 0) {
             .join(", ")}${data.columns.length > 5 ? ", …" : ""}. Loginom imports the value only into the first cell of a range, the others are NULL: fill them in the scenario or ask when the result depends on them`,
         ]
       : []),
+    ...(p.repeats ?? []),
   ]
   const result = {
     format: "xlsx" as const,
@@ -1034,6 +1048,7 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
       first = 0,
       width = 0
     const layout = new Layout()
+    const repeats = new Repeats("row")
     await book.rows(
       p.sheet,
       async (r) => {
@@ -1050,6 +1065,7 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
           previous = r.number
           return
         }
+        const cells: string[] = []
         const nonempty = r.cells.some((c) => c.value !== "" || c.formula)
         if (p.blank_rows === "import")
           p.scan!.records_observed += Math.max(0, r.number - Math.max(previous + 1, headerEnd)) + 1
@@ -1070,6 +1086,7 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
           }
           const value = await book.value(c)
           if (value === undefined || value === "") continue
+          cells[c.col - 1] = value
           if (
             incompleteStrings &&
             p.columns[c.col - 1] &&
@@ -1097,6 +1114,7 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
             )
         }
         previous = r.number
+        if (known(r)) repeats.add(r.number, cells)
       },
       () => {},
       (range) => layout.merge(range, first + p.header_rows),
@@ -1116,6 +1134,7 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
     await book.check()
     p.scan.observed_dimension = dimension(first, Math.max(previous, layout.bottom), Math.max(width, p.columns.length))
     p.scan.status = "exact"
+    if (!layout.down) p.scan.notes = repeats.notes()
     p.scan.records = p.scan.records_observed
     p.scan.sha256 = hash.digest("hex")
     complete = true
