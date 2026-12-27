@@ -22,7 +22,7 @@ ALLOWED_ENV_KEYS = frozenset({
     "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
     "PLAYWRIGHT_BROWSERS_PATH",
-    "STUDIO_CONFIG", "STUDIO_QA_DIRECTORY", "STUDIO_XSD_PATH", "STUDIO_XSD_SECOND_PATH", "STUDIO_XSD_THIRD_PATH", "STUDIO_REST_QA_STOPPED_URL",
+    "STUDIO_CONFIG", "STUDIO_QA_DIRECTORY", "STUDIO_XSD_PATH", "STUDIO_XSD_SECOND_PATH", "STUDIO_XSD_THIRD_PATH", "STUDIO_REST_QA_CERT_PATH", "STUDIO_REST_QA_KEY_PATH", "STUDIO_REST_QA_STOPPED_URL",
     "CHART_LIVE_SAVE_REOPEN", "TABLE_MANAGE_SAVE_REOPEN",
 })
 ALLOWED_ENV_PREFIXES = ("LOGINOM_AI_AGENT_", "LOGINOM_DOCK_")
@@ -31,7 +31,7 @@ RESERVED_ISOLATION_KEYS = frozenset({
     "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
 })
 ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-LAB_LGP_RE = re.compile(r"(?i)[^/\s\"']*lab-\d+[^/\s\"']*\.lgp(?=$|[\s\"',;:\)\]])")
+LAB_LGP_RE = re.compile(r"(?i)[^/\s\"']*lab-\d+[^/\s\"']*\.lgp(?![A-Za-z0-9_-])")
 USAGE = "usage: run-cli-attempt.sh <lock-dir> <timeout-sec> [--pass-env NAME]... -- <command...>"
 
 
@@ -64,22 +64,39 @@ def _points_to_forbidden_studio_config(value, forbidden_root):
     normalized = value.replace("\\", "/")
     if ".config/loginom-studio" in normalized:
         return True
-    if not value or value.startswith("-") or "\x00" in value:
+    if not value or "\x00" in value:
         return False
-    try:
-        resolved = Path(value).expanduser().resolve()
-    except (OSError, RuntimeError, ValueError):
-        return False
-    return resolved == forbidden_root or resolved.is_relative_to(forbidden_root)
+    candidates = []
+    if not value.startswith("-"):
+        candidates.append(value)
+    if "=" in value:
+        rhs = value.split("=", 1)[1]
+        if len(rhs) >= 2 and rhs[0] == rhs[-1] and rhs[0] in ("'", '"'):
+            rhs = rhs[1:-1]
+        if rhs:
+            candidates.append(rhs)
+    for candidate in candidates:
+        try:
+            resolved = Path(candidate).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if resolved == forbidden_root or resolved.is_relative_to(forbidden_root):
+            return True
+    return False
 
 
-def validate_hygiene(command_args, source_env):
+def validate_hygiene(command_args, source_env, pass_env=()):
     home = Path(source_env.get("HOME") or Path.home()).expanduser().resolve()
     forbidden_root = home / ".config" / "loginom-studio"
     studio_config = source_env.get("STUDIO_CONFIG")
     if studio_config is not None and _points_to_forbidden_studio_config(studio_config, forbidden_root):
         print("forbidden STUDIO_CONFIG path under $HOME/.config/loginom-studio", file=sys.stderr)
         return False
+    for name in sorted(pass_env):
+        value = source_env.get(name)
+        if value is not None and _points_to_forbidden_studio_config(value, forbidden_root):
+            print(f"forbidden --pass-env {name} path under $HOME/.config/loginom-studio", file=sys.stderr)
+            return False
     for arg in command_args:
         if LAB_LGP_RE.search(arg):
             print("forbidden LAB-* .lgp filename in QA command arguments; use a neutral name", file=sys.stderr)
@@ -112,7 +129,7 @@ def main():
     if parsed is None:
         return 2
     root, timeout, pass_env, command_args = parsed
-    if not validate_hygiene(command_args, os.environ):
+    if not validate_hygiene(command_args, os.environ, pass_env):
         return 2
     interrupted = 0
 

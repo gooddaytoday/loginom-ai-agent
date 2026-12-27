@@ -39,6 +39,8 @@ class RunCliAttemptHygieneTest(unittest.TestCase):
                 "STUDIO_XSD_PATH": "/qa-r7/first.xsd",
                 "STUDIO_XSD_SECOND_PATH": "/qa-r7/second.xsd",
                 "STUDIO_XSD_THIRD_PATH": "/qa-r7/third.xsd",
+                "STUDIO_REST_QA_CERT_PATH": "/qa-r7/client.crt",
+                "STUDIO_REST_QA_KEY_PATH": "/qa-r7/client.key",
                 "QA_SHELL_ENV_PRESERVED": "ok",
                 "MULTICA_CLI_PATH": "/opt/multica/bin/multica",
                 "MULTICA_ISSUE_ID": "LAB-8116",
@@ -63,6 +65,8 @@ class RunCliAttemptHygieneTest(unittest.TestCase):
             self.assertIn("STUDIO_XSD_PATH", keys)
             self.assertIn("STUDIO_XSD_SECOND_PATH", keys)
             self.assertIn("STUDIO_XSD_THIRD_PATH", keys)
+            self.assertIn("STUDIO_REST_QA_CERT_PATH", keys)
+            self.assertIn("STUDIO_REST_QA_KEY_PATH", keys)
             self.assertNotIn("SECRET_OTHER", keys)
             self.assertFalse(any(k.upper().startswith("MULTICA_") for k in keys), keys)
 
@@ -82,15 +86,22 @@ class RunCliAttemptHygieneTest(unittest.TestCase):
             marker = root / "spawned"
 
             base_env = {"PATH": os.environ["PATH"], "HOME": str(fake_home)}
-            for extra_env, args in (
-                ({}, ["bash", "-c", 'touch "$1"', "f", str(marker), "/qa-r7/LAB-8116-B3.lgp"]),
-                ({"STUDIO_CONFIG": str(forbidden_cfg)}, ["touch", str(marker)]),
-                ({"STUDIO_CONFIG": str(link_cfg)}, ["touch", str(marker)]),
-                ({}, ["bash", "-c", "touch \"$1\"", "f", str(marker), str(forbidden_cfg)]),
-                ({}, ["bash", "-c", "touch \"$1\"", "f", str(marker), ".config/loginom-studio/designer.json"]),
+            for extra_flags, extra_env, args in (
+                ([], {}, ["bash", "-c", 'touch "$1"', "f", str(marker), "/qa-r7/LAB-8116-B3.lgp"]),
+                ([], {}, ["bash", "-c", 'touch "$1"', "f", str(marker), "Save to LAB-8116.lgp."]),
+                ([], {}, ["bash", "-c", 'touch "$1"', "f", str(marker), "Check `LAB-8116.lgp`"]),
+                ([], {}, ["bash", "-c", 'touch "$1"', "f", str(marker), "Открой «LAB-8116.lgp»"]),
+                ([], {}, ["bash", "-c", 'touch "$1"', "f", str(marker), "Is LAB-8116.lgp?"]),
+                ([], {"STUDIO_CONFIG": str(forbidden_cfg)}, ["touch", str(marker)]),
+                ([], {"STUDIO_CONFIG": str(link_cfg)}, ["touch", str(marker)]),
+                ([], {}, ["bash", "-c", "touch \"$1\"", "f", str(marker), str(forbidden_cfg)]),
+                ([], {}, ["bash", "-c", "touch \"$1\"", "f", str(marker), ".config/loginom-studio/designer.json"]),
+                ([], {}, ["bash", "-c", "touch \"$1\"", "f", str(marker), f"--config={link_cfg}"]),
+                (["--pass-env", "EXTRA_CFG"], {"EXTRA_CFG": str(forbidden_cfg)}, ["touch", str(marker)]),
+                (["--pass-env", "EXTRA_CFG"], {"EXTRA_CFG": str(link_cfg)}, ["touch", str(marker)]),
             ):
-                res = self._run_wrapper(root, [], args, {**base_env, **extra_env})
-                self.assertEqual(res.returncode, 2, f"{args} {extra_env}: {res.stderr}")
+                res = self._run_wrapper(root, extra_flags, args, {**base_env, **extra_env})
+                self.assertEqual(res.returncode, 2, f"{extra_flags} {args} {extra_env}: {res.stderr}")
                 self.assertFalse(marker.exists())
 
             ok = self._run_wrapper(root, [], ["echo", "/qa-r7/qa-shell-env-b3-1735.lgp"], base_env)

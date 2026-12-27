@@ -191,6 +191,8 @@ test("strict env allowlist strips MULTICA and unrelated secrets while keeping al
         process.env.STUDIO_XSD_SECOND_PATH,
         process.env.STUDIO_XSD_THIRD_PATH,
       ],
+      restQaCert: process.env.STUDIO_REST_QA_CERT_PATH,
+      restQaKey: process.env.STUDIO_REST_QA_KEY_PATH,
       browser: process.env.LOGINOM_DOCK_TEST_BROWSER,
       pure: process.env.LOGINOM_AI_AGENT_PURE,
     }))
@@ -206,6 +208,8 @@ test("strict env allowlist strips MULTICA and unrelated secrets while keeping al
       STUDIO_XSD_PATH: "/qa-r7/first.xsd",
       STUDIO_XSD_SECOND_PATH: "/qa-r7/second.xsd",
       STUDIO_XSD_THIRD_PATH: "/qa-r7/third.xsd",
+      STUDIO_REST_QA_CERT_PATH: "/qa-r7/client.crt",
+      STUDIO_REST_QA_KEY_PATH: "/qa-r7/client.key",
       LOGINOM_DOCK_TEST_BROWSER: "/opt/browser/chrome",
       LOGINOM_AI_AGENT_PURE: "1",
       MULTICA_CLI_PATH: "/opt/multica/bin/multica",
@@ -239,6 +243,8 @@ test("strict env allowlist strips MULTICA and unrelated secrets while keeping al
   assert.equal(data.noProxy, "localhost,127.0.0.1")
   assert.equal(data.studioConfig, studioConfig)
   assert.deepEqual(data.xsdPaths, ["/qa-r7/first.xsd", "/qa-r7/second.xsd", "/qa-r7/third.xsd"])
+  assert.equal(data.restQaCert, "/qa-r7/client.crt")
+  assert.equal(data.restQaKey, "/qa-r7/client.key")
   assert.equal(data.browser, "/opt/browser/chrome")
   assert.equal(data.pure, "1")
 })
@@ -275,7 +281,14 @@ test("--pass-env forwards explicit custom env var and rejects MULTICA or reserve
 
 test("command args reject LAB-* .lgp names and accept neutral .lgp names", (t) => {
   const root = fixture(t)
-  for (const badArg of ["/qa-r7/LAB-8116-B3-1735.lgp", "copy-lab-42.lgp"]) {
+  for (const badArg of [
+    "/qa-r7/LAB-8116-B3-1735.lgp",
+    "copy-lab-42.lgp",
+    "LAB-8116.lgp.",
+    "`LAB-8116.lgp`",
+    "«LAB-8116.lgp»",
+    "LAB-8116.lgp?",
+  ]) {
     const marker = join(root, "ran-bad")
     const res = spawnSync(wrapper, [root, "5", "--", "bash", "-c", `touch "$1"`, "fixture", marker, badArg], {
       encoding: "utf8",
@@ -306,20 +319,23 @@ test("blocks $HOME/.config/loginom-studio/* via STUDIO_CONFIG, symlink, and comm
   symlinkSync(forbiddenFile, symlinkPath)
 
   const envBase = { PATH: process.env.PATH, HOME: fakeHome }
-  for (const [label, args, extraEnv] of [
-    ["direct STUDIO_CONFIG", ["bash", "-c", 'touch "$1"', "f", join(root, "s1")], { STUDIO_CONFIG: forbiddenFile }],
-    ["symlink STUDIO_CONFIG", ["bash", "-c", 'touch "$1"', "f", join(root, "s2")], { STUDIO_CONFIG: symlinkPath }],
-    ["arg absolute path", ["bash", "-c", 'touch "$1"', "f", join(root, "s3"), forbiddenFile], {}],
-    ["arg relative path", ["bash", "-c", 'touch "$1"', "f", join(root, "s4"), ".config/loginom-studio/designer.json"], {}],
+  for (const [label, args, extraEnv, extraFlags] of [
+    ["direct STUDIO_CONFIG", ["bash", "-c", 'touch "$1"', "f", join(root, "s1")], { STUDIO_CONFIG: forbiddenFile }, []],
+    ["symlink STUDIO_CONFIG", ["bash", "-c", 'touch "$1"', "f", join(root, "s2")], { STUDIO_CONFIG: symlinkPath }, []],
+    ["arg absolute path", ["bash", "-c", 'touch "$1"', "f", join(root, "s3"), forbiddenFile], {}, []],
+    ["arg relative path", ["bash", "-c", 'touch "$1"', "f", join(root, "s4"), ".config/loginom-studio/designer.json"], {}, []],
+    ["--flag=symlink arg", ["bash", "-c", 'touch "$1"', "f", join(root, "s5"), `--config=${symlinkPath}`], {}, []],
+    ["--pass-env direct", ["bash", "-c", 'touch "$1"', "f", join(root, "s6")], { CUSTOM_CFG: forbiddenFile }, ["--pass-env", "CUSTOM_CFG"]],
+    ["--pass-env symlink", ["bash", "-c", 'touch "$1"', "f", join(root, "s7")], { CUSTOM_CFG: symlinkPath }, ["--pass-env", "CUSTOM_CFG"]],
   ]) {
-    const res = spawnSync(wrapper, [root, "5", "--", ...args], {
+    const res = spawnSync(wrapper, [root, "5", ...extraFlags, "--", ...args], {
       encoding: "utf8",
       timeout: 5000,
       env: { ...envBase, ...extraEnv },
     })
     assert.equal(res.status, 2, `${label}: ${res.stderr}`)
   }
-  for (const marker of ["s1", "s2", "s3", "s4"]) {
+  for (const marker of ["s1", "s2", "s3", "s4", "s5", "s6", "s7"]) {
     assert.equal(existsSync(join(root, marker)), false, `child spawned for ${marker}`)
   }
 
