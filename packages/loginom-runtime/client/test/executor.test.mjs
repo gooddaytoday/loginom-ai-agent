@@ -1479,6 +1479,24 @@ test('saved variable links still reject a changed input ordinal after reopen',as
   assert.equal(result.status,'AMBIGUOUS');assert.equal(result.output.graph_matches,false);
 });
 
+// A binding that failed leaves the node's control variable input drawn without a link. Loginom drops it on reopen.
+const reopenedWithout=async(port,link)=>{
+  const page=linkPage();
+  page.nodes[1].ports.push(port);
+  if(link){page.addNode('Переменные_сценария',0,0,['Output_Var-4']);page.edges=['Переменные_сценария|Output_Var-4|Приёмник|'+port];}
+  page.onReopen=item=>{item.nodes[1].ports=item.nodes[1].ports.filter(value=>value!==port);if(link)item.edges=[];};
+  return run(page,'package.save_as',{path:'/user/data/packages/lost-input.lgp',conflict_policy:'fail'});
+};
+test('a saved package is accepted when only an idle control variable input is gone after reopen',async()=>{
+  const outcome=await reopenedWithout('Input_ControlVar');
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));assert.equal(outcome.output.reopened,true);
+});
+for(const [name,port,link] of [['a linked control variable input','Input_ControlVar',true],['another input','Input_Data-7',false]])
+test('a reopened package that lost '+name+' is still refused',async()=>{
+  const outcome=await reopenedWithout(port,link);
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));assert.equal(outcome.output.graph_matches,false);
+});
+
 // D49: «Переменные в таблицу» draws its caption from its settings. After reopen,
 // before it runs, Loginom shows the default caption of the same native node.
 function shownCaption(caption){return caption.replace(/\s/g,'_');}

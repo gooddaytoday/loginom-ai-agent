@@ -2073,6 +2073,15 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const links = before.graph.links.map(([from, output, to, input]) => [key(from), output, key(to), input]).sort(byJson);
     return same({ nodes, ports: nodes.map(node => ports.get(node)), links }, graph) ? [...renamed] : null;
   };
+  // Loginom keeps drawing the control variable input of a node whose link is gone and drops it on reopen. Without a
+  // link it is no part of the scenario; a linked one, or any other missing port, stays a mismatch.
+  const withoutIdleControls = (graph, reopened) => {
+    const owner = key => /^@([A-Za-z0-9-]{1,128}):/.exec(key)?.[1] ?? key, idle = ({node_label}) => node_label + ';Input_ControlVar';
+    const drawn = new Set(reopened.ports.filter(port => port.tids.includes(idle(port))).map(port => owner(port.node_label)));
+    const linked = new Set(graph.links.filter(Array.isArray).map(([, , to, input]) => to + ';' + input));
+    return { ...graph, ports: graph.ports.map(port => drawn.has(owner(port.node_label)) || linked.has(idle(port)) ? port
+      : { ...port, tids: port.tids.filter(tid => tid !== idle(port)) }) };
+  };
   const verifyReopenedPackage = async before => {
     const prefix = await ensureReady();
     const activeTab = await resolve('workspace.active_tab', {}, { stable: false });
@@ -2080,6 +2089,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const reopenedIdentity = await packageIdentity();
     const normalizedPath = normalizeStoredPath(reopenedIdentity.path);
     const captured = await ownedGraph(prefix, true), signature = captured.snapshot;
+    before.graph = withoutIdleControls(before.graph, signature);
     const captions = same(signature, before.graph) ? [] : reopenedCaptionChanges(before, captured, reopenedIdentity.native_nodes);
     const pathMatches = normalizedPath === before.path, graphMatches = !!captions
       &&(!before.package_identity.native_nodes||same(reopenedIdentity.native_nodes,before.package_identity.native_nodes));
@@ -2540,6 +2550,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     workflow = null; graphBinding = null;
     const prefix = await ensureReady(), actual = await packageIdentity(), captured = await ownedGraph(prefix, true), graph = captured.snapshot;
     const pathMatches = normalizeStoredPath(actual.path) === before.path;
+    before.graph = withoutIdleControls(before.graph, graph);
     const captions = same(graph, before.graph) ? [] : reopenedCaptionChanges(before, captured, actual.native_nodes);
     const graphMatches = !!captions && same(actual.native_nodes, before.package_identity.native_nodes);
     record('save_result_observed', { requested_path: before.path, actual_path: normalizeStoredPath(actual.path),
