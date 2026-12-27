@@ -241,8 +241,10 @@ async function captureWorkspaceStep(page, options) {
       const revision=ui.revision;
       const originalValues=new Map(original.fields.map((field,i)=>[field,original.values[i]]));
       const sameFields=(a,b)=>a.length===b.length&&a.every((field,i)=>field===b[i]);
+      const dialogFields=new Map(dialogs.map(dialog=>[dialog,original.fields.filter(field=>dialog.contains(field))]));
       let wizardChanged;
       verifySurface=(exactWindow=true,reportCheck=false)=>{
+        const closed=exactWindow?[]:dialogs.filter(e=>!e.isConnected||!visible(e));
         if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
           ||state!==globalThis.__loginomDockPreparationV1||state.document!==document
           ||ui!==globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]
@@ -257,20 +259,23 @@ async function captureWorkspaceStep(page, options) {
             :model.FView!==view||view?.el?.dom!==root)
           ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false
           // Release gestures (exactWindow=false) may close a dialog that was open
-          // in this snapshot, such as the lost-links question they cancel. The
-          // wizard root must remain; its controls are still compared below.
-          ||!(exactWindow?roots:[root]).every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return reportCheck?'window_identity':false;
+          // in this snapshot, such as the lost-links question or the column editor
+          // they cancel. The wizard root must remain; its controls are still compared below.
+          ||!(exactWindow?roots:[root]).every(e=>e.isConnected&&visible(e))
+          ||detail&&!closed.some(e=>e.contains(detail))&&(!detail.isConnected||!visible(detail)))return reportCheck?'window_identity':false;
         const change=wizardChanged?.();
         if(change)return reportCheck?change:'RETAINED_DRAFT_CHANGED';
         ui.captureMutations(ui.observer.takeRecords());
         const live=draft();
+        // The inputs of a dialog that release closed are gone with it.
+        const gone=new Set(closed.flatMap(e=>dialogFields.get(e))),kept=fields=>gone.size?fields.filter(field=>!gone.has(field)):fields;
         // Native inputs can change without a mutation. Compare values only
         // for the original controls in the same owned window.
-        if(live?.fields.some((field,i)=>originalValues.has(field)&&originalValues.get(field)!==live.values[i]))
+        if(live?.fields.some((field,i)=>!gone.has(field)&&originalValues.has(field)&&originalValues.get(field)!==live.values[i]))
           return reportCheck?'field_values':'RETAINED_DRAFT_CHANGED';
         const same=!!live&&(!exactWindow||ui.revision===revision&&live.focus===original.focus)
-          &&sameFields(live.fields,original.fields)
-          &&(!watchWizard||sameFields(live.visibleFields,original.visibleFields));
+          &&sameFields(kept(live.fields),kept(original.fields))
+          &&(!watchWizard||sameFields(kept(live.visibleFields),kept(original.visibleFields)));
         return same||(reportCheck?'field_inventory':false);
       };
       if(captureDraft){

@@ -719,6 +719,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['wizard','rpc','input_mapping_native_port_closed'],
   ['wizard','cli','unchanged_recovery'],['wizard','cli','focused_cancel_recovery'],
   ['dialog','cli','own_gesture_closes_retained_dialog'],['dialog','cli','own_dialog_close_then_input_before_close_confirmation'],
+  // Hunt run 02a: the dialog the release cancels is the column editor, with inputs of its own, and the stopped step read only it.
+  ['dialog','cli','own_gesture_closes_retained_editor'],['dialog','cli','own_editor_close_then_input_before_close_confirmation'],['dialog','cli','editor_input_before_recover'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
   ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
   // cr1 №2: the last Enrich gesture closed its own floating source list, or left it open.
@@ -753,16 +755,17 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const listEdit=fault==='own_list_closed_then_manual_input',listUnderDialog=fault==='own_list_closed_under_foreign_dialog';
   const listClick=fault==='own_list_closed_by_click',listRefused=fault==='own_list_closed_configuration_changed';
   const listElsewhere=fault==='own_list_closed_by_escape_elsewhere',listUnedited=listUnderDialog||listClick||listRefused||listElsewhere;
-  const beforeRecovery=fault==='manual_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder||uncaptured
+  const beforeRecovery=fault==='manual_input_before_recover'||fault==='editor_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder||uncaptured
    ||fault==='page_roundtrip_before_recover'||(inputMapping&&!closedInput)||(outputMapping&&!cleanOutputPort)||listEdit||listUnedited;
-  const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='own_dialog_close_then_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
+  const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='own_dialog_close_then_input_before_close_confirmation'||fault==='own_editor_close_then_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
    ||fault==='page_roundtrip_before_close_confirmation'||classRoundTrip||lateAutosync;
   const focusedCancel=fault==='focused_cancel_recovery';
   const decorateCancel=focusedCancel||fault==='manual_input_before_close_confirmation';
   // Live r03: release cancelled the retained lost-links question itself, then its
   // next guarded gesture compared against the closed question root.
-  const ownDialogEdit=fault==='own_dialog_close_then_input_before_close_confirmation';
-  const ownDialogClose=fault==='own_gesture_closes_retained_dialog'||ownDialogEdit;
+  const ownEditor=['own_gesture_closes_retained_editor','own_editor_close_then_input_before_close_confirmation','editor_input_before_recover'].includes(fault);
+  const ownDialogEdit=['own_dialog_close_then_input_before_close_confirmation','own_editor_close_then_input_before_close_confirmation'].includes(fault);
+  const ownDialogClose=['own_gesture_closes_retained_dialog','own_gesture_closes_retained_editor'].includes(fault)||ownDialogEdit;
   const unchangedRecovery=fault==='unchanged_recovery'||focusedCancel||cleanOutputPort||closedInput||ownDialogClose&&!ownDialogEdit||(closedList||openList)&&!listEdit&&!listUnedited;
   const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||unchangedRecovery;
   const page=await browser.newPage();
@@ -778,7 +781,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    +r.workflow_ref.navigation_path.map(({tid,label})=>'<span data-tid="'+tid+'">'+label+'</span>').join('')
    +'<div style="display:none" data-tid="'+prefix+';ModelForm;cmpDiagram"></div>'
    +'<div id="wizard" data-tid="'+wizardTid+'"><div id="screen">Settings <input id="condition" value="17"></div></div>'
-   +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':'')
+   +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation'+(ownEditor?'<input id="column-name" value="Price">':'')+'</div>':'')
    +(closedList||openList?'<div id="list" data-tid="'+wizardTid+';EnrichDataWizard;grdEnrichData;grd-1;tbl;celleditor;cbx;boundlist">Индекс</div>':''),
   }));
   await page.goto(origin+'/app');
@@ -890,7 +893,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    const ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
    ui.observer=new MutationObserver(records=>ui.captureMutations(records));
    ui.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});
-   const dialog=document.querySelector('#dialog');if(dialog)ui.ids.set(dialog,'dialog');
+   const dialog=document.querySelector('#dialog');if(dialog){ui.ids.set(dialog,'dialog');ui.refs.set('dialog',new WeakRef(dialog));}
    const list=document.querySelector('#list');if(list){ui.ids.set(list,'list');ui.refs.set('list',new WeakRef(list));}
    globalThis.changeOwner=()=>{node.FGuid='other';};
    globalThis.remountWizard=()=>{const replacement=root.cloneNode(true);root.replaceWith(replacement);model.FView.el.dom=replacement;};
@@ -996,7 +999,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
       wizard:{status:'observed',root_ref:'wizard'},ui:{elements:[],dialogs:[],masks:[],truncated:{dialogs:true,masks:true}}}
      :{prepared_node_context:prepared,dom_epoch:{document:'ui-doc'},active_tab_ref:'tab',
      wizard:{status:'observed',root_ref:'wizard'},ui:{dialogs:surface==='dialog'?[{ref:'dialog'}]:[],masks:[]},
-     ...(surface==='nested'?{observation_root:{ref:'screen'}}:openList?{observation_root:listRoot}:{})};
+     ...(surface==='nested'?{observation_root:{ref:'screen'}}:ownEditor?{observation_root:{ref:'dialog'}}:openList?{observation_root:listRoot}:{})};
     openReceipt={operation_id:ref.id,action_key:ref.action_key,action_revision:'1',phase:portDirection?'port_open':'observed',
      status:stoppedOpening?'AMBIGUOUS':'SUCCEEDED',cleanup_complete:!stoppedOpening,effect_possible:true,
      output:stoppedOpening?{verified:false,effect_possible:true,cleanup_complete:false}:output,
@@ -1073,6 +1076,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   else if(reorder)await page.locator('tbody').evaluate(rows=>rows.append(rows.firstElementChild));
   else if(pageEdit&&(beforeRecovery||earlyPage))await editCondition();
   else if(roundTrip&&beforeRecovery)await editOtherPage();
+  else if(fault==='editor_input_before_recover')await page.locator('#column-name').fill('Cost');
   else if(earlyInput||beforeRecovery&&!listUnedited)await page.locator('#condition').fill('42');
   if(openList)await page.locator('#list').evaluate(list=>list.remove());
   const recoveryArgs={...args,strategy:'abandon_operation',recovery_operation_id:'recover'};
@@ -1103,7 +1107,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
      {status:'changed',check:listEdit?'wizard_input_event':listUnderDialog?'snapshot_unavailable':listClick||listElsewhere?'snapshot_missing':'enrich_configuration_changed'});
    }
    assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
-   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip||lateAutosync||listUnedited?'17':'42');
+   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip||lateAutosync||listUnedited||fault==='editor_input_before_recover'?'17':'42');
    if(lateAutosync)assert.equal(await page.getByText('Auto sync').getAttribute('class'),'');
    if(roundTrip)assert.equal(await page.locator('#second-condition').inputValue(),'42');
    if(gridCheck)assert.equal(await page.locator('.x-grid-checkcolumn-checked').count(),1);
