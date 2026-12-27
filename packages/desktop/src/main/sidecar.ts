@@ -1,5 +1,5 @@
 import type { HostPort } from "@loginom-ai-agent/loginom-host/host-port"
-import { assignProxyEnvironment, loopbackNoProxy } from "./proxy-env"
+import { applyEnvProxy, assignProxyEnvironment, loopbackNoProxy, serializeSidecarError } from "./proxy-env"
 import { exitOnFatalErrors } from "./fatal-exit"
 import * as http from "node:http"
 import * as tls from "node:tls"
@@ -84,7 +84,7 @@ async function start(command: StartCommand, loginomPort?: HostPort) {
     })
     parentPort.postMessage({ type: "ready" })
   } catch (error) {
-    parentPort.postMessage({ type: "error", error: serializeError(error) })
+    parentPort.postMessage({ type: "error", error: serializeSidecarError(error) })
     setImmediate(() => process.exit(1))
   }
 }
@@ -125,28 +125,11 @@ function useSystemCertificates() {
 }
 
 function useEnvProxy() {
-  assertProxyUrls()
-  try {
-    ;(http as NodeHttpWithEnvProxy).setGlobalProxyFromEnv()
-  } catch (error) {
-    // Неразбираемый URL роняет sidecar до ready, и главный процесс поднимает его без прокси.
-    if (isProxyConfigError(error)) throw error
-    console.warn("failed to load proxy environment", error)
-  }
-}
-
-function assertProxyUrls() {
-  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) {
-    const value = process.env[key]
-    if (!value?.trim()) continue
-    if (URL.canParse(value)) continue
-    throw Object.assign(new Error(`Invalid proxy URL: ${value}`), { code: "ERR_INVALID_URL" })
-  }
-}
-
-function isProxyConfigError(error: unknown) {
-  if (!error || typeof error !== "object" || !("code" in error)) return false
-  return error.code === "ERR_PROXY_INVALID_CONFIG" || error.code === "ERR_INVALID_URL"
+  applyEnvProxy(
+    process.env,
+    () => (http as NodeHttpWithEnvProxy).setGlobalProxyFromEnv(),
+    (message, code) => console.warn(message, code),
+  )
 }
 
 function parseCommand(value: unknown): SidecarCommand | undefined {
@@ -171,11 +154,6 @@ function parseCommand(value: unknown): SidecarCommand | undefined {
     password: command.password,
     userDataPath: command.userDataPath,
   }
-}
-
-function serializeError(error: unknown) {
-  if (error instanceof Error) return { message: error.message, stack: error.stack }
-  return { message: String(error) }
 }
 
 function getParentPort() {

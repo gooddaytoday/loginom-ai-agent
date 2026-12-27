@@ -86,3 +86,47 @@ export function sidecarEnvironment(base: NodeJS.ProcessEnv, proxy?: Record<strin
   }
   return env
 }
+
+const PROXY_URL_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] as const
+
+export function assertProxyUrls(environment: NodeJS.ProcessEnv = process.env) {
+  for (const key of PROXY_URL_KEYS) {
+    const value = environment[key]
+    if (!value?.trim()) continue
+    if (URL.canParse(value)) continue
+    throw Object.assign(new Error(`Invalid proxy URL in ${key} (ERR_INVALID_URL)`), { code: "ERR_INVALID_URL" })
+  }
+}
+
+export function isProxyConfigError(error: unknown): error is { code: "ERR_PROXY_INVALID_CONFIG" | "ERR_INVALID_URL" } {
+  if (!error || typeof error !== "object" || !("code" in error)) return false
+  return error.code === "ERR_PROXY_INVALID_CONFIG" || error.code === "ERR_INVALID_URL"
+}
+
+export function applyEnvProxy(
+  environment: NodeJS.ProcessEnv,
+  setGlobalProxy: () => void,
+  warn?: (message: string, code: string) => void,
+) {
+  assertProxyUrls(environment)
+  try {
+    setGlobalProxy()
+  } catch (error) {
+    // An invalid proxy stops the sidecar before ready so main can restart without proxy settings.
+    if (isProxyConfigError(error)) {
+      throw Object.assign(new Error(`Invalid proxy environment (${error.code})`), { code: error.code })
+    }
+    const code =
+      error && typeof error === "object" && "code" in error && typeof error.code === "string"
+        ? error.code
+        : error instanceof Error
+          ? error.name
+          : "UNKNOWN_ERROR"
+    warn?.("failed to load proxy environment", code)
+  }
+}
+
+export function serializeSidecarError(error: unknown) {
+  if (error instanceof Error) return { message: error.message, stack: error.stack }
+  return { message: String(error) }
+}

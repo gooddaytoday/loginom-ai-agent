@@ -581,6 +581,7 @@ const main = Effect.gen(function* () {
     const { listener, health } = started.value
     server = listener
     if (stopping) {
+      health.cancel()
       void health.wait.catch(() => undefined)
       yield* Effect.promise(() => killSidecar())
       return
@@ -597,6 +598,7 @@ const main = Effect.gen(function* () {
 
     yield* Effect.promise(() => health.wait).pipe(
       Effect.timeout("30 seconds"),
+      Effect.ensuring(Effect.sync(() => health.cancel())),
       Effect.catch((e) =>
         Effect.sync(() => {
           logger.error("sidecar health check failed", e.toString())
