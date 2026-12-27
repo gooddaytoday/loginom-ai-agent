@@ -3,6 +3,7 @@ import { attachmentReceiptSource, createAttachmentReceipt } from "@loginom-ai-ag
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Deferred, Effect, Layer } from "effect"
+import { truncate } from "node:fs/promises"
 import type * as Scope from "effect/Scope"
 import { HttpServer } from "effect/unstable/http"
 import { ChildProcessSpawner } from "effect/unstable/process"
@@ -1050,6 +1051,48 @@ describe("HttpApi SDK", () => {
             "prompt_async did not save the file context",
           )
           expect(urls).toEqual([...mentions, ...files].map((part) => part.url))
+        }),
+      ),
+    )
+  }
+
+  for (const scenario of [
+    { name: "an unreceipted CSV over 16 MiB", expectedMime: "text/plain" },
+    { name: "a directory sent as CSV", expectedMime: "application/x-directory" },
+  ]) {
+    httpapi(
+      `prompt_async accepts eight data files alongside ${scenario.name}`,
+      withStandardProject("default", ({ sdk, directory }) =>
+        Effect.gen(function* () {
+          const file = scenario.expectedMime === "text/plain" ? path.join(directory, "large.csv") : directory
+          if (file !== directory) {
+            yield* call(() => Bun.write(file, "amount\n1\n"))
+            yield* call(() => truncate(file, 16 * 1024 * 1024 + 1))
+          }
+          const url = pathToFileURL(file).href
+          const parts = [
+            ...Array.from({ length: 8 }, (_, i) => ({
+              type: "file" as const,
+              filename: `file${i}.csv`,
+              mime: "text/csv",
+              url: "data:text/csv;base64,YQ==",
+            })),
+            { type: "file" as const, filename: path.basename(file), mime: "text/csv", url },
+          ]
+          const session = yield* capture(() => sdk.session.create({ title: "automatic attachment classification" }))
+          const sessionID = String(record(session.data).id)
+          yield* expectStatus(() => sdk.session.promptAsync({ sessionID, agent: "build", noReply: true, parts }), 204)
+          yield* pollWithTimeout(
+            capture(() => sdk.session.messages({ sessionID })).pipe(
+              Effect.map((messages) =>
+                array(messages.data)
+                  .flatMap((message) => array(record(message).parts))
+                  .map(record)
+                  .find((part) => part.url === url && part.mime === scenario.expectedMime),
+              ),
+            ),
+            "prompt_async did not save the classified attachment",
+          )
         }),
       ),
     )

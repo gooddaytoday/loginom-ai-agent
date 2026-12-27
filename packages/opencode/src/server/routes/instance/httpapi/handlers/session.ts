@@ -4,7 +4,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Command } from "@/command"
 import { Permission } from "@/permission"
-import { LoginomAttachmentGroupError, preflightAttachmentGroup } from "@/product/attachment-resolver"
+import { LoginomAttachmentGroupError, preflightPromptAttachmentGroup } from "@/product/attachment-resolver"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
 import { SessionCompaction } from "@/session/compaction"
@@ -316,10 +316,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       yield* requireSession(ctx.params.sessionID)
       yield* SessionError.mapPromptFailure(
-        Effect.gen(function* () {
-          const error = preflightAttachmentGroup(ctx.payload.parts.filter((part) => part.type === "file"))
-          if (error) return yield* error
-        }),
+        preflightPromptAttachmentGroup(ctx.payload.parts.filter((part) => part.type === "file")),
       )
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
         Effect.catchCause((cause) =>

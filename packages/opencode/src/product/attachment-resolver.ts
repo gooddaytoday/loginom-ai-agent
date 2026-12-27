@@ -20,6 +20,7 @@ import { decodeDataUrl } from "@/util/data-url"
 import { fileSnapshot } from "@/util/file-snapshot"
 
 const PACKAGE_MIME = "application/x-loginom-package"
+const LARGE_LOCAL_FILE_BYTES = 16 * 1024 * 1024
 
 export function isLoginomPackage(mime: string, filename?: string) {
   return mime.toLowerCase().split(";")[0] === PACKAGE_MIME || filename?.toLowerCase().endsWith(".lgp") === true
@@ -50,29 +51,54 @@ export class LoginomAttachmentGroupError extends Schema.TaggedErrorClass<Loginom
 type Draft<T> = T extends SessionV1.Part ? Omit<T, "id"> & { id?: string } : never
 type FileDraft = Omit<SessionV1.FilePart, "id" | "sessionID" | "messageID"> & { id?: string }
 type Owner = { messageID: MessageID; sessionID: SessionID }
+type PreflightOptions = { includeLocalTextFiles?: boolean }
 
-export function preflightAttachmentGroup(files: readonly FileDraft[], options?: { includeLocalTextFiles?: boolean }) {
-  const issue = inputGroupIssue(
-    files.flatMap<{ name: string }>((file) => {
-      if (file.source?.type === "resource") return []
-      if (file.url.startsWith("data:")) return loginomAdmissionFile(file)
-      if (!file.url.startsWith("file:") || !file.filename) return []
-      const parsed = URL.canParse(file.url) ? new URL(file.url) : undefined
-      if (
-        file.mime === "application/x-directory" ||
-        isLoginomPackage(file.mime, file.filename) ||
-        (parsed && isLoginomPackage(file.mime, parsed.pathname)) ||
-        attachmentReceiptID(file.source?.text.value)
-      )
-        return []
-      if (file.mime === "text/plain") {
-        if (parsed?.search || parsed?.hash) return []
-        // Outside standalone mode, only explicit CLI attachments count as local text files.
-        if (!options?.includeLocalTextFiles && !process.env.LOGINOM_AI_AGENT_CLI_ROOT) return []
-      }
-      return [{ name: file.filename }]
-    }),
+export function preflightAttachmentGroup(files: readonly FileDraft[], options?: PreflightOptions) {
+  return preflightError(files.map((file) => preflightCandidate(file, options)))
+}
+
+export function preflightPromptAttachmentGroup(files: readonly FileDraft[]) {
+  return Effect.gen(function* () {
+    const candidates = yield* Effect.forEach(files, (file) =>
+      Effect.gen(function* () {
+        const candidate = preflightCandidate(file)
+        const url = candidate?.url
+        if (!url || url.search || url.hash) return candidate
+
+        const info = yield* Effect.tryPromise(() => stat(fileURLToPath(url))).pipe(
+          Effect.orElseSucceed(() => undefined),
+        )
+        if (info?.isDirectory() || (info?.isFile() && info.size > LARGE_LOCAL_FILE_BYTES)) return undefined
+        return candidate
+      }),
+    )
+    const error = preflightError(candidates)
+    if (error) return yield* error
+  })
+}
+
+function preflightCandidate(file: FileDraft, options?: PreflightOptions): { name: string; url?: URL } | undefined {
+  if (file.source?.type === "resource") return
+  if (file.url.startsWith("data:")) return loginomAdmissionFile(file)[0]
+  if (!file.url.startsWith("file:") || !file.filename) return
+  const parsed = URL.canParse(file.url) ? new URL(file.url) : undefined
+  if (
+    file.mime === "application/x-directory" ||
+    isLoginomPackage(file.mime, file.filename) ||
+    (parsed && isLoginomPackage(file.mime, parsed.pathname)) ||
+    attachmentReceiptID(file.source?.text.value)
   )
+    return
+  if (file.mime === "text/plain") {
+    if (parsed?.search || parsed?.hash) return
+    // Outside standalone mode, only explicit CLI attachments count as local text files.
+    if (!options?.includeLocalTextFiles && !process.env.LOGINOM_AI_AGENT_CLI_ROOT) return
+  }
+  return { name: file.filename, url: parsed }
+}
+
+function preflightError(candidates: readonly ({ name: string } | undefined)[]) {
+  const issue = inputGroupIssue(candidates.filter((candidate) => candidate !== undefined))
   if (issue) return new LoginomAttachmentGroupError({ message: inputGroupErrorMessage(issue) })
 }
 
@@ -91,7 +117,8 @@ export const attachmentResolver = {
   referenceParts: Effect.fnUntraced(function* (part: FileDraft, filepath: string, url: URL, owner: Owner) {
     const receiptID = attachmentReceiptID(part.source?.type === "file" ? part.source.text.value : undefined)
     const info = receiptID ? undefined : yield* Effect.promise(() => stat(filepath).catch(() => undefined))
-    if (!receiptID && !(info?.isFile() && info.size > 16 * 1024 * 1024 && !url.search && !url.hash)) return undefined
+    if (!receiptID && !(info?.isFile() && info.size > LARGE_LOCAL_FILE_BYTES && !url.search && !url.hash))
+      return undefined
     if (url.search || url.hash) return yield* Effect.die(Error("LOGINOM_INPUT_INVALID"))
     const source = receiptID
       ? part.source
