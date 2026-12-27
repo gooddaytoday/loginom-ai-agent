@@ -3984,6 +3984,8 @@ class Runner:
                 try:
                     case = r['scenario']
                     if case in DW_SCENARIOS:
+                        if not self.options.get('cold'):
+                            raise ValueError('WAREHOUSE_COLD_REQUIRED: pass --cold')
                         require_dw_connection(dw_login)
                     if r['scenario'] in D87 and not self.options.get('case_root'):
                         self.prepared_case = self.prepare_d87(r['scenario'], folder)
@@ -4303,9 +4305,12 @@ def main():
     head = git('rev-parse', '--verify', args.head + '^{commit}')
     names = scenario_names(args.scenarios, args.case_root)
     assert 'types300' not in names or args.cold, 'TYPES300_COLD_REQUIRED'
+    runs_warehouse = not args.prepare_only and any(name in DW_SCENARIOS for name in names)
+    if runs_warehouse and not args.cold:
+        raise ValueError('WAREHOUSE_COLD_REQUIRED: pass --cold')
     pair = args.pair.expanduser().resolve()
     login = pair_login(read(pair / (args.role + '.json')), args.role + '.json', expected_url=args.expected_url)
-    if not args.prepare_only and any(name in DW_SCENARIOS for name in names):
+    if runs_warehouse:
         require_dw_connection(login)
     for name in names:
         spec = scenario(name, args.case_root, cases=args.cases)

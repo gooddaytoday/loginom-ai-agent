@@ -656,7 +656,7 @@ class RunCheckV2Tests(unittest.TestCase):
             self.assertNotIn("ISC_PASSWORD", inst.env)
             self.assertNotIn("ISC_USER", inst.env)
 
-    def _run_warehouse_case(self, root, case, *, missing=None, blank=False, leak=False, audit_shares_password=False):
+    def _run_warehouse_case(self, root, case, *, cold=True, missing=None, blank=False, leak=False, audit_shares_password=False):
         secret = "test-secret-value"
         stem = "LOGINOM_DW_SECRET_STAND"
         spec = runner.scenario(case)
@@ -689,7 +689,7 @@ class RunCheckV2Tests(unittest.TestCase):
             config["external_audit"]["password"] = secret
         runner.write(root / "pair/worker.json", config)
         runner.write(out / "request.json", {
-            "pair": str(root / "pair"), "cold": True, "spacing": 0, "host_load_max": 10000,
+            "pair": str(root / "pair"), "cold": cold, "spacing": 0, "host_load_max": 10000,
         })
         runner.write(out / "results.json", {
             "head": "a" * 40, "tree": "b" * 40, "started": time.time(), "phase": "build",
@@ -757,6 +757,15 @@ class RunCheckV2Tests(unittest.TestCase):
             instance.run()
         return instance, phases
 
+    def test_warehouse_requires_cold_before_model(self):
+        for case in ("imports-warehouse", "exports-warehouse"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                instance, phases = self._run_warehouse_case(Path(directory), case, cold=False)
+                result = runner.read(instance.out / "results.json")["runs"][0]
+                self.assertEqual(result["status"], "FAIL", result)
+                self.assertEqual(result["failure_class"], "WAREHOUSE_COLD_REQUIRED")
+                self.assertEqual(phases, [])
+
     def test_warehouse_requires_all_connection_fields_before_model(self):
         for case in ("imports-warehouse", "exports-warehouse"):
             for field in ("dw_connection_string", "dw_user", "dw_password"):
@@ -783,8 +792,10 @@ class RunCheckV2Tests(unittest.TestCase):
                 result = runner.read(instance.out / "results.json")["runs"][0]
                 phase_names = [name for name, _, _ in phases]
                 self.assertEqual(result["status"], "PASS", result.get("detail"))
+                self.assertEqual(result["cold"], "PASS")
                 self.assertIn("test-secret-value", instance.external_secrets)
                 self.assertLess(phase_names.index("fixture-oracle"), phase_names.index("model"))
+                self.assertLess(phase_names.index("model"), phase_names.index("cold"))
                 for name, command, env in phases:
                     if name == "model":
                         self.assertEqual(env["LOGINOM_DW_SECRET_STAND"], "test-secret-value")
