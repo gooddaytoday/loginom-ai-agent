@@ -8,6 +8,7 @@ import { appHost } from "../web/apps.ts"
 
 export type DraftEntry = {
   key: string
+  snapshotId?: string
   builds: string
   hash: string
   data: Pick<typeof Snapshot.Type, "nodeName" | "created" | "sample"> & {
@@ -77,9 +78,11 @@ export async function draftServer(pageScript: string) {
       entries.set(route, { ...entry })
       return `${pageOrigins[0]}/${route}/`
     },
-    revoke(key: string) {
+    revoke(key: string, snapshotId?: string) {
       const route = routes.get(key)
       if (!route) return
+      const current = entries.get(route)
+      if (snapshotId !== undefined && current?.snapshotId !== undefined && current.snapshotId !== snapshotId) return
       entries.delete(route)
       routes.delete(key)
     },

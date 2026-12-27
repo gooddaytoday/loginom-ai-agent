@@ -62,3 +62,14 @@ test("Vite refuses an actual resolved module outside src and kit before load", a
   }
   await assert.rejects(async () => plugin.resolveId.call(context, "./pkg", join(root, "project/src/main.tsx")), /Модуль.*вне src/)
 })
+
+test("Vite rejects unsafe imports from uppercase TS, TSX and CSS importer paths", async () => {
+  const plugin = dashboardResolver(resolve("/w"))
+  const context = { error(message) { throw Error(message) }, async resolve() { return null } }
+  for (const name of ["src/extra.TS", "src/extra.TSX", "src/extra.CSS"]) {
+    const source = resolve("/w", name).replaceAll("\\", "/")
+    await assert.rejects(() => plugin.resolveId.call(context, "../outside", source), /выходит за пределы src\//, name)
+    await assert.rejects(() => plugin.resolveId.call(context, "node:fs", source), /по абсолютному пути или адресу запрещён/, name)
+    assert.equal(await plugin.resolveId.call(context, "./a", source), null, name)
+  }
+})

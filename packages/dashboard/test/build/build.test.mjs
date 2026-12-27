@@ -731,3 +731,77 @@ test("TypeScript assertions cannot hide the import.meta.url base", async t => {
   assert.doesNotMatch(result.output, /error TS/)
   assert.deepEqual(await readdir(input.out), [])
 })
+
+test("uppercase extra.TS ambient type reference is refused before TypeScript", async t => {
+  const input = await fixture(t)
+  await writeFile(join(input.work, "src/extra.TS"), '/// <reference types="node" />\nexport {}')
+  const result = await buildDashboard(input)
+  assert.equal(result.ok, false, result.output)
+  assert.match(result.output, /reference types="node".*запрещён/)
+  assert.doesNotMatch(result.output, /error TS/)
+  assert.deepEqual(await readdir(input.out), [])
+})
+
+test("uppercase extra.TS import.meta.glob is refused before TypeScript", async t => {
+  const input = await fixture(t)
+  await writeFile(join(input.work, "src/extra.TS"), 'import.meta.glob("../**/*"); export {}')
+  const result = await buildDashboard(input)
+  assert.equal(result.ok, false, result.output)
+  assert.match(result.output, /import\.meta\.glob запрещён/)
+  assert.doesNotMatch(result.output, /error TS/)
+  assert.deepEqual(await readdir(input.out), [])
+})
+
+test("uppercase extra.TSX new URL(..., import.meta.url) is refused before TypeScript", async t => {
+  const input = await fixture(t)
+  await writeFile(join(input.work, "src/local.png"), Buffer.alloc(16, 14))
+  await writeFile(join(input.work, "src/extra.TSX"), 'export function Extra() { const u = new URL("./local.png", import.meta.url); return <span>{u.href}</span> }')
+  const result = await buildDashboard(input)
+  assert.equal(result.ok, false, result.output)
+  assert.match(result.output, /new URL.*import\.meta\.url.*запрещён/)
+  assert.doesNotMatch(result.output, /error TS/)
+  assert.deepEqual(await readdir(input.out), [])
+})
+
+test("uppercase extra.CSS imports and external URLs are refused before Vite", async t => {
+  for (const [name, css] of [
+    ["import", '@import "../vite.config.mjs";'],
+    ["url", 'body { background-image: url("../../../external.png") }'],
+  ]) await t.test(name, async t => {
+    const input = await fixture(t)
+    await mkdir(dirname(input.out), { recursive: true })
+    await writeFile(join(dirname(input.out), "external.png"), Buffer.alloc(16, 15))
+    await writeFile(join(input.work, "src/extra.CSS"), css)
+    const result = await buildDashboard(input)
+    assert.equal(result.ok, false, result.output)
+    assert.match(result.output, /CSS.*только на файл внутри src\//)
+    assert.doesNotMatch(result.output, /error TS/)
+    assert.deepEqual(await readdir(input.out), [])
+  })
+})
+
+test("valid uppercase TS, TSX and CSS files inside src pass scan and build", async t => {
+  const input = await fixture(t)
+  await writeFile(join(input.work, "src/helper.TS"), 'export const label = "uppercase"')
+  await writeFile(join(input.work, "src/View.TSX"), 'export function View(props: { text: string }) { return <p>{props.text}</p> }')
+  await writeFile(join(input.work, "src/base.CSS"), 'body { color: rebeccapurple }')
+  await writeFile(join(input.work, "src/extra.CSS"), '@import "./base.CSS";')
+  // Vite and TypeScript only resolve lowercase extension imports; keep valid uppercase files unimported.
+  await writeFile(join(input.work, "src/main.tsx"), 'export {}')
+  const listed = await sourceFiles(input.work)
+  assert.equal("error" in listed, false)
+  for (const file of ["src/View.TSX", "src/base.CSS", "src/extra.CSS", "src/helper.TS", "src/main.tsx"]) {
+    assert.ok(listed.files.includes(file), file)
+  }
+  const { parsePublication } = await import("../../src/contract/publication.ts")
+  const publication = JSON.stringify({
+    format: 1, template: 1,
+    binding: { packagePath: "/fixture/orders.lgp", workflowGuid: "11111111-1111-4111-8111-111111111111", nodeGuid: "22222222-2222-4222-8222-222222222222" },
+    title: "Uppercase", parameters: [],
+    files: listed.files.map(path => ({ path, encoding: "utf8", content: "export {}" })),
+  })
+  assert.equal(parsePublication(publication).files.length, listed.files.length)
+  const result = await buildDashboard(input)
+  assert.equal(result.ok, true, result.output)
+  assert.equal(await readFile(join(input.out, "current"), "utf8"), result.hash + "\n")
+})

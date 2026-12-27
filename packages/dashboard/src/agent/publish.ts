@@ -6,7 +6,7 @@ import { LookupResponse } from "../contract/snapshot.ts"
 import { Option, Schema } from "effect"
 import { parsePublication, PublicationVersion, PublicationWrite } from "../contract/publication.ts"
 import { buildSources, outputText, sourceFiles } from "../builder/build.ts"
-import { NO_SAMPLE } from "./draft.ts"
+import { NO_SAMPLE, revokeDashboardDraft } from "./draft.ts"
 import { readDashboardDraftId, readDashboardSnapshot, removePublishedSample, updatePublicationBase, withSnapshot, type ControlBinding } from "./folder.ts"
 import type { DashboardResources } from "./resources.ts"
 
@@ -102,6 +102,7 @@ export async function finishPublish(input: Pick<Prepared, "publication" | "contr
           if (own.status === "ready" && own.buildHash) {
             let cleanup = ""
             try { removePublishedSample(input.work, input.control.snapshotId) } catch { cleanup = " Не удалось удалить локальный образец." }
+            await revokeDashboardDraft(input.control.key, input.control.snapshotId)
             return { status: "published" as const, version,
               text: "Dashboard опубликован. В Studio с автообновлением новая версия появится в открытом окне. Если окно закрыто или используется прежняя оболочка, откройте Dashboard на узле." +
                 (decoded.value.currentVersion?.name !== version.name ? " На стенде уже активна более новая версия." : "") + baseWarning + cleanup,

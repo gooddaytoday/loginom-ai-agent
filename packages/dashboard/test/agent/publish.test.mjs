@@ -10,7 +10,7 @@ import test from "node:test"
 import { setTimeout } from "node:timers/promises"
 import { buildDashboard } from "../../src/agent/build.ts"
 import { treeHash } from "../../src/builder/build.ts"
-import { NO_SAMPLE } from "../../src/agent/draft.ts"
+import { draftDashboard, NO_SAMPLE, revokeDashboardDraft } from "../../src/agent/draft.ts"
 import { prepareDashboard, readDashboardBinding, readDashboardSnapshot, removeDashboard, withDashboardStage } from "../../src/agent/folder.ts"
 import { embeddedValues, preparePublish, finishPublish } from "../../src/agent/publish.ts"
 import { dashboardServer } from "../../src/web/server.ts"
@@ -430,4 +430,100 @@ test("ready after the two-minute deadline leaves the local sample without backgr
   assert.deepEqual(await readFile(join(input.work, "sample.json")), sample)
   assert.deepEqual(await readFile(join(input.work, "src/main.tsx")), source)
   assert.equal(writes, 1)
+})
+
+async function startDraft(t, work, resources) {
+  const root = dirname(work)
+  const page = join(root, "draft.js")
+  const selfcheck = join(root, "selfcheck.mjs")
+  await writeFile(page, "fixture-draft-script")
+  await writeFile(selfcheck, 'console.log(JSON.stringify({ ok: true, state: "ready", errors: [] }))')
+  const output = await draftDashboard({ work, resources: { ...resources, page, selfcheck } })
+  const url = output.match(/http:\/\/localhost:\d+\/[a-f0-9]{64}\//)?.[0]
+  assert.ok(url, output)
+  const response = await fetch(url + "data")
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  return { url, appUrl: body.appUrl, data: body }
+}
+
+async function markReady(input, prepared, name = "20261115T120000Z.json") {
+  const key = (await input.lookup()).key
+  await writeFile(join(input.builds, "state.json"), JSON.stringify({
+    [`${prepared.control.binding.packagePath}.dashboards/${prepared.control.binding.nodeGuid}/${name}`]: {
+      key, sourceHash: prepared.publication.sourceHash, status: "ready", buildHash: prepared.build.hash,
+    },
+  }))
+}
+
+test("published draft sample is revoked from loopback draft server", async t => {
+  const input = await fixture(t)
+  const prepared = await preparePublish(input)
+  assert.equal(prepared.ok, true, prepared.text)
+  t.after(() => revokeDashboardDraft(prepared.control.key))
+  const draft = await startDraft(t, input.work, input.resources)
+  assert.deepEqual(draft.data.sample.rows, [["Москва-Север", 123456], ["Юг", 7]])
+  await markReady(input, prepared)
+  const result = await finishPublish({ ...input, ...prepared, ...confirmed(prepared), timeoutMs: 1000 })
+  assert.equal(result.status, "published")
+  await assert.rejects(readFile(join(input.work, "sample.json")), { code: "ENOENT" })
+  for (const endpoint of [draft.url + "data", draft.url, draft.url + "hash", draft.appUrl]) {
+    const response = await fetch(endpoint)
+    assert.equal(response.status, 404, endpoint)
+  }
+})
+
+test("publishing an older snapshot preserves a newer snapshot live draft", async t => {
+  const input = await fixture(t)
+  const prepared = await preparePublish(input)
+  assert.equal(prepared.ok, true, prepared.text)
+  t.after(() => revokeDashboardDraft(prepared.control.key))
+  await input.refresh()
+  const newer = await startDraft(t, input.work, input.resources)
+  await markReady(input, prepared)
+  const result = await finishPublish({ ...input, ...prepared, ...confirmed(prepared), timeoutMs: 1000 })
+  assert.equal(result.status, "published")
+  assert.ok(await readFile(join(input.work, "sample.json")))
+  assert.equal((await fetch(newer.url + "data")).status, 200)
+})
+
+test("non-ready publication retains active loopback draft", async t => {
+  const input = await fixture(t)
+  const prepared = await preparePublish(input)
+  assert.equal(prepared.ok, true, prepared.text)
+  t.after(() => revokeDashboardDraft(prepared.control.key))
+  const draft = await startDraft(t, input.work, input.resources)
+  const pending = await finishPublish({ ...input, ...prepared, timeoutMs: 0, expected: null, publish: async () => ({
+    status: "written", version: { name: "20261115T120000Z.json", sourceHash: prepared.publication.sourceHash },
+  }) })
+  assert.equal(pending.status, "pending")
+  assert.equal((await fetch(draft.url + "data")).status, 200)
+
+  const name = "20261115T120001Z.json"
+  const key = (await input.lookup()).key
+  await writeFile(join(input.builds, "state.json"), JSON.stringify({
+    [`${prepared.control.binding.packagePath}.dashboards/${prepared.control.binding.nodeGuid}/${name}`]: {
+      key, sourceHash: prepared.publication.sourceHash, status: "failed", error: "synthetic failure",
+    },
+  }))
+  const failed = await finishPublish({ ...input, ...prepared, timeoutMs: 1000, expected: null, publish: async () => ({
+    status: "written", version: { name, sourceHash: prepared.publication.sourceHash },
+  }) })
+  assert.equal(failed.status, "failed")
+  assert.equal((await fetch(draft.url + "data")).status, 200)
+})
+
+test("published draft is revoked even when disk sample cleanup fails", async t => {
+  const input = await fixture(t)
+  const prepared = await preparePublish(input)
+  assert.equal(prepared.ok, true, prepared.text)
+  t.after(() => revokeDashboardDraft(prepared.control.key))
+  const draft = await startDraft(t, input.work, input.resources)
+  await markReady(input, prepared)
+  const result = await finishPublish({ ...input, ...prepared, timeoutMs: 1000, expected: null, publish: async () => {
+    await rm(input.work, { recursive: true })
+    return { status: "written", version: { name: "20261115T120000Z.json", sourceHash: prepared.publication.sourceHash } }
+  } })
+  assert.equal(result.status, "published")
+  assert.equal((await fetch(draft.url + "data")).status, 404)
 })

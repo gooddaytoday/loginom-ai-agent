@@ -11,8 +11,8 @@ export const NO_SAMPLE = "Образца данных нет: он удаляе�
 const STOPPED = "Черновик остановлен. Попросите агента показать его снова."
 let shared: ReturnType<typeof draftServer> | undefined
 
-export async function revokeDashboardDraft(key: string) {
-  await shared?.then(server => server.revoke(key), () => undefined)
+export async function revokeDashboardDraft(key: string, snapshotId?: string) {
+  await shared?.then(server => server.revoke(key, snapshotId), () => undefined)
 }
 
 export async function draftDashboard(input: {
@@ -54,6 +54,7 @@ export async function draftDashboard(input: {
   const server = await shared
   const url = withCurrentSnapshot(() => server.publish({
     key: saved.control.key,
+    snapshotId: saved.control.snapshotId,
     builds,
     hash: build.hash,
     data: {
