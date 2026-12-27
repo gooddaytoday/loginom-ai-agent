@@ -382,6 +382,21 @@ for(const [name,operation,options,blocked] of [
  if(blocked)assert.match(error.userAction,/Cancel/);
  assert.deepEqual(s.gestures,[]);
 });
+// Run 03c: the read of variables ended without the proof that its preview was closed, and the operation could not be released.
+for(const fault of ['none','menu','preview','locked','identity','action','phase','native','transport','pending'])
+test('a stopped read of variables is released from its quiet scheme: '+fault,async()=>{
+ const operation=stopped({transportUncertain:fault==='transport'}),key='node.variables.variable_output.internal';
+ operation.nodeApply.pending.phase=fault==='phase'?'configure':'read';
+ operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:key};
+ operation.receipt={state:fault==='pending'?'pending':'completed',receipt:{operation_id:fault==='identity'?'other':'apply:n7',action_key:fault==='action'?'ui.act':key,
+  phase:'variable_output',status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false,
+  output:{status:'AMBIGUOUS',verified:false,effect_possible:true,cleanup_complete:false,node_context:null,...(fault==='native'?{native_pending:true}:{})},error:null,trace:[]}};
+ const s=surface({menu:fault==='menu',dialog:fault==='preview',locked:fault==='locked'});
+ const [proof,error]=await release(operation,s.channel).then(v=>[v],e=>[null,e]);
+ assert.deepEqual(s.gestures,[]);
+ if(fault==='none'){assert.equal(proof?.verified,true,error?.message);assert.equal(proof.cleanup_complete,true);assert.equal(proof.effect_possible,false);}
+ else{assert.ok(error);assert.equal(error instanceof NodeReleaseBlocked,['menu','preview','locked'].includes(fault),error.message);}
+});
 test('an unobservable release surface asks the user to cancel the open wizard first',async()=>{
  const s=surface();s.channel.observe=async()=>{throw Error('Workspace scan budget exceeded');};
  const error=await release(stopped(),s.channel).then(()=>null,e=>e);

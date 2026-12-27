@@ -1183,6 +1183,19 @@ test('a stopped step keeps its phase for the inspection: '+name,async()=>{
  const r=await stopping('finish',covered('execute_graph_node',receipt),options);
  assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],['AMBIGUOUS',false,'finish'],JSON.stringify(r.error));
 });
+// Run 03c: a read of variables that was refused before its first gesture opened nothing, so only its reason is left.
+for(const [name,receipt] of [['refused before the first gesture',{}],['opened its preview',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false}],['another step',{action_key:'node.variables.user_values.internal'}]])
+test('a read of variables that '+name,async()=>{
+ const f=fixture(),r=request();r.read.variable_ports=[0];
+ f.drivers.waitExecution=async()=>({verified:true,cleanup_complete:true,status:'completed',execution_id:'execution1',owner_verified:true,process_id:'1.1',process_record_id:'p'});
+ f.drivers.readOutput=async()=>{f.operation.cleanupConfirmed=receipt.cleanup_complete??true;throw Object.assign(Error('Node procedure step did not confirm completion; inspect before retry: port gone'),{name:'NodeProcedureStepError',
+  receipt:{operation_id:'apply1:n8',action_key:'node.variables.variable_output.internal',phase:'variable_output',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:{code:'X',message:'port gone'},...receipt}});};
+ f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:{document_id:'doc',workflow_id:'workflow',node_id:'node1'},cleanup:{wizard_closed:false}});
+ const out=await f.run(r),settled=name==='refused before the first gesture';
+ assert.deepEqual([out.status,out.cleanup_complete,out.pending_phase],settled?['FAILED',true,null]:['AMBIGUOUS',false,'read'],JSON.stringify(out.error));
+ assert.match(out.error.message,/port gone/);assert.equal(out.execution.status,'completed');
+ if(settled)assert.match(out.error.message,/variables were not read/);
+});
 for(const field of ['created','configured','executed','unconnected_verified'])test('add_only needs verified '+field+' in the target receipt',async()=>{
  const f=fixture(),prepare=f.drivers.prepareTarget;
  const args={...request(),mode:'add_only',finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false}};

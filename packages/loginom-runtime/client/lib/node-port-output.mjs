@@ -30,6 +30,8 @@ export function makeBuiltinVariablesPreviewCode(binding,options){
 export async function readNodeVariableOutput(page,task,readNode,readOutputs,readRecords,decode,variant){
  const b=task.binding,root=b.workflow_ref.prefix+';ModelForm;PreviewWindow';let effect=false,opened=false,output,error,pending=false,nativeRead=false;
  const remaining=()=>{const n=task.deadline-Date.now();if(n<=0)throw Error('Variable output deadline');return n;};
+ // The call stack of a page error would crowd the reason out of the bounded text.
+ const said=cause=>String(cause.message).split('\n')[0].slice(0,250);
  const at=t=>page.locator('[data-tid='+JSON.stringify(t)+']:visible');
  const inspect=mode=>page.evaluate(async({task,mode,recordsCode,decoderCode,variant})=>{
   const snapshot=()=>{
@@ -131,15 +133,27 @@ export async function readNodeVariableOutput(page,task,readNode,readOutputs,read
   nativeRead=inventory.native_read===true;delete inventory.native_read;
   output={...inventory,port:task.port,kind:'variables',port_guid:task.port_guid,read_id:task.operation_id,
    execution_id:task.builtin_snapshot?null:task.execution.execution_id,source:task.builtin_snapshot?'snapshot':'execution',native_source:'VariablesForm',fresh:!task.builtin_snapshot,freshness_basis:task.builtin_snapshot?'active_builtin_variables_preview':'completed_execution_variables_preview'};
- }catch(cause){error=String(cause.message).slice(0,500);}
- let clean=!effect;
- if(effect&&!pending)try{if(opened){const point=await inspect('close');await page.mouse.click(point.x,point.y);await page.locator('[data-tid='+JSON.stringify(root)+']').waitFor({state:'hidden',timeout:remaining()});}
+ }catch(cause){error=said(cause);}
+ // Loginom redraws the scheme while its preview goes away, so one early look proves nothing: the same look is repeated.
+ const settled=async look=>{const until=Math.min(task.deadline,Date.now()+15000);for(;;){try{return await look();}catch(cause){if(Date.now()>=until)throw cause;}await page.waitForTimeout(100);}};
+ let clean=!effect,nodeContext=null,unclosed;
+ if(!effect)nodeContext=await readNode(page,b).catch(()=>null);
+ else if(pending)unclosed='its native read is unsettled';
+ else try{
+  if(opened){const point=await settled(()=>inspect('close'));await page.mouse.click(point.x,point.y);}
   else await page.keyboard.press('Escape');
   // Native preview redraw can retain an unbound hover port until pointer exit.
   if(nativeRead)await page.mouse.move(10,10);
-  const after=await readNode(page,b);clean=after.verified===true&&after.surface==='graph';}catch{clean=false;}
- const nodeContext=clean?await readNode(page,b):null;
- return {status:output&&!error&&clean?'SUCCEEDED':effect?'AMBIGUOUS':'NOT_APPLIED',verified:!!output&&!error&&clean,effect_possible:effect,cleanup_complete:clean,node_context:nodeContext,...(output&&!error&&clean?{output,...(task.builtin_snapshot?{source_active:true,independent_readback:true,variables:output.variables}:{})}:{}),...(error?{error}:{})};
+  nodeContext=await settled(async()=>{
+   if(await page.evaluate(ts=>ts.some(t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')].some(e=>e.checkVisibility({checkVisibilityCSS:true}))),[root,'mn']))throw Error('the preview or the port menu is still open');
+   const after=await readNode(page,b);if(after.verified!==true||after.surface!=='graph')throw Error('the scheme is not back: '+(after.reason??after.surface??'still loading'));
+   return after;
+  });
+  clean=true;
+ }catch(cause){unclosed=said(cause);}
+ if(!clean)error=((error??'The variables were read')+'; the preview is not confirmed closed: '+unclosed).slice(0,500);
+ const read=!!output&&!error;
+ return {status:read?'SUCCEEDED':effect?'AMBIGUOUS':'NOT_APPLIED',verified:read,effect_possible:effect,cleanup_complete:clean,node_context:nodeContext,...(pending?{native_pending:true}:{}),...(read?{output,...(task.builtin_snapshot?{source_active:true,independent_readback:true,variables:output.variables}:{})}:{}),...(error?{error}:{})};
 }
 
 // Fixed W1 chain and method1141 only. No generic method IDs or inferred tags.

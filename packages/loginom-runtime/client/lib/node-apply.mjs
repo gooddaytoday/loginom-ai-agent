@@ -794,8 +794,10 @@ export async function applyNode({request, operation, handlers, drivers, record,
       state.node=node;state.pending=receipt;state.cleanup_complete=false;
     }
     // No free point for the control, so the gesture was refused before the act: this step did nothing, and all before it is confirmed.
-    const covered=error.receipt?.status==='NOT_APPLIED'&&error.receipt.effect_possible===false&&error.receipt.cleanup_complete===true
-      &&error.receipt.phase==='preconditions'&&error.receipt.error?.code==='UI_REFERENCE_OBSCURED';
+    const refused=error.receipt?.status==='NOT_APPLIED'&&error.receipt.effect_possible===false&&error.receipt.cleanup_complete===true;
+    const covered=refused&&error.receipt.phase==='preconditions'&&error.receipt.error?.code==='UI_REFERENCE_OBSCURED';
+    // The whole read of variables is one browser call. Refused before its first gesture, it opened nothing either.
+    const unread=refused&&state.pending?.phase==='read'&&error.receipt.action_key==='node.variables.variable_output.internal';
     const releaseNow=failure=>{
       const release=()=>releaseNodeApply({operation,handlers,drivers,record,signal,failure,
         launchRefused:covered&&['execute_graph_node','execute_wizard'].includes(error.verb)});
@@ -830,10 +832,11 @@ export async function applyNode({request, operation, handlers, drivers, record,
     // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection, and so do an
     // export, whose release cannot tell whether a file was written, and JavaScript, which proves its own refusals.
     if(['input_mapping','open','configure','output_mapping','read',...(covered?['node_finish','finish']:[])].includes(state.pending?.phase)&&!operation.transportUncertain
-      &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED'||covered)
+      &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED'||covered||unread)
       &&!signal?.aborted&&now()<(state.pending.phase==='read'?state.deadline:draftDeadline)
       &&!state.output_mapping_refusal&&!['exports.text','exports.excel','exports.lgd','programming.javascript'].includes(request.target.type)){
-      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:(covered?'The control of this step had no free place to press, so the gesture was not made: '+error.receipt.error.message:String(error.message)).slice(0,1000)});}
+      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:(covered?'The control of this step had no free place to press, so the gesture was not made: '+error.receipt.error.message
+        :unread?'The variables were not read, and nothing was opened: '+error.receipt.error?.message:String(error.message)).slice(0,1000)});}
       catch { /* Without the proof of a quiet node the phase stays pending. */ }
     }
     // A cancelled output reread has no unresolved launch. Release only after

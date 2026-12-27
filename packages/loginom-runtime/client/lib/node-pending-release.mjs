@@ -301,10 +301,15 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    if(isTextExportInputOpening(operation)&&inputOpening)
     requireValue(inputOpening.port===0&&inputOpening.native_index===0,'The stopped export input opening port identity changed');
   }
+  // A read of variables changes nothing on the scheme: it opens the port menu and the preview. When their closing was not
+  // proved in the step, the proof of the quiet scheme below decides, and it refuses a visible menu or window.
+  const variableRead=state.pending.phase==='read'&&operation.lastReceipt.action_key==='node.variables.variable_output.internal'
+   &&r?.action_key===operation.lastReceipt.action_key&&r.phase==='variable_output'&&r.status==='AMBIGUOUS'&&r.cleanup_complete===false
+   &&r.output?.verified===false&&r.output.native_pending!==true;
   const draft=restDraft||exportDraft||wizardDraft||variableDraft||!!inputOpening||!!completedPortOpening;
   draftReceipt=draft;
   const mappingReadCleanup=response?.state==='completed'&&await settleImportMappingRead({operation,channel,receipt:r});
-  requireValue(response?.state==='completed'&&(r?.cleanup_complete===true||draft||mappingReadCleanup?.cleanup_complete===true),
+  requireValue(response?.state==='completed'&&(r?.cleanup_complete===true||draft||variableRead||mappingReadCleanup?.cleanup_complete===true),
    'The last browser gesture of this operation has no confirmed cleanup');
   const n=r.output?.prepared_node_context,w=r.output?.wizard;
   if(unionWizardOpeningRefusal(operation,r))settleWizard={node:n,graph_only:true,union_opening:true,

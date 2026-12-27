@@ -1630,3 +1630,15 @@ test('direct output deadline during journal ACK prevents late return and preserv
  assert.equal(published,false);assert.equal(f.calls.length,1);assert.equal(f.records.length,1);assert.equal(f.operation.cleanupConfirmed,true);
  assert.notEqual(f.operation.transportUncertain,true);
 });
+
+// Run 03c: a step inside one browser call ended with "error": null, and nobody could tell why.
+test('a step inside one browser call always names a reason when it is not confirmed',async()=>{
+ const refs={document_id:'doc',workflow_ref:{workflow_id:'flow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]},node:{document_id:'doc',workflow_id:'flow',node_id:'node'}};
+ const page={evaluate:async()=>{throw Error('');}},records=[];
+ const channel=createNodeProcedure({operation:{id:'op',action:{action_key:'node.apply',revision:'1'},deadline:Date.now()+10000},preparedNodeContext:refs,
+  targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2',execute:async code=>eval('('+code+')')(page),wrapMutation:code=>code,record:async e=>{records.push(e);return structuredClone(e);}});
+ const execution={verified:true,owner_verified:true,status:'completed',execution_id:'doc:1:2',process_id:'2.1',process_record_id:'3'};
+ await assert.rejects(channel.readVariablePort({port:0,execution}),/variable_output ended unconfirmed and named no reason/);
+ const {outcome}=records.at(-1);
+ assert.equal(outcome.status,'NOT_APPLIED');assert.match(outcome.error?.message??'',/named no reason/);
+});
