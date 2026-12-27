@@ -94,10 +94,14 @@ function readWarehouseWizard(task,command,value,runtime){
  if(command==='state'){
   const connect=stage===0&&own(base+';btnConnect');
   const connection=stage===0&&component(base+';edtConnection');
-  const connectionError=Boolean(connection?.getActiveError?.()||connection?.el?.dom?.querySelector('[data-errorqtip]')?.getAttribute('data-errorqtip')
-   ||connection?.el?.dom?.getAttribute('data-errorqtip')||ui.inside(wizard,root+';btnError'));
-  return {stage,clean,dialog:ownedDialog,foreign_dialog:dialogs.length>0&&!ownedDialog,
-   connect:ui.text(connect),connection_error:connectionError};
+  const value=connection?.getValue?.();
+  const nativeError=connection?.getActiveError?.()||connection?.el?.dom?.querySelector('[data-errorqtip]')?.getAttribute('data-errorqtip')
+   ||connection?.el?.dom?.getAttribute('data-errorqtip');
+  const connectionError=/no such file|while trying to open file/i.test(nativeError??'')?'database file unavailable'
+   :/password|user name|authentication/i.test(nativeError??'')?'authentication failed'
+    :nativeError||ui.inside(wizard,root+';btnError')?'Studio reported a connection error':null;
+  return {stage,clean,dialog:ownedDialog,connect:ui.text(connect),connection_error:connectionError,
+   connection_present:typeof value==='string'&&value.trim()!==''&&value.trim()!=='Нет подключения'};
  }
  if(command==='dialogControl'&&ownedDialog===value.kind&&dialog){
   if(ownedDialog==='lost')return selector(lostControl(value.control));
@@ -152,11 +156,18 @@ function readWarehouseWizard(task,command,value,runtime){
     ?record.data.ConnectedRecord.data.Name:null,
    type:record.data.DataType,broken:record.data.Broken===true}));
  }
- if(command==='cell'){
+ if(command==='cell'||command==='removeStaleOutput'){
   const [gridName,name,tid]=value;
   const record=ui.one((records(gridName)??[]).filter(row=>row.data.Name===name));
   const view=grid(gridName)?.getView?.(), row=record&&view?.getNode(record);
-  return row&&view.getRecord(row)===record?selector(ui.one(ui.exact(base+';'+tid+name,row))):null;
+  if(!row||view.getRecord(row)!==record)return null;
+  const element=ui.one(ui.exact(base+';'+tid+name,row)), control=selector(element);
+  if(command==='cell')return control;
+  const sourceRows=records('grdSourceColumns');
+  if(stage!==2||gridName!=='grdTargetColumns'||tid!=='colTargetDelete_'||!sourceRows
+   ||record.data.IsDerived||record.data.Broken||sourceRows.includes(record.data.ConnectedRecord))return null;
+  const icon=element&&ui.one(ui.all('img[role="button"]',element));
+  return icon&&ui.hitPoint(icon)?control+' img[role="button"]:visible':null;
  }
  return null;
 }
@@ -203,12 +214,13 @@ export async function configureWarehouse(page,t,readNode,inspect,runtime,poll,re
  try{
   const ready=s=>s.stage===0&&(s.connect==='Активировано'&&s.clean || s.connect==='Активировать'&&s.clean || s.dialog==='DBLoginPromptForm');
   let state=await settle('state',null,ready);
+  if(!state.connection_present&&state.dialog!=='DBLoginPromptForm')fail('no Firebird connection is available in the wizard');
   if(state.connect==='Активировать'&&state.clean){
    await control('btnConnect');
    state=await settle('state',null,s=>s.stage===0&&(s.connect==='Активировано'&&s.clean||s.connection_error||s.dialog==='DBLoginPromptForm'));
   }
   if(state.dialog==='DBLoginPromptForm')fail('connection requires credentials; activate the Firebird card before retrying');
-  if(state.connection_error||state.connect!=='Активировано')fail('Firebird connection did not activate');
+  if(state.connection_error||state.connect!=='Активировано')fail('Firebird connection did not activate'+(state.connection_error?' ('+state.connection_error+')':''));
   let target=await settle('object',object);
   if(target.expand){
    await direct(target.expand);
@@ -233,7 +245,8 @@ export async function configureWarehouse(page,t,readNode,inspect,runtime,poll,re
    inventory=await settle('treeFields',null,value=>!value.branches.includes(branch));
   }
   let selected;
-  try{selected=resolveFields(inventory.leaves,t.settings.fields).map(field=>({...field,process:t.mode==='process'}));}
+  try{selected=resolveFields(inventory.leaves,t.settings.fields).map(field=>({...field,process:t.mode==='process',
+   aggregations:aggregations.filter(aggregation=>field.aggregations.includes(aggregation))}));}
   catch(error){fail(error.message);}
   const firstFields=await fields();
   if(firstFields.some(field=>field.filter||field.use_variables))fail('existing field filters and variables are unsupported');
@@ -278,14 +291,27 @@ export async function configureWarehouse(page,t,readNode,inspect,runtime,poll,re
   await stateFor(2);
   let columns=await mapping();
   if(columns.some(column=>column.broken||!column.source)){
+   stage='lost output links';
    await next();
    const moved=await settle('state',null,s=>s.dialog==='lost'||s.stage===3);
    if(moved.dialog!=='lost')fail('stale mappings were not identified by Studio');
    await dialogControl('lost','yes');
    const clean=await settle('state',null,s=>s.clean&&(s.stage===2||s.stage===3));
    if(clean.stage===3){await control('btnPrev');await stateFor(2);}
-   columns=await settle('mapping',null,rows=>rows.every(row=>!row.broken&&row.source));
+   columns=await mapping();
+   stage='stale output removal';
+   // Studio removes the lost links but can retain manually edited output
+   // definitions. Remove only those unbound rows in this owned mapping draft.
+   for(const orphan of columns.filter(column=>!column.source&&!column.broken)){
+    const expected=columns.filter(column=>column.id!==orphan.id);
+    const target=['grdTargetColumns',orphan.name,'colTargetDelete_'];
+    const hover=await settle('cell',target);
+    await page.locator(hover).hover({timeout:Math.min(5000,remaining())});
+    await click('removeStaleOutput',target);
+    columns=await settle('mapping',null,rows=>JSON.stringify(rows)===JSON.stringify(expected));
+   }
   }
+  stage='output layout';
   const wanted=planMapping(selected,t.settings.output_columns,columns,fieldKey);
   const edit=async(row,name,label)=>{
    await cell('grdTargetColumns',row.name,'colName_',true);

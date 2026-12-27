@@ -96,7 +96,7 @@ test('owned wizard refuses a missing object without editing fields or exposing c
  const input={document_id:node.document_id,workflow_ref:{workflow_id:node.workflow_id,prefix:'tab'},node,
   deadline:Date.now()+10000,mode:'process',settings:warehouse};
  const readNode=async()=>({...node,verified:true,surface:'wizard'});
- const inspect=(_task,command)=>command==='state'?{stage:0,connect:'Активировано',clean:true}:{item:null};
+ const inspect=(_task,command)=>command==='state'?{stage:0,connect:'Активировано',clean:true,connection_present:true}:{item:null};
  const page={evaluate:async code=>Function('return '+code)(),locator:()=>assert.fail('no wizard gesture expected')};
  const result=await configureWarehouse(page,input,readNode,inspect,()=>{},async(_page,_deadline,fn)=>fn(),
   resolveWarehouseFields,warehouseMappingPlan,()=>{},[]);
