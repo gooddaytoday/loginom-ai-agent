@@ -1,6 +1,9 @@
+import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import assert from "node:assert/strict"
+import fsSync from "node:fs"
 import fs from "node:fs/promises"
+import { request as httpRequest } from "node:http"
 import { syncBuiltinESMExports } from "node:module"
 import { once } from "node:events"
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
@@ -456,6 +459,21 @@ async function markReady(input, prepared, name = "20261115T120000Z.json") {
   }))
 }
 
+function requestLoopback(url) {
+  const parsed = new URL(url)
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { hostname: "127.0.0.1", port: Number(parsed.port), path: parsed.pathname + parsed.search, method: "GET", headers: { host: parsed.host } },
+      response => {
+        response.resume()
+        response.on("end", () => resolve({ status: response.statusCode }))
+      },
+    )
+    req.on("error", reject)
+    req.end()
+  })
+}
+
 test("published draft sample is revoked from loopback draft server", async t => {
   const input = await fixture(t)
   const prepared = await preparePublish(input)
@@ -468,7 +486,7 @@ test("published draft sample is revoked from loopback draft server", async t => 
   assert.equal(result.status, "published")
   await assert.rejects(readFile(join(input.work, "sample.json")), { code: "ENOENT" })
   for (const endpoint of [draft.url + "data", draft.url, draft.url + "hash", draft.appUrl]) {
-    const response = await fetch(endpoint)
+    const response = await requestLoopback(endpoint)
     assert.equal(response.status, 404, endpoint)
   }
 })
@@ -526,4 +544,91 @@ test("published draft is revoked even when disk sample cleanup fails", async t =
   } })
   assert.equal(result.status, "published")
   assert.equal((await fetch(draft.url + "data")).status, 404)
+})
+
+test("concurrent draft cannot re-register a revoked snapshot when sample.json remains on disk", { timeout: 30_000 }, async t => {
+  const input = await fixture(t)
+  const prepared = await preparePublish(input)
+  assert.equal(prepared.ok, true, prepared.text)
+  t.after(() => revokeDashboardDraft(prepared.control.key))
+  const draft = await startDraft(t, input.work, input.resources)
+  const samplePath = join(input.work, "sample.json")
+  const page = join(dirname(input.work), "draft.js")
+  const selfcheck = join(dirname(input.work), "selfcheck.mjs")
+  const originalUnlink = fsSync.unlinkSync
+  const originalRm = fs.rm
+  const built = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  let failUnlink = true
+  fsSync.unlinkSync = (path, ...rest) => {
+    if (failUnlink && path === samplePath) throw Object.assign(Error("synthetic EACCES"), { code: "EACCES" })
+    return originalUnlink(path, ...rest)
+  }
+  t.mock.method(fs, "rm", async (path, options) => {
+    if (basename(path).startsWith(".stage-")) {
+      built.resolve()
+      await resume.promise
+    }
+    return originalRm(path, options)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    failUnlink = false
+    resume.resolve()
+    fsSync.unlinkSync = originalUnlink
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+
+  const concurrent = draftDashboard({ work: input.work, resources: { ...input.resources, page, selfcheck } })
+  await Promise.race([built.promise, concurrent.then(output => assert.fail(output))])
+  await markReady(input, prepared)
+  const result = await finishPublish({ ...input, ...prepared, ...confirmed(prepared), timeoutMs: 1000 })
+  assert.equal(result.status, "published")
+  assert.match(result.text, /Не удалось удалить локальный образец/)
+  assert.ok(await readFile(samplePath))
+  assert.equal((await requestLoopback(draft.url + "data")).status, 404)
+
+  resume.resolve()
+  const concurrentOutput = await concurrent
+  assert.match(concurrentOutput, /^Черновик остановлен/)
+  assert.doesNotMatch(concurrentOutput, /http:\/\/localhost/)
+  assert.equal((await requestLoopback(draft.url + "data")).status, 404)
+
+  const retryOutput = await draftDashboard({ work: input.work, resources: { ...input.resources, page, selfcheck } })
+  assert.equal(retryOutput, NO_SAMPLE)
+  assert.equal((await requestLoopback(draft.url + "data")).status, 404)
+
+  failUnlink = false
+  await input.refresh()
+  const refreshed = await startDraft(t, input.work, input.resources)
+  assert.equal((await requestLoopback(refreshed.url + "data")).status, 200)
+})
+
+test("revoking before draft server initialization still blocks registering that snapshot", { timeout: 30_000 }, async t => {
+  const input = await fixture(t)
+  const prepared = await preparePublish(input)
+  assert.equal(prepared.ok, true, prepared.text)
+  const page = join(dirname(input.work), "draft.js")
+  const selfcheck = join(dirname(input.work), "selfcheck.mjs")
+  await writeFile(page, "fixture-draft-script")
+  await writeFile(selfcheck, 'console.log(JSON.stringify({ ok: true, state: "ready", errors: [] }))')
+  const script = `
+import { draftDashboard, NO_SAMPLE, revokeDashboardDraft } from ${JSON.stringify(new URL("../../src/agent/draft.ts", import.meta.url).href)};
+await revokeDashboardDraft(${JSON.stringify(prepared.control.key)}, ${JSON.stringify(prepared.control.snapshotId)});
+const output = await draftDashboard({
+  work: ${JSON.stringify(input.work)},
+  resources: ${JSON.stringify({ ...input.resources, page, selfcheck })},
+});
+if (output !== NO_SAMPLE) throw Error("unexpected draft output: " + output);
+console.log("BLOCKED_OK");
+`
+  const child = spawn(process.env.LOGINOM_AI_AGENT_TEST_NODE ?? process.execPath, ["--input-type=module", "--eval", script], { stdio: ["ignore", "pipe", "pipe"] })
+  let stdout = ""
+  let stderr = ""
+  child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk })
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk })
+  const [code] = await once(child, "close")
+  assert.equal(code, 0, stderr)
+  assert.equal(stdout.trim(), "BLOCKED_OK")
 })

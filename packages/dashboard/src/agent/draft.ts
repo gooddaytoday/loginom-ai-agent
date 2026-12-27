@@ -10,8 +10,11 @@ import { draftServer } from "../draft/server.ts"
 export const NO_SAMPLE = "Образца данных нет: он удаляется после публикации. Нажмите в Studio «Изменить в чате», чтобы получить свежие данные."
 const STOPPED = "Черновик остановлен. Попросите агента показать его снова."
 let shared: ReturnType<typeof draftServer> | undefined
+const revokedSnapshots = new Set<string>()
+const snapshotToken = (key: string, snapshotId: string) => `${key}:${snapshotId}`
 
 export async function revokeDashboardDraft(key: string, snapshotId?: string) {
+  if (snapshotId !== undefined) revokedSnapshots.add(snapshotToken(key, snapshotId))
   await shared?.then(server => server.revoke(key, snapshotId), () => undefined)
 }
 
@@ -21,11 +24,15 @@ export async function draftDashboard(input: {
   const work = await realpath(input.work)
   const saved = readDashboardSnapshot(work)
   if (!saved) return NO_SAMPLE
+  const token = snapshotToken(saved.control.key, saved.control.snapshotId)
+  if (revokedSnapshots.has(token)) return NO_SAMPLE
   if (input.expectedDraftId !== undefined && input.expectedDraftId !== (saved.control.draftId ?? null)) return STOPPED
   const builds = join(work, "..", "control", "draft")
   const withCurrentSnapshot = <T>(run: () => T) => {
+    if (revokedSnapshots.has(token)) return
     try {
       return withSnapshot(work, (directory, control) => {
+        if (revokedSnapshots.has(token)) return
         if (!existsSync(join(directory, "sample.json"))) return
         const binding = JSON.parse(readFileSync(join(control, "binding.json"), "utf8")) as ControlBinding
         if (binding.snapshotId === saved.control.snapshotId && binding.draftId === saved.control.draftId) return run()

@@ -23,6 +23,8 @@ export async function draftServer(pageScript: string) {
   const script = await readFile(pageScript)
   const routes = new Map<string, string>()
   const entries = new Map<string, DraftEntry>()
+  const revoked = new Set<string>()
+  const snapshotToken = (key: string, snapshotId: string) => `${key}:${snapshotId}`
   const pages = createServer({ requireHostHeader: false })
   const apps = createServer({ requireHostHeader: false })
   for (const server of [pages, apps]) server.on("connection", socket => socket.unref())
@@ -73,12 +75,14 @@ export async function draftServer(pageScript: string) {
   apps.unref()
   return {
     publish(entry: DraftEntry) {
+      if (entry.snapshotId !== undefined && revoked.has(snapshotToken(entry.key, entry.snapshotId))) return
       const route = routes.get(entry.key) ?? randomBytes(32).toString("hex")
       routes.set(entry.key, route)
       entries.set(route, { ...entry })
       return `${pageOrigins[0]}/${route}/`
     },
     revoke(key: string, snapshotId?: string) {
+      if (snapshotId !== undefined) revoked.add(snapshotToken(key, snapshotId))
       const route = routes.get(key)
       if (!route) return
       const current = entries.get(route)

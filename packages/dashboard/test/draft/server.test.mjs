@@ -112,6 +112,14 @@ test("snapshot-scoped revoke preserves a newer snapshot and revokes matching or 
   for (const [origin, path] of routes) assert.equal((await send(origin, path(route))).status, 200)
   server.revoke(entry.key, "snap-1")
   for (const [origin, path] of routes) assert.equal((await send(origin, path(route))).status, 404)
+  assert.equal(server.publish({ ...entry, snapshotId: "snap-1" }), undefined)
+  for (const [origin, path] of routes) assert.equal((await send(origin, path(route))).status, 404)
+
+  server.revoke(entry.key, "snap-pre-revoked")
+  assert.equal(server.publish({ ...entry, snapshotId: "snap-pre-revoked" }), undefined)
+
+  const freshRoute = new URL(server.publish({ ...entry, snapshotId: "snap-3" })).pathname.split("/")[1]
+  for (const [origin, path] of routes) assert.equal((await send(origin, path(freshRoute))).status, 200)
 
   const untaggedRoute = new URL(server.publish(entry)).pathname.split("/")[1]
   server.revoke(entry.key, "snap-1")
