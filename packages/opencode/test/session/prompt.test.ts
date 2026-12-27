@@ -3377,6 +3377,74 @@ noLLMServer.instance(
   { git: true, config: cfg },
 )
 
+for (const scenario of [
+  { names: Array.from({ length: 9 }, (_, i) => `data${i}.csv`), error: /9 > 8/ },
+  { names: ["dirA/Café.csv", "dirB\\CAFE\u0301.CSV"], error: /same filename.*café\.csv/i },
+]) {
+  noLLMServer.instance(
+    `rejects an invalid Loginom attachment group before saving (${scenario.names.length} files)`,
+    () =>
+      Effect.gen(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({})
+        const instance = yield* TestInstance
+        for (const local of [false, true]) {
+          const files = yield* Effect.forEach(scenario.names, (filename, index) =>
+            Effect.gen(function* () {
+              const file = path.join(instance.directory, `file${index}.csv`)
+              if (local) yield* Effect.promise(() => Bun.write(file, "amount\n1\n"))
+              return {
+                type: "file" as const,
+                mime: "text/csv",
+                filename,
+                url: local ? pathToFileURL(file).href : "data:text/csv;base64,YQ==",
+              }
+            }),
+          )
+          const exit = yield* prompt
+            .prompt({ sessionID: session.id, agent: "build", model: ref, noReply: true, parts: files })
+            .pipe(Effect.exit)
+          expect(yield* sessions.messages({ sessionID: session.id })).toHaveLength(0)
+          if (Exit.isSuccess(exit)) throw new Error("Invalid attachments were accepted")
+          expect(String(Cause.squash(exit.cause))).toMatch(scenario.error)
+        }
+      }),
+    { config: cfg },
+    30_000,
+  )
+}
+
+noLLMServer.instance("saves eight data files and a separate Loginom package", () =>
+  Effect.gen(function* () {
+    const prompt = yield* SessionPrompt.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({})
+    const message = yield* prompt.prompt({
+      sessionID: session.id,
+      agent: "build",
+      model: ref,
+      noReply: true,
+      parts: [
+        ...Array.from({ length: 8 }, (_, i) => ({
+          type: "file" as const,
+          filename: `file${i}.csv`,
+          mime: "text/csv",
+          url: "data:text/csv;base64,YQ==",
+        })),
+        {
+          type: "file",
+          filename: "package.LGP",
+          mime: "application/x-loginom-package",
+          url: "data:application/x-loginom-package;base64,YQ==",
+        },
+      ],
+    })
+    const stored = yield* MessageV2.get({ sessionID: session.id, messageID: message.info.id })
+    expect(stored.parts.filter((part) => part.type === "file")).toHaveLength(9)
+  }),
+)
+
 noLLMServer.instance("normalizes a legacy text/plain lgp attachment without inlining the package", () =>
   Effect.gen(function* () {
     const { directory: dir } = yield* TestInstance

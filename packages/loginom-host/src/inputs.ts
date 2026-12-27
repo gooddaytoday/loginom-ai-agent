@@ -4,11 +4,34 @@ import { basename, join } from "node:path"
 import { hostException } from "./errors"
 
 export type InputFile = { name: string; data: string }
+export const LOGINOM_INPUT_MAX_FILES = 8
+
+export type InputGroupIssue =
+  | { type: "too_many"; actual: number; limit: number }
+  | { type: "duplicate_name"; name: string }
+
+function inputBasename(name: string) {
+  return basename(name.replaceAll("\\", "/"))
+}
+
+export function inputGroupIssue(files: readonly Pick<InputFile, "name">[]): InputGroupIssue | undefined {
+  if (files.length > LOGINOM_INPUT_MAX_FILES)
+    return { type: "too_many", actual: files.length, limit: LOGINOM_INPUT_MAX_FILES }
+  const names = new Set<string>()
+  for (const file of files) {
+    const name = inputBasename(file.name).normalize("NFC")
+    const key = name.toLowerCase()
+    if (names.has(key)) return { type: "duplicate_name", name }
+    names.add(key)
+  }
+}
+
 // Only backend-authorized inputs reach this entrypoint. It accepts bytes, never model-selected OS paths.
 export function inputStore(root: string) {
   return {
     async admit(chat: string, userMessage: string, files: InputFile[], folder: string) {
-      if (!Array.isArray(files) || files.length > 8 || !chat || !userMessage) throw new Error("LOGINOM_INPUT_INVALID")
+      if (!Array.isArray(files) || files.length > LOGINOM_INPUT_MAX_FILES || !chat || !userMessage)
+        throw new Error("LOGINOM_INPUT_INVALID")
       const total = { bytes: 0 }
       const batch = files.map((file) => {
         if (typeof file.name !== "string" || typeof file.data !== "string") throw new Error("LOGINOM_INPUT_INVALID")
@@ -30,7 +53,7 @@ export function inputStore(root: string) {
             },
           })
         }
-        const name = basename(file.name.replaceAll("\\", "/"))
+        const name = inputBasename(file.name)
         if (!name || name === "." || name === "..") throw new Error("LOGINOM_INPUT_INVALID")
         const bytes = Buffer.from(file.data, "base64")
         if (bytes.toString("base64") !== file.data) throw new Error("LOGINOM_INPUT_INVALID")
@@ -42,8 +65,7 @@ export function inputStore(root: string) {
         total.bytes += bytes.length
         return { name, bytes, sha256: createHash("sha256").update(bytes).digest("hex") }
       })
-      if (new Set(batch.map((file) => file.name.normalize("NFC").toLowerCase())).size !== batch.length)
-        throw new Error("LOGINOM_INPUT_INVALID")
+      if (inputGroupIssue(files)) throw new Error("LOGINOM_INPUT_INVALID")
       if (total.bytes > 64 * 1024 * 1024)
         throw hostException({
           error: "LOGINOM_FILE_TOO_LARGE",

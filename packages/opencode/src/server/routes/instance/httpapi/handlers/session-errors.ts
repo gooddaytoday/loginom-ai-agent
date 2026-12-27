@@ -1,5 +1,6 @@
 import type { NotFoundError as StorageNotFoundError } from "@/storage/storage"
 import type { Session } from "@/session/session"
+import { LoginomAttachmentGroupError } from "@/product/attachment-resolver"
 import { Provider } from "@/provider/provider"
 import { Cause, Effect } from "effect"
 import { HttpApiError } from "effect/unstable/httpapi"
@@ -31,6 +32,7 @@ export function mapPromptFailure<A, E, R>(self: Effect.Effect<A, E, R>) {
     Effect.mapError((cause) => {
       const err = Cause.squash(cause)
       if (Provider.ModelNotFoundError.isInstance(err)) return ApiError.notFound(err.message)
+      if (err instanceof LoginomAttachmentGroupError) return new ApiError.InvalidRequestError({ message: err.message })
       return new HttpApiError.BadRequest({})
     }),
   )

@@ -4,10 +4,11 @@ import {
   bindAttachmentReceipt,
   createAttachmentReceipt,
 } from "@loginom-ai-agent/loginom-host/attachment-receipt"
+import type { InputGroupIssue } from "@loginom-ai-agent/loginom-host/inputs"
 import { stat } from "node:fs/promises"
 import path from "path"
 import { fileURLToPath } from "url"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { and, eq, sql } from "drizzle-orm"
 import { Database } from "@opencode-ai/core/database/database"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -20,6 +21,32 @@ import { fileSnapshot } from "@/util/file-snapshot"
 
 const PACKAGE_MIME = "application/x-loginom-package"
 
+export function isLoginomPackage(mime: string, filename?: string) {
+  return mime.toLowerCase().split(";")[0] === PACKAGE_MIME || filename?.toLowerCase().endsWith(".lgp") === true
+}
+
+export function loginomAdmissionFile(part: Pick<FileDraft, "filename" | "mime" | "url">) {
+  if (!part.filename || isLoginomPackage(part.mime, part.filename) || part.mime === "application/x-directory") return []
+  const match = part.url.match(/^data:([^,]*);base64,([A-Za-z0-9+/=]*)$/)
+  if (!match || isLoginomPackage(match[1])) return []
+  return [{ name: part.filename, data: match[2] }]
+}
+
+export function describeInputGroupIssue(issue: InputGroupIssue) {
+  if (issue.type === "too_many") return `${issue.actual} > ${issue.limit} files (limit ${issue.limit} per message)`
+  return `same filename ignoring case: ${JSON.stringify(issue.name)}`
+}
+
+export function inputGroupErrorMessage(issue: InputGroupIssue) {
+  const guidance = issue.type === "too_many" ? "Split the files across messages." : "Rename the duplicate files."
+  return `Loginom attachments: ${describeInputGroupIssue(issue)}. ${guidance}`
+}
+
+export class LoginomAttachmentGroupError extends Schema.TaggedErrorClass<LoginomAttachmentGroupError>()(
+  "LoginomAttachmentGroupError",
+  { message: Schema.String },
+) {}
+
 type Draft<T> = T extends SessionV1.Part ? Omit<T, "id"> & { id?: string } : never
 type FileDraft = Omit<SessionV1.FilePart, "id" | "sessionID" | "messageID"> & { id?: string }
 type Owner = { messageID: MessageID; sessionID: SessionID }
@@ -28,7 +55,7 @@ export const attachmentResolver = {
   mentionMime: (filepath: string) => (FSUtil.mimeType(filepath) === PACKAGE_MIME ? PACKAGE_MIME : "text/plain"),
 
   packageParts(part: FileDraft, filepath: string, owner: Owner): Draft<SessionV1.Part>[] | undefined {
-    if (part.mime !== PACKAGE_MIME && !filepath.toLowerCase().endsWith(".lgp")) return undefined
+    if (!isLoginomPackage(part.mime, filepath)) return undefined
     return [
       { ...owner, type: "text", synthetic: true, text: `Attached Loginom package path: ${filepath}` },
       { ...part, mime: PACKAGE_MIME, filename: part.filename ?? path.basename(filepath), ...owner },

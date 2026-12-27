@@ -930,6 +930,54 @@ describe("HttpApi SDK", () => {
     ),
   )
 
+  httpapi(
+    "returns a readable attachment group error without saving the prompt",
+    withStandardProject("default", ({ sdk }) =>
+      Effect.gen(function* () {
+        const session = yield* capture(() => sdk.session.create({ title: "attachment limit" }))
+        const sessionID = String(record(session.data).id)
+        const input = {
+          sessionID,
+          agent: "build",
+          noReply: true,
+          parts: Array.from({ length: 9 }, (_, i) => ({
+            type: "file" as const,
+            filename: `file${i}.csv`,
+            mime: "text/csv",
+            url: "data:text/csv;base64,YQ==",
+          })),
+        }
+        const prompt = yield* capture(() => sdk.session.prompt(input))
+        expect(prompt.status).toBe(400)
+        expect(record(prompt.error).message).toMatch(/9 > 8.*Split the files/)
+
+        const controller = new AbortController()
+        yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()))
+        const events = yield* call(() => sdk.event.subscribe(undefined, { signal: controller.signal }))
+        const ready = yield* Deferred.make<void>()
+        const rejected = yield* Deferred.make<unknown>()
+        yield* call(async () => {
+          for await (const event of events.stream) {
+            const payload = record(record(event).payload ?? event)
+            if (payload.type === "server.connected") Deferred.doneUnsafe(ready, Effect.void)
+            const properties = record(payload.properties)
+            if (payload.type !== "session.error" || properties.sessionID !== sessionID) continue
+            Deferred.doneUnsafe(rejected, Effect.succeed(properties.error))
+            return
+          }
+        }).pipe(Effect.forkScoped)
+        yield* awaitWithTimeout(Deferred.await(ready), "timed out waiting for /event server.connected", "5 seconds")
+        yield* expectStatus(() => sdk.session.promptAsync(input), 204)
+        const error = yield* awaitWithTimeout(Deferred.await(rejected), "timed out waiting for session.error", "5 seconds")
+        expect(record(record(error).data).message).toMatch(/9 > 8.*Split the files/)
+
+        const messages = yield* capture(() => sdk.session.messages({ sessionID }))
+        expect(messages.status).toBe(200)
+        expect(messages.data).toEqual([])
+      }),
+    ),
+  )
+
   serverPathParity("matches generated SDK prompt streaming through fake LLM", (serverPath) =>
     withFakeLlm(serverPath, ({ sdk, llm }) =>
       Effect.gen(function* () {

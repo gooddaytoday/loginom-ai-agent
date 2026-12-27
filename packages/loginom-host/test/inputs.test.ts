@@ -2,7 +2,25 @@ import { expect, test } from "bun:test"
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { inputStore } from "../src/inputs"
+import { inputGroupIssue, inputStore, LOGINOM_INPUT_MAX_FILES } from "../src/inputs"
+
+test("attachment groups report the limit or a duplicate basename while the store rejects both", async () => {
+  const root = await mkdtemp(join(tmpdir(), "loginom-input-group-"))
+  try {
+    const files = Array.from({ length: 9 }, (_, i) => ({ name: `file${i}.csv`, data: "YQ==" }))
+    const duplicate = [{ name: "dirA/Café.csv", data: "YQ==" }, { name: "dirB\\CAFE\u0301.CSV", data: "Yg==" }]
+    expect(LOGINOM_INPUT_MAX_FILES).toBe(8)
+    expect(inputGroupIssue(files)).toEqual({ type: "too_many", actual: 9, limit: 8 })
+    expect(inputGroupIssue(duplicate)).toEqual({ type: "duplicate_name", name: "CAFÉ.CSV" })
+    const store = inputStore(root)
+    for (const invalid of [files, duplicate])
+      await expect(store.admit("chat", "original", invalid, "/user")).rejects.toThrow("LOGINOM_INPUT_INVALID")
+    expect(await readdir(root)).toEqual([])
+    expect(await store.admit("chat", "original", files.slice(0, 8), "/user")).toHaveLength(8)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test("oversized attachments preserve exact byte limits without writing a snapshot; malformed inputs stay invalid", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-input-limits-"))

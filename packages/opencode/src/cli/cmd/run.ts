@@ -1,4 +1,9 @@
-import { createAttachmentReceipt, attachmentReceiptSource } from "@loginom-ai-agent/loginom-host/attachment-receipt"
+import {
+  attachmentReceiptID,
+  attachmentReceiptSource,
+  createAttachmentReceipt,
+} from "@loginom-ai-agent/loginom-host/attachment-receipt"
+import { inputGroupIssue } from "@loginom-ai-agent/loginom-host/inputs"
 import { standaloneCancellation } from "../standalone-cancellation"
 import { exitCli } from "../exit"
 import { runToolOutcome } from "../run-outcome"
@@ -500,6 +505,26 @@ export const RunCommand = effectCmd({
             filename: path.basename(resolvedPath),
             mime,
           })
+        }
+        const { inputGroupErrorMessage, isLoginomPackage, loginomAdmissionFile } = await import(
+          "@/product/attachment-resolver"
+        )
+        const attachmentIssue = inputGroupIssue(
+          files.flatMap<{ name: string }>((file) => {
+            if (file.url.startsWith("data:")) return loginomAdmissionFile(file)
+            if (
+              !file.url.startsWith("file:") ||
+              file.mime === "application/x-directory" ||
+              isLoginomPackage(file.mime, file.filename) ||
+              attachmentReceiptID(file.source?.text.value)
+            )
+              return []
+            return [{ name: file.filename }]
+          }),
+        )
+        if (attachmentIssue) {
+          UI.error(inputGroupErrorMessage(attachmentIssue))
+          exitCli(1)
         }
       }
 

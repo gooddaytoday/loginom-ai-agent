@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { dockBootstrapTools } from "@loginom-ai-agent/loginom-host/dock-catalog"
 import { Effect } from "effect"
+import { ModelV2 } from "@opencode-ai/core/model"
+import { ProviderV2 } from "@opencode-ai/core/provider"
 import type { Tool as AITool } from "ai"
 import type { ListToolsResult } from "@modelcontextprotocol/sdk/types.js"
-import { MessageID, SessionID } from "@/session/schema"
+import { MessageID, PartID, SessionID } from "@/session/schema"
 import type { TaskScope } from "@/session/task-scope"
 import type { Provider } from "@/provider/provider"
 import { toolContributor } from "../../src/product/tool-contributor"
@@ -22,6 +24,7 @@ const catalogOf = (names: string[]) =>
     },
   }))
 const catalog = catalogOf(["find", "dock_prepare", "dock_run", "browser_take_screenshot"])
+type Admissions = Parameters<NonNullable<ContributeInput["loginom"]>["call"]>[4]
 
 function setup(options: {
   profile: TaskScope.Profile
@@ -30,8 +33,10 @@ function setup(options: {
   fail?: boolean
   catalog?: ListToolsResult["tools"]
   result?: { content: { type: "text"; text: string }[]; _meta?: Record<string, unknown> }
+  history?: ContributeInput["history"]
 }) {
   const requested: string[] = []
+  const calls: { name: string; admissions: Admissions }[] = []
   const status: { failure?: string } = {}
   const tools: Record<string, AITool> = {}
   const task = options.task === false ? undefined : { sessionID, taskMessageID, profile: options.profile }
@@ -44,7 +49,8 @@ function setup(options: {
         if (options.fail) throw Error("LOGINOM_KNOWLEDGE_UNAVAILABLE")
         return { tools: options.catalog ?? catalog }
       },
-      async call() {
+      async call(name: string, _args: unknown, _task: unknown, _signal: unknown, admissions: Admissions) {
+        calls.push({ name, admissions })
         return options.result
       },
     },
@@ -54,7 +60,7 @@ function setup(options: {
       providerID: "test",
       capabilities: { input: { image: !!options.image } },
     } as Provider.Model,
-    history: [],
+    history: options.history ?? [],
     task,
     profile: options.profile,
     plugin: { trigger: () => Effect.void },
@@ -63,13 +69,90 @@ function setup(options: {
     context: () => ({ sessionID, messageID: taskMessageID, callID: "export", ask: () => Effect.void }),
     processor: { message: { id: taskMessageID } },
   } as unknown as ContributeInput
-  return { tools, status, requested, run: () => Effect.runPromise(toolContributor.contribute(input)) }
+  return { tools, status, requested, calls, run: () => Effect.runPromise(toolContributor.contribute(input)) }
 }
 
 const schemaOf = (tool: AITool) =>
   (tool.inputSchema as { jsonSchema: { properties: object; required?: string[] } }).jsonSchema
 
+function messageWithAttachments(
+  files: readonly { filename: string; mime?: string; url?: string }[],
+): ContributeInput["history"][number] {
+  const messageID = MessageID.ascending()
+  return {
+    info: {
+      id: messageID,
+      sessionID,
+      role: "user",
+      time: { created: 0 },
+      agent: "build",
+      model: { providerID: ProviderV2.ID.make("test"), modelID: ModelV2.ID.make("test") },
+    },
+    parts: files.map((file) => ({
+      id: PartID.ascending(),
+      sessionID,
+      messageID,
+      type: "file",
+      filename: file.filename,
+      mime: file.mime ?? "text/csv",
+      url: file.url ?? "data:text/csv;base64,YQ==",
+    })),
+  }
+}
+
 describe("toolContributor", () => {
+  const fileNames = Array.from({ length: 8 }, (_, i) => ({ filename: `data${i}.csv` }))
+
+  test.each([
+    { files: [...fileNames, { filename: "data8.csv" }], error: /9 > 8/ },
+    { files: [{ filename: "dirA/Data.csv" }, { filename: "dirB/data.CSV" }], error: /same filename.*data\.csv/i },
+  ])("diagnoses an invalid historical group and still runs local tools ($error)", async ({ files, error }) => {
+    const message = messageWithAttachments(files)
+    const run = setup({
+      profile: "loginom-automation",
+      history: [messageWithAttachments(fileNames), message],
+      catalog: catalogOf(["dock_prepare", "dock_diagnostics", "find", "search"]),
+      result: { content: [{ type: "text", text: "ready" }] },
+    })
+    await run.run()
+    const options = { toolCallId: "export", messages: [] }
+    const failure = await Promise.resolve(run.tools.loginom_dock_prepare.execute!({}, options)).catch(
+      (error: unknown) => error,
+    )
+    expect(String(failure)).toContain(message.info.id)
+    expect(String(failure)).toMatch(error)
+    expect(String(failure)).toMatch(/remove or revert.*start a new chat/i)
+    expect(run.calls).toEqual([])
+
+    for (const name of ["dock_diagnostics", "find", "search"]) {
+      const result = await run.tools[`loginom_${name}`].execute!({}, options)
+      expect(result).toMatchObject({ output: "ready" })
+      expect(run.calls.at(-1)).toEqual({ name, admissions: undefined })
+    }
+  })
+
+  test("passes eight files to the host and keeps Loginom packages out of attachment groups", async () => {
+    const message = messageWithAttachments([
+      ...fileNames,
+      { filename: "package.LGP" },
+      { filename: "renamed.bin", mime: "Application/X-Loginom-Package;version=1" },
+      { filename: "other.bin", url: "data:application/x-loginom-package;version=1;base64,YQ==" },
+    ])
+    const run = setup({
+      profile: "loginom-automation",
+      history: [message],
+      result: { content: [{ type: "text", text: "ready" }] },
+    })
+    await run.run()
+    await run.tools.loginom_dock_prepare.execute!({}, { toolCallId: "export", messages: [] })
+    expect(run.calls).toEqual([
+      {
+        name: "dock_prepare",
+        admissions: [{ userMessage: message.info.id, files: fileNames.map((file) => ({ name: file.filename, data: "YQ==" })) }],
+      },
+    ])
+  })
+
   test("host outputFiles are private metadata while model-facing output stays byte-identical", async () => {
     const text =
       ' {"state":"settled","status":"SUCCEEDED","output":{"file_artifacts":[{"artifact_id":"csv-1","destination":"/server/result.csv"}]}}\n'

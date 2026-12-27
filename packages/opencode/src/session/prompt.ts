@@ -1,4 +1,10 @@
-import { attachmentResolver } from "@/product/attachment-resolver"
+import {
+  attachmentResolver,
+  inputGroupErrorMessage,
+  loginomAdmissionFile,
+  LoginomAttachmentGroupError,
+} from "@/product/attachment-resolver"
+import { inputGroupIssue } from "@loginom-ai-agent/loginom-host/inputs"
 import { turnLifecycle } from "@/product/turn-lifecycle"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
@@ -105,12 +111,14 @@ function isOrphanedInterruptedTool(part: SessionV1.ToolPart) {
   return part.state.status === "error" && part.state.metadata?.interrupted === true
 }
 
+type PromptError = Image.Error | LoginomAttachmentGroupError
+
 export interface Interface {
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
-  readonly prompt: (input: PromptInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
+  readonly prompt: (input: PromptInput) => Effect.Effect<SessionV1.WithParts, PromptError>
   readonly loop: (input: LoopInput) => Effect.Effect<SessionV1.WithParts>
   readonly shell: (input: ShellInput) => Effect.Effect<SessionV1.WithParts, Session.BusyError>
-  readonly command: (input: CommandInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
+  readonly command: (input: CommandInput) => Effect.Effect<SessionV1.WithParts, PromptError>
   readonly resolvePromptParts: (template: string) => Effect.Effect<PromptInput["parts"]>
 }
 
@@ -1063,6 +1071,12 @@ const layer = Layer.effect(
             : Effect.succeed(part),
       )
 
+      const attachmentIssue = inputGroupIssue(
+        parts.flatMap((part) => (part.type === "file" ? loginomAdmissionFile(part) : [])),
+      )
+      if (attachmentIssue)
+        return yield* new LoginomAttachmentGroupError({ message: inputGroupErrorMessage(attachmentIssue) })
+
       if (grant) {
         const body = parts.find((part) => part.type === "text" && !part.synthetic && !part.ignored)
         if (body?.type !== "text") return yield* Effect.die(Error("LOGINOM_SCOPE_DENIED"))
@@ -1102,7 +1116,7 @@ const layer = Layer.effect(
     const prompt: (
       input: PromptInput,
       grant?: TaskScope.Activation,
-    ) => Effect.Effect<SessionV1.WithParts, Image.Error> = Effect.fn("SessionPrompt.prompt")(function* (
+    ) => Effect.Effect<SessionV1.WithParts, PromptError> = Effect.fn("SessionPrompt.prompt")(function* (
       input: PromptInput,
       grant?: TaskScope.Activation,
     ) {
