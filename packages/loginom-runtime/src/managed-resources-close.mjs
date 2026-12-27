@@ -28,15 +28,18 @@ export async function closeManagedResources(state, requests) {
     const bridge = await Promise.allSettled([Promise.resolve().then(() => state.bridge.close())])
     await record("bridge", bridge[0].status)
     const bridgeValue = bridge[0].status === "fulfilled" ? bridge[0].value : undefined
+    const bridgeReason = bridge[0].status === "rejected" ? bridge[0].reason : undefined
     const cleanup = bridgeValue?.package_cleanup
-    const acceptanceCleanupRefused = bridge[0].status === "fulfilled"
-      && bridgeValue != null && typeof bridgeValue === "object"
-      && (bridgeValue.acceptance_cleanup_refused === true
-        || (Boolean(state.acceptanceCleanupPackage)
-          && bridgeValue.browser_transport_closed === false
-          && bridgeValue.browser_process_terminated === false
-          && cleanup != null && typeof cleanup === "object"
-          && !["SUCCEEDED", "SKIPPED_UNPREPARED"].includes(cleanup.status)))
+    const acceptanceCleanupRefused = bridgeReason?.acceptance_cleanup_refused === true
+      || (bridge[0].status === "rejected" && Boolean(state.acceptanceCleanupPackage))
+      || (bridge[0].status === "fulfilled"
+        && bridgeValue != null && typeof bridgeValue === "object"
+        && (bridgeValue.acceptance_cleanup_refused === true
+          || (Boolean(state.acceptanceCleanupPackage)
+            && bridgeValue.browser_transport_closed === false
+            && bridgeValue.browser_process_terminated === false
+            && cleanup != null && typeof cleanup === "object"
+            && !["SUCCEEDED", "SKIPPED_UNPREPARED"].includes(cleanup.status))))
     bridgeFailed = bridge[0].status !== "fulfilled" || bridgeValue?.browser_transport_closed !== true
       || bridgeValue.browser_process_terminated !== true || bridgeValue.clipboard_leases_retained !== 0
       || acceptanceCleanupRefused

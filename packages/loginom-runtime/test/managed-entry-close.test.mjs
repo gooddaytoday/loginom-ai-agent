@@ -212,7 +212,7 @@ for (const scenario of ["unstarted", "invalid-start", "signal"]) {
   })
 }
 
-for (const scenario of ["success", "bridge-false", "bridge-reject", "browser-reject", "package-logout-false", "package-blocked", "acceptance-refused"]) {
+for (const scenario of ["success", "bridge-false", "bridge-reject", "browser-reject", "package-logout-false", "package-blocked", "acceptance-refused", "acceptance-write-enospc"]) {
   test(`managed entry coordinates browser close and temp profile retention on close: ${scenario}`, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "managed-close-policy-"))
     const tempRoot = join(directory, "tmp")
@@ -236,7 +236,9 @@ for (const scenario of ["success", "bridge-false", "bridge-reject", "browser-rej
             ? `return {browser_transport_closed:true,browser_process_terminated:true,clipboard_leases_retained:0,package_cleanup:{policy:"opened_saved_package",status:"BLOCKED"}}`
             : scenario === "acceptance-refused"
               ? `return {browser_transport_closed:false,browser_process_terminated:false,clipboard_leases_retained:0,acceptance_cleanup_refused:true,package_cleanup:{status:"BLOCKED"}}`
-              : `return {browser_transport_closed:true,browser_process_terminated:true,clipboard_leases_retained:0,package_cleanup:{policy:"opened_saved_package",status:"SUCCEEDED",package_closed:true,logged_out:true}}`
+              : scenario === "acceptance-write-enospc"
+                ? `throw Object.assign(Error("ENOSPC: no space left on device"),{code:"ENOSPC",acceptance_cleanup_refused:true})`
+                : `return {browser_transport_closed:true,browser_process_terminated:true,clipboard_leases_retained:0,package_cleanup:{policy:"opened_saved_package",status:"SUCCEEDED",package_closed:true,logged_out:true}}`
     const files = {
       "src/resources.mjs": "export async function verifyResources() { return {manifestHash:'fixture',manifest:{}} }",
       "src/connection-check.mjs": `${recordEvent}
@@ -285,7 +287,7 @@ for (const scenario of ["success", "bridge-false", "bridge-reject", "browser-rej
     const ready = once(child, "message", { signal: AbortSignal.timeout(5000) })
     child.send({ id: "start", operation: "start", input: { protocol: 1, generation: 1, chat: "fixture",
       stateDir: join(directory, "state"), resources: directory, endpoint: "http://example.test",
-      ...(scenario === "acceptance-refused" ? { acceptanceCleanupPackage: "/user/acceptance.lgp" } : {}),
+      ...(scenario === "acceptance-refused" || scenario === "acceptance-write-enospc" ? { acceptanceCleanupPackage: "/user/acceptance.lgp" } : {}),
       connection: { url: "http://example.test", username: "fixture", password: "", apiKey: "fixture" } } })
     assert.equal((await ready)[0].result?.ready, true)
     const profiles = await readdir(tempRoot)
@@ -296,7 +298,7 @@ for (const scenario of ["success", "bridge-false", "bridge-reject", "browser-rej
     const closeReply = (await reply)[0]
     const exitResult = await exited
     const events = (await readFile(eventsPath, "utf8")).trim().split("\n")
-    assert.deepEqual(events, scenario === "acceptance-refused"
+    assert.deepEqual(events, scenario === "acceptance-refused" || scenario === "acceptance-write-enospc"
       ? ["client-close", "bridge-close"]
       : ["client-close", "bridge-close", "server-close", "browser-close"])
     const remainingProfiles = await readdir(tempRoot)

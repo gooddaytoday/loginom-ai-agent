@@ -1437,7 +1437,13 @@ export async function createBridge(config, session, { browserTransport: managedB
             await writeFile(join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
             await recordExecution({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
           } catch (error) {
-            if (config.acceptanceCleanupPackage) throw error;
+            if (config.acceptanceCleanupPackage) {
+              if (error && typeof error === 'object') {
+                try { error.acceptance_cleanup_refused = true; } catch {}
+                if (error.acceptance_cleanup_refused === true) throw error;
+              }
+              throw Object.assign(Error('Acceptance package cleanup evidence write failed', { cause: error }), { acceptance_cleanup_refused: true });
+            }
             cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
           }
           if (config.acceptanceCleanupPackage && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {
