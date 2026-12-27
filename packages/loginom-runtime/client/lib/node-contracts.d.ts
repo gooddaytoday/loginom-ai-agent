@@ -612,7 +612,7 @@ export type WarehouseAggregation = 'sum' | 'min' | 'max' | 'avg' | 'count';
 export interface WarehouseImportConfigurationReadback {
   kind: 'warehouse_import'; scope: 'observed_before_verified_finish'; values_are: 'observed_ui_values';
   node: NodeRef; mode: 'process' | 'dimension'; object_id: string;
-  connection: {provider: 'warehouse'; connection_id: string; label: string | null; reference_node_id: string};
+  connection: {provider: 'warehouse'; connection_id: string; reference_node_id: string};
   fields: {field: string; path: string; aggregations: WarehouseAggregation[]}[];
   output_mapping: {port: 0; fields: {source_field: string; aggregation?: WarehouseAggregation; name: string; label: string}[]};
   receipt_ids: string[]; package_persistence_verified: false;
