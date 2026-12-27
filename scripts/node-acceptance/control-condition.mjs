@@ -121,18 +121,38 @@ export function checkConditionBranches(initial,final,events,context={}){
   return true;
  };
 
- const condCheckpoints=checkpointEvents.filter(cp=>cp.result?.configuration?.readback?.kind==='control_condition'
+ const condCheckpoints=checkpointEvents.filter(cp=>(cp.result?.configuration?.readback?.kind==='control_condition'
+  ||(preparedByOp.get(cp.operation_id)?.request?.target?.type==='control.condition'&&cp.result?.execution?.status==='completed'))
   &&cp.operation_id!==portsReq.operation_id);
  const first=condCheckpoints.find(cp=>cp.index>portsDone.index&&validateRound(cp,preparedByOp.get(cp.operation_id),initial,true));
  need(first,'CONDITION_BRANCH_INITIAL');
- const firstReq=preparedByOp.get(first.operation_id);
- need(firstReq.request.inputs?.length===1&&firstReq.request.inputs[0].input===0&&firstReq.request.inputs[0].output===0
-  &&validRef(firstReq.request.inputs[0].source)&&!sameRef(firstReq.request.inputs[0].source,condNode),'CONDITION_BRANCH_INITIAL');
- need(firstReq.request.variable_inputs?.length===1&&firstReq.request.variable_inputs[0].kind==='variables'
-  &&firstReq.request.variable_inputs[0].input===0&&firstReq.request.variable_inputs[0].output===4
-  &&validRef(firstReq.request.variable_inputs[0].source)&&!sameRef(firstReq.request.variable_inputs[0].source,condNode),'CONDITION_BRANCH_INITIAL');
- const importNode=firstReq.request.inputs[0].source,varsNode=firstReq.request.variable_inputs[0].source;
- need(!sameRef(importNode,varsNode),'CONDITION_BRANCH_INITIAL');
+ const condConfigOps=new Set();
+ let importNode=null,varsNode=null;
+ for(const req of preparedEvents){
+  if(req.index<=portsDone.index||req.index>first.index||req.request?.target?.type!=='control.condition')continue;
+  const cp=checkpointByOp.get(req.operation_id);
+  if(!cp||cp.index<=req.index||cp.index>first.index)continue;
+  const r=cp.result;
+  if(r?.status!=='SUCCEEDED'||r.cleanup_complete!==true||!sameRef(r.node,condNode))continue;
+  if(r.configuration?.status!==undefined&&r.configuration.status!=='applied')continue;
+  const isFirst=req.operation_id===first.operation_id;
+  const isPreConfig=!isFirst&&req.request.target.kind==='existing'&&sameRef(req.request.target.ref,condNode)
+   &&req.request.mode==='variable_branch'&&req.request.finish==='done'&&r.execution?.status!=='completed';
+  if(!isFirst&&!isPreConfig)continue;
+  if(isPreConfig)condConfigOps.add(req.operation_id);
+  if(req.request.inputs?.length){
+   need(req.request.inputs.length===1&&req.request.inputs[0].input===0&&req.request.inputs[0].output===0
+    &&validRef(req.request.inputs[0].source)&&!sameRef(req.request.inputs[0].source,condNode),'CONDITION_BRANCH_INITIAL');
+   importNode=req.request.inputs[0].source;
+  }
+  if(req.request.variable_inputs?.length){
+   need(req.request.variable_inputs.length===1&&req.request.variable_inputs[0].kind==='variables'
+    &&req.request.variable_inputs[0].input===0&&req.request.variable_inputs[0].output===4
+    &&validRef(req.request.variable_inputs[0].source)&&!sameRef(req.request.variable_inputs[0].source,condNode),'CONDITION_BRANCH_INITIAL');
+   varsNode=req.request.variable_inputs[0].source;
+  }
+ }
+ need(validRef(importNode)&&validRef(varsNode)&&!sameRef(importNode,varsNode),'CONDITION_BRANCH_INITIAL');
 
  const importsBefore=preparedEvents.filter(r=>r.request?.target?.type==='imports.text'&&r.request.target.kind==='new'&&r.index<first.index);
  need(importsBefore.length===1,'CONDITION_SUBSTITUTE_NODE');
@@ -187,7 +207,7 @@ export function checkConditionBranches(initial,final,events,context={}){
   &&validateRound(cp,preparedByOp.get(cp.operation_id),final,false));
  need(second,'CONDITION_BRANCH_FINAL');
  for(const cp of condCheckpoints){
-  if(cp.operation_id!==first.operation_id&&cp.operation_id!==second.operation_id){
+  if(cp.operation_id!==first.operation_id&&cp.operation_id!==second.operation_id&&!condConfigOps.has(cp.operation_id)){
    throw Error('CONDITION_CONTRADICTING_EXECUTION');
   }
  }
@@ -436,7 +456,7 @@ export function verifyColdConditionReadBinding({branch_activity,read_port,opened
   branch_activity:branch_activity.map(({port,port_guid,label,executed})=>({port,port_guid,label,executed}))};
 }
 
-export async function observeColdConditionSavedSettings({load,channel,execute,binding,expected={}}){
+export async function observeColdConditionSavedSettings({load,channel,execute,binding,expected={},attempts=40,intervalMs=150}){
  const {openPreparedWizard}=await load('client/lib/node-wizard-open.mjs');
  const {closePreparedWizard}=await load('client/lib/node-wizard-close.mjs');
  const {selectPreparedGraphNode}=await load('client/lib/node-graph-selection.mjs');
@@ -445,10 +465,10 @@ export async function observeColdConditionSavedSettings({load,channel,execute,bi
  const readWizard=async ready=>{
   const code=`async page=>page.evaluate(${readConditionWizard.toString()},${JSON.stringify(prefix)})`;
   let last;
-  for(let attempt=0;attempt<40;attempt++){
+  for(let attempt=0;attempt<attempts;attempt++){
    last=await execute(code);
    if(last?.verified===true&&ready(last))return last;
-   await new Promise(resolve=>setTimeout(resolve,150));
+   await new Promise(resolve=>setTimeout(resolve,intervalMs));
   }
   return last;
  };
@@ -472,12 +492,31 @@ export async function observeColdConditionSavedSettings({load,channel,execute,bi
     return {verb:'wizard_step',ref:buttons[0].ref,expected_stage:'condition_branches'};
    }});
   await channel.observe({condition:'cold Condition branches page',ready:s=>s.wizard?.stage==='condition_branches'});
-  const branchesPage=await readWizard(w=>w.page==='branches'&&Array.isArray(w.branches)&&w.branches.length>0&&Array.isArray(w.conditions)&&w.conditions.length>0);
   const wantBranch=expected.branch_name??'Detailed';
   const wantVar=expected.variable_name??'Mode';
   const wantValue=expected.condition_value??1;
+  let branchesPage=await readWizard(w=>w.page==='branches'&&Array.isArray(w.branches)&&w.branches.length>0);
   need(branchesPage?.verified===true&&branchesPage.page==='branches'&&branchesPage.debug_mode===false
    &&branchesPage.branches?.length===1&&branchesPage.branches[0].name===wantBranch,'CONDITION_COLD_SAVED_BRANCH');
+  if(branchesPage.selected_branch!==0){
+   const {readPreparedNodeContext}=await load('client/lib/node-context.mjs');
+   const selector='[data-tid='+JSON.stringify(prefix+';WizrdMCF;ConditionParamsWizard;colBranch_'+branchesPage.branches[0].name)+']:visible';
+   const selectResult=await execute(`async page=>{
+    const readNode=${readPreparedNodeContext.toString()};
+    const owned=await readNode(page,${JSON.stringify(binding)});
+    if(!owned?.verified||owned.surface!=='wizard'||owned.input_port||owned.output_port)return {selected:false,reason:'wizard_owner'};
+    const loc=page.locator(${JSON.stringify(selector)});
+    if(await loc.count()!==1)return {selected:false,reason:'branch_control'};
+    await loc.click({timeout:15000});
+    return {selected:true};
+   }`);
+   need(selectResult?.selected===true,'CONDITION_COLD_SAVED_BRANCH');
+   branchesPage=await readWizard(w=>w.page==='branches'&&w.selected_branch===0&&Array.isArray(w.conditions)&&w.conditions.length>0);
+  }else if(!Array.isArray(branchesPage.conditions)||branchesPage.conditions.length===0){
+   branchesPage=await readWizard(w=>w.page==='branches'&&w.selected_branch===0&&Array.isArray(w.conditions)&&w.conditions.length>0);
+  }
+  need(branchesPage?.verified===true&&branchesPage.page==='branches'&&branchesPage.debug_mode===false
+   &&branchesPage.selected_branch===0&&branchesPage.branches?.length===1&&branchesPage.branches[0].name===wantBranch,'CONDITION_COLD_SAVED_BRANCH');
   need(branchesPage.conditions?.length===1,'CONDITION_COLD_SAVED_CONDITION');
   const cond=branchesPage.conditions[0];
   const varMatches=cond.field?.variable===true?cond.field.name===wantVar

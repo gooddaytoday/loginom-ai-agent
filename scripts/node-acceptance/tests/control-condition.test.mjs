@@ -324,7 +324,7 @@ test('cold: observeColdConditionSavedSettings inspects ports and branch read-onl
   {index:0,kind:'table',label:'Порт1',pass_to_output:true},
   {index:1,kind:'variables',label:'Порт2',pass_to_output:true},
  ]};
- const branchesOk={verified:true,page:'branches',error:null,debug_mode:false,
+ const branchesOk={verified:true,page:'branches',error:null,debug_mode:false,selected_branch:0,
   branches:[{index:0,name:'Detailed',active_in_debug:false}],
   conditions:[{index:0,field_text:'Порт2.Mode',field:null,data_type:4,aggregation:0,relation:'=',value:1,or:false,case_sensitive:false}]};
  const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'x',label:'Сценарий'}]},node:coldNode};
@@ -336,6 +336,118 @@ test('cold: observeColdConditionSavedSettings inspects ports and branch read-onl
  const bad=makeRunner([portsOk,{...branchesOk,conditions:[{...branchesOk.conditions[0],value:2}]}]);
  await assert.rejects(observeColdConditionSavedSettings({load:bad.loader,channel:bad.channel,execute:bad.execute,binding,expected:{branch_name:'Detailed',variable_name:'Mode',condition_value:1}}),/CONDITION_COLD_SAVED_CONDITION/);
  assert.equal(bad.getClosed(),1);
+});
+
+test('branch checker accepts separate variable_branch finish:done config before first execution and rejects invalid variants',()=>{
+ const splitCond=()=>{
+  const e=evidence();
+  e.splice(6,2,
+   prepared('op-r0-cfg','control.condition','existing',{mode:'variable_branch',finish:'done',
+    inputs:[{source:{...importNode},output:0,input:0}],
+    variable_inputs:[{source:{...varsNode},output:4,input:0,kind:'variables'}],
+    parameters:{branches:[{name:'Detailed',variable:'Mode',operator:'=',value:1}]}}),
+   checkpoint('op-r0-cfg',{node:{...node},execution:{status:'not_requested',execution_id:null},
+    configuration:{status:'applied',readback:{kind:'control_condition',mode:'variable_branch',pass_to_output:true,debug_mode:false,node:{...node},
+     inputs:[{kind:'table',port:0,label:'Порт1'},{kind:'variables',port:0,label:'Порт2'}],
+     branches:[{name:'Detailed',output_port:0,conditions:[{variable:'Mode',relation:'=',value:1}]},{name:'Иначе',output_port:1,conditions:null}]}}}),
+   prepared('op-r0','control.condition','existing',{mode:'variable_branch',finish:'execute',inputs:[],variable_inputs:[],parameters:{}}),
+   condRound('op-r0',0,[true,false],'e2','Mode'),
+  );
+  return e;
+ };
+ assert.equal(checkConditionBranches(initial,final,splitCond(),condContext()).status,'PASS');
+
+ const failedCfg=splitCond();
+ failedCfg[7].result.status='FAILED';
+ assert.throws(()=>checkConditionBranches(initial,final,failedCfg,condContext()),/CONDITION_BRANCH_INITIAL/);
+
+ const configAfterFirst=splitCond();
+ configAfterFirst.splice(10,0,
+  prepared('op-r0-after','control.condition','existing',{mode:'variable_branch',finish:'done',parameters:{branches:[{name:'Detailed',variable:'Mode',operator:'=',value:1}]}}),
+  checkpoint('op-r0-after',{node:{...node},execution:{status:'not_requested',execution_id:null},
+   configuration:{status:'applied',readback:{kind:'control_condition',mode:'variable_branch',pass_to_output:true,debug_mode:false,node:{...node},
+    inputs:[{kind:'table',port:0,label:'Порт1'},{kind:'variables',port:0,label:'Порт2'}],
+    branches:[{name:'Detailed',output_port:0,conditions:[{variable:'Mode',relation:'=',value:1}]},{name:'Иначе',output_port:1,conditions:null}]}}}),
+ );
+ assert.throws(()=>checkConditionBranches(initial,final,configAfterFirst,condContext()),/CONDITION_RECONFIGURED/);
+
+ const extraExecBeforeFirst=splitCond();
+ extraExecBeforeFirst.splice(6,0,
+  prepared('op-r0-extra','control.condition','existing',{mode:'variable_branch',finish:'execute',
+   inputs:[{source:{...importNode},output:0,input:0}],
+   variable_inputs:[{source:{...varsNode},output:4,input:0,kind:'variables'}],
+   parameters:{branches:[{name:'Detailed',variable:'Mode',operator:'=',value:1}]}}),
+  condRound('op-r0-extra',1,[false,true],'e-extra','Mode'),
+ );
+ assert.throws(()=>checkConditionBranches(initial,final,extraExecBeforeFirst,condContext()),/CONDITION_CONTRADICTING_EXECUTION/);
+});
+
+test('cold: observeColdConditionSavedSettings selects saved branch before reading conditions when selected_branch is null',async()=>{
+ const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'x',label:'Сценарий'}]},node:coldNode};
+ const portsOk={verified:true,page:'ports',error:null,ports:[
+  {index:0,kind:'table',label:'Порт1',pass_to_output:true},
+  {index:1,kind:'variables',label:'Порт2',pass_to_output:true},
+ ]};
+ const validCond={index:0,field_text:'Порт2.Mode',field:null,data_type:4,aggregation:0,relation:'=',value:1,or:false,case_sensitive:false};
+ const makeScenario=({clickUpdates=true,countValue=1}={})=>{
+  let stage='absent',closed=0,phase='ports',selectedBranch=null,clicks=0;
+  const stubReadNode=async function stubReadNode(_page,b){return {verified:true,surface:'wizard',...b.node};};
+  const loader=async path=>{
+   if(path.endsWith('node-wizard-open.mjs'))return {openPreparedWizard:async()=>{stage='condition_ports';}};
+   if(path.endsWith('node-wizard-close.mjs'))return {closePreparedWizard:async()=>{closed++;stage='absent';return {verified:true,cleanup_complete:true,settings_applied:false};}};
+   if(path.endsWith('node-graph-selection.mjs'))return {selectPreparedGraphNode:async()=>{}};
+   if(path.endsWith('control-condition-procedure.mjs'))return {readConditionWizard:function stub(){}};
+   if(path.endsWith('node-context.mjs'))return {readPreparedNodeContext:stubReadNode};
+   throw Error('unexpected load '+path);
+  };
+  const channel={
+   observe:async({ready})=>{
+    const s=stage==='absent'?{prepared_node_context:{verified:true,surface:'graph',...coldNode},wizard:{status:'absent'}}
+     :{prepared_node_context:{verified:true,surface:'wizard',...coldNode},wizard:{status:'observed',root_tid:'MF;TF-1;WizrdMCF',stage},ui:{elements:[{ref:'next',tid:'MF;TF-1;WizrdMCF;btnNext',allowed_actions:['wizard_step']}]}};
+    assert.equal(ready(s),true);return s;
+   },
+   perform:async()=>{stage='condition_branches';phase='branches';},
+  };
+  const page={
+   locator:sel=>{
+    assert.equal(sel,'[data-tid="MF;TF-1;WizrdMCF;ConditionParamsWizard;colBranch_Detailed"]:visible');
+    return {
+     count:async()=>countValue,
+     click:async()=>{clicks++;if(clickUpdates)selectedBranch=0;},
+    };
+   },
+  };
+  const execute=async code=>{
+   if(code.includes('page.locator(')){
+    const fn=vm.runInNewContext(`(${code})`,{});
+    return fn(page);
+   }
+   if(phase==='ports')return portsOk;
+   return {verified:true,page:'branches',error:null,debug_mode:false,selected_branch:selectedBranch,
+    branches:[{index:0,name:'Detailed',active_in_debug:false}],
+    conditions:selectedBranch===0?[validCond]:[]};
+  };
+  return {loader,channel,execute,getClosed:()=>closed,getClicks:()=>clicks};
+ };
+
+ const ok=makeScenario();
+ const saved=await observeColdConditionSavedSettings({load:ok.loader,channel:ok.channel,execute:ok.execute,binding,
+  expected:{branch_name:'Detailed',variable_name:'Mode',condition_value:1},attempts:4,intervalMs:1});
+ assert.equal(ok.getClicks(),1);
+ assert.equal(saved.settings_applied,false);
+ assert.equal(saved.branch,'Detailed');
+ assert.equal(saved.condition.value,1);
+ assert.equal(ok.getClosed(),1);
+
+ const stuck=makeScenario({clickUpdates:false});
+ await assert.rejects(observeColdConditionSavedSettings({load:stuck.loader,channel:stuck.channel,execute:stuck.execute,binding,
+  expected:{branch_name:'Detailed',variable_name:'Mode',condition_value:1},attempts:3,intervalMs:1}),/CONDITION_COLD_SAVED_(BRANCH|CONDITION)/);
+ assert.equal(stuck.getClosed(),1);
+
+ const missingControl=makeScenario({countValue:0});
+ await assert.rejects(observeColdConditionSavedSettings({load:missingControl.loader,channel:missingControl.channel,execute:missingControl.execute,binding,
+  expected:{branch_name:'Detailed',variable_name:'Mode',condition_value:1},attempts:3,intervalMs:1}),/CONDITION_COLD_SAVED_BRANCH/);
+ assert.equal(missingControl.getClosed(),1);
 });
 
 test('branch checker tracks export source connections from succeeded done checkpoints before execute',()=>{
