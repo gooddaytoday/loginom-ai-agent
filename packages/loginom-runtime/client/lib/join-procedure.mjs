@@ -4,6 +4,25 @@ const need=(v,m)=>{if(!v)throw Error(m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const pairs=keys=>keys.map(k=>[k.left,k.right]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
 export const joinReady=s=>s.wizard?.stage==='join'&&s.node_join?.verified===true;
+// An existing Join opens on «Настройка входных столбцов», like Grouping, Sorting, Reform and Calculator, while one of
+// its input columns has no source. Advance that owned page once.
+export async function advanceJoinInputColumns(channel,request){
+ const inline=s=>request.target.kind==='existing'&&s.prepared_node_context?.verified===true
+  &&s.prepared_node_context.surface==='wizard'&&!s.prepared_node_context.input_port&&!s.prepared_node_context.output_port
+  &&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===request.target.ref[k])
+  &&s.wizard?.status==='observed'&&s.wizard.stage==='input_mapping'&&s.wizard.title_status==='observed'
+  &&s.wizard.title==='Настройка входных столбцов'&&s.wizard.owner_context?.status==='observed'
+  &&s.wizard.input_port_context?.status!=='observed'&&s.wizard.port_context?.status!=='observed'
+  &&s.wizard.controls.btnNext?.status==='observed'&&s.wizard.controls.btnNext.enabled===true
+  &&s.wizard.controls.btnPrev?.status==='observed'&&s.wizard.controls.btnPrev.enabled===false
+  &&s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';TuneDataSourceInputPortWizard;btnAddMappingColumn').length===1;
+ const initial=await channel.observe({condition:'join configuration or owned initial input columns',readJoin:true,ready:s=>joinReady(s)||inline(s)});
+ if(initial.wizard.stage==='join')return;
+ await channel.perform({condition:'advance existing Join input columns once',initialObservation:initial,ready:inline,
+  identity:s=>({node_context:s.prepared_node_context,owner:s.wizard.owner_context,root_ref:s.wizard.root_ref}),
+  resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions.includes('wizard_step'));
+   need(es.length===1,'Owned Join input-columns Next unavailable');return {verb:'wizard_step',ref:es[0].ref,expected_stage:'join'};}});
+}
 const control=(s,suffix,verb)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';JoinDataWizard;'+suffix&&e.allowed_actions.includes(verb));need(es.length===1,'Join control unavailable: '+suffix);return es[0];};
 const semantic=c=>({input_fields:c.input_fields,keys:pairs(c.keys),mode:c.mode,case_sensitive:c.case_sensitive,include_joined_keys:c.include_joined_keys,node_context:c.node_context});
 export async function configureJoin(channel,p,{request}){

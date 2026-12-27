@@ -9,6 +9,7 @@ export const effectiveJoinInput=(mapping,native)=>{
  const resolved=resolveConfiguredOutputMapping(mapping,native.source_fields.map(f=>({...f,used:true})),native);
  return resolved.fields??native.target_fields;
 };
+export const unboundJoinInputs=native=>native.target_fields.filter(f=>!f.source).map(f=>f.name);
 const schema=fields=>fields.map(({name,label,type})=>({name,label,type}));
 function preflightJoinSchemas(request,preflight){
  const proof=preflight?.proofs;
@@ -39,8 +40,10 @@ export async function configureJoinInputs(channel,mappings,ctx,request,finishWiz
  }
  try{
   if(request.parameters.keys){
-   resolveJoinKeys(request.parameters,planned);
-   const fields=joinOutputFields({input_fields:planned,...request.parameters,mode:request.mode});
+   // A saved column without a source is neither a key nor an output field.
+   const bound=planned.map(fields=>fields.filter(f=>f.source!==null));
+   resolveJoinKeys(request.parameters,bound);
+   const fields=joinOutputFields({input_fields:bound,...request.parameters,mode:request.mode});
    need(new Set(fields.map(f=>f.name.toLowerCase())).size===fields.length,'Join output source names conflict; rename an input field explicitly');
    const output=request.mappings.find(m=>m.direction==='output');
    if(output?.fields)need(output.fields.length===fields.length&&output.fields.every(f=>fields.some(s=>s.name===f.source.name)),'Join output mapping is incomplete');
@@ -62,14 +65,15 @@ export async function configureJoinInputs(channel,mappings,ctx,request,finishWiz
     cleanup_complete:true,settings_unchanged:true,verification:'join_first_input_schema_refused',proof:{closed}};
    throw error;
   }
-  const changes=[];
+  // Order and automatic synchronization wait until the columns without a source are gone.
+  const changes=[],whole=!unboundJoinInputs(s.node_mapping).length;
   if(requested.fields){
    changes.push(await configureOutputFields(channel,requested,sources));
    s=await channel.observe({condition:'join input '+port+' fields edited',readMappings:true,ready});
    const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
-   changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));
+   if(whole)changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));
   }
-  if(requested.autosync!==undefined)changes.push(await configureOutputAutosync(channel,requested.autosync));
+  if(requested.autosync!==undefined&&whole)changes.push(await configureOutputAutosync(channel,requested.autosync));
   s=await channel.observe({condition:'join input '+port+' final mapping',readMappings:true,ready});
   const native_mapping=s.node_mapping,definition=await readOutputDefinitionPages(channel,{expectedCount:native_mapping.target_fields.length});
   need(definition.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===native_mapping.target_fields[i][k])),'Join input rendered definition differs');
