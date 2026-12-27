@@ -6,12 +6,13 @@ import type { DockReply } from "@loginom-ai-agent/loginom-host/loginom-result"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { isRecord } from "@opencode/util/record"
 import { isFallbackTitle } from "@opencode/util/session-title-fallback"
+import type { SessionMessage } from "@opencode/schema/session-message"
 
 const firstNodes = 3
 const nextNodes = 6
 const mostNames = 5
 const mostRefusals = 3
-const draftName = / черновик(?: \d+)?\.lgp$/u
+const changes = /^node\.(?:apply|group|ungroup|delete)$/
 
 type Draft = {
   document: unknown
@@ -20,8 +21,14 @@ type Draft = {
   path?: string
   /** The nodes changed since the last save. */
   nodes: Set<string>
+  /** The last confirmed save of this work, by the product or by the agent. */
+  saved?: { path: string; at: Date; own: boolean }
+  /** The model has read the full note. */
+  told?: boolean
   refusals: number
-  /** Not ours to save: an original, the person's own file, or a save that nobody could confirm. */
+  /** The open package is the agent copy of the person's one, not a draft of ours. */
+  copy: boolean
+  /** Not ours to save: an original, a file that holds a result of the agent, or a save that nobody could confirm. */
   off: boolean
 }
 type Send = (name: string, args: Record<string, unknown>) => Promise<typeof DockReply.Type>
@@ -42,14 +49,37 @@ function draftPath(folder: string, title: string | undefined, index: number) {
   return `${folder}/${name || "Сценарий"} черновик${index ? ` ${index + 1}` : ""}.lgp`
 }
 
-const note = (path: string) =>
-  `Черновик сохранён автоматически: ${path}. Это не итог и не конец работы: document_id, workflow_id и node_id прежние, продолжай со следующего шага. ` +
-  "Итог сохраняй как обычно, если пользователь об этом просил. В последнем ответе одной короткой фразой назови этот черновик; если итог сохранён в другой файл, добавь, что черновик можно удалить."
+function savedNote({ copy, told, path, nodes }: Draft) {
+  const what = copy ? "Рабочая копия сохранена" : "Черновик сохранён"
+  if (told) return `${what}: ${path}, узлов с прошлого сохранения: ${nodes.size}.${copy ? "" : " Назови его в последнем ответе."}`
+  return (
+    `${what} автоматически: ${path}. Это не итог и не конец работы: document_id, workflow_id и node_id прежние, продолжай со следующего шага. ` +
+    "Итог сохраняй как обычно, если пользователь об этом просил." +
+    (copy ? "" : " В последнем ответе одной короткой фразой назови этот черновик; если итог сохранён в другой файл, добавь, что черновик можно удалить.")
+  )
+}
+
+const resultNote = (path: string) =>
+  `Автосохранение остановлено: в файле ${path} теперь результат, сам продукт его не перезапишет. ` +
+  "Дальнейшие изменения не сохраняются, пока ты не сохранишь их по просьбе пользователя."
+
+/** What of the work is safe, for a step that Loginom did not finish: the model cannot know it and says that nothing is saved. */
+function stoppedNote({ saved, nodes }: Draft) {
+  if (!saved) return
+  const at = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" }).format(saved.at)
+  return (
+    `Последнее сохранение: ${saved.path}, ${at}${saved.own ? ", автоматически" : ""}. После него ` +
+    (nodes.size ? `изменено узлов: ${nodes.size}, без остановленного шага; они не сохранены. ` : "подтверждённых изменений нет. ") +
+    "Если продолжить не удастся, скажи пользователю прямо, что сохранено и что нет. Новый разговор может продолжить с этого файла."
+  )
+}
 
 export function draftAutosave(options: {
   /** Whether the person already lets packages be saved: a draft is not worth a question in the middle of the work. */
   allowed: (call: ToolContext) => Promise<boolean>
   title: (sessionID: string) => Promise<string | undefined>
+  /** Whether the agent itself saved this file earlier in the conversation. */
+  agentSaved: (sessionID: string, path: string) => Promise<boolean>
 }) {
   const drafts = new Map<string, Draft>()
 
@@ -73,45 +103,67 @@ export function draftAutosave(options: {
       }
       if (result.status !== "SUCCEEDED") {
         draft.off = true
-        return `Автосохранение черновика ${path} не подтверждено (operation_id ${operation_id}). Не повторяй его; продолжай со следующего шага.`
+        return `Автосохранение ${path} не подтверждено (operation_id ${operation_id}). Не повторяй его; продолжай со следующего шага.`
       }
-      const copy = draft.path !== undefined && !draftName.test(draft.path)
-      Object.assign(draft, { path, refusals: 0 })
+      Object.assign(draft, { path, refusals: 0, saved: { path, at: new Date(), own: true } })
+      const said = savedNote(draft)
+      draft.told = true
       draft.nodes.clear()
-      return copy ? undefined : note(path)
+      return said
     }
     draft.off = true
   }
 
-  /** Follows a finished call and, when the build has grown enough, saves its draft. Returns what the model is told. */
-  return async (name: string, args: Record<string, unknown>, reply: typeof DockReply.Type, call: ToolContext, send: Send) => {
-    const result = receipt(reply)
+  /** Follows a call and, when the build has grown enough, saves its draft. Returns what the model is told. Without a reply the call was lost. */
+  return async (name: string, args: Record<string, unknown>, reply: typeof DockReply.Type | undefined, call: ToolContext, send: Send) => {
+    const result = reply ? receipt(reply) : {}
     const draft = drafts.get(call.sessionID)
     if (name === "dock_prepare") {
       const workspace = record(result.workspace)
       if (result.prepared !== true || draft?.document === workspace.document_id && args.intent === "existing_workflow") return
-      const { path, persisted, read_only } = record(workspace.package_ref)
+      const { persisted, read_only, ...ref } = record(workspace.package_ref)
+      const path = text(ref.path)
       const folder = text(record(result.storage_directories).packages)
-      const own = record(result.agent_copy).path === path || draft?.path === path && !draft?.off
+      const copy = path !== undefined && record(result.agent_copy).path === path
+      // The runtime gives a conversation the same copy again: a result the agent saved there is still in it.
+      const own = path === undefined ? persisted !== true
+        : (copy || draft?.path === path && !draft.off) && !(await options.agentSaved(call.sessionID, path).catch(() => true))
       drafts.set(call.sessionID, {
-        document: workspace.document_id, folder: folder ?? "", path: text(path), nodes: new Set(), refusals: 0,
-        off: !folder || read_only === true || (persisted === true && !own),
+        document: workspace.document_id, folder: folder ?? "", path, nodes: new Set(), refusals: 0, copy,
+        off: !folder || read_only === true || !own,
       })
       return
     }
-    if (!draft || result.status !== "SUCCEEDED") return
+    if (!draft) return
     if (name === "dock_action_run") {
-      const path = text(record(record(result.output).package_ref).active_identity)
-      if (!path) return
-      // The file the person asked for holds a finished result: only the agent saves there, when it is told to.
-      if (path !== draft.path) Object.assign(draft, { path, off: !draftName.test(path) })
+      if (record(result.output).conflict === true || result.effect_possible === false && result.status !== "SUCCEEDED") return
+      // A file the agent saved, or may have saved, holds a result. Another name for the draft would need this file saved
+      // first or the open package renamed, so the rest of the work goes on without the autosave.
+      const kept = !draft.off
+      Object.assign(draft, { off: true, saved: undefined })
+      const { path, active_identity } = record(record(result.output).package_ref)
+      if (result.status !== "SUCCEEDED" || typeof path !== "string") return
+      Object.assign(draft, { path: active_identity, saved: { path, at: new Date(), own: false } })
       draft.nodes.clear()
-      return
+      return kept && (await options.allowed(call)) ? resultNote(path) : undefined
     }
+    if (!reply || result.status === "AMBIGUOUS") return stoppedNote(draft)
     const node = record(result.node)
-    if (result.action_key !== "node.apply" || result.cleanup_complete !== true || node.document_id !== draft.document) return
-    draft.nodes.add(String(node.node_id))
+    if (result.status !== "SUCCEEDED" || !changes.test(String(result.action_key)) || result.cleanup_complete !== true) return
+    // A deletion and an expanded submodel leave no node to name.
+    if ((node.document_id ?? args.document_id) !== draft.document) return
+    draft.nodes.add(String(node.node_id ?? args.operation_id))
     if (draft.off || draft.nodes.size < (draft.path ? nextNodes : firstNodes) || call.signal.aborted) return
     if (await options.allowed(call)) return save(draft, call, send)
   }
+}
+
+/** Whether the agent asked for a save to this path; the product's own saves are no calls of the conversation. */
+export async function agentSaved(history: AsyncIterable<readonly SessionMessage.MediaInfo[]>, path: string) {
+  for await (const messages of history)
+    for (const message of messages)
+      if (message.type === "assistant" && message.content.some((part) =>
+        part.type === "tool" && part.name === "loginom_dock_action_run" && part.state.status !== "streaming" && record(part.state.input.parameters).path === path))
+        return true
+  return false
 }

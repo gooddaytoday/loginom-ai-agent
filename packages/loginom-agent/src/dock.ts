@@ -104,6 +104,8 @@ export async function dockTools(input: {
   recordExport: ReturnType<typeof exportReceipts>["record"]
   /** Whether a package is saved without a question in this conversation. */
   savesFreely: (call: ToolContext) => Promise<boolean>
+  /** Whether the agent itself saved this file earlier in the conversation. */
+  agentSaved: (sessionID: string, path: string) => Promise<boolean>
   wrap: (tool: Info) => Info
 }) {
   const plugin = input.plugin
@@ -121,6 +123,7 @@ export async function dockTools(input: {
   const copies = new Map<string, Set<string>>()
   const keepDraft = draftAutosave({
     allowed: input.savesFreely,
+    agentSaved: input.agentSaved,
     title: async (sessionID) => (await plugin.session.get({ sessionID })).title,
   })
   const agree = (sessionID: string, exports: typeof ReadExports.Type) =>
@@ -489,6 +492,8 @@ export async function dockTools(input: {
         approvedReadExports,
         repeatOutside,
       )
+    const follow = (reply?: typeof DockReply.Type) => keepDraft(name, forwarded, reply, call, async (tool, request) =>
+      decodeReply(await lease.call(tool, request, task, signal))).catch(() => undefined)
     const result = await send()
       .catch(async (error) => {
         // The Host refused before dispatch: an earlier run of such a node could have sent its data already.
@@ -498,13 +503,14 @@ export async function dockTools(input: {
       })
       .finally(() => publishing)
       .then(decodeReply)
-      .catch((error) => {
+      .catch(async (error) => {
+        const note = await follow()
         const fields = confirmedUpload?.upload ? { ...editFields, upload: confirmedUpload.upload } : editFields
         throw dockHostFailure(error, lease.generation, fields && {
           toolCallId: call.id,
           operation: { operationId, state: "settled" },
           host: fields,
-        }, name === "dock_prepare" && forwarded.copy_for_edit === true ? operationId : undefined)
+        }, name === "dock_prepare" && forwarded.copy_for_edit === true ? operationId : undefined, note)
       })
     const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
     const { export: candidate, ...host } = fields
@@ -518,8 +524,7 @@ export async function dockTools(input: {
       await rememberSavedPackage(plugin.storage, call.sessionID, packageSource, schemaRef.value.package_schema)
         .catch(() => undefined)
     }
-    const saved = await keepDraft(name, forwarded, result, call, async (tool, request) =>
-      decodeReply(await lease.call(tool, request, task, signal))).catch(() => undefined)
+    const saved = await follow(result)
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       host,
@@ -576,14 +581,19 @@ const cutOff =
   "Если пакет ещё не сохраняли, черновик пропал: начните с intent new_draft и соберите сценарий заново. " +
   "Сохранение не повторяйте, пока не проверите, что уже сохранено. О пропавших несохранённых правках скажите пользователю."
 
+const lost = new Set(["LOGINOM_HOST_CLOSED", "LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_CALL_UNCERTAIN"])
+
 export function dockHostFailure(
   cause: unknown,
   generation?: Lease["generation"],
   feed?: LoginomMetadataInput,
   copyOperationId?: string,
+  /** What of the work is saved, said only when the step may have been lost with the window. */
+  note?: string,
 ) {
   const { error: code, details } = hostFailure(cause)
-  const message = code === "LOGINOM_HOST_CLOSED" ? `${code}: ${cutOff}` : scenarioErrorText(cause)
+  const message = [code === "LOGINOM_HOST_CLOSED" ? `${code}: ${cutOff}` : scenarioErrorText(cause), lost.has(code) && note]
+    .filter(Boolean).join("\n\n")
   const operationRef = details && "operationRef" in details ? details.operationRef : undefined
   const metadata = {
     ...(generation === undefined ? {} : { generation }),

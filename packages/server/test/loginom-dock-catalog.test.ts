@@ -3014,6 +3014,41 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
   )
 
   it.live(
+    "an agent copy that holds a result saved earlier in the conversation is not written over when it is opened again",
+    () =>
+      Effect.gen(function* () {
+        const copy = "/user/Отчёт — правка агента.lgp"
+        const host = scriptedHost({
+          prepared: true,
+          catalog: () => ["dock_prepare", "dock_node_apply", "dock_action_run"].map((name) => tool(name, {})),
+          call: ({ name, args }) => {
+            const { operation_id, intent } = args as { operation_id: string; intent?: string }
+            const opened = intent === "open_package"
+            const body = name === "dock_prepare"
+              ? { prepared: true, workspace: { document_id: opened ? "copy" : "draft", package_ref: { path: opened ? copy : null, persisted: opened } }, storage_directories: { packages: "/user" }, ...(opened && { agent_copy: { path: copy } }) }
+              : { operation_id, status: "SUCCEEDED", cleanup_complete: true, effect_possible: true, ...(name === "dock_action_run"
+                  ? { action_key: "package.save_checkpoint", output: { package_ref: { path: copy, active_identity: copy } } }
+                  : { action_key: "node.apply", node: { document_id: "copy", node_id: operation_id } }) }
+            return { content: [{ type: "text", text: JSON.stringify(body) }] }
+          },
+        })
+        const test = yield* boot(host, undefined, { permissions: settingRules("save", "allow") })
+        const id = yield* test.create("Правка отчёта", true)
+        const open = (operation_id: string) => ({ tool: "loginom_dock_prepare", input: { intent: "open_package", package_path: "/user/Отчёт.lgp", copy_for_edit: true, operation_id } })
+        const nodes = (prefix: string) => [1, 2, 3, 4, 5, 6].map((n) => ({
+          tool: "loginom_dock_node_apply", input: { operation_id: prefix + n, target: { kind: "new", type: "transform.calculator", label: prefix + n } },
+        }))
+        const result = { tool: save.tool, input: { action_key: "package.save_checkpoint", operation_id: "result", parameters: { path: copy, conflict_policy: "replace" } } }
+        // The draft in between makes the product forget the copy, as a restart does.
+        const draft = { tool: "loginom_dock_prepare", input: { intent: "new_draft", operation_id: "draft" } }
+        yield* test.wizard(id, script(open("first"), ...nodes("a"), result, draft, open("again"), ...nodes("b"), { text: "end" }))
+        const saves = host.requests("call").filter(({ name }) => name === "dock_action_run").map(({ args }) => (args as { operation_id: string }).operation_id)
+        expect(saves).toEqual([expect.stringMatching(/^autosave:/), "result"])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a local upload approval covers later uploads only in its conversation (В-75)",
     () =>
       Effect.gen(function* () {

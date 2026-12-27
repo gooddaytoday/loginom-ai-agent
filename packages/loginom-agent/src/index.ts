@@ -48,6 +48,7 @@ import { dashboardTools } from "./dashboard-tools"
 import { dataCommandMetadata, dataCommandText, readsDataFile } from "./data-commands"
 import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
+import { agentSaved } from "./draft-autosave"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts, userDownloadsFolder } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { blockChains, blockRefusal } from "./block-steps"
@@ -953,6 +954,7 @@ export default (
       recordExport: receipts.record,
       savesFreely: async (call) =>
         !(await rules({ sessionID: call.sessionID, agent: call.agent, messageID: call.messageID, id: call.id }, "loginom_dock_action_run", ["*"], unasked)),
+      agentSaved: (sessionID, path) => agentSaved(storedAssistants(Session.ID.make(sessionID)), path),
       wrap: repeats.wrap,
     })
 
