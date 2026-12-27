@@ -75,8 +75,8 @@ const windowWords=snapshot=>(snapshot?.windows??[]).filter(w=>w.status==='observ
 const wizardConfirmationOwner=(...args)=>wizardCloseDialogOwner(...args)||wizardDeactivationDialogOwner(...args);
 
 export class NodeReadinessTimeout extends Error {
-  constructor(condition) {
-    super('Node procedure readiness timeout: '+condition+'; no mutation was authorized');
+  constructor(condition,unread='') {
+    super('Node procedure readiness timeout: '+condition+'; no mutation was authorized'+(unread&&'; could not read '+unread));
     this.name='NodeReadinessTimeout';this.condition=condition;
   }
 }
@@ -1333,7 +1333,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           elapsed_ms:observationNow()-started,effect_possible:false});
         lastUnjournaledPollSample = undefined;
         if(timedOut?.condition!==condition||timedOut.effect_possible!==false)throw Error('Observation timeout was not durably acknowledged');
-        throw new NodeReadinessTimeout(condition);
+        // The page may be there and refused by its reader: the last sample says why.
+        throw new NodeReadinessTimeout(condition,Object.entries(result?.output??{}).filter(([key,value])=>key.startsWith('node_')
+          &&value?.verified===false&&typeof value.reason==='string').map(([key,value])=>key+' ('+value.reason.slice(0,120)+')').join(', '));
       }
       const persisted = await acknowledge('node_observation_completed', { step, internal_operation_id: id,
         ...pollAttemptDetails(),

@@ -387,6 +387,14 @@ test('readiness timeout names the missing result and invalidates old refs', asyn
   assert.ok(!f.events.includes('mutated'));
 });
 
+test('readiness timeout names the settings page that Loginom shows and the runtime could not read', async () => {
+  const wrong = fixture(); wrong.state.node_grouping = { verified: false, reason: 'grouping_order' };
+  await assert.rejects(wrong.channel.observe({ condition: 'grouping configuration', ready: () => false }),
+    /readiness timeout: grouping configuration; no mutation was authorized; could not read node_grouping \(grouping_order\)$/);
+  const read = fixture(); read.state.node_grouping = { verified: true, keys: [] };
+  await assert.rejects(read.channel.observe({ condition: 'grouping configuration', ready: () => false }), /no mutation was authorized$/);
+});
+
 test('an observation ending mid-read reports readiness timeout, not a clipped transport timeout', async () => {
   let time = 1;
   const f = fixture({ now: () => time, monotonicNow: () => time, wait: async ms => { time += ms; },
