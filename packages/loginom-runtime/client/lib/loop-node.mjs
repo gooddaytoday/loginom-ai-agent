@@ -5,8 +5,7 @@ import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {loopParametersSchema,validateLoopParameters} from './loop-parameters.mjs';
 import {makeLoopSourceCode} from './loop-procedure.mjs';
 import {loopConfigurationReadback} from './loop-readback.mjs';
-import {makeSupernodeConfigureCode} from './supernode-procedure.mjs';
-import {alignReadSchema} from './node-read-contract.mjs';
+import {makeSupernodeConfigureCode,readObservedOutputs} from './supernode-procedure.mjs';
 
 const verified=v=>({verified:true,cleanup_complete:true,effect_possible:false,...v});
 export function createLoopNodeSupport(config){
@@ -25,12 +24,7 @@ export function createLoopNodeSupport(config){
    if(JSON.stringify(graph.actual_ports)!==JSON.stringify(after.actual_ports))throw Error('Loop ports changed during saved readback');
    return {...after,derived_component:vendor.derived_component,...(vendor.saved_configuration?{saved_configuration:vendor.saved_configuration}:{})};
   },
-  readOutputs:async(channel,read,ctx)=>{
-   const ports=[];
-   for(const port of read.ports){const {output}=await channel.readOutputPort({port,execution:ctx.portExecution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
-    output.schema=alignReadSchema(output.schema,null);ports.push(output);}
-   return verified({effect_possible:true,status:ports.every(p=>p.sample_complete)?'complete':'partial',execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports});
-  },
+  readOutputs:readObservedOutputs,
  });
  return {...support,nodeApplyDriverFactory:options=>({...support.nodeApplyDriverFactory(options),verifySource:async(_p,ctx)=>{
   const r=options.operation.parameters;

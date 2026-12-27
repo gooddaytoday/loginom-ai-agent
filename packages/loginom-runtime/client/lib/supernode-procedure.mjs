@@ -1,6 +1,7 @@
 import {validatePreparedNodeContext,readPreparedNodeContext} from './node-context.mjs';
 import {openPreparedOutputPort} from './node-port-open.mjs';
 import {readSupernodeContext,readSupernodeBrowser,readSupernodeVariablesBrowser} from './supernode-context.mjs';
+import {alignReadSchema} from './node-read-contract.mjs';
 
 export function makeSupernodeConfigureCode(binding,options){
  validatePreparedNodeContext(binding);
@@ -88,6 +89,16 @@ export async function configureSupernode(channel,parameters,{request}){
    return {verb:'wizard_step',ref:next[0].ref,expected_stage:'done'};}});
  const done=await channel.observe({condition:'Supernode boundary accepted by Loginom',ready:s=>s.wizard?.stage==='done'});
  return {...changed,validation:{status:'accepted_by_loginom_next',node_context:done.prepared_node_context}};
+}
+
+// Neither the submodel nor the loop wizard shows the columns behind an output port, so there is no configured mapping to compare
+// a read with: the columns are what the port of this very run shows.
+export async function readObservedOutputs(channel,read,ctx){
+ const ports=[];
+ for(const port of read.ports){const {output}=await channel.readOutputPort({port,execution:ctx.portExecution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
+  output.schema=alignReadSchema(output.schema,null);ports.push(output);}
+ return {verified:true,cleanup_complete:true,effect_possible:true,status:ports.every(p=>p.sample_complete)?'complete':'partial',
+  execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,ports};
 }
 
 export async function configureSupernodeVariablesBrowser(page,t,readNode,openPort,readVariables){
