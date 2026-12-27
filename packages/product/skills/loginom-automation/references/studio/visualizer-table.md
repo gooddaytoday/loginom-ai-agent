@@ -1,6 +1,6 @@
 # Table data in Studio
 
-Use `dock_visualizer_table` on an active tabular output in the prepared writable Studio 7.4.2 scenario. Supply a new `operation_id`, the prepared `document_id` and `workflow_id`, the exact `node_id` and the graph port suffix such as `Output_Data-0`.
+Use `dock_visualizer_table` on an active tabular output in the prepared writable Studio 7.4.2 scenario. Supply a new `operation_id`, the prepared `document_id` and `workflow_id`, the exact `node_id` and `output_port` (graph port suffix such as `Output_Data-0`).
 
 - `view_guid` selects an existing Table on that port. With no ID, a single Table is selected. If several exist, pass the desired ID.
 - `create_if_missing` defaults to false for `read` and true for `sort`, `filter` and `search`. `unique_values` requires an existing card. An explicit unknown ID never creates a card.

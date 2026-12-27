@@ -23,6 +23,7 @@ export function canvasOperation({name, description, actions, inputs = {}, output
     },
     enabled:({userProfile}) => Boolean(userProfile),
     connectionGuard:'in-receipt',
+    mutates_package:Boolean(writable),
     prepare(request, context) {
       prepare?.(request);
       return prepareStudioScenario(request, context, {writable, extraTask:{key, writable}});

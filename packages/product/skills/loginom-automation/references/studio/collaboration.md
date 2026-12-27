@@ -36,7 +36,7 @@
 ## Открыть полученную ссылку
 
 В подготовленном сеансе вызови `loginom_dock_package_open_url` с полным
-URL пользователя и новым `operation_id`.
+URL пользователя в `url` и новым `operation_id`.
 Если сеанс ещё не подготовлен, сначала вызови
 `loginom_dock_prepare({intent: "new_draft"})`, затем
 `loginom_dock_package_open_url` с полным URL пользователя и новым

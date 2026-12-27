@@ -32,6 +32,7 @@ export const scenarioVariableReadOp={
  action:{action_key:actionKey,revision:'1',capability:actionKey,timeout_ms:30_000,output_schema:output},
  enabled:({userProfile})=>userProfile,
  connectionGuard:'in-receipt',
+ mutates_package:false,
  prepare(request,{studioWorkspace}){
   const {metadata,loginomUrl}=studioWorkspace,source=metadata.workspacePreparation,state=source?.state;
   const workflowRef=state?.workflow_ref;

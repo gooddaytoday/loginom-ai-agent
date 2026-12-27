@@ -55,6 +55,7 @@ export const visualizerTableWizardPreviewOp = {
   },
   enabled: ({userProfile}) => Boolean(userProfile),
   connectionGuard: 'in-receipt',
+  mutates_package: false,
   uncertainCode: uncertain,
   inspectInstruction: 'Inspect the original wizard preview operation before repeating any change.',
   prepare(request, context) {

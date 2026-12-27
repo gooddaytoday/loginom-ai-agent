@@ -19,14 +19,15 @@ The receipt confirms the return with `output.returned_to_scenario: true`.
   `row_offset`, up to six columns and up to eight rows. Cell text is limited
   to 96 characters. An empty table has one empty page. An out-of-range page
   returns `VISUALIZER_PAGE_OUT_OF_RANGE`.
-  For a newly added card, the code appears in `output.table_error.code` and the
-  phase is `card_created`. Use `sort: {"column":"Value","direction":"desc"}`
+  For a newly added card, `status` is `FAILED`, `error.code` and
+  `output.table_error.code` carry the code, and `phase` is `card_created`. Use
+  `sort: {"column":"Value","direction":"desc"}`
   or `"asc"` to apply a single-column sort in the Table and read the resulting
   row order. Prefer the actual column name. A unique displayed label also
   works. A sort can replace the existing sort in that card.
-  If Dock adds the Table and then finds the sort column unavailable, the
-  `card_created` phase confirms creation only. `output.sort_error.code` is
-  `VISUALIZER_COLUMN_UNAVAILABLE`. Retry with a new `operation_id`, the
+  If Dock adds the Table and then finds the sort column unavailable, `status` is
+  `FAILED`, `phase` is `card_created`, and `error.code`/`output.sort_error.code`
+  are `VISUALIZER_COLUMN_UNAVAILABLE`. Retry with a new `operation_id`, the
   returned `view_guid` and a corrected `sort.column`.
 - **Statistics:** Returns the row count and up to twelve fields from StatView.
   The native indicators include min, max, mean, null count and unique count.
@@ -36,10 +37,9 @@ The receipt confirms the return with `output.returned_to_scenario: true`.
   count, filled fields, complete records, usable columns and RPV in the format
   shown by Studio.
   If the summary is unavailable and Dock verifies the return to the scenario,
-  it reports `VISUALIZER_QUALITY_UNAVAILABLE`. For a newly added card, the
-  `card_created` phase confirms creation and `output.quality_error` reports
-  the calculation failure. Use the same card with a new `operation_id` to
-  retry the calculation.
+  it reports `VISUALIZER_QUALITY_UNAVAILABLE`. For a newly added card, `status`
+  is `FAILED`, `phase` is `card_created`, and `error`/`output.quality_error`
+  report the failure. Retry on the same card with a new `operation_id`.
 
 Use an already active node and output. Dock stops if the node is running or
 the node or output is inactive. Studio hides variable outputs in visualizers.

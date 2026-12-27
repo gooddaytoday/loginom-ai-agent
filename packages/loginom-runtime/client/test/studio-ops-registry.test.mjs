@@ -155,6 +155,145 @@ test('the local catalog exposes a unique module operation in the user profile wi
   assert.equal(findStudioOp('browser_run_code_unsafe'),null);
 });
 
+test('all registered STUDIO_OPS explicitly declare a valid connectionGuard contract', () => {
+  const allowed = new Set(['in-receipt', 'storage-identity']);
+  for (const entry of STUDIO_OPS) {
+    assert.ok(allowed.has(entry.connectionGuard), `${entry.tool.name}: unexpected connectionGuard=${String(entry.connectionGuard)}`);
+    if (entry.tool.name === 'dock_storage_copy') {
+      assert.equal(entry.connectionGuard, 'storage-identity', entry.tool.name);
+    } else {
+      assert.equal(entry.connectionGuard, 'in-receipt', entry.tool.name);
+    }
+  }
+});
+
+test('mutates_package accurately separates read-only and writable Studio operations', () => {
+  for (const name of ['view', 'viewport', 'palette', 'commands', 'inspector', 'port_label', 'quick_access']) {
+    assert.equal(findStudioOp(`dock_canvas_nodes_${name}`).mutates_package, false, name);
+  }
+  for (const name of ['clipboard', 'delete_selection', 'label_edit', 'label', 'layout', 'link_label', 'setup']) {
+    assert.equal(findStudioOp(`dock_canvas_nodes_${name}`).mutates_package, true, name);
+  }
+  for (const toolName of [
+    'dock_package_variable_list',
+    'dock_scenario_variable_read',
+    'dock_connection_selection',
+    'dock_visualizer_table_wizard_preview',
+    'dock_storage_copy',
+  ]) {
+    assert.equal(findStudioOp(toolName).mutates_package, false, toolName);
+  }
+  assert.equal(findStudioOp('dock_visualizer_regression_report').mutates_package, true);
+  for (const mode of ['create', 'update', 'delete']) {
+    assert.notEqual(findStudioOp(`dock_package_variable_${mode}`).mutates_package, false, mode);
+  }
+});
+
+test('dock_canvas_nodes_view does not mark a saved package dirty on bridge shutdown', async t => {
+  const path = '/test/packages/canvas.lgp';
+  const ui = modulePage({depth: 2});
+  const {metadata, origin} = ui;
+  const {state} = metadata.workspacePreparation;
+  Object.assign(state.package_ref, {path, read_only: false});
+  metadata.workspacePreparation.attempted = true;
+  Object.assign(metadata, {
+    client: 'test',
+    clientRevision: 'd'.repeat(64),
+    skillRevision: 'a'.repeat(64),
+    targetIdentity: state.target,
+    storageBinding: {
+      document_id: state.document_id,
+      loginom_account: state.loginom_account,
+      directories: {packages: '/test/packages', inputs: '/test/inputs', exports: '/test/exports'},
+    },
+  });
+  const directory = await mkdtemp(join(tmpdir(), 'studio-canvas-view-cleanup-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const resources = await createBundledSkillFixture(t);
+  const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json', import.meta.url), 'utf8'));
+  const browser = new Server({name: 'canvas-view-fixture', version: '1'}, {capabilities: {tools: {}}});
+  browser.setRequestHandler(ListToolsRequestSchema, async () => ({tools: [
+    {name: 'browser_run_code_unsafe', inputSchema: {type: 'object'}},
+  ]}));
+  let discardPolicy;
+  browser.setRequestHandler(CallToolRequestSchema, async ({params}) => {
+    const {code} = params.arguments;
+    let value;
+    if (code.includes('function closeOwnedPackage')) {
+      const options = JSON.parse(code.match(/\)\(page,(\{[^\n]+\}),\d+\)$/)[1]);
+      discardPolicy = options.cliDiscard;
+      value = {
+        version: 1, session_id: options.sessionId, document_id: options.documentId,
+        account: options.account, package_path: options.packagePath, status: 'BLOCKED', reason: 'UNSAVED_CHANGES',
+        package_closed: false, logged_out: false, unsaved_changes_discarded: false,
+        unsaved_mutations_discarded: false, packages_before: 1, packages_after: 1,
+      };
+    } else if (code.includes('"operation_id":"own-save"')) {
+      const preparing = code.includes('"mode":"prepare"');
+      value = {
+        action_key: 'package.save_checkpoint', action_revision: '2', operation_id: 'own-save',
+        status: preparing ? 'NOT_APPLIED' : 'SUCCEEDED', phase: preparing ? 'prepared' : 'verified',
+        effect_possible: !preparing, cleanup_complete: true, error: null, trace: [],
+        ...(preparing ? {checkpoint: {workflow_ref: state.workflow_ref}, output: {}} : {output: {
+          package_ref: {kind: 'package', path, active_identity: path}, reopened: false,
+          workflow_preserved: true, save_completed: true, persisted_content_verified: false,
+        }}),
+      };
+    } else if (code.includes('"key":"canvas.nodes.view"')) {
+      value = {
+        action_key: 'canvas.nodes.view', action_revision: '1', operation_id: 'view-toggle',
+        status: 'SUCCEEDED', phase: 'verified', effect_possible: true, cleanup_complete: true,
+        error: null, trace: [],
+        output: {
+          document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id,
+          view: 'table', read_only: false,
+          commands: Object.fromEntries(findStudioOp('dock_canvas_nodes_view').action.output_schema.properties.commands.required.map(key => [key, 'available'])),
+          selected_node_ids: [],
+          inspector: 'closed', selection_known: true, node_revealed: false, package_saved: false,
+        },
+      };
+    } else {
+      value = await runInNewContext(code)(ui.page);
+    }
+    return {content: [{type: 'text', text: JSON.stringify(value)}]};
+  });
+  const [browserTransport, browserServer] = InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'canvas-view-agent', version: '1'});
+  let bridge;
+  try {
+    await browser.connect(browserServer);
+    bridge = await createBridge({
+      mode: 'executor-replay', resultProfile: 'user-v1', bundledCatalog: true,
+      loginomUrl: origin + '/app/', stateDir: directory, resources: resources.resources,
+      closeSavedPackageOnShutdown: true,
+      actionManifestUri: release.actionManifestUri, actionManifestSha256: release.actionManifestSha256,
+    }, {
+      directory, metadata, artifactStore: await createArtifactStore({directory: join(directory, 'input')}),
+      save: async () => {},
+    }, {browserTransport});
+    const [agentTransport, bridgeTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(agentTransport), bridge.server.connect(bridgeTransport)]);
+    const save = await client.callTool({name: 'dock_action_run', arguments: {
+      operation_id: 'own-save', action_key: 'package.save_checkpoint',
+      parameters: {path, conflict_policy: 'replace'},
+    }});
+    assert.equal(JSON.parse(save.content[0].text).status, 'SUCCEEDED', JSON.stringify(save));
+    const view = await client.callTool({name: 'dock_canvas_nodes_view', arguments: {
+      operation_id: 'view-toggle', document_id: state.document_id,
+      workflow_id: state.workflow_ref.workflow_id, action: 'table',
+    }});
+    assert.equal(view.structuredContent?.status, 'SUCCEEDED', JSON.stringify(view));
+    assert.equal(bridge.hasUnsettledWork(), false);
+    const {package_cleanup: cleanup} = await bridge.close();
+    assert.equal(cleanup.save_operation_id, 'own-save');
+    assert.equal(discardPolicy, 'require_clean');
+  } finally {
+    await client.close();
+    await bridge?.close();
+    await browser.close();
+  }
+});
+
 test('the user catalog registers the Share URL operation within the tool budgets',()=>{
   const share=findStudioOp('dock_package_open_url');
   assert.equal(share.action.action_key,'package.open_url');

@@ -11,6 +11,7 @@ const rowSchema = studioObjectSchema({
 
 export const packageVariablesListOp = {
   ...packageVariableOp,
+  mutates_package:false,
   tool:{
     name:'dock_package_variable_list',
     description:'Read definition properties and native command availability in the prepared writable package. An optional filter matches a substring of the display label ignoring case. Returns the order and NULL state without variable values.',
