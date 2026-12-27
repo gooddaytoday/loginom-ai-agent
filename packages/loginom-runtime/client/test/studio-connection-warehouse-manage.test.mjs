@@ -63,6 +63,7 @@ function warehouseFixture(options) {
     links.push(edge);
     return edge;
   }
+  const browserErrors = [];
   page.evaluateHandle = async expression => {
     const dispatch = runInNewContext(expression, f.globals);
     return {
@@ -70,6 +71,7 @@ function warehouseFixture(options) {
         try {
           return structuredClone(await fn(dispatch, structuredClone(arg)));
         } catch (error) {
+          browserErrors.push(error.message);
           throw new Error('jsHandle.evaluate: ' + String(error), {cause: error});
         }
       },
@@ -95,7 +97,7 @@ function warehouseFixture(options) {
       op.cleanup?.(operation);
     }
   }
-  return {...f, module, root, canvas, drawings, nodes, links, graph, addNode, link, run};
+  return {...f, module, root, canvas, drawings, nodes, links, graph, addNode, link, run, browserErrors};
 }
 
 test('inspects DW links and orphaned links by native ports without disclosing canvas labels', async () => {
@@ -131,6 +133,7 @@ function addOffscreenMessageBox(f) {
 
 function consumerWizard(f, target, {
   kind = 'import', state = 'configured', activate, onSubmit, addTuneMask, onCloseConfirm, numberedCloseConfirm,
+  onCloseFrame, objectTreeView,
 } = {}) {
   const {addElement, controller, globals, workflow, page, graph} = f;
   const wizardTid = prefix + ';WizrdMCF';
@@ -177,7 +180,9 @@ function consumerWizard(f, target, {
     objectStep.style.display = first ? 'none' : 'block';
     importStep.style.display = 'none';
     const inside = wizardTid + ';DWObjectWizard;';
-    const treeEl = addElement(objectStep, 'div', {tid: inside + 'trpObjectsTree', ext: {}});
+    const treeEl = addElement(objectStep, 'div', {
+      tid: inside + 'trpObjectsTree', ext: {getView: objectTreeView},
+    });
     const field = addElement(objectStep, 'div', {tid: inside + 'edtConnection',
       ext: {getValue: () => ({none: 'Нет подключения', error: 'Ошибка'})[state] ?? 'database.example.invalid:demo'}});
     assert.ok(field);
@@ -251,10 +256,21 @@ function consumerWizard(f, target, {
       clicks.set(yesButton, () => {
         actions.push('confirm-close');
         for (const el of [mask, dialog, wizard]) el.remove();
-        controller.Node.data.node = workflow;
-        controller.FController = canvasController;
-        if (numberedCloseConfirm) f.root.classList.remove('bg-mask-message');
-        f.root.style.display = 'block';
+        const restoreCanvas = () => {
+          controller.Node.data.node = workflow;
+          controller.FController = canvasController;
+          if (numberedCloseConfirm) f.root.classList.remove('bg-mask-message');
+          f.root.style.display = 'block';
+        };
+        if (onCloseFrame) {
+          onCloseFrame({tree, canvasController});
+          page.waitForTimeout = async () => {
+            actions.push('restore-canvas');
+            restoreCanvas();
+          };
+        } else {
+          restoreCanvas();
+        }
       });
     });
   });
@@ -316,6 +332,69 @@ test('closes the consumer wizard through msgbox-1 with a graph backdrop and an o
   const result = await f.run('inspect_consumer', {target_node_id: 'dw-import'});
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(actions, ['close', 'confirm-close']);
+});
+
+test('waits for the canvas after an owned wizard close frame', async t => {
+  for (const [name, closeFrame] of [
+    ['wizard node with no controller', controller => { controller.FController = null; }],
+    ['wizard node with the canvas controller', (controller, {canvasController}) => {
+      controller.FController = canvasController;
+    }],
+    ['target node with no controller', (controller, {tree}) => {
+      controller.Node.data.node = tree;
+      controller.FController = null;
+    }],
+  ]) {
+    await t.test(name, async () => {
+      const f = warehouseFixture();
+      const actions = consumerWizard(f, f.addNode('dw-import'), {
+        onCloseFrame: frame => closeFrame(f.controller, frame),
+      });
+      const result = await f.run('inspect_consumer', {target_node_id: 'dw-import'});
+      assert.deepEqual([result.status, result.cleanup_complete, f.browserErrors], ['SUCCEEDED', true, []]);
+      assert.deepEqual(actions, ['close', 'confirm-close', 'restore-canvas']);
+    });
+  }
+});
+
+test('fails closed immediately on a foreign node or controller after wizard close', async t => {
+  for (const [name, closeFrame] of [
+    ['foreign active node', (controller, {tree}) => {
+      controller.Node.data.node = {...tree, FGuid: 'other-node'};
+      controller.FController = null;
+    }],
+    ['foreign wizard node with no controller', controller => {
+      controller.Node.data.node.ParentNode.FGuid = 'other-node';
+      controller.FController = null;
+    }],
+    ['foreign wizard controller', controller => {
+      controller.FController = {...controller.FController, FModelNode: {}};
+    }],
+  ]) {
+    await t.test(name, async () => {
+      const f = warehouseFixture();
+      const actions = consumerWizard(f, f.addNode('dw-import'), {
+        onCloseFrame: frame => closeFrame(f.controller, frame),
+      });
+      const result = await f.run('inspect_consumer', {target_node_id: 'dw-import'});
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.cleanup_complete, false);
+      assert.deepEqual(f.browserErrors, ['Unowned warehouse wizard']);
+      assert.deepEqual(actions, ['close', 'confirm-close']);
+    });
+  }
+});
+
+test('closes the consumer wizard after reading the object tree throws', async () => {
+  const f = warehouseFixture();
+  const actions = consumerWizard(f, f.addNode('dw-import'), {
+    objectTreeView() { throw new Error('Object tree unavailable'); },
+  });
+  const result = await f.run('inspect_consumer', {target_node_id: 'dw-import'});
+  assert.deepEqual([result.status, result.cleanup_complete], ['NOT_APPLIED', true]);
+  assert.equal(result.error.code, 'WAREHOUSE_MANAGE_UNCONFIRMED');
+  assert.deepEqual(f.browserErrors, ['Object tree unavailable']);
   assert.deepEqual(actions, ['close', 'confirm-close']);
 });
 

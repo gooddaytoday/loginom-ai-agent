@@ -519,11 +519,16 @@ export function bindWarehouse(task, runtime, guid) {
       return point;
     }
 
-    const wizard = current.model?.FView?.el?.dom, owner = current.active?.ParentNode;
+    if (setupArmed && current.active?.FGuid === task.parameters.target_node_id
+        && current.active.ParentNode === workflow) return null;
+    const owner = current.active?.ParentNode;
     ui.need(setupArmed && current.active instanceof app.WizardTreeNode && owner?.ParentNode === workflow
-      && owner.FGuid === task.parameters.target_node_id && owner.FModelNode
-      && owner.FModelNode === current.model.FModelNode, 'Unowned warehouse wizard');
-    if (!wizard || exact(wizardTid) !== wizard) return null;
+      && owner.FGuid === task.parameters.target_node_id && owner.FModelNode, 'Unowned warehouse wizard');
+    const rendered = exact(wizardTid);
+    if (!rendered && (current.model == null || current.model === model)) return null;
+    ui.need(owner.FModelNode === current.model?.FModelNode, 'Unowned warehouse wizard');
+    const wizard = current.model?.FView?.el?.dom;
+    if (!wizard || rendered !== wizard) return null;
     if (command === 'wizard') return true;
     const tuneStep = exact(wizardTid + ';TuneDataSourceInputPortWizard', wizard);
     if (command === 'closeConfirm') {
@@ -591,7 +596,8 @@ export function bindWarehouse(task, runtime, guid) {
       }));
       return {saved, source};
     }
-    if (!objectStep) return null;
+    if (!objectStep
+        || !['consumerState', 'activationResult', 'connect', 'expandGroup', 'object', 'objects'].includes(command)) return null;
     const connection = exact(objectTid + ';edtConnection', objectStep);
     const button = exact(objectTid + ';btnConnect', objectStep);
     const tree = exact(treeTid, objectStep);
