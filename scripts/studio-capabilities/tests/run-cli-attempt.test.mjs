@@ -186,6 +186,11 @@ test("strict env allowlist strips MULTICA and unrelated secrets while keeping al
       httpProxy: process.env.HTTP_PROXY,
       noProxy: process.env.NO_PROXY,
       studioConfig: process.env.STUDIO_CONFIG,
+      xsdPaths: [
+        process.env.STUDIO_XSD_PATH,
+        process.env.STUDIO_XSD_SECOND_PATH,
+        process.env.STUDIO_XSD_THIRD_PATH,
+      ],
       browser: process.env.LOGINOM_DOCK_TEST_BROWSER,
       pure: process.env.LOGINOM_AI_AGENT_PURE,
     }))
@@ -198,6 +203,9 @@ test("strict env allowlist strips MULTICA and unrelated secrets while keeping al
       HTTP_PROXY: "http://127.0.0.1:2080",
       NO_PROXY: "localhost,127.0.0.1",
       STUDIO_CONFIG: studioConfig,
+      STUDIO_XSD_PATH: "/qa-r7/first.xsd",
+      STUDIO_XSD_SECOND_PATH: "/qa-r7/second.xsd",
+      STUDIO_XSD_THIRD_PATH: "/qa-r7/third.xsd",
       LOGINOM_DOCK_TEST_BROWSER: "/opt/browser/chrome",
       LOGINOM_AI_AGENT_PURE: "1",
       MULTICA_CLI_PATH: "/opt/multica/bin/multica",
@@ -230,6 +238,7 @@ test("strict env allowlist strips MULTICA and unrelated secrets while keeping al
   assert.equal(data.httpProxy, "http://127.0.0.1:2080")
   assert.equal(data.noProxy, "localhost,127.0.0.1")
   assert.equal(data.studioConfig, studioConfig)
+  assert.deepEqual(data.xsdPaths, ["/qa-r7/first.xsd", "/qa-r7/second.xsd", "/qa-r7/third.xsd"])
   assert.equal(data.browser, "/opt/browser/chrome")
   assert.equal(data.pure, "1")
 })

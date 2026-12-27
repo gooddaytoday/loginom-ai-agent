@@ -36,6 +36,9 @@ class RunCliAttemptHygieneTest(unittest.TestCase):
                 "HOME": str(fake_home),
                 "NO_PROXY": "localhost,127.0.0.1",
                 "STUDIO_CONFIG": str(studio_cfg),
+                "STUDIO_XSD_PATH": "/qa-r7/first.xsd",
+                "STUDIO_XSD_SECOND_PATH": "/qa-r7/second.xsd",
+                "STUDIO_XSD_THIRD_PATH": "/qa-r7/third.xsd",
                 "QA_SHELL_ENV_PRESERVED": "ok",
                 "MULTICA_CLI_PATH": "/opt/multica/bin/multica",
                 "MULTICA_ISSUE_ID": "LAB-8116",
@@ -57,6 +60,9 @@ class RunCliAttemptHygieneTest(unittest.TestCase):
             self.assertIn("QA_SHELL_ENV_PRESERVED", keys)
             self.assertIn("NO_PROXY", keys)
             self.assertIn("STUDIO_CONFIG", keys)
+            self.assertIn("STUDIO_XSD_PATH", keys)
+            self.assertIn("STUDIO_XSD_SECOND_PATH", keys)
+            self.assertIn("STUDIO_XSD_THIRD_PATH", keys)
             self.assertNotIn("SECRET_OTHER", keys)
             self.assertFalse(any(k.upper().startswith("MULTICA_") for k in keys), keys)
 
