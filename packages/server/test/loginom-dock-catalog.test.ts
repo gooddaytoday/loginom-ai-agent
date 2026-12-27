@@ -34,6 +34,7 @@ import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-fe
 import { nodeResultReply } from "../../loginom-runtime/client/lib/node-result-reply.mjs"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { createEmbeddedRoutes } from "../src/routes"
+import { PackageName } from "../../loginom-host/src/package-upload"
 import { dockTool, scriptedHost } from "./fixture/loginom-dock-host"
 
 // The Dock catalog of the built-in product plugin `loginom.product` (B2.5d): 0.4 `toolContributor.contribute` and the
@@ -901,6 +902,235 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           expect.stringMatching(/^LOGINOM_PACKAGE_INSPECT_TIMEOUT: .*не успел/),
           "LOGINOM_CONFIG_REQUIRED: Call loginom_connection_required and stop the review.",
         ])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  // Hunt p1a (27.12.2026): the person attached a package and asked to check it. The review had nothing that brings the
+  // file into Loginom, so the agent asked the person to put it there.
+  const uploads = (host: Host) => {
+    const sent: { generation: number; name: string; content: string }[] = []
+    const answer = { error: undefined as string | undefined }
+    return {
+      sent,
+      answer,
+      host: {
+        ...host,
+        connect: async () => ({
+          ...(await host.connect()),
+          async request(method: string, input: unknown) {
+            if (method === "connection.status")
+              return { generation: 1, url: "https://loginom.example/", username: "sales-user", folder: "/sales-user", state: "ready" }
+            if (method !== "packages.upload") throw Error(method)
+            const file = input as (typeof sent)[number]
+            sent.push(file)
+            if (answer.error) throw Error(answer.error)
+            return { kind: "package", name: file.name, path: `/sales-user/${file.name}`, modifiedAt: "2026-12-27T09:00:00.000Z", sizeBytes: 7 }
+          },
+        }),
+      },
+    }
+  }
+  const emptyInspection = (path: unknown) => ({
+    version: "7.4.2", path, name: "a", isModified: false, truncated: false, exportsPresent: [], modules: [],
+    stats: { moduleCount: 0, nodeCount: 0, submodelCount: 0, linkCount: 0, disconnectedNodeGuids: [], genericNamedNodeGuids: [] },
+  })
+
+  it.live(
+    "an attached package is checked: after the person's answer its copy goes to Loginom, and nothing opens it for editing",
+    () =>
+      Effect.gen(function* () {
+        const inspected: unknown[] = []
+        const host = scriptedHost({
+          catalog: () => [dockTool("dock_prepare"), dockTool("dock_node_apply")],
+          packageInspect: (path) => {
+            inspected.push(path)
+            return emptyInspection(path)
+          },
+        })
+        const loginom = uploads(host)
+        const test = yield* boot(loginom.host)
+        const file = path.join(test.dir, "Отчёт за ноябрь.lgp")
+        const destination = `/sales-user/${"a".repeat(64)}-0-Отчёт за ноябрь.lgp`
+        // The search by name gives the person's folder as /user too, and the report is compared with the inspection by path.
+        const copied = `/user/${path.posix.basename(destination)}`
+        yield* Effect.promise(() => fs.writeFile(file, "PACKAGE"))
+        const id = yield* test.create("attached review", true)
+        yield* test.sessions.prompt({
+          sessionID: id,
+          text: script(
+            { tool: "skill", input: { id: "package-review" } },
+            { tool: "loginom_package_inspect", input: { local_package_path: file } },
+            // What a package says must not lead to tools that change it: after the inspection the check holds the turn.
+            { tool: "skill", input: { id: "loginom-automation" } },
+            { tool: "loginom_package_review_report", input: {
+              version: 1, packagePath: copied, packageName: "Отчёт за ноябрь", summary: "s", inspectedIn: "headless-browser", exportsPresent: [], findings: [],
+            } },
+            { text: "end" },
+          ),
+          metadata: { attachments: [{ name: path.basename(file), mime: "application/octet-stream", path: file }] },
+        })
+        const pending = yield* test.question(id)
+        expect(pending).toMatchObject({
+          action: "loginom_dock_prepare",
+          resources: ["local_package"],
+          save: [],
+          metadata: { approvalScope: "conversation", requireUserDecision: true, input: { file: "Отчёт за ноябрь.lgp", destination } },
+        })
+        expect(loginom.sent).toEqual([])
+        yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "once" })
+        yield* test.sessions.wait(id)
+
+        expect(loginom.sent).toEqual([
+          { generation: 1, name: path.posix.basename(destination), content: Buffer.from("PACKAGE").toString("base64") },
+        ])
+        expect(inspected).toEqual([copied])
+        expect(host.requests("call")).toEqual([])
+        const [, call, , report] = yield* test.calls(id)
+        if (call.state.status !== "completed") throw Error(JSON.stringify(call.state))
+        expect(report.state.status).toBe("completed")
+        const [answer] = call.state.content.flatMap((item) => (item.type === "text" ? [JSON.parse(item.text)] : []))
+        // The path in Loginom goes to the report and to every later call; the name is the one the person knows.
+        expect(answer).toMatchObject({ path: copied, name: "Отчёт за ноябрь" })
+        expect(answer.note).toMatch(/Copied to Loginom.*path.*settings only/)
+        const tools = (yield* test.requests(id)).at(-1)!.tools.map((tool) => tool.name)
+        expect(tools).toContain("loginom_package_inspect")
+        for (const name of ["loginom_dock_prepare", "loginom_dock_node_apply", "loginom_file_admit"]) expect(tools).not.toContain(name)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a local package that cannot be checked says why, and never blames the connection",
+    () =>
+      Effect.gen(function* () {
+        const failure = { code: undefined as string | undefined }
+        const host = scriptedHost({
+          packageInspect: (path) => {
+            if (!String(path).startsWith("/user/")) throw Error("LOGINOM_PACKAGE_PATH_OUTSIDE")
+            throw Error(failure.code)
+          },
+        })
+        const loginom = uploads(host)
+        const test = yield* boot(loginom.host)
+        const file = path.join(test.dir, "Отчёт.lgp")
+        yield* Effect.promise(() => fs.writeFile(file, "PACKAGE"))
+        yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "data.csv"), "a\n1\n"))
+        const id = yield* test.create("refusals")
+        const inspect = (input: Record<string, unknown>) => ({ tool: "loginom_package_inspect", input })
+        const messages = test.calls(id).pipe(Effect.map((calls) => calls.flatMap((call) =>
+          call.name === "loginom_package_inspect" && call.state.status === "error" ? [call.state.error.message] : [])))
+        yield* test.prompt(id, script(
+          { tool: "skill", input: { id: "package-review" } },
+          inspect({ path: file }),
+          inspect({ path: String.raw`C:\Отчёты\Отчёт.lgp` }),
+          inspect({ local_package_path: path.join(test.dir, "нет.lgp") }),
+          inspect({ local_package_path: path.join(test.dir, "data.csv") }),
+          inspect({ path: "/user/a.lgp", local_package_path: file }),
+          inspect({}),
+          { text: "end" },
+        ))
+        const outside = expect.stringMatching(/^LOGINOM_PACKAGE_PATH_OUTSIDE: .*\/user.*\/common.*local_package_path.*loginom_package_find/)
+        const one = expect.stringContaining("exactly one of path and local_package_path")
+        expect(yield* messages).toEqual([
+          outside,
+          outside,
+          expect.stringMatching(/^LOGINOM_FILE_NOT_FOUND.*нет\.lgp/),
+          expect.stringMatching(/requires a \.lgp file.*data\.csv/),
+          one,
+          one,
+        ])
+        expect(loginom.sent).toEqual([])
+
+        // The copy is there already: the next attempt goes to it, not to one more upload.
+        failure.code = "LOGINOM_PACKAGE_INSPECT_FAILED"
+        yield* test.prompt(id, script(inspect({ local_package_path: file }), { text: "end" }))
+        expect((yield* messages).at(-1)).toMatch(/^LOGINOM_PACKAGE_INSPECT_FAILED: .*уже скопирован в Loginom: \/user\/a{64}-0-Отчёт\.lgp.*параметром path/)
+        loginom.answer.error = "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN"
+        yield* test.prompt(id, script(inspect({ local_package_path: file }), { text: "end" }))
+        expect((yield* messages).at(-1)).toMatch(/^LOGINOM_PACKAGE_UPLOAD_UNCERTAIN: .*loginom_package_find/)
+        for (const message of yield* messages) expect(message).not.toMatch(/START_FAILED|переустановить/)
+
+        // Loginom takes a name of up to 174 characters, 67 of which are the prefix of the copy.
+        loginom.answer.error = undefined
+        const long = path.join(test.dir, `${"Д".repeat(120)}.lgp`)
+        yield* Effect.promise(() => fs.writeFile(long, "PACKAGE"))
+        yield* test.prompt(id, script(inspect({ local_package_path: long }), { text: "end" }))
+        expect(Schema.is(PackageName)(loginom.sent.at(-1)!.name)).toBe(true)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "the person who does not let the package into Loginom is not asked twice, and nothing is sent",
+    () =>
+      Effect.gen(function* () {
+        const loginom = uploads(scriptedHost({ packageInspect: emptyInspection }))
+        const test = yield* boot(loginom.host)
+        const file = path.join(test.dir, "Отчёт.lgp")
+        yield* Effect.promise(() => fs.writeFile(file, "PACKAGE"))
+        const id = yield* test.create("declined", true)
+        yield* test.sessions.prompt({
+          sessionID: id,
+          text: script(
+            { tool: "skill", input: { id: "package-review" } },
+            { tool: "loginom_package_inspect", input: { local_package_path: file } },
+            { text: "end" },
+          ),
+        })
+        const pending = yield* test.question(id)
+        yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "reject" })
+        yield* test.sessions.wait(id)
+        const [, call] = yield* test.calls(id)
+        expect(call.state.status).toBe("error")
+        expect(loginom.sent).toEqual([])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "the data files attached to a check can be delivered in the next turn, once it may change the package",
+    () =>
+      Effect.gen(function* () {
+        const deliver = { artifact_id: "artifact-1", upload_grant_id: "grant", operation_id: "delivery" }
+        const host = scriptedHost({
+          prepared: true,
+          packageInspect: emptyInspection,
+          artifactUploadTarget: { name: "kassa.csv", destination: "/sales-user/kassa.csv" },
+          catalog: () => [dockTool("dock_action_describe"), tool("dock_artifact_deliver", Object.fromEntries(Object.keys(deliver).map((key) => [key, { type: "string" }])))],
+        })
+        const test = yield* boot(uploads(host).host)
+        const file = path.join(test.dir, "kassa.csv")
+        yield* Effect.promise(() => fs.writeFile(file, "a;b\n1;2\n"))
+        // «Исправить» on the card sends a plan; the person may as well write the same word.
+        for (const typed of [true, false]) {
+          const id = yield* test.create("check, then fix", true)
+          yield* test.sessions.prompt({
+            sessionID: id,
+            text: script(
+              { tool: "skill", input: { id: "package-review" } },
+              { tool: "loginom_package_inspect", input: { path: "/user/a.lgp" } },
+              { text: "end" },
+            ),
+            metadata: { attachments: [{ name: "kassa.csv", mime: "text/csv", path: file }] },
+          }).pipe(Effect.andThen(test.sessions.wait(id)))
+          yield* test.sessions.prompt({
+            sessionID: id,
+            text: script(
+              { tool: "skill", input: { id: "workflow-refactor" } },
+              { tool: "loginom_file_admit", input: { path: file } },
+              { tool: "loginom_dock_artifact_deliver", input: deliver },
+              { text: "end" },
+            ),
+            ...(!typed && { metadata: { loginomPackageReviewPlan: {
+              version: 1, reviewTurnID: "review", packagePath: "/user/a.lgp", packageName: "a", mode: "batch", selected: [], customItems: ["исправьте"],
+            } } }),
+          }).pipe(Effect.andThen(test.sessions.wait(id)), Effect.timeout("10 seconds"))
+          const last = (yield* test.calls(id)).slice(-2)
+          expect(last.map((call) => [call.name, call.state.status])).toEqual([
+            ["loginom_file_admit", "completed"], ["loginom_dock_artifact_deliver", "completed"],
+          ])
+        }
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

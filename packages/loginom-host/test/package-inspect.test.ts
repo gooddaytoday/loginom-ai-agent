@@ -132,12 +132,19 @@ test("inspection uses the headless storage handshake with only the permitted run
         await run.scope("bind", { taskMessageID: SessionV1.MessageID.make("msg_inspection"), profile })
         if (profile === "default" || profile === "loginom-dashboard") {
           await expect(run.packageInspect(path)).rejects.toThrow("LOGINOM_SCOPE_DENIED")
+          await expect(run.packageUploadTarget("call", "Отчёт.lgp")).rejects.toThrow("LOGINOM_SCOPE_DENIED")
           continue
         }
         expect(await run.packageInspect(path)).toEqual(inspection)
+        expect(await run.packageUploadTarget("call", "Отчёт.lgp")).toMatchObject({
+          generation: 1, folder: "/user", destination: expect.stringMatching(/^\/user\/[0-9a-f]{64}-0-Отчёт\.lgp$/),
+        })
         expect(run.generation).toBe(1)
         if (profile === "package-review") {
           await expect(run.packageInspect("/../example.lgp")).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_INVALID")
+          // Hunt p1a (27.12.2026): a path on the person's computer reached the runtime, which refused to start, and the
+          // agent told the person to check the connection or to reinstall the application.
+          await expect(run.packageInspect("/files/Отчёт.lgp")).rejects.toThrow("LOGINOM_PACKAGE_PATH_OUTSIDE")
           await expect(run.packageInspect("/user/missing.lgp")).rejects.toThrow("LOGINOM_PACKAGE_NOT_FOUND")
           await expect(run.packageInspect("/user/substituted.lgp")).rejects.toThrow("LOGINOM_REPLY_INVALID")
           await expect(run.packageInspect(path, AbortSignal.abort())).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_CANCELLED")

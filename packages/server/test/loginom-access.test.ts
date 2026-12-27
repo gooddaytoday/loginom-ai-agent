@@ -788,6 +788,36 @@ describe("loginom.product access and tool gate (G1)", () => {
     timeout,
   )
 
+  // Hunt p2a (27.12.2026): the agent loaded package-review and six seconds later loginom-automation. The second skill
+  // answered as loaded, but its tools never came, in that turn or in the next ones, and the agent told the person that
+  // Loginom had no tool for their files.
+  it.live(
+    "the last skill the agent loads itself decides its tools; a review the person attached stays read-only",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot()
+        const load = (id: string) => ({ tool: "skill", input: { id } })
+        const own = yield* test.create("own review")
+        yield* test.prompt(own, script(load("package-review"), load("loginom-automation"), { tool: probe }, load("package-review"), { text: "end" }))
+        const steps = (yield* test.requests(own)).map(names)
+        expect(steps.map((tools) => [tools.includes("loginom_package_review_report"), tools.includes(probe)])).toEqual([
+          [false, false], [true, false], [false, true], [false, true], [true, false],
+        ])
+        expect(test.ran(own)).toBe(1)
+
+        const next = yield* test.create("next prompt")
+        yield* test.prompt(next, script(load("package-review"), load("loginom-automation"), { text: "end" }))
+        yield* test.prompt(next, script({ tool: probe }, { text: "end" }))
+        expect(test.ran(next)).toBe(1)
+
+        const attached = yield* test.create("attached review")
+        yield* test.prompt(attached, script(load("loginom-automation"), { tool: probe }, { text: "end" }), ["package-review"])
+        expect(names((yield* test.requests(attached)).at(-1))).toContain("loginom_package_review_report")
+        expect(test.ran(attached)).toBe(0)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
   it.live(
     "a review chat keeps its read-only review tools for the next prompt; a review plan starts without them",
     () =>

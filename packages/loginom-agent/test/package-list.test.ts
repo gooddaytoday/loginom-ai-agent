@@ -237,7 +237,7 @@ test("the agent hears that nothing was found, and where it looked", async () => 
   const f = fixture()
   expect(await find(f, { name: "Склад", folder: "/user/two/" })).toEqual({
     packages: [],
-    note: expect.stringMatching(/^No package with this name was found in \/user\/two\. .*\/common/),
+    note: expect.stringMatching(/^No package with this name was found in \/user\/two\. .*\/common.*attached.*local_package_path/),
   })
   expect(f.requests).toEqual([{ folder: "/user/two", generation: 11, query: "Склад" }])
 })

@@ -503,6 +503,17 @@ describe("package review and workflow refactor skills", () => {
       expect(name.split(" ").length).toBeLessThanOrEqual(5)
     }
   })
+
+  // Hunt p1a (27.12.2026): the person attached the package and its data files, and was asked to put them into Loginom.
+  test("the review skill checks an attached package itself and does not ask for its data", async () => {
+    const skill = await read("package-review")
+    expect(skill).toMatch(/приложен[^\n]*`loginom_package_inspect\(\{ local_package_path \}\)`/)
+    expect(skill).toMatch(/файлы данных[^\n]*не загружай/)
+    expect(skill).toMatch(/проверка читает настройки[^\n]*не считала/)
+    // Hunt p2a: the person also asked to put the files into the folder, which is not the work of this skill.
+    expect(skill).toMatch(/загрузить файлы[^\n]*skill `loginom-automation`[^\n]*снова[^\n]*`package-review`/)
+    expect(new TextEncoder().encode(skill).length).toBeLessThanOrEqual(17_000)
+  })
 })
 
 describe("package review and workflow refactor access", () => {

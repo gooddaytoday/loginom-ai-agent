@@ -10,6 +10,7 @@ import { createHash } from "node:crypto"
 import { mkdir, realpath, writeFile } from "node:fs/promises"
 import { basename, extname, join, resolve } from "node:path"
 import { hostFailure, scenarioErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import {
   DockReply,
   loginomReceiptId,
@@ -78,7 +79,7 @@ const prepared = ["loginom_file_admit", "loginom_file_sample"]
 const limits = { lines: 2_000, bytes: 50 * 1024 }
 
 const available =
-  "Activate the bundled skill for the Loginom task. A request to calculate, group, join, compare, forecast or export the user's data is a Loginom task even when it does not name Loginom, an Excel or CSV file for other people included: do it with loginom-automation. Do not write scripts or start Python or other shell commands for it and never hand over an empty template instead of figures, unless the user asks for a script. Use loginom-automation to build or edit a scenario, package-review to audit a saved package read-only in a headless browser, and workflow-refactor to apply selected improvements or structural refactorings to a working copy. When the user wants a dashboard or a page with charts, activate loginom-dashboard first. Use loginom_dock_prepare for visible browser work and input artifacts. Help and diagnostics are available without preparation. Dock tool names have the loginom_ prefix. Connection credentials are managed privately by the desktop. Never ask the model to enter or reveal them."
+  "Activate the bundled skill for the Loginom task. A request to calculate, group, join, compare, forecast or export the user's data is a Loginom task even when it does not name Loginom, an Excel or CSV file for other people included: do it with loginom-automation. Do not write scripts or start Python or other shell commands for it and never hand over an empty template instead of figures, unless the user asks for a script. Use loginom-automation to build or edit a scenario, package-review to audit a saved or attached package read-only in a headless browser, and workflow-refactor to apply selected improvements or structural refactorings to a working copy. When the user wants a dashboard or a page with charts, activate loginom-dashboard first. Use loginom_dock_prepare for visible browser work and input artifacts. Help and diagnostics are available without preparation. Dock tool names have the loginom_ prefix. Connection credentials are managed privately by the desktop. Never ask the model to enter or reveal them."
 const unavailable = (failure: string) =>
   "Loginom tools are currently unavailable (" +
   failure +
@@ -228,7 +229,7 @@ export async function dockTools(input: {
     wanted.delete(sessionID)
   }
 
-  return { refresh, scope, hide, system, forget }
+  return { refresh, scope, hide, system, forget, copyPackage }
 
   async function images(model: Model.Ref | undefined) {
     if (!model) return false
@@ -276,6 +277,48 @@ export async function dockTools(input: {
     }
   }
 
+  async function packageName(path: string) {
+    const sourcePath = resolve(plugin.location.directory, path)
+    const name = basename(await realpath(sourcePath).catch(() => sourcePath))
+    if (extname(name).toLowerCase() !== ".lgp")
+      throw Error("local_package_path requires a .lgp file. Путь: " + sourcePath)
+    return name
+  }
+
+  /**
+   * Copies a package from this computer to the person's folder, for a check. `dock_prepare` would also open it for editing
+   * in place of the package in the window; this is the short session of its own that the application uploads packages by.
+   */
+  async function copyPackage(path: string, call: ToolContext, lease: Lease, refuse: (error: unknown) => never) {
+    const name = await packageName(path)
+    const { file } = await input.files.snapshot(path, call)
+    // The name in Loginom has a prefix of its own and may not be longer than `PackageName`.
+    const target = await lease
+      .packageUploadTarget(JSON.stringify(["local-file", call.messageID, call.id]), name.slice(-100))
+      .catch(refuse)
+    await input.files
+      .ask(call, {
+        action: localPackageUploadPermission.action,
+        resources: [localPackageUploadPermission.resource],
+        save: [],
+        metadata: {
+          ...(target.approvalScope && { approvalScope: target.approvalScope }),
+          requireUserDecision: true,
+          input: { file: name, destination: target.destination },
+        },
+      })
+      .catch((error) => {
+        throw permissionFailure(resolve(plugin.location.directory, path), error)
+      })
+    const saved = await ServiceHost.uploadPackage(
+      { generation: target.generation, name: basename(target.destination), content: file.data },
+      call.signal,
+    ).catch(refuse)
+    if (!Schema.is(Package)(saved)) return refuse(Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN"))
+    // As the search by name writes the person's folder: the report is compared with the inspection by its path.
+    return { path: `/user/${saved.name}`, name: basename(name, extname(name)) }
+  }
+
   async function execute(name: string, args: Record<string, unknown>, call: ToolContext): Promise<Tool.Result> {
     const key = `loginom_${name}`
     const lease = await input.lease(call.sessionID)
@@ -301,10 +344,7 @@ export async function dockTools(input: {
     const packagePermission = packagePath
       ? await (async () => {
           call.signal.throwIfAborted()
-          const sourcePath = resolve(directory, packagePath)
-          const name = basename(await realpath(sourcePath).catch(() => sourcePath))
-          if (extname(name).toLowerCase() !== ".lgp")
-            throw Error("local_package_path requires a .lgp file. Путь: " + sourcePath)
+          const name = await packageName(packagePath)
           const admissionID = JSON.stringify(["local-file", call.messageID, call.id])
           const target = await lease.packageUploadTarget(admissionID, name)
           return { admissionID, name, target }

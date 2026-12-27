@@ -372,7 +372,6 @@ export default (
     // The task each session's Dock and repeat guard last prepared a step for.
     const tasks = new Map<string, string>()
     const attached = (current: Profile, id: unknown) => {
-      if (current === "package-review") return current
       const skill = catalog.find((entry) => entry.id === id)
       if (!skill) return current
       if (skillAllowed(skill.id)) return next(current, skill.id)
@@ -390,10 +389,18 @@ export default (
         (await ctx.storage.get(`package-improve:${sessionID}:${user.id}`)) !== undefined
       ) throw new Error("LOGINOM_WIZARD_RETIRED: Start a new Loginom request.")
       let current = next("default", wizard === "loginom-automation" ? wizard : undefined)
-      // An explicitly attached review keeps the entire task read-only, regardless of attachment order.
+      // An explicitly attached review keeps the entire task read-only, regardless of attachment order. One that the agent
+      // loads itself gives way to the next skill, as it does from one prompt to the next, until it has read a package:
+      // what stands in a package must not lead to the tools that change it.
       if (user.skills?.some((skill) => skill.id === "package-review")) current = attached(current, "package-review")
-      for (const skill of user.skills ?? []) current = attached(current, skill.id)
-      for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
+      else {
+        for (const skill of user.skills ?? []) current = attached(current, skill.id)
+        let inspected = false
+        for (const call of active.tools) {
+          if (call.name === packageInspectTool && current === "package-review") inspected = true
+          if (call.name === "skill" && !inspected) current = attached(current, call.input.id)
+        }
+      }
       // Owner decision skill-grant-persist-new-client, as 0.4 skill-activation-persist: a chat keeps its last skill grant
       // for its next prompts, a review its read-only tools. A scheduled wake never inherits it, and a review plan from
       // «Исправить» starts outside the review so that workflow-refactor can grant its edits.
@@ -808,11 +815,19 @@ export default (
       editor.add({
         name: packageInspectTool,
         description:
-          "Inspect a saved Loginom server package in a read-only headless browser. Returns saved modules, nodes, links, settings, statistics and exports without running or editing the package, finalNodes: the nodes that hold its results, the main one first, and blockSteps: the chains of steps that submodels can take.",
-        input: Schema.Struct({ path: PackagePath }),
+          "Inspect a saved Loginom package in a read-only headless browser. path: its full path in Loginom, from /user or /common. local_package_path instead of it: a .lgp file on this computer, such as one attached to a message; it is copied to the user's Loginom folder first, so pass it once and use the path of the copy from the answer. Returns saved modules, nodes, links, settings, statistics and exports without running or editing the package, finalNodes: the nodes that hold its results, the main one first, and blockSteps: the chains of steps that submodels can take.",
+        input: Schema.Struct({
+          path: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
+          local_package_path: Schema.optionalKey(Schema.NonEmptyString),
+        }),
         options: { codemode: false },
         execute: async (input, call) => {
           const signal = call.signal
+          const local = input.local_package_path
+          if ((input.path === undefined) === (local === undefined))
+            throw new Tool.Error({ message: `${packageInspectTool} takes exactly one of path and local_package_path.` })
+          if (input.path !== undefined && !Schema.is(PackagePath)(input.path))
+            throw dockHostFailure(Error("LOGINOM_PACKAGE_PATH_OUTSIDE"))
           const host = await hold(call.sessionID)
           signal.throwIfAborted()
           if (!host) throw dockHostFailure(refused.get(call.sessionID) ?? "LOGINOM_HOST_NOT_READY")
@@ -820,16 +835,36 @@ export default (
             throw dockHostFailure(error, host.generation)
           })
           signal.throwIfAborted()
-          const inspection = await host.packageInspect(input.path, signal).catch((error: unknown) => {
+          const refuse = (error: unknown): never => {
             signal.throwIfAborted()
             if (hostError(error) === "LOGINOM_CONFIG_REQUIRED") {
               throw new Tool.Error({ message: `LOGINOM_CONFIG_REQUIRED: Call ${connectionRequiredTool} and stop the review.` })
             }
             throw dockHostFailure(error, host.generation)
+          }
+          const copy = local === undefined ? undefined : await dock.copyPackage(local, call, host, refuse)
+          const inspection = await host.packageInspect(copy?.path ?? input.path!, signal).catch((error: unknown) => {
+            if (!copy) return refuse(error)
+            signal.throwIfAborted()
+            const failure = dockHostFailure(error, host.generation)
+            throw new Tool.Error({
+              message: `${failure.message} Пакет уже скопирован в Loginom: ${copy.path}. Повторяйте проверку с параметром path.`,
+              metadata: failure.metadata,
+            })
           })
           // The Host bounds this JSON. Generic text truncation would cut it in the middle of a value.
           const found = { finalNodes: finalNodes(inspection), blockSteps: blockChains(inspection) }
-          return { content: JSON.stringify({ ...found, ...inspection }), metadata: { truncated: inspection.truncated } }
+          return {
+            content: JSON.stringify({
+              ...(copy && {
+                note: "Copied to Loginom: use path below for the report and later calls. The inspection reads settings only; it needs none of the attached data files and compares nothing with them.",
+              }),
+              ...found,
+              ...inspection,
+              ...(copy && { name: copy.name }),
+            }),
+            metadata: { truncated: inspection.truncated },
+          }
         },
       })
       editor.add({

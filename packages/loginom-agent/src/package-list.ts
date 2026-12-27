@@ -120,7 +120,7 @@ export async function findPackages(
     packages: found.slice(0, longest).map(({ path, modifiedAt }) => ({ path, modifiedAt })),
     ...(found.length > longest && { more: found.length - longest }),
     ...(!found.length && {
-      note: `No package with this name was found in ${root}. Before asking the user, try a shorter part of the name or folder /common.`,
+      note: `No package with this name was found in ${root}. Before asking the user, try a shorter part of the name or folder /common. A package attached to a message is not in Loginom: pass its path as local_package_path to loginom_package_inspect or loginom_dock_prepare.`,
     }),
     ...(truncated && {
       incomplete: "Not every subfolder was read, so packages may be missing here. Search a narrower folder.",

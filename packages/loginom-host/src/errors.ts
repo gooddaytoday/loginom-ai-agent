@@ -66,6 +66,7 @@ const codes = new Set([
   "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED",
   "LOGINOM_PACKAGE_FOLDER_CANCELLED",
   "LOGINOM_PACKAGE_NOT_FOUND",
+  "LOGINOM_PACKAGE_PATH_OUTSIDE",
   "LOGINOM_PACKAGE_ACCESS_DENIED",
   "LOGINOM_PACKAGE_INSPECT_FAILED",
   "LOGINOM_PACKAGE_INSPECT_TIMEOUT",
@@ -195,6 +196,12 @@ const scenarioReasons: Record<string, string> = {
   LOGINOM_PACKAGE_FOLDER_CANCELLED: "Чтение папок прервал другой запрос к ним, например второй поиск. Повторите вызов один раз, отдельно от других.",
   LOGINOM_PACKAGE_NOT_FOUND:
     "По этому пути пакета нет, или у пользователя Loginom нет доступа к его папке. Сверьте путь с сообщением человека; если он точный, найдите пакет по имени через loginom_package_find. Нет и там — назовите обе причины и спросите верный.",
+  LOGINOM_PACKAGE_PATH_OUTSIDE:
+    "Это не путь в Loginom: там он начинается с /user или /common. Подключение в порядке. Пакет, приложенный к сообщению или лежащий на компьютере, передайте в loginom_package_inspect параметром local_package_path. Пакет, который уже в Loginom, найдите по имени через loginom_package_find.",
+  LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED:
+    "Копия пакета не попала в Loginom. Повторите вызов один раз; если отказ тот же, скажите об этом человеку.",
+  LOGINOM_PACKAGE_UPLOAD_UNCERTAIN:
+    "Ответ на копирование пакета в Loginom потерян, копия могла появиться. Найдите её по имени через loginom_package_find и проверьте по этому пути; если её нет, повторите вызов.",
   LOGINOM_PACKAGE_ACCESS_DENIED: "У пользователя Loginom нет доступа к этому пакету. Попросите человека открыть доступ или назвать другой пакет.",
   LOGINOM_PACKAGE_INSPECT_FAILED: "Loginom не смог открыть или прочитать пакет: возможно, файл повреждён, сохранён другой версией или прервалась связь. Повторите проверку один раз; если отказ тот же, прочитайте схему открытого пакета через loginom_dock_workspace_observe, а если он не открыт, скажите об этом человеку.",
   LOGINOM_PACKAGE_INSPECT_TIMEOUT: "Loginom не успел открыть пакет за отведённое время. Повторите проверку один раз; если времени снова не хватило, прочитайте схему открытого пакета через loginom_dock_workspace_observe, а если он не открыт, скажите об этом человеку.",

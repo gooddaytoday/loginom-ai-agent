@@ -374,7 +374,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       const run = runs.get(input.run)
       if (!run || run.released) throw new Error("LOGINOM_RUN_INVALID")
       if (data.method === "packageUploadTarget") {
-        if (!HostTaskScope.isAutomationProfile(run.scope?.profile) || run.applyingScope) throw Error("LOGINOM_SCOPE_DENIED")
+        // A check of an attached package needs a copy of it in Loginom. This names the place, nothing more.
+        const profile = run.scope?.profile
+        if ((profile !== "package-review" && !HostTaskScope.isAutomationProfile(profile)) || run.applyingScope)
+          throw Error("LOGINOM_SCOPE_DENIED")
         const preview = Schema.decodeUnknownSync(PackagePreview)(input)
         const connection = await service.api.status()
         if (!connection.generation) throw Error("LOGINOM_CONFIG_REQUIRED")

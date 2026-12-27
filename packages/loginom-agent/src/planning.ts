@@ -30,7 +30,6 @@ const reads: ReadonlySet<string> = new Set([
   skillDraftTool,
   connectionRequiredTool,
   packageFindTool,
-  packageInspectTool,
   packageReviewReportTool,
   ...local,
   "loginom_file_profile",
@@ -52,6 +51,8 @@ const byInput: Readonly<Record<string, (input: Readonly<Record<string, unknown>>
   loginom_dock_node_read: (input) => (input.execution ?? "existing") === "existing",
   loginom_dock_prepare: (input) =>
     input.intent === "existing_workflow" && input.graph_navigation === undefined && input.copy_for_edit !== true,
+  // A package from the computer would first be copied to the person's folder.
+  [packageInspectTool]: (input) => input.local_package_path === undefined,
 }
 
 /** Whether planning may offer `tool`, and with its `input`, call it. */

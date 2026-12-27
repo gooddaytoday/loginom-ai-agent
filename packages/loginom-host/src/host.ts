@@ -31,6 +31,7 @@ import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
 import { NodeOutputReply, type NodeOutputReceipt } from "./node-output"
 import { decodeBusySnapshot } from "./step-progress"
+import { packageFolderPath } from "../../loginom-runtime/src/package-folder-path.mjs"
 import { decodeFolderListings, decodePackageStorageListing, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { readReferenceTarget, scanPackageReferences } from "./package-references"
 import { ReadReferences, referencesNotChecked } from "./package-references-contract"
@@ -1620,6 +1621,10 @@ export async function createLoginomHost(options: {
     },
     async inspectStoredPackage(input: StoredPackage, signal?: AbortSignal) {
       if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      // The runtime refuses to start with such a path, and that reads as a broken connection.
+      const username = generations.get(input.generation)?.connection.username
+      if (username !== undefined && !packageFolderPath.test(input.path) && !input.path.startsWith(`/${username}/`))
+        throw Error("LOGINOM_PACKAGE_PATH_OUTSIDE")
       const ready = await packageStorage(input, signal, { packageInspect: true })
       const result = decodePackageInspection("packageInspection" in ready ? ready.packageInspection : undefined)
       if (result.path !== input.path) throw Error("LOGINOM_REPLY_INVALID")
