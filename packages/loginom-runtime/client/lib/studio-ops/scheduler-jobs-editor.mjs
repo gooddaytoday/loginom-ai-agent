@@ -156,8 +156,17 @@ export function schedulerEditor(ui, {stage, modal, task, expected, selector, sta
       description: value('edtDescription', hidden) ?? '',
       enabled: value('chkEnabled', hidden),
     }),
-    schedule: hidden => values(['edtStartTime', 'edtEndTime', 'chkRepeat', 'chkStartIfMissedSchedule',
-      'edtPeriodCount', 'cbbPeriodType'], hidden),
+    schedule: hidden => {
+      const repeat = value('chkRepeat', hidden);
+      const repeatFieldsHidden = hidden || repeat === false;
+      return {
+        edtStartTime: value('edtStartTime', hidden),
+        edtEndTime: value('edtEndTime', repeatFieldsHidden),
+        chkRepeat: repeat,
+        chkStartIfMissedSchedule: value('chkStartIfMissedSchedule', hidden),
+        ...values(['edtPeriodCount', 'cbbPeriodType'], repeatFieldsHidden),
+      };
+    },
     dependencies: hidden => rows('grdStartAfterJobs', ['JobGuid', 'JobGuid2', 'StatusesArray'], hidden),
     startup: hidden => value('chkStartOnServerStartup', hidden),
     variables: hidden => rows('grdVariables', ['Name', 'DestDisplayName', 'DestDataType', 'DataType'], hidden),

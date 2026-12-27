@@ -60,7 +60,9 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
   const grid = native(gridElement);
   const view = grid?.getView?.();
   const store = grid?.getStore?.();
-  if (!view || !store || store.isLoading?.() === true || store.isLoaded?.() === false) return null;
+  // Studio adds the flat records before showing this card. Store.add() leaves isLoaded() false.
+  const flatTable = table && store?.getModel?.()?.$className === 'bg.app.scheduler.ModelItemFlatNodeModel';
+  if (!view || !store || store.isLoading?.() === true || !flatTable && store.isLoaded?.() === false) return null;
 
   const column = key => {
     const name = 'col' + (table ? '' : 'Tree') + key;
@@ -126,7 +128,17 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
   const visibleRows = collection?.items;
   const source = collection?.getSource?.()?.items;
   const maxItems = 10000;
-  let loaded = ui.readCompleteStoreRows(store, {maxItems});
+  const rowStore = flatTable ? {
+    isLoaded: () => true,
+    isBufferedStore: store.isBufferedStore,
+    getProxy: () => store.getProxy?.(),
+    getRemoteFilter: () => store.getRemoteFilter?.(),
+    isFiltered: () => store.isFiltered?.(),
+    getData: () => collection,
+    getCount: () => store.getCount?.(),
+    getTotalCount: () => store.getTotalCount?.(),
+  } : store;
+  let loaded = ui.readCompleteStoreRows(rowStore, {maxItems});
   // Only an explicitly requested local filter may reduce the visible result.
   if (!loaded.complete && ['store_filtered', 'store_count_or_limit'].includes(loaded.reason) &&
       (node_filter !== undefined || named_only !== undefined) && store.isFiltered?.() === true &&

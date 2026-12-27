@@ -244,7 +244,9 @@ function mockEditor(fixture, onApply, overrides = {}, buttonName = 'Add', {nodeK
       for (const [name, value] of Object.entries(fields)) {
         const cmp = {value: overrides[name] ?? value, getValue() { return this.value; }, setValue(value) { this.value = value; }, isValid: () => true};
         if (name === 'edtNodeKey') cmp.disabled = nodeKeyDisabled;
-        addElement(editor, 'input', {tid: j + ';' + name, ext: cmp});
+        const field = addElement(editor, 'input', {tid: j + ';' + name, ext: cmp});
+        if (overrides.chkRepeat === false && ['edtEndTime', 'edtPeriodCount', 'cbbPeriodType'].includes(name))
+          field.style.display = 'none';
       }
     }
     for (const grid of ['grdVariables', 'grdStartAfterJobs']) {
@@ -336,6 +338,58 @@ for (const regression of ['none', 'draft variable changed', 'saved variable chan
 function editorElement(fixture, suffix = '') {
   return fixture.document.querySelectorAll(`[data-tid="${editorTid}${suffix}"]`)[0];
 }
+
+test('one-time schedule survives inspect, cancel_edit and metadata-only edit', async () => {
+  const record = job(ownGuid);
+  const start = '2037-01-19T13:40:00.000Z';
+  record.data.NextStartTime = new Date(start);
+  const fixture = scheduler([record], {packagePath: record.data.PackageFileName});
+  bindRows(fixture)(record);
+  const fields = {
+    cbxPackageFileName: record.data.PackageFileName, edtCaption: record.data.Caption,
+    edtDescription: 'Original', chkEnabled: false, edtStartTime: new Date(start), chkRepeat: false,
+    chkStartOnServerStartup: true, chkStopTimeout: true,
+    grdVariables: [{data: {Name: 'BatchSize', DataType: 4, Value: 12}}],
+    grdStartAfterJobs: [{data: {JobGuid: otherGuid, StatusesArray: [3]}}],
+    scheduleFilters: ['btnMonday'],
+  };
+  const editor = mockEditor(fixture, modal => {
+    for (const id of ['edtCaption', 'edtDescription']) {
+      const field = editorElement(fixture, ';JobEditor;' + id);
+      fields[id] = fixture.components.get(field.id).getValue();
+    }
+    record.data.Caption = fields.edtCaption;
+    modal.remove();
+  }, fields, 'Edit');
+  const jobs = addresses([record]);
+  const original = await run(fixture, 'inspect', {jobs});
+  assert.equal(original.status, 'SUCCEEDED', JSON.stringify(original.error));
+  const {properties} = original.output;
+  assert.deepEqual(properties.schedule, {
+    edtStartTime: start, edtEndTime: null, chkRepeat: false,
+    chkStartIfMissedSchedule: false, edtPeriodCount: 1, cbbPeriodType: 5,
+  });
+  assert.equal(properties.variables[0].Name, 'BatchSize');
+  assert.equal(properties.dependencies[0].JobGuid, otherGuid);
+  assert.equal(properties.startup, true);
+  assert.equal(properties.execution.chkStopTimeout, true);
+
+  const changes = {caption: 'Updated caption', description: 'Updated description'};
+  const changed = {...properties, main: {...properties.main, ...changes}};
+  const cancelled = await run(fixture, 'cancel_edit', {jobs, ...changes});
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled.error));
+  assert.deepEqual(cancelled.output.properties, properties);
+  assert.deepEqual(cancelled.output.draft, changed);
+  assert.equal(cancelled.output.items[0].next_start_time, start);
+  assert.equal(editor.applied(), 0);
+
+  const edited = await run(fixture, 'edit', {jobs, ...changes});
+  assert.equal(edited.status, 'SUCCEEDED', JSON.stringify(edited.error));
+  assert.deepEqual(edited.output.properties, changed);
+  assert.equal(edited.output.affected[0].next_start_time, start);
+  assert.equal(editor.applied(), 1);
+  assert.equal(editorElement(fixture), undefined);
+});
 
 function coverEditorControl(fixture, control, options) {
   const overlay = fixture.addElement(fixture.document.body, 'div', options);
@@ -2182,10 +2236,20 @@ async function checkNodeSelector(transition, options = {}) {
       clear.rect.x = 520;
       clear.click = () => filter.setValue('');
       const data = [
-        {Guid: ownGuid, Name: '', DisplayName: 'Duplicate caption', Path: 'Top'},
-        {Guid: otherGuid, Name: 'Node', DisplayName: 'Duplicate caption', Path: 'Nested'},
+        {GlobalNodeID: ownGuid, Name: '', DisplayName: 'Duplicate caption', Path: 'Top'},
+        {GlobalNodeID: otherGuid, Name: 'Node', DisplayName: 'Duplicate caption', Path: 'Nested'},
       ];
-      if (transition === 'duplicate GUID') data[0].Guid = otherGuid;
+      if (options.fullTable) {
+        for (let index = 3; index <= 24; index++) {
+          data.push({
+            GlobalNodeID: ownGuid.replace(/001}$/, String(index).padStart(3, '0') + '}'),
+            Name: index % 2 === 0 ? 'Item' + index : '',
+            DisplayName: index === 3 ? 'Unnamed Node' : 'Item ' + index,
+            Path: 'Top',
+          });
+        }
+      }
+      if (transition === 'duplicate GUID') data[0].GlobalNodeID = otherGuid;
       if (transition === 'duplicate name') data[0].Name = 'Node';
       const records = data.map(fields => ({data: fields, isLeaf: () => true}));
       const root = {childNodes: records, isLoaded: () => true, isRoot: () => true};
@@ -2202,16 +2266,19 @@ async function checkNodeSelector(transition, options = {}) {
         const store = () => {
           const visibleRows = shown();
           if (table && direction === 'DESC') visibleRows.reverse();
-          return fixture.makeStore(records, {visibleRows, filtered: visibleRows.length !== records.length,
-            totalCount: transition === 'incomplete store' ? records.length + 1 : visibleRows.length});
+          return fixture.makeStore(records, {
+            visibleRows, filtered: visibleRows.length !== records.length, loaded: !table,
+            totalCount: transition === 'incomplete store' ? records.length + 1 : table ? 0 : visibleRows.length,
+          });
         };
         const rows = new Map();
         const gridName = table ? 'GridNodeSelector' : 'TreeNodeSelector';
         const grid = fixture.addElement(body, 'div', {tid: bodyTid + gridName, ext: {
           $className: 'bg.app.scheduler.view.' + gridName, getColumns: () => columns,
           getStore: () => ({...store(), getRoot: () => table ? null : root,
+            getModel: () => table ? {$className: 'bg.app.scheduler.ModelItemFlatNodeModel'} : null,
             sort: (_field, value) => { direction = value; },
-            getSorters: () => ({getAt: () => ({getProperty: () => 'Guid', getDirection: () => direction})}),
+            getSorters: () => ({first: () => ({getProperty: () => 'GlobalNodeID', getDirection: () => direction})}),
           }),
           getView: () => ({
             getRecord: row => [...rows].find(([, candidate]) => candidate === row)?.[0],
@@ -2222,19 +2289,21 @@ async function checkNodeSelector(transition, options = {}) {
         const col = key => 'col' + (table ? '' : 'Tree') + key;
         for (const key of names) {
           const el = fixture.addElement(grid, 'div', {tid: bodyTid + col(key)});
-          columns.push({dataIndex: key, el: {dom: el}});
+          columns.push({dataIndex: key === 'Guid' ? 'GlobalNodeID' : key, el: {dom: el}});
         }
         for (const [index, record] of records.entries()) {
           const row = fixture.addElement(grid, 'div', {className: 'x-grid-item'});
           rows.set(record, row);
           for (const key of names) {
-            const cell = fixture.addElement(row, 'span', {tid: tid + ';' + col(key), text: record.data[key]});
+            const cell = fixture.addElement(row, 'span', {
+              tid: tid + ';' + col(key), text: record.data[key === 'Guid' ? 'GlobalNodeID' : key],
+            });
             if (key !== 'Guid') continue;
             const icon = fixture.addElement(cell, 'img', {
               className: 'x-action-col-icon bg-node-unchecked', attrs: {role: 'button'},
             });
             icon.rect = {x: 650, y: 180 + index * 36, width: 50, height: 28};
-            if (index === 0) continue;
+            if (index !== 1) continue;
             if (transition === 'clipped row') clipPickerRow(fixture, grid, row, icon);
             icon.click = () => {
               picks++;
@@ -2329,8 +2398,25 @@ for (const control of ['main tab', 'Cancel']) {
   test(`LAB-6916 node picker waits for residual mask on ${control}`, () => checkNodeSelector('residual mask on ' + control));
 }
 
-test('table picker checks the exact GUID with sort, search and named-only, then preserves it in the tree', () =>
+test('cancel_add reads all 24 rows of the local node table without extra options', () =>
   checkNodeSelector('checkmark', {
+    fullTable: true,
+    command: 'cancel_add',
+    parameters: {node_selector_mode: 'table', node_guid: undefined, node_name: undefined},
+    check({result, picks, applied}) {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(result.output.node_selector, {
+        mode: 'table', total_rows: 24, complete: true, truncated: false, named_only: false,
+        filter: '', sort_by_guid: null, checked_guid: null, preserved_after_switch: null,
+      });
+      assert.equal(picks, 0);
+      assert.equal(applied, 0);
+    },
+  }));
+
+test('table picker scrolls to the exact GUID with sort, search and named-only, then preserves it in the tree', () =>
+  checkNodeSelector('clipped row', {
+    fullTable: true,
     parameters: {node_selector_mode: 'table', sort_by_guid: 'DESC', named_only: true, node_filter: 'Node', verify_mode_switch: true},
     check({result, picks, applied}) {
       assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
