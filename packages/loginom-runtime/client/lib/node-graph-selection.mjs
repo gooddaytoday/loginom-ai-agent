@@ -65,9 +65,10 @@ export function isPreparedNodeCut(state) {
 }
 
 // Every gesture on the node or its controls starts from the whole node: navigate the view once, then observe again.
+// Scrolling comes before the zoom: at the smallest scale a node beside a scrolled view is reached no other way.
 export async function showCutNode(channel,state,observe) {
   if(!isPreparedNodeCut(state)||typeof channel.revealGraphNode!=='function')return state;
-  await channel.revealGraphNode();
+  await channel.revealGraphNode({scroll:true});
   return observe();
 }
 

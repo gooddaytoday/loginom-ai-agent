@@ -973,6 +973,28 @@ for(const direction of ['input','output'])for(const cut of [false,true])test('of
  }
 });
 
+// Hunt run 05a: the values of the scenario variables open their port inside one browser call, past openPort. The view stood at
+// the other end of a long scenario, so the port lay 79 px left of the window and the step was refused without any effect.
+for(const fault of [null,'still hidden','effect','other refusal','covered in view'])test('a private step whose port is out of sight runs again after its node is shown: '+(fault??'shown'),async()=>{
+ const workflow_ref={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]};
+ const node={document_id:'doc',workflow_id:'flow',node_id:'node'},steps=[],records=[];let revealed=false;
+ const message=fault==='other refusal'?'Existing user variable type differs; no edits applied':'page.evaluate: Error: Port has no observed interaction point: {"port_tid":"body;Output_Var-4","port_box":[-79,152,6,9]}';
+ const channel=createNodeProcedure({operation:{id:'values',deadline:100000,action:{action_key:'node.apply',revision:'1'}},preparedNodeContext:{document_id:'doc',workflow_ref,node},
+  targetOrigin:'http://example.test',targetBuild:'7.4.2',now:()=>1,wait:async()=>{},record:async e=>{records.push(e.phase);return structuredClone(e);},
+  wrapMutation:(code,r)=>({code,r}),execute:async code=>{
+   if(typeof code==='string')return {status:'SUCCEEDED',output:{origin:'http://example.test',loginom_build:'7.4.2',workflow_ref,dom_epoch:{document:'dom',revision:1},scan:{complete:true},
+    prepared_node_context:{...node,verified:true,surface:'graph',locked:false,tid:'body'},wizard:{status:'absent'},
+    ui:{elements:[{tid:'body',ref:'body',graph_node:{part:'body'},interaction:{state:revealed||fault==='covered in view'?'point_observed':'outside_viewport'}}],masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}}};
+   const {id,action_key}=code.r,reply=(status,extra)=>({status,operation_id:id,action_key,effect_possible:false,cleanup_complete:true,...extra});steps.push(action_key.split('.').at(-2));
+   if(action_key==='node.viewport.reveal.internal'){assert.ok(code.code.includes('"scroll":true'));revealed=true;return reply('SUCCEEDED',{output:{verified:true,node,graph_unchanged:true,fully_visible:true,settings_applied:false}});}
+   if(!revealed||fault==='still hidden')return reply('NOT_APPLIED',{effect_possible:fault==='effect',output:{verified:false},error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message}});
+   return reply('SUCCEEDED',{effect_possible:true,output:{verified:true,node_context:node}});
+  }});
+ const run=channel.configureUserVariables([{name:'Month',type:'string',value:'2026-10'}],'done');
+ if(fault)await assert.rejects(run,e=>e.receipt?.error?.message===message);else assert.equal((await run).verified,true);
+ assert.deepEqual(steps,fault&&fault!=='still hidden'?['user_values']:['user_values','reveal','user_values']);
+});
+
 // D50 live A10 №5: the output wizard never settled, so the native opening stopped at its own deadline with a typed
 // receipt. The transport timed out at that same instant (MCP -32001) and the run ended AMBIGUOUS without the reason.
 // Each native step of this path keeps time after its deadline to return the receipt, as input opening already did.

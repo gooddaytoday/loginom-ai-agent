@@ -25,7 +25,7 @@ import {makeFactorAnalysisContextCode} from './factor-analysis-context.mjs';
 import {makeClusteringContextCode} from './clustering-context.mjs';
 import {readGraph} from './node-target-browser.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
-import {showCutNode} from './node-graph-selection.mjs';
+import {isPreparedNodeCut,showCutNode} from './node-graph-selection.mjs';
 import {revealPreparedGraphNode,revealNodePlacement,nodePlacementViewport,nodePlacementPoint,samePlacementGraph} from './node-placement.mjs';
 import {makeJavascriptOutputPreviewCode} from './javascript-output-preview.mjs';
 import {makeCrossTableContextCode} from './crosstable-context.mjs';
@@ -267,7 +267,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       throw new Error('Node procedure is blocked by a mask or dialog');
     }
   };
-  const crossTableOwnedStep=async(verb,payload,makeCode)=>{
+  const crossTableOwnedStep=async(verb,payload,makeCode,shown=false)=>{
     checkBudget();
     if(!preparedNodeContext)throw Error('Prepared CrossTable owner required');
     const step=nextStep(),id=operation.id+':n'+step,actionKey=(verb.startsWith('variable_')||verb.startsWith('user_')?'node.variables.':'node.crosstable.')+verb+'.internal',action={verb,...payload};
@@ -284,6 +284,16 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     operation.cleanupConfirmed=result.cleanup_complete===true;operation.nodeEffectPossible ||= result.effect_possible===true;
     const completed=await entry('node_step_completed',{step,internal_operation_id:id,outcome:structuredClone(result)});
     if(JSON.stringify(completed?.outcome)!==JSON.stringify(result))throw Error('CrossTable outcome was not durably preserved');
+    // Such a step opens its port inside one browser call, past openPort. Refused without any effect because the port is out
+    // of sight, it runs once more after the node is shown.
+    if(!shown&&result.status==='NOT_APPLIED'&&result.effect_possible===false&&operation.cleanupConfirmed
+      &&String(result.error?.message).includes('Port has no observed interaction point')){
+      const graph=await channel.observe({condition:'prepared graph after a port out of sight',ready:s=>s.prepared_node_context?.surface==='graph'&&s.prepared_node_context.locked===false});
+      if(isPreparedNodeCut(graph)){
+        await channel.revealGraphNode({scroll:true});
+        return crossTableOwnedStep(verb,payload,makeCode,true);
+      }
+    }
     if(result.status!=='SUCCEEDED'||!operation.cleanupConfirmed||result.output?.verified!==true
       ||!['document_id','workflow_id','node_id'].every(k=>result.output.node_context?.[k]===(k==='document_id'?preparedNodeContext.document_id:k==='workflow_id'?preparedNodeContext.workflow_ref.workflow_id:preparedNodeContext.node.node_id)))throw new NodeProcedureStepError(result);
     return structuredClone(result.output);
@@ -462,7 +472,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     async configurePythonColumns(columns) {return crossTableOwnedStep('python_columns',{columns},makePythonColumnsCode);},
     async configureCrossTableVariables(variables) {return crossTableOwnedStep('local_variables',{variables},makeCrossTableVariablesCode);},
     async bindCrossTableVariables(bindings) {return crossTableOwnedStep('bindings',{bindings},makeCrossTableBindingsCode);},
-    async revealGraphNode({target='drawing'}={}) {
+    async revealGraphNode({target='drawing',scroll=false}={}) {
       if(!['drawing','body'].includes(target))throw Error('Unknown node viewport target');
       checkBudget();
       if(!preparedNodeContext)throw Error('Viewport navigation requires a prepared node');
@@ -475,7 +485,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       const prepared=await entry('node_step_prepared',{step,internal_operation_id:id,action,observation_sha256:observationHash,signature});
       if(prepared?.signature!==signature||JSON.stringify(prepared.action)!==JSON.stringify(action))throw Error('Node viewport navigation was not durably prepared');
       signal?.throwIfAborted();checkBudget();
-      const code=`async page=>(${revealPreparedGraphNode.toString()})(page,${JSON.stringify({binding:preparedNodeContext,origin:targetOrigin,build:targetBuild,deadline:operation.deadline,types:NODE_TYPES,target})},${readGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${samePlacementGraph.toString()})`;
+      const code=`async page=>(${revealPreparedGraphNode.toString()})(page,${JSON.stringify({binding:preparedNodeContext,origin:targetOrigin,build:targetBuild,deadline:operation.deadline,types:NODE_TYPES,target,scroll})},${readGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${samePlacementGraph.toString()})`;
       const envelope=`async page=>{const r=await (${code})(page);return {status:r.status,action_key:${JSON.stringify(actionKey)},action_revision:'1',operation_id:${JSON.stringify(id)},phase:'node_viewport',effect_possible:r.effect_possible,cleanup_complete:r.cleanup_complete,output:r,error:r.status==='SUCCEEDED'?null:{code:'NODE_VIEWPORT_NOT_REVEALED',message:'Prepared node viewport: node not revealed'},trace:[]}}`;
       let result;
       // The native code stops at the operation deadline; leave time to deliver that receipt (D50).

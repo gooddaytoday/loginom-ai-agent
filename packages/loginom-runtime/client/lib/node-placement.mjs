@@ -250,7 +250,7 @@ export async function revealPreparedGraphNode(page,args,read,reveal,readViewport
  const root=page.locator('[data-tid='+JSON.stringify(args.binding.workflow_ref.prefix+';ModelForm;cmpDiagram')+']');
  need(await root.count()===1&&await root.isVisible(),'owned canvas');
  const guard=async()=>{remaining();need(sameGraph(before,await read(page,task)),'graph changed during navigation');};
- const navigation=await reveal({page,root,position,nodeId:args.target==='body'?{node_id:ref.node_id,body_only:true}:ref.node_id,prefix:args.binding.workflow_ref.prefix,
+ const navigation=await reveal({page,root,position,nodeId:args.target==='body'?{node_id:ref.node_id,body_only:true}:ref.node_id,prefix:args.binding.workflow_ref.prefix,scrollNode:args.scroll===true,
   remaining,guard,readViewport,project});
  await guard();const visible=navigation.fully_visible===true;
  return {status:visible?'SUCCEEDED':'FAILED',verified:visible,node:ref,graph_unchanged:true,settings_applied:false,

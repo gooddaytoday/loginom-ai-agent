@@ -469,6 +469,26 @@ test('D15 top inset grows through native zoom-in and scroll without moving the m
  assert.ok(r.navigation_steps.some(s=>s.action==='zoom_in'&&s.before.scale<s.after.scale));
  assert.ok(r.navigation_steps.some(s=>s.action==='scroll'&&s.after.scroll.x>s.before.scroll.x));
 });
+// Hunt run 05a: the view had been scrolled 409 px right to a new node at the smallest scale. The scenario variables stay at
+// x 16: scrolling back shows them 6 px from the left edge, and only a larger scale makes that inset 8 px.
+test('a prepared node left of a scrolled view is scrolled back to and its small inset grows',async()=>{
+ const f=insetFixture(),v=f.state().v,smallest=0.3855432894295314;Object.assign(v,{width:1182,height:756,viewportWidth:1512,viewportHeight:862,scale:smallest});
+ let left=409;const canvas={get scrollLeft(){return left;},set scrollLeft(x){left=Math.max(0,Math.min(x,409));},scrollTop:0};
+ const root={count:async()=>1,isVisible:async()=>true,evaluate:async(fn,arg)=>{
+  if(typeof arg==='object'){fn(canvas,arg);canvas.scrollTop=0;return;}
+  return {...structuredClone(v),scroll:{x:left,y:0},node_bounds:{x:324+16*v.scale-left,y:100+24*v.scale,width:57*v.scale,height:200*v.scale}};}};
+ const locate=f.args.page.locator;f.args.page.locator=s=>{
+  if(s.endsWith(';cmpDiagram"]'))return root;
+  const owner=locate(s);if(!s.endsWith(';cntDiagram"]'))return owner;
+  // Loginom does not zoom out below its smallest scale.
+  return {...owner,locator:child=>{const zoom=owner.locator(child);return child.endsWith(';tlb;b"]')?{...zoom,click:async()=>{}}:zoom;}};
+ };
+ const ref={document_id:'doc',workflow_id:'flow',node_id:'variables'},graph={complete:true,interaction_ready:true,nodes:[{ref,locked:false,position:{x:16,y:164}}],links:[]};
+ const args={scroll:true,binding:{document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF'},node:ref},deadline:Date.now()+10000};
+ const r=await revealPreparedGraphNode(f.args.page,args,async()=>structuredClone(graph),revealNodePlacement,()=>{},nodePlacementPoint,samePlacementGraph);
+ assert.equal(r.status,'SUCCEEDED');assert.equal(r.navigation_steps[0].action,'scroll');assert.equal(r.viewport.scroll.x,0);
+ assert.ok(r.viewport.node_bounds.x>=332);assert.equal(f.state().open,false);
+});
 test('D15 lost native scroll reply stops navigation and retains uncertainty',async()=>{
  const f=insetFixture({lost:true});
  await assert.rejects(revealNodePlacement(f.args),e=>e.placement_navigation_unverified===true&&/Lost scroll reply/.test(e.message));
