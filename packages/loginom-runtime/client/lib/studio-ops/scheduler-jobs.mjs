@@ -16,6 +16,9 @@ const key = 'scheduler.jobs';
 const string = {type: 'string', maxLength: 2048};
 const bool = {type: 'boolean'};
 const date = {oneOf: [{type: 'string'}, {const: null}]};
+const nodeModes = ['tree', 'table'];
+const sortDirections = ['ASC', 'DESC'];
+const nodeOptions = ['node_selector_mode', 'node_filter', 'named_only', 'sort_by_guid', 'verify_mode_switch'];
 const address = studioObjectSchema({
   user_name: {type: 'string', minLength: 1, maxLength: 256},
   guid: {type: 'string', pattern: '^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$'},
@@ -57,7 +60,7 @@ const commands = ['list', 'open', 'refresh', 'expand', 'collapse', 'select', 're
   ...changeCommands, ...editCommands, ...addCommands, ...navigation];
 
 const browserArgs = [surface, makeStudioReceipt, runSchedulerEditor, editCommands, addCommands,
-  changeCommands, navigation, changeSchedulerJobs, readSchedulerProperties, deleteSchedulerJobs];
+  changeCommands, navigation, changeSchedulerJobs, readSchedulerProperties, deleteSchedulerJobs, nodeOptions];
 
 export const schedulerJobsOp = {
   mutates_package: false,
@@ -76,6 +79,12 @@ export const schedulerJobsOp = {
       description: string,
       node_guid: address.properties.guid,
       node_name: string,
+      node_selector_mode: {enum: nodeModes},
+      node_filter: nullableString,
+      named_only: bool,
+      sort_by_guid: {enum: sortDirections},
+      verify_mode_switch: bool,
+      package_picker: {enum: ['dialog', 'cancel']},
       whole_package: {
         const: true,
         description: 'For create or cancel_add, target the whole package without node_guid, node_name or canvas_node. Required with the exact saved package_path when edit converts a node task to the whole package.',
@@ -95,6 +104,13 @@ export const schedulerJobsOp = {
       selection: {type: 'array', items: address},
       properties,
       draft: properties,
+      node_selector: studioObjectSchema({
+        mode: {enum: nodeModes}, total_rows: {type: 'integer', minimum: 0},
+        complete: bool, truncated: bool, named_only: bool, filter: string,
+        sort_by_guid: {oneOf: [{enum: sortDirections}, {const: null}]},
+        checked_guid: {oneOf: [address.properties.guid, {const: null}]},
+        preserved_after_switch: {oneOf: [bool, {const: null}]},
+      }),
       affected: {type: 'array', items: item},
       deletion_cancelled: bool,
       destination: studioObjectSchema({package_path: string, node_guid: string, directory: string}, ['package_path']),
@@ -118,6 +134,18 @@ export const schedulerJobsOp = {
     const contextual = source !== 'scheduler';
     if (request.entry_source !== undefined && (!addCommands.includes(request.command) || !entrySources.includes(source)))
       throw Error('entry_source is only available when creating or cancelling a new task.');
+    if (request.package_picker !== undefined &&
+        (!addCommands.includes(request.command) || !['dialog', 'cancel'].includes(request.package_picker)))
+      throw Error('package_picker is only available when creating or cancelling a new task.');
+    const configuresPicker = nodeOptions.some(name => request[name] !== undefined);
+    if (configuresPicker && !['create', 'cancel_add', 'cancel_edit'].includes(request.command))
+      throw Error('Node picker options are only available for create, cancel_add, or cancel_edit.');
+    if (request.node_selector_mode !== undefined && !nodeModes.includes(request.node_selector_mode) ||
+        request.sort_by_guid !== undefined && (request.node_selector_mode !== 'table' ||
+          !sortDirections.includes(request.sort_by_guid)))
+      throw Error('GUID sorting requires table mode and ASC or DESC.');
+    if (request.verify_mode_switch && !request.node_guid)
+      throw Error('Provide the exact GUID and name to verify node picker mode switching.');
     if (request.whole_package) {
       if (!addCommands.includes(request.command) && request.command !== 'edit')
         throw Error('whole_package is only available for create, cancel_add, or edit.');
@@ -131,18 +159,26 @@ export const schedulerJobsOp = {
       throw Error('Use an exact node GUID for a canvas entry and a package target for a file or packages-list entry.');
     if (request.node_guid !== undefined || request.node_name !== undefined) {
       const acceptsNode = ['create', 'cancel_edit'].includes(request.command) ||
-        (nodeEntry && request.command === 'cancel_add');
+        (request.command === 'cancel_add' && (!contextual || nodeEntry));
       if (!acceptsNode || !request.node_guid || request.node_name === undefined)
         throw Error('A node selection requires an exact GUID and node name.');
     }
     const writable = ['create', 'edit', 'delete', ...changeCommands].includes(request.command);
     const prepared = prepareStudioScenario(request, context, {writable, extraTask: {key}});
     const preparedPath = prepared.checkpoint.packagePath;
+    if (request.command === 'cancel_add' && !contextual && (configuresPicker || request.node_guid) &&
+        (!preparedPath?.startsWith('/') || !/\.lgp$/i.test(preparedPath) ||
+          request.package_path !== undefined && request.package_path !== preparedPath))
+      throw Error('Choose the exact saved package when previewing its nodes.');
+    if (request.package_picker === 'dialog' &&
+        (!preparedPath?.startsWith('/') || !/\.lgp$/i.test(preparedPath) ||
+        request.package_path !== undefined && request.package_path !== preparedPath))
+      throw Error('Choose the exact saved package when using the file dialog.');
     if (contextual && ((request.package_path !== undefined && request.package_path !== (preparedPath ?? '')) ||
         (source === 'storage' && !preparedPath)))
       throw Error('Use the exact prepared package for contextual entry.');
     const needsSavedPath = (request.command === 'edit' && request.whole_package) ||
-      (request.command === 'create' && (!contextual || Boolean(preparedPath)));
+      (request.command === 'create' && request.package_picker !== 'dialog' && (!contextual || Boolean(preparedPath)));
     if (needsSavedPath && (!request.package_path?.startsWith('/') || !/\.lgp$/i.test(request.package_path) ||
         request.package_path !== preparedPath))
       throw Error('Choose the exact saved path of the prepared package.');
@@ -165,12 +201,22 @@ export const schedulerJobsOp = {
     }
     const creates = ['create', 'clone'].includes(parameters.command);
     const foreign = out.affected?.some(item => item.user_name !== checkpoint.account);
+    const soughtNodes = nodeOptions.some(name => parameters[name] !== undefined) ||
+      parameters.node_guid !== undefined && (parameters.entry_source ?? 'scheduler') === 'scheduler';
+    const nodes = out.node_selector;
+    const pickerMismatch = soughtNodes !== Boolean(nodes) || nodes && (
+      nodes.mode !== (parameters.node_selector_mode ?? 'tree') || !nodes.complete || nodes.truncated ||
+      nodes.checked_guid !== (parameters.node_guid ?? null) ||
+      nodes.sort_by_guid !== (parameters.sort_by_guid ?? null) ||
+      nodes.preserved_after_switch !== (parameters.verify_mode_switch ? true : null) ||
+      parameters.named_only !== undefined && nodes.named_only !== parameters.named_only ||
+      parameters.node_filter !== undefined && nodes.filter !== (parameters.node_filter ?? ''));
     if (out.command !== parameters.command || out.document_id !== checkpoint.documentId ||
         out.items.length > out.total_observed || out.complete === out.truncated || foreign ||
         parameters.command === 'select' && !matches(out.selection) ||
         ['delete', 'edit'].includes(parameters.command) && (!matches(out.affected) || !outcome.effect_possible) ||
         creates && (out.affected?.length !== 1 || !outcome.effect_possible) ||
-        parameters.command === 'cancel_delete' && out.deletion_cancelled !== true ||
+        parameters.command === 'cancel_delete' && out.deletion_cancelled !== true || pickerMismatch ||
         navigation.includes(parameters.command) && !out.destination) {
       throw Error('Scheduler receipt differs from the admitted request');
     }
@@ -183,11 +229,11 @@ export const schedulerJobsOp = {
 };
 
 async function runScheduler(page, task, runtime, poll, evaluate, surface, receipt, editor,
-  editCommands, addCommands, changeCommands, navigation, change, readProperties, deletion) {
+  editCommands, addCommands, changeCommands, navigation, change, readProperties, deletion, nodeOptions) {
   const result = options => receipt(task, {actionKey: task.key, ...options});
   const read = (stage, expected, parameters = task.parameters) =>
     evaluate(page, task, runtime, surface, {...task, parameters, stage, expected});
-  const until = (fn, label) => poll(page, task.deadline, fn, {label});
+  const until = (fn, label, deadline = task.deadline) => poll(page, deadline, fn, {label});
   const wait = (stage, label, parameters, expected) => until(() => read(stage, expected, parameters), label);
   const succeed = async (data, effectPossible = false) => {
     const output = {...data, document_id: task.documentId, command: task.parameters.command};
@@ -225,7 +271,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
       const before = await read('inventory');
       await clickPoint(await read('entry:source'));
       return await editor({task, page, read, wait, succeed, result, adding, readProperties, until,
-        contextual, before, activateScheduler, isEmptyGuid});
+        contextual, before, activateScheduler, isEmptyGuid, nodeOptions});
     }
     const addresses = editing || navigating || ['select', 'delete', 'cancel_delete'].includes(command) ||
       changeCommands.includes(command);
@@ -262,7 +308,7 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
     }
     if (adding || editing) {
       gesture = true;
-      return await editor({task, page, read, wait, succeed, result, adding, output, readProperties, until, isEmptyGuid});
+      return await editor({task, page, read, wait, succeed, result, adding, output, readProperties, until, isEmptyGuid, nodeOptions});
     }
     if (changeCommands.includes(command))
       return await change({task, page, read, wait, succeed, result, readProperties, output});
@@ -292,10 +338,13 @@ async function runScheduler(page, task, runtime, poll, evaluate, surface, receip
 }
 
 async function runSchedulerEditor({task, page, read, wait, succeed, result, adding, output, readProperties,
-  until, contextual, before: baseline, activateScheduler, isEmptyGuid}) {
-  const {command, package_path, caption, description, node_guid, node_name, whole_package} = task.parameters;
+  until, contextual, before: baseline, activateScheduler, isEmptyGuid, nodeOptions}) {
+  const {command, package_path, caption, description, node_guid, node_name, whole_package, package_picker} = task.parameters;
   const before = baseline ?? await read('inventory');
   const writing = ['create', 'edit'].includes(command);
+  const metadataOnly = command === 'edit' && !whole_package;
+  const {node_selector_mode = 'tree', verify_mode_switch} = task.parameters;
+  const showPicker = node_guid && !contextual || nodeOptions.some(name => task.parameters[name] !== undefined);
   const target = adding ? null : output.items[0];
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const sameGuid = (left, right) => [left, right].every(value => typeof value === 'string') &&
@@ -345,16 +394,56 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     if (adding && (original.main.package_path !== (contextual ? task.packagePath ?? '' : '') ||
         (contextual && node_guid ? !matchesContextualNodeKey(original.main.node_key) : original.main.node_key !== '')))
       throw Error('The new editor already has another target');
-    const changes = writing || caption !== undefined || description !== undefined || node_guid !== undefined;
-    const pickNode = node_guid && !contextual;
-    if (pickNode) {
-      await read('editor:set');
-      await wait('node:open', 'enabled scheduler node picker trigger');
+    const retainedSettings = metadataOnly || command === 'cancel_edit' ? await readRetained(task.parameters) : undefined;
+    if (package_picker) {
+      await read('file:open');
       try {
-        await wait('node:tree', 'visible scheduler node picker');
-        await wait('node:select', 'rendered node with the requested GUID');
-        await wait(writing ? 'node:apply' : 'node:cancel', 'ready scheduler node picker action');
-        await wait('node:closed', 'closed node picker');
+        if (package_picker === 'dialog') {
+          const {point} = await waitPicker('file:select', 'prepared package file row');
+          await page.mouse.click(point.x, point.y);
+          await waitPicker('file:confirm', 'selected prepared package file');
+        } else {
+          await waitPicker('file:cancel', 'ready package picker Cancel');
+        }
+        await waitPicker('file:closed', 'closed package picker');
+      } catch (error) {
+        try {
+          await read('file:cancel');
+          await wait('file:closed', 'discarded package picker');
+        } catch {}
+        throw error;
+      }
+    }
+    let nodeSelector;
+    const changes = writing || caption !== undefined || description !== undefined || node_guid !== undefined ||
+      package_picker || showPicker;
+    // The new editor's node key was already checked and may be disabled.
+    const editorParameters = {...task.parameters,
+      ...(adding && whole_package ? {whole_package: undefined} : {}),
+      ...(command === 'cancel_add' ? {package_path: undefined} : {}),
+    };
+    if (showPicker) {
+      const pickerParameters = command === 'cancel_add' && !contextual && package_picker !== 'dialog' ?
+        {...editorParameters, package_path: task.packagePath} : editorParameters;
+      await read('editor:set', undefined, pickerParameters);
+      try {
+        await waitPicker('node:open', 'enabled scheduler node picker trigger');
+        await waitPicker('node:' + node_selector_mode, 'requested scheduler node picker mode');
+        await waitPicker('node:configure', 'configured scheduler node picker');
+        if (node_guid) {
+          await waitPicker('node:select', 'rendered node with the requested GUID');
+          nodeSelector = await waitPicker('node:checked', 'checked scheduler node GUID');
+          if (verify_mode_switch) {
+            await waitPicker(node_selector_mode === 'table' ? 'node:tree' : 'node:table', 'alternate scheduler node picker mode');
+            await waitPicker('node:switched', 'preserved scheduler node GUID');
+            nodeSelector.preserved_after_switch = true;
+          }
+        } else {
+          nodeSelector = await waitPicker('node:read', 'complete scheduler node picker');
+        }
+        const accept = node_guid && writing && !contextual;
+        await waitPicker(accept ? 'node:apply' : 'node:cancel', 'ready scheduler node picker action');
+        await waitPicker('node:closed', 'closed node picker');
       } catch (error) {
         try {
           await read('node:cancel');
@@ -363,9 +452,8 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
         throw error;
       }
     }
-    // The new editor's node key was already checked and may be disabled.
-    const editorParameters = adding && whole_package ? {...task.parameters, whole_package: undefined} : task.parameters;
-    const draft = changes ? await readProperties(read, wait, editorParameters, !pickNode) : original;
+    const pickerProof = nodeSelector ? {node_selector: nodeSelector} : {};
+    const draft = changes ? await readProperties(read, wait, editorParameters, !showPicker) : original;
     const expectedKey = node_guid ?? (whole_package ? '' : target?.node_key ?? '');
     if (node_guid && !writing && draft.main.node_key !== original.main.node_key)
       throw Error('Cancel in the node picker changed the original key');
@@ -379,15 +467,17 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
         await wait('editor:wait', 'reopened original task');
         opened = true;
         const persisted = await readProperties(read, wait, task.parameters);
-        if (!same(original, persisted)) throw Error('The reopened editor differs after cancellation');
+        const retained = await readRetained(task.parameters);
         await read('editor:cancel');
         opened = false;
         after = await wait('closed', 'closed scheduler editor after verification');
+        if (!same(original, persisted) || retainedSettings !== retained)
+          throw Error('The reopened editor differs after cancellation');
       }
       if (!same(before, await read('inventory'))) throw Error('The scheduler inventory changed during cancellation');
-      return await succeed({...after, properties: original, ...(changes ? {draft} : {})});
+      return await succeed({...after, properties: original, ...(changes ? {draft} : {}), ...pickerProof});
     }
-    const expectedPath = adding ? package_path : target.package_path;
+    const expectedPath = adding ? package_path ?? task.packagePath : target.package_path;
     const draftMatchesKey = contextual && node_guid ?
       draft.main.node_key === original.main.node_key && matchesContextualNodeKey(draft.main.node_key) :
       node_guid ? sameGuid(draft.main.node_key, expectedKey) : draft.main.node_key === expectedKey;
@@ -399,7 +489,10 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
       throw Error('The editor did not retain the requested main properties');
 
     draftEnabled = draft.main.enabled;
-    const expected = {properties: draft, inventory: before};
+    const desired = metadataOnly ? {...original, main: {...original.main,
+      caption: caption ?? original.main.caption, description: description ?? original.main.description},
+      retained_settings: retainedSettings} : draft;
+    const expected = {properties: desired, inventory: before};
     await read('editor:check', expected);
     if (contextual && node_guid && (await read('entry:check_node')).nodeNameMismatch)
       throw Error(nodeNameMismatch);
@@ -428,12 +521,19 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     await read('open_edit', undefined, params);
     await wait('editor:wait', 'reopened scheduler editor', params);
     opened = true;
-    const persisted = await readProperties(read, wait, params);
-    if (!same(draft, persisted)) throw Error('The reopened editor differs from the verified draft');
-    await read('editor:cancel', undefined, params);
-    opened = false;
+    let persisted;
+    try {
+      persisted = await readProperties(read, wait, params);
+      if (!same(draft, persisted) || metadataOnly && retainedSettings !== await readRetained(params))
+        throw Error('The reopened editor differs from the verified draft');
+    } finally {
+      await read('editor:cancel', undefined, params);
+      opened = false;
+    }
     const after = await wait('closed', 'closed scheduler editor');
-    return await succeed({...after, properties: persisted, affected: [updated]}, true);
+    if (metadataOnly && after.items[0]?.next_start_time !== target.next_start_time)
+      throw Error('The scheduler next start time changed during metadata edit');
+    return await succeed({...after, properties: persisted, affected: [updated], ...pickerProof}, true);
   } catch (error) {
     if (!applied && opened) {
       try {
@@ -446,6 +546,15 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
     }
     try { await closeNavigator(); } catch {}
     throw error;
+  }
+
+  async function readRetained(parameters) {
+    return (await read('editor:read:retained', undefined, parameters)).value;
+  }
+
+  function waitPicker(stage, label) {
+    const reserve = Math.min(1200, Math.floor((task.deadline - Date.now()) / 4));
+    return until(() => read(stage), label, task.deadline - reserve);
   }
 
   async function closeNavigator() {
@@ -489,7 +598,7 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
         match.node_key === '' && isEmptyGuid(match.node_guid) && match.node_name === '' :
         match.node_key === target.node_key && match.node_guid === target.node_guid && match.node_name === target.node_name);
     if (!match || match.enabled !== draftEnabled || match.user_name !== task.account ||
-        match.package_path !== (adding ? package_path : target.package_path))
+        match.package_path !== (adding ? package_path ?? task.packagePath : target.package_path))
       throw Error('The updated scheduler address could not be verified');
     if (!targetMatches || caption !== undefined && match.caption !== caption) {
       if (!adding) return null;
