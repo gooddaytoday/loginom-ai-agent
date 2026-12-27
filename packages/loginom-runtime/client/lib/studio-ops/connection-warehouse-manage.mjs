@@ -43,7 +43,9 @@ const reference = studioObjectSchema({
 export const connectionWarehouseManageOp = {
   tool: {
     name: 'dock_connection_warehouse_manage',
-    description: 'Inspect DW Firebird scenario references and consumer wizards, replace one consumer link, or activate a consumer. Use a prepared root scenario. Does not save the package.',
+    description: 'Inspect DW Firebird scenario references and consumer wizards, replace one consumer link, or activate a consumer. '
+      + 'For inspect_references, pass only operation_id, document_id, workflow_id, and action (omit connection_id and target_node_id). '
+      + 'Use a prepared root scenario. Does not save the package.',
     inputSchema: studioObjectSchema({
       operation_id: id, ...scope, connection_id: guid, target_node_id: id,
       consumer_kind: {enum: kinds}, inspect_object: text, prompt_auth: promptAuth,

@@ -253,6 +253,31 @@ export function bindWarehouse(task, runtime, guid) {
   const tid = el => el?.getAttribute('data-tid');
   const controls = root => ui.all('[data-tid]', root);
   const suffix = (root, ending) => controls(root).filter(el => tid(el).endsWith(ending));
+  const onscreen = el => {
+    const rect = el.getBoundingClientRect();
+    return ui.visible(el) && rect.width > 0 && (rect.left ?? rect.x) > -1000;
+  };
+  const classifyOverlays = options => {
+    const overlay = ui.classifyOverlays(options);
+    const dialogs = overlay.dialogs.filter(onscreen);
+    const foreignDialogs = dialogs.filter(dialog => dialog !== options?.expectedModal);
+    return {...overlay, dialogs, foreignDialogs,
+      hasBlockingOverlay: Boolean(foreignDialogs.length || overlay.menus.length || overlay.blockingMasks.length)};
+  };
+  const messagePrefix = /^msgbox(?:-\d+)?;/;
+  const messageControl = (dialog, name) => ui.one(controls(dialog).filter(el =>
+    messagePrefix.test(tid(el)) && tid(el).replace(messagePrefix, '') === name && onscreen(el)));
+  const messageBody = dialog =>
+    messageControl(dialog, 'cnt;cnt;cmp') ?? messageControl(dialog, 'cnt;cnt');
+  const confirmDialog = (ownedWizard, prep) => {
+    const {dialogs} = classifyOverlays({prep, ownedWizard});
+    if (dialogs.length !== 1) return null;
+    const [dialog] = dialogs;
+    const overlay = classifyOverlays({prep, ownedWizard, expectedModal: dialog});
+    return !overlay.foreignDialogs.length && !overlay.menus.length
+      && overlay.blockingMasks.every(mask => mask === graphRoot
+        && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) ? dialog : null;
+  };
   const shape = cell => cell && graph.view.getState(cell)?.shape?.node;
   const portName = port => {
     const drawing = shape(port?.FCell);
@@ -262,7 +287,7 @@ export function bindWarehouse(task, runtime, guid) {
   const idOf = async source => guid(source) ?? guid(await source?.Guid) ?? guid(await source?.FConnectionNode?.Guid);
   const stillOnCanvas = expectedModal => ui.requireSession({writable}).model === model
     && canvas === exact(prefix + ';ModelForm;cmpDiagram')
-    && !ui.classifyOverlays({ownedWizard: graphRoot, expectedModal}).hasBlockingOverlay
+    && !classifyOverlays({ownedWizard: graphRoot, expectedModal}).hasBlockingOverlay
     && !graph.isMouseDown && !model.FCreateDraggedNodeStarted;
   async function readGraph(expectedModal) {
     const nativeNodes = diagram.FNodes?.FCollection, nativeLinks = diagram.FLinks?.FCollection;
@@ -386,16 +411,14 @@ export function bindWarehouse(task, runtime, guid) {
   return async (command, value) => {
     const current = ui.requireSession({writable, allowNested: true});
     if (current.active === workflow) {
-      const overlay = ui.classifyOverlays();
       if (command === 'confirmEdge') {
-        const [dialog] = overlay.dialogs;
-        if (!removal?.armed || !dialog || overlay.dialogs.length !== 1 || !singleton(removal.cell)
-            || ui.classifyOverlays({ownedWizard: graphRoot, expectedModal: dialog}).hasBlockingOverlay) return null;
-        const message = exact('msgbox;cnt;cnt;cmp', dialog) ?? exact('msgbox;cnt;cnt', dialog);
-        if (ui.text(message) !== 'Удалить выделенную связь?'
+        if (!removal?.armed || !singleton(removal.cell)) return null;
+        const dialog = confirmDialog(graphRoot, current.prep);
+        if (!dialog || ui.text(messageBody(dialog)) !== 'Удалить выделенную связь?'
             || value === 'yes' && !await sameGraph(removal.expected, dialog)) return null;
-        return caption(exact('msgbox;tlb;' + value, dialog), value === 'yes' ? 'Удалить' : 'Нет');
+        return caption(messageControl(dialog, 'tlb;' + value), value === 'yes' ? 'Удалить' : 'Нет');
       }
+      const overlay = classifyOverlays();
       if (command === 'dropReady') {
         const handler = graph.connectionHandler;
         if (!drag || !graph.isMouseDown || !handler?.first || handler.previous?.cell !== drag.from) return null;
@@ -502,13 +525,14 @@ export function bindWarehouse(task, runtime, guid) {
     if (command === 'wizard') return true;
     if (command === 'closeConfirm') {
       if (!closeArmed) return null;
-      const confirm = ui.findCloseConfirmDialog({prep: current.prep, ownedWizard: wizard});
-      return confirm && selector(confirm.yesButton);
+      const dialog = confirmDialog(wizard, current.prep);
+      if (!dialog || !ui.text(messageBody(dialog) ?? dialog).includes('Вы действительно хотите закрыть мастер настройки?')) return null;
+      return caption(messageControl(dialog, 'tlb;yes'), 'Да');
     }
 
     const objectStep = exact(objectTid, wizard);
     const dialog = connectArmed && objectStep && exact('DBLoginPromptForm');
-    const overlay = ui.classifyOverlays({ownedWizard: wizard, expectedModal: dialog || null});
+    const overlay = classifyOverlays({ownedWizard: wizard, expectedModal: dialog || null});
     const ownedPrompt = dialog && ui.native(dialog)?.$className === 'bg.app.view.DBLoginPromptForm'
       && overlay.dialogs.includes(dialog) && !overlay.foreignDialogs.length && !overlay.menus.length
       && overlay.blockingMasks.every(mask => mask === graphRoot);
@@ -532,7 +556,13 @@ export function bindWarehouse(task, runtime, guid) {
       }
       return null;
     }
-    if (overlay.hasBlockingOverlay || dialog) return null;
+    const tuneStep = exact(wizardTid + ';TuneDataSourceInputPortWizard', wizard);
+    const tuneCommand = command === 'wizardStep'
+      || command === 'wizardButton' && (value === 'btnNext' || value === 'btnClose');
+    const tuneMaskOnly = tuneStep && tuneCommand && !overlay.foreignDialogs.length && !overlay.menus.length
+      && overlay.blockingMasks.every(mask => tuneStep.contains(mask)
+        && mask.matches('.x-mask:not(.x-mask-msg)') && !ui.text(mask));
+    if (dialog || overlay.hasBlockingOverlay && !tuneMaskOnly) return null;
     if (command === 'wizardButton') {
       const control = selector(exact(wizardTid + ';' + value, wizard));
       if (value === 'btnClose' && control) closeArmed = true;
@@ -540,7 +570,7 @@ export function bindWarehouse(task, runtime, guid) {
     }
     if (command === 'wizardStep') {
       if (objectStep) return 'object';
-      if (exact(wizardTid + ';TuneDataSourceInputPortWizard', wizard)) return 'tune';
+      if (tuneStep) return 'tune';
       return exact(wizardTid + ';btnClose', wizard) ? 'other' : null;
     }
     if (command === 'importFields') {

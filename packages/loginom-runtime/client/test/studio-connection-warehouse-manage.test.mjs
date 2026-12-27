@@ -123,7 +123,15 @@ test('inspects DW links and orphaned links by native ports without disclosing ca
   ]);
 });
 
-function consumerWizard(f, target, {kind = 'import', state = 'configured', activate, onSubmit} = {}) {
+function addOffscreenMessageBox(f) {
+  const clone = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box x-hidden-offsets'});
+  clone.rect = {...clone.rect, x: -10000};
+  f.addElement(clone, 'div', {tid: 'msgbox;cnt;cnt;cmp', text: 'Предыдущее сообщение'});
+}
+
+function consumerWizard(f, target, {
+  kind = 'import', state = 'configured', activate, onSubmit, addTuneMask, numberedCloseConfirm,
+} = {}) {
   const {addElement, controller, globals, workflow, page, graph} = f;
   const wizardTid = prefix + ';WizrdMCF';
   const actions = [];
@@ -163,6 +171,7 @@ function consumerWizard(f, target, {kind = 'import', state = 'configured', activ
     controller.FController = {FModelNode: tree.FModelNode, FView: {el: {dom: wizard}}};
     const step = name => addElement(wizard, 'div', {tid: wizardTid + ';' + name, ext: {}});
     const first = kind === 'import' ? null : step(kind === 'export' ? 'TuneDataSourceInputPortWizard' : 'OtherWizard');
+    const tuneMask = addTuneMask?.(first);
     const objectStep = step('DWObjectWizard');
     const importStep = step('DWImportWizard');
     objectStep.style.display = first ? 'none' : 'block';
@@ -211,6 +220,7 @@ function consumerWizard(f, target, {kind = 'import', state = 'configured', activ
       actions.push('next');
       if (first?.checkVisibility()) {
         first.style.display = 'none';
+        if (tuneMask) tuneMask.style.display = 'none';
         objectStep.style.display = 'block';
       } else {
         objectStep.style.display = 'none';
@@ -230,11 +240,19 @@ function consumerWizard(f, target, {kind = 'import', state = 'configured', activ
     control(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
       actions.push('close');
       const {mask, dialog, yesButton} = f.showCloseConfirm(wizard);
+      if (numberedCloseConfirm) {
+        f.root.style.display = 'block';
+        f.root.classList.add('bg-mask-message');
+        addOffscreenMessageBox(f);
+        dialog.querySelectorAll('[data-tid="msgbox;cnt;cnt"]')[0].setAttribute('data-tid', 'msgbox-1;cnt;cnt;cmp');
+        yesButton.setAttribute('data-tid', 'msgbox-1;tlb;yes');
+      }
       clicks.set(yesButton, () => {
         actions.push('confirm-close');
         for (const el of [mask, dialog, wizard]) el.remove();
         controller.Node.data.node = workflow;
         controller.FController = canvasController;
+        if (numberedCloseConfirm) f.root.classList.remove('bg-mask-message');
         f.root.style.display = 'block';
       });
     });
@@ -244,7 +262,8 @@ function consumerWizard(f, target, {kind = 'import', state = 'configured', activ
 
 test('inspects an export in a read-only package and closes its wizard without activating it', async () => {
   const f = warehouseFixture({readOnly: true});
-  const actions = consumerWizard(f, f.addNode('dw-export'), {kind: 'export', state: 'activated'});
+  const actions = consumerWizard(f, f.addNode('dw-export'), {kind: 'export', state: 'activated',
+    addTuneMask: step => f.addElement(step, 'div', {className: 'x-mask x-border-box'})});
   const result = await f.run('inspect_consumer', {target_node_id: 'dw-export'});
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.effect_possible, false);
@@ -255,6 +274,44 @@ test('inspects an export in a read-only package and closes its wizard without ac
   assert.equal(result.output.package_saved, false);
   assert.ok(!JSON.stringify(result).includes('database.example.invalid'));
   assert.deepEqual(actions, ['next', 'close', 'confirm-close']);
+});
+
+test('closes the consumer wizard through msgbox-1 with a graph backdrop and an offscreen clone', async () => {
+  const f = warehouseFixture();
+  const actions = consumerWizard(f, f.addNode('dw-import'), {numberedCloseConfirm: true});
+  const result = await f.run('inspect_consumer', {target_node_id: 'dw-import'});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(actions, ['close', 'confirm-close']);
+});
+
+test('activates an export through the masked input-columns step', async () => {
+  const f = warehouseFixture();
+  const actions = consumerWizard(f, f.addNode('dw-export'), {kind: 'export',
+    addTuneMask: step => f.addElement(step, 'div', {className: 'x-mask x-border-box'})});
+  const result = await f.run('activate_consumer', {target_node_id: 'dw-export'});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.activated, true);
+  assert.deepEqual(actions, ['next', 'activate', 'close', 'confirm-close']);
+});
+
+test('blocks export navigation and close for other input-columns masks', async t => {
+  for (const [name, className, text, nested] of [
+    ['message mask', 'x-mask-msg', '', true],
+    ['mask with text', 'x-mask', 'Загрузка', true],
+    ['mask outside the input-columns step', 'x-mask', '', false],
+  ]) {
+    await t.test(name, async () => {
+      const f = warehouseFixture();
+      const actions = consumerWizard(f, f.addNode('dw-export'), {kind: 'export',
+        addTuneMask: step => f.addElement(nested ? step : step.parentElement, 'div', {className, text})});
+      const result = await f.run('inspect_consumer', {target_node_id: 'dw-export'});
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.cleanup_complete, false);
+      assert.deepEqual(actions, []);
+    });
+  }
 });
 
 test('submits an indirect password and reads import fields through Next and Previous', async t => {
@@ -332,7 +389,7 @@ test('closes the wizard of a non-DW node without advancing it', async () => {
   assert.deepEqual(actions, ['close', 'confirm-close']);
 });
 
-function replaceReferenceFixture(initialCompatibility) {
+function replaceReferenceFixture(initialCompatibility, {numberedConfirm = false} = {}) {
   const f = warehouseFixture();
   const target = f.addNode('dw-import');
   const sibling = f.addNode('dw-export');
@@ -396,14 +453,20 @@ function replaceReferenceFixture(initialCompatibility) {
   f.graph.getSelectionCells = () => selection.length ? selection : getSetupSelection();
   button(f.root, formTid + ';btnRemoveSelected', 'Удалить', () => {
     assert.deepEqual(selection, [old.FCell]);
+    const messageBox = numberedConfirm ? 'msgbox-1' : 'msgbox';
+    if (numberedConfirm) {
+      f.root.classList.add('bg-mask-message');
+      addOffscreenMessageBox(f);
+    }
     const dialog = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box', ext: {}});
-    f.addElement(dialog, 'div', {tid: 'msgbox;cnt;cnt;cmp', text: 'Удалить выделенную связь?'});
-    button(dialog, 'msgbox;tlb;yes', 'Удалить', () => {
+    f.addElement(dialog, 'div', {tid: messageBox + ';cnt;cnt;cmp', text: 'Удалить выделенную связь?'});
+    button(dialog, messageBox + ';tlb;yes', 'Удалить', () => {
       f.links.splice(f.links.indexOf(old), 1);
       previous.port.FCell.edges = [neighbor.FCell];
       target.port.FCell.edges = [];
       f.drawings.get(old.FCell).remove();
       dialog.remove();
+      if (numberedConfirm) f.root.classList.remove('bg-mask-message');
     });
   });
   const drops = [];
@@ -432,6 +495,16 @@ function replaceReferenceFixture(initialCompatibility) {
   const setCompatibility = value => { cache[added.port.FCell.id][targetCell.id] = value; };
   return {f, target, previous, neighbor, actions, section, drops, setCompatibility};
 }
+
+test('replaces only the selected link through the numbered deletion dialog', async () => {
+  const {f, target, neighbor} = replaceReferenceFixture(true, {numberedConfirm: true});
+  const result = await f.run('replace_reference', {target_node_id: target.node.FGuid, connection_id: cardId});
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(result.output.new_reference_node_id, 'new-ref');
+  assert.equal(f.links[0], neighbor);
+  assert.deepEqual(f.links.map(edge => edge.FGuid), ['neighbor-link', 'new-link']);
+});
 
 test('holds the mouse while compatibility is pending and replaces only the requested input after approval', async () => {
   const {f, target, previous, neighbor, actions, section, drops, setCompatibility} = replaceReferenceFixture();
