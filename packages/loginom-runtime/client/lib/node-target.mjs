@@ -54,6 +54,23 @@ const node = (graph, id) => {
   return matches[0];
 };
 
+function renameServiceLinkSignatures(graph,id){
+  return (graph.rest_connection_links??[]).map(edge=>{
+    const atSource=edge.source===id,atTarget=edge.target===id;
+    if(atSource===atTarget||graph.foreign_links?.includes(edge.tid)||typeof edge.tid!=='string')return [edge];
+    const parts=edge.tid.split(';Graph;');
+    const [prefix,ports]=parts;
+    const captions=ports?.match(/^([^|]+)\|Output_Connection-0\|([^|]+)\|Input_Connection-0$/);
+    if(parts.length!==2||!prefix||!captions)return [edge];
+    const [,source,target]=captions;
+    if((atSource?source:target).includes(';'))return [edge];
+    // The Studio TID contains rendered captions. Keep the opposite caption,
+    // workflow prefix and every native edge field in the comparison.
+    const {tid,...identity}=edge;
+    return [identity,prefix,atSource?null:source,atTarget?null:target];
+  }).map(signature=>JSON.stringify(canonical(signature))).sort();
+}
+
 // One comparison is shared by immediate verification and lost-reply recovery.
 export function verifyNodeTargetEffect(effect, after, positionMatches) {
   const before=effect.before,p=effect.parameters,kind=effect.kind;
@@ -116,7 +133,9 @@ export function verifyNodeTargetEffect(effect, after, positionMatches) {
       &&![...after.links,...after.variable_links??[],...after.rest_connection_links??[]].some(touches)&&same(remaining(before),remaining(after))
       ?{removed_links:before.links.filter(touches),removed_variable_links:(before.variable_links??[]).filter(touches),removed_service_links:service}:null;
   }
-  if(!same(after.foreign_links,before.foreign_links)||!same(after.rest_connection_links??[],before.rest_connection_links??[]))return null;
+  if(!same(after.foreign_links,before.foreign_links))return null;
+  if(!same(after.rest_connection_links??[],before.rest_connection_links??[])
+    &&(kind!=='rename'||!same(renameServiceLinkSignatures(after,p.ref.node_id),renameServiceLinkSignatures(before,p.ref.node_id))))return null;
   if(kind==='add_variable_input'){
     let current,original;try{current=node(after,p.ref.node_id);original=node(before,p.ref.node_id);}catch{return null;}
     const ports=current.variable_inputs,old=original.variable_inputs;

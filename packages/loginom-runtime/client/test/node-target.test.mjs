@@ -24,6 +24,75 @@ for(const [kind,change] of [['rename',{label:'Renamed'}],['move',{position:{x:80
   for(const links of [[],[{...edge,source:'other-connection'}]])
    assert.equal(verifyNodeTargetEffect(effect,{...after,rest_connection_links:links},positionMatches),null);
  });
+function warehouseServiceGraph() {
+ const service=(target,caption)=>({
+  tid:`${workflow.prefix};Graph;Sales_DW|Output_Connection-0|${caption}|Input_Connection-0`,
+  source:'connection',target,output:'connection:0',input:'connection:0',native_link_guid:`${target}-link`,
+ });
+ return {complete:true,document_id:'doc',workflow_ref:workflow,links:[],foreign_links:[],
+  nodes:[
+   {ref:ref('connection'),type:'bg-vendor-icon-fbddwconnection',label:'Sales DW'},
+   {ref:ref('warehouse'),type:'imports.warehouse',label:'Alpha',position:{x:8,y:8}},
+   {ref:ref('other'),type:'imports.warehouse',label:'Middle'},
+  ],
+  rest_connection_links:[service('warehouse','Alpha'),service('other','Middle')],
+ };
+}
+for(const endpoint of ['target','source'])test(`warehouse rename accepts a caption-only change at the ${endpoint}`,()=>{
+ const before=warehouseServiceGraph(),after=structuredClone(before);
+ const renamed=after.nodes[endpoint==='target'?1:0];
+ const label=endpoint==='target'?'Zulu sales':'Renamed DW';
+ renamed.label=label;
+ for(const edge of after.rest_connection_links.filter(edge=>edge[endpoint]===renamed.ref.node_id)){
+  edge.tid=endpoint==='target'?edge.tid.replace('|Alpha|','|Zulu_sales|'):edge.tid.replace(';Sales_DW|',';Renamed_DW|');
+ }
+ after.rest_connection_links.sort((a,b)=>a.tid.localeCompare(b.tid));
+ if(endpoint==='target')assert.deepEqual(after.rest_connection_links.map(edge=>edge.target),['other','warehouse']);
+ const effect={kind:'rename',before,parameters:{ref:renamed.ref,label}};
+ assert.deepEqual(verifyNodeTargetEffect(effect,after),{});
+});
+for(const [change,mutate] of [
+ ['source GUID',edge=>{edge.source='other-connection';}],
+ ['target GUID',edge=>{edge.target='other';}],
+ ['native link GUID',edge=>{edge.native_link_guid='replacement-link';}],
+ ['output port',edge=>{edge.output='connection:1';}],
+ ['input port',edge=>{edge.input='connection:1';}],
+ ['TID prefix',edge=>{edge.tid=edge.tid.replace('MF;TF-1','MF;TF-2');}],
+ ['opposite caption',edge=>{edge.tid=edge.tid.replace(';Sales_DW|',';Other_DW|');}],
+ ['empty caption',edge=>{edge.tid=edge.tid.replace('|Zulu_sales|','||');}],
+ ['caption with a semicolon',edge=>{edge.tid=edge.tid.replace('|Zulu_sales|','|Zulu;sales|');}],
+ ['caption with a pipe',edge=>{edge.tid=edge.tid.replace('|Zulu_sales|','|Zulu|sales|');}],
+ ['TID port',edge=>{edge.tid=edge.tid.replace('|Input_Connection-0','|Input_Connection-1');}],
+ ['missing service edge',(_edge,links)=>{links.shift();}],
+ ['extra service edge',(edge,links)=>{links.push({...edge,native_link_guid:'extra-link'});}],
+ ['unrelated service TID',(_edge,links)=>{links[1].tid=links[1].tid.replace('|Middle|','|Other|');}],
+ ['foreign service TID',(_edge,_links,before,after)=>{
+  before.foreign_links.push(before.rest_connection_links[0].tid);
+  after.foreign_links=[...before.foreign_links];
+ }],
+])test(`warehouse rename rejects a change to the ${change}`,()=>{
+ const before=warehouseServiceGraph(),after=structuredClone(before);
+ const label='Zulu sales';
+ after.nodes[1].label=label;
+ const links=after.rest_connection_links;
+ const edge=links[0];
+ edge.tid=edge.tid.replace('|Alpha|','|Zulu_sales|');
+ mutate(edge,links,before,after);
+ links.sort((a,b)=>a.tid.localeCompare(b.tid));
+ const effect={kind:'rename',before,parameters:{ref:before.nodes[1].ref,label}};
+ assert.equal(verifyNodeTargetEffect(effect,after),null);
+});
+test('warehouse move rejects both a removed service edge and a caption-only TID change',()=>{
+ const before=warehouseServiceGraph(),after=structuredClone(before);
+ const position={x:80,y:80};
+ after.nodes[1].position=position;
+ const effect={kind:'move',before,parameters:{ref:before.nodes[1].ref,position}};
+ const positionMatches=(node,expected)=>node.position.x===expected.x&&node.position.y===expected.y;
+ assert.deepEqual(verifyNodeTargetEffect(effect,after,positionMatches),{});
+ const [edge,unrelated]=after.rest_connection_links;
+ for(const links of [[unrelated],[{...edge,tid:edge.tid.replace('|Alpha|','|Changed|')},unrelated]])
+  assert.equal(verifyNodeTargetEffect(effect,{...after,rest_connection_links:links},positionMatches),null);
+});
 test('W1 builtin is existing-only before any browser work',()=>{
  assert.throws(()=>validateNodeTargetRequest({...request(),target:{kind:'new',type:'variables.user'},inputs:[]}),/existing/);
 });
