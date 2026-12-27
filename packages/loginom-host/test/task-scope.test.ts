@@ -9,11 +9,12 @@ import { tmpdir } from "node:os"
 import { createLoginomHost } from "../src/host"
 import { loginomHostPort } from "../src/host-port"
 import { transport } from "../src/transport"
+import { inspectReferenceFile } from "../src/file-reference"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
-async function fixture(configured = false, admissionResult?: unknown) {
+async function fixture(configured = false, options?: { admissionResult?: unknown; strictRecovery?: boolean }) {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "loginom-task-scope-"))
@@ -33,6 +34,7 @@ async function fixture(configured = false, admissionResult?: unknown) {
     let prepared = false;
     let holdWork = false, pendingWork, observer;
     let holdList = false, pendingList, listObserver;
+    let pendingCall, callObserver;
     process.on('disconnect', () => process.exit(0));
     process.on('message', message => {
       const send = result => process.send({ id: message.id, result });
@@ -44,7 +46,7 @@ async function fixture(configured = false, admissionResult?: unknown) {
         const result = { prepared, tools: [{
           name: 'dock_node_wait',
           inputSchema: { type: 'object', properties: { operation_id: { type: 'string' } }, required: ['operation_id'] },
-        }] };
+        }, { name: 'dock_action_run', inputSchema: { type: 'object' } }] };
         if (!holdList) send(result);
         if (holdList) {
           pendingList = { id: message.id, result };
@@ -80,12 +82,30 @@ async function fixture(configured = false, admissionResult?: unknown) {
       }
       if (message.operation === 'fixture.state') { Object.assign(work, message.input); send(true); }
       if (message.operation === 'fixture.exit') process.send({ id: message.id, result: true }, () => process.disconnect());
+      if (message.operation === 'interrupt') send(true);
+      if (message.operation === 'fixture.wait_call') {
+        if (pendingCall) send(true);
+        else callObserver = message.id;
+      }
+      if (message.operation === 'fixture.fail_call') {
+        process.send({ id: pendingCall, result: {} });
+        send(true);
+      }
       if (message.operation === 'admit') {
         appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ operation: 'admit', ...message.input }) + '\\n');
-        send(${JSON.stringify(admissionResult) ?? "undefined"} ?? message.input.files.map((file, index) => ({ artifact_id: 'artifact-' + index, name: file.name, upload: { grant_id: 'grant-' + index } })));
+        send(${JSON.stringify(options?.admissionResult) ?? "undefined"} ?? message.input.files.map((file, index) => ({ artifact_id: 'artifact-' + index, name: file.name, upload: { grant_id: 'grant-' + index } })));
+      }
+      if (message.operation === 'admitReference') {
+        appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ operation: 'admitReference' }) + '\\n');
+        send({ artifact_id: message.input.reference.grant });
       }
       if (message.operation === 'call') {
         appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ operation: 'call', ...message.input }) + '\\n');
+        if (message.input.arguments?.holdReply) {
+          pendingCall = message.id;
+          if (callObserver) process.send({ id: callObserver, result: true });
+          return;
+        }
         if (message.input.name === 'dock_prepare') prepared = message.input.arguments?.fixtureFailure !== true;
         send({ result: { content: [], ...(prepared ? {} : { isError: true }) }, recoveryPending: false, activeWork: false });
       }
@@ -105,7 +125,9 @@ async function fixture(configured = false, admissionResult?: unknown) {
     })
     await store.activate(1)
   }
-  const host = await createLoginomHost({ root, resources, codec: credentials("linux"), environment: {} })
+  const host = await createLoginomHost({
+    root, resources, codec: credentials("linux"), environment: {}, strictRecovery: options?.strictRecovery,
+  })
   await waitForKnowledge(host)
   const requests = new EventEmitter()
   const replies = new EventEmitter()
@@ -126,6 +148,7 @@ async function fixture(configured = false, admissionResult?: unknown) {
   return {
     host,
     client,
+    port,
     root,
     marker,
     scope: (mode: string, profile: string, taskMessageID = "msg_original") =>
@@ -384,7 +407,7 @@ test.each([
   { admissionResult: [{ artifact_id: "artifact-0" }] },
   { admissionResult: [0, 1].map((id) => ({ artifact_id: "artifact-" + id, upload: { grant_id: "grant-" + id } })) },
 ])("private package prepare refuses an invalid admission reply before dispatch: %j", async ({ admissionResult }) => {
-  const f = await fixture(true, admissionResult)
+  const f = await fixture(true, { admissionResult })
   try {
     await f.scope("bind", "loginom-automation")
     await expect(
@@ -436,7 +459,7 @@ test("interrupt during private package staging prevents runtime startup and does
     resume.resolve()
     const failure = await preparing
     expect(failure).toBeInstanceOf(Error)
-    expect(String(failure)).toContain("LOGINOM_HOST_REQUEST_FAILED")
+    expect(failure).toMatchObject({ message: "LOGINOM_RUN_ABORTED" })
     await expect(access(f.marker)).rejects.toMatchObject({ code: "ENOENT" })
     expect(await readdir(f.root)).not.toContain("runtime")
     expect(await readdir(join(f.root, "recovery"))).toEqual([])
@@ -446,6 +469,129 @@ test("interrupt during private package staging prevents runtime startup and does
       .split("\n")
       .map((line) => JSON.parse(line))
     expect(events.map((event) => event.operation)).toEqual(["start", "admit", "call"])
+  } finally {
+    resume.resolve()
+    await f.close()
+  }
+})
+
+test.each(["interrupt", "release", "close"])("%s during journal admission prevents checkpoint dispatch", async (stop) => {
+  const f = await fixture(true, { strictRecovery: true })
+  const began = Promise.withResolvers<string>()
+  const resume = Promise.withResolvers<void>()
+  try {
+    await f.scope("bind", "loginom-automation")
+    await f.call("dock_prepare")
+    await f.client.request("tools", { run: "one" })
+    const journal = f.host.journal
+    const begin = journal.begin
+    journal.begin = async (chat, generation) => {
+      const id = await begin(chat, generation)
+      began.resolve(id)
+      await resume.promise
+      return id
+    }
+    const checkpoint = {
+      run: "one",
+      name: "dock_action_run",
+      userMessage: "msg_original",
+      args: { action_key: "package.save_checkpoint", operation_id: "cancelled-checkpoint" },
+    }
+    const pending = f.client.request("call", checkpoint).catch((error: unknown) => error)
+    const id = await Promise.race([began.promise, pending.then((outcome) => { throw outcome })])
+    expect(await readdir(join(f.root, "recovery"))).toEqual([`${id}.json`])
+    const closing = stop === "close" ? f.port.close() : undefined
+    if (!closing) expect(await f.client.request(stop, { run: "one" })).toBe(true)
+    resume.resolve()
+    if (closing) await closing
+    else await pending
+
+    expect(await readFile(f.marker, "utf8")).not.toContain("cancelled-checkpoint")
+    expect(await readdir(join(f.root, "recovery"))).toEqual([])
+    expect(f.host.journal.pending()).toEqual([])
+    if (!closing) expect(await pending).toMatchObject({ message: "LOGINOM_RUN_ABORTED" })
+    if (stop === "interrupt") {
+      await expect(f.call("dock_node_wait")).resolves.toEqual({ content: [] })
+      expect(await readFile(f.marker, "utf8")).toContain('"name":"dock_node_wait"')
+    }
+  } finally {
+    resume.resolve()
+    await f.close()
+  }
+})
+
+test("interrupt after checkpoint dispatch retains strict recovery if the reply is invalid", async () => {
+  const f = await fixture(true, { strictRecovery: true })
+  try {
+    await f.scope("bind", "loginom-automation")
+    await f.call("dock_prepare")
+    await f.client.request("tools", { run: "one" })
+    const chat = createHash("sha256").update("chat").digest("hex")
+    const runtime = await f.host.runtime(1, chat)
+    const pending = f.client.request("call", {
+      run: "one",
+      name: "dock_action_run",
+      userMessage: "msg_original",
+      args: { action_key: "package.save_checkpoint", operation_id: "sent-checkpoint", holdReply: true },
+    }).catch((error: unknown) => error)
+    await runtime.request("fixture.wait_call", undefined, 2_000)
+    expect(await readFile(f.marker, "utf8")).toContain("sent-checkpoint")
+    expect(await f.client.request("interrupt", { run: "one" })).toBe(true)
+    await runtime.request("fixture.fail_call")
+    expect(await pending).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
+    const ids = f.host.journal.pending()
+    expect(ids).toHaveLength(1)
+    expect(await readdir(join(f.root, "recovery"))).toEqual(ids.map((id) => `${id}.json`))
+    await expect(f.host.workState(1, chat)).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
+  } finally {
+    await f.close()
+  }
+})
+
+test.each(["admit", "referenceAdmit"])("interrupt before %s dispatch prevents runtime admission", async (method) => {
+  const f = await fixture(true)
+  const staged = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  try {
+    await f.scope("bind", "loginom-automation")
+    await f.call("dock_prepare")
+    const before = await readFile(f.marker, "utf8")
+    const run = "one"
+    const userMessage = "msg_original"
+    const name = "data.csv"
+    const pause = async () => {
+      staged.resolve()
+      await resume.promise
+    }
+    const admit = async () => {
+      if (method === "admit") {
+        const inputs = f.host.inputs
+        f.host.inputs = async (...args) => {
+          const files = await inputs(...args)
+          await pause()
+          return files
+        }
+        return f.client.request("admit", { run, userMessage, files: [{ name, data: "YQ==" }] })
+      }
+      const path = join(f.root, name)
+      await Bun.write(path, "a\n")
+      const snapshot = { ...(await inspectReferenceFile(path)), sha256: null }
+      const reference = await f.client.request("referenceReserve", { run, userMessage, name, snapshot })
+      const commit = f.host.references.commit
+      f.host.references.commit = async (...args) => {
+        const committed = await commit(...args)
+        await pause()
+        return committed
+      }
+      return f.client.request("referenceAdmit", { run, reference })
+    }
+    const pending = admit().catch((error: unknown) => error)
+    await Promise.race([staged.promise, pending.then((outcome) => { throw outcome })])
+    expect(await f.client.request("interrupt", { run })).toBe(true)
+    resume.resolve()
+    const outcome = await pending
+    expect(await readFile(f.marker, "utf8")).toBe(before)
+    expect(outcome).toMatchObject({ message: "LOGINOM_RUN_ABORTED" })
   } finally {
     resume.resolve()
     await f.close()
