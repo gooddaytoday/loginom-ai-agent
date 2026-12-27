@@ -1235,3 +1235,34 @@ test('an uncertain reply is retained and cannot start another execution',async()
   assert.equal(inspection.output.state,'resolved');
   assert.deepEqual(calls,[['activate','js']]);
 });
+
+test('SCN-42 redacts ODBC pwd/password values and forward-slash UNC paths without corrupting URLs',async()=>{
+  const {run,addNode,calls}=fixture();
+  const node=addNode('odbc','odbcexport','ODBC',3);
+  const lines=[
+    'Driver={ODBC};Server=db;Uid=sa;Pwd={example password};',
+    'Driver={ODBC};Server=db;Uid=sa;Password={a b c};',
+    'Driver={ODBC};Server=db;Uid=sa;Pwd={a}}b c};',
+    'Driver={ODBC};Server=db;Uid=sa;Pwd=example phrase;',
+    'Driver={ODBC};Server=db;Uid=sa;Pwd=example&phrase',
+    'Cannot open //host/share/dir/secret.lgp now',
+    'Cannot open "//host/share/dir/secret.lgp" now',
+    'http://example.invalid/a https://example.invalid/a file:///tmp/a',
+  ];
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={ExceptionClass:'OdbcException',Message:lines.join('\n')};
+    return true;
+  };
+  const receipt=await run('read_error',{node_id:'odbc'});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  const out=receipt.output.diagnostic.split('\n');
+  assert.equal(out.length,lines.length);
+  for (const [index,leak] of [[0,'password};'],[1,'b c};'],[2,'}}b c};'],[3,'phrase;'],[4,'&phrase']]) {
+    assert.ok(!out[index].includes(leak),`leaked ${leak} in ${out[index]}`);
+    assert.match(out[index],/\[redacted\]/);
+  }
+  assert.equal(out[5],'Cannot open [redacted-path] now');
+  assert.equal(out[6],'Cannot open "[redacted-path]" now');
+  assert.equal(out[7],'http://example.invalid/a https://example.invalid/a [redacted-path]');
+  assert.deepEqual(calls,[]);
+});
