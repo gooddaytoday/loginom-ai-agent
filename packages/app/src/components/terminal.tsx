@@ -175,10 +175,13 @@ export const Terminal = (props: TerminalProps) => {
   const settings = useSettings()
   const theme = useTheme()
   const language = useLanguage()
-  // Terminal captures its connection for the PTY lifetime, so callers must key it per server/session.
-  const connection = useServerSDK()().server
-  const directory = sdk().directory
-  const url = sdk().url
+  // Terminal captures its SDK and connection for the PTY lifetime, so callers must key it per SDK instance and PTY id.
+  const serverSdk = useServerSDK()
+  const initialSdk = sdk()
+  const initialServerSdk = serverSdk()
+  const connection = initialServerSdk.server
+  const directory = initialSdk.directory
+  const url = initialSdk.url
   const auth = connection.http
   const password = auth?.password ?? ""
   const authToken = connection.type === "http" ? connection.authToken : false
@@ -239,10 +242,36 @@ export const Terminal = (props: TerminalProps) => {
     }
   }
 
+  const closeConnection = () => {
+    if (reconn !== undefined) {
+      clearTimeout(reconn)
+      reconn = undefined
+    }
+    drop?.()
+    if (ws && ws.readyState !== WebSocket.CLOSED && ws.readyState !== WebSocket.CLOSING) ws.close(1000)
+  }
+
+  createEffect(() => {
+    if (sdk() === initialSdk && serverSdk() === initialServerSdk) return
+    disposed = true
+    if (fitFrame !== undefined) {
+      cancelAnimationFrame(fitFrame)
+      fitFrame = undefined
+    }
+    if (sizeTimer !== undefined) {
+      clearTimeout(sizeTimer)
+      sizeTimer = undefined
+    }
+    closeConnection()
+  })
+
   const pushSize = async (cols: number, rows: number) => {
-    if ((await sdk().protocol) === "v1") {
-      return sdk()
-        .client.pty.update({
+    if (disposed) return
+    const protocol = await initialSdk.protocol
+    if (disposed) return
+    if (protocol === "v1") {
+      return initialSdk.client.pty
+        .update({
           ptyID: id,
           size: { cols, rows },
         })
@@ -250,8 +279,8 @@ export const Terminal = (props: TerminalProps) => {
           debugTerminal("failed to sync terminal size", err)
         })
     }
-    return sdk()
-      .api.pty.update({
+    return initialSdk.api.pty
+      .update({
         ptyID: id,
         location: { directory },
         size: { cols, rows },
@@ -536,17 +565,20 @@ export const Terminal = (props: TerminalProps) => {
       }
 
       const gone = async () => {
-        if ((await sdk().protocol) === "v1") {
-          return sdk()
-            .client.pty.get({ ptyID: id }, { throwOnError: false })
+        if (disposed) return false
+        const protocol = await initialSdk.protocol
+        if (disposed) return false
+        if (protocol === "v1") {
+          return initialSdk.client.pty
+            .get({ ptyID: id }, { throwOnError: false })
             .then((result) => result.response.status === 404)
             .catch((err) => {
               debugTerminal("failed to inspect terminal session", err)
               return false
             })
         }
-        return sdk()
-          .api.pty.get({ ptyID: id, location: { directory } })
+        return initialSdk.api.pty
+          .get({ ptyID: id, location: { directory } })
           .then((result) => result.data.status === "exited")
           .catch((err) => {
             if (err && typeof err === "object" && "_tag" in err && err._tag === "PtyNotFoundError") return true
@@ -556,9 +588,12 @@ export const Terminal = (props: TerminalProps) => {
       }
 
       const connectToken = async () => {
-        if ((await sdk().protocol) === "v1") {
-          const result = await sdk()
-            .client.pty.connectToken(
+        if (disposed) return
+        const protocol = await initialSdk.protocol
+        if (disposed) return
+        if (protocol === "v1") {
+          const result = await initialSdk.client.pty
+            .connectToken(
               { ptyID: id, directory },
               {
                 throwOnError: false,
@@ -585,13 +620,11 @@ export const Terminal = (props: TerminalProps) => {
           if (result.response.status === 403) throw new Error(language.t("terminal.connectTicket.csrfError"))
           throw new Error(language.t("terminal.connectTicket.statusError", { status: result.response.status }))
         }
-        // return sdk()
-        //   .api.pty.connectToken({
-        //     ptyID: id,
-        //     location: { directory },
-        //     "x-opencode-ticket": "1",
-        //   })
-        //   .then((result) => result.data.ticket)
+        // return initialSdk.api.pty.connectToken({
+        //   ptyID: id,
+        //   location: { directory },
+        //   "x-opencode-ticket": "1",
+        // }).then((result) => result.data.ticket)
       }
 
       const retry = (err: unknown) => {
@@ -621,7 +654,7 @@ export const Terminal = (props: TerminalProps) => {
           fail(err)
           return undefined
         })
-        const protocol = await sdk().protocol
+        const protocol = await initialSdk.protocol
         // if (protocol === "v2" && !ticket) return
         if (once.value) return
         if (disposed) return
@@ -723,11 +756,15 @@ export const Terminal = (props: TerminalProps) => {
 
   onCleanup(() => {
     disposed = true
-    if (fitFrame !== undefined) cancelAnimationFrame(fitFrame)
-    if (sizeTimer !== undefined) clearTimeout(sizeTimer)
-    if (reconn !== undefined) clearTimeout(reconn)
-    drop?.()
-    if (ws && ws.readyState !== WebSocket.CLOSED && ws.readyState !== WebSocket.CLOSING) ws.close(1000)
+    if (fitFrame !== undefined) {
+      cancelAnimationFrame(fitFrame)
+      fitFrame = undefined
+    }
+    if (sizeTimer !== undefined) {
+      clearTimeout(sizeTimer)
+      sizeTimer = undefined
+    }
+    closeConnection()
 
     const finalize = () => {
       persistTerminal({ term, addon: serializeAddon, cursor, id, onCleanup: props.onCleanup })

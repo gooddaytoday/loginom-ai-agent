@@ -2,10 +2,16 @@ import { describe, expect, test } from "bun:test"
 import type { ServerConnection } from "@/context/server"
 import { checkServerHealth } from "@/utils/server-health"
 import {
+  applyAddServerPasswordChange,
+  applyAddServerUrlChange,
+  applyAddServerUsernameChange,
   applyEditServerPasswordChange,
   applyEditServerUrlChange,
   applyEditServerUsernameChange,
+  createAddServerDraft,
   createEditServerDraft,
+  DEFAULT_SERVER_USERNAME,
+  resolveAddServerSubmission,
   resolveEditServerSubmission,
 } from "./dialog-select-server-state"
 
@@ -149,5 +155,125 @@ describe("dialog-select-server-state", () => {
       password: "synthetic-password-B",
       changed: true,
     })
+  })
+})
+
+describe("add server draft", () => {
+  test("resets password, username, error, and status immediately when URL changes", () => {
+    const start = applyAddServerPasswordChange(
+      applyAddServerUsernameChange(
+        { ...applyAddServerUrlChange(createAddServerDraft(true), "https://server-a.test").draft, name: "Server A" },
+        "admin",
+      ).draft,
+      "synthetic-password-A",
+    )
+    const populated = { ...start.draft, error: "previous error", status: true as boolean | undefined }
+
+    const changed = applyAddServerUrlChange(populated, "http://server-b.test")
+
+    expect(changed.draft.url).toBe("http://server-b.test")
+    expect(changed.draft.name).toBe("Server A")
+    expect(changed.draft.username).toBe(DEFAULT_SERVER_USERNAME)
+    expect(changed.draft.password).toBe("")
+    expect(changed.draft.error).toBe("")
+    expect(changed.draft.status).toBeUndefined()
+    expect(changed.previewPassword).toBe("")
+  })
+
+  test("sends no Authorization header when submitting add server form after URL change", async () => {
+    const withOldCredentials = applyAddServerPasswordChange(
+      applyAddServerUsernameChange(
+        applyAddServerUrlChange(createAddServerDraft(true), "https://server-a.test").draft,
+        "admin",
+      ).draft,
+      "synthetic-password-A",
+    ).draft
+    const changed = applyAddServerUrlChange(withOldCredentials, "http://server-b.test")
+    const conn = resolveAddServerSubmission(changed.draft)
+
+    expect(conn).toEqual({
+      type: "http",
+      http: {
+        url: "http://server-b.test",
+      },
+    })
+
+    const sentHeaders: Array<{ url: string; authorization: string | null }> = []
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : undefined
+      const url = input instanceof URL ? input.toString() : request ? request.url : String(input)
+      const headers = new Headers(init?.headers ?? request?.headers)
+      sentHeaders.push({ url, authorization: headers.get("authorization") })
+      return new Response(undefined, { status: 404 })
+    }) as unknown as typeof globalThis.fetch
+
+    await checkServerHealth(conn!.http, mockFetch, { retryCount: 0 })
+
+    expect(sentHeaders).toEqual([
+      { url: "http://server-b.test/api/health", authorization: null },
+      { url: "http://server-b.test/global/health", authorization: null },
+    ])
+  })
+
+  test("clears typed password and previewPassword when username changes", () => {
+    const typed = applyAddServerPasswordChange(
+      applyAddServerUsernameChange(
+        applyAddServerUrlChange(createAddServerDraft(true), "https://server-a.test").draft,
+        "admin",
+      ).draft,
+      "synthetic-password-A",
+    ).draft
+    const withStatus = { ...typed, status: true as boolean | undefined }
+
+    const changed = applyAddServerUsernameChange(withStatus, "other-user")
+
+    expect(changed.draft.username).toBe("other-user")
+    expect(changed.draft.password).toBe("")
+    expect(changed.draft.status).toBeUndefined()
+    expect(changed.previewPassword).toBe("")
+  })
+
+  test("submits only the new password typed after changing URL", async () => {
+    const withOldCredentials = applyAddServerPasswordChange(
+      applyAddServerUsernameChange(
+        applyAddServerUrlChange(createAddServerDraft(true), "https://server-a.test").draft,
+        "admin",
+      ).draft,
+      "synthetic-password-A",
+    ).draft
+    const changed = applyAddServerUrlChange(withOldCredentials, "https://server-b.test")
+    const retyped = applyAddServerPasswordChange(changed.draft, "synthetic-password-B")
+    const conn = resolveAddServerSubmission(retyped.draft)
+
+    expect(conn).toEqual({
+      type: "http",
+      http: {
+        url: "https://server-b.test",
+        username: DEFAULT_SERVER_USERNAME,
+        password: "synthetic-password-B",
+      },
+    })
+
+    const sentHeaders: Array<{ url: string; authorization: string | null }> = []
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : undefined
+      const url = input instanceof URL ? input.toString() : request ? request.url : String(input)
+      const headers = new Headers(init?.headers ?? request?.headers)
+      sentHeaders.push({ url, authorization: headers.get("authorization") })
+      return new Response(undefined, { status: 404 })
+    }) as unknown as typeof globalThis.fetch
+
+    await checkServerHealth(conn!.http, mockFetch, { retryCount: 0 })
+
+    expect(sentHeaders).toEqual([
+      {
+        url: "https://server-b.test/api/health",
+        authorization: `Basic ${btoa("opencode:synthetic-password-B")}`,
+      },
+      {
+        url: "https://server-b.test/global/health",
+        authorization: `Basic ${btoa("opencode:synthetic-password-B")}`,
+      },
+    ])
   })
 })

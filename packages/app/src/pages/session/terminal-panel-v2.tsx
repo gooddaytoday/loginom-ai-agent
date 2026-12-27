@@ -23,6 +23,7 @@ import { useSettings } from "@/context/settings"
 import { useTerminal } from "@/context/terminal"
 import { useSDK } from "@/context/sdk"
 import { terminalTabLabel } from "@/pages/session/terminal-label"
+import { sdkInstanceId, terminalIdFromMountKey, terminalMountKey } from "@/pages/session/terminal-mount-key"
 import { createSizing, focusTerminalById } from "@/pages/session/helpers"
 import { getTerminalHandoff, setTerminalHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
@@ -139,6 +140,9 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
 
   const all = terminal.all
   const ids = createMemo(() => all().map((pty) => pty.id))
+  const activeTerminalKey = createMemo(() =>
+    terminalMountKey({ opened: opened(), activeId: terminal.active(), sdk: sdk() }),
+  )
 
   const recoverTerminal = (key: string, id: string, clone: (id: string) => Promise<void>) => {
     if (store.recovered[key]) return
@@ -147,7 +151,7 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
   }
 
   const terminalRecoveryKey = (pty: { id: string; title: string; titleNumber: number }) => {
-    return String(pty.titleNumber || pty.title || pty.id)
+    return `${sdkInstanceId(sdk())}:${pty.titleNumber || pty.title || pty.id}`
   }
 
   const markTerminalConnected = (key: string, id: string, trim: (id: string) => void) => {
@@ -320,8 +324,9 @@ export function TerminalPanelV2(props: { stacked?: boolean } = {}) {
                 </Tabs.List>
               </Tabs>
               <div class="flex-1 min-h-0 relative">
-                <Show when={opened() && terminal.active()} keyed>
-                  {(id) => {
+                <Show when={activeTerminalKey()} keyed>
+                  {(key) => {
+                    const id = terminalIdFromMountKey(key)
                     const ops = terminal.bind()
                     return (
                       <Show when={all().find((pty) => pty.id === id)}>

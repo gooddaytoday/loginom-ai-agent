@@ -1,5 +1,17 @@
 import { normalizeServerUrl, type ServerConnection } from "@/context/server"
 
+export const DEFAULT_SERVER_USERNAME = "opencode"
+
+export type AddServerDraft = {
+  url: string
+  name: string
+  username: string
+  password: string
+  error: string
+  showForm: boolean
+  status: boolean | undefined
+}
+
 export type EditServerDraft = {
   id: string | undefined
   value: string
@@ -9,6 +21,77 @@ export type EditServerDraft = {
   preservePassword: boolean
   error: string
   status: boolean | undefined
+}
+
+export function createAddServerDraft(showForm = false): AddServerDraft {
+  return {
+    url: "",
+    name: "",
+    username: DEFAULT_SERVER_USERNAME,
+    password: "",
+    error: "",
+    showForm,
+    status: undefined,
+  }
+}
+
+export function applyAddServerUrlChange(draft: AddServerDraft, url: string) {
+  if (url === draft.url) {
+    return { draft, previewPassword: draft.password }
+  }
+  return {
+    draft: {
+      ...draft,
+      url,
+      username: DEFAULT_SERVER_USERNAME,
+      password: "",
+      error: "",
+      status: undefined,
+    },
+    previewPassword: "",
+  }
+}
+
+export function applyAddServerUsernameChange(draft: AddServerDraft, username: string) {
+  if (username === draft.username) {
+    return { draft, previewPassword: draft.password }
+  }
+  return {
+    draft: {
+      ...draft,
+      username,
+      password: "",
+      error: "",
+      status: undefined,
+    },
+    previewPassword: "",
+  }
+}
+
+export function applyAddServerPasswordChange(draft: AddServerDraft, password: string) {
+  return {
+    draft: {
+      ...draft,
+      password,
+      error: "",
+    },
+    previewPassword: password,
+  }
+}
+
+export function resolveAddServerSubmission(draft: AddServerDraft): ServerConnection.Http | undefined {
+  const normalized = normalizeServerUrl(draft.url)
+  if (!normalized) return
+  const http: ServerConnection.HttpBase = { url: normalized }
+  if (draft.password) {
+    http.password = draft.password
+    if (draft.username) http.username = draft.username
+  }
+  const name = draft.name.trim()
+  if (name) {
+    return { type: "http", displayName: name, http }
+  }
+  return { type: "http", http }
 }
 
 export function serverOrigin(value: string) {

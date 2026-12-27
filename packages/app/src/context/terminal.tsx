@@ -144,12 +144,17 @@ export function clearWorkspaceTerminals(
   }
 }
 
-function createWorkspaceTerminalSession(
+export function createWorkspaceTerminalSession(
   sdk: DirectorySDK,
   dir: string,
   scope: ServerScopeValue,
   legacySessionID?: string,
+  platform?: Platform,
 ) {
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
   const location = { directory: sdk.directory }
   const legacy = scope === ServerScope.local ? getLegacyTerminalStorageKeys(dir, legacySessionID) : []
 
@@ -164,6 +169,7 @@ function createWorkspaceTerminalSession(
     }>({
       all: [],
     }),
+    platform,
   )
   const [ui, setUi] = createStore({
     focus: undefined as { request: number; id?: string; pending: boolean } | undefined,
@@ -222,6 +228,7 @@ function createWorkspaceTerminalSession(
   }
 
   const removeExited = (id: string) => {
+    if (disposed) return
     const all = store.all
     const index = all.findIndex((x) => x.id === id)
     if (index === -1) return
@@ -243,13 +250,16 @@ function createWorkspaceTerminalSession(
   onCleanup(unsub)
 
   const update = (pty: Partial<LocalPTY> & { id: string }) => {
+    if (disposed) return
     const index = store.all.findIndex((x) => x.id === pty.id)
     const previous = index >= 0 ? store.all[index] : undefined
     if (index >= 0) {
       setStore("all", index, (item) => ({ ...item, ...pty }))
     }
     const doUpdate = async () => {
-      if ((await sdk.protocol) === "v1") {
+      const protocol = await sdk.protocol
+      if (disposed) return
+      if (protocol === "v1") {
         await sdk.client.pty.update({
           ptyID: pty.id,
           title: pty.title,
@@ -265,6 +275,7 @@ function createWorkspaceTerminalSession(
       }
     }
     doUpdate().catch((error: unknown) => {
+      if (disposed) return
       if (previous) {
         const currentIndex = store.all.findIndex((item) => item.id === pty.id)
         if (currentIndex >= 0) setStore("all", currentIndex, previous)
@@ -274,11 +285,14 @@ function createWorkspaceTerminalSession(
   }
 
   const clone = async (id: string) => {
+    if (disposed) return
     const index = store.all.findIndex((x) => x.id === id)
     const pty = store.all[index]
     if (!pty) return
     const data = await (async () => {
-      if ((await sdk.protocol) === "v1") {
+      const protocol = await sdk.protocol
+      if (disposed) return
+      if (protocol === "v1") {
         return (await sdk.client.pty.create({ title: pty.title })).data
       }
       return (
@@ -291,7 +305,7 @@ function createWorkspaceTerminalSession(
       console.error("Failed to clone terminal", error)
       return undefined
     })
-    if (!data?.id) return
+    if (disposed || !data?.id) return
 
     const active = store.active === pty.id
 
@@ -323,17 +337,21 @@ function createWorkspaceTerminalSession(
       })
     },
     new(options?: { focus?: boolean }) {
+      if (disposed) return
       const nextNumber = pickNextTerminalNumber()
       const focusRequest = options?.focus ? requestFocus(undefined, true) : undefined
 
       const doCreate = async () => {
-        if ((await sdk.protocol) === "v1") {
+        const protocol = await sdk.protocol
+        if (disposed) return
+        if (protocol === "v1") {
           return (await sdk.client.pty.create({ title: defaultTitle(nextNumber) })).data
         }
         return (await sdk.api.pty.create({ location, title: defaultTitle(nextNumber) })).data
       }
       doCreate()
         .then((data) => {
+          if (disposed) return
           const id = data?.id
           if (!id) {
             if (focusRequest !== undefined) cancelFocus(focusRequest)
@@ -353,6 +371,7 @@ function createWorkspaceTerminalSession(
           })
         })
         .catch((error: unknown) => {
+          if (disposed) return
           if (focusRequest !== undefined) cancelFocus(focusRequest)
           console.error("Failed to create terminal", error)
         })
@@ -418,6 +437,7 @@ function createWorkspaceTerminalSession(
       setStore("active", store.all[prevIndex]?.id)
     },
     async close(id: string) {
+      if (disposed) return
       const index = store.all.findIndex((f) => f.id === id)
       if (index !== -1) {
         batch(() => {
@@ -434,8 +454,10 @@ function createWorkspaceTerminalSession(
         })
       }
 
+      const protocol = await sdk.protocol
+      if (disposed) return
       const removePromise =
-        (await sdk.protocol) === "v1"
+        protocol === "v1"
           ? sdk.client.pty.remove({ ptyID: id })
           : sdk.api.pty.remove({ ptyID: id, location })
       await removePromise.catch((error: unknown) => {
