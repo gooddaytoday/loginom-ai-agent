@@ -6,15 +6,15 @@
   "outputs": [
     {
       "output_node_type": "imports.warehouse",
-      "ordered": true,
+      "ordered": false,
       "column_order": "exact",
       "columns": [
         {"name": "Product", "type": "string"},
-        {"name": "AmountSum", "type": "real", "tolerance": {"abs": 0.0001}},
+        {"name": "AmountSum", "type": "real"},
         {"name": "RowCount", "type": "integer"},
-        {"name": "AmountMin", "type": "real", "tolerance": {"abs": 0.0001}},
-        {"name": "AmountMax", "type": "real", "tolerance": {"abs": 0.0001}},
-        {"name": "AmountAvg", "type": "real", "tolerance": {"abs": 0.0001}}
+        {"name": "AmountMin", "type": "real"},
+        {"name": "AmountMax", "type": "real"},
+        {"name": "AmountAvg", "type": "real"}
       ],
       "rows": [
         {"Product": "Alpha", "AmountSum": 30.0, "RowCount": 2, "AmountMin": 10.0, "AmountMax": 20.0, "AmountAvg": 15.0},

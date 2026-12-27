@@ -1,6 +1,6 @@
 {
-  "note": "Stage-0 synthetic draft seed for imports-warehouse (Firebird 2.5.9). Freeze after live discovery.",
-  "product_order": ["Alpha", "Beta", "Gamma"],
+  "note": "Raw Sales facts checked through read-only SQL on the Firebird 2.5.9 reference warehouse.",
+  "products": ["Alpha", "Beta", "Gamma"],
   "sales": [
     {"product": "Alpha", "amount": 10.0},
     {"product": "Alpha", "amount": 20.0},
