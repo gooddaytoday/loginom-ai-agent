@@ -202,3 +202,47 @@ test('requireSession binds the workflow tab to the active workspace card and enf
   fixture.controller.Node.data.node = unrelatedWorkflow;
   assert.throws(() => runtime.studio.requireSession({ allowNested: true }), /workflow changed/);
 });
+
+test('makeStudioReceipt fails closed instead of overwriting conflicting package_saved', () => {
+  const fixture = createStudioFixture();
+  const task = buildTask(fixture);
+
+  for (const conflictingValue of [true, 1, 'yes', null]) {
+    const receipt = makeStudioReceipt(task, {
+      actionKey: 'component.demo',
+      status: 'SUCCEEDED',
+      output: { updated: true, package_saved: conflictingValue },
+      effectPossible: true,
+      cleanupComplete: true,
+    });
+    assert.equal(receipt.status, 'AMBIGUOUS');
+    assert.equal(receipt.output.package_saved, conflictingValue);
+    assert.equal(receipt.phase, 'unverified');
+    assert.equal(receipt.effect_possible, true);
+    assert.equal(receipt.cleanup_complete, false);
+    assert.equal(receipt.error?.code, 'UNEXPECTED_PACKAGE_SAVE');
+  }
+
+  for (const okOutput of [{ updated: true }, { updated: true, package_saved: false }]) {
+    const receipt = makeStudioReceipt(task, {
+      actionKey: 'component.demo',
+      status: 'SUCCEEDED',
+      output: okOutput,
+    });
+    assert.equal(receipt.status, 'SUCCEEDED');
+    assert.equal(receipt.output.package_saved, false);
+    assert.equal(receipt.phase, 'verified');
+    assert.equal(receipt.error, null);
+  }
+
+  for (const nonSuccess of ['FAILED', 'AMBIGUOUS']) {
+    const receipt = makeStudioReceipt(task, {
+      actionKey: 'component.demo',
+      status: nonSuccess,
+      output: { package_saved: true },
+      effectPossible: true,
+    });
+    assert.equal(receipt.status, nonSuccess);
+    assert.equal(receipt.output.package_saved, true);
+  }
+});

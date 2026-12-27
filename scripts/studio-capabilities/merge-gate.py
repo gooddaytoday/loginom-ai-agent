@@ -144,6 +144,17 @@ ALLOWED_TRANSIENT_FAILURE_CLASSES = frozenset({
     "LOGINOM_RUNTIME_TIMEOUT", "NETWORK_TIMEOUT",
     "MODEL_TIMEOUT", "LOAD_SPACING_BUDGET",
 })
+PRE_SESSION_FAILURE_CLASSES = frozenset({"BROWSER_START_FAILED", "LOAD_SPACING_BUDGET"})
+PRE_SESSION_PHASES = frozenset({
+    "build", "dependencies", "generate", "fixture-oracle", "fs-expected", "server-inputs",
+})
+MAIN_CONFIRMED_CLEANUP = frozenset({"main PASS", "main PASS (reopened binding)", "both PASS"})
+ZERO_QA_METRICS = frozenset({
+    "save", "save_as", "saveas", "save_count", "save_as_count",
+    "wizard", "wizard_count", "defect_data_loss",
+})
+FALSE_QA_METRICS = frozenset({"package_saved"})
+TRUE_QA_METRICS = frozenset({"package_closed", "logged_out"})
 EXTERNAL_WRITE_SCENARIOS = frozenset({"exports-warehouse"})
 
 
@@ -1481,7 +1492,52 @@ def verify_non_cold_request(
         )
 
 
-def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=None):
+def resolve_commit_tree(commit_sha):
+    try:
+        tree = run("git", "rev-parse", "--verify", f"{commit_sha}^{{tree}}").strip()
+    except RuntimeError as error:
+        raise RuntimeError(f"NODE_QA_REQUIRED: cannot resolve tree SHA for {commit_sha}") from error
+    if not SHA.fullmatch(tree):
+        raise RuntimeError(f"NODE_QA_REQUIRED: invalid resolved tree SHA for {commit_sha}")
+    return tree
+
+
+def verify_transient_failure_cleanup(row, expected_role, scenario, failure_class):
+    cleanup = row.get("cleanup")
+    if (
+        row.get("cleanup_complete") is False
+        or row.get("cleanup_confirmed") is False
+        or row.get("dataset_cleanup_error")
+        or cleanup is False
+        or (isinstance(cleanup, str) and "fail" in cleanup.casefold())
+        or (cleanup is not None and not isinstance(cleanup, str))
+    ):
+        raise RuntimeError(
+            f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} has failed cleanup"
+        )
+    failed_phase = row.get("failed_phase")
+    cold_started = failed_phase in ("cold", "gate:cold") or row.get("cold") == "FAIL"
+    pre_session_phase = isinstance(failed_phase, str) and (
+        failed_phase.startswith("gate:") or failed_phase in PRE_SESSION_PHASES
+    )
+    is_pre_session = row.get("session_opened") is False or (
+        (failure_class in PRE_SESSION_FAILURE_CLASSES or pre_session_phase)
+        and row.get("session_opened") is not True
+    )
+    if is_pre_session:
+        if cold_started and cleanup not in MAIN_CONFIRMED_CLEANUP:
+            raise RuntimeError(
+                f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} missing main cleanup confirmation"
+            )
+        return
+    expected_ok = {"both PASS"} if cold_started else MAIN_CONFIRMED_CLEANUP
+    if cleanup not in expected_ok:
+        raise RuntimeError(
+            f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} has unconfirmed post-login cleanup ({cleanup!r})"
+        )
+
+
+def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=None, expected_tree=None):
     if evidence_file is None:
         raise RuntimeError("NODE_QA_REQUIRED: provide --node-evidence-file")
     evidence = load_json_object(evidence_file, "NODE_QA_REQUIRED")
@@ -1554,6 +1610,10 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
         raise RuntimeError(
             "NODE_QA_REQUIRED: external_write_scenarios missing: " + ", ".join(sorted(missing_ext))
         )
+    if expected_tree is None:
+        expected_tree = resolve_commit_tree(reviewed_sha)
+    elif not isinstance(expected_tree, str) or not SHA.fullmatch(expected_tree):
+        raise RuntimeError(f"NODE_QA_REQUIRED: invalid expected tree SHA for {reviewed_sha}")
     role_hashes = {}
     accounts = {}
     scenarios_by_role = {}
@@ -1572,6 +1632,10 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
             tree = report.get("tree")
             if not isinstance(tree, str) or not SHA.fullmatch(tree):
                 raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} report at {path} missing valid tree SHA")
+            if tree != expected_tree:
+                raise RuntimeError(
+                    f"NODE_QA_REQUIRED: {expected_role} tree {tree} does not match {reviewed_sha}^{{tree}} ({expected_tree})"
+                )
             started, finished = report.get("started"), report.get("finished")
             if not (is_finite_timestamp(started) and is_finite_timestamp(finished) and started < finished):
                 raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} report at {path} has invalid started/finished")
@@ -1638,6 +1702,7 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
                         raise RuntimeError(
                             f"NODE_QA_FAILED: non-transient or data defect ({failure_class}) in {expected_role} run"
                         )
+                    verify_transient_failure_cleanup(row, expected_role, scenario, failure_class)
                     continue
                 if row.get("failure_class"):
                     raise RuntimeError(f"NODE_QA_FAILED: PASS row cannot carry failure_class in {expected_role} run")
@@ -1700,17 +1765,60 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
 def verify_qa_evidence(evidence_file, reviewed_sha):
     if evidence_file is None:
         raise RuntimeError("QA_REQUIRED: provide --qa-evidence-file")
-    raw_lines = evidence_file.read_text(encoding="utf-8").split("\n")
-    for key in QA_KEYS:
-        fail_prefix = f"{key}=FAIL:{reviewed_sha}"
-        for line in raw_lines:
-            if line == fail_prefix or line.startswith(fail_prefix + ":"):
+    raw_lines = [line for line in evidence_file.read_text(encoding="utf-8").split("\n") if line != ""]
+    expected_passes = {f"{key}=PASS:{reviewed_sha}" for key in QA_KEYS}
+    recognized_lines = set()
+    before_hashes = {}
+    after_hashes = {}
+    # Pass 1: FAIL verdicts, invalid metrics, and hash conflicts always beat NA/missing/extra errors.
+    for line in raw_lines:
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        if key in QA_KEYS and (value == f"FAIL:{reviewed_sha}" or value.startswith(f"FAIL:{reviewed_sha}:")):
+            raise RuntimeError(f"QA_FAILED: {line}")
+        norm = re.sub(r"[\s-]+", "_", key.strip()).casefold()
+        if norm in ZERO_QA_METRICS:
+            if value != "0":
                 raise RuntimeError(f"QA_FAILED: {line}")
-    for key in QA_KEYS:
-        na_prefix = f"{key}=NA:{reviewed_sha}"
-        for line in raw_lines:
-            if line == na_prefix or line.startswith(na_prefix + ":"):
-                raise RuntimeError(f"QA_REQUIRED: {line} is not allowed")
+            recognized_lines.add(line)
+            continue
+        if norm in FALSE_QA_METRICS:
+            if value != "false":
+                raise RuntimeError(f"QA_FAILED: {line}")
+            recognized_lines.add(line)
+            continue
+        if norm in TRUE_QA_METRICS:
+            if value != "true":
+                raise RuntimeError(f"QA_FAILED: {line}")
+            recognized_lines.add(line)
+            continue
+        for prefix, store in (("LGP_SHA256_BEFORE", before_hashes), ("LGP_SHA256_AFTER", after_hashes)):
+            if key == prefix or key.startswith(prefix + ":"):
+                label = key[len(prefix) + 1:] if ":" in key else ""
+                if ":" in key and not label.strip():
+                    raise RuntimeError(f"QA_FAILED: {line}")
+                if not SHA256_RE.fullmatch(value):
+                    raise RuntimeError(f"QA_FAILED: {line}")
+                if label in store and store[label] != value:
+                    raise RuntimeError(f"QA_FAILED: {line}")
+                store[label] = value
+                recognized_lines.add(line)
+                break
+    for label in sorted(before_hashes.keys() & after_hashes.keys()):
+        if before_hashes[label] != after_hashes[label]:
+            raise RuntimeError(f"QA_FAILED: LGP_SHA256 mismatch for {label or 'default'}")
+    # Pass 2: explicit NA verdicts are rejected before completeness checks.
+    for line in raw_lines:
+        key, sep, value = line.partition("=")
+        if sep and key in QA_KEYS and (value == f"NA:{reviewed_sha}" or value.startswith(f"NA:{reviewed_sha}:")):
+            raise RuntimeError(f"QA_REQUIRED: {line} is not allowed")
+    # Pass 3: strict allowlist of canonical PASS lines and validated Contour B lines.
+    for line in raw_lines:
+        if line not in expected_passes and line not in recognized_lines:
+            raise RuntimeError(f"QA_REQUIRED: unrecognized QA evidence line: {line}")
+    for label in sorted(before_hashes.keys() ^ after_hashes.keys()):
+        raise RuntimeError(f"QA_REQUIRED: incomplete LGP_SHA256 pair for {label or 'default'}")
     lines = set(raw_lines)
     missing = [f"{key}=PASS:{reviewed_sha}" for key in QA_KEYS if f"{key}=PASS:{reviewed_sha}" not in lines]
     if missing:

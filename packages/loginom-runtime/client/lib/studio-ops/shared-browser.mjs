@@ -91,6 +91,29 @@ export function makeStudioReceipt(
   const resolvedPhase =
     phase ??
     (status === 'SUCCEEDED' ? 'verified' : effectPossible ? 'unverified' : 'preconditions');
+  if (
+    status === 'SUCCEEDED' &&
+    output &&
+    typeof output === 'object' &&
+    output.package_saved !== undefined &&
+    output.package_saved !== false
+  ) {
+    return {
+      status: 'AMBIGUOUS',
+      output: { ...output },
+      action_key: actionKey,
+      action_revision: revision,
+      operation_id: task.operationId,
+      phase: 'unverified',
+      effect_possible: true,
+      cleanup_complete: false,
+      trace,
+      error: {
+        code: 'UNEXPECTED_PACKAGE_SAVE',
+        message: 'Studio operation cannot return SUCCEEDED when package_saved is not false',
+      },
+    };
+  }
   const safeOutput = status === 'SUCCEEDED' ? { ...output, package_saved: false } : output;
   return {
     status,
