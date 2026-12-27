@@ -177,17 +177,16 @@ export async function configureWarehouse(page,t,readNode,inspect,runtime,poll,re
  const binding={document_id:t.document_id,workflow_ref:t.workflow_ref,node:t.node};
  const fail=reason=>{refusal=reason;throw Error(reason);};
  const remaining=()=>Math.max(1,t.deadline-Date.now());
- const wait=(label,fn)=>poll(page,Math.min(t.deadline,Date.now()+10000),fn,{label});
  const read=async(command,value)=>{
   const current=await readNode(page,binding);
   if(current.verified!==true||current.surface!=='wizard'||current.input_port||current.output_port)throw Error('Owned wizard unavailable');
   owner=current;
   return page.evaluate(`(${inspect})(${JSON.stringify(t)},${JSON.stringify(command)},${JSON.stringify(value??null)},${runtime})`);
  };
- const settle=(command,value,predicate=()=>true)=>wait(command,async()=>{
+ const settle=(command,value,predicate=()=>true)=>poll(page,t.deadline,async()=>{
   const data=await read(command,value);
   return data&&predicate(data)?data:null;
- });
+ },{label:command});
  const click=async(command,value,double=false)=>{
   const selector=await settle(command,value), locator=page.locator(selector);
   const method=double?'dblclick':'click', options={timeout:Math.min(5000,remaining())};

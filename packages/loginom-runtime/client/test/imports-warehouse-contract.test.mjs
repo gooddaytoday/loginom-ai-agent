@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateWarehouseImportParameters, unchangedWarehouseExecution} from '../lib/imports-warehouse-parameters.mjs';
+import {validateWarehouseImportParameters, unchangedWarehouseExecution, warehouseFieldKey} from '../lib/imports-warehouse-parameters.mjs';
 import {selectWarehouseConnection, warehouseConnectionReference} from '../lib/imports-warehouse-connection.mjs';
 import {configureWarehouse,resolveWarehouseFields,warehouseMappingPlan,makeWarehouseConfigureCode} from '../lib/imports-warehouse-procedure.mjs';
 import {warehouseImportReadback} from '../lib/imports-warehouse-readback.mjs';
+import {pollStudioUntil} from '../lib/studio-ops/shared-browser.mjs';
 
 const id='66666666-6666-6666-6666-666666666666';
 const source={connection_id:id, label:'test/warehouse.fdb', warehouse:true};
@@ -105,3 +106,64 @@ test('owned wizard refuses a missing object without editing fields or exposing c
  assert.match(result.error,/object was not found/);
  assert.equal(typeof Function('return '+makeWarehouseConfigureCode(input))(),'function');
 });
+
+for(const maskMs of [12000,18000]){
+ const settlesInTime=maskMs===12000;
+ test(`owned column Apply ${settlesInTime?'waits past 10 seconds':'stops at the operation deadline'}`,async t=>{
+  let now=1000;
+  t.mock.method(Date,'now',()=>now);
+  const deadline=now+20000;
+  const node={document_id:'document',workflow_id:'workflow',node_id:'node'};
+  const input={document_id:node.document_id,workflow_ref:{workflow_id:node.workflow_id,prefix:'tab'},node,
+   deadline,mode:'dimension',settings:{object_id:'PRODUCT',fields:[{field:'PRODUCT'}],
+    output_columns:[{source_field:'PRODUCT',name:'Product',label:'Product'}]}};
+  const readNode=async()=>({...node,verified:true,surface:'wizard'});
+  const column={id:'1',source:'PRODUCT',name:'PRODUCT',label:'Product',type:5};
+  let stage=0, dialog=null, maskedUntil=0, applyCount=0;
+  const inspect=(_task,command,value)=>{
+   const clean=!dialog&&now>=maskedUntil;
+   switch(command){
+    case 'state': return {stage,clean,dialog,connect:'Активировано',connection_present:true};
+    case 'object': return {item:'product',selected:true};
+    case 'control': return clean?value:null;
+    case 'treeFields': return {leaves:[{name:'PRODUCT',path:'Product',group:1}],branches:[]};
+    case 'fields': return [{name:'PRODUCT',group:1,checked:true,order:0}];
+    case 'mapping': return clean?[column]:null;
+    case 'cell': return clean?'mappingCell':null;
+    case 'dialogControl': return dialog===value.kind?value.control:null;
+   }
+  };
+  const page={
+   evaluate:async code=>eval(code),
+   waitForTimeout:async ms=>{now+=ms;},
+   locator:selector=>({
+    click:async options=>{
+     if(options.trial)return;
+     if(selector==='btnNext'){
+      stage++;
+      if(stage===2)now+=3000;
+     }
+     if(selector==='btnApply'){
+      applyCount++;
+      dialog=null;
+      maskedUntil=now+maskMs;
+     }
+    },
+    dblclick:async options=>{if(!options.trial)dialog='EditColumnDefForm';},
+    locator:()=>({count:async()=>1,fill:async value=>{column[selector==='edtName'?'name':'label']=value;},press:async()=>{}}),
+   }),
+  };
+  const result=await configureWarehouse(page,input,readNode,inspect,()=>{},pollStudioUntil,
+   resolveWarehouseFields,warehouseMappingPlan,warehouseFieldKey,[]);
+  assert.equal(applyCount,1,result.error);
+  assert.equal(result.verified,settlesInTime,result.error);
+  if(settlesInTime){
+   assert.equal(stage,3);
+   assert.equal(result.configuration.output_mapping.fields[0].name,'Product');
+  }else{
+   assert.equal(now,deadline);
+   assert.equal(result.effect_possible,true);
+   assert.match(result.error,/could not verify output layout/);
+  }
+ });
+}
