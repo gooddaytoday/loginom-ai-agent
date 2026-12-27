@@ -43,6 +43,7 @@ const continuedRefusal=(step,receipt)=>!step.save&&failedWithCleanup(receipt)&&r
     ||receipt.output.next_step.tool==='dock_action_run'&&receipt.output.checkpoint_kind!=='local_node_released');
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)
   &&receipt.effect_possible===false&&receipt.cleanup_complete===true;
+export const provesNoEffect=(reply,id)=>typeof id==='string'&&noEffect(replyReceipt(reply,id));
 // Declining the exact overwrite prompt proves that Save did not write the file.
 // The receipt can still retain a possible effect from an earlier UI gesture.
 const saveConflict=receipt=>!saveMismatch(receipt)&&receipt?.status==='NOT_APPLIED'&&receipt.cleanup_complete===true

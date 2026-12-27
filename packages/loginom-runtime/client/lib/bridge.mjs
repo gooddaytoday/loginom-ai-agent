@@ -49,7 +49,7 @@ import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageRelea
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {agentCopyAdvice, createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
-import {offersResume,createStepRetry,withStepFields} from './step-retry.mjs';
+import {offersResume,createStepRetry,provesNoEffect,withStepFields} from './step-retry.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 
@@ -460,7 +460,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       },
       async browserRecoveryHandoff(operationId) {
         // The agent's own clicks there are no touch of the person, and they can change the package.
-        if (openedPackage) delete openedPackage.bornModified;
+        openedPackage?.changes?.push('dock_browser_recovery');
         if (!saveRecoveries.has(operationId)) return actionRuntime.browserRecoveryHandoff(operationId);
         return actionRuntime.hasUnsettledWork() ? { stopped: false, reason: 'Another Dock operation is unsettled' }
           : { stopped: true, proof: { receipt_state: 'save_settled' } };
@@ -783,7 +783,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         .then(value => parseCapabilityResult(value, { redactor }).output).catch(error => ({ found: { failed: String(error?.message ?? error).slice(0, 200) } }));
       return reply?.found ?? { failed: 'No reply' };
     }
-    const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave, copyAction=false, quitSave) => {
+    const dispatchCall = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave, copyAction=false, quitSave) => {
       const requestStartedAt=Date.now();
       // Any other call may change what the plan saw.
       if (request.params.arguments?.operation_id !== quietPlan?.operationId) quietPlan = undefined;
@@ -896,13 +896,20 @@ export async function createBridge(config, session, { browserTransport: managedB
                   unsavedDraft: !persisted, tabTid: switchFrom.workflow_ref?.tab_tid, loginomUrl: config.loginomUrl,
                   loginomBuild: session.metadata.targetIdentity?.loginom_build ?? switchFrom.target?.loginom_build, dryRun};
               };
-              // Loginom calls a renamed or copied package modified as soon as it opens for writing. Where the agent may
-              // not edit, that is nothing to lose if this conversation opened the file itself (bornModified, below) and
-              // the person has not touched the window since.
+              // Loginom calls a renamed or copied package modified as soon as it opens for writing. That is nothing to
+              // lose if this conversation opened the file itself (bornModified, below), no call of the agent could change
+              // it (changes) and the person has not touched the window since.
               let untouched = false;
-              const nothingToLose = async () => openedPackage?.bornModified !== undefined
-                && openedPackage.path === switchFrom.package_ref?.path && openedPackage.documentID === switchFrom.document_id
+              const openedHere = () => openedPackage?.path === switchFrom.package_ref?.path && openedPackage?.documentID === switchFrom.document_id;
+              const nothingToLose = async () => openedHere() && openedPackage.bornModified !== undefined && !openedPackage.changes.length
                 && await personTouched?.(openedPackage.bornModified) === false;
+              const changeNote = async () => {
+                if (!openedHere()) return '';
+                if (openedPackage.changes?.length) return ' The first call of the agent that could change it was ' + openedPackage.changes[0] + '.';
+                if (openedPackage.bornModified === undefined) return '';
+                return ' Loginom marked it modified on opening, and ' + (await personTouched?.(openedPackage.bornModified) === true
+                  ? 'the user worked in the Loginom window since then.' : 'Dock cannot tell whether the user changed it since then.');
+              };
               // prepare() drops readiness and an agent copy is created before it: prove the current package closable
               // first, so a refused switch leaves no copy bound to this conversation (live j08) and the package that
               // still has to be saved stays prepared.
@@ -919,8 +926,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                   package_path: checkOptions.packagePath, reason: checked.reason});
                 if (['WOULD_CLOSE', 'NOTHING_OPEN'].includes(checked.reason)) return null;
                 const unsaved = checked.reason === 'UNSAVED_CHANGES';
+                if (unsaved && copies && (untouched = await nothingToLose())) return null;
                 const foreign = unsaved && !!copies && !await packageEditAccess(session.metadata.workspacePreparation?.state);
-                if (foreign && (untouched = await nothingToLose())) return null;
                 // Without a copy, only unsaved changes need the package kept prepared; prepare() reports the rest.
                 if (!copyForEdit && !unsaved) return null;
                 const noCopy = copyForEdit ? ' No agent copy was created.' : '';
@@ -930,7 +937,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   previous_package: {path: checkOptions.packagePath, closed: false},
                   message: unsaved
                     ? 'Only one package is open at a time, and the open package ' + (checkOptions.packagePath ?? '(unsaved draft)')
-                      + ' has unsaved changes. ' + (foreign ? 'It is not the agent copy, so you cannot save it: ask the user to save or close it in the Loginom window'
+                      + ' has unsaved changes.' + await changeNote() + ' ' + (foreign ? 'It is not the agent copy, so you cannot save it: ask the user to save or close it in the Loginom window'
                         : 'Save them with dock_action_run package.save_checkpoint'
                           + (checkOptions.packagePath ? ' to its path' : ' to a path in the user folder')
                           + ', or ask the user to close it in the Loginom window without saving') + '; then call dock_prepare again.' + noCopy
@@ -1109,11 +1116,15 @@ export async function createBridge(config, session, { browserTransport: managedB
                 packageSaveFloor = receiptOrdinal;
                 if (state.created_draft === true || preparationRequest.intent === 'open_package') actionRuntime.notePackageChange?.();
                 const path = preparationRequest.package_path;
+                // Preparing the package that is still open again keeps what is known about it since its real opening.
+                const { bornModified, changes = [] } = !wasClosed && openedPackage?.path === path
+                  && openedPackage?.documentID === state.document_id ? openedPackage : {};
                 openedPackage = preparationRequest.intent === 'open_package' && state.package_ref?.persisted === true
-                  && path && state.package_ref.path === path ? { documentID: state.document_id, workflowID: state.workflow_ref.workflow_id, path } : null;
+                  && path && state.package_ref.path === path
+                  ? { documentID: state.document_id, workflowID: state.workflow_ref.workflow_id, path, bornModified, changes } : null;
                 if (openedPackage && wasClosed && path === openingPath
                     && await copyStorage.workspace(path).then(open => open?.modified === true, () => false)
-                    && !await packageEditAccess(session.metadata.workspacePreparation?.state)
+                    && await packageEditAccess(session.metadata.workspacePreparation?.state) !== 'draft'
                     && await personTouched?.(openingSince) === false)
                   openedPackage.bornModified = openingSince;
               }
@@ -1889,6 +1900,17 @@ export async function createBridge(config, session, { browserTransport: managedB
         }
         return { isError: true, content: [{ type: 'text', text: message }] };
       }
+    };
+    // Uploading a file and opening a package leave the open one as it is. Any other call that writes can change it, unless
+    // its own answer proves that nothing happened.
+    const callTool = async (request, ...rest) => {
+      const {name, arguments: args} = request.params;
+      const writes = name !== 'dock_prepare' && !name.startsWith('dock_artifact_') && !isReadCall(request.params);
+      const changes = writes ? openedPackage?.changes : undefined, change = [name, args?.operation_id].filter(Boolean).join(' ');
+      changes?.push(change);
+      const reply = await dispatchCall(request, ...rest);
+      if (changes && provesNoEffect(reply, args?.operation_id)) changes.splice(changes.indexOf(change), 1);
+      return reply;
     };
     const presentDeliveredNode = (reply, tool) => {
       if(!presentNodeReply||!userProfile||!isNodeApiTool(tool)||reply.structuredContent?.result_version!=='user-v1')return reply;

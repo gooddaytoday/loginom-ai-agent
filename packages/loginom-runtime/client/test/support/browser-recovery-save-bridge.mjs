@@ -54,7 +54,9 @@ class ExternalClient {
         package_ref:{path,persisted:true,read_only:false}};
     }
     else if(code.includes('async function prepareWorkspace')){
-      const {operationId,packagePath,intent,workflowRef}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
+      const {operationId,packagePath,intent,workflowRef,identityOnly}=JSON.parse(/\(page, (\{.*\})\)(?:\)\(page\);\s*\})?$/s.exec(code.slice(code.lastIndexOf('(page, {')))[1]);
+      if(identityOnly)return {content:[{type:'text',text:JSON.stringify({status:'BOUND',authenticated:true,target_verified:true,target:f.catalog.compatibility,
+        loginom_account:'test-2',document_id:'own-doc',operation_id:operationId,created_draft:false,effect_possible:false,trace:[]})}]};
       // The page answers an ID for good with the preparation that first came under it (inspectPage in workspace.mjs).
       const asked=JSON.stringify([intent,packagePath,workflowRef]),known=f.receipts?.get(operationId);
       f.receipts?.set(operationId,known??asked);
@@ -118,6 +120,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   return {
     tools:[...executor.executorTools,...nodeApiTools],describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     nodeFeedFacts:()=>undefined,stoppedOperation:()=>undefined,
+    deliverPackageArtifact:async()=>({outcome:{status:'SUCCEEDED',cleanup_complete:true,upload_completion_verified:true,...f.uploaded}}),
     stepCheckBusy:()=>false,stepReceipt:()=>undefined,stepContinuationWindow:()=>undefined,
     requestFailure:error=>({status:'FAILED',action_key:'request.validate',action_revision:'1',phase:'request_rejected',
       operation_id:null,effect_possible:false,request_rejected:true,output:{},
@@ -216,24 +219,42 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
 // Seen live: Loginom calls a renamed or copied package modified as soon as it opens for writing. The agent cannot save a
 // package that is not its copy, so the refusal of the switch ended in asking the person to close it.
 // `touches`: when the person last touched the window. `modified`: Loginom's answer right after the opening, then later.
-for(const [label,{closes=false,touches=()=>0,adopted=false,modified=[true,true],recovery=false}] of [
+const ownChange=['dock_action_run',{action_key:'package.save_checkpoint',operation_id:'own-change',parameters:{path:'/test-2/packages/Отчёт — копия.lgp',conflict_policy:'replace'}}];
+// `uploaded`: the agent uploaded the person's package itself, so it may edit it. `step`: a call of the agent after the opening.
+for(const [label,{closes=false,touches=()=>0,adopted=false,modified=[true,true],recovery=false,uploaded=false,again=false,step,says}] of [
   ['nobody touched its window',{closes:true}],
+  // Hunt run p1a, 2026-12-27: the correction of an attached package ended here before it began.
+  ['the agent uploaded it itself and only looked at it',{closes:true,uploaded:true,step:['dock_workspace_observe',{scope:'graph'}]}],
+  ['the agent uploaded it itself and then sent a file',{closes:true,uploaded:true,step:['dock_artifact_deliver',{operation_id:'data'}]}],
+  // Hunt run 03b, 2026-12-27: a copy saved under a new name was opened twice in a row, and the second time forgot the first.
+  ['the agent opened it twice',{closes:true,again:true}],
+  ['the agent opened it twice and its change was refused before any effect',{closes:true,again:true,step:['dock_node_apply',{operation_id:'refused'}]}],
+  ['the agent changed it and opened it again',{uploaded:true,again:true,step:ownChange,says:/dock_action_run own-change/}],
+  ['the agent opened it twice and the person touched its window between',{again:true,touches:later=>later?Date.now():0,says:/the user worked in the Loginom window/}],
+  ['the agent uploaded it and changed it',{uploaded:true,step:ownChange,says:/dock_action_run own-change/}],
+  ['the agent uploaded it and the person touched its window later',{uploaded:true,touches:later=>later?Date.now():0,says:/the user worked in the Loginom window/}],
+  ['the agent uploaded it and the window guard has no answer later',{uploaded:true,touches:later=>later?undefined:0,says:/cannot tell whether the user/}],
+  ['the agent uploaded it and it changed later',{uploaded:true,modified:[false,true]}],
   ['the person touched its window after it opened',{touches:()=>Date.now()}],
+  ['the person touched its window later',{touches:later=>later?Date.now():0,says:/the user worked in the Loginom window/}],
   ['the window guard has no answer',{touches:()=>undefined}],
   ['the person had it open with edits before the agent came',{adopted:true}],
   ['it opened unmodified and changed later',{modified:[false,true]}],
   ['Loginom did not answer right after the opening',{modified:[undefined,true]}],
   ['the agent worked in it by hand in browser recovery',{recovery:true}],
 ])
-test('a package that is not the agent\'s and opens as modified '+(closes?'closes':'stays open')+' for a switch when '+label,async t=>{
+test('a package that opens as modified '+(closes?'closes':'stays open')+' for a switch when '+label,async t=>{
   const root='/test-2/packages',renamed=root+'/Отчёт — копия.lgp',next=root+'/Next.lgp';
   const files=new Map([[renamed,'renamed'],[next,'next']]),closed=[],answers=[...modified];
+  let later=false;
   f.copy={files,opened:[],active:adopted?renamed:null,opening:null};f.switches=[];f.switchModified=true;
   const directory=await mkdtemp(join(tmpdir(),'switch-untouched-'));
   t.after(async()=>{delete f.copy;delete f.switches;delete f.switchModified;await rm(directory,{recursive:true,force:true});});
   const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
   const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
-    artifactStore:{list:()=>[],async releaseUploads(){}}};
+    artifactStore:{list:()=>[],async releaseUploads(){},
+      getUploadGrant:()=>({artifact_id:'package',name:'Отчёт — копия.lgp',bytes:7,sha256:'c'.repeat(64),upload:{grant_id:'grant',destination:renamed,overwrite:'reject'}})}};
+  if(uploaded){f.uploaded={destination:renamed,bytes:7,source_sha256:'c'.repeat(64)};t.after(()=>{delete f.uploaded;});}
   const storage={
     digest:async file=>files.get(file)??null,ensureDirectory:async()=>{},busy:async file=>f.copy.active===file,
     workspace:async file=>{
@@ -251,13 +272,18 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
     endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
     browserRecovery:recovery,storageDirectories:{inputs:'/test-2/inputs',packages:root,exports:'/test-2/exports'}},session,{
     browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root,storage},
-    personTouched:async since=>{const at=touches();return at===undefined?undefined:at>=since;},
+    personTouched:async since=>{const at=touches(later);return at===undefined?undefined:at>=since;},
   });
   const client=new AgentClient({name:'switch-untouched',version:'1'});
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     const prepare=async args=>JSON.parse((await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',...args}})).content[0].text);
-    assert.equal((await prepare({package_path:renamed,operation_id:'read-it'})).prepared,true);
+    const opened=uploaded?JSON.parse((await bridge.prepareLocalPackage({intent:'open_package',operation_id:'read-it'},{artifactID:'package',uploadGrantID:'grant'},
+      {signal:new AbortController().signal})).content[0].text):await prepare({package_path:renamed,operation_id:'read-it'});
+    assert.equal(opened.prepared,true,JSON.stringify(opened));
+    later=true;
+    if(step)await client.callTool({name:step[0],arguments:step[1]}).catch(()=>{});
+    if(again)assert.equal((await prepare({package_path:renamed,operation_id:'read-again'})).prepared,true);
     if(recovery){
       const recover=async args=>(await client.callTool({name:'dock_browser_recovery',arguments:{operation_id:'stuck-read',...args}})).structuredContent;
       f.recoverable='stuck-read';t.after(()=>{delete f.recoverable;});
@@ -267,8 +293,9 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
     const copy=await prepare({package_path:renamed,operation_id:'edit-it',copy_for_edit:true});
     if(!closes){
       assert.deepEqual([copy.status,copy.code,copy.effect_possible],['NOT_APPLIED','PREVIOUS_PACKAGE_UNSAVED',false]);
-      // The agent may not save this package, so the refusal does not send it there.
-      assert.doesNotMatch(copy.message,/save_checkpoint/);
+      // The refusal sends the agent to Save only for a package it may save.
+      if(uploaded)assert.match(copy.message,/save_checkpoint/);else assert.doesNotMatch(copy.message,/save_checkpoint/);
+      if(says)assert.match(copy.message,says);
       assert.match(copy.message,/ask the user/);
       assert.deepEqual(closed,[]);
       assert.deepEqual([...files.keys()],[renamed,next]);
