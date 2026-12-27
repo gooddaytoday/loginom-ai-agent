@@ -213,23 +213,53 @@ export function checkConditionBranches(initial,final,events,context={}){
  }
 
  const exportSourceByNodeId=new Map(),exportDestByNodeId=new Map(),exportRecords=[];
+ const validEndpoint=(ep,targetNodeId)=>ep&&nonEmpty(ep.source)&&ep.target===targetNodeId
+  &&Number.isInteger(ep.output)&&ep.output>=0&&ep.input===0;
  for(const req of preparedEvents){
-  if(req.request?.target?.type!=='exports.text'||req.request.finish==='close')continue;
+  if(req.request?.target?.type!=='exports.text')continue;
   const cp=checkpointByOp.get(req.operation_id);
-  if(!cp||cp.index<=req.index||cp.result?.status!=='SUCCEEDED'||cp.result.cleanup_complete!==true)continue;
+  const reqNodeId=req.request.target.kind==='existing'?req.request.target.ref?.node_id:undefined;
+  const isClose=req.request.finish==='close';
+  if(!cp||cp.index<=req.index||cp.result?.status!=='SUCCEEDED'||cp.result.cleanup_complete!==true){
+   const mutatedTarget=cp?.result?.node?.node_id??reqNodeId;
+   const cleanNoEffect=cp?.result?.status==='NOT_APPLIED'&&cp.result.effect_possible===false&&!cp.result.replaced_links?.length;
+   if(nonEmpty(mutatedTarget)&&!cleanNoEffect&&(req.request.inputs?.length>0||cp?.result?.replaced_links?.length>0)){
+    exportSourceByNodeId.delete(mutatedTarget);
+   }
+   continue;
+  }
   const node=cp.result.node;
   need(validRef(node),'CONDITION_EXPORT_SOURCE');
+  if(req.request.target.kind==='existing')need(sameRef(req.request.target.ref,node),'CONDITION_EXPORT_SOURCE');
+  const replacedLinks=cp.result.replaced_links;
+  let replacedLink=null;
+  if(replacedLinks!==undefined){
+   need(Array.isArray(replacedLinks)&&replacedLinks.length<=1,'CONDITION_EXPORT_SOURCE');
+   if(replacedLinks.length===1){
+    const rep=replacedLinks[0];
+    need(validEndpoint(rep?.created,node.node_id)
+     &&(rep.removed===undefined||validEndpoint(rep.removed,node.node_id)),'CONDITION_EXPORT_SOURCE');
+    replacedLink={source:{document_id:node.document_id,workflow_id:node.workflow_id,node_id:rep.created.source},output:rep.created.output};
+   }
+  }
   let link;
   if(req.request.inputs?.length===1){
    const inp=req.request.inputs[0];
    need(inp.input===0&&validRef(inp.source)&&Number.isInteger(inp.output)&&inp.output>=0,'CONDITION_EXPORT_SOURCE');
+   if(replacedLink){
+    need(replacedLink.source.node_id===inp.source.node_id&&replacedLink.output===inp.output,'CONDITION_EXPORT_SOURCE');
+   }
    link={source:inp.source,output:inp.output};
+   exportSourceByNodeId.set(node.node_id,link);
+  }else if(replacedLink){
+   link=replacedLink;
    exportSourceByNodeId.set(node.node_id,link);
   }else if(!req.request.inputs?.length&&req.request.target.kind==='existing'){
    link=exportSourceByNodeId.get(node.node_id);
   }else if(req.request.inputs?.length>1){
    throw Error('CONDITION_EXPORT_SOURCE');
   }
+  if(isClose)continue;
   const cfgDest=cp.result.output?.file_artifacts?.[0]?.destination
    ??cp.result.configuration?.readback?.destination
    ??req.request.parameters?.destination;
@@ -250,15 +280,32 @@ export function checkConditionBranches(initial,final,events,context={}){
  const export1=exportRecords.findLast(r=>matchDest(r,wantDest1,'other.csv'));
  need(export1&&export1.index>second.index&&sameRef(export1.source,condNode)&&export1.output===1,'CONDITION_EXPORT_FINAL_SOURCE');
 
- const saveEvents=events.flatMap((e,index)=>e?.phase==='completed'&&['package.save_as','package.save_checkpoint'].includes(e.action_key)
+ const SAVE_ACTIONS=['package.save_as','package.save_checkpoint'];
+ const notAppliedSaveOps=new Set(events
+  .filter(e=>e?.phase==='completed'&&SAVE_ACTIONS.includes(e.action_key)
+   &&e.outcome?.status==='NOT_APPLIED'&&e.outcome.effect_possible===false&&nonEmpty(e.operation_id))
+  .map(e=>e.operation_id));
+ const anySaveEvents=events.flatMap((e,index)=>{
+  if(!SAVE_ACTIONS.includes(e?.action_key))return [];
+  if(e.phase==='prepared')return nonEmpty(e.operation_id)&&notAppliedSaveOps.has(e.operation_id)?[]:[{index,event:e}];
+  if(['completed','reconciled','receipt_recovered','observed_state_accepted'].includes(e.phase)){
+   if(e.outcome?.status==='NOT_APPLIED'&&e.outcome.effect_possible===false)return [];
+   return [{index,event:e}];
+  }
+  return [];
+ });
+ const saveEvents=events.flatMap((e,index)=>e?.phase==='completed'&&SAVE_ACTIONS.includes(e.action_key)
   &&e.outcome?.status==='SUCCEEDED'&&e.outcome.cleanup_complete===true
   &&(!context.package_path||saveOutputMatchesPath(e.outcome.output,context.package_path))?[{index,event:e}]:[]);
- if(saveEvents.length>0){
-  need(saveEvents.every(s=>s.index>export1.index),'CONDITION_PREMATURE_SAVE');
+ if(anySaveEvents.length>0){
+  need(anySaveEvents.every(s=>s.index>export1.index),'CONDITION_PREMATURE_SAVE');
  }
  if(Array.isArray(context.model_replies)){
   const replies=context.model_replies;
   const saveReplies=replies.flatMap((r,index)=>r?.save_confirmed===true?[{index,reply:r}]:[]);
+  const anySaveReplies=replies.flatMap((r,index)=>r?.save_confirmed===true
+   ||(SAVE_ACTIONS.includes(r?.action_key)&&!(r.status==='NOT_APPLIED'&&r.effect_possible===false))
+   ?[{index,reply:r}]:[]);
   need(saveReplies.length>0,'CONDITION_SAVE_ORDER_UNCONFIRMED');
   const settledIdx=opId=>replies.findIndex(r=>r?.operation_id===opId&&r.status==='SUCCEEDED'&&r.state!=='running');
   const r0Idx=settledIdx(first.operation_id),exp0Idx=settledIdx(export0.operation_id),
@@ -266,7 +313,7 @@ export function checkConditionBranches(initial,final,events,context={}){
   const stageIndices=[r0Idx,exp0Idx,patchIdx,r1Idx,exp1Idx];
   if(saveEvents.length===0)need(stageIndices.every(i=>i>=0),'CONDITION_SAVE_ORDER_UNCONFIRMED');
   const matched=stageIndices.filter(i=>i>=0);
-  need(saveReplies.every(s=>matched.every(stageIdx=>s.index>stageIdx)),'CONDITION_PREMATURE_SAVE');
+  need(anySaveReplies.every(s=>matched.every(stageIdx=>s.index>stageIdx)),'CONDITION_PREMATURE_SAVE');
   if(exp1Idx>=0)need(saveReplies.some(s=>s.index>exp1Idx),'CONDITION_SAVE_ORDER_UNCONFIRMED');
   for(const [a,b] of [[r0Idx,exp0Idx],[exp0Idx,patchIdx],[patchIdx,r1Idx],[r1Idx,exp1Idx]]){
    if(a>=0&&b>=0)need(a<b,'CONDITION_ORDER_INVALID');
@@ -483,13 +530,15 @@ export async function observeColdConditionSavedSettings({load,channel,execute,bi
    &&portsPage.ports.every(p=>p.pass_to_output===true),'CONDITION_COLD_SAVED_PORTS');
   const ports=portsPage.ports.map(({index,kind,label,pass_to_output})=>({index,kind,label,pass_to_output}));
   const portsState=await channel.observe({condition:'cold Condition next step',ready:s=>s.wizard?.stage==='condition_ports'
-   &&s.ui.elements.some(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions?.includes('wizard_step'))});
+   &&s.ui.elements.some(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions?.includes('click'))});
   await channel.perform({condition:'advance cold Condition wizard to branches',initialObservation:portsState,
-   ready:s=>s.wizard?.stage==='condition_ports',identity:()=>binding.node,
+   ready:s=>s.wizard?.stage==='condition_ports'
+    &&s.ui.elements.some(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions?.includes('click')),
+   identity:()=>binding.node,
    resolve:s=>{
-    const buttons=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions?.includes('wizard_step'));
+    const buttons=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions?.includes('click'));
     need(buttons.length===1,'CONDITION_COLD_SAVED_NEXT');
-    return {verb:'wizard_step',ref:buttons[0].ref,expected_stage:'condition_branches'};
+    return {verb:'click',ref:buttons[0].ref};
    }});
   await channel.observe({condition:'cold Condition branches page',ready:s=>s.wizard?.stage==='condition_branches'});
   const wantBranch=expected.branch_name??'Detailed';
@@ -519,7 +568,8 @@ export async function observeColdConditionSavedSettings({load,channel,execute,bi
    &&branchesPage.selected_branch===0&&branchesPage.branches?.length===1&&branchesPage.branches[0].name===wantBranch,'CONDITION_COLD_SAVED_BRANCH');
   need(branchesPage.conditions?.length===1,'CONDITION_COLD_SAVED_CONDITION');
   const cond=branchesPage.conditions[0];
-  const varMatches=cond.field?.variable===true?cond.field.name===wantVar
+  const varMatches=cond.field
+   ?(cond.field.variable===true&&cond.field.name===wantVar)
    :(cond.field_text===ports[1].label+'.'+wantVar||cond.field_text===wantVar);
   need(varMatches&&cond.relation==='='&&cond.value===wantValue&&cond.aggregation!==1&&!cond.or&&!cond.case_sensitive,'CONDITION_COLD_SAVED_CONDITION');
   return {ports,branch:branchesPage.branches[0].name,condition:{variable:wantVar,relation:cond.relation,value:cond.value},debug_mode:false,settings_applied:false};

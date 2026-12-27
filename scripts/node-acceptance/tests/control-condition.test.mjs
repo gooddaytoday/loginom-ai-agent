@@ -12,7 +12,8 @@ import {
  verifyColdConditionReadBinding,
  observeColdConditionSavedSettings,
 } from '../control-condition.mjs';
-import {matchesExpectedOutput} from '../expected-outputs.mjs';
+import {matchesExpectedOutput,selectColdOutputReads} from '../expected-outputs.mjs';
+import {validateNodeUiAction,uiActionSchema} from '../../../packages/loginom-runtime/client/lib/workspace-ui.mjs';
 
 const root=new URL('../../../docs/node-development/nodes/control-condition/acceptance/',import.meta.url);
 const initial=JSON.parse(readFileSync(new URL('expected-initial.json',root))),final=JSON.parse(readFileSync(new URL('expected.json',root)));
@@ -312,10 +313,17 @@ test('cold: observeColdConditionSavedSettings inspects ports and branch read-onl
   const channel={
    observe:async({ready})=>{
     const s=stage==='absent'?{prepared_node_context:{verified:true,surface:'graph',...coldNode},wizard:{status:'absent'}}
-     :{prepared_node_context:{verified:true,surface:'wizard',...coldNode},wizard:{status:'observed',root_tid:'MF;TF-1;WizrdMCF',stage},ui:{elements:[{ref:'next',tid:'MF;TF-1;WizrdMCF;btnNext',allowed_actions:['wizard_step']}]}};
+     :{prepared_node_context:{verified:true,surface:'wizard',...coldNode},wizard:{status:'observed',root_ref:'ui-wiz',root_tid:'MF;TF-1;WizrdMCF',stage},ui:{elements:[{ref:'ui-next',tid:'MF;TF-1;WizrdMCF;btnNext',allowed_actions:['click','wizard_step']}]}};
     assert.equal(ready(s),true);return s;
    },
-   perform:async()=>{stage='condition_branches';},
+   perform:async(spec)=>{
+    const s={prepared_node_context:{verified:true,surface:'wizard',...coldNode},wizard:{status:'observed',root_ref:'ui-wiz',root_tid:'MF;TF-1;WizrdMCF',stage},ui:{elements:[{ref:'ui-next',tid:'MF;TF-1;WizrdMCF;btnNext',allowed_actions:['click','wizard_step']}]}};
+    assert.equal(spec.ready(s),true);
+    const action=spec.resolve(s);
+    validateNodeUiAction(action,s,binding);
+    if(action.verb==='wizard_step')assert.equal(uiActionSchema.properties.expected_stage.oneOf[0].enum.includes(action.expected_stage),true);
+    stage='condition_branches';
+   },
   };
   const execute=async()=>wizardStates[Math.min(reads++,wizardStates.length-1)];
   return {loader,channel,execute,getClosed:()=>closed};
@@ -403,10 +411,17 @@ test('cold: observeColdConditionSavedSettings selects saved branch before readin
   const channel={
    observe:async({ready})=>{
     const s=stage==='absent'?{prepared_node_context:{verified:true,surface:'graph',...coldNode},wizard:{status:'absent'}}
-     :{prepared_node_context:{verified:true,surface:'wizard',...coldNode},wizard:{status:'observed',root_tid:'MF;TF-1;WizrdMCF',stage},ui:{elements:[{ref:'next',tid:'MF;TF-1;WizrdMCF;btnNext',allowed_actions:['wizard_step']}]}};
+     :{prepared_node_context:{verified:true,surface:'wizard',...coldNode},wizard:{status:'observed',root_ref:'ui-wiz',root_tid:'MF;TF-1;WizrdMCF',stage},ui:{elements:[{ref:'ui-next',tid:'MF;TF-1;WizrdMCF;btnNext',allowed_actions:['click','wizard_step']}]}};
     assert.equal(ready(s),true);return s;
    },
-   perform:async()=>{stage='condition_branches';phase='branches';},
+   perform:async(spec)=>{
+    const s={prepared_node_context:{verified:true,surface:'wizard',...coldNode},wizard:{status:'observed',root_ref:'ui-wiz',root_tid:'MF;TF-1;WizrdMCF',stage},ui:{elements:[{ref:'ui-next',tid:'MF;TF-1;WizrdMCF;btnNext',allowed_actions:['click','wizard_step']}]}};
+    assert.equal(spec.ready(s),true);
+    const action=spec.resolve(s);
+    validateNodeUiAction(action,s,binding);
+    if(action.verb==='wizard_step')assert.equal(uiActionSchema.properties.expected_stage.oneOf[0].enum.includes(action.expected_stage),true);
+    stage='condition_branches';phase='branches';
+   },
   };
   const page={
    locator:sel=>{
@@ -588,4 +603,249 @@ test('cold: inspectColdConditionBranches reads independent DOM/FStatus evidence 
  assert.equal(loadCalls,0);
  assert.equal(execCalls,0);
  assert.deepEqual(fast.map(b=>b.executed),[false,true]);
+});
+
+test('branch checker rejects early intermediate saves unless proven NOT_APPLIED with no effect',()=>{
+ const earlySave=(action_key,path,extraOutcome={})=>({
+  phase:'completed',operation_id:'op-early-save',action_key,recorded_at:'op-early-save',
+  outcome:{status:'SUCCEEDED',cleanup_complete:true,output:{save_completed:true,reopened:true,package_ref:{kind:'package',path,active_identity:path}},...extraOutcome},
+ });
+
+ const earlyCheckpoint=evidence();
+ earlyCheckpoint.splice(10,0,earlySave('package.save_checkpoint','/own/intermediate.lgp'));
+ assert.throws(()=>checkConditionBranches(initial,final,earlyCheckpoint,condContext()),/CONDITION_PREMATURE_SAVE/);
+
+ const earlySaveAs=evidence();
+ earlySaveAs.splice(10,0,earlySave('package.save_as','/own/intermediate.lgp'));
+ assert.throws(()=>checkConditionBranches(initial,final,earlySaveAs,condContext()),/CONDITION_PREMATURE_SAVE/);
+
+ const earlyPrepared=evidence();
+ earlyPrepared.splice(10,0,{phase:'prepared',operation_id:'op-early-prep',action_key:'package.save_checkpoint',recorded_at:'op-early-prep'});
+ assert.throws(()=>checkConditionBranches(initial,final,earlyPrepared,condContext()),/CONDITION_PREMATURE_SAVE/);
+
+ const earlyAmbiguous=evidence();
+ earlyAmbiguous.splice(10,0,earlySave('package.save_checkpoint','/own/intermediate.lgp',{status:'AMBIGUOUS',cleanup_complete:false}));
+ assert.throws(()=>checkConditionBranches(initial,final,earlyAmbiguous,condContext()),/CONDITION_PREMATURE_SAVE/);
+
+ const earlyUnclean=evidence();
+ earlyUnclean.splice(10,0,earlySave('package.save_checkpoint','/own/intermediate.lgp',{cleanup_complete:false}));
+ assert.throws(()=>checkConditionBranches(initial,final,earlyUnclean,condContext()),/CONDITION_PREMATURE_SAVE/);
+
+ const baseReplies=[
+  {line:1,operation_id:'op-r0',action_key:'node.apply',status:'SUCCEEDED',state:'settled',save_confirmed:false},
+  {line:2,operation_id:'op-exp0',action_key:'node.apply',status:'SUCCEEDED',state:'settled',save_confirmed:false},
+  {line:4,operation_id:'op-var0',action_key:'node.apply',status:'SUCCEEDED',state:'settled',save_confirmed:false},
+  {line:5,operation_id:'op-r1',action_key:'node.apply',status:'SUCCEEDED',state:'settled',save_confirmed:false},
+  {line:6,operation_id:'op-exp1',action_key:'node.apply',status:'SUCCEEDED',state:'settled',save_confirmed:false},
+  {line:7,operation_id:'op-save',action_key:'package.save_as',status:'SUCCEEDED',state:'settled',save_confirmed:true,package_path:pkg},
+ ];
+ const noSaveEvents=evidence().slice(0,-1);
+ const earlyReply=[
+  ...baseReplies.slice(0,2),
+  {line:3,operation_id:'op-early-cp',action_key:'package.save_checkpoint',status:'SUCCEEDED',state:'settled',save_confirmed:false,package_path:'/own/intermediate.lgp'},
+  ...baseReplies.slice(2),
+ ];
+ assert.throws(()=>checkConditionBranches(initial,final,noSaveEvents,condContext({require_save:false,model_replies:earlyReply})),/CONDITION_PREMATURE_SAVE/);
+
+ const notAppliedEvents=evidence();
+ notAppliedEvents.splice(10,0,
+  {phase:'prepared',operation_id:'op-na-save',action_key:'package.save_checkpoint',recorded_at:'op-na-prep'},
+  {phase:'completed',operation_id:'op-na-save',action_key:'package.save_checkpoint',recorded_at:'op-na-done',outcome:{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true}},
+ );
+ const notAppliedReplies=[
+  ...baseReplies.slice(0,2),
+  {line:3,operation_id:'op-na-save',action_key:'package.save_checkpoint',status:'NOT_APPLIED',effect_possible:false,state:'settled',save_confirmed:false},
+  ...baseReplies.slice(2),
+ ];
+ assert.equal(checkConditionBranches(initial,final,notAppliedEvents,condContext({model_replies:notAppliedReplies})).status,'PASS');
+});
+
+test('branch checker inspects finish:close replaced_links and rejects relinked or failed export sources',()=>{
+ const split=()=>{
+  const e=evidence();
+  e.splice(8,2,
+   prepared('op-exp0-cfg','exports.text','new',{mode:'delimited',finish:'done',inputs:[{source:{...node},output:0,input:0}],parameters:{destination:dest0}}),
+   checkpoint('op-exp0-cfg',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'applied',readback:{kind:'text_export',destination:dest0}}}),
+   prepared('op-exp0','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'execute',inputs:[],parameters:{}}),
+   checkpoint('op-exp0',{node:{...export0Node},execution:{status:'completed',execution_id:'e3'},output:{execution_id:'e3',file_artifacts:[{destination:dest0,execution_id:'e3'}]}}),
+  );
+  return e;
+ };
+
+ // Case 2a: finish:close with inputs and replaced_links switching exp0 from cond:0 to imp:0.
+ const relinkedClose=split();
+ relinkedClose.splice(10,0,
+  prepared('op-exp0-close','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'close',
+   inputs:[{source:{...importNode},output:0,input:0,replace_existing:true}],parameters:{destination:dest0}}),
+  checkpoint('op-exp0-close',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'discarded'},
+   replaced_links:[{removed:{source:'cond',output:0,target:'exp0',input:0},created:{source:'imp',output:0,target:'exp0',input:0}}]}),
+ );
+ assert.throws(()=>checkConditionBranches(initial,final,relinkedClose,condContext()),/CONDITION_EXPORT_INITIAL_SOURCE/);
+
+ // Case 2b: finish:close with inputs:[] and ONLY replaced_links switching exp0 to imp:0.
+ const receiptOnlyClose=split();
+ receiptOnlyClose.splice(10,0,
+  prepared('op-exp0-close','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'close',
+   inputs:[],parameters:{destination:dest0}}),
+  checkpoint('op-exp0-close',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'discarded'},
+   replaced_links:[{removed:{source:'cond',output:0,target:'exp0',input:0},created:{source:'imp',output:0,target:'exp0',input:0}}]}),
+ );
+ assert.throws(()=>checkConditionBranches(initial,final,receiptOnlyClose,condContext()),/CONDITION_EXPORT_INITIAL_SOURCE/);
+
+ // Case 2c: finish:close with replaced_links switching exp0 to cond:1.
+ const wrongPortClose=split();
+ wrongPortClose.splice(10,0,
+  prepared('op-exp0-close','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'close',
+   inputs:[],parameters:{destination:dest0}}),
+  checkpoint('op-exp0-close',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'discarded'},
+   replaced_links:[{removed:{source:'cond',output:0,target:'exp0',input:0},created:{source:'cond',output:1,target:'exp0',input:0}}]}),
+ );
+ assert.throws(()=>checkConditionBranches(initial,final,wrongPortClose,condContext()),/CONDITION_EXPORT_INITIAL_SOURCE/);
+
+ // Case 2d: finish:close on target.kind==='new' with inputs pointing to importNode, then execute with inputs:[].
+ const newClose=evidence();
+ newClose.splice(8,2,
+  prepared('op-exp0-new-close','exports.text','new',{mode:'delimited',finish:'close',inputs:[{source:{...importNode},output:0,input:0}],parameters:{destination:dest0}}),
+  checkpoint('op-exp0-new-close',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'discarded'}}),
+  prepared('op-exp0','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'execute',inputs:[],parameters:{destination:dest0}}),
+  checkpoint('op-exp0',{node:{...export0Node},execution:{status:'completed',execution_id:'e3'},output:{execution_id:'e3',file_artifacts:[{destination:dest0,execution_id:'e3'}]}}),
+ );
+ assert.throws(()=>checkConditionBranches(initial,final,newClose,condContext()),/CONDITION_EXPORT_INITIAL_SOURCE/);
+
+ // Case 2e: benign finish:close with inputs:[] and no replaced_links stays PASS.
+ const benignClose=split();
+ benignClose.splice(10,0,
+  prepared('op-exp0-close','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'close',
+   inputs:[],parameters:{destination:dest0}}),
+  checkpoint('op-exp0-close',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'discarded'}}),
+ );
+ assert.equal(checkConditionBranches(initial,final,benignClose,condContext()).status,'PASS');
+
+ // Case 2f: contradictory or malformed replaced_links fails closed.
+ const contradictoryClose=split();
+ contradictoryClose.splice(10,0,
+  prepared('op-exp0-close','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'close',
+   inputs:[{source:{...node},output:0,input:0,replace_existing:true}],parameters:{destination:dest0}}),
+  checkpoint('op-exp0-close',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'discarded'},
+   replaced_links:[{removed:{source:'cond',output:0,target:'exp0',input:0},created:{source:'imp',output:0,target:'exp0',input:0}}]}),
+ );
+ assert.throws(()=>checkConditionBranches(initial,final,contradictoryClose,condContext()),/CONDITION_EXPORT_SOURCE/);
+
+ const malformedClose=split();
+ malformedClose.splice(10,0,
+  prepared('op-exp0-close','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'close',
+   inputs:[],parameters:{destination:dest0}}),
+  checkpoint('op-exp0-close',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'discarded'},
+   replaced_links:[{created:{source:'imp',output:0,target:'other-node',input:0}}]}),
+ );
+ assert.throws(()=>checkConditionBranches(initial,final,malformedClose,condContext()),/CONDITION_EXPORT_SOURCE/);
+
+ // Case 2g: failed or ambiguous relink clears cached source so subsequent execute with inputs:[] fails closed.
+ for(const badStatus of ['FAILED','AMBIGUOUS']){
+  const failedRelink=split();
+  failedRelink.splice(10,0,
+   prepared('op-exp0-relink','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'close',
+    inputs:[{source:{...importNode},output:0,input:0,replace_existing:true}],parameters:{destination:dest0}}),
+   checkpoint('op-exp0-relink',{status:badStatus,cleanup_complete:badStatus==='FAILED',node:{...export0Node},execution:{status:'not_requested',execution_id:null}}),
+  );
+  assert.throws(()=>checkConditionBranches(initial,final,failedRelink,condContext()),/CONDITION_EXPORT_SOURCE/);
+ }
+});
+
+test('cold-check selection rejects extra node of the same type even when saved.node is set with 1-element outputs',async()=>{
+ const source=readFileSync(new URL('../cold-check.mjs',import.meta.url),'utf8');
+ const start=source.indexOf('  const types=new Set(expectedOutputs.map');
+ const end=source.indexOf('  if(expected.tree_outputs)',start);
+ assert.ok(start>0&&end>start);
+ const run=new Function('f',`return (async()=>{const {expectedOutputs,state,variableInventory,graph,expected,multiple,saved,selectColdOutputReads,verifyColdConditionGraph}=f;
+ const observeExportDestinations=()=>{throw Error('Unexpected export');},record=async()=>{};
+ ${source.slice(start,end)}
+ return reads;})();`);
+ const base=(overrides={})=>({
+  expectedOutputs:[{output_node_type:'imports.text',output_port:0}],
+  state:{},
+  variableInventory:null,
+  expected:{nodes:[{type:'imports.text'}]},
+  multiple:true,
+  saved:{path:'/own/p.lgp',node:'imp-1'},
+  selectColdOutputReads,
+  verifyColdConditionGraph,
+  graph:{complete:true,nodes:[{type:'imports.text',ref:{node_id:'imp-1'},outputs:[0]}],links:[]},
+  ...overrides,
+ });
+ assert.deepEqual((await run(base())).map(r=>r.node.ref.node_id),['imp-1']);
+ await assert.rejects(run(base({
+  graph:{complete:true,nodes:[{type:'imports.text',ref:{node_id:'imp-1'},outputs:[0]},{type:'imports.text',ref:{node_id:'imp-2'},outputs:[0]}],links:[]},
+ })),/COLD_EXTRA_OR_MISSING_OUTPUT_NODE/);
+
+ const condGraph={complete:true,
+  nodes:[
+   {ref:{document_id:'doc',workflow_id:'flow',node_id:'imp'},type:'imports.text',outputs:[0]},
+   {ref:{document_id:'doc',workflow_id:'flow',node_id:'vars'},type:'variables.user',outputs:[]},
+   {ref:{document_id:'doc',workflow_id:'flow',node_id:'cond'},type:'control.condition',outputs:[0,1]},
+  ],
+  links:[{source:'imp',output:0,target:'cond',input:0}],
+  variable_links:[{source:'vars',output:4,target:'cond',input:0,kind:'variables'}],
+ };
+ const condBase=overrides=>base({
+  expectedOutputs:[{output_node_type:'control.condition',output_port:1}],
+  expected:{nodes:[{type:'control.condition'}],condition_audit:{node_id:'cond',import_node_id:'imp',variables_node_id:'vars'}},
+  saved:{path:'/own/p.lgp'},
+  graph:condGraph,
+  ...overrides,
+ });
+ assert.deepEqual((await run(condBase())).map(r=>r.node.ref.node_id),['cond']);
+ await assert.rejects(run(condBase({
+  graph:{...condGraph,nodes:[...condGraph.nodes,{ref:{document_id:'doc',workflow_id:'flow',node_id:'cond-2'},type:'control.condition',outputs:[0,1]}]},
+ })),/CONDITION_COLD_NODE_COUNT/);
+ await assert.rejects(run(condBase({
+  expected:{nodes:[{type:'control.condition'}],condition_audit:{node_id:'other',import_node_id:'imp',variables_node_id:'vars'}},
+ })),/CONDITION_COLD_NODE_ID/);
+});
+
+test('cold: observeColdConditionSavedSettings action matches live CLI validator and rejects field.variable===false',async()=>{
+ const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'x',label:'Сценарий'}]},node:coldNode};
+ const portsSnapshot={prepared_node_context:{verified:true,surface:'wizard',...coldNode},wizard:{status:'observed',root_ref:'ui-wiz',root_tid:'MF;TF-1;WizrdMCF',stage:'condition_ports'},ui:{elements:[{ref:'ui-next',tid:'MF;TF-1;WizrdMCF;btnNext',allowed_actions:['click','wizard_step']}]}};
+ assert.throws(()=>validateNodeUiAction({verb:'wizard_step',ref:'ui-next',expected_stage:'condition_branches'},portsSnapshot,binding),/wizard_step requires a recognized expected_stage/);
+
+ const portsOk={verified:true,page:'ports',error:null,ports:[
+  {index:0,kind:'table',label:'Порт1',pass_to_output:true},
+  {index:1,kind:'variables',label:'Порт2',pass_to_output:true},
+ ]};
+ const runSaved=async(cond)=>{
+  let stage='absent',closed=0,reads=0;
+  const loader=async path=>{
+   if(path.endsWith('node-wizard-open.mjs'))return {openPreparedWizard:async()=>{stage='condition_ports';}};
+   if(path.endsWith('node-wizard-close.mjs'))return {closePreparedWizard:async()=>{closed++;stage='absent';return {verified:true,cleanup_complete:true,settings_applied:false};}};
+   if(path.endsWith('node-graph-selection.mjs'))return {selectPreparedGraphNode:async()=>{}};
+   if(path.endsWith('control-condition-procedure.mjs'))return {readConditionWizard:function stub(){}};
+   throw Error('unexpected load '+path);
+  };
+  const snap=()=>stage==='absent'?{prepared_node_context:{verified:true,surface:'graph',...coldNode},wizard:{status:'absent'}}
+   :{prepared_node_context:{verified:true,surface:'wizard',...coldNode},wizard:{status:'observed',root_ref:'ui-wiz',root_tid:'MF;TF-1;WizrdMCF',stage},ui:{elements:[{ref:'ui-next',tid:'MF;TF-1;WizrdMCF;btnNext',allowed_actions:['click','wizard_step']}]}};
+  const channel={
+   observe:async({ready})=>{const s=snap();assert.equal(ready(s),true);return s;},
+   perform:async(spec)=>{
+    const s=snap();assert.equal(spec.ready(s),true);
+    const action=spec.resolve(s);
+    validateNodeUiAction(action,s,binding);
+    if(action.verb==='wizard_step')assert.equal(uiActionSchema.properties.expected_stage.oneOf[0].enum.includes(action.expected_stage),true);
+    stage='condition_branches';
+   },
+  };
+  const branches={verified:true,page:'branches',error:null,debug_mode:false,selected_branch:0,
+   branches:[{index:0,name:'Detailed',active_in_debug:false}],
+   conditions:[cond]};
+  const execute=async()=>[portsOk,branches][Math.min(reads++,1)];
+  return {promise:observeColdConditionSavedSettings({load:loader,channel,execute,binding,expected:{branch_name:'Detailed',variable_name:'Mode',condition_value:1}}),getClosed:()=>closed};
+ };
+
+ const tableField=await runSaved({index:0,field_text:'Mode',field:{name:'Mode',variable:false},data_type:4,aggregation:0,relation:'=',value:1,or:false,case_sensitive:false});
+ await assert.rejects(tableField.promise,/CONDITION_COLD_SAVED_CONDITION/);
+ assert.equal(tableField.getClosed(),1);
+
+ const varField=await runSaved({index:0,field_text:'Порт2.Mode',field:{name:'Mode',variable:true},data_type:4,aggregation:0,relation:'=',value:1,or:false,case_sensitive:false});
+ const saved=await varField.promise;
+ assert.equal(saved.condition.variable,'Mode');
+ assert.equal(varField.getClosed(),1);
 });

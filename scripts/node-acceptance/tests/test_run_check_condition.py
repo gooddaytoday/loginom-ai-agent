@@ -329,6 +329,114 @@ class RunCheckConditionTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "RUNTIME_CLOSE_ACK_MISSING"):
             self._run_model(close_ack=False)
 
+    def test_runner_model_rejects_early_save_checkpoint_to_intermediate_path(self):
+        def early_checkpoint(events, lines, _d0, _d1):
+            early_cp = {
+                "phase": "completed",
+                "operation_id": "op-early-cp",
+                "action_key": "package.save_checkpoint",
+                "recorded_at": "2026-12-27T10:00:10.500Z",
+                "outcome": {
+                    "status": "SUCCEEDED",
+                    "cleanup_complete": True,
+                    "output": {
+                        "save_completed": True,
+                        "reopened": True,
+                        "package_ref": {
+                            "kind": "package",
+                            "path": "/own/intermediate.lgp",
+                            "active_identity": "/own/intermediate.lgp",
+                        },
+                    },
+                },
+            }
+            events.insert(10, early_cp)
+            early_reply = {
+                "operation_id": "op-early-cp",
+                "action_key": "package.save_checkpoint",
+                "state": "settled",
+                "status": "SUCCEEDED",
+                "cleanup_complete": True,
+                "output": {
+                    "save_completed": True,
+                    "reopened": True,
+                    "package_ref": {
+                        "kind": "package",
+                        "path": "/own/intermediate.lgp",
+                        "active_identity": "/own/intermediate.lgp",
+                    },
+                },
+            }
+            lines.insert(2, _tool_event("loginom_dock_action_run", {"action_key": "package.save_checkpoint", "parameters": {"path": "/own/intermediate.lgp"}}, early_reply))
+        with self.assertRaisesRegex(AssertionError, "CONDITION_PREMATURE_SAVE"):
+            self._run_model(mutate=early_checkpoint)
+
+    def test_runner_model_rejects_close_replaced_links_export_relink(self):
+        def close_relink(events, _lines, dest0, _dest1):
+            events[8:10] = [
+                _prepared("op-exp0-cfg", "2026-12-27T10:00:08.500Z", "exports.text", "new", {
+                    "mode": "delimited",
+                    "finish": "done",
+                    "inputs": [{"source": dict(COND_NODE), "output": 0, "input": 0}],
+                    "parameters": {"destination": dest0, "null_marker": "?"},
+                }),
+                _checkpoint("op-exp0-cfg", "2026-12-27T10:00:08.800Z", {
+                    "node": dict(EXP0_NODE),
+                    "execution": {"status": "not_requested", "execution_id": None},
+                    "configuration": {"status": "applied", "readback": {"kind": "text_export", "node": dict(EXP0_NODE), "destination": dest0, "settings": {"null_marker": "?"}}},
+                }),
+                _prepared("op-exp0-close", "2026-12-27T10:00:09.000Z", "exports.text", "existing", {
+                    "target": {"type": "exports.text", "kind": "existing", "ref": dict(EXP0_NODE)},
+                    "mode": "delimited",
+                    "finish": "close",
+                    "inputs": [{"source": dict(IMP_NODE), "output": 0, "input": 0, "replace_existing": True}],
+                    "parameters": {"destination": dest0, "null_marker": "?"},
+                }),
+                _checkpoint("op-exp0-close", "2026-12-27T10:00:09.300Z", {
+                    "node": dict(EXP0_NODE),
+                    "execution": {"status": "not_requested", "execution_id": None},
+                    "configuration": {"status": "discarded"},
+                    "replaced_links": [{
+                        "removed": {"source": "cond", "output": 0, "target": "exp0", "input": 0},
+                        "created": {"source": "imp", "output": 0, "target": "exp0", "input": 0},
+                    }],
+                }),
+                _prepared("op-exp0", "2026-12-27T10:00:09.600Z", "exports.text", "existing", {
+                    "target": {"type": "exports.text", "kind": "existing", "ref": dict(EXP0_NODE)},
+                    "mode": "delimited",
+                    "finish": "execute",
+                    "inputs": [],
+                    "parameters": {},
+                }),
+                _checkpoint("op-exp0", "2026-12-27T10:00:10.000Z", {
+                    "node": dict(EXP0_NODE),
+                    "execution": {"status": "completed", "execution_id": "e3"},
+                    "output": {"execution_id": "e3", "file_artifacts": [{"destination": dest0, "execution_id": "e3"}]},
+                }),
+            ]
+        with self.assertRaisesRegex(AssertionError, "CONDITION_EXPORT_INITIAL_SOURCE"):
+            self._run_model(mutate=close_relink)
+
+    def test_runner_model_handles_non_dict_reply_output(self):
+        def non_dict_outputs(_events, lines, _d0, _d1):
+            lines.insert(0, _tool_event("loginom_dock_action_run", {"action_key": "node.inspect"}, {
+                "operation_id": "op-null-out",
+                "action_key": "node.inspect",
+                "status": "FAILED",
+                "state": "settled",
+                "output": None,
+            }))
+            lines.insert(1, _tool_event("loginom_dock_action_run", {"action_key": "node.inspect"}, {
+                "operation_id": "op-str-out",
+                "action_key": "node.inspect",
+                "status": "FAILED",
+                "state": "settled",
+                "output": "unexpected-string",
+            }))
+        current, proof = self._run_model(mutate=non_dict_outputs)
+        self.assertEqual(current["save"], "PASS")
+        self.assertEqual(proof["status"], "PASS")
+
     def test_condition_cold_expected_and_result_verification(self):
         base_expected = copy.deepcopy(FINAL)
         snapshot_before = copy.deepcopy(base_expected)

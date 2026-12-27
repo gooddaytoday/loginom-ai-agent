@@ -3403,20 +3403,23 @@ class Runner:
         if spec.get('condition_initial'):
             evidence = load_condition_events(profile)
             write(folder / 'condition-events.json', evidence)
-            condition_replies = [
-                dict(
+            condition_replies = []
+            for line, reply in replies:
+                output = reply.get('output')
+                output_dict = output if isinstance(output, dict) else {}
+                package_ref = output_dict.get('package_ref')
+                condition_replies.append(dict(
                     line=line,
                     operation_id=reply.get('operation_id'),
                     action_key=reply.get('action_key'),
                     status=reply.get('status'),
                     state=reply.get('state'),
+                    effect_possible=reply.get('effect_possible'),
                     save_confirmed=save_confirmed(spec, reply, package),
-                    package_path=(reply.get('output', {}).get('package_ref', {}).get('path')
-                                  if isinstance(reply.get('output', {}).get('package_ref'), dict)
-                                  else reply.get('output', {}).get('path')),
-                )
-                for line, reply in replies
-            ]
+                    package_path=(package_ref.get('path')
+                                  if isinstance(package_ref, dict)
+                                  else output_dict.get('path')),
+                ))
             write(folder / 'condition-context.json', dict(
                 destinations=destinations,
                 package_path=package,

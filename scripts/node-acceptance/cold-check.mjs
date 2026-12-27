@@ -356,7 +356,7 @@ page = context.pages()[0]
   const reads=expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
    ||Boolean(variableInventory&&state.variableInventory&&state.variableInventory.outputs.length===variableInventory.outputs.length&&state.variableInventory.outputs.length>0)
    ||(typeof externalEffects!=='undefined'&&externalEffects!==null))
-   ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:expected.condition_audit?.node_id??(multiple&&expectedOutputs.length>1?undefined:saved.node)});
+   ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:multiple?undefined:saved.node});
   if(expected.tree_outputs){
    for(const contract of expected.tree_outputs){
     const matches=graph.nodes.filter(n=>n.type===contract.output_node_type&&(contract.output_node_label===undefined||n.label===contract.output_node_label));
