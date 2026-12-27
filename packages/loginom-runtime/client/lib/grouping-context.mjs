@@ -41,7 +41,16 @@ export function readGroupingBrowser(prefix,readBinding){
  }
  const keys=fields.filter(f=>f.disposition===6).sort((a,b)=>a.order-b.order),measures=fields.filter(f=>f.disposition===7).sort((a,b)=>a.order-b.order);
  if(fields.length>1000||placeholders.some(d=>fields.some(f=>f.disposition===d)))return fail('grouping_placeholder_conflict');
- if([keys,measures].some(fs=>fs.some((f,i)=>f.order!==i)))return fail('grouping_order');
+ // Loginom sorts a role by these numbers and may keep them with a gap or from another start. The place in the list is what
+ // counts, as long as the numbers differ and the list on the screen stands in the same order.
+ const shown=chains[1].getData?.()?.items,sparse_roles=[];
+ for(const [role,fs] of [[6,keys],[7,measures]]){
+  const listed=Array.isArray(shown)?shown.filter(r=>r?.data?.Disposition===role&&r.data.Name!==undefined).map(r=>String(r.internalId)):[];
+  if(fs.some((f,i)=>i>0&&f.order===fs[i-1].order)||listed.length!==fs.length||fs.some((f,i)=>f.record_id!==listed[i]))
+   return fail('grouping_order: keys '+keys.map(f=>f.order)+'; measures '+measures.map(f=>f.order));
+  if(fs.some((f,i)=>f.order!==i))sparse_roles.push(role);
+ }
+ for(const fs of [keys,measures])fs.forEach((f,i)=>{f.order=i;});
  const selected=components[1].getSelectionModel?.().getSelection?.();
  if(!Array.isArray(selected)||selected.some(r=>!records.includes(r)&&!(chains[1].getData().items.includes(r)&&r?.data?.Name===undefined&&r.data.DataType===0&&[6,7].includes(r.data.Disposition))))return fail('grouping_selection');
  const options={};for(const k of ['pedDimCache','pedSortResult']){
@@ -71,6 +80,6 @@ export function readGroupingBrowser(prefix,readBinding){
   }
   factor_concat=controls;
  }
- return {verified:true,inventory_complete:true,state_source:'cached_grouping_source_store',input_fields:fields,keys,measures,
+ return {verified:true,inventory_complete:true,state_source:'cached_grouping_source_store',input_fields:fields,keys,measures,...(sparse_roles.length?{sparse_roles}:{}),
   selected_records:selected.map(r=>String(r.internalId)),options,...(factor_concat?{factor_concat}:{}),settings_applied:false};
 }
