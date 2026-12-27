@@ -47,19 +47,41 @@ async function fixture() {
     `
     import { appendFileSync } from 'node:fs';
     let work = { activeWork: false, unsettledWork: false, dispatching: false };
+    let failClose = false;
+    let holdClose = false;
+    let pendingClose;
     process.on('disconnect', () => process.exit(0));
     process.on('message', message => {
       const send = result => process.send({ id: message.id, result });
       if (message.operation === 'start') {
-        appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ pid: process.pid }) + '\\n');
-        send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true });
+        appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ pid: process.pid, generation: message.input.generation, chat: message.input.chat, validation: message.input.validation === true }) + '\\n');
+        send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true, checked: message.input.validation === true });
       }
       if (message.operation === 'work') send(work);
       if (message.operation === 'fixture.state') { work = message.input; send(true); }
+      if (message.operation === 'fixture.failClose') { failClose = true; send(true); }
+      if (message.operation === 'fixture.holdClose') { holdClose = true; send(true); }
+      if (message.operation === 'fixture.releaseClose') {
+        holdClose = false;
+        send(true);
+        if (pendingClose) {
+          const closeId = pendingClose;
+          pendingClose = undefined;
+          process.send({ id: closeId, result: { closed: true } }, () => process.disconnect());
+        }
+      }
       if (message.operation === 'fixture.exit') {
         process.send({ id: message.id, result: true }, () => process.disconnect());
       }
       if (message.operation === 'close') {
+        if (failClose) {
+          process.send({ id: message.id, result: { closed: false } }, () => process.exit(1));
+          return;
+        }
+        if (holdClose) {
+          pendingClose = message.id;
+          return;
+        }
         process.send({ id: message.id, result: { closed: true } }, () => process.disconnect());
       }
     });
@@ -155,3 +177,96 @@ test.each(["lost", "stale"])("%s runtime cannot report idle or be restarted by a
     await f.close()
   }
 })
+
+async function switchGeneration(host: Awaited<ReturnType<typeof createLoginomHost>>) {
+  const before = await host.api.status()
+  const checked = await host.api.check({
+    revision: before.revision,
+    url: "http://next.example.test",
+    username: "user",
+    password: { operation: "empty" },
+  })
+  await host.api.save({ revision: before.revision, validationId: checked.validationId })
+  await host.settled()
+  return host.api.status()
+}
+
+test("graceful close during generation switch does not mark an idle chat browser lost", async () => {
+  const f = await fixture()
+  try {
+    const runtime = await f.host.runtime(1, "chat-1")
+    await switchGeneration(f.host)
+    await runtime.exited
+    expect(await f.host.updateWorkState()).toEqual({
+      activeWork: false,
+      unsettledWork: false,
+      dispatching: false,
+    })
+  } finally {
+    await f.close()
+  }
+})
+
+test("unexpected exit before generation switch keeps updateWorkState blocked", async () => {
+  const f = await fixture()
+  try {
+    const runtime = await f.host.runtime(1, "chat-1")
+    await runtime.request("fixture.exit")
+    await runtime.exited
+    await switchGeneration(f.host)
+    await expect(f.host.updateWorkState()).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
+  } finally {
+    await f.close()
+  }
+})
+
+test("failed close during generation switch keeps updateWorkState blocked", async () => {
+  const f = await fixture()
+  try {
+    const runtime = await f.host.runtime(1, "chat-1")
+    await runtime.request("fixture.failClose")
+    await switchGeneration(f.host)
+    await runtime.exited
+    await expect(f.host.updateWorkState()).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
+  } finally {
+    await f.close()
+  }
+})
+
+test("graceful close of generation 1 does not clear loss of generation 2 for the same chat", async () => {
+  const f = await fixture()
+  try {
+    const gen1 = await f.host.runtime(1, "chat-1")
+    await gen1.request("fixture.holdClose")
+    const before = await f.host.api.status()
+    const checked = await f.host.api.check({
+      revision: before.revision,
+      url: "http://next.example.test",
+      username: "user",
+      password: { operation: "empty" },
+    })
+    await f.host.api.save({ revision: before.revision, validationId: checked.validationId })
+    const waitReady = async () => {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const status = await f.host.api.status()
+        if (status.generation === 2 && status.state === "ready") return status
+        await Bun.sleep(10)
+      }
+      throw new Error("GEN2_NOT_READY")
+    }
+    const next = await waitReady()
+    expect(next.generation).toBe(2)
+
+    const gen2 = await f.host.runtime(2, "chat-1")
+    await gen2.request("fixture.exit")
+    await gen2.exited
+
+    await gen1.request("fixture.releaseClose")
+    await gen1.exited
+    await f.host.settled()
+
+    await expect(f.host.updateWorkState()).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
+  } finally {
+    await f.close()
+  }
+}, 25_000)

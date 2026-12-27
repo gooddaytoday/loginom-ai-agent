@@ -234,7 +234,18 @@ export async function createLoginomHost(options: {
     }
   >()
   const restarts = new Map<string, number>()
-  const lost = new Set<string>()
+  const lost = new Map<string, Set<symbol>>()
+  function markLost(chat: string, token: symbol) {
+    const entries = lost.get(chat) ?? new Set<symbol>()
+    entries.add(token)
+    lost.set(chat, entries)
+  }
+  function clearLost(chat: string, token: symbol) {
+    const entries = lost.get(chat)
+    if (!entries) return
+    entries.delete(token)
+    if (!entries.size) lost.delete(chat)
+  }
   const stale = new Set<string>()
   const startupCleanup = { failed: false }
   const shutdown = { failed: false }
@@ -321,21 +332,33 @@ export async function createLoginomHost(options: {
   type Runtime = Awaited<ReturnType<typeof supervise>>
   function retain(generation: { children: Map<string, Promise<Runtime>> }, chat: string, child: Promise<Runtime>) {
     const tracked = child.then((runtime) => {
-      const closing: { requested: boolean; promise?: Promise<void> } = { requested: false }
+      const token = Symbol(chat)
+      const closing: { requested: boolean; confirmed: boolean; promise?: Promise<void> } = {
+        requested: false,
+        confirmed: false,
+      }
       void runtime.exited.then(() => {
         if (options.closeSavedPackageOnShutdown === true && !closing.requested) shutdown.failed = true
         if (generation.children.get(chat) !== tracked) return
-        lost.add(chat)
+        if (!closing.confirmed) markLost(chat, token)
         generation.children.delete(chat)
       })
       return {
         ...runtime,
         close() {
           closing.requested = true
-          closing.promise ??= runtime.close().catch((error: unknown) => {
-            if (options.closeSavedPackageOnShutdown === true) shutdown.failed = true
-            throw error
-          })
+          closing.promise ??= runtime.close().then(
+            () => {
+              closing.confirmed = true
+              clearLost(chat, token)
+              if (generation.children.get(chat) === tracked) generation.children.delete(chat)
+            },
+            (error: unknown) => {
+              if (options.closeSavedPackageOnShutdown === true) shutdown.failed = true
+              markLost(chat, token)
+              throw error
+            },
+          )
           return closing.promise
         },
       }

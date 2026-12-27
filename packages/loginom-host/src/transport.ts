@@ -7,6 +7,11 @@ export type Port = {
   start(): void
   onClose?(listener: () => void): void
 }
+export const DEFAULT_TRANSPORT_TIMEOUT_MS = 180_000
+// connection.check runs knowledge start (120s), catalog list (120s), knowledge close/kill (10s),
+// validation browser start (210s), validation close/kill (20s), and IPC/cleanup slack (10s).
+export const CONNECTION_CHECK_TIMEOUT_MS = 490_000
+
 export function transport(port: Port) {
   const state = { closed: false }
   const pending = new Map<
@@ -42,7 +47,12 @@ export function transport(port: Port) {
   })
   port.start()
   return {
-    request(method: string, input: unknown, timeout = 180_000, observe?: (value: unknown) => void) {
+    request(
+      method: string,
+      input: unknown,
+      timeout = method === "connection.check" ? CONNECTION_CHECK_TIMEOUT_MS : DEFAULT_TRANSPORT_TIMEOUT_MS,
+      observe?: (value: unknown) => void,
+    ) {
       if (state.closed) return Promise.reject(new Error("LOGINOM_HOST_CLOSED"))
       const id = randomUUID()
       return new Promise<unknown>((resolve, reject) => {
