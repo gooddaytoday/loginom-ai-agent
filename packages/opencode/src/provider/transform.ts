@@ -1665,27 +1665,59 @@ export function schema(model: Provider.Model, schema: JSONSchema7): JSONSchema7 
       ].some((key) => key in node)
     }
 
+    const schemaMapKeys = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"])
+    const literalKeys = new Set(["const", "enum", "default", "examples"])
+
+    const schemaFromConstValue = (literal: unknown): Record<string, any> => {
+      if (literal === null) return { type: "null" }
+      if (typeof literal === "string") return { type: "string", enum: [literal] }
+      if (typeof literal === "boolean") return { type: "boolean" }
+      if (typeof literal === "number") return { type: Number.isInteger(literal) ? "integer" : "number" }
+      if (Array.isArray(literal)) {
+        const base: Record<string, any> = { type: "array", minItems: literal.length, maxItems: literal.length }
+        if (literal.length === 0) {
+          base.items = { type: "string" }
+          return base
+        }
+        if (literal.every((item) => typeof item === "string")) {
+          base.items = { type: "string", enum: [...new Set(literal)] }
+          return base
+        }
+        const seen = new Set<string>()
+        const itemSchemas: Record<string, any>[] = []
+        for (const item of literal) {
+          const itemSchema = schemaFromConstValue(item)
+          const key = JSON.stringify(itemSchema)
+          if (seen.has(key)) continue
+          seen.add(key)
+          itemSchemas.push(itemSchema)
+        }
+        base.items = itemSchemas.length === 1 ? itemSchemas[0] : { anyOf: itemSchemas }
+        return base
+      }
+      if (isPlainObject(literal)) {
+        const entries = Object.entries(literal)
+        const properties = Object.fromEntries(entries.map(([key, val]) => [key, schemaFromConstValue(val)]))
+        return entries.length > 0
+          ? { type: "object", properties, required: entries.map(([key]) => key) }
+          : { type: "object", properties: {} }
+      }
+      return { type: "string" }
+    }
+
     const normalizeGeminiConst = (node: Record<string, any>) => {
       if (!("const" in node)) return
       const literal = node.const
       delete node.const
-      if (literal === null) {
-        node.type = "null"
-        return
-      }
-      if (typeof literal === "string") {
-        node.type = "string"
-        node.enum = [literal]
-        return
-      }
-      if (typeof literal === "boolean") {
-        node.type = "boolean"
-        return
-      }
-      if (typeof literal === "number") {
-        node.type = Number.isInteger(literal) ? "integer" : "number"
+      const derived = schemaFromConstValue(literal)
+      if (node.type === undefined || Array.isArray(node.type)) node.type = derived.type
+      for (const [key, value] of Object.entries(derived)) {
+        if (key !== "type" && node[key] === undefined) node[key] = value
       }
     }
+
+    const sanitizeSchemaMap = (map: Record<string, any>) =>
+      Object.fromEntries(Object.entries(map).map(([key, value]) => [key, isPlainObject(value) ? sanitizeGemini(value) : value]))
 
     const sanitizeGemini = (obj: any): any => {
       if (obj === null || typeof obj !== "object") {
@@ -1698,6 +1730,18 @@ export function schema(model: Provider.Model, schema: JSONSchema7): JSONSchema7 
 
       const result: any = {}
       for (const [key, value] of Object.entries(obj)) {
+        if (literalKeys.has(key)) {
+          result[key] = value
+          continue
+        }
+        if (schemaMapKeys.has(key) && isPlainObject(value)) {
+          result[key] = sanitizeSchemaMap(value)
+          continue
+        }
+        if (key === "dependencies" && isPlainObject(value)) {
+          result[key] = sanitizeSchemaMap(value)
+          continue
+        }
         if (typeof value === "object" && value !== null) {
           result[key] = sanitizeGemini(value)
           continue
