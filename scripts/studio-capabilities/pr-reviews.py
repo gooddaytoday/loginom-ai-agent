@@ -521,13 +521,13 @@ def trigger_codex(pr, *, security=False, runner=run):
     sec_status = status_of(section)
     sec_sha = section.get("commit_sha") if section else None
 
-    if sec_status in PENDING_STATUSES:
+    if sec_status in PENDING_STATUSES and sec_sha == head_sha:
         return {
             "pr": pr,
             "head_sha": head_sha,
             "section": section_name,
             "triggered": False,
-            "reason": f"{section_name} already {sec_status}",
+            "reason": f"{section_name} already {sec_status} on HEAD {head_sha}",
         }
     if sec_status == "completed" and sec_sha == head_sha:
         return {

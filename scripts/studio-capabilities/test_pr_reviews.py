@@ -445,12 +445,16 @@ class PrReviewsTest(unittest.TestCase):
             ("running on HEAD skips", [codex_comment({
                 "code_review": {"commit_sha": HEAD, "status": "running"},
             })], (), False, None),
-            ("running on old SHA skips", [codex_comment({
+            ("running on old SHA triggers", [codex_comment({
                 "code_review": {"commit_sha": OLD_SHA, "status": "running"},
-            })], (), False, None),
+            })], (), True, "@codex review"),
+            ("running without SHA triggers", [codex_comment({
+                "code_review": {"status": "running"},
+            })], (), True, "@codex review"),
             ("security stale triggers security review", [codex_comment(clean_state(HEAD, sec_sha=OLD_SHA))], ("--security",), True, "@codex security review"),
             ("security completed on HEAD skips", [codex_comment(clean_state(HEAD, sec_sha=HEAD))], ("--security",), False, None),
-            ("security running skips", [codex_comment(clean_state(HEAD, sec_status="running"))], ("--security",), False, None),
+            ("security running on HEAD skips", [codex_comment(clean_state(HEAD, sec_sha=HEAD, sec_status="running"))], ("--security",), False, None),
+            ("security running on old SHA triggers", [codex_comment(clean_state(HEAD, sec_sha=OLD_SHA, sec_status="running"))], ("--security",), True, "@codex security review"),
         )
         for label, comments, extra_args, should_post, expected_body in cases:
             with self.subTest(case=label):
@@ -581,6 +585,58 @@ class PrReviewsTest(unittest.TestCase):
         code4, out4, err4 = self.run_cli(stateful_runner, "trigger-codex", "--pr", "42", "--security")
         self.assertEqual(code4, 0, out4 + err4)
         self.assertTrue(out4.startswith("SKIPPED:"), out4)
+        self.assertEqual(len(posted_comments), 2)
+
+    def test_trigger_codex_deduplicates_when_stale_summary_stuck_running(self):
+        posted_comments = []
+        stuck_state = clean_state(OLD_SHA, sec_sha=OLD_SHA, sec_status="running")
+        stuck_state["code_review"]["status"] = "running"
+
+        def stateful_runner(*args):
+            if args[:3] == ("gh", "api", "graphql"):
+                return json.dumps({
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "state": "OPEN",
+                                "isDraft": False,
+                                "headRefOid": HEAD,
+                                "baseRefName": "studio-capabilities",
+                            }
+                        }
+                    }
+                })
+            if args[:2] == ("gh", "api") and "--method" not in args:
+                return json.dumps([[codex_comment(stuck_state), *posted_comments]])
+            if args[:4] == ("gh", "api", "--method", "POST"):
+                body = next(arg.removeprefix("body=") for arg in args if arg.startswith("body="))
+                comment = {"id": 9200 + len(posted_comments), "user": {"login": "owner", "type": "User"}, "body": body}
+                posted_comments.append(comment)
+                return json.dumps(comment)
+            self.fail(f"Unexpected command: {args}")
+
+        code1, out1, err1 = self.run_cli(stateful_runner, "trigger-codex", "--pr", "42")
+        self.assertEqual(code1, 0, out1 + err1)
+        self.assertTrue(out1.startswith("TRIGGERED:"), out1)
+        self.assertEqual(len(posted_comments), 1)
+        self.assertIn("@codex review", posted_comments[0]["body"])
+
+        code2, out2, err2 = self.run_cli(stateful_runner, "trigger-codex", "--pr", "42")
+        self.assertEqual(code2, 0, out2 + err2)
+        self.assertTrue(out2.startswith("SKIPPED:"), out2)
+        self.assertIn("already requested for HEAD", out2)
+        self.assertEqual(len(posted_comments), 1)
+
+        code3, out3, err3 = self.run_cli(stateful_runner, "trigger-codex", "--pr", "42", "--security")
+        self.assertEqual(code3, 0, out3 + err3)
+        self.assertTrue(out3.startswith("TRIGGERED:"), out3)
+        self.assertEqual(len(posted_comments), 2)
+        self.assertIn("@codex security review", posted_comments[1]["body"])
+
+        code4, out4, err4 = self.run_cli(stateful_runner, "trigger-codex", "--pr", "42", "--security")
+        self.assertEqual(code4, 0, out4 + err4)
+        self.assertTrue(out4.startswith("SKIPPED:"), out4)
+        self.assertIn("already requested for HEAD", out4)
         self.assertEqual(len(posted_comments), 2)
 
     def test_inspect_and_gate_recheck_head_after_fetching_codex_state(self):
