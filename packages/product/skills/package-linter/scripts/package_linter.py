@@ -15,6 +15,7 @@ import re
 import stat
 import sys
 import zipfile
+import zlib
 from tempfile import TemporaryDirectory
 
 from lxml import etree
@@ -25,6 +26,10 @@ LABELS = dict(zip(WEIGHTS, ['Структура', 'Заметки', 'Наиме�
 MAX_TOTAL = 128 * 1024 * 1024
 MAX_MEMBER = 32 * 1024 * 1024
 MAX_ENTRIES = 4096
+MAX_RATIO = 500
+RATIO_FLOOR = 1024 * 1024
+READ_CHUNK = 64 * 1024
+ALLOWED_COMPRESS_TYPES = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 XSI = '{http://www.w3.org/2001/XMLSchema-instance}type'
 
 
@@ -51,6 +56,28 @@ def read_source(source):
     return payload
 
 
+def read_zip_member(archive, item, total_expanded):
+    ratio_limit = max(RATIO_FLOOR, item.compress_size * MAX_RATIO)
+    chunks = []
+    member_bytes = 0
+    with archive.open(item) as stream:
+        while True:
+            remaining = min(
+                MAX_MEMBER - member_bytes,
+                MAX_TOTAL - total_expanded - member_bytes,
+                ratio_limit - member_bytes,
+            )
+            chunk = stream.read(min(READ_CHUNK, remaining + 1))
+            if not chunk:
+                break
+            member_bytes += len(chunk)
+            require(member_bytes <= MAX_MEMBER, 'ZIP member byte limit exceeded')
+            require(total_expanded + member_bytes <= MAX_TOTAL, 'ZIP expanded byte limit exceeded')
+            require(member_bytes <= ratio_limit, 'ZIP compression ratio limit exceeded')
+            chunks.append(chunk)
+    return b''.join(chunks), total_expanded + member_bytes
+
+
 def load(source):
     source = safe_path(source)
     require(source.is_file(), 'Source must be a regular package file')
@@ -65,6 +92,7 @@ def load(source):
             require(len(entries) <= MAX_ENTRIES, 'ZIP entry limit exceeded')
             require(sum(i.file_size for i in entries) <= MAX_TOTAL, 'ZIP expanded byte limit exceeded')
             names = set()
+            total_expanded = 0
             for item in entries:
                 name = item.filename
                 parts = PurePosixPath(name).parts
@@ -74,11 +102,13 @@ def load(source):
                 names.add(name.casefold())
                 require(not item.flag_bits & 1, 'Encrypted ZIP entry')
                 require(not stat.S_ISLNK(item.external_attr >> 16), 'ZIP symbolic link')
+                require(item.compress_type in ALLOWED_COMPRESS_TYPES, 'Unsupported ZIP compression method')
+                require(item.compress_size <= len(payload), 'ZIP compressed byte limit exceeded')
                 require(item.file_size <= MAX_MEMBER, 'ZIP member byte limit exceeded')
-                require(item.file_size <= max(1024 * 1024, item.compress_size * 500), 'ZIP compression ratio limit exceeded')
+                require(item.file_size <= max(RATIO_FLOOR, item.compress_size * MAX_RATIO), 'ZIP compression ratio limit exceeded')
                 if item.is_dir() or not name.lower().endswith('.xml'):
                     continue
-                data = archive.read(item)
+                data, total_expanded = read_zip_member(archive, item, total_expanded)
                 parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
                 root = etree.fromstring(data, parser)
                 require(not root.getroottree().docinfo.doctype and not any(isinstance(e, etree._Entity) for e in root.iter()), 'DTD/entities are forbidden')
@@ -90,7 +120,7 @@ def load(source):
                     variable_roots[name] = root
                 elif parts[-1].casefold() in ('info.xml', 'packageinfo.xml', 'references.xml'):
                     metadata_roots[name] = root
-    except (zipfile.BadZipFile, etree.XMLSyntaxError, RuntimeError, OSError, NotImplementedError) as exc:
+    except (zipfile.BadZipFile, etree.XMLSyntaxError, RuntimeError, OSError, NotImplementedError, zlib.error, EOFError) as exc:
         raise ValueError('Cannot safely read package: ' + str(exc)) from exc
     bases = [item.get('BasePath', '').replace('\\', '/').strip('/')
              for item in index.findall('Units/Item')] if index is not None else []
