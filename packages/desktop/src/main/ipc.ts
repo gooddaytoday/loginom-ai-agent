@@ -31,6 +31,7 @@ import {
 import type { setupAutoUpdater } from "./updater"
 import { createUpdaterSubscriptions } from "./updater-subscriptions"
 import { createDesktopDraftStore } from "./draft-store"
+import { write } from "./logging"
 import { nativeT } from "./native-translations"
 
 const pickerFilters = (ext?: string[]) => {
@@ -75,12 +76,45 @@ type Deps = {
 }
 
 export function registerIpcHandlers(deps: Deps) {
-  const drafts = createDesktopDraftStore(join(app.getPath("userData"), "drafts.sqlite"))
+  const draftFile = "drafts.sqlite"
+  let draftErrorShown = false
+  const reportDraftError = async (error: unknown) => {
+    // Keep SQL parameters and draft contents out of the dialog and logs.
+    const reason =
+      error instanceof Error && "errstr" in error && typeof error.errstr === "string" ? error.errstr : undefined
+    write("main", "draft persistence failed", { reason }, "error")
+    if (draftErrorShown) return
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().at(-1)
+    if (!win || win.isDestroyed()) return
+    draftErrorShown = true
+    try {
+      await dialog.showMessageBox(win, {
+        type: "error",
+        message: nativeT("desktop.dialog.saveFile"),
+        detail: reason ? `${draftFile}\n${reason}` : draftFile,
+      })
+    } catch {
+      write("main", "draft error dialog failed", undefined, "warn")
+    }
+  }
+  const drafts = createDesktopDraftStore(join(app.getPath("userData"), draftFile), {
+    onError: (error) => void reportDraftError(error),
+    onSaved: () => {
+      draftErrorShown = false
+    },
+  })
+  const persistDrafts = (persist: () => void) => {
+    try {
+      persist()
+    } catch (error) {
+      void reportDraftError(error)
+    }
+  }
   const updaterSubscriptions = createUpdaterSubscriptions()
   app.once("will-quit", updaterSubscriptions.clear)
-  app.on("before-quit", () => drafts.flush())
-  app.once("will-quit", () => drafts.close())
-  app.on("browser-window-created", (_event, win) => win.on("session-end", () => drafts.flush()))
+  app.on("before-quit", () => persistDrafts(drafts.flush))
+  app.once("will-quit", () => persistDrafts(drafts.close))
+  app.on("browser-window-created", (_event, win) => win.on("session-end", () => persistDrafts(drafts.flush)))
 
   ipcMain.handle("kill-sidecar", () => deps.killSidecar())
   ipcMain.handle("await-initialization", () => deps.awaitInitialization())
