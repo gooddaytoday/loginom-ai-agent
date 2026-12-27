@@ -9,6 +9,7 @@ import { usePlatform } from "@/context/platform"
 import { useLanguage } from "@/context/language"
 import { Icon } from "@opencode-ai/ui/icon"
 import { errorDescriptionKey } from "./error-description"
+import { sanitizeErrorUrl } from "./error-url"
 
 export type InitError = {
   name: string
@@ -233,7 +234,7 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
     recordedFatalError ??=
       platform.recordFatalRendererError?.({
         error: formattedError(),
-        url: location.href,
+        url: sanitizeErrorUrl(location.href),
         version: platform.version,
         platform: platform.platform,
         os: platform.os,

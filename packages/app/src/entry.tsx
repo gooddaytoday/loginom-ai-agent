@@ -6,9 +6,9 @@ import { AppBaseProviders, AppInterface } from "@/app"
 import { loadInitialLocale } from "@/context/language"
 import { type Platform, PlatformProvider } from "@/context/platform"
 import { createBrowserDraftStore } from "@/utils/draft-store"
+import { initWebEntryAuthAndSentry } from "@/entry-init"
 import { dict as en } from "@/i18n/en"
 import { dict as zh } from "@/i18n/zh"
-import { authFromToken } from "@/utils/server"
 import pkg from "../package.json"
 import { ServerConnection } from "./context/server"
 
@@ -108,13 +108,6 @@ const getDefaultUrl = () => {
   return getCurrentUrl()
 }
 
-const clearAuthToken = () => {
-  const params = new URLSearchParams(location.search)
-  if (!params.has("auth_token")) return
-  params.delete("auth_token")
-  history.replaceState(null, "", location.pathname + (params.size ? `?${params}` : "") + location.hash)
-}
-
 const platform: Platform = {
   platform: "web",
   draftStore: createBrowserDraftStore(),
@@ -129,35 +122,24 @@ const platform: Platform = {
   setDefaultServer: writeDefaultServerUrl,
 }
 
-if (import.meta.env.VITE_SENTRY_DSN) {
-  Sentry.init({
-    dsn: import.meta.env.VITE_SENTRY_DSN,
-    environment: import.meta.env.VITE_SENTRY_ENVIRONMENT ?? import.meta.env.MODE,
-    release: import.meta.env.VITE_SENTRY_RELEASE ?? `web@${pkg.version}`,
-    initialScope: {
-      tags: {
-        platform: "web",
-      },
-    },
-    integrations: (integrations) => {
-      return integrations.filter(
-        (i) =>
-          i.name !== "Breadcrumbs" && !(import.meta.env.LOGINOM_AI_AGENT_CHANNEL === "prod" && i.name === "GlobalHandlers"),
-      )
-    },
-  })
-}
+const startupAuth = initWebEntryAuthAndSentry({
+  location,
+  history,
+  dsn: import.meta.env.VITE_SENTRY_DSN,
+  channel: import.meta.env.VITE_LOGINOM_AI_AGENT_CHANNEL,
+  environment: import.meta.env.VITE_SENTRY_ENVIRONMENT ?? import.meta.env.MODE,
+  release: import.meta.env.VITE_SENTRY_RELEASE ?? `web@${pkg.version}`,
+  initSentry: Sentry.init,
+})
 
 if (root instanceof HTMLElement) {
   void loadInitialLocale().then((locale) => {
-    const auth = authFromToken(new URLSearchParams(location.search).get("auth_token"))
-    clearAuthToken()
     const server: ServerConnection.Http = {
       type: "http",
-      authToken: !!auth,
+      authToken: !!startupAuth,
       http: {
         url: getCurrentUrl(),
-        ...auth,
+        ...startupAuth,
       },
     }
     render(

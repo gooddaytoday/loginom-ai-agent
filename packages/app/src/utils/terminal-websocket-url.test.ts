@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { terminalWebSocketURL } from "./terminal-websocket-url"
+import { requiresV1ConnectTicket, terminalWebSocketURL } from "./terminal-websocket-url"
 
 describe("terminalWebSocketURL", () => {
   test("uses the current ticketed PTY route", () => {
@@ -21,16 +21,33 @@ describe("terminalWebSocketURL", () => {
     expect(url.searchParams.has("auth_token")).toBe(false)
   })
 
-  test("uses query auth without embedding credentials in websocket URL for v1", () => {
+  test("uses the ticketed PTY route for v1 without auth_token", () => {
     const url = terminalWebSocketURL({
       protocol: "v1",
-      url: "http://127.0.0.1:49365",
+      url: "https://app.example.test",
+      id: "pty_test",
+      directory: "/tmp/project",
+      cursor: 4,
+      ticket: "v1-connect-ticket",
+    })
+
+    expect(url.protocol).toBe("wss:")
+    expect(url.username).toBe("")
+    expect(url.password).toBe("")
+    expect(url.pathname).toBe("/pty/pty_test/connect")
+    expect(url.searchParams.get("directory")).toBe("/tmp/project")
+    expect(url.searchParams.get("cursor")).toBe("4")
+    expect(url.searchParams.get("ticket")).toBe("v1-connect-ticket")
+    expect(url.searchParams.has("auth_token")).toBe(false)
+  })
+
+  test("never emits auth_token query param and strips URL userinfo for v1 without a ticket", () => {
+    const url = terminalWebSocketURL({
+      protocol: "v1",
+      url: "http://user:synthetic-pass@127.0.0.1:49365",
       id: "pty_test",
       directory: "/tmp/project",
       cursor: 0,
-      sameOrigin: false,
-      username: "loginom-ai-agent",
-      password: "secret",
     })
 
     expect(url.protocol).toBe("ws:")
@@ -38,43 +55,17 @@ describe("terminalWebSocketURL", () => {
     expect(url.password).toBe("")
     expect(url.pathname).toBe("/pty/pty_test/connect")
     expect(url.searchParams.get("directory")).toBe("/tmp/project")
-    expect(url.searchParams.get("auth_token")).toBe(btoa("loginom-ai-agent:secret"))
-  })
-
-  test("omits query auth for same-origin saved credentials for v1", () => {
-    const url = terminalWebSocketURL({
-      protocol: "v1",
-      url: "https://app.example.test",
-      id: "pty_test",
-      directory: "/tmp/project",
-      cursor: 10,
-      sameOrigin: true,
-      username: "loginom-ai-agent",
-      password: "secret",
-    })
-
-    expect(url.protocol).toBe("wss:")
-    expect(url.pathname).toBe("/pty/pty_test/connect")
-    expect(url.searchParams.get("directory")).toBe("/tmp/project")
     expect(url.searchParams.has("auth_token")).toBe(false)
+    expect(url.toString()).not.toContain("synthetic-pass")
   })
+})
 
-  test("uses query auth for same-origin credentials from auth_token for v1", () => {
-    const url = terminalWebSocketURL({
-      protocol: "v1",
-      url: "https://app.example.test",
-      id: "pty_test",
-      directory: "/tmp/project",
-      cursor: 10,
-      sameOrigin: true,
-      username: "loginom-ai-agent",
-      password: "secret",
-      authToken: true,
-    })
-
-    expect(url.protocol).toBe("wss:")
-    expect(url.pathname).toBe("/pty/pty_test/connect")
-    expect(url.searchParams.get("directory")).toBe("/tmp/project")
-    expect(url.searchParams.get("auth_token")).toBe(btoa("loginom-ai-agent:secret"))
+describe("requiresV1ConnectTicket", () => {
+  test("requires a ticket when password auth applies cross-origin or via authToken", () => {
+    expect(requiresV1ConnectTicket({ password: "synthetic-password", sameOrigin: false, authToken: false })).toBe(true)
+    expect(requiresV1ConnectTicket({ password: "synthetic-password", sameOrigin: true, authToken: true })).toBe(true)
+    expect(requiresV1ConnectTicket({ password: "synthetic-password", sameOrigin: true, authToken: false })).toBe(false)
+    expect(requiresV1ConnectTicket({ password: "", sameOrigin: false, authToken: false })).toBe(false)
+    expect(requiresV1ConnectTicket({ sameOrigin: false, authToken: true })).toBe(false)
   })
 })

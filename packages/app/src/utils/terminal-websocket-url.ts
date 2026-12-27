@@ -1,4 +1,6 @@
-import { authTokenFromCredentials } from "@/utils/server"
+export function requiresV1ConnectTicket(input: { password?: string; sameOrigin?: boolean; authToken?: boolean }) {
+  return Boolean(input.password && (!input.sameOrigin || input.authToken))
+}
 
 export function terminalWebSocketURL(input: {
   protocol?: "v1" | "v2"
@@ -7,13 +9,11 @@ export function terminalWebSocketURL(input: {
   directory: string
   cursor: number
   ticket?: string
-  sameOrigin?: boolean
-  username?: string
-  password?: string
-  authToken?: boolean
 }) {
   const isV1 = input.protocol === "v1"
   const next = new URL(`${input.url}${isV1 ? `/pty/${input.id}/connect` : `/api/pty/${input.id}/connect`}`)
+  next.username = ""
+  next.password = ""
   if (isV1) {
     next.searchParams.set("directory", input.directory)
   } else {
@@ -23,13 +23,6 @@ export function terminalWebSocketURL(input: {
   next.protocol = next.protocol === "https:" ? "wss:" : "ws:"
   if (input.ticket) {
     next.searchParams.set("ticket", input.ticket)
-    return next
-  }
-  if (isV1 && input.password && (!input.sameOrigin || input.authToken)) {
-    next.searchParams.set(
-      "auth_token",
-      authTokenFromCredentials({ username: input.username, password: input.password }),
-    )
   }
   return next
 }
