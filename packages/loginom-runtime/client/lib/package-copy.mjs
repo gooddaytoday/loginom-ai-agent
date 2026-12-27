@@ -47,6 +47,8 @@ const revisionOf = (copy, originalHash, copyHash) =>
   replacementFingerprint({originalPath:copy.original, copyPath:copy.path, originalHash, copyHash, reviewID:copy.reviewID});
 const versionSuffix = / — v\d+$/u;
 const copySuffix = / — правка агента(?: \d+)?$/u;
+// An attached package is stored as <sha256>-<number>-<name>. The person knows only the name and looks for it in Loginom.
+const knownName = path => posix.basename(path).slice(0,-4).replace(/^[a-f0-9]{64}-\d+-(?=.)/, '');
 const sidecar = path => path.slice(0,-4) + '.~lgp';
 const snapshot = (...entries) => Object.fromEntries(entries);
 const sameRecord = (path, record, recordID) => record && recordID === copyRecordID(path, record);
@@ -447,7 +449,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       // A shared /common package cannot be written beside; its copy goes to the user's private drafts.
       const directory = original.startsWith('/common/') ? drafts : posix.dirname(original);
       const hash = own ? await exact(source) : expected ?? await exact(source);
-      const stem = posix.basename(original).slice(0,-4).replace(copySuffix, '');
+      const stem = knownName(original).replace(copySuffix, '');
       const path = await nextPath(directory, n => stem + ' — правка агента' + (n === 1 ? '' : ' ' + n) + '.lgp', 1,
         Array.isArray(reservedPaths) ? reservedPaths : []);
       const part = stage(path);
@@ -595,7 +597,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         if (operationId) await persist(withResult(state, result));
         return result;
       }
-      const stem = posix.basename(copy.original).slice(0,-4).replace(versionSuffix, '');
+      const stem = knownName(copy.original).replace(versionSuffix, '');
       const path = named ? input.path : await nextPath(posix.dirname(copy.original), n => stem + ' — v' + n + '.lgp', 2);
       const part = stage(path);
       const recordID = newCopyID();

@@ -1284,6 +1284,46 @@ test('an own package is copied beside its original', async t => {
   assert.equal(files.get(result.path), 'nested original');
 });
 
+// Run p2b: an attached package lies in Loginom as <sha256>-<number>-<name>. The copy repeated the prefix, and the person did not
+// recognise the corrected file in Loginom. The original keeps its technical name: it is addressed by it.
+const uploaded = (digit, name) => '/user/' + digit.repeat(64) + '-0-' + name + '.lgp';
+test('the copy and the version of an uploaded package have the name the person knows', async t => {
+  const {files, server, journal, storage} = await fixture(t, {start:false});
+  const source = uploaded('d', 'Закупки');
+  files.set(source, 'uploaded package');
+  const copy = await server.execute('begin', {originalPath:source});
+  assert.deepEqual([copy.originalPath, copy.path], [source, '/user/Закупки — правка агента.lgp']);
+  assert.equal(files.get(copy.path), 'uploaded package');
+  // Another conversation, another upload of the same name: its own copy, and nothing already there is touched.
+  const other = uploaded('e', 'Закупки');
+  files.set(other, 'another package');
+  const second = await createPackageCopy({file:journal + '.other', root:'/user', storage, record:async () => {}, checkpoint:async () => {}})
+    .execute('begin', {originalPath:other});
+  assert.deepEqual([second.originalPath, second.path], [other, '/user/Закупки — правка агента 2.lgp']);
+  assert.deepEqual([source, copy.path, other, second.path].map(path => files.get(path)),
+    ['uploaded package', 'uploaded package', 'another package', 'another package']);
+  assert.equal((await server.execute('begin', {originalPath:source})).path, copy.path);
+  assert.equal((await server.execute('save-version')).path, '/user/Закупки — v2.lgp');
+});
+test('a copy an earlier build made under the long name is still the copy of its conversation', async t => {
+  const {files, runtime, journal, storage} = await fixture(t, {start:false});
+  const source = uploaded('d', 'Закупки'), long = uploaded('d', 'Закупки — правка агента');
+  files.set(source, 'uploaded package');
+  files.set(long, 'edited by the earlier build');
+  const revision = 'c'.repeat(64);
+  await writeFile(journal, JSON.stringify({versions:{}, backups:{},
+    copy:{original:source, path:long, revision, baseline:await storage.digest(source), reviewID:'b'.repeat(64)}}));
+  const before = [...files.keys()].sort();
+  for (const originalPath of [source, long])
+    assert.deepEqual(await runtime().execute('begin', {originalPath}), {originalPath:source, path:long, revision});
+  assert.deepEqual([...files.keys()].sort(), before);
+  // A new conversation goes on from that file under the readable name.
+  const next = await createPackageCopy({file:journal + '.next', root:'/user', storage, record:async () => {}, checkpoint:async () => {}})
+    .execute('begin', {originalPath:long});
+  assert.deepEqual([next.originalPath, next.path], [long, '/user/Закупки — правка агента.lgp']);
+  assert.equal(files.get(next.path), 'edited by the earlier build');
+});
+
 test('a readable common source is copied into the private drafts directory', async t => {
   const {files, server, revision} = await fixture(t);
   await server.execute('discard', {revision});
