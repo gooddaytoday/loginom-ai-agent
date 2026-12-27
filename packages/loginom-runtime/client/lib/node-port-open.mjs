@@ -40,8 +40,8 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
   if(!['input','output'].includes(direction))throw Error('Invalid port direction');
   const b=task.binding,app=globalThis.bg?.app,p=globalThis.__loginomDockPreparationV1;
   const fail=m=>{throw Error(m);},exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
-  // Loginom draws the graph 3 px away from its own coordinates. At the smallest scales a port is 6 px wide, so its centre on
-  // the page is past the port for getCellAt, which names a link there or nothing. The port's own drawing is the proof.
+  // Inside a submodel Loginom draws the graph 3 px away from its own coordinates. At the smallest scales a port is 6 px wide,
+  // so its centre on the page is past the port for getCellAt, which names a link there or nothing. Its own drawing is the proof.
   const drawnAs=(graph,port,dom)=>graph.view.getState(port.FCell)?.shape?.node===dom;
   if(location.origin!==task.origin||app?.Version!==task.build||p?.document!==document||p.id!==b.document_id)fail('Port opening document changed');
   const receipts=input?(p.inputPortOpenReceipts??=new Map()):(p.outputPortOpenReceipts??=new Map()),r=receipts.get(task.operation_id);

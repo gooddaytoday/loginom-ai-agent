@@ -15,6 +15,7 @@ function fixture(active=true,redraw){
  for(let i=0;i<5;i++)n.FPorts[0].FCollection.push({FGuid:'guid'+i,FType:1,FSubType:3,FStatus:active?1:0,parent:n,FCell:{parent:n.FCell},data:{}});
  const port=n.FPorts[0].FCollection[4],container={contains:e=>e===portEl?redraw!=='outside-graph':[nodeEl,rendered,glyph,foreign,duplicate].includes(e),getBoundingClientRect:()=>({x:0,y:0}),scrollLeft:0,scrollTop:0};
  const cells=new Map([[5,redraw==='native-wrong-cell'?n.FCell:port.FCell],[9,redraw==='redraw-wrong-cell'?n.FCell:port.FCell]]);
+ if(redraw?.startsWith('small'))for(const x of [5,9])cells.set(x,redraw==='small-link'?{edge:true}:null);
  const g={container,getCellAt:(x,y)=>y===5?cells.get(x):null,view:{getState:cell=>({shape:{node:cell===n.FCell?nodeEl:portEl}})}};
  const window=el(root,()=>stage==='preview'),menu=el('mn',()=>stage==='menu'),command=el('mn;mniShowDataPreview',()=>stage==='menu'),close=el(root+';p.h;close',()=>stage==='preview');
  const formEl=el(root+';PreviewForm;VariablesForm',()=>stage==='preview'),gridEl=el(formEl.id+';grdValuePreview',()=>stage==='preview');
@@ -43,6 +44,12 @@ test('builtin preview reads CsvPath through the owned redrawn variable port',asy
  assert.equal(result.verified,true,result.error);
  assert.equal(result.variables.find(value=>value.name==='CsvPath')?.cell.value,'/own/a.csv');
  assert.equal(browser.clicks,3);assert.equal(browser.stage,'graph');
+});
+
+// Inside a submodel Loginom draws the graph 3 px away from its own coordinates: at a scale of 0.4 the centre of a port, 6 px wide, is past it.
+for(const redraw of ['small-link','small-nothing'])test('builtin preview opens a port with a '+redraw+' at its centre',async()=>{
+ const browser=fixture(true,redraw),result=await browser.run();
+ assert.equal(result.verified,true,result.error);assert.equal(browser.clicks,3);
 });
 
 for(const redraw of ['foreign','duplicate','duplicate-native','outside-graph','native-wrong-cell','redraw-wrong-cell'])test('builtin preview refuses '+redraw+' redraw before clicking',async()=>{

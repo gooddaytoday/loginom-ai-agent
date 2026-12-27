@@ -72,7 +72,9 @@ export async function readNodeVariableOutput(page,task,readNode,readOutputs,read
   if(mode==='port'){
    if(windows.length||exact('mn').some(visible))throw Error('A previous preview or menu is open');
    const drawings=exact(task.builtin_snapshot?cached.tid:task.port_tid).filter(e=>g.container.contains(e));
-   const gb=g.container.getBoundingClientRect(),nativeHit=e=>{const box=e.getBoundingClientRect();return g.getCellAt(box.x-gb.x+g.container.scrollLeft+box.width/2,box.y-gb.y+g.container.scrollTop+box.height/2)===port.FCell;};
+   // Inside a submodel Loginom draws the graph 3 px away from its own coordinates: at a small scale the centre of a port is a
+   // link or nothing there. Another node at that place still refuses, and the opened menu is checked to be of this port.
+   const gb=g.container.getBoundingClientRect(),nativeHit=e=>{const box=e.getBoundingClientRect(),hit=g.getCellAt(box.x-gb.x+g.container.scrollLeft+box.width/2,box.y-gb.y+g.container.scrollTop+box.height/2);return !hit||hit.edge===true||hit===port.FCell;};
    const native=task.builtin_snapshot?g.view.getState(port.FCell)?.shape?.node:undefined;
    if(task.builtin_snapshot){
     const tid=native?.getAttribute('data-tid');

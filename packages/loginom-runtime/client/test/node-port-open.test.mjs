@@ -1314,7 +1314,7 @@ test('the refusal of a port keeps its reason without the stack of the page',asyn
  const r=await f.run();assert.equal(r.status,'NOT_APPLIED');assert.equal(r.error,'page.evaluate: Error: Port opening graph binding');
 });
 
-// Run 12d, body 24 and 22 px wide: Loginom draws the graph 3 px away from its own coordinates, so at the centre of a port
+// Run 12d, body 24 and 22 px wide: inside a submodel Loginom draws the graph 3 px away from its own coordinates, so at the centre of a port
 // 6 px wide the diagram named the port's own link or nothing, and the opening was refused before any gesture.
 for(const direction of ['input','output'])for(const hit of ['link','nothing'])test('a small port is known by its drawing when the diagram finds '+hit+' at its centre: '+direction,async()=>{
  const f=fixture(direction);f.graph.FDiagram.FmxGraph.getCellAt=()=>hit==='link'?{edge:true}:null;
