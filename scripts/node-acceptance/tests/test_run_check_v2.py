@@ -745,8 +745,13 @@ class RunCheckV2Tests(unittest.TestCase):
                 profile = Path(env["LOGINOM_AI_AGENT_CLI_PROFILE"])
                 runner.write(profile / "saved-package-cleanup.json", {"package_closed": True, "logged_out": True})
                 runner.write(profile / "runtime-close-1.json", {"closed_ack": True})
+                pkg = instance.current["package"]
                 reply = {
-                    "status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True},
+                    "status": "SUCCEEDED", "action_key": "package.save_as",
+                    "output": {
+                        "save_completed": True,
+                        "package_ref": {"kind": "package", "path": pkg, "active_identity": pkg},
+                    },
                 }
                 events = [{"type": "tool_use", "sessionID": "s", "part": {
                     "tool": "loginom_dock_action_run", "state": {"status": "completed", "output": json.dumps(reply)},
