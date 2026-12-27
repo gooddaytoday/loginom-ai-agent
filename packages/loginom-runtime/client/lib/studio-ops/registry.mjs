@@ -37,6 +37,7 @@ import {connectionWarehouseOp} from './connection-warehouse.mjs';
 import {connectionSoapOp} from './connection-soap.mjs';
 import {connectionXsdWizardOp} from './connection-xsd-wizard.mjs';
 import {scenarioPortsOrderOp} from './scenario-ports-order.mjs';
+import {canvasPortsReadOp} from './canvas-ports-read.mjs';
 import {scenarioVariableReadOp} from './scenario-variable-read.mjs';
 import {variablesMappingOp} from './variables-mapping.mjs';
 import {variablesScenarioLinkOp} from './variables-scenario-link.mjs';
@@ -120,6 +121,7 @@ export const STUDIO_OPS = Object.freeze([
   packageVariableDeleteOp,
   packageVariablesListOp,
   scenarioPortsOrderOp,
+  canvasPortsReadOp,
   scenarioVariableReadOp,
   variablesMappingOp,
   variablesScenarioLinkOp,

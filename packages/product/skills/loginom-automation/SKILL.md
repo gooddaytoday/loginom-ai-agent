@@ -82,6 +82,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Scenario execution and Processes | [Run or deactivate nodes, cancel one process, or read an activation error](references/studio/scenario-execution.md) |
 | Scenario placement | [Insert a node or control autolinking](references/studio/scenario-insert-autolink.md) |
 | Scenario ports | [Port labels, output counts, and execution order](references/studio/scenario-ports-order.md) |
+| Read scenario canvas ports | [Read ports, links, and displayed counts](references/studio/canvas-ports.md) |
 | Derived components | [Create, place, update or reset](references/studio/derived-components.md) |
 | Access modifiers | [Modules, derived definitions, package links, search and properties](references/studio/access-modifiers.md) |
 | Collaboration session | [Autosave, workspace and role inspection, shared libraries and Save All](references/studio/collaboration-session.md) |
