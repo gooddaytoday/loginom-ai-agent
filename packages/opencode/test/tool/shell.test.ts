@@ -194,13 +194,21 @@ describe("tool.shell", () => {
   )
 
   it.instance(
-    "keeps local server auth out of the child environment after shell.env",
+    "keeps Loginom secrets out of the child environment after shell.env",
     () =>
       Effect.gen(function* () {
         const test = yield* TestInstance
-        const auth = {
+        const inheritedSecrets = {
           LOGINOM_AI_AGENT_SERVER_PASSWORD: "test-parent-password",
           LOGINOM_AI_AGENT_SERVER_USERNAME: "test-parent-username",
+          LOGINOM_DW_SECRET_STAND: "test-parent-secret",
+          LOGINOM_DW_SECRETS_DIR: "test-dw-directory",
+          LOGINOM_DW_SECRET_: "test-parent-secret",
+          "LOGINOM_DW_SECRET_A-B": "test-parent-secret",
+          LOGINOM_REST_SECRET_APP: "test-parent-secret",
+          LOGINOM_REST_SECRETS_DIR: "test-rest-directory",
+          LOGINOM_SOAP_SECRET_APP: "test-parent-secret",
+          LOGINOM_SOAP_SECRETS_DIR: "test-soap-directory",
         }
         const proxy = {
           HTTP_PROXY: "http://proxy.example.invalid:8080",
@@ -215,13 +223,20 @@ describe("tool.shell", () => {
             no_proxy: proxy.NO_PROXY,
           }),
           SHELL_TOOL_TEST_ENV: "test-parent-value",
+          LOGINOM_DW_SECRETS_DIR_OTHER: "test-other-directory",
+          LOGINOM_AI_AGENT_SERVER_PASSWORD_OTHER: "test-other-value",
         }
-        const pluginEnv = {
+        const hookSecrets = {
           loginom_ai_agent_server_password: "test-hook-password",
-          SHELL_TOOL_TEST_HOOK: "test-hook-value",
+          loginom_dw_secret_hook: "test-hook-secret",
+          loginom_rest_secrets_dir: "test-rest-hook-directory",
+          Loginom_Soap_Secret_Hook: "test-hook-secret",
+          loginom_soap_secrets_dir: "test-soap-hook-directory",
         }
-        const absent = [...Object.keys(auth), "loginom_ai_agent_server_password"]
-        const preserved = { ...inherited, SHELL_TOOL_TEST_HOOK: pluginEnv.SHELL_TOOL_TEST_HOOK }
+        const hookEnv = { SHELL_TOOL_TEST_HOOK: "test-hook-value" }
+        const pluginEnv = { ...hookSecrets, ...hookEnv }
+        const absent = [...Object.keys(inheritedSecrets), ...Object.keys(hookSecrets)]
+        const preserved = { ...inherited, ...hookEnv }
         yield* Effect.promise(() =>
           Bun.write(
             path.join(test.directory, "shell-env-plugin.mjs"),
@@ -238,7 +253,7 @@ describe("tool.shell", () => {
           ),
         )
 
-        const env = { ...auth, ...inherited }
+        const env = { ...inheritedSecrets, ...inherited }
         const previous = Object.keys(env).map((name) => [name, process.env[name]] as const)
         try {
           Object.assign(process.env, env)

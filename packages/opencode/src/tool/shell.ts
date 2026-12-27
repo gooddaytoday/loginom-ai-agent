@@ -25,6 +25,7 @@ import { BashArity } from "@/permission/arity"
 export { Parameters } from "./shell/prompt"
 
 const MAX_METADATA_LENGTH = 30_000
+const SHELL_SECRET_ENV = /^LOGINOM_(?:AI_AGENT_SERVER_(?:PASSWORD|USERNAME)$|(?:DW|REST|SOAP)_(?:SECRETS_DIR$|SECRET_))/
 const CWD = new Set(["cd", "chdir", "popd", "pushd", "push-location", "set-location"])
 const FILES = new Set([
   ...CWD,
@@ -425,8 +426,7 @@ export const ShellTool = Tool.define(
       )
       const env: NodeJS.ProcessEnv = { ...inherited, ...extra.env }
       for (const key of Object.keys(env)) {
-        const name = key.toUpperCase()
-        if (name === "LOGINOM_AI_AGENT_SERVER_PASSWORD" || name === "LOGINOM_AI_AGENT_SERVER_USERNAME") {
+        if (SHELL_SECRET_ENV.test(key.toUpperCase())) {
           delete env[key]
         }
       }
