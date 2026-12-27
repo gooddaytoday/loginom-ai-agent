@@ -86,17 +86,20 @@ export function makeStudioReceipt(
     message = null,
     phase = null,
     trace = [],
+    allowPackageSaved = false,
   },
 ) {
   const resolvedPhase =
     phase ??
     (status === 'SUCCEEDED' ? 'verified' : effectPossible ? 'unverified' : 'preconditions');
+  const hasPackageSaved =
+    output && typeof output === 'object' && output.package_saved !== undefined;
+  const packageSavedAllowed = allowPackageSaved === true && output?.package_saved === true;
   if (
     status === 'SUCCEEDED' &&
-    output &&
-    typeof output === 'object' &&
-    output.package_saved !== undefined &&
-    output.package_saved !== false
+    hasPackageSaved &&
+    output.package_saved !== false &&
+    !packageSavedAllowed
   ) {
     return {
       status: 'AMBIGUOUS',
@@ -114,7 +117,10 @@ export function makeStudioReceipt(
       },
     };
   }
-  const safeOutput = status === 'SUCCEEDED' ? { ...output, package_saved: false } : output;
+  const safeOutput =
+    status === 'SUCCEEDED'
+      ? { ...output, package_saved: packageSavedAllowed ? true : false }
+      : output;
   return {
     status,
     output: safeOutput,

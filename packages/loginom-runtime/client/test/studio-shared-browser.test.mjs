@@ -245,4 +245,37 @@ test('makeStudioReceipt fails closed instead of overwriting conflicting package_
     assert.equal(receipt.status, nonSuccess);
     assert.equal(receipt.output.package_saved, true);
   }
+
+  const allowedSaved = makeStudioReceipt(task, {
+    actionKey: 'collaboration.workspace',
+    status: 'SUCCEEDED',
+    output: { updated: true, package_saved: true },
+    allowPackageSaved: true,
+  });
+  assert.equal(allowedSaved.status, 'SUCCEEDED');
+  assert.equal(allowedSaved.output.package_saved, true);
+  assert.equal(allowedSaved.phase, 'verified');
+  assert.equal(allowedSaved.cleanup_complete, true);
+  assert.equal(allowedSaved.error, null);
+
+  const allowedFalse = makeStudioReceipt(task, {
+    actionKey: 'collaboration.workspace',
+    status: 'SUCCEEDED',
+    output: { updated: true, package_saved: false },
+    allowPackageSaved: true,
+  });
+  assert.equal(allowedFalse.status, 'SUCCEEDED');
+  assert.equal(allowedFalse.output.package_saved, false);
+
+  for (const conflictingValue of [1, 'yes', null]) {
+    const receipt = makeStudioReceipt(task, {
+      actionKey: 'collaboration.workspace',
+      status: 'SUCCEEDED',
+      output: { updated: true, package_saved: conflictingValue },
+      allowPackageSaved: true,
+    });
+    assert.equal(receipt.status, 'AMBIGUOUS');
+    assert.equal(receipt.output.package_saved, conflictingValue);
+    assert.equal(receipt.error?.code, 'UNEXPECTED_PACKAGE_SAVE');
+  }
 });
