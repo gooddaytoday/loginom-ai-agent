@@ -612,6 +612,47 @@ describe("loginom.product permissions (B2.6a)", () => {
   )
 
   it.live(
+    "a look into a data file through the terminal goes back to the model, not to the person; sent again, it asks",
+    () =>
+      Effect.gen(function* () {
+        const resources = (yield* tmpdirScoped("loginom-permissions-skills-")).path
+        yield* Effect.promise(async () => {
+          for (const name of ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"])
+            await Bun.write(
+              path.join(resources, "skills", name, "SKILL.md"),
+              `---\nname: ${name}\ndescription: Bundled.\n---\n\nBUNDLED\n`,
+            )
+          const files = await resourceInventory(resources)
+          await Bun.write(path.join(resources, "resource-manifest.json"), JSON.stringify({ protocol: 1, files }))
+        })
+        yield* environment("LOGINOM_AI_AGENT_RESOURCES", resources)
+        const test = yield* boot({ permissions: [{ action: "shell", resource: "*", effect: "ask" }] })
+        const look = (command: string) => ({ tool: "shell", input: { command } })
+        const head = look("head -n 5 customers.csv")
+
+        // Before the skill and after it: nobody is asked, or the turn would wait here for an answer.
+        const id = yield* test.create("terminal on")
+        yield* test.prompt(
+          id,
+          script(head, { tool: "skill", input: { id: "loginom-automation" } }, look("wc -l customers.csv payments.csv"), { text: "end" }),
+        )
+        expect(names((yield* test.requests(id))[0])).toContain("shell")
+        const back = { status: "error", error: { message: expect.stringContaining("loginom_file_profile") }, metadata: { loginomDataCommand: true } }
+        expect((yield* test.tools(id)).map((part) => part.state)).toMatchObject([back, { status: "completed" }, back])
+
+        // The person may have asked for that very command, and a command of another kind is asked about as before.
+        for (const command of ["head -n 5 customers.csv", "ls customers.csv"]) {
+          const running = yield* test.prompt(id, script(look(command), { text: "end" })).pipe(Effect.forkScoped)
+          const pending = yield* until(() => test.open(id).pipe(Effect.map((items) => items[0])))
+          expect(pending).toMatchObject({ action: "shell" })
+          expect(yield* test.reply(id, pending.id, "reject")).toBe(204)
+          yield* Fiber.join(running)
+        }
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a decline that wins the reply race leaves no conversation grant",
     () =>
       Effect.gen(function* () {

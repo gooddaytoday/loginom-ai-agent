@@ -45,6 +45,7 @@ import { dashboardPage } from "./dashboard-page-tool"
 import { dashboardPageTool } from "./dashboard-page-contract"
 import { dashboardSources } from "./dashboard-sources"
 import { dashboardTools } from "./dashboard-tools"
+import { dataCommandMetadata, dataCommandText, readsDataFile } from "./data-commands"
 import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts, userDownloadsFolder } from "./export-receipts"
@@ -359,6 +360,9 @@ export default (
     // What each session's current step has called since its boundary: a tool continues the turn, a skill call also changes
     // the task's profile.
     const steps = new Map<string, "tool" | "skill">()
+    // The terminal commands that came back to the model once (`./data-commands`), for the whole conversation: the person
+    // may ask for one of them in the next message.
+    const turnedBack = new Map<string, Set<string>>()
     const checkReadFailures = new Set<string>()
     // What the model is told about a read that failed twice in this turn, until that read succeeds.
     const failedReads = new Map<string, string>()
@@ -937,6 +941,7 @@ export default (
           await Promise.allSettled([...Object.keys(kinds), ...packageActions].map((scope) => ctx.storage.remove(prefix + scope)))
           await ctx.storage.remove(planKey(event.data.sessionID)).catch(() => undefined)
           parents.delete(event.data.sessionID)
+          turnedBack.delete(event.data.sessionID)
         }
         if (event.type === "session.execution.succeeded") await keepPlan(event.data.sessionID).catch(() => undefined)
         repeats.reset(event.data.sessionID)
@@ -1190,6 +1195,14 @@ export default (
         action !== undefined && classify(action, [])?.resource === "*" ? await rules(event, action) : undefined
       const text = error instanceof Tool.Error ? refusal(error.error) : undefined
       if (text) throw new Tool.Error({ message: text, metadata: refusalMetadata(text) })
+      const command = event.tool === "shell" && !dashboard() ? readsDataFile(event.input) : undefined
+      const back = turnedBack.get(event.sessionID) ?? new Set<string>()
+      if (command !== undefined && !back.has(command) &&
+        (permits(await profile(event.sessionID), "loginom_file_profile") ||
+          (skillAllowed("loginom-automation") && catalog.some((skill) => skill.id === "loginom-automation")))) {
+        turnedBack.set(event.sessionID, back.add(command))
+        throw new Tool.Error({ message: dataCommandText, metadata: dataCommandMetadata })
+      }
       calls.set(`${event.messageID} ${event.id}`, event.tool)
       panels.called(event.sessionID, { id: event.id, tool: event.tool, input: isRecord(event.input) ? event.input : {} })
     })

@@ -91,6 +91,15 @@ describe("tool outcome", () => {
     expect(outcome.failed()).toBe(false)
   })
 
+  test("a look into a data file that the product sent back to the model is no failure of the run", () => {
+    const outcome = RunProduct.outcome()
+    const state = { status: "error" as const, input: { command: "head sales.csv" }, error: "Команда не запущена" }
+    outcome.observe({ id: "back", sessionID: "session", tool: "shell", state: { ...state, metadata: { loginomDataCommand: true } } })
+    expect(outcome.verdict(undefined)).toEqual({ errors: [], exit: 0 })
+    outcome.observe({ id: "failed", sessionID: "session", tool: "shell", state: { ...state, metadata: {} } })
+    expect(outcome.failed()).toBe(true)
+  })
+
   test.each(["permission.rejected", undefined])("a successful read cannot clear a permission denial: %s", (type) => {
     const outcome = RunProduct.outcome()
     const failure = missing("/data/poitns.csv")

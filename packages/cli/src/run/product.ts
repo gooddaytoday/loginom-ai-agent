@@ -377,6 +377,8 @@ export function outcome() {
       if (part.tool.startsWith("loginom_")) return
       // The run cancels every question it cannot ask, and the model goes on without an answer; 0.4 left the tool out.
       if (part.tool === "question") return
+      // The product sent a look into a data file back to the model with a better way; the run goes on by it.
+      if (part.state.status === "error" && part.state.metadata?.loginomDataCommand === true) return
       const key =
         part.tool === "invalid" ? `invalid:${part.id}` : JSON.stringify([part.tool, canonical(part.state.input)])
       if (part.state.status === "error" || part.tool === "invalid" || part.state.metadata?.isError === true) {
