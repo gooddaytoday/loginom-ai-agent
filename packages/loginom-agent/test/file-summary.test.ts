@@ -106,6 +106,21 @@ test("XLSX date cells give the period", async () => {
   })
 })
 
+test("a title merged over the table gives no columns to show", async () => {
+  const text = (ref: string, value: string) => `<c r="${ref}" t="inlineStr"><is><t>${value}</t></is></c>`
+  const zip = new ZipWriter(new Uint8ArrayWriter())
+  for (const [name, value] of Object.entries({
+    "_rels/.rels": '<Relationships><Relationship Id="w" Type="x/officeDocument" Target="book/main.xml"/></Relationships>',
+    "book/main.xml": '<workbook xmlns:r="r"><sheets><sheet name="Sales" r:id="s"/></sheets></workbook>',
+    "book/_rels/main.xml.rels": '<Relationships><Relationship Id="s" Type="x/worksheet" Target="data.xml"/></Relationships>',
+    "book/data.xml": `<worksheet><sheetData><row r="1">${text("A1", "Остатки")}</row><row r="2">${text("A2", "Склад")}${text("B2", "Кол")}</row><row r="3">${text("A3", "Центр")}<c r="B3"><v>5</v></c></row></sheetData><mergeCells><mergeCell ref="A1:B1"/></mergeCells></worksheet>`,
+  }))
+    await zip.add(name, new TextReader(value), { useWebWorkers: false })
+  await fixture("stock.xlsx", await zip.close(), async (path, dir) => {
+    expect(await summarizeFile(path, dir)).toEqual({ status: "unreadable" })
+  })
+})
+
 test("the date range stays out of the reply the model reads", async () => {
   await fixture("sales.csv", "date,amount\n2026-06-01,1\n", async (path, dir) => {
     expect(JSON.stringify(await profileFile(path, dir))).not.toContain('"days"')

@@ -24,6 +24,9 @@ export async function summarizeFile(path: string, root: string, signal?: AbortSi
     // A single line without a header is prose with commas, not a table.
     if (!stored.columns.length || (stored.format !== "xlsx" && !stored.first_line_as_title && stored.quick_records < 2))
       return { status: "unreadable" }
+    // One name for all columns is a title merged over the table: the columns themselves are lower.
+    if (stored.columns.length > 1 && new Set(stored.columns.map((column) => column.name)).size === 1)
+      return { status: "unreadable" }
     // Only a wholly read file has a row count and a period.
     const whole =
       profile.format === "csv"

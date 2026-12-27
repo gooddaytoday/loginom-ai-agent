@@ -13,7 +13,7 @@ export const excelSettingsSchema=object({
  extend_range:{type:'boolean',description:'named_range only: false/default=its bounds; true=its columns through last populated row.'},
  header_rows:{type:'integer',minimum:1,maximum:1000,description:'Initial required, usually 1; omit on switch to preserve.'},
  columns:{type:'array',minItems:1,maxItems:64,description:'Full source-order manual fields; source_name for renaming. Required unless new/all; forbidden for all. Omit on path-only policy patch.',items:object({
-  source_name:text(120),name:{...text(120),pattern:'^[A-Za-z_][A-Za-z0-9_]*$'},label:text(120),
+  source_name:text(500),name:{...text(120),pattern:'^[A-Za-z_][A-Za-z0-9_]*$'},label:text(120),
   type:{type:'string',enum:['string','integer','real','datetime','boolean']},
   data_kind:{type:'string',enum:['Непрерывный','Дискретный']},
  },['name','label','type'])},
@@ -97,13 +97,13 @@ export function validateExcelParameters(p,mode,r){
  for(const c of e.columns){
   need(c&&Object.keys(c).every(k=>['source_name','name','label','type','data_kind'].includes(k)),'unsupported column setting');
   need(typeof c.name==='string'&&c.name.length<=120&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(c.name),'technical names must be ASCII identifiers; keep the header in source_name');
-  need(['label',...(c.source_name===undefined?[]:['source_name'])].every(k=>typeof c[k]==='string'&&c[k].length>0&&c[k].length<=120&&!/[\x00-\x1f]/.test(c[k])),'column label/header is required');
+  need(['label',...(c.source_name===undefined?[]:['source_name'])].every(k=>typeof c[k]==='string'&&c[k].length>0&&c[k].length<=(k==='label'?120:500)&&!/[\x00-\x1f]/.test(c[k])),'column label/header is required');
   need(['string','integer','real','datetime','boolean'].includes(c.type),'explicit string/integer/real/datetime/boolean type required');
   need(c.data_kind===undefined||['Непрерывный','Дискретный'].includes(c.data_kind),'invalid data kind');
   need(c.type!=='string'||c.data_kind===undefined||c.data_kind==='Дискретный','string columns require discrete kind');
   need(c.type!=='boolean'||c.data_kind===undefined||c.data_kind==='Дискретный','boolean columns require discrete kind');
  }
- need(new Set(e.columns.map(c=>c.name)).size===e.columns.length&&new Set(e.columns.map(c=>c.source_name??c.name)).size===e.columns.length,'duplicate source or output names');
+ need(new Set(e.columns.map(c=>c.name)).size===e.columns.length,'duplicate output names');
  need(r.inputs.length===0&&r.mappings.length===0,'Excel has no table input; output remapping is outside stage 1');
  need(['done','execute','close'].includes(r.finish)&&r.read.ports.every(p=>p===0)&&r.read.ports.length<=1,'only output 0 is supported');
 }
