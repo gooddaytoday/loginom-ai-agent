@@ -442,12 +442,12 @@ function graphFixture(label = 'SOAP-запрос') {
   return {...f, node, model, ports, drawings};
 }
 
-function inspectorFixture(labels, label = 'SOAP-запрос') {
+function inspectorFixture(labels, label = 'SOAP-запрос', type = 'SOAP-запрос') {
   const f = graphFixture(label);
   const base = f.workspaceContext.studioWorkspace.metadata.workflowRef.prefix + ';ModelForm;';
   const panel = f.addElement(f.document.body, 'div', {tid:base + 'PropertyInspector'});
   f.addElement(f.document.body, 'button', {tid:base + 'btnTogglePropInspector', ext:{pressed:true}});
-  const root = {data:{text:label}, childNodes:labels.map(text => ({
+  const root = {data:{text:type, DisplayValue:label}, childNodes:labels.map(text => ({
     data:{text, DisplayValue:text === 'Настройки пользовательских заголовков' ? 'fixture-header-data' : 'fixture property value'},
   }))};
   f.node.FLabel = {FRawValue:label};
@@ -504,7 +504,7 @@ test('requires an inspector for a renamed SOAP node and rejects a foreign inspec
 });
 
 test('rejects the selected calculator inspector when inspecting a renamed SOAP node by ID', async () => {
-  const f = inspectorFixture(['Other property'], 'Калькулятор');
+  const f = inspectorFixture(['Other property'], 'Калькулятор', 'Калькулятор');
   f.node.FGuid = 'calculator-1';
   const soap = {FGuid:ids.node_id, data:{}, FCell:{}};
   const diagram = f.model.FDiagram;

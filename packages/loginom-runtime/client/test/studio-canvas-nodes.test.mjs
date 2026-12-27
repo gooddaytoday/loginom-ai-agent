@@ -361,7 +361,7 @@ test('SCNC-19 reads inspector state across a change of selected node', async () 
   stub.style.display = label.style.display = 'none';
   tree.style.display = '';
   model.FDiagram.SelectItems([a], []);
-  const root = {data:{text:'a'}};
+  const root = {data:{text:'Калькулятор', DisplayValue:'a'}};
   components.get(tree.id).getStore = () => ({
     getRoot:() => root, isLoading:() => false, getRange:() => [root], getCount:() => 1,
   });
@@ -375,7 +375,7 @@ test('SCNC-19 reads inspector state across a change of selected node', async () 
   await inspect('first-node', 'node_selected', ['a']);
   model.FDiagram.SelectItems([b], []);
   await inspect('stale-tree', 'selection_unknown', ['b']);
-  root.data.text = 'b';
+  root.data.DisplayValue = 'b';
   model.FPropertyInspector.FModelNode = b.data;
   await inspect('second-node', 'node_selected', ['b']);
   b.FLocked = true;
@@ -398,7 +398,7 @@ test('SCNC-19 waits for the selected node’s property tree after the owned plac
         toggle.pressed = true;
         showStub();
       }
-      const root = {data:{text:'b'}};
+      const root = {data:{text:'Калькулятор', DisplayValue:'b'}};
       const tid = tree.getAttribute('data-tid');
       Object.assign(components.get(tree.id), {getStore:() => ({
         getRoot:() => root, isLoading:() => false, getRange:() => [root], getCount:() => 1,
@@ -412,14 +412,14 @@ test('SCNC-19 waits for the selected node’s property tree after the owned plac
           stub.style.display = label.style.display = 'none';
           model.FPropertyInspector.FModelNode = a.data;
         }
-        if (polls === 2) root.data.text = 'a';
+        if (polls === 2) root.data.DisplayValue = 'a';
         assert.ok(polls <= 2);
       };
       const result = await run(tool, tool === 'view' ? {action} : {action, node_id:'a'});
       assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
       assert.equal(polls, 2);
       if (tool === 'view') assert.equal(result.output.inspector, 'node_selected');
-      else assert.deepEqual(result.output.rows, [{property:'a', value:null, depth:0}]);
+      else assert.deepEqual(result.output.rows, [{property:'Калькулятор', value:'a', depth:0}]);
       assert.equal(clicks.length, action === 'show_inspector' ? 1 : 0);
     });
   }
@@ -1046,7 +1046,7 @@ test('SCNC-22/24 waits for the selected node to own the inspector and returns it
   b.data = {};
   model.FDiagram.SelectItems([b], []);
   model.FPropertyInspector.FModelNode = a.data;
-  const root = {data:{text:'a', node:{}}};
+  const root = {data:{text:'Калькулятор', DisplayValue:'a', node:{}}};
   const locale = {data:{text:'Локаль', DisplayValue:'Russian (Russia)'}, parentNode:root};
   let loading = true;
   const store = {
@@ -1061,7 +1061,7 @@ test('SCNC-22/24 waits for the selected node to own the inspector and returns it
     if (++polls === 1) model.FPropertyInspector.FModelNode = b.data;
     if (polls === 2) {
       loading = false;
-      root.data.text = 'b';
+      root.data.DisplayValue = 'b';
     }
   };
   const result = await run('inspector', {action:'read', node_id:'b'});
@@ -1069,7 +1069,7 @@ test('SCNC-22/24 waits for the selected node to own the inspector and returns it
   assert.equal(polls, 2);
   assert.deepEqual(result.output.columns, ['Свойство', 'Значение']);
   assert.deepEqual(result.output.rows, [
-    {property:'b', value:null, depth:0},
+    {property:'Калькулятор', value:'b', depth:0},
     {property:'Локаль', value:'Russian (Russia)', depth:1},
   ]);
 });
@@ -1689,7 +1689,7 @@ function inspectorBranchFixture() {
   a.data = {};
   model.FDiagram.SelectItems([a], []);
   model.FPropertyInspector.FModelNode = a.data;
-  const root = {data:{text:'a'}};
+  const root = {data:{text:'Калькулятор', DisplayValue:'a'}};
   const branch = {data:{text:'Входные порты'}, parentNode:root, childNodes:[]};
   const children = [
     {data:{text:'Входной источник данных', DisplayValue:'DataSource'}, parentNode:branch},
@@ -2088,4 +2088,92 @@ test('SCNC-26 reads Quick Access expansion from the bound TreeGrid record', asyn
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.expanded, true);
   assert.deepEqual(result.output.components, []);
+});
+
+test('E8012 matches inspector root against DisplayValue for renamed, derived, reference, and auto-labeled nodes', async t => {
+  const cases = [
+    ['renamed', 'Калькулятор', 'CalcCheck'],
+    ['derived', 'Выполнение узла', '↶Калькулятор'],
+    ['reference', 'Узел-ссылка', '↶Калькулятор'],
+    ['auto-labeled', 'JavaScript', 'a, b, c (+59)'],
+  ];
+  for (const [kind, type, nodeLabel] of cases) {
+    await t.test(kind, async () => {
+      const {run, a, model, tree, stub, label, showStub, toggle, addElement, components, page,
+        expireBrowserDeadline} = inspectorFixture({readOnly:true});
+      a.data = {};
+      a.FLabel = {FRawValue:nodeLabel};
+      model.FDiagram.SelectItems([a], []);
+      model.FPropertyInspector.FModelNode = a.data;
+      const root = {data:{text:type, DisplayValue:nodeLabel}};
+      const tid = tree.getAttribute('data-tid');
+      Object.assign(components.get(tree.id), {
+        getStore:() => ({getRoot:() => root, isLoading:() => false, getRange:() => [root], getCount:() => 1}),
+        getRootNode:() => root,
+      });
+      addElement(tree, 'div', {tid:tid + ';headercontainer;text', text:'Свойство'});
+      addElement(tree, 'div', {tid:tid + ';headercontainer;DisplayValue', text:'Значение'});
+      let polls = 0;
+      page.waitForTimeout = async () => {
+        if (++polls === 1) {
+          tree.style.display = '';
+          stub.style.display = label.style.display = 'none';
+        } else {
+          await expireBrowserDeadline();
+        }
+      };
+
+      const shown = await run('view', {action:'show_inspector'}, 'show-' + kind);
+      assert.equal(shown.status, 'SUCCEEDED', JSON.stringify(shown));
+      assert.equal(shown.output.inspector, 'node_selected');
+
+      const inspected = await run('view', {action:'inspect'}, 'inspect-' + kind);
+      assert.equal(inspected.status, 'SUCCEEDED', JSON.stringify(inspected));
+      assert.equal(inspected.output.inspector, 'node_selected');
+
+      const read = await run('inspector', {action:'read', node_id:'a'}, 'read-' + kind);
+      assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+      assert.deepEqual(read.output.rows, [{property:type, value:nodeLabel, depth:0}]);
+    });
+  }
+});
+
+test('E8012 rejects stale DisplayValue, missing DisplayValue, and foreign owner even when component text matches', async t => {
+  const cases = [
+    {name:'stale DisplayValue', rootData:{text:'Калькулятор', DisplayValue:'OtherCalc'}, nodeLabel:'CalcCheck', sameOwner:true},
+    {name:'missing DisplayValue', rootData:{text:'Калькулятор'}, nodeLabel:'Калькулятор', sameOwner:true},
+    {name:'foreign owner', rootData:{text:'Калькулятор', DisplayValue:'CalcCheck'}, nodeLabel:'CalcCheck', sameOwner:false},
+  ];
+  for (const {name, rootData, nodeLabel, sameOwner} of cases) {
+    await t.test(name, async () => {
+      const {run, a, b, model, tree, stub, label, showStub, toggle, addElement, components, page,
+        expireBrowserDeadline} = inspectorFixture({readOnly:true});
+      a.data = {};
+      b.data = {};
+      a.FLabel = {FRawValue:nodeLabel};
+      toggle.pressed = true;
+      showStub();
+      stub.style.display = label.style.display = 'none';
+      tree.style.display = '';
+      model.FDiagram.SelectItems([a], []);
+      model.FPropertyInspector.FModelNode = sameOwner ? a.data : b.data;
+      const root = {data:rootData};
+      const tid = tree.getAttribute('data-tid');
+      Object.assign(components.get(tree.id), {
+        getStore:() => ({getRoot:() => root, isLoading:() => false, getRange:() => [root], getCount:() => 1}),
+        getRootNode:() => root,
+      });
+      addElement(tree, 'div', {tid:tid + ';headercontainer;text', text:'Свойство'});
+      addElement(tree, 'div', {tid:tid + ';headercontainer;DisplayValue', text:'Значение'});
+      page.waitForTimeout = expireBrowserDeadline;
+
+      const inspected = await run('view', {action:'inspect'}, 'inspect-neg');
+      assert.equal(inspected.status, 'SUCCEEDED', JSON.stringify(inspected));
+      assert.equal(inspected.output.inspector, 'selection_unknown');
+
+      const read = await run('inspector', {action:'read', node_id:'a'}, 'read-neg');
+      assert.equal(read.status, 'NOT_APPLIED', JSON.stringify(read));
+      assert.equal(read.error.code, 'CANVAS_NODES_PREFLIGHT');
+    });
+  }
 });
