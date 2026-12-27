@@ -41,7 +41,8 @@ const peds = {
 const ped = name => 'ped' + name + ';ValueControl';
 
 function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false, stuck = false, busyDisabled = false,
-  race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [], readOnlyInputs = [] } = {}) {
+  race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [], readOnlyInputs = [],
+  certModeStore } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller, components } = f;
   const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -152,12 +153,16 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
     });
     if (options.choices) button(field, 'trg_picker', () => {
       const picker = el(document.body, name + ';boundlist');
+      const choices = options.choices.filter(([, value]) => value !== options.hiddenChoice);
+      const rows = options.choices.map(([text, value]) => ({ get: key => key === 'Value' ? value : text }));
+      const visibleRows = rows.filter(row => row.get('Value') !== options.hiddenChoice);
+      const store = f.makeStore(rows, { visibleRows, ...options.store });
+      store.getRange = () => visibleRows;
       Object.assign(cmp(field), {
         isExpanded: true, getPicker: () => ({ el: { dom: picker } }),
-        valueField: 'Value', displayField: 'Text',
-        getStore: () => f.makeStore(options.choices.map(([text, value]) => ({ get: key => key === 'Value' ? value : text }))),
+        valueField: 'Value', displayField: 'text', getStore: () => store,
       });
-      for (const [caption, value] of options.choices) {
+      for (const [caption, value] of choices) {
         const option = button(picker, 'item-' + value, () => { picker.remove(); write(value); }, caption);
         option.classList.add('x-boundlist-item');
       }
@@ -227,8 +232,13 @@ function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false
     button(summary, 'trg_btnSSLOpenParams', () => {
       const root = el(document.body, S, { $className: 'bg.wizards.connection.view.SSLParamsForm' }, '', 'x-window');
       const draft = { ...sslValues, keyPassword: '\x1b'.repeat(8) };
+      const certModeOptions = certModeStore ? {
+        choices: [['  Отключена', 0], ['  Только подпись', 1], ['  Полная', 2]],
+        hiddenChoice: 1,
+        store: { filtered: true, totalCount: 3, ...certModeStore },
+      } : { choices: [['Отключена', 0], ['Полная', 2]] };
       for (const name of Object.keys(sslDefaults)) editor(root, ped(peds[name]), draft, name,
-        name === 'cert_check_mode' ? { choices: [['Отключена', 0], ['Полная', 2]] } : {});
+        name === 'cert_check_mode' ? certModeOptions : {});
       editor(root, ped('SSLKeyPassword'), draft, 'keyPassword', { password: true });
       button(root, 'btnApply', () => {
         const { keyPassword, ...fields } = draft;
@@ -449,6 +459,36 @@ test('switches ClickHouse dropdowns with read-only text inputs', async () => {
     assert.equal(out.output.settings.compression, compression);
     assert.equal(out.output.settings.ssl.cert_check_mode, cert_check_mode);
     assert.equal(out.output.settings.lock_timeout, lock_timeout);
+  }
+});
+
+test('persists both certificate modes from the locally filtered ClickHouse SSL dropdown', async () => {
+  const f = fixture({ certModeStore: {}, readOnlyInputs: ['cert_check_mode'] });
+  f.base.ssl.use_ssl = true;
+  const selector = { connection_id: sampleId(1) };
+  assert.equal((await f.run('read', selector)).output.settings.ssl.cert_check_mode, 'full');
+  for (const cert_check_mode of ['disable', 'full']) {
+    const updated = await f.run('update', { ...selector, settings: { ssl: { cert_check_mode } } });
+    assert.equal(updated.status, 'SUCCEEDED', JSON.stringify(updated));
+    const read = await f.run('read', selector);
+    assert.equal(read.status, 'SUCCEEDED', JSON.stringify(read));
+    assert.equal(read.output.settings.ssl.cert_check_mode, cert_check_mode);
+  }
+});
+
+test('refuses remote-filtered, buffered, or loading ClickHouse SSL dropdowns', async () => {
+  for (const flag of ['remoteFilter', 'buffered', 'loading']) {
+    const f = fixture({ certModeStore: { [flag]: true }, readOnlyInputs: ['cert_check_mode'] });
+    f.base.ssl.use_ssl = true;
+    const result = await f.run('update', {
+      connection_id: sampleId(1), settings: { ssl: { cert_check_mode: 'disable' } },
+    });
+    assert.equal(result.status, 'NOT_APPLIED', flag);
+    assert.equal(result.error?.code, 'CLICKHOUSE_EDIT_UNAVAILABLE', flag);
+    assert.equal(result.effect_possible, false, flag);
+    assert.equal(result.cleanup_complete, true, flag);
+    assert.equal(f.base.ssl.cert_check_mode, 2, flag);
+    assert.ok(!f.clicks.some(tid => tid.endsWith(';item-0')), flag);
   }
 });
 

@@ -571,12 +571,19 @@ export function bindClickHouse(task, runtime, guid, spec) {
         if (kind === 'option') {
           const picker = cmp?.isExpanded && cmp.getPicker?.()?.el?.dom;
           const store = cmp?.getStore?.();
-          if (!ui.visible(picker) || !store || store.isLoading?.()) return null;
-          const rows = completeRows(store);
-          if (!rows) return null;
+          if (!ui.visible(picker) || !store || store.isLoading?.() || store.getRemoteFilter?.() ||
+              store.isBufferedStore || store.getProxy?.()?.enablePaging) return null;
+          let rows = completeRows(store);
+          if (!rows) {
+            // Studio filters out the signature-only certificate mode for ClickHouse.
+            const range = store.getRange?.();
+            if (!Array.isArray(range) || range.length !== store.getCount?.() || range.length > 200 ||
+                store.isLoaded === false || !(store.isFiltered?.() || store.getTotalCount?.() > range.length)) return null;
+            rows = range;
+          }
           const record = ui.one(rows.filter(row => String(row.get(cmp.valueField)) === String(choice)));
           if (!record) return null;
-          const caption = String(record.get(cmp.displayField));
+          const caption = String(record.get(cmp.displayField)).trim();
           return control(ui.one(ui.all('.x-boundlist-item', picker).filter(item => ui.text(item) === caption)));
         }
         return null;
