@@ -20,6 +20,8 @@ const op=()=>findStudioOp('dock_submodel_structure');
 const prefix='MF;TF-1', wizardTid=prefix+';WizrdMCF', form=wizardTid+';GenericModelComponentWizard', grid=form+';grdModelPorts';
 const scope={document_id:'doc',workflow_id:'wf'};
 const portRequest={...scope,operation_id:'port',mode:'configure_port',node_id:'submodel',direction:'input',port_kind:'table',name:'Sales'};
+class InheritanceLink {}
+
 function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmClose=false,modalMask=false,
   changeConfirmation,failRestore=false,rejectNext=false,initialPorts=[],modelQueueWaits=0,toolbarWaits=0}={}) {
   const page=new Page(), app=page.app, gestures=[], handlers=new Map(), ext=new Map();
@@ -58,9 +60,10 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
     view.translate={x,y};
   }});
   diagram.ScrollObjToVisible=()=>{gestures.push('reveal');graph.view.scale=.7;root.scrollLeft=350;};
-  let selected=[];
+  let selected=[], selectionCalls=0;
   diagram.SelectItems=(nodes,notes)=>{
     assert.deepEqual([...notes],[]);
+    selectionCalls++;
     selected=[...nodes];
     toolbarReadyAt=waitTicks+toolbarWaits;
   };
@@ -115,8 +118,8 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
     const el=add(page.document.body,prefix+';ModelForm;'+name,handler);
     model.Items[name]={el:{dom:el},get disabled(){return waitTicks<toolbarReadyAt;}};
   };
-  const connect=(from,to,id='link')=>{
-    const port=(node,FType)=>({parent:node,FType,FSubType:1,FGuid:node.FGuid+'-'+FType});
+  const connect=(from,to,id='link',kind=1)=>{
+    const port=(node,FType)=>({parent:node,FType,FSubType:kind,FGuid:node.FGuid+'-'+FType});
     const source=port(from,1),target=port(to,0);
     from.FPorts[1].FCollection.push(source);
     to.FPorts[0].FCollection.push(target);
@@ -131,10 +134,13 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
       const internal=links.filter(l=>moved.includes(l.FSourcePort.parent.FGuid) && moved.includes(l.FTargetPort.parent.FGuid));
       attach(shell,moved,internal.length);
       links.splice(0,links.length,...links.filter(l=>!internal.includes(l)));
-      const incoming=links.find(l=>moved.includes(l.FTargetPort.parent.FGuid));
-      if (incoming) {
-        links.splice(links.indexOf(incoming),1);
-        connect(incoming.FSourcePort.parent,shell,'new-link');
+      for (const link of links) {
+        const key=moved.includes(link.FSourcePort.parent.FGuid) ? 'FSourcePort' : 'FTargetPort';
+        const port=link[key];
+        if (!moved.includes(port.parent.FGuid)) continue;
+        const boundaryPort={...port,parent:shell,FGuid:shell.FGuid+'-'+link.FGuid};
+        shell.FPorts[port.FType].FCollection.push(boundaryPort);
+        link[key]=boundaryPort;
       }
       nodes.splice(0,nodes.length,...nodes.filter(n=>!moved.includes(n.FGuid)));
     } else {
@@ -259,6 +265,7 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
   page.context.bg.selectAll=()=>null;
   page.context.bg.selectAsyncValue=async(value,_selector,read)=>read(value);
   page.context.Ext={getCmp:id=>ext.get(id)};
+  page.context.mx={link:{InheritanceLink}};
   page.location.pathname='/app/';
   let time=Date.now();
   page.context.Date={now:()=>time};
@@ -285,7 +292,7 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
     studioWorkspace:{metadata:{workspaceReady:true,sessionId:'session',workflowRef:workflow_ref,
       workspacePreparation:{operation_id:'open',state}},loginomUrl:origin+'/app/'},execute:runBrowser});
   return {runtime,gestures,nodes,links,graph,nodeTree,connect,sourceNode,submodel,makeNode,prep,state,runBrowser,
-    useCollapse:()=>{action='collapse';},ports:()=>committed};
+    useCollapse:()=>{action='collapse';},selections:()=>selectionCalls,ports:()=>committed};
 }
 
 test('SCN-09 collapses the requested selection and verifies only occupied boundary ports',async t=>{
@@ -311,6 +318,59 @@ test('SCN-09 waits for ModelFormQueue and collapses a linked pair even while Upd
   assert.equal(result.output.submodel_id,'new-submodel');
   assert.deepEqual(result.output.node_ids,['source','group']);
   assert.deepEqual(f.gestures,['collapse']);
+});
+
+function mixedChain(f) {
+  const [a,b,c]=['A','B','C'].map(id=>f.makeNode(id).node);
+  f.connect(a,b,'data',1);
+  f.connect(b,c,'order',9);
+  f.useCollapse();
+}
+
+test('SCNC-140 refuses a mixed path that leaves and re-enters the selection before selection or click',async t=>{
+  const f=fixture(t);
+  mixedChain(f);
+  const originalLinks=f.links.map(link=>({...link}));
+
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['A','C']});
+
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error.message,'Collapsing this selection would create a cycle in the scenario graph');
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.cleanup_complete,true);
+  assert.equal(f.selections(),0);
+  assert.deepEqual(f.gestures,[]);
+  assert.deepEqual(f.links,originalLinks);
+  assert.equal(f.prep.submodelStructureReceipts.has('collapse'),false);
+});
+
+for (const nodeIds of [['A','B'],['A','B','C']]) {
+  test('SCNC-140 allows collapsing '+nodeIds.join(', '),async t=>{
+    const f=fixture(t);
+    mixedChain(f);
+    const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:nodeIds});
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(result.output.node_ids,nodeIds);
+    assert.deepEqual(f.gestures,['collapse']);
+  });
+}
+
+test('SCNC-140 excludes inheritance from cycle detection and retains it in the graph stamp',async t=>{
+  const f=fixture(t);
+  mixedChain(f);
+  const inheritance=Object.assign(new InheritanceLink(),f.links[1],{FGuid:'inheritance'});
+  f.links[1]=inheritance;
+
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['A','C']});
+
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(result.output.node_ids,['A','C']);
+  assert.deepEqual(f.gestures,['collapse']);
+  const {before,stamp}=f.prep.submodelStructureReceipts.get('collapse');
+  const edge=before.edges.find(edge=>edge.id==='inheritance');
+  assert.equal(edge?.from.node,'B');
+  assert.equal(edge.to.node,'C');
+  assert.ok(JSON.parse(stamp)[1].includes(JSON.stringify(edge)));
 });
 
 test('SCN-09 refuses collapse without clicking when ModelFormQueue stays busy',async t=>{

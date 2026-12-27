@@ -284,6 +284,30 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
     need(edges.every(l=>typeof l.id==='string' && l.id) && new Set(edges.map(l=>l.id)).size===edges.length,'Native graph link GUIDs are unavailable');
     return {nodes:[...nodes],edges};
   };
+  function wouldCollapseCycle(ids, edges) {
+    const selected = new Set(ids);
+    const successors = new Map();
+    const outside = [];
+    for (const {from, to} of edges) {
+      if (selected.has(from.node)) {
+        if (!selected.has(to.node)) outside.push(to.node);
+      } else {
+        const next = successors.get(from.node) ?? [];
+        next.push(to.node);
+        successors.set(from.node, next);
+      }
+    }
+
+    const visited = new Set();
+    while (outside.length) {
+      const node = outside.pop();
+      if (selected.has(node)) return true;
+      if (visited.has(node)) continue;
+      visited.add(node);
+      outside.push(...(successors.get(node) ?? []));
+    }
+    return false;
+  }
   const generic=node=>node?.FIconCls==='bg-vendor-icon-modelgeneric';
   const treeFor=node=>{
     const tree=map.FindInNodesLocator(node.data,app.ModelGenericNodeTreeNode);
@@ -331,6 +355,18 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
     if (selection.some(node=>!node || system(node) || node.FLocked===true)
       || (p.mode==='collapse' ? selection.length===1 && generic(selection[0]) : !generic(selection[0])))
       return {refused:'Select eligible nodes to collapse, or identify one exact submodel to expand or configure'};
+    if (p.mode==='collapse') {
+      // Definition ancestry stays in the graph stamp but does not affect execution.
+      const InheritanceLink=globalThis.mx?.link?.InheritanceLink;
+      let executionEdges=before.edges;
+      if (typeof InheritanceLink==='function') {
+        const inheritanceIds=new Set(diagram.FLinks.FCollection
+          .filter(link=>link instanceof InheritanceLink).map(link=>link.FGuid));
+        executionEdges=before.edges.filter(edge=>!inheritanceIds.has(edge.id));
+      }
+      if (wouldCollapseCycle(p.node_ids,executionEdges))
+        return {refused:'Collapsing this selection would create a cycle in the scenario graph'};
+    }
     const target=selection[0], nodeTree=p.mode==='configure_port'?treeFor(target):null;
     if (p.mode==='configure_port' && !nodeTree) return null;
     const inner=p.mode==='expand'?await innerGraph(target):null;
