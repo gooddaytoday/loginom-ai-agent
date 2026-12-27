@@ -28,7 +28,45 @@ function checkExternalLink(graph,source,container){
   &&Array.isArray(graph.links)&&tableLink(graph,from[0],to[0]),'EXTERNAL_LINK');
 }
 
-export function checkSupernodeGraph(graph,calculatorId,converterId,restId,encoderIds=[]){
+const nonEmpty=v=>typeof v==='string'&&v.trim().length>0;
+const nodeIds=n=>[...new Set([n?.ref?.node_id,n?.node_id].filter(nonEmpty))];
+const nodeLabels=n=>[...new Set([n?.node_ref?.node_label,n?.label].filter(nonEmpty))];
+
+function stringLinkTouches(edge,labels){
+ if(!labels.length)return true;
+ const parts=edge.split(';Graph;');
+ if(parts.length!==2)return true;
+ const endpoints=parts[1].split('|');
+ if(endpoints.length!==4||endpoints.some(p=>!nonEmpty(p)))return true;
+ return labels.includes(endpoints[0])||labels.includes(endpoints[2]);
+}
+
+function linkTouchesNode(edge,nodeId,labels){
+ if(typeof edge==='string')return stringLinkTouches(edge,labels);
+ if(!edge||typeof edge!=='object'||Array.isArray(edge))return true;
+ if(!nonEmpty(nodeId)||!nonEmpty(edge.source)||!nonEmpty(edge.target))return true;
+ if(edge.source===nodeId||edge.target===nodeId)return true;
+ if(typeof edge.tid==='string'&&labels.length)return stringLinkTouches(edge.tid,labels);
+ return false;
+}
+
+function isOptionalBuiltinUserVariables(graph,node,expected){
+ if(!node||node.type!=='variables.user'||node.boundary_role!==undefined)return false;
+ if((node.ref?.node_id!==undefined&&!nonEmpty(node.ref.node_id))||(node.node_id!==undefined&&!nonEmpty(node.node_id)))return false;
+ const ids=nodeIds(node),labels=nodeLabels(node),nodeId=ids[0];
+ if(ids.length>1||(!ids.length&&!labels.length))return false;
+ if(expected.includes(node)||expected.some(n=>(nodeId&&nodeIds(n).includes(nodeId))||labels.some(l=>nodeLabels(n).includes(l))))return false;
+ const lists=[graph.links];
+ for(const key of ['variable_links','rest_connection_links']){
+  if(graph[key]!==undefined){
+   if(!Array.isArray(graph[key]))return false;
+   lists.push(graph[key]);
+  }
+ }
+ return lists.every(edges=>edges.every(edge=>!linkTouchesNode(edge,nodeId,labels)));
+}
+
+function inspectSupernodeGraph(graph,calculatorId,converterId,restId,encoderIds=[]){
  need(Array.isArray(graph.nodes)&&Array.isArray(graph.links),'GRAPH_INCOMPLETE');
  const input=graph.nodes.filter(n=>n.boundary_role==='input'),output=graph.nodes.filter(n=>n.boundary_role==='output');
  const calculator=graph.nodes.filter(n=>calculatorId?id(n)===calculatorId:n.type==='transform.calculator');
@@ -56,10 +94,15 @@ export function checkSupernodeGraph(graph,calculatorId,converterId,restId,encode
    expected.push(references[0]);
   }
  }else need(!converterId&&!restId&&edge(input[0],calculator[0])&&edge(calculator[0],output[0]),'LOCAL_LINKS');
- need(graph.nodes.length===expected.length,'UNEXPECTED_NODES');
+ const extras=graph.nodes.filter(n=>!expected.includes(n));
+ need(extras.length===0||(extras.length===1&&isOptionalBuiltinUserVariables(graph,extras[0],expected)),'UNEXPECTED_NODES');
  const ids=expected.map(id);
  need(ids.every(v=>typeof v==='string'&&v.trim())&&new Set(ids).size===ids.length,'BOUNDARY_IDENTITY');
- return {input:id(input[0]),calculator:id(calculator[0]),output:id(output[0])};
+ return {topology:{input:id(input[0]),calculator:id(calculator[0]),output:id(output[0])},chainLength:expected.length};
+}
+
+export function checkSupernodeGraph(graph,calculatorId,converterId,restId,encoderIds=[]){
+ return inspectSupernodeGraph(graph,calculatorId,converterId,restId,encoderIds).topology;
 }
 
 export async function observeSupernodeSaved({execute,adapter,prepared,origin,session,platform,makeWorkspacePrepareCode,record,expected,args,loopFor=false}){
@@ -79,13 +122,13 @@ export async function observeSupernodeSaved({execute,adapter,prepared,origin,ses
   need(result.status==='SUCCEEDED'&&result.cleanup_complete===true,'COLD_SAVED_VARIABLE_DEFINITIONS');
   variables=result.variable_boundary;await record({phase:'supernode_saved_definitions',node:nodes[0].ref,variables,settings_applied:false});
  }
- const graph=await navigate('enter',nodes[0].ref),topology=checkSupernodeGraph(graph,undefined,undefined,loopFor?graph.nodes.find(n=>n.type==='integration.rest_request')?.ref.node_id:undefined,
-  loopFor?graph.nodes.filter(n=>n.type==='programming.javascript').map(n=>n.ref.node_id):[]);
+ const graph=await navigate('enter',nodes[0].ref),inspected=inspectSupernodeGraph(graph,undefined,undefined,loopFor?graph.nodes.find(n=>n.type==='integration.rest_request')?.ref.node_id:undefined,
+  loopFor?graph.nodes.filter(n=>n.type==='programming.javascript').map(n=>n.ref.node_id):[]),topology=inspected.topology;
  if(!loopFor){
   // run-check puts the main audit next to the stage's --expected file.
   const path=parseArgs({args,strict:false,options:{expected:{type:'string'}}}).values.expected;
   const main=JSON.parse(await readFile(new URL('supernode-audit.json',pathToFileURL(path)),'utf8'));
-  need(graph.nodes.length===(expected?.supernode_variables?4:3),'UNEXPECTED_NODES');
+  need(inspected.chainLength===(expected?.supernode_variables?4:3),'UNEXPECTED_NODES');
   need(main.status==='PASS'&&main.container===id(nodes[0]),'COLD_CONTAINER_CHANGED');
   need(['input','calculator','output'].every(k=>topology[k]===main.topology[0][k]),'COLD_BOUNDARY_IDENTITY');
   if(!expected?.supernode_variables)checkExternalLink(outer,main.source,main.container);
@@ -147,8 +190,9 @@ export async function checkSupernodeRun(eventsFile,expectedDirectory,journalFile
  const topology=[];
  for(const r of graphs){
   try{
-   if(!variable)need(r.value.nodes.length===3,'UNEXPECTED_NODES');
-   topology.push({file:r.file,line:r.line,...checkSupernodeGraph(r.value,calculator,converter)});
+   const inspected=inspectSupernodeGraph(r.value,calculator,converter);
+   need(inspected.chainLength===(variable?4:3),'UNEXPECTED_NODES');
+   topology.push({file:r.file,line:r.line,...inspected.topology});
   }
   catch(error){
    // Enter and construction observe incomplete graphs. Once the local chain

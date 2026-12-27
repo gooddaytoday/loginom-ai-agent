@@ -298,3 +298,169 @@ test('FOR audit binds the URL encoder to its verified native target receipt',asy
   await assert.rejects(checkLoopForRun(events,[journal]),/LOOP_NESTED_OBSERVATION/);
  }
 });
+
+const userVarsObj={ref:{node_id:'vars'},type:'variables.user'};
+const userVarsNw1={node_id:'vars',node_ref:{node_label:'Переменные_x20_сценария'},type:'variables.user'};
+const nw1CalcGraph={nodes:[...graph.nodes.map(n=>({node_id:n.ref.node_id,node_ref:{node_label:n.ref.node_id},...(n.boundary_role?{boundary_role:n.boundary_role}:{})})),userVarsNw1],
+ links:graph.links.map(e=>'MF;TF-2;Graph;'+e.source+'|Output_Data-0|'+e.target+'|Input_Data-0')};
+const rawVariableGraph={nodes:variableGraph.nodes.map(n=>({...n,node_ref:{node_label:n.ref.node_id}})),links:[
+ 'MF;TF-2;Graph;input|Output_Var-0|convert|Input_Var-0','MF;TF-2;Graph;input|Output_Var-0|calc|Input_Var-1',
+ 'MF;TF-2;Graph;convert|Output_Data-0|calc|Input_Data-0','MF;TF-2;Graph;calc|Output_Data-0|output|Input_Data-0']};
+const savedRestGraph={...variableGraph,
+ nodes:[...variableGraph.nodes,{ref:{node_id:'rest'},type:'integration.rest_request'},{ref:{node_id:'connection'},type:'bg-vendor-icon-restclientconnection'}],
+ links:[variableGraph.links[0],{source:'calc',output:0,target:'rest',input:0},{source:'rest',output:0,target:'output',input:0}],
+ rest_connection_links:[{source:'connection',output:'connection:0',target:'rest',input:'connection:0'}]};
+const preparedValid={document_id:'doc',workflow_ref:{workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'MF;TF-1;cnrNaviMode;b.s_0',label:'Model'}]}};
+const outerValid={nodes:[{ref:{document_id:'doc',workflow_id:'wf',node_id:'import'},type:'imports.text'},{ref:{document_id:'doc',workflow_id:'wf',node_id:'parent'},type:'control.supernode'}],
+ links:[{source:'import',output:0,target:'parent',input:0}]};
+
+test('supernode-calc allows one unlinked builtin variables.user in graph, main audit, and saved check',async t=>{
+ assert.deepEqual(checkSupernodeGraph({...graph,nodes:[...graph.nodes,userVarsObj]}),{input:'input',calculator:'calc',output:'output'});
+ assert.deepEqual(checkSupernodeGraph(nw1CalcGraph,'calc'),{input:'input',calculator:'calc',output:'output'});
+ const f=await mainFixture(t);
+ const empty=observed({nodes:nw1CalcGraph.nodes.filter(n=>n.node_id!=='calc'),links:[]});
+ const partial=observed({...nw1CalcGraph,links:nw1CalcGraph.links.slice(0,1)});
+ await writeFile(f.journal,journalLines(empty,partial,observed(nw1CalcGraph),observed(outer),replaced,observed(outer)));
+ const nw1Result=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
+ assert.equal(nw1Result.status,'PASS');
+ assert.deepEqual(nw1Result.topology.map(x=>x.line),[3]);
+ const calcWithVars={...graph,nodes:[...graph.nodes,userVarsObj]};
+ await writeFile(f.journal,journalLines(observed(calcWithVars),observed(outer),replaced,observed(outer)));
+ const objResult=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
+ assert.equal(objResult.status,'PASS');
+ await writeFile(join(f.directory,'supernode-audit.json'),JSON.stringify(objResult));
+ const graphs=[outer,calcWithVars,outer];
+ const saved=await observeSupernodeSaved({args:['--config','config.json','--expected',join(f.directory,'expected.json')],prepared:{document_id:'doc',workflow_ref:{}},
+  execute:async()=>({status:'READY',created_draft:false,workflow_ref:{}}),makeWorkspacePrepareCode:()=>'',record:async()=>{},
+  adapter:{observe:async()=>graphs.shift()}});
+ assert.deepEqual(saved,outer);
+});
+
+test('supernode_variables allows one unlinked builtin variables.user in graph, main audit, and saved check',async t=>{
+ assert.equal(checkSupernodeGraph({...variableGraph,nodes:[...variableGraph.nodes,userVarsObj]}).calculator,'calc');
+ assert.equal(checkSupernodeGraph({...rawVariableGraph,nodes:[...rawVariableGraph.nodes,userVarsNw1]},'calc','convert').calculator,'calc');
+ const dir=new URL('variables/',expectedDirectory);
+ const definitions=JSON.parse(await readFile(new URL('expected.json',dir),'utf8')).supernode_variables;
+ const container={...parent,mode:'variable_boundary',boundary:{input:{kind:'variables',name:'Params',label:'Параметры',port_guid:'vars',definitions},
+  output:{kind:'table',name:'Answers',label:'Ответы'}}};
+ const f=await mainFixture(t,container);
+ const varWithVars={...variableGraph,nodes:[...variableGraph.nodes,userVarsObj]};
+ await writeFile(f.journal,journalLines(observed(varWithVars)));
+ const main=await checkSupernodeRun(f.events,dir,[f.journal]);
+ assert.equal(main.status,'PASS');
+ await writeFile(join(f.directory,'supernode-audit.json'),JSON.stringify(main));
+ const runSaved=async(nested,expected={supernode_variables:definitions})=>{
+  const graphs=[outerValid,nested,outerValid];
+  return observeSupernodeSaved({args:['--config','config.json','--expected',join(f.directory,'expected.json')],
+   prepared:structuredClone(preparedValid),expected,origin:'http://example.invalid',session:'s',platform:'linux',
+   execute:async code=>code.includes('cold-supernode-vars')
+    ?{status:'SUCCEEDED',cleanup_complete:true,variable_boundary:main.variable_boundary}
+    :{status:'READY',created_draft:false,workflow_ref:preparedValid.workflow_ref},
+   makeWorkspacePrepareCode:()=>'',record:async()=>{},adapter:{observe:async()=>graphs.shift()}});
+ };
+ const saved=await runSaved(varWithVars);
+ assert.deepEqual(saved,{...outerValid,supernode_variable_boundary:main.variable_boundary});
+ await assert.rejects(runSaved({...graph,nodes:[...graph.nodes,userVarsObj]}),/UNEXPECTED_NODES/);
+ await assert.rejects(runSaved(varWithVars,{}),/UNEXPECTED_NODES/);
+ const tab=await mainFixture(t);
+ await writeFile(tab.journal,journalLines(observed(varWithVars),replaced,observed(varWithVars),observed(outer)));
+ await assert.rejects(checkSupernodeRun(tab.events,expectedDirectory,[tab.journal]),/MAIN_NESTED_OBSERVATION/);
+});
+
+test('loop-for-rest allows one unlinked builtin variables.user in graph, saved check, and run audit',async t=>{
+ const restWithVars={...restGraph,nodes:[...restGraph.nodes,userVarsNw1]};
+ const savedWithVars={...savedRestGraph,nodes:[...savedRestGraph.nodes,userVarsObj]};
+ assert.equal(checkSupernodeGraph(restWithVars,'calc','convert','rest',['encoder']).calculator,'calc');
+ assert.equal(checkSupernodeGraph(savedWithVars,'calc','convert','rest').calculator,'calc');
+ const graphs=[outer,savedWithVars,outer];
+ const saved=await observeSupernodeSaved({loopFor:true,prepared:{document_id:'doc',workflow_ref:{}},
+  execute:async()=>({status:'READY',created_draft:false,workflow_ref:{}}),makeWorkspacePrepareCode:()=>'',record:async()=>{},
+  adapter:{observe:async()=>graphs.shift()}});
+ assert.deepEqual(saved,outer);
+ const directory=await mkdtemp(join(tmpdir(),'for-rest-vars-audit-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+ const definitions=[{id:0,index:0,name:'Page',label:'Page',type:'integer',value:99,is_null:false},{id:1,index:1,name:'Limit',label:'Limit',type:'integer',value:2,is_null:false}];
+ const replies=[{kind:'supernode',node:{node_id:'body'},boundary:{input:{kind:'variables',port_guid:'vars',definitions}}},
+  {kind:'calculator',node:{node_id:'calc'}},{kind:'variables_to_table',node:{node_id:'convert'}},{kind:'rest_request',node:{node_id:'rest'}},
+  {kind:'loop',node:{node_id:'loop'},mode:'for',count:3,iteration_identifiers:true,body:{ref:{node_id:'body'}},variable:{port_guid:'vars',definition_id:0,name:'Page',type:'integer'}}];
+ const events=join(directory,'model.stdout'),journal=join(directory,'execution-events.jsonl');
+ const request={operation_id:'rest',target:{type:'integration.rest_request'},parameters:{query_parameters:[{name:'limit',field:'Limit'}]}};
+ await writeFile(events,[{type:'tool_use',part:{state:{status:'completed',input:request,output:'{}'}}},
+  ...replies.map(reply=>({type:'tool_use',part:{state:{status:'completed',output:JSON.stringify(reply)}}}))].map(e=>JSON.stringify(e)).join('\n'));
+ const target={phase:'node_phase_completed',operation_id:'rest-url-'+createHash('sha256').update('rest').digest('hex').slice(0,32),
+  receipt:{phase:'target',status:'verified',value:{target:{node:{type:'programming.javascript',ref:{node_id:'encoder'}}}}}};
+ await writeFile(journal,journalLines(target,{phase:'node_observation_completed',outcome:{status:'SUCCEEDED',output:restWithVars}}));
+ assert.equal((await checkLoopForRun(events,[journal])).status,'PASS');
+ const dupVars={...restGraph,nodes:[...restGraph.nodes,userVarsNw1,{node_id:'vars-2',node_ref:{node_label:'vars-2'},type:'variables.user'}]};
+ await writeFile(journal,journalLines(target,{phase:'node_observation_completed',outcome:{status:'SUCCEEDED',output:dupVars}}));
+ await assert.rejects(checkLoopForRun(events,[journal]),/LOOP_NESTED_OBSERVATION/);
+});
+
+test('linked variables.user is rejected in object and string formats across all three link arrays',async t=>{
+ const objBase={...savedRestGraph,nodes:[...savedRestGraph.nodes,userVarsObj]};
+ for(const [field,edge] of [
+  ['links',{source:'vars',output:0,target:'calc',input:0}],
+  ['links',{source:'calc',output:0,target:'vars',input:0}],
+  ['variable_links',{source:'vars',output:0,target:'calc',input:0,kind:'variables'}],
+  ['variable_links',{source:'input',output:0,target:'vars',input:0,kind:'variables'}],
+  ['variable_links',{source:'input',output:0,target:'vars',input:0,kind:'control'}],
+  ['rest_connection_links',{source:'vars',output:'connection:0',target:'rest',input:'connection:0'}],
+  ['rest_connection_links',{source:'connection',output:'connection:0',target:'vars',input:'connection:0'}],
+ ]){
+  assert.throws(()=>checkSupernodeGraph({...objBase,[field]:[...objBase[field],edge]},'calc','convert','rest'),/UNEXPECTED_NODES/);
+ }
+ const labeledVars={ref:{node_id:'vars'},node_ref:{node_label:'vars-label'},type:'variables.user'};
+ const tidBase={...savedRestGraph,nodes:[...savedRestGraph.nodes,labeledVars]};
+ assert.throws(()=>checkSupernodeGraph({...tidBase,rest_connection_links:[...tidBase.rest_connection_links,
+  {source:'connection',output:'connection:0',target:'rest',input:'connection:0',tid:'MF;TF-1;Graph;vars-label|Output_Connection-0|rest|Input_Connection-0'}]},'calc','convert','rest'),/UNEXPECTED_NODES/);
+ const strVars={node_id:'vars',node_ref:{node_label:'vars'},type:'variables.user'};
+ const strBase={...restGraph,nodes:[...restGraph.nodes,strVars]};
+ for(const [field,edge] of [
+  ['links','MF;TF-1;Graph;vars|Output_Var-4|calc|Input_Var-1'],
+  ['links','MF;TF-1;Graph;calc|Output_Data-0|vars|Input_Data-0'],
+  ['variable_links','MF;TF-1;Graph;vars|Output_Var-4|calc|Input_Var-1'],
+  ['variable_links','MF;TF-1;Graph;input|Output_Var-0|vars|Input_Var-0'],
+  ['rest_connection_links','MF;TF-1;Graph;vars|Output_Connection-0|rest|Input_Connection-0'],
+  ['rest_connection_links','MF;TF-1;Graph;connection|Output_Connection-0|vars|Input_Connection-0'],
+ ]){
+  assert.throws(()=>checkSupernodeGraph({...strBase,[field]:[...(strBase[field]??strBase.links),edge]},'calc','convert','rest',['encoder']),/UNEXPECTED_NODES/);
+ }
+ const f=await mainFixture(t);
+ const linkedCalc={...graph,nodes:[...graph.nodes,userVarsObj],links:[...graph.links,{source:'vars',output:0,target:'calc',input:0}]};
+ const validCalc={...graph,nodes:[...graph.nodes,userVarsObj]};
+ await writeFile(f.journal,journalLines(observed(linkedCalc),observed(outer),replaced,observed(outer)));
+ await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/MAIN_NESTED_OBSERVATION/);
+ await writeFile(f.journal,journalLines(observed(validCalc),observed(linkedCalc),observed(outer),replaced,observed(outer)));
+ await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/MAIN_NESTED_OBSERVATION/);
+ await writeFile(f.journal,journalLines(observed(validCalc),observed(outer),replaced,observed(outer)));
+ const main=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
+ await writeFile(join(f.directory,'supernode-audit.json'),JSON.stringify(main));
+ const graphs=[outer,linkedCalc,outer];
+ await assert.rejects(observeSupernodeSaved({args:['--config','config.json','--expected',join(f.directory,'expected.json')],prepared:{document_id:'doc',workflow_ref:{}},
+  execute:async()=>({status:'READY',created_draft:false,workflow_ref:{}}),makeWorkspacePrepareCode:()=>'',record:async()=>{},
+  adapter:{observe:async()=>graphs.shift()}}),/UNEXPECTED_NODES/);
+});
+
+test('duplicate variables.user, extra foreign nodes, collisions, and missing identities are rejected',async t=>{
+ const dupObj={...graph,nodes:[...graph.nodes,userVarsObj,{ref:{node_id:'vars-2'},type:'variables.user'}]};
+ const dupStr={...nw1CalcGraph,nodes:[...nw1CalcGraph.nodes,{node_id:'vars-2',node_ref:{node_label:'vars-2'},type:'variables.user'}]};
+ assert.throws(()=>checkSupernodeGraph(dupObj),/UNEXPECTED_NODES/);
+ assert.throws(()=>checkSupernodeGraph(dupStr,'calc'),/UNEXPECTED_NODES/);
+ assert.throws(()=>checkSupernodeGraph({...graph,nodes:[...graph.nodes,userVarsObj,{ref:{node_id:'extra'},type:'transform.sorting'}]}),/UNEXPECTED_NODES/);
+ assert.throws(()=>checkSupernodeGraph({...graph,nodes:[...graph.nodes,{ref:{node_id:'extra'},type:'transform.sorting'}]}),/UNEXPECTED_NODES/);
+ for(const collision of ['input','calc','output']){
+  assert.throws(()=>checkSupernodeGraph({...graph,nodes:[...graph.nodes,{ref:{node_id:collision},type:'variables.user'}]}),/UNEXPECTED_NODES/);
+ }
+ assert.throws(()=>checkSupernodeGraph({...nw1CalcGraph,nodes:[...nw1CalcGraph.nodes.slice(0,-1),{node_id:'vars',node_ref:{node_label:'calc'},type:'variables.user'}]},'calc'),/UNEXPECTED_NODES/);
+ assert.throws(()=>checkSupernodeGraph({...rawVariableGraph,nodes:[...rawVariableGraph.nodes,{node_id:'vars',type:'variables.user'}]},'calc','convert'),/UNEXPECTED_NODES/);
+ assert.throws(()=>checkSupernodeGraph({...graph,nodes:[...graph.nodes,{node_ref:{node_label:'vars'},type:'variables.user'}]}),/UNEXPECTED_NODES/);
+ const f=await mainFixture(t);
+ await writeFile(f.journal,journalLines(observed(dupObj),observed(outer),replaced,observed(outer)));
+ await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/MAIN_NESTED_OBSERVATION/);
+ await writeFile(f.journal,journalLines(observed({...graph,nodes:[...graph.nodes,userVarsObj]}),observed(outer),replaced,observed(outer)));
+ const main=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
+ await writeFile(join(f.directory,'supernode-audit.json'),JSON.stringify(main));
+ const graphs=[outer,dupObj,outer];
+ await assert.rejects(observeSupernodeSaved({args:['--config','config.json','--expected',join(f.directory,'expected.json')],prepared:{document_id:'doc',workflow_ref:{}},
+  execute:async()=>({status:'READY',created_draft:false,workflow_ref:{}}),makeWorkspacePrepareCode:()=>'',record:async()=>{},
+  adapter:{observe:async()=>graphs.shift()}}),/UNEXPECTED_NODES/);
+});
