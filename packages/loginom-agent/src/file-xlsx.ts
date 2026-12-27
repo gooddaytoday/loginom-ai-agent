@@ -6,7 +6,14 @@ import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { posix, join, resolve } from "node:path"
 import { Parser } from "htmlparser2"
 import { ZipReader, ZipWriter, TextReader, type Entry } from "@zip.js/zip.js"
-import { readProfileFileIdentity, verifyProfileFileIdentity, type ProfileSource } from "./file-profile-core"
+import {
+  countViolation,
+  readProfileFileIdentity,
+  verifyProfileFileIdentity,
+  violationStep,
+  type ProfileSource,
+  type Violations,
+} from "./file-profile-core"
 import { addDay, serialDay, textDay, type Days } from "./file-days"
 import { Repeats } from "./file-repeats"
 
@@ -47,6 +54,7 @@ type Violation = {
   byte_offset: number
   column: number
   expected_type: string
+  got?: Kind
   example: string
 }
 type Scan = {
@@ -58,6 +66,7 @@ type Scan = {
   elapsed_ms: number
   sha256?: string
   first_violation?: Violation
+  violations?: Violations
   index?: string
   formulas: number
   missing_cached_values: number
@@ -972,7 +981,7 @@ function xlsxReply(p: Stored, cursor = 0) {
     first_rows: cursor === 0 ? p.first_rows : [],
     anomalies: reasons,
     notes: notes.length ? notes : undefined,
-    scan: p.scan ? { ...p.scan, index: undefined, next_step: undefined } : undefined,
+    scan: p.scan ? { ...p.scan, index: undefined, violations: undefined, next_step: undefined } : undefined,
     columns: [] as Omit<Column, "nulls">[],
     columns_total: p.columns.length,
     settings: {
@@ -1070,18 +1079,13 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
         if (p.blank_rows === "import")
           p.scan!.records_observed += Math.max(0, r.number - Math.max(previous + 1, headerEnd)) + 1
         if (p.blank_rows === "skip" && nonempty) p.scan!.records_observed++
+        let found: Violation | undefined
         for (const c of r.cells) {
           if (c.formula) p.scan!.formulas++
           if (c.formula && !c.cached) {
             p.scan!.missing_cached_values++
-            p.scan!.first_violation ??= violation(
-              p,
-              r,
-              p.scan!.records_observed,
-              c.col,
-              "cached value",
-              "formula has no cached value",
-            )
+            p.scan!.first_violation ??=
+              found ?? violation(p, r, p.scan!.records_observed, c.col, "cached value", "formula has no cached value")
             continue
           }
           const value = await book.value(c)
@@ -1104,15 +1108,13 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
             expected === undefined ||
             (expected !== "string" && actual !== expected && !(expected === "real" && actual === "integer"))
           )
-            p.scan!.first_violation ??= violation(
-              p,
-              r,
-              p.scan!.records_observed,
-              c.col,
-              expected ?? `${p.columns.length} columns`,
-              value,
-            )
+            found ??= {
+              ...violation(p, r, p.scan!.records_observed, c.col, expected ?? `${p.columns.length} columns`, value),
+              got: actual,
+            }
         }
+        p.scan!.first_violation ??= found
+        if (found) countViolation(p.scan!, found)
         previous = r.number
         if (known(r)) repeats.add(r.number, cells)
       },
@@ -1123,9 +1125,13 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
     p.merged = layout.summary()
     p.names_pending = false
     p.scan.records_observed += layout.tail(p, previous, first + p.header_rows)
-    if (!p.coverage.eof && (p.merged.header.total || p.merged.data.total))
-      p.scan.next_step =
-        "The sheet has merged cells: call loginom_file_profile with this profile_id for the final columns and notes"
+    const steps = [
+      ...(!p.coverage.eof && (p.merged.header.total || p.merged.data.total)
+        ? ["The sheet has merged cells: call loginom_file_profile with this profile_id for the final columns and notes"]
+        : []),
+      ...(p.scan.violations ? [violationStep(p.scan.violations)] : []),
+    ]
+    if (steps.length) p.scan.next_step = steps.join(". ")
     const hash = createHash("sha256")
     for await (const b of createReadStream(p.identity.canonical_path)) {
       options.signal?.throwIfAborted()
@@ -1178,10 +1184,15 @@ export async function sampleXlsx(
   // Keep at most the output budget of rows, even when each cell is large.
   const head: Row[] = [],
     reservoir: Row[] = [],
+    misfits: Row[] = [],
     headers: Row[] = []
   let kept: Map<number, Row> | undefined,
     rows = 0
   const headSize = exact ? Math.max(1, Math.ceil(capacity / 4)) : capacity
+  // The rows that the exact scan found not to fit: the scenario has to meet them before the full file.
+  const wanted = new Set(
+    (exact ? (p.scan?.violations?.columns ?? []) : []).flatMap((c) => c.first_rows).slice(0, capacity - headSize),
+  )
   let retainedBytes = 0,
     seen = 0,
     first = 0,
@@ -1190,6 +1201,14 @@ export async function sampleXlsx(
   const add = (r: Row) => {
     const n = weight(r)
     if (n > limit) fail("LOGINOM_FILE_TOO_LARGE", "one XLSX sample row exceeds byte budget")
+    if (wanted.has(r.number)) {
+      while (retainedBytes + n > limit && head.length > 1)
+        retainedBytes -= weight((reservoir.length ? reservoir : head).pop()!)
+      if (retainedBytes + n > limit) return
+      misfits.push(r)
+      retainedBytes += n
+      return
+    }
     if (head.length < headSize) {
       if (retainedBytes + n <= limit) {
         head.push(r)
@@ -1199,7 +1218,7 @@ export async function sampleXlsx(
     }
     if (!exact) return
     seen++
-    const cap = capacity - head.length
+    const cap = capacity - head.length - wanted.size
     const i = reservoir.length < cap ? reservoir.length : Math.floor(random() * seen)
     if (i >= cap) return
     const old = reservoir[i] ? weight(reservoir[i]) : 0
@@ -1245,7 +1264,7 @@ export async function sampleXlsx(
       // ranges of the full sheet stands in the cells instead.
       (range) => {
         const named = rows < WIZARD
-        kept ??= new Map([...(named ? headers : []), ...head, ...reservoir].map((r) => [r.number, r]))
+        kept ??= new Map([...(named ? headers : []), ...head, ...reservoir, ...misfits].map((r) => [r.number, r]))
         const covered =
           range.bottom - range.top < kept.size
             ? Array.from({ length: range.bottom - range.top + 1 }, (_, i) => kept!.get(range.top + i))
@@ -1263,7 +1282,9 @@ export async function sampleXlsx(
       },
     )
     await book.check()
-    const selected = [...head, ...reservoir].sort((a, b) => a.number - b.number)
+    const order = (a: Row, b: Row) => a.number - b.number
+    // The rows that do not fit stand first: a sample over its size is cut from the end.
+    const selected = [...misfits, ...[...head, ...reservoir].sort(order)]
     if (!selected.length) invalid("no complete data rows fit the XLSX sample budget")
     const target = join(dir, `sample-${id}-${randomUUID()}.xlsx`)
     // A bounded small workbook uses inline strings, so all original SST indices
@@ -1337,13 +1358,14 @@ export async function sampleXlsx(
     let bytes: Buffer
     while (true) {
       try {
-        bytes = await make(selected)
+        bytes = await make([...selected].sort(order))
         break
       } catch (error) {
         if (!String(error).includes("LOGINOM_FILE_TOO_LARGE") || selected.length <= 1) throw error
         selected.splice(Math.max(1, Math.floor(selected.length * 0.8)))
       }
     }
+    selected.sort(order)
     await book.check()
     await writeFile(target, bytes, { flag: "wx", mode: 0o600 })
     const manifest = {

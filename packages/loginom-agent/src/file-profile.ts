@@ -61,7 +61,7 @@ const definitions = [
   {
     name: "loginom_file_scan",
     description:
-      "Separate cancellable streaming pass over a previously authorized CSV/XLSX profile: exact DATA count under the profile's header/blank-row policy, SHA-256 and first type violation. XLSX reports sheet, worksheet row, column and expected type; byte_offset=0 is not an XML seek position. CSV reports physical line/byte offset and disk boundary index. Can take minutes. Cancellation remains partial; missing formula caches are explicit violations. Sampling alone is not full validation.",
+      "Separate cancellable streaming pass over a previously authorized CSV/XLSX profile: exact DATA count under the profile's header/blank-row policy, SHA-256, the first type violation and a count of the rows that do not fit the column types (totals, repeated headings) with a way to go on. XLSX reports sheet, worksheet row, column and expected type; byte_offset=0 is not an XML seek position. CSV reports physical line/byte offset and disk boundary index. Can take minutes. Cancellation remains partial; missing formula caches are explicit violations. Sampling alone is not full validation.",
     properties: { profile_id: { type: "string" } },
     required: ["profile_id"],
   },
@@ -129,7 +129,10 @@ export function fileTools(
           manifest,
           offset_count: offsets.length,
           next_step:
-            "loginom_file_admit on path, then artifact_deliver. Build and report on the sample; полный расчёт будет после загрузки полного файла.",
+            "loginom_file_admit on path, then artifact_deliver. Build and report on the sample; полный расчёт будет после загрузки полного файла." +
+            (stored?.scan?.violations
+              ? " The sample has rows that do not fit the column types: treat them as next_step of loginom_file_scan says; full_file_validated:false does not stop source_switch."
+              : ""),
         }
       })()
       await authorized.verifyAttachment()

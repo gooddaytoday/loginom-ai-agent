@@ -9,7 +9,7 @@ Missing CSV: `next_step`; SAME node, no XML.
 Profile-confirmed types/header/encoding/format: first Apply takes `settings.source`
 without profile `source_path`, full `settings.format` (`null_marker` even `""`),
 all `settings.columns` with `label`, if `status:"sampled"`/`scan.status:"exact"`,
-empty `anomalies`, no mismatches, all pages read.
+empty `anomalies`, no mismatches (or a scan `next_step` for them), all pages read.
 Known schema/format: Execute. Else preview and compare ORIGINAL text.
 Server download only by request or contradiction. User bans win.
 `dock_node_apply` `parameters:{source:{kind:"storage",server_source_ref:"…"},preview_only:true,settings:{source:{source_path:"…"}}}`,

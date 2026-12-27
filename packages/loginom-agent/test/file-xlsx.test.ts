@@ -227,6 +227,8 @@ test("formula without cache is explicit incompleteness and sample refusal", asyn
     const scan = await scanFile(p.profile_id, dir)
     expect(scan.first_violation).toMatchObject({ sheet: "Sales", row: 2, column: 2, expected_type: "cached value" })
     await expect(sampleFile(p.profile_id, dir)).rejects.toThrow("formula without cached value: Sales!B2")
+    // Its value is unknown, so this scan proves nothing about the full file.
+    expect(await exactScanReceipt(p.profile_id, dir)).toBeUndefined()
   })
 })
 
@@ -916,4 +918,72 @@ test("a column without a header text has the name that Loginom gives it", async 
       accepted(p)
     },
   )
+})
+
+// Hunt 02b (27.12.2026): the totals under the table of an ordinary export stopped the whole job. A live import shows that
+// Loginom takes every row and leaves NULL in the cell it cannot convert, so such rows change neither the count nor the way.
+test("rows that do not fit the types are counted, sampled and explained, and the scan still proves the row count", async () => {
+  let rows = `<row r="1">${text("A", 1, "Дата")}${text("B", 1, "Склад")}${text("C", 1, "Сумма")}</row>`
+  const row = (r: number, a: string, c: string) => `<row r="${r}">${a}${text("B", r, "Центр")}${c}</row>`
+  for (let r = 2; r <= 3000; r++)
+    rows +=
+      r === 1500
+        ? `<row r="${r}">${text("A", r, "Дата")}${text("B", r, "Склад")}${text("C", r, "Сумма")}</row>`
+        : row(r, num("A", r, String(46000 + (r % 300)), 1), r === 2000 ? text("C", r, "н/д") : num("C", r, "1.25"))
+  rows += [3001, 3002, 3003].map((r) => row(r, text("A", r, r === 3003 ? "Всего" : "Итого"), num("C", r, "9.5"))).join("")
+  await fixture(rows, async (path, dir) => {
+    const p = await profile(path, dir)
+    const scan = await scanFile(p.profile_id, dir)
+    expect(scan.records).toBe(3002)
+    expect(scan.first_violation).toMatchObject({ row: 1500, column: 1, example: "Дата" })
+    expect(scan.violations).toEqual({
+      rows: 5,
+      columns: [
+        {
+          column: 1,
+          expected_type: "datetime",
+          got: "string",
+          rows: 4,
+          first_rows: [1500, 3001, 3002, 3003],
+          examples: ["Дата", "Итого", "Всего"],
+        },
+        { column: 3, expected_type: "real", got: "string", rows: 1, first_rows: [2000], examples: ["н/д"] },
+      ],
+    })
+    // The way out stands in the answer itself, not only in a reference.
+    for (const part of ["NULL", "transform.filter_data", "source_switch", "another file"]) expect(scan.next_step).toContain(part)
+    expect(scan.next_step).not.toContain("declare column")
+
+    const receipt = await exactScanReceipt(p.profile_id, dir)
+    expect(receipt?.records).toBe(3002)
+    expect(receipt?.sha256).toBe(scan.sha256!)
+
+    for (const max_records of [40, 1000]) {
+      const sample = await sampleFile(p.profile_id, dir, { max_records })
+      expect(sample.manifest.records).toBe(max_records)
+      expect(sample.manifest.full_file_validated).toBe(false)
+      const lines = sample.manifest.offsets.map((offset) => offset.start)
+      expect(lines).toEqual([...new Set(lines)].sort((a, b) => a - b))
+      expect(lines).toEqual(expect.arrayContaining([1500, 2000, 3001, 3002, 3003]))
+      const xml = (await contents(sample.path))["xl/worksheets/sheet1.xml"]
+      for (const part of ["Итого", "Всего", "н/д"]) expect(xml).toContain(part)
+    }
+    const page = await profilePage(p.profile_id, dir)
+    expect(page.scan).toMatchObject({ first_violation: { row: 1500 } })
+    expect(page.settings_complete).toBe(true)
+  })
+}, 30000)
+
+test("rows that do not fit stay in a sample that has to be cut to its size", async () => {
+  let rows = header
+  for (let r = 2; r <= 900; r++) rows += `<row r="${r}">${text("A", r, "&amp;".repeat(60))}${num("B", r, "1.25")}</row>`
+  rows += `<row r="901">${text("A", 901, "Итого")}${text("B", 901, "—")}</row>`
+  await fixture(rows, async (path, dir) => {
+    const p = await profile(path, dir)
+    await scanFile(p.profile_id, dir)
+    const sample = await sampleFile(p.profile_id, dir, { max_bytes: 40000 })
+    expect(sample.manifest.bytes).toBeLessThanOrEqual(40000)
+    expect(sample.manifest.records).toBeLessThan(900)
+    expect(sample.manifest.offsets.at(-1)?.start).toBe(901)
+  })
 })

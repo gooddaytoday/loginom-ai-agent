@@ -43,7 +43,20 @@ type Violation = {
   byte_offset: number
   column: number
   expected_type: string
+  got?: Kind
   example: string
+}
+// Rows of the whole file that do not fit the column types, each counted once, at the first cell that does not fit.
+export type Violations = {
+  rows: number
+  columns: {
+    column: number
+    expected_type: string
+    got?: Kind
+    rows: number
+    first_rows: number[]
+    examples: string[]
+  }[]
 }
 type Column = {
   name: string
@@ -112,8 +125,12 @@ type Stored = ProfileSource & {
     bytes_read: number
     sha256?: string
     first_violation?: Violation
+    violations?: Violations
+    // XLSX only.
+    missing_cached_values?: number
     elapsed_ms: number
     index?: string
+    next_step?: string
   }
 }
 
@@ -175,13 +192,14 @@ export async function loadProfile(id: string, dir: string): Promise<Stored> {
   return JSON.parse(await readFile(profilePath(dir, id), "utf8"))
 }
 
-// Private backend receipt: the model supplies only an ID, never a row count.
+// Private backend receipt: the model supplies only an ID, never a row count. A row that does not fit the column types
+// takes nothing from it: Loginom imports that row too, with NULL in the cell it cannot convert.
 export async function exactScanReceipt(id: string, dir: string) {
   const p = await loadProfile(id, dir)
   const scan = p.scan
   const exact =
     scan?.status === "exact" &&
-    !scan.first_violation &&
+    !scan.missing_cached_values &&
     Number.isSafeInteger(scan.records) &&
     scan.records! >= 0 &&
     /^[a-f0-9]{64}$/.test(scan.sha256 ?? "")
@@ -497,7 +515,8 @@ function kind(value: string, decimal: string): Kind {
   return "string"
 }
 
-function dateInfo(value: string) {
+/** `known` is the format of the column: it settles the order of day and month that 02.12 alone leaves open. */
+function dateInfo(value: string, known?: string) {
   const iso = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/.test(value)
   if (iso && !Number.isNaN(Date.parse(value))) return { format: "yyyy/mm/dd", separator: "-" }
   const parts = /^(\d{1,2})([./-])(\d{1,2})\2(\d{4})$/.exec(value)
@@ -505,12 +524,13 @@ function dateInfo(value: string) {
   const a = Number(parts[1]),
     b = Number(parts[3]),
     year = Number(parts[4])
-  if (a <= 12 && b <= 12) return undefined // ambiguous day/month order
-  const day = a > 12 ? a : b,
-    month = a > 12 ? b : a
+  if (a <= 12 && b <= 12 && !known) return undefined // ambiguous day/month order
+  const dayFirst = a > 12 || (b <= 12 && known === "dd/mm/yyyy")
+  const day = dayFirst ? a : b,
+    month = dayFirst ? b : a
   const date = new Date(Date.UTC(year, month - 1, day))
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return undefined
-  return { format: a > 12 ? "dd/mm/yyyy" : "mm/dd/yyyy", separator: parts[2] }
+  return { format: dayFirst ? "dd/mm/yyyy" : "mm/dd/yyyy", separator: parts[2] }
 }
 
 function infer(bytes: Buffer, encoding: Stored["encoding"], options: ProfileOptions, eof: boolean) {
@@ -606,15 +626,43 @@ function mismatch(p: Stored, record: RecordBytes, values: string[], logical: num
     }
   for (let i = 0; i < values.length; i++) {
     if (values[i] === p.dialect.null_marker || p.columns[i].type === "string") continue
+    const { type, date_format } = p.columns[i]
     const actual = kind(values[i], p.dialect.decimal_separator)
     if (
-      (actual === p.columns[i].type &&
-        (actual !== "datetime" || dateInfo(values[i])?.format === p.columns[i].date_format)) ||
-      (p.columns[i].type === "real" && actual === "integer")
+      type === "datetime"
+        ? date_format && dateInfo(values[i], date_format)?.format === date_format
+        : actual === type || (type === "real" && actual === "integer")
     )
       continue
-    return { ...base, column: i + 1, expected_type: p.columns[i].type, example: values[i].slice(0, 80) }
+    return { ...base, column: i + 1, expected_type: type, got: actual, example: values[i].slice(0, 80) }
   }
+}
+
+/** Counts a row that does not fit; true for the first rows of a column, which the sample then carries. */
+export function countViolation(
+  scan: { violations?: Violations },
+  { column, expected_type, got, physical_line, example }: Violation,
+) {
+  const all = (scan.violations ??= { rows: 0, columns: [] })
+  all.rows++
+  let entry = all.columns.find((c) => c.column === column && c.expected_type === expected_type && c.got === got)
+  if (!entry) {
+    if (all.columns.length === 10) return false
+    all.columns.push((entry = { column, expected_type, got, rows: 0, first_rows: [], examples: [] }))
+  }
+  entry.rows++
+  if (entry.examples.length < 3 && !entry.examples.includes(example)) entry.examples.push(example)
+  return entry.first_rows.length < 10 && entry.first_rows.push(physical_line) > 0
+}
+
+/** The way out, said where the model meets such rows: without it a totals row made it ask for a repaired file. */
+export function violationStep({ rows, columns }: Violations) {
+  const examples = [...new Set(columns.flatMap((c) => c.examples))].slice(0, 3)
+  const fractions = columns.filter((c) => c.expected_type === "integer" && c.got === "real").map((c) => c.column)
+  return (
+    `Rows that do not fit the column types: ${rows} (${examples.map((e) => `«${e}»`).join(", ")}). They do not stop the work: Loginom imports every row and leaves NULL in a cell it cannot convert, so the row count and source_switch to the full file stay valid. Do not ask for another file. Totals, repeated headings, notes: keep the column types and drop these rows right after the import with a visible transform.filter_data (not_null on a column that every real row fills, or a condition on the text); the sample has such rows, and on the full file only they may be in output 1. Name the dropped rows in the final answer. Real data: give the column a type that holds it (string, converted in the scenario) or ask what the value means.` +
+    (fractions.length ? ` An integer column loses fractions (XLSX rounds them, CSV gives NULL): declare column ${fractions.join(", ")} real.` : "")
+  )
 }
 
 function boundaryBytes(r: Boundary) {
@@ -887,7 +935,7 @@ function reply(p: Stored, cursor = 0) {
         },
     notes: p.notes,
     anomalies: p.anomalies,
-    scan: p.scan ? { ...p.scan, index: undefined } : undefined,
+    scan: p.scan ? { ...p.scan, index: undefined, violations: undefined, next_step: undefined } : undefined,
     columns: [] as Omit<Column, "nulls">[],
     settings: {
       source: {
@@ -907,7 +955,7 @@ function reply(p: Stored, cursor = 0) {
         text_qualifier: p.dialect.text_qualifier,
         ...(() => {
           const c = p.columns.find((c) => c.type === "datetime")
-          const date = c?.examples.map(dateInfo).find(Boolean)
+          const date = c?.examples.map((v) => dateInfo(v, c.date_format)).find(Boolean)
           return date ? { date_format: date.format, date_separator: date.separator } : {}
         })(),
       },
@@ -1010,6 +1058,8 @@ export async function scanFile(
         repeats.add(r.line, values)
         const violation = mismatch(p, r, values, p.scan.records_observed)
         p.scan.first_violation ??= violation
+        if (violation && countViolation(p.scan, violation))
+          (p.rare ??= []).push({ start: r.start, end: r.end, line: r.line })
         indices.push(boundaryBytes(r))
       }
       if (indices.length) await index.write(Buffer.concat(indices))
@@ -1023,6 +1073,7 @@ export async function scanFile(
       p.scan.records = p.scan.records_observed
       p.scan.sha256 = digest.digest("hex")
       p.scan.index = indexPath
+      if (p.scan.violations) p.scan.next_step = violationStep(p.scan.violations)
     }
     return p.scan
   } finally {
