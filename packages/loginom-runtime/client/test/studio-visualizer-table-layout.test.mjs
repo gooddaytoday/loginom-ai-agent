@@ -26,8 +26,8 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
 
 
 function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,rejectSample,asyncSample=false,
-  disableSample=false,mutateOnCancel=false,decimalSeparator=',',disconnect=false,onRecord,artifacts,
-  dateMaskClass='x-mask x-border-box',delayLaunch=false}={}) {
+  disableSample=false,mutateOnCancel=false,decimalSeparator=',',columnCount=0,staleFormatStr='',
+  disconnect=false,onRecord,artifacts,dateMaskClass='x-mask x-border-box',delayLaunch=false}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,components,workspaceContext}=ui;
   globals.Ext={...globals.Ext,util:{...globals.Ext?.util,Format:{decimalSeparator}}};
@@ -38,7 +38,7 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,r
   const port='11111111-1111-4111-8111-111111111111', view='22222222-2222-4222-8222-222222222222';
   let serial=0, seq=0, elapsed=0, modal, notice, staged, deleted=0, applies=0, cancels=0;
   let exportFormat, resolveDownload;
-  const clicks=[];
+  const clicks=[], testedMasks=[];
   const tagged=(parent,tid,click,ext=null,className='')=>{
     const el=ui.addElement(parent,'div',{tid,ext,className});
     el.rect={x:20+serial++*28,y:80,width:24,height:24};
@@ -71,8 +71,10 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,r
   class ViewsForm {}
   class BrowseViewVendor {}
   class BrowseView {}
-  const source=[['ID','Source ID',4],['Amount','Precise amount',3],['Event','Event date',2],
-    ['City','City name',5],['Active','Is active',1]];
+  const source=columnCount>0
+    ?Array.from({length:columnCount},(_,i)=>[`Column_${String(i).padStart(3,'0')}`,`Column ${i} label`,3])
+    :[['ID','Source ID',4],['Amount','Precise amount',3],['Event','Event date',2],
+      ['City','City name',5],['Active','Is active',1]];
   let rows=source.map(([Name,DisplayName,DataType],Index)=>({
     Name,DisplayName,DataType,Index,SourceColumnIndex:Index,InGrid:true,Locked:false,Width:0,
     AutoWidth:75,UseCustomFormat:false,DisplayFormat:'',
@@ -168,8 +170,8 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,r
     });
     const load=()=>{
       values.edtWidth=selected.data.Width;
-      values.edtFormatStr=selected.data.DisplayFormat;
-      values.chb=Boolean(values.edtFormatStr);
+      values.edtFormatStr=selected.data.DisplayFormat || staleFormatStr;
+      values.chb=Boolean(selected.data.DisplayFormat);
       formatEdited=false;
     };
     load();
@@ -185,6 +187,7 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,r
     const panelCtrl={GridUpdateContext(cb){flush();cb();load();}};
     if (asyncSample) {
       panelCtrl.TestDisplayFormat=async m=>{
+        testedMasks.push(m);
         await Promise.resolve();
         if (values.edtSampleSource==='throw') throw Error('sample rejected');
         if (values.edtSampleSource==='empty') {
@@ -306,7 +309,7 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,r
       }
       return result;
     }});
-  return {runtime,clicks,applies:()=>applies,cancels:()=>cancels,staged:()=>staged,deleted:()=>deleted,
+  return {runtime,clicks,testedMasks,applies:()=>applies,cancels:()=>cancels,staged:()=>staged,deleted:()=>deleted,
     modals:()=>document.querySelectorAll('.x-window').length,
     openTable({foreign=false,masked=false}={}) {
       // Another Dock tool can open this card without setting prepare.tableTarget.
@@ -982,4 +985,83 @@ test('supports apply:false dry-run preview with verified Cancel for columns and 
   for (const columns of [{pin:['ID']},{unpin:['ID']},{unpin_all:true},{header_word_wrap:true},{show_row_number:true}]) {
     assert.throws(()=>op.prepare({...identity,action:'columns',apply:false,columns},ctx),/TABLE_LAYOUT_INVALID/);
   }
+});
+
+test('fails closed when sample_value is requested without TestDisplayFormat',async()=>{
+  const f=tableFixture({asyncSample:false});
+  for (const apply of [true,false]) {
+    const result=await f.run({action:'format',apply,format:{columns:[{column:'Amount',sample_value:'1234,567'}]}});
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.error?.code,'TABLE_FORMAT_INVALID');
+    assert.equal(result.effect_possible,false);
+  }
+  assert.equal(f.applies(),0);
+  assert.equal(f.modals(),0);
+});
+
+test('sample-only preview uses record DisplayFormat and ignores inactive edtFormatStr',async()=>{
+  const f=tableFixture({asyncSample:true,staleFormatStr:'#,##0.00'});
+  const unsaved=await f.run({action:'format',apply:false,format:{columns:[{column:'Amount',sample_value:'1234,567'}]}});
+  assert.equal(unsaved.status,'SUCCEEDED',JSON.stringify(unsaved));
+  assert.deepEqual(f.testedMasks,['']);
+  const unsavedCol=unsaved.output.columns.find(col=>col.name==='Amount');
+  assert.equal(unsavedCol.sample_value,'1234,567');
+  assert.equal(unsavedCol.sample_result,'1234,567');
+  assert.equal(unsavedCol.display_format,null);
+
+  const saved=await f.run({action:'format',format:{columns:[{column:'Amount',custom_mask:'#,##0'}]}});
+  assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved));
+  const afterSaved=await f.run({action:'format',apply:false,format:{columns:[{column:'Amount',sample_value:'1234,567'}]}});
+  assert.equal(afterSaved.status,'SUCCEEDED',JSON.stringify(afterSaved));
+  assert.equal(f.testedMasks.at(-1),'#,##0');
+  assert.equal(afterSaved.output.columns.find(col=>col.name==='Amount').sample_result,'1234,567@#,##0');
+
+  const invalidLeftover=tableFixture({asyncSample:true,staleFormatStr:'0;0;0;0;0'});
+  const leftoverRes=await invalidLeftover.run({action:'format',apply:false,
+    format:{columns:[{column:'Amount',sample_value:'1234,567'}]}});
+  assert.equal(leftoverRes.status,'SUCCEEDED',JSON.stringify(leftoverRes));
+  assert.deepEqual(invalidLeftover.testedMasks,['']);
+  assert.equal(leftoverRes.output.columns.find(col=>col.name==='Amount').sample_result,'1234,567');
+});
+
+test('retains requested sample columns when wide tables truncate and validates them unconditionally',async()=>{
+  const f=tableFixture({asyncSample:true,columnCount:200});
+  const req={action:'format',apply:false,
+    format:{columns:[{column:'Column_194',custom_mask:'#,##0',sample_value:'1234,567'}]}};
+  const preview=await f.run(req);
+  assert.equal(preview.status,'SUCCEEDED',JSON.stringify(preview));
+  assert.equal(preview.output.applied,false);
+  assert.equal(preview.effect_possible,false);
+  assert.equal(preview.output.columns_total,200);
+  assert.equal(preview.output.columns_truncated,true);
+  assert.ok(preview.output.columns.length<200);
+  const col194=preview.output.columns.find(col=>col.name==='Column_194');
+  assert.ok(col194,'Column_194 sample must survive truncation');
+  assert.equal(col194.order_index,194);
+  assert.equal(col194.sample_value,'1234,567');
+  assert.equal(col194.sample_result,'1234,567@#,##0');
+  assert.equal(col194.display_format,'#,##0');
+  const names=preview.output.columns.map(col=>col.name);
+  assert.equal(new Set(names).size,names.length);
+  for (let i=1;i<preview.output.columns.length;i++) {
+    assert.ok(preview.output.columns[i-1].order_index<preview.output.columns[i].order_index);
+  }
+
+  const applied=await f.run({action:'format',apply:true,
+    format:{columns:[{column:'Column_194',custom_mask:'#,##0',sample_value:'1234,567'}]}});
+  assert.equal(applied.status,'SUCCEEDED',JSON.stringify(applied));
+  assert.equal(applied.output.applied,true);
+  assert.equal(applied.output.columns_truncated,true);
+  const appliedCol=applied.output.columns.find(col=>col.name==='Column_194');
+  assert.ok(appliedCol,'Column_194 sample must survive truncation after apply');
+  assert.equal(appliedCol.display_format,'#,##0');
+  assert.equal(appliedCol.sample_value,'1234,567');
+  assert.equal(appliedCol.sample_result,'1234,567@#,##0');
+
+  const op=operation();
+  const prepared=op.prepare({...identity,operation_id:'dropped-sample-check',...req},
+    createStudioFixture().workspaceContext);
+  const dropped=structuredClone(preview);
+  dropped.output.columns=dropped.output.columns.filter(col=>col.name!=='Column_194');
+  assert.throws(()=>op.validateReceipt(prepared,dropped),/TABLE_LAYOUT_UNCONFIRMED/);
 });

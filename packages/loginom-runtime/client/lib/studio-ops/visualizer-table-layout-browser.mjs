@@ -412,17 +412,27 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
       const json=JSON.stringify(value);
       return bytes(json)+bytes(JSON.stringify({result:json}));
     };
+    const requiredSamples=new Set((q.action==='format'?q.format.columns??[]:[])
+      .filter(patch=>patch.sample_value!==undefined).map(patch=>patch.column));
     if (size(answer)>task.budget && output.columns?.length) {
       const rows=output.columns;
+      const other=rows.filter(row=>!requiredSamples.has(row.name));
+      const pick=count=>{
+        const kept=new Set(other.slice(0,count).map(row=>row.name));
+        return rows.filter(row=>requiredSamples.has(row.name) || kept.has(row.name));
+      };
       output.columns_truncated=true;
-      let low=0, high=rows.length-1;
+      output.columns=pick(0);
+      if (requiredSamples.size && (!other.length || size(outcome('SUCCEEDED',output))>task.budget))
+        throw Error(task.uncertain);
+      let low=0, high=other.length-1;
       while (low<high) {
         const middle=Math.ceil((low+high)/2);
-        output.columns=rows.slice(0,middle);
+        output.columns=pick(middle);
         if (size(outcome('SUCCEEDED',output))<=task.budget) low=middle;
         else high=middle-1;
       }
-      output.columns=rows.slice(0,low);
+      output.columns=pick(low);
       answer=outcome('SUCCEEDED',output);
     }
     await step('remember',answer);

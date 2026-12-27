@@ -272,7 +272,7 @@ export const visualizerTableLayoutOp={
       if ((q.action==='columns' || q.action==='format')
         && (r.applied!==(q.apply!==false) || q.apply===false && receipt.effect_possible))
         throw Error(uncertain);
-      if (q.action==='format' && !r.columns_truncated && q.format.columns?.some(patch=>
+      if (q.action==='format' && q.format.columns?.some(patch=>
         patch.sample_value!==undefined && !r.columns.some(col=>col.name===patch.column
           && typeof col.sample_value==='string' && col.sample_value.length>0
           && typeof col.sample_result==='string' && col.sample_result.length>0)))

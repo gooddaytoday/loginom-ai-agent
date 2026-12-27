@@ -147,21 +147,21 @@ export async function previewFormatSample({cmp,panel,record,set},patch,editResul
   const resultField=cmp('edtSampleResult');
   const formatStr=cmp('edtFormatStr');
   if (patch.sample_value!==undefined) {
-    if (!source) throw Error('TABLE_FORMAT_INVALID');
+    if (!source || typeof panel?.TestDisplayFormat!=='function') throw Error('TABLE_FORMAT_INVALID');
     const rawValue=String(patch.sample_value);
     const textValue=typeof patch.sample_value==='number' && globalThis.Ext?.util?.Format?.decimalSeparator===','
       ?rawValue.replace('.',','):rawValue;
     set(source,textValue);
     if (source.isValid?.()===false) throw Error('TABLE_FORMAT_INVALID');
   }
-  const effectiveMask=editResult.mask??formatStr?.getValue?.()??record.data.DisplayFormat??'';
+  const effectiveMask=editResult.mask!==undefined?editResult.mask:(record.data.DisplayFormat || '');
   if (typeof panel?.TestDisplayFormat==='function') {
     try { await panel.TestDisplayFormat(effectiveMask); }
     catch { throw Error('TABLE_FORMAT_INVALID'); }
   }
   const sampleResult=resultField?.getValue?.();
   if (patch.sample_value!==undefined) {
-    if (source.isValid?.()===false || formatStr?.isValid?.()===false
+    if (source.isValid?.()===false || (editResult.mask!==undefined && formatStr?.isValid?.()===false)
       || typeof sampleResult!=='string' || !sampleResult.length)
       throw Error('TABLE_FORMAT_INVALID');
     return {sampleValue:String(source.getValue?.()??''),sampleResult};
