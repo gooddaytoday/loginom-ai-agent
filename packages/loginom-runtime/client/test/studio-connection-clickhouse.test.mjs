@@ -41,7 +41,7 @@ const peds = {
 const ped = name => 'ped' + name + ';ValueControl';
 
 function fixture({ status = 0, mode = 'success', policy = false, stuck = false, busyDisabled = false,
-  race = false, empty = false, duplicate = false, stalePath = false } = {}) {
+  race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [] } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller, components } = f;
   const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -133,7 +133,8 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
   };
   const editor = (root, suffix, values, key, options = {}) => {
     const name = queryTid(root) + ';' + suffix;
-    const field = el(root, name, { getValue: () => values[key], readOnly: options.readOnly });
+    const loadedAt = tick + (delayedFields.includes(key) ? 250 : 0);
+    const field = el(root, name, { getValue: () => tick < loadedAt ? null : values[key], readOnly: options.readOnly });
     const input = el(field, name + ';InputEl');
     input.type = options.password ? 'password' : 'text';
     cmp(field).inputEl = { dom: input };
@@ -376,6 +377,45 @@ test('applies ClickHouse settings and reads them back from the same card', async
   assert.equal(emptyTitle.status, 'SUCCEEDED', JSON.stringify(emptyTitle));
 });
 
+const delayedWizardValues = {
+  send_timeout: 120, recv_timeout: 120, connection_timeout: 20, busy_timeout: 0,
+  login_prompt: true, local_timezone: true, system_tables: false, quote_names: true,
+  without_client: false, single_session: false,
+};
+
+for (const action of ['read', 'update', 'create']) {
+  test(`${action} waits for ClickHouse wizard timeouts and flags to load`, async () => {
+    const f = fixture({ delayedFields: Object.keys(delayedWizardValues) });
+    const result = await f.run(action, {
+      ...(action !== 'create' && { label: 'Example CH' }),
+      ...(action !== 'read' && { settings: { connection_string: 'db.example.test:9440:next' } }),
+    });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    for (const [name, value] of Object.entries(delayedWizardValues)) {
+      assert.equal(result.output.settings[name], value, name);
+    }
+  });
+}
+
+test('waits for the SSL flag and certificate mode to load independently', async () => {
+  for (const name of ['use_ssl', 'cert_check_mode']) {
+    const f = fixture({ delayedFields: [name] });
+    const result = await f.run('read');
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.settings.ssl.use_ssl, false);
+    assert.equal(result.output.settings.ssl.cert_check_mode, 'full');
+  }
+});
+
+test('reads an empty lock timeout after the ClickHouse wizard loads (CH-78)', async () => {
+  const f = fixture({ delayedFields: ['connection_timeout'] });
+  f.base.state.lock_timeout = null;
+  const result = await f.run('read');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.settings.connection_timeout, 20);
+  assert.equal(result.output.settings.lock_timeout, null);
+});
+
 test('applies only the explicit server and database and blurs the path for auto-title', async () => {
   const f = fixture();
   const inspect = await f.run('read', { label: 'Example CH', connection_dialog: { action: 'inspect' } });
@@ -396,6 +436,15 @@ test('applies only the explicit server and database and blurs the path for auto-
   assert.equal(update.output.connection_dialog_state.applied_string, update.output.settings.connection_string);
   const direct = await f.run('update', { connection_id: sampleId(1), settings: { connection_string: 'host:9440:db' } });
   assert.equal(direct.output.settings.title, 'host:9440:db');
+});
+
+test('preserves edge spaces in the ClickHouse address and its automatic title', async () => {
+  const f = fixture({ empty: true });
+  const connection_string = ' db.example.test:9440:next ';
+  const result = await f.run('create', { settings: { label_mode: 'auto', connection_string } });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.settings.connection_string, connection_string);
+  assert.equal(result.output.settings.title, result.output.settings.connection_string);
 });
 
 test('replaces both cancelled values when Studio reuses the address dialog', async () => {

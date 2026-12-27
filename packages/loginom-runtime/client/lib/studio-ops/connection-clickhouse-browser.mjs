@@ -94,7 +94,7 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
   const autoTitle = () => wait(async () => {
     const settings = await send('snapshot');
     return settings && (settings.label_mode !== 'auto' ||
-      settings.title === (settings.connection_string.trim() || 'ClickHouse')) && settings;
+      settings.title === (settings.connection_string.trim() ? settings.connection_string : 'ClickHouse')) && settings;
   });
 
   const editPath = async request => {
@@ -378,6 +378,9 @@ export function bindClickHouse(task, runtime, guid, spec) {
   const errorBox = () => ext.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
   const errors = spec.errors.map(([key, pattern]) => [key, new RegExp(pattern, 'i')]);
   const category = message => errors.find(([, pattern]) => pattern.test(message))[0];
+  const timeouts = ['send_timeout', 'recv_timeout', 'connection_timeout', 'busy_timeout'];
+  const flags = ['login_prompt', 'local_timezone', 'system_tables', 'quote_names',
+    'without_client', 'single_session', 'use_ssl'];
   let target, submission;
 
   function checkSession() {
@@ -477,7 +480,15 @@ export function bindClickHouse(task, runtime, guid, spec) {
     };
     const snapshot = names => {
       const entries = names.map(name => [name, state(name)?.value]);
-      return entries.some(([, entry]) => entry === undefined) ? null : Object.fromEntries(entries);
+      const incomplete = entries.some(([name, value]) => {
+        // CH-78 permits a null lock timeout once the other wizard fields have loaded.
+        if (name === 'lock_timeout' && value === null) return false;
+        if (value == null) return true;
+        if (timeouts.includes(name)) return !Number.isInteger(value);
+        if (flags.includes(name)) return typeof value !== 'boolean';
+        return false;
+      });
+      return incomplete ? null : Object.fromEntries(entries);
     };
 
     if (command === 'where') return where;
