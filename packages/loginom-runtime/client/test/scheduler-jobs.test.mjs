@@ -288,12 +288,12 @@ test('can cancel a new task after reading all four editor tabs without applying 
 
 const editorTid = 'MF;ModalWindow_JobEditor';
 
-for (const regression of ['none', 'draft variable changed', 'saved variable changed', 'saved schedule filter changed',
+for (const regression of ['none', 'draft variable changed', 'saved variable changed', 'saved schedule filter changed', 'saved next start cleared',
   'cancel', 'cancel changed next start']) {
   test('scheduled task metadata and cancellation: ' + regression, async () => {
     const path = '/analyst/example.lgp';
     const record = job(ownGuid);
-    const start = '2030-01-03T10:00:00.000Z';
+    const start = '2037-01-19T13:40:00.000Z';
     record.data.NextStartTime = new Date(start);
     const fixture = scheduler([record], {packagePath: path});
     bindRows(fixture)(record);
@@ -310,6 +310,7 @@ for (const regression of ['none', 'draft variable changed', 'saved variable chan
       fields.edtDescription = 'Updated';
       if (regression === 'saved variable changed') variable.Value = 13;
       if (regression === 'saved schedule filter changed') fields.scheduleFilters = ['btnTuesday'];
+      if (regression === 'saved next start cleared') record.data.NextStartTime = null;
       modal.remove();
     }, fields, 'Edit');
     if (regression === 'draft variable changed') {
@@ -322,11 +323,16 @@ for (const regression of ['none', 'draft variable changed', 'saved variable chan
     const result = await run(fixture, command, {jobs: addresses([record]), description: 'Updated'});
     const status = {
       'draft variable changed': 'NOT_APPLIED', 'saved variable changed': 'AMBIGUOUS', 'saved schedule filter changed': 'AMBIGUOUS',
+      'saved next start cleared': 'AMBIGUOUS',
       'cancel changed next start': 'AMBIGUOUS',
     }[regression] ?? 'SUCCEEDED';
     assert.equal(result.status, status, JSON.stringify(result.error));
     assert.equal(editor.applied(), Number(regression === 'none' || regression.startsWith('saved')));
     assert.equal(editorElement(fixture), undefined);
+    if (regression === 'saved next start cleared') {
+      assert.equal(result.error.code, 'SCHEDULER_STATE_UNVERIFIED');
+      assert.match(result.error.message, /next start time/i);
+    }
     if (regression === 'cancel') {
       assert.equal(result.output.items[0].next_start_time, start);
       assert.equal(result.output.properties.main.description, 'Original');

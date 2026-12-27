@@ -531,6 +531,8 @@ async function runSchedulerEditor({task, page, read, wait, succeed, result, addi
       opened = false;
     }
     const after = await wait('closed', 'closed scheduler editor');
+    if (metadataOnly && after.items[0]?.next_start_time !== target.next_start_time)
+      throw Error('The scheduler next start time changed during metadata edit');
     return await succeed({...after, properties: persisted, affected: [updated], ...pickerProof}, true);
   } catch (error) {
     if (!applied && opened) {
