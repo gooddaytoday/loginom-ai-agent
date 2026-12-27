@@ -592,6 +592,80 @@ for(const fault of ['none','moved','cleanup_missing','link_made','owner_seen'])t
   assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(f.operation.targetPhase.refusals?.length??0,0);
  }else{assert.equal(result.status,'AMBIGUOUS');assert.ok(f.operation.targetPhase.pending);}
 });
+// Hunt run 08a, 2026-12-27: in a big scheme the press on the source port did not start the native drag. The link was not drawn,
+// the scheme stayed as it was, and still the step was unknown for good and every release was refused.
+const releasedDrag=effect=>({...lostDragOwner(effect),output:{},trace:[{event:'port_drag_attempt'},{event:'mouse_released'},{event:'action_failed'}],
+ error:{code:'CAPABILITY_ERROR',message:'page.evaluate: Error: Link validation drag owner changed: graph_mouse_down,connection_first; observed={"graph_mouse_down":false,"connection_first":false,"source_cell":true,"delegation_mouse_down":true,"graph_mouse_down_value":false,"delegation_mouse_down_value":true}'}});
+function releasedDragFixture(fault){
+ const f=fixture(),mutate=f.adapter.mutate,observe=f.adapter.observe,waits=[];let dragged=0,late,looks=0;
+ f.graph.interaction_ready=true;f.graph.nodes[0].locked=false;
+ f.adapter.wait=async ms=>{waits.push(ms);};
+ f.adapter.observe=async(...args)=>{
+  if(dragged===1&&late&&++looks===2){const edge=late;late=undefined;await mutate(edge);}
+  const g=await observe(...args);
+  if(fault==='never_ready'&&dragged===1)g.interaction_ready=false;
+  if(fault==='incomplete'&&dragged===1)g.complete=false;
+  return g;
+ };
+ f.adapter.mutate=async effect=>{
+  if(effect.kind!=='connect'||dragged++){const done=await mutate(effect);for(const n of f.graph.nodes)n.locked=false;return done;}
+  const receipt=releasedDrag(effect);
+  if(fault==='drawn')await mutate(effect);
+  if(fault==='drawn_late')late=effect;
+  if(fault==='moved')f.graph.nodes[0].position={x:f.graph.nodes[0].position.x+40,y:f.graph.nodes[0].position.y};
+  if(fault==='foreign_link')f.graph.links.push({source:'source',output:1,target:effect.parameters.edge.target,input:0});
+  if(fault==='not_released')receipt.trace=[{event:'port_drag_attempt'}];
+  if(fault==='cleanup_missing')receipt.cleanup_complete=false;
+  f.receipt=receipt;return receipt;
+ };
+ return {...f,waits,dragged:()=>dragged,get receipt(){return f.receipt;}};
+}
+for(const fault of ['absent','drawn','drawn_late','moved','foreign_link','never_ready','incomplete','not_released','cleanup_missing'])
+test('a finished link drag is judged by the scheme itself: '+fault,async()=>{
+ const f=releasedDragFixture(fault),result=await f.run();
+ if(['absent','drawn','drawn_late'].includes(fault)){
+  assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(f.calls.filter(k=>k==='create').length,1);
+  assert.equal(f.graph.links.length,3);assert.equal(new Set(f.graph.links.map(e=>JSON.stringify(e))).size,3);
+  assert.equal(f.operation.targetPhase.refusals?.length??0,fault==='absent'?1:0);
+  assert.equal(f.waits.length>=2,fault==='absent',JSON.stringify(f.waits));
+ }else{assert.equal(result.status,'AMBIGUOUS');assert.ok(f.operation.targetPhase.pending);}
+});
+for(const fault of ['absent','drawn','foreign_link'])test('a release settles a stopped link drag by the scheme and names the absent link: '+fault,async()=>{
+ const f=releasedDragFixture(fault==='absent'?'never_ready':fault);
+ if(fault==='drawn'){const mutate=f.adapter.mutate;f.adapter.mutate=async effect=>{const r=await mutate(effect);if(effect.kind==='connect')throw Error('lost reply');return r;};}
+ await f.run();
+ const pending=f.operation.targetPhase.pending;assert.equal(pending.kind,'connect');
+ const {operation}=f,id=operation.targetPhase.targetId;
+ f.adapter.reconcile=async()=>({completed:true,verified:true,cleanup_complete:true,receipt:f.receipt});
+ f.adapter.observe=async()=>structuredClone(f.graph);
+ f.adapter.verifyWorkflow=async()=>({verified:true,status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow});
+ operation.nodeApply={request:request(),phases:[],pending:{phase:'target'}};
+ const release=()=>releaseNodeTarget({operation,adapter:f.adapter,record:async e=>e,deadline:Date.now()+10000});
+ if(fault==='foreign_link'){await assert.rejects(release(),/remains unresolved/);return;}
+ const proof=await release();
+ assert.equal(proof.verified,true);assert.equal(proof.node.node_id,id);assert.equal(operation.targetPhase.pending,null);
+ // The other two inputs of the request were not reached yet and are named as well.
+ const {edge}=pending.parameters,named=proof.warnings.some(w=>w.includes('no link from output '+edge.output+' of «Source» ('+edge.source+') to input '+edge.input+' of this node'));
+ assert.equal(named,fault==='absent',JSON.stringify(proof.warnings));assert.equal(proof.warnings.length,fault==='absent'?3:2);
+});
+test('a release names an absent variable link and never one that is drawn or runs through an encoder',async()=>{
+ const release=async({drawn=[],rest})=>{
+  const f=fixture(),type=rest?'integration.rest_request':'transform.union_data';f.graph.interaction_ready=true;f.graph.nodes.push({ref:ref('target'),type,label:'Target',inputs:[0,1],outputs:[0]});
+  for(const n of f.graph.nodes)n.locked=false;
+  f.graph.links.push({source:'source',output:0,target:'target',input:0});
+  f.graph.variable_links=drawn.map(kind=>({source:'source',output:4,target:'target',input:0,kind}));
+  f.adapter.observe=async()=>structuredClone(f.graph);
+  f.adapter.verifyWorkflow=async()=>({verified:true,status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow});
+  const r={...request(),target:{kind:'existing',type,ref:ref('target')},inputs:[{source:ref('source'),output:0,input:rest?1:0}],
+   variable_inputs:['variables','control'].map(kind=>({source:ref('source'),output:4,input:0,kind}))};
+  const operation={...f.operation,targetPhase:{targetId:'target',receipts:[],last_graph:structuredClone(f.graph)},nodeApply:{request:r,phases:[],pending:{phase:'target'}}};
+  return (await releaseNodeTarget({operation,adapter:f.adapter,record:async e=>e,deadline:Date.now()+10000})).warnings;
+ };
+ assert.deepEqual(await release({drawn:['variables','control']}),[]);
+ const missing=await release({drawn:['variables']});
+ assert.equal(missing.length,1,JSON.stringify(missing));assert.match(missing[0],/no link from output 4 of «Source» \(source\) to control input 0 of this node/);
+ assert.deepEqual(await release({drawn:['variables','control'],rest:true}),[]);
+});
 // D74 (the owner's «Факт по дням» step): a new node drawn over the input port of the next one. The held link found no
 // native target, was released over none and changed nothing, yet it stayed unresolved and closed the chat for writes.
 const offTarget=(effect,native_target=false)=>({action_key:'link.create',operation_id:effect.id,status:'AMBIGUOUS',phase:'applying',effect_possible:true,cleanup_complete:true,
@@ -626,7 +700,7 @@ test('D74 a target that stays covered gets its previous link back and stays reso
  assert.ok(f.graph.links.some(e=>e.source==='source'&&e.target==='target'));
 });
 for(const fault of ['none','moved','cleanup_missing','link_made','other_port','old_receipt'])test('D74 an off-target release is settled only by an unchanged graph: '+fault,async()=>{
- const {f,r}=coveredInput(),mutate=f.adapter.mutate;
+ const {f,r}=coveredInput(),mutate=f.adapter.mutate,waits=[];f.adapter.wait=async ms=>{waits.push(ms);};
  f.adapter.mutate=async effect=>{
   if(effect.kind!=='connect')return mutate(effect);
   if(fault==='moved')f.graph.nodes[2].position={x:8,y:8};
@@ -637,7 +711,9 @@ for(const fault of ['none','moved','cleanup_missing','link_made','other_port','o
   return receipt;
  };
  const result=await f.run(r);
- if(fault==='none')assert.equal(result.pending,null,'nothing is left to reconcile');
+ if(fault==='none'){assert.equal(result.pending,null,'nothing is left to reconcile');assert.deepEqual(waits,[]);}
+ // Without the capability's own report the scheme has to stay unchanged through several looks.
+ else if(['other_port','old_receipt'].includes(fault)){assert.equal(result.pending,null);assert.ok(waits.length>=2);}
  else if(fault!=='link_made'){assert.equal(result.status,'AMBIGUOUS');assert.notEqual(result.pending,null,'an unproved release stays pending');}
 });
 test('D74 a new node goes to the place the layout chose, also when the request named a covered one',async()=>{

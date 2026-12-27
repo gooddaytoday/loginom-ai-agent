@@ -86,6 +86,23 @@ const unansweredPress=(effect,receipt)=>!!submodelPress[effect?.kind]&&receipt?.
 const unchangedAttempt=(effect,receipt,before,after)=>unchangedLinkAttempt(effect,receipt,before,after)
   ??(unansweredPress(effect,receipt)&&after?.complete===true&&after.interaction_ready===true&&before&&sameDomainGraph(before,after)
     ?{...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'}:null);
+// Any other finished link drag is judged by the scheme itself. Loginom may draw a link a moment after the mouse is released,
+// so a missing one counts only when several looks in a row find the ready scheme exactly as it was.
+const finishedLinkDrag=(effect,receipt)=>effect.kind==='connect'&&receipt?.status==='AMBIGUOUS'&&receipt.action_key==='link.create'
+ &&receipt.operation_id===effect.id&&receipt.phase==='applying'&&receipt.cleanup_complete===true
+ &&!receipt.output?.added_links?.length&&!receipt.output?.added_ports?.length
+ &&!!receipt.trace?.some(e=>e.event==='mouse_released');
+async function settleAttempt(effect,receipt,graph,adapter,look){
+ let refused=unchangedAttempt(effect,receipt,effect.before,graph);
+ if(refused||!finishedLinkDrag(effect,receipt))return {refused,graph};
+ const wait=adapter.wait??(ms=>new Promise(resolve=>setTimeout(resolve,ms)));
+ for(let looks=0,unchanged=0;looks<8&&sameDomainGraph(effect.before,graph);looks++){
+  unchanged=graph.complete===true&&graph.interaction_ready===true?unchanged+1:0;
+  if(unchanged===3){refused={...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'};break;}
+  await wait(700);graph=await look();
+ }
+ return {refused,graph};
+}
 const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed===true&&recovery.cleanup_complete===true
  &&receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
  &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&['connect',...Object.keys(submodelPress)].includes(effect.kind))
@@ -462,9 +479,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       let receipt;
       try { receipt = normalizeGraphRefusal(effect,await adapter.mutate(effect, operation.deadline, signal)); }
       catch (error) { await commit(); throw error; }
-      if(releasedWithoutLink(effect,receipt)||unansweredPress(effect,receipt)){
+      if(releasedWithoutLink(effect,receipt)||unansweredPress(effect,receipt)||finishedLinkDrag(effect,receipt)){
         state.pending.receipt=structuredClone(receipt);await commit();
-        receipt=unchangedAttempt(effect,receipt,before,await observe())??receipt;
+        receipt=(await settleAttempt(effect,receipt,await observe(),adapter,()=>{budget();return observe();})).refused??receipt;
       }
       if (receipt?.status === 'NOT_APPLIED' && receipt.effect_possible === false && receipt.cleanup_complete === true) {
         // Confirm the same live graph before accepting a pre-dispatch refusal.
@@ -540,7 +557,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       if(recovery?.completed===true&&recovery.cleanup_complete===true
         &&(await settleMoveMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,adapter,record})
           ||await settleGroupMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,record})))return structuredClone(state.result);
-      const refused=unchangedAttempt(state.pending,recovery?.receipt,state.pending.before,graph)??normalizeGraphRefusal(state.pending,recovery?.receipt);
+      const settled=await settleAttempt(state.pending,recovery?.receipt,graph,adapter,()=>{budget();return observe();});
+      graph=settled.graph;
+      const refused=settled.refused??normalizeGraphRefusal(state.pending,recovery?.receipt);
       if(settledGraphRefusal(state.pending,recovery,refused,graph)){
         await save('node_target_refusal_observed',{refusal:{effect:state.pending,receipt:structuredClone(refused),after_graph:graph}});
         (state.refusals??=[]).push({id:state.pending.id,kind:state.pending.kind,receipt:structuredClone(refused)});
@@ -972,7 +991,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   signal?.throwIfAborted();
   // No target gesture was prepared. Release must verify the interrupted preflight.
   if(state.last_graph&&!state.baseline)return {status:'AMBIGUOUS',phase:'target_incomplete',cleanup_complete:false,pending:null};
-  const graph=await adapter.observe(request,deadline,signal);
+  let graph=await adapter.observe(request,deadline,signal);
   signal?.throwIfAborted();
   if(checkedGraph&&!sameObservedNodeGraph(checkedGraph,graph))throw Error('Graph changed since step state observation');
   if(state.pending){
@@ -983,7 +1002,9 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
         ||await settleGroupMismatch({operation,state,effect,receipt:recovery.receipt,graph,record}))){
       operation.targetPhase=state;return structuredClone(state.result);
     }
-    const refused=unchangedAttempt(effect,recovery.receipt,effect.before,graph)??normalizeGraphRefusal(effect,recovery.receipt);
+    const settled=await settleAttempt(effect,recovery.receipt,graph,adapter,()=>{signal?.throwIfAborted();return adapter.observe(request,deadline,signal);});
+    graph=settled.graph;
+    const refused=settled.refused??normalizeGraphRefusal(effect,recovery.receipt);
     if(settledGraphRefusal(effect,recovery,refused,graph)){
       (state.refusals??=[]).push({id:effect.id,kind:effect.kind,receipt:structuredClone(refused)});
       state.pending=null;state.last_graph=structuredClone(graph);state.effect_possible=state.receipts.length>0;
@@ -1099,8 +1120,13 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   const second=await adapter.observe(value,deadline,signal);
   check();
   if(!quiet(second)||!same(first,second))throw preflightBlocker('Graph changed during pre-target release');
+  // The data input of a REST request may run through an encoder node, so its requested link says nothing here.
+  const requested=[...request.target.type==='integration.rest_request'?[]:request.inputs??[],...request.variable_inputs??[]];
+  const linked=i=>(i.kind?second.variable_links??[]:second.links).some(e=>edgeKey(e)===edgeKey({source:i.source.node_id,output:i.output,target:id,input:i.input,kind:i.kind}));
+  const absent=matches.length&&target?requested.filter(i=>!linked(i))
+    .map(i=>'The scheme has no link from output '+i.output+' of «'+(second.nodes.find(n=>n.ref.node_id===i.source.node_id)?.label??'')+'» ('+i.source.node_id+') to '+(i.kind?i.kind+' ':'')+'input '+i.input+' of this node.'):[];
   return {verified:true,cleanup_complete:true,node:matches[0]?.ref??null,graph:second,...(childCleanup?{child_cleanup:childCleanup}:{}),
-    target_state:id?'found':'not_created',warnings:operation.preTargetWarnings??[],cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}};
+    target_state:id?'found':'not_created',warnings:[...operation.preTargetWarnings??[],...absent],cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}};
 }
 
 // Activation uses its own browser ledger, not operation.lastReceipt. A visible
