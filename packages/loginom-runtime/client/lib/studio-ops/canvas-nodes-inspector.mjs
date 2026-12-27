@@ -121,7 +121,7 @@ export function inspectorRecords({tree, stub, element, owner}, node) {
   if (store.updating > 0 || store.isUpdating?.() === true) return null;
   const root = tree.getRootNode?.() ?? store.getRoot?.();
   const records = store.getRange?.();
-  if (!root || typeof node.FLabel?.FRawValue !== 'string' || root.data?.text !== node.FLabel.FRawValue ||
+  if (!root || typeof node.FLabel?.FRawValue !== 'string' || root.data?.DisplayValue !== node.FLabel.FRawValue ||
     !Array.isArray(records) || !records.includes(root) || records.length !== store.getCount?.()) return null;
   return {root, records};
 }
