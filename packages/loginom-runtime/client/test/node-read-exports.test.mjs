@@ -63,7 +63,7 @@ test("a node whose work the scheme does not show is looked at from the inside", 
  * node to node in one scenario, `order` are its execution-order links. Loginom 7.4.2 throws when it is asked about an
  * interface its server does not know, whatever the node (measured 25.12.2026).
  */
-function openPackage(scenario, { documentId = "document" } = {}) {
+function openPackage(scenario, { documentId = "document", workflowId = "document-1", files = false } = {}) {
   const session = {}, list = (items) => ({ get_Count: async () => items.length, getItem: async (index) => items[index] });
   const known = ["IBGClassVendorInfo", "IBGModelGenericComponentEngine", "IBGLoopComponent", "IBGReferenceNodeComponentEngine", "IBGExecNodeComponent", "IBGExportTextFile"];
   const refused = ["IBGExportTableau", "IBGExecCmdEngine"];
@@ -96,11 +96,12 @@ function openPackage(scenario, { documentId = "document" } = {}) {
   class PackageTreeNode {}
   const unit = { get_WorkFlow: async () => flow(scenario) };
   const pack = Object.assign(new PackageTreeNode(), { Package: { $S: session, get_ModelUnits: async () => list([{ get_ModelUnit: async () => unit }]) } });
-  const card = { Controller: { Node: { data: { node: { ParentNode: pack } } } } };
+  const card = { Controller: { Node: { data: { node: files ? undefined : { ParentNode: pack } } } } };
+  const receipts = new Map([["prepared", { phase: "verified", workflowId: "document-1", tab: { isConnected: true }, packageNode: pack }]]);
   const form = { Items: { Workspace: { getActiveTab: () => card } }, FMapTree: { FServerConnection: { Connected: true, Session: {} } } };
-  const read = vm.runInNewContext("(" + readPackageGraph.toString() + ")", { setTimeout, clearTimeout, __loginomDockPreparationV1: { id: "document" },
+  const read = vm.runInNewContext("(" + readPackageGraph.toString() + ")", { setTimeout, clearTimeout, __loginomDockPreparationV1: { id: "document", receipts },
     bg: { ...Object.fromEntries([...known, ...refused].map((name) => [name, name])), app: { PackageTreeNode, Application: { FInstance: { FMainForm: form } } } } });
-  return read({ documentId, budgetMs: 2000 }).then((value) => JSON.parse(JSON.stringify(value)));
+  return read({ documentId, workflowId, budgetMs: 2000 }).then((value) => JSON.parse(JSON.stringify(value)));
 }
 
 const input = { guid: "in", kind: "ModelInput" }, output = { guid: "out", kind: "ModelOutput" };
@@ -207,4 +208,12 @@ test("a package that cannot be read whole gives no list rather than a shorter on
   assert.match((await openPackage({ nodes: [{ guid: "sub", kind: "ModelGeneric", broken: true }] })).failed, /submodel unavailable/);
   assert.match((await openPackage({ nodes: [{ guid: "csv", kind: "ExportTextFile" }], links: [["gone", "csv"]] })).failed, /link/);
   assert.match((await openPackage({ nodes: [{ guid: "csv", kind: "ExportTextFile" }] }, { documentId: "another" })).failed, /lost its owner/);
+});
+
+// Hunt 02b, 27.12.2026: the switch to the full Excel file comes right after its upload, which leaves Files in front. The
+// scheme cannot be looked at there, the package read lost its owner, and every repeat got «still redrawing the scheme».
+test("the prepared package is read while the Files tab stands in front of it", async () => {
+  const scenario = { nodes: [{ guid: "csv", kind: "ExportTextFile" }, { guid: "import", kind: "ImportExcel" }], links: [], order: [["csv", "import"]] };
+  assert.deepEqual(await openPackage(scenario, { files: true }), await openPackage(scenario));
+  assert.match((await openPackage(scenario, { files: true, workflowId: "document-2" })).failed, /lost its owner/);
 });

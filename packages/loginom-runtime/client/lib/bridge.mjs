@@ -747,7 +747,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       catch (error) { await refuse(error.message, { starts, nodes: drawn.map(({ type }) => type) }); }
       let found;
       if (plan.hidden.length) {
-        const started = Date.now(), inside = await readOpenPackageGraph(read.document_id, deadline - started - 1000, bounded);
+        const started = Date.now(), inside = await readOpenPackageGraph(read, deadline - started - 1000, bounded);
         signal?.throwIfAborted();
         found = inside.failed ? undefined : inside;
         await recordExecution({ phase: 'export_plan_looked_inside', starts, hidden: plan.hidden.map(({ guid, type }) => ({ guid, type })),
@@ -776,9 +776,9 @@ export async function createBridge(config, session, { browserTransport: managedB
       if (plan?.key === planKey(chain, approved) && Date.now() - plan.at < 5000) return;
       if ((await plannedExports(chain, signal, approved)).length) throw Error('LOGINOM_EXPORT_PLAN_CHANGED');
     }
-    async function readOpenPackageGraph(documentId, budgetMs, signal) {
+    async function readOpenPackageGraph({ document_id, workflow_ref }, budgetMs, signal) {
       const code = `async page=>({status:'SUCCEEDED',phase:'observed',action_key:'workspace.package_graph',action_revision:'1',effect_possible:false,error:null,trace:[],
-        output:{found:await page.evaluate(${readPackageGraph.toString()},${JSON.stringify({ documentId, budgetMs })})}})`;
+        output:{found:await page.evaluate(${readPackageGraph.toString()},${JSON.stringify({ documentId: document_id, workflowId: workflow_ref.workflow_id, budgetMs })})}})`;
       const reply = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: { code } }, undefined, { timeout: 15000, signal })
         .then(value => parseCapabilityResult(value, { redactor }).output).catch(error => ({ found: { failed: String(error?.message ?? error).slice(0, 200) } }));
       return reply?.found ?? { failed: 'No reply' };
