@@ -424,7 +424,29 @@ function nativeMovePositionMatches(actual,original,requested,{before,after}) {
 
 // Fixed UI gestures used only through the enclosing graph phase. The complete
 // pre-effect graph must still match immediately before the gesture.
-export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph=samePlacementGraph, overflow, gap, addOnlyWindow, matchesNativeMove=nativeMovePositionMatches) {
+// A visible point of one link: its middle and four more places first, then the whole curve from the target end, where no other
+// link enters the port, with both edges of its clickable stroke. A point counts only when the page itself puts this link on top.
+export function ownedLinkPoint(e){
+  const covers=new Set(),own=q=>{
+    const top=document.elementFromPoint(q.x,q.y);if(top&&(top===e||e.contains(top)))return true;
+    const name=top?.closest?.('[data-tid]')?.getAttribute('data-tid')?.split(';Graph;')[1]?.split(';')[0];
+    if(name)covers.add(name.includes('|')?'link '+name.split('|')[0]+' → '+name.split('|')[2]:name);
+    return false;
+  };
+  for(const path of [e,...e.querySelectorAll('path')].filter(p=>typeof p.getTotalLength==='function')){
+    const matrix=path.getScreenCTM();if(!matrix)continue;
+    const length=path.getTotalLength(),at=fraction=>{const p=path.getPointAtLength(length*fraction),q=new DOMPoint(p.x,p.y).matrixTransform(matrix);return {x:q.x,y:q.y};};
+    for(const fraction of [.5,.25,.75,.9,.1]){const q=at(fraction);if(own(q))return q;}
+    const steps=Math.min(400,Math.ceil(length*Math.hypot(matrix.a,matrix.b)/4));
+    for(let i=steps-1;i>0;i--){
+      const q=at(i/steps),next=at((i+1)/steps),far=Math.hypot(next.x-q.x,next.y-q.y)||1;
+      for(const side of [0,3,-3]){const beside={x:q.x-(next.y-q.y)/far*side,y:q.y+(next.x-q.x)/far*side};if(own(beside))return beside;}
+    }
+  }
+  return {covered_by:[...covers].slice(0,4)};
+}
+
+export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph=samePlacementGraph, overflow, gap, addOnlyWindow, matchesNativeMove=nativeMovePositionMatches, linkPoint=ownedLinkPoint) {
   const guardGraph=(expected,observed,message,options)=>{
     if(sameGraph(expected,observed,options))return;
     const error=Error(message);
@@ -758,15 +780,8 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       const linkIdentities=await nativeLinks();
       const link=find(linkTid);
       if(await link.count()!==1)throw new Error('Owned link is not uniquely rendered');
-      const hitTest=()=>link.evaluate(e=>{
-        const paths=[e,...e.querySelectorAll('path')].filter(p=>typeof p.getTotalLength==='function');
-        for(const path of paths){const matrix=path.getScreenCTM();if(!matrix)continue;for(const fraction of [.5,.25,.75,.9,.1]){
-          const p=path.getPointAtLength(path.getTotalLength()*fraction),q=new DOMPoint(p.x,p.y).matrixTransform(matrix),top=document.elementFromPoint(q.x,q.y);
-          if(top&&(top===e||e.contains(top)))return {x:q.x,y:q.y};}}
-        throw new Error('Owned link has no reachable curve point');
-      });
-      let hit=await hitTest().catch(error=>{if(service||!String(error.message).includes('no reachable curve point'))throw error;return null;});
-      if(!hit){
+      let hit=await link.evaluate(linkPoint);
+      if(hit.covered_by&&!service){
         // Another link's navigation may have moved the view: reveal this link,
         // or only its target end when it is wider than the canvas, then retry.
         const canvas=find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram');
@@ -774,8 +789,10 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
           position:before.nodes.find(n=>n.ref.node_id===ids[0]).position,prefix:task.request.workflow_ref.prefix,scrollNode:true,
           remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();guardGraph(before,await read(page,task),'Graph changed during link navigation');}});
         if(!(await navigate([p.edge.source,p.edge.target])).fully_visible)await navigate([p.edge.target]);
-        hit=await hitTest();
+        hit=await link.evaluate(linkPoint);
       }
+      if(hit.covered_by)throw new Error('Owned link has no reachable curve point'+(hit.covered_by.length?': it lies under '+hit.covered_by.map(name=>'«'+name+'»').join(', ')
+        +'. Move one of these nodes aside (dock_node_apply on it with target.position), then repeat this request with a NEW operation_id':''));
       // Selection can fail to appear. Leave time to return its ambiguous receipt
       // before the enclosing transport deadline, without repeating the gesture.
       if(remaining()<=1000)throw new Error('Insufficient deadline for owned link selection');
@@ -1532,7 +1549,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       const options={receipt_namespace:'node-target:'+request.document_id,receipt_id:effect.id,
         operation_id:effect.id,receipt_signature:createHash('sha256').update(JSON.stringify(effect)).digest('hex')};
       // Allow cleanup and receipt delivery after the original create deadline.
-      return await call(withBrowserReceipt(`(${mutateGraph.toString()})(page,${JSON.stringify(t)},${readGraph.toString()},${exportPaletteScroll.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${revealNodePlacement.toString()},${samePlacementGraph.toString()},${nodePlacementOverflow.toString()},${nodePlacementGap.toString()},{bind:${bindAddOnlyDrop.toString()},read:${readAddOnlyDrop.toString()},settle:${settleAddOnlyDrop.toString()}},${nativeMovePositionMatches.toString()})`,options),deadline,effect.kind==='create'?5000:0);
+      return await call(withBrowserReceipt(`(${mutateGraph.toString()})(page,${JSON.stringify(t)},${readGraph.toString()},${exportPaletteScroll.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${revealNodePlacement.toString()},${samePlacementGraph.toString()},${nodePlacementOverflow.toString()},${nodePlacementGap.toString()},{bind:${bindAddOnlyDrop.toString()},read:${readAddOnlyDrop.toString()},settle:${settleAddOnlyDrop.toString()}},${nativeMovePositionMatches.toString()},${ownedLinkPoint.toString()})`,options),deadline,effect.kind==='create'?5000:0);
       }finally{signal?.removeEventListener('abort',cancel);if(cancellation){await cancellation;await call(`async page=>{page[Symbol.for('loginom-dock.node-target-cancel')]?.delete(${JSON.stringify(effect.id)});return true;}`,Date.now()+3000);}}
     },
     readNodeGroup:(node_id,deadline)=>call(`async page=>(${readNodeGroup.toString()})(page,${JSON.stringify({request,node_id,origin,build,budget:Math.max(1,Math.min(20000,deadline-Date.now()))})})`,deadline),

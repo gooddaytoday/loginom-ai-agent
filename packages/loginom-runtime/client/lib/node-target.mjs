@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {journalCopy} from './execution-journal.mjs';
+import {plainPageError} from './page-error.mjs';
 import { NODE_ADD_ONLY_MODE, NODE_TYPES, validateNodeTargetRequest } from './node-contracts.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
@@ -485,7 +486,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // A refused deletion or collapse is reported, never re-dispatched under a new receipt.
         // Unreachable ports repeat the same navigation result; do not retry.
         if(refresh<2&&!['delete_node',...Object.keys(submodelPress)].includes(kind)&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
-        throw Object.assign(new Error('Graph gesture refused before effect: '+((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition')),
+        throw Object.assign(new Error('Graph gesture refused before effect: '+plainPageError((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition')),
           releasedOffTarget(effect,receipt)?{graph_refusal:'link_target_covered'}:{},
           receipt.placement_refusal?.suggested_position?{suggested_position:structuredClone(receipt.placement_refusal.suggested_position)}:{});
       }
@@ -699,6 +700,13 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       }
 let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular_inputs+(NODE_TYPES[request.target.type].tree_inputs??0):node(graph,state.targetId).inputs.length;
       for(const input of request.inputs.map(i=>i.input).filter(i=>i>=capacity).sort((a,b)=>a-b)){
+        if(request.target.type==='control.supernode'){
+          const captions=new Map(graph.nodes.map(n=>[n.ref.node_id,n.label]));
+          throw Error('Target tabular input does not exist: input '+input+'. The inputs of this submodel: '+(node(graph,state.targetId).inputs.map(i=>{
+            const link=graph.links.find(e=>e.target===state.targetId&&e.input===i);
+            return i+(link?' (from «'+String(captions.get(link.source)).slice(0,100)+'», output '+link.output+')':' (not connected)');
+          }).join(', ')||'none')+'. Repeat with one of these numbers and a NEW operation_id');
+        }
         if(!NODE_TYPES[request.target.type].additional_tabular_inputs||input!==capacity)throw new Error('Additional tabular inputs must be contiguous');
         capacity++;
       }

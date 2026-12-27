@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {createNodeTargetBrowserAdapter} from '../lib/node-target-browser.mjs';
+import {createNodeTargetBrowserAdapter,ownedLinkPoint} from '../lib/node-target-browser.mjs';
 import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
 
 function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,contextLost=false,inputPort=0,outputPort=0,bindingsFault=null,selectionChange=null,selectionGuidChanged=false,service=false,selectionMasks=0,maskSelectionChanged=false,miss=null,toolbarHidden=false,box='msgbox',text='Удалить выделенную связь?'}={}) {
@@ -47,7 +47,7 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
         if(selector.includes(';ModelForm;cmpDiagram')){reveals++;return {x:324,y:100,width:950,height:694,viewportWidth:1280,viewportHeight:800,scale:1,
           translate:{x:0,y:0},scroll:{x:0,y:0},node_bounds:{x:400,y:200,width:100,height:100}};}
         if(selector.includes(tid)&&!selector.includes('TargetBend')&&miss&&(++hitTests===1||miss==='always'))
-          throw Error('Owned link has no reachable curve point');
+          return {covered_by:['Отбор','Итог']};
         return {x:100,y:100};
       },
       waitFor:async()=>{},
@@ -104,7 +104,7 @@ test('a link out of view is revealed once, then deleted with one click',async()=
 });
 test('a link that stays unreachable after navigation is refused before any click',async()=>{
   const f=await run({miss:'always'});assert.equal(f.receipt.status,'NOT_APPLIED',f.receipt.error);assert.equal(f.receipt.effect_possible,false);
-  assert.match(f.receipt.error,/no reachable curve point/);assert.ok(f.stats().reveals>0);assert.equal(f.stats().clicked,0);assert.equal(f.stats().deleted,0);
+  assert.match(f.receipt.error,/no reachable curve point.*lies under «Отбор», «Итог».*target\.position.*NEW operation_id/);assert.ok(f.stats().reveals>0);assert.equal(f.stats().clicked,0);assert.equal(f.stats().deleted,0);
 });
 test('D31 native removal resolves the typed service edge rather than tabular port 0',async()=>{
   const f=await run({service:true});assert.equal(f.receipt.status,'SUCCEEDED',f.receipt.error);
@@ -202,4 +202,32 @@ test('D48b numbered msgbox-1 link deletion confirms with its own Yes',async()=>{
 });
 test('D48b a numbered msgbox-1 box with another question is never answered Yes',async()=>{
   const f=await run({box:'msgbox-1',text:'Удалить выделенные связи?'});assert.equal(f.receipt.status,'AMBIGUOUS');assert.equal(f.stats().deleted,0);
+});
+
+// Run 12d: on a dense scheme all five measured points of the old link lay under other drawings, so it could not be replaced.
+function curve(t,covers){
+  const link={getAttribute:()=>'MF;TF-1;Graph;a|Output_Data-0|b|Input_Data-0',contains:()=>false,closest:()=>link,querySelectorAll:()=>[path]};
+  const path={getTotalLength:()=>1000,getPointAtLength:l=>({x:l,y:0}),getScreenCTM:()=>({a:1,b:0})};
+  link.contains=e=>e===path;const asked=[];
+  const saved=[globalThis.document,globalThis.DOMPoint];
+  globalThis.DOMPoint=class {constructor(x,y){this.x=x;this.y=y;}matrixTransform(){return {x:this.x+100,y:this.y+200};}};
+  globalThis.document={elementFromPoint:(x,y)=>{asked.push([x,y]);return covers(x-100,y-200)??path;}};
+  t.after(()=>{[globalThis.document,globalThis.DOMPoint]=saved;});
+  return {point:ownedLinkPoint(link),asked,own:(x,y)=>covers(x-100,y-200)===undefined};
+}
+const drawing=name=>({closest:()=>({getAttribute:()=>'MF;TF-1;Graph;'+name})});
+test('the middle of a free link is still the first choice',t=>{
+  assert.deepEqual(curve(t,()=>undefined).point,{x:600,y:200});
+});
+test('a link is reached through a short free stretch of its curve',t=>{
+  const f=curve(t,x=>x>730&&x<742?undefined:drawing('Итог;Label'));
+  assert.ok(f.own(f.point.x,f.point.y),JSON.stringify(f.point));
+});
+test('a link whose line runs under a neighbour is reached at its own edge, never on the neighbour',t=>{
+  const f=curve(t,(x,y)=>y>2?undefined:drawing('c|Output_Data-0|d|Input_Data-0'));
+  assert.ok(f.own(f.point.x,f.point.y),JSON.stringify(f.point));
+});
+test('a fully covered link names what lies over it instead of a point',t=>{
+  const f=curve(t,x=>drawing(x<500?'Отбор;Label;Label':'Итог'));
+  assert.equal(f.point.x,undefined);assert.deepEqual([...f.point.covered_by].sort(),['Итог','Отбор']);
 });

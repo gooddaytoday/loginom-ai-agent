@@ -941,3 +941,34 @@ for(const fault of ['none','inspect','inspect foreign edit','release','foreign e
   }
  });
 }
+
+// Run 12d: input 3 of a collapsed block was refused by the type table, which knows one input, and the block was taken apart for it.
+function block(inputs=[0,1,2]){
+ const f=fixture();f.graph.nodes.push({ref:ref('block'),type:'control.supernode',label:'Расчёт',position:{x:300,y:8},inputs,outputs:[0],locked:false},
+  {...structuredClone(source),ref:ref('new'),label:'New'});
+ for(const input of inputs.slice(0,2))f.graph.links.push({source:'source',output:0,target:'block',input});
+ const mutate=f.adapter.mutate;f.adapter.mutate=async e=>{if(e.kind==='remove_link'){f.calls.push(e.kind);const p=e.parameters.edge;f.graph.links=f.graph.links.filter(l=>l.target!==p.target||l.input!==p.input);return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};}return mutate(e);};
+ return {...f,graph:f.graph,replace:(input,more={})=>f.run({document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'control.supernode',ref:ref('block')},inputs:[{source:ref('new'),output:0,input,replace_existing:true}],...more})};
+}
+for(const input of [1,2])test('an input of a submodel is replaced or connected by its number: '+input,async()=>{
+ const f=block(),result=await f.replace(input);
+ assert.equal(result.status,'SUCCEEDED',result.error);assert.deepEqual(f.calls,input===1?['remove_link','connect']:['connect']);
+ assert.deepEqual(f.graph.links.find(l=>l.input===input),{source:'new',output:0,target:'block',input});
+ assert.equal(f.graph.links.length,input===1?2:3);
+});
+test('a submodel input that does not exist is refused before any gesture and the existing ones are named',async()=>{
+ const f=block(),result=await f.replace(3);
+ assert.deepEqual([result.status,result.partial_effect,f.calls],['NOT_APPLIED',false,[]]);
+ assert.match(result.error,/Target tabular input does not exist: input 3.*0 \(from «Source», output 0\), 1 \(from «Source», output 0\), 2 \(not connected\)/);
+});
+test('a new submodel and other types keep the inputs of their type, and the refusal names them',()=>{
+ const r=(target,input)=>({document_id:'doc',workflow_ref:workflow,target,inputs:[{source:ref('source'),output:0,input}]});
+ assert.throws(()=>validateNodeTargetRequest(r({kind:'new',type:'control.supernode'},1)),/Target tabular input does not exist: input 1.*has input 0$/);
+ assert.throws(()=>validateNodeTargetRequest(r({kind:'existing',type:'transform.join_data',ref:ref('join')},2)),/Target tabular input does not exist: input 2.*has inputs 0, 1$/);
+});
+test('a refusal of the page reaches the model without the stack of its evaluation',async()=>{
+ const f=block();f.adapter.mutate=async()=>({status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+  error:'locator.evaluate: Error: Owned link has no reachable curve point\n    at eval (eval at evaluate (:367:30), <anonymous>:6:15)\n    at UtilityScript.evaluate (<anonymous>:369:16)\n    at UtilityScript.<anonymous> (<anonymous>:1:44)'});
+ const result=await f.replace(1);
+ assert.equal(result.error,'Graph gesture refused before effect: Owned link has no reachable curve point');
+});
