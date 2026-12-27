@@ -49,7 +49,7 @@ export const userResultSchema = {
     node: { anyOf: [{ type: 'null' }, { type: 'object', required: ['document_id', 'workflow_id', 'node_id'], additionalProperties: false,
       properties: { document_id: { type: 'string' }, workflow_id: { type: 'string' }, node_id: { type: 'string' } } }] },
     configuration: { type: 'object' }, replaced_links:replacedLinksSchema,
-    execution: { type: ['object', 'null'] }, package_saved: { type: 'boolean' }, browser_recovery: { type: 'object' }, output: { type: 'object', properties:{ports:{type:'array',items:{type:'object',allOf:[{if:{anyOf:['exact_table','read_coverage','read_consistency','cell_precision','binding'].map(k=>({required:[k]}))},then:{...nodeOutputPortSchema,required:[...nodeOutputPortSchema.required,'exact_table','read_coverage','read_consistency','cell_precision','binding']}}]}}}, additionalProperties:true },
+    execution: { type: ['object', 'null'] }, package_saved: { type: 'boolean' }, browser_recovery: { type: 'object' }, output: { type: 'object', properties:{branch_activity:{type:'array',items:{type:'object',required:['port','label','executed'],additionalProperties:false,properties:{port:{type:'integer',minimum:0},label:{type:'string'},executed:{type:'boolean'}}}},ports:{type:'array',items:{type:'object',allOf:[{if:{anyOf:['exact_table','read_coverage','read_consistency','cell_precision','binding'].map(k=>({required:[k]}))},then:{...nodeOutputPortSchema,required:[...nodeOutputPortSchema.required,'exact_table','read_coverage','read_consistency','cell_precision','binding']}}]}}}, additionalProperties:true },
     error: { type: ['object', 'null'] }, limitations: { type: 'array', items: { type: 'string' } },
   },
 };
@@ -119,6 +119,9 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
     value.sample_complete = port.sample_complete && value.sample.length === port.sample.length;
     return value;
   });
+  if (Array.isArray(data?.branch_activity)) {
+    output.branch_activity = data.branch_activity.map(branch => pick(branch, ['port', 'label', 'executed']));
+  }
   if (data?.file_artifacts) output.file_artifacts = data.file_artifacts.map(file => pick(file, ['artifact_id', 'destination', 'bytes', 'sha256', 'execution_id', 'verification_id', 'freshness_basis']));
   if (data?.format_restoration) output.format_restoration = pick(data.format_restoration, ['restored', 'table']);
   if (data?.workflow_return) output.workflow_returned = data.workflow_return.verified === true;
