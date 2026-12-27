@@ -153,7 +153,8 @@ class ExternalClient {
       this.f.events.push('saved-state');
       if(this.f.scenario==='state-unavailable')throw Error('Read response lost');
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:this.f.path,
-        modified:this.f.scenario==='dirty-after-save'&&this.f.saves===1,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
+        modified:this.f.savedStateModified??(this.f.scenario==='dirty-after-save'&&this.f.saves===1),
+        observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
     }
     else if(code.includes('async function closeOwnedPackage')){
       if(this.f.refusedNavigation){
@@ -1349,6 +1350,19 @@ test('storage return refusal is only an extra MCP text block',async t=>{
   }finally{await client.close();await bridge.close();}
 });
 
+function assertEarlierSaveAdvice(reply) {
+  const advice=reply.content.filter(c=>c.type==='text'&&c.text.startsWith('{'))
+    .map(c=>JSON.parse(c.text)).find(v=>v.kind==='dock_saved_package_state');
+  assert.ok(advice);
+  assert.equal(advice.save_operation_id,'own-save');
+  assert.equal(advice.package_path,path);
+  assert.equal(advice.modified,true);
+  assert.equal(advice.persisted_content_verified,false);
+  assert.equal('next_step' in advice,false,JSON.stringify(advice));
+  assert.doesNotMatch(JSON.stringify(advice),/replace/);
+  assert.match(advice.instruction,/Leave them untouched unless the user requests a new save/);
+}
+
 const cases=['success','unprepared','no-save','native-blocked','busy','dirty-after-save','state-unavailable'];
 const productCases=['product-success','product-unsettled','product-gate-unsettled','product-native-blocked','product-evidence-directory','product-journal-directory','product-no-save','product-multiple-paths','product-busy','product-native-error','product-native-malformed'];
 for(const mode of ['isolated','product','normal'])for(const scenario of mode==='isolated'?cases:mode==='product'?productCases:[...cases,
@@ -1370,11 +1384,23 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
     if(scenario!=='unprepared'){
       const prep=await client.callTool({name:'dock_prepare',arguments:{}});assert.notEqual(prep.isError,true,JSON.stringify(prep));
       if(!scenario.endsWith('no-save')){
-        const saved=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path},operation_id:'own-save'}});
+        const saveArgs={action_key:'package.save_checkpoint',parameters:{path},operation_id:'own-save'};
+        const saved=await client.callTool({name:'dock_action_run',arguments:saveArgs});
         const values=saved.content.filter(c=>c.type==='text').map(c=>{try{return JSON.parse(c.text);}catch{return {};}});
         assert.equal(values[0].status,'SUCCEEDED');if(!scenario.startsWith('product-'))assert.deepEqual(values[0].output,{package_ref:{path}});
         const advice=values.find(v=>v.kind==='dock_saved_package_state');assert.ok(advice);
         assert.equal(advice.modified,scenario==='state-unavailable'?null:scenario==='dirty-after-save');
+        if(scenario==='success'){
+          assert.equal(advice.next_step,undefined);
+          f.savedStateModified=true;
+          const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'own-save'}});
+          assert.equal(f.saves,1);
+          const repeated=await client.callTool({name:'dock_action_run',arguments:saveArgs});
+          assert.equal(f.saves,1);
+          assertEarlierSaveAdvice(repeated);
+          assertEarlierSaveAdvice(inspected);
+          f.savedStateModified=false;
+        }
         if(scenario==='dirty-after-save'){
           assert.equal(advice.next_step.arguments.action_key,'package.save_checkpoint');assert.equal(advice.next_step.arguments.parameters.path,path);
           const second=await client.callTool({name:advice.next_step.tool,arguments:{...advice.next_step.arguments,operation_id:'own-save-2'}});
@@ -1597,11 +1623,19 @@ for(const scenario of ['generated-id','reconciled-own','reconciled-older','recon
    if(scenario==='reconciled-older')
     await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_as',parameters:{path:secondPath},operation_id:'newer-save'}});
    if(['reconciled-not-admitted','noeffect-retry','validation-retry'].includes(scenario)){
-    if(scenario==='reconciled-not-admitted')f.returnOlderOnce='deferred-save';
+    if(scenario==='reconciled-not-admitted'){
+     f.returnOlderOnce='deferred-save';
+     f.savedStateModified=true;
+    }
     if(scenario==='noeffect-retry')f.refuseOnce='deferred-save';
     if(scenario==='validation-retry')f.throwOnce='deferred-save';
     const args={action_key:'package.save_checkpoint',parameters:{path},operation_id:'deferred-save'};
-    await client.callTool({name:'dock_action_run',arguments:args});
+    const deferred=await client.callTool({name:'dock_action_run',arguments:args});
+    if(scenario==='reconciled-not-admitted'){
+     assert.equal(f.saves,1);
+     assertEarlierSaveAdvice(deferred);
+     f.savedStateModified=false;
+    }
     await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_as',parameters:{path:secondPath},operation_id:'newer-save'}});
     await client.callTool({name:'dock_action_run',arguments:args});
    }

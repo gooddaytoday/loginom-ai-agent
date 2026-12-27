@@ -18,9 +18,23 @@ function fixture(overrides={}){
 for(const modified of [false,true])test('bound saved state remains a read, dirty='+modified,async()=>{
  const f=fixture({modified}),state=await f.run();assert.equal(state.modified,modified);assert.equal(f.calls(),1);
  const response={content:[{type:'text',text:JSON.stringify(state)}]};assert.equal(parseSavedPackageState(response,options).modified,modified);
- const a=savedPackageStateAdvice(state,{status:'SUCCEEDED',action_key:'package.save_as',operation_id:'save',output:{package_ref:{path:options.packagePath}}});
- assert.equal(a.persisted_content_verified,false);assert.equal(!!a.next_step,modified);if(modified){assert.equal(a.next_step.arguments.action_key,'package.save_checkpoint');assert.equal(a.next_step.arguments.parameters.conflict_policy,'replace');}
- if(!modified)assert.match(a.instruction,/report from the verified outcome receipts and exports/);
+ for(const action_key of ['package.save_as','package.save_checkpoint']){
+  const outcome={status:'SUCCEEDED',action_key,operation_id:'save',output:{package_ref:{path:options.packagePath}}};
+  const fresh=savedPackageStateAdvice(state,outcome,true);
+  assert.equal(fresh.persisted_content_verified,false);
+  if(!modified){
+   assert.equal(fresh.next_step,undefined);
+   assert.match(fresh.instruction,/report from the verified outcome receipts and exports/);
+   continue;
+  }
+  assert.equal(fresh.next_step.arguments.action_key,'package.save_checkpoint');
+  assert.equal(fresh.next_step.arguments.parameters.conflict_policy,'replace');
+  for(const advice of [savedPackageStateAdvice(state,outcome,false),savedPackageStateAdvice(state,outcome)]){
+   assert.equal('next_step' in advice,false,JSON.stringify(advice));
+   assert.doesNotMatch(JSON.stringify(advice),/replace/);
+   assert.match(advice.instruction,/Leave them untouched unless the user requests a new save/);
+  }
+ }
 });
 for(const [name,change] of Object.entries({foreign_path:{path:'/mimo/foreign.lgp'},foreign_account:{account:'other'},readonly:{readonly:true},running:{running:true},unknown_modified:{modified:null},path_race:{race:s=>s.path='/other.lgp'},proxy_race:{race:(_,p)=>p.Package={}},connection_race:{race:(_s,_p,_c,m)=>m.FServerConnection.Session={}},inventory_race:{race:(_s,_p,_c,m)=>m.PackageNodes.Count=2}}))test('reject '+name,async()=>{await assert.rejects(fixture(change).run());});
 for(const readonly of [false,true])for(const modified of [false,true])
@@ -46,6 +60,8 @@ test('wrong document/session and malformed paths rejected',async()=>{
 test('malformed replies and unmatched saves never authorize replacement',async()=>{
  const state=await fixture({modified:true}).run();
  for(const changed of [{session_id:'other'},{package_path:'/other.lgp'},{modified:null},{read_only:false},{persisted_content_verified:true}])assert.throws(()=>parseSavedPackageState({content:[{type:'text',text:JSON.stringify({...state,...changed})}]},options));
- assert.throws(()=>savedPackageStateAdvice(state,{status:'AMBIGUOUS',action_key:'package.save_as',output:{package_ref:{path:options.packagePath}}}));
- assert.throws(()=>savedPackageStateAdvice(state,{status:'SUCCEEDED',action_key:'package.save_as',output:{package_ref:{path:'/foreign.lgp'}}}));
+ const outcome={status:'SUCCEEDED',action_key:'package.save_as',output:{package_ref:{path:options.packagePath}}};
+ assert.throws(()=>savedPackageStateAdvice(state,{...outcome,status:'AMBIGUOUS'},true));
+ assert.throws(()=>savedPackageStateAdvice(state,{...outcome,output:{package_ref:{path:'/foreign.lgp'}}},true));
+ assert.throws(()=>savedPackageStateAdvice({...state,modified:null},outcome,true));
 });

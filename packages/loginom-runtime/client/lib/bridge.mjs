@@ -1128,7 +1128,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                   account:prepared?.loginom_account??config.replayLoginUser,packagePath:savedOutcome.output.package_ref.path,
                   loginomUrl:config.loginomUrl,loginomBuild:session.metadata.targetIdentity.loginom_build};
                 const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code:makeSavedPackageStateCode(options)}},undefined,{timeout:15000});
-                const state=parseSavedPackageState(response,options),advice=savedPackageStateAdvice(state,savedOutcome);
+                const state=parseSavedPackageState(response,options);
+                const fresh=newSave&&savedOutcome.operation_id===operationId&&admission===saveAdmission;
+                const advice=savedPackageStateAdvice(state,savedOutcome,fresh);
                 await recordExecution({phase:'saved_package_state_observed',operation_id:savedOutcome.operation_id,state,advice});
                 reply.content.push({type:'text',text:JSON.stringify(advice)});
               }catch{
