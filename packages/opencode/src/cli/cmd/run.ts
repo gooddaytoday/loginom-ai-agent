@@ -502,7 +502,7 @@ export const RunCommand = effectCmd({
           })
         }
         const { preflightAttachmentGroup } = await import("@/product/attachment-resolver")
-        const attachmentError = preflightAttachmentGroup(files)
+        const attachmentError = preflightAttachmentGroup(files, { includeLocalTextFiles: true })
         if (attachmentError) {
           UI.error(attachmentError.message)
           exitCli(1)

@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url"
 import { Effect } from "effect"
 import { createAttachmentReceipt, attachmentReceiptSource } from "@loginom-ai-agent/loginom-host/attachment-receipt"
 import { MessageID, SessionID } from "@/session/schema"
-import { attachmentResolver } from "../../src/product/attachment-resolver"
+import { attachmentResolver, preflightAttachmentGroup } from "../../src/product/attachment-resolver"
 
 const resolver = attachmentResolver
 const owner = { messageID: MessageID.ascending(), sessionID: SessionID.make("ses_attachment") }
@@ -26,6 +26,29 @@ async function attached(name: string, content: string) {
   await writeFile(filepath, content)
   return { filepath, url: new URL(pathToFileURL(filepath).href) }
 }
+
+test("CLI attachment preflight counts local text files and skips ranges and fragments", () => {
+  delete process.env.LOGINOM_AI_AGENT_CLI_ROOT
+  const options = { includeLocalTextFiles: true }
+  const file = (name: string, suffix = "") => ({
+    type: "file" as const,
+    mime: "text/plain",
+    filename: name.split("/").at(-1),
+    url: `file:///work/${name}${suffix}`,
+  })
+
+  const files = Array.from({ length: 9 }, (_, i) => file(`data${i}.txt`))
+  const duplicates = [file("dirA/Data.txt"), file("dirB/data.TXT")]
+  expect(preflightAttachmentGroup(files, options)?.message).toMatch(/9 > 8.*Split the files/)
+  expect(preflightAttachmentGroup(duplicates, options)?.message).toMatch(/same filename.*Rename the duplicate files/)
+  expect(
+    preflightAttachmentGroup([file("notes.txt", "?start=1&end=5"), file("notes.txt", "?start=20&end=25")], options),
+  ).toBeUndefined()
+  expect(preflightAttachmentGroup([file("notes.txt"), file("notes.txt", "#anchor")], options)).toBeUndefined()
+
+  process.env.LOGINOM_AI_AGENT_CLI_ROOT = "/cli"
+  expect(preflightAttachmentGroup(duplicates)?.message).toMatch(/same filename/)
+})
 
 describe("attachmentResolver", () => {
   test("an @-mentioned scenario package keeps its own media type", () => {

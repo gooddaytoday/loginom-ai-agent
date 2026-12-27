@@ -51,20 +51,25 @@ type Draft<T> = T extends SessionV1.Part ? Omit<T, "id"> & { id?: string } : nev
 type FileDraft = Omit<SessionV1.FilePart, "id" | "sessionID" | "messageID"> & { id?: string }
 type Owner = { messageID: MessageID; sessionID: SessionID }
 
-export function preflightAttachmentGroup(files: readonly FileDraft[]) {
+export function preflightAttachmentGroup(files: readonly FileDraft[], options?: { includeLocalTextFiles?: boolean }) {
   const issue = inputGroupIssue(
     files.flatMap<{ name: string }>((file) => {
       if (file.source?.type === "resource") return []
       if (file.url.startsWith("data:")) return loginomAdmissionFile(file)
+      if (!file.url.startsWith("file:") || !file.filename) return []
+      const parsed = URL.canParse(file.url) ? new URL(file.url) : undefined
       if (
-        !file.url.startsWith("file:") ||
-        !file.filename ||
         file.mime === "application/x-directory" ||
         isLoginomPackage(file.mime, file.filename) ||
-        (URL.canParse(file.url) && isLoginomPackage(file.mime, new URL(file.url).pathname)) ||
+        (parsed && isLoginomPackage(file.mime, parsed.pathname)) ||
         attachmentReceiptID(file.source?.text.value)
       )
         return []
+      if (file.mime === "text/plain") {
+        if (parsed?.search || parsed?.hash) return []
+        // Outside standalone mode, only explicit CLI attachments count as local text files.
+        if (!options?.includeLocalTextFiles && !process.env.LOGINOM_AI_AGENT_CLI_ROOT) return []
+      }
       return [{ name: file.filename }]
     }),
   )

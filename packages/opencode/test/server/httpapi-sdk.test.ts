@@ -994,6 +994,67 @@ describe("HttpApi SDK", () => {
     }
   }
 
+  for (const scenario of [
+    { name: "two review ranges in the same file", paths: ["notes.txt?start=1&end=5", "notes.txt?start=20&end=25"] },
+    { name: "eight CSV files plus a review range", paths: ["notes.txt?start=1&end=5"], csvCount: 8 },
+    { name: "file mentions with the same basename", paths: ["dirA/notes.txt", "dirB/notes.txt"] },
+    { name: "nine file mentions", paths: Array.from({ length: 9 }, (_, i) => `notes${i}.txt`) },
+  ]) {
+    httpapi(
+      `prompt_async accepts ${scenario.name}`,
+      withFakeLlm("default", ({ sdk, directory }) =>
+        Effect.gen(function* () {
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              const previous = process.env.LOGINOM_AI_AGENT_CLI_ROOT
+              delete process.env.LOGINOM_AI_AGENT_CLI_ROOT
+              return previous
+            }),
+            (previous) =>
+              Effect.sync(() => {
+                if (previous !== undefined) process.env.LOGINOM_AI_AGENT_CLI_ROOT = previous
+              }),
+          )
+          const mentions = yield* Effect.forEach(scenario.paths, (reference) =>
+            Effect.gen(function* () {
+              const [name, query] = reference.split("?")
+              const file = path.join(directory, name)
+              yield* call(() => Bun.write(file, "note\n".repeat(25)))
+              const url = pathToFileURL(file)
+              if (query) url.search = query
+              return { type: "file" as const, filename: path.basename(name), mime: "text/plain", url: url.href }
+            }),
+          )
+          const files = Array.from({ length: scenario.csvCount ?? 0 }, (_, i) => ({
+            type: "file" as const,
+            filename: `file${i}.csv`,
+            mime: "text/csv",
+            url: "data:text/csv;base64,YQ==",
+          }))
+          const session = yield* capture(() => sdk.session.create({ title: "file context" }))
+          const sessionID = String(record(session.data).id)
+          yield* expectStatus(
+            () => sdk.session.promptAsync({ sessionID, agent: "build", noReply: true, parts: [...mentions, ...files] }),
+            204,
+          )
+          const urls = yield* pollWithTimeout(
+            capture(() => sdk.session.messages({ sessionID })).pipe(
+              Effect.map((messages) =>
+                array(messages.data)
+                  .flatMap((message) => array(record(message).parts))
+                  .filter((part) => record(part).type === "file")
+                  .map((part) => record(part).url),
+              ),
+              Effect.map((urls) => (urls.length === mentions.length + files.length ? urls : undefined)),
+            ),
+            "prompt_async did not save the file context",
+          )
+          expect(urls).toEqual([...mentions, ...files].map((part) => part.url))
+        }),
+      ),
+    )
+  }
+
   httpapi(
     "prompt_async accepts eight data files alongside a package, directory, and receipt",
     withStandardProject("default", ({ sdk, directory }) =>
