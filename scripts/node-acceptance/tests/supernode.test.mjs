@@ -62,6 +62,7 @@ const expectedDirectory=new URL('../../../docs/node-development/nodes/control-su
 const variableGraph={nodes:[...graph.nodes,{ref:{node_id:'convert'},type:'variables.to_table'}],
   links:[{source:'convert',output:0,target:'calc',input:0},graph.links[1]],
   variable_links:[{source:'input',target:'convert',kind:'variables',output:0,input:0},{source:'input',target:'calc',kind:'variables',output:0,input:0}]};
+const modelEvents=replies=>journalLines(...replies.map(reply=>({type:'tool_use',part:{state:{status:'completed',output:JSON.stringify(reply)}}})));
 async function mainFixture(t,container=parent,root=outer){
  const directory=await mkdtemp(join(tmpdir(),'supernode-private-audit-'));t.after(()=>rm(directory,{recursive:true,force:true}));
  const variable=container.mode==='variable_boundary';
@@ -77,10 +78,10 @@ async function mainFixture(t,container=parent,root=outer){
   replies.push({status:'SUCCEEDED',node:{node_id:'parent'},output:{ports:[data]}});
  }
  const events=join(directory,'model.stdout'),journal=join(directory,'execution-events.jsonl');
- await writeFile(events,replies.map(reply=>JSON.stringify({type:'tool_use',part:{state:{status:'completed',output:JSON.stringify(reply)}}})).join('\n'));
+ await writeFile(events,modelEvents(replies));
  const observation=observed(variable?variableGraph:graph);
- await writeFile(journal,variable?journalLines(observation):journalLines(observation,replaced,observation,observed(root)));
- return {directory,events,journal,observation};
+ await writeFile(journal,variable?journalLines(observation):journalLines(observation,observed(outer),replaced,observed(root)));
+ return {directory,events,journal,observation,replies};
 }
 test('main audit checks both observed ports against the task',async t=>{
  for(const [side,change] of [['input',{name:'X'}],['input',{requirement:'optional'}],['output',{label:'Wrong'}],['output',{kind:'tree'}]]){
@@ -102,12 +103,38 @@ test('main audit checks variable boundary names and nonempty port GUID',async t=
   await assert.rejects(checkSupernodeRun(bad.events,dir,[bad.journal]),/BOUNDARY_PORTS|SAVED_DEFINITIONS/);
  }
 });
-test('main audit requires a complete graph after the verified replacement in the same journal',async t=>{
+test('main audit recognizes prefixed attachments and verifies replacement without re-entering the supernode',async t=>{
  const f=await mainFixture(t);
- for(const events of [[f.observation,replaced],[f.observation,{...replaced,receipt:{...replaced.receipt,status:'failed'}},f.observation]]){
-  await writeFile(f.journal,journalLines(...events,observed(outer)));
+ const result=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
+ assert.equal(result.status,'PASS');assert.equal(result.topology[0].file,f.journal);assert.equal(result.tables.length,2);
+ assert.deepEqual(result.topology.map(t=>t.line),[1]);
+ assert.equal(result.source,'import');
+});
+test('main audit rejects missing, stale or unrelated replacement evidence',async t=>{
+ const f=await mainFixture(t);
+ for(const steps of [[observed(outer)],[observed(outer),replaced,f.observation],
+  [{...replaced,receipt:{...replaced.receipt,status:'failed'}},observed(outer)],
+  [{...replaced,receipt:{...replaced.receipt,receipt_id:'input.csv:finish'}},observed(outer)]]){
+  await writeFile(f.journal,journalLines(f.observation,...steps));
   await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/REPLACEMENT_OBSERVATION/);
  }
+});
+test('main audit requires the verified switch between initial and final reads of the same container',async t=>{
+ const f=await mainFixture(t);
+ const [container,calculator,input,initial,replacement,final]=f.replies;
+ for(const steps of [[input,initial,final,replacement],[input,replacement,initial,final],[input,initial,replacement,initial],
+  [input,initial,{...replacement,node:{node_id:'other'}},final],[input,initial,final]]){
+  await writeFile(f.events,modelEvents([container,calculator,...steps]));
+  await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/REPLACEMENT|COMPLETE_TYPED_TABLE/);
+ }
+});
+test('main audit rejects reuse of the initial import receipt as replacement proof',async t=>{
+ const f=await mainFixture(t);
+ const [container,calculator,input,initial,replacement,final]=f.replies;
+ await writeFile(f.events,modelEvents([container,calculator,input,initial,{...replacement,receipt_ids:input.receipt_ids},final]));
+ const original={...replaced,receipt:{...replaced.receipt,receipt_id:input.receipt_ids[0]}};
+ await writeFile(f.journal,journalLines(original,f.observation,observed(outer)));
+ await assert.rejects(checkSupernodeRun(f.events,expectedDirectory,[f.journal]),/REPLACEMENT/);
 });
 test('main audit rejects a variable graph in the tabular scenario',async t=>{
  const f=await mainFixture(t);
@@ -127,10 +154,6 @@ test('main audit resolves an untyped external link by its observed labels',async
  assert.equal((await checkSupernodeRun(f.events,expectedDirectory,[f.journal])).source,'import');
  const wrong=await mainFixture(t,parent,{...outer,nodes:[{...outer.nodes[0],type:'transform.sorting'},outer.nodes[1]]});
  await assert.rejects(checkSupernodeRun(wrong.events,expectedDirectory,[wrong.journal]),/EXTERNAL_LINK/);
-});
-test('main audit recognizes prefixed attachments and takes topology from the private journal',async t=>{
- const f=await mainFixture(t),r=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
- assert.equal(r.status,'PASS');assert.equal(r.topology[0].file,f.journal);assert.equal(r.topology[0].line,1);assert.equal(r.tables.length,2);
 });
 test('saved graph keeps the main container, nested GUIDs and external import link',async t=>{
  const f=await mainFixture(t),main=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
@@ -153,9 +176,9 @@ test('main audit permits construction observations before the first complete nes
  const f=await mainFixture(t),empty=structuredClone(f.observation),partial=structuredClone(f.observation);
  empty.outcome.output.nodes.splice(1,1);empty.outcome.output.links=[];
  partial.outcome.output.links.pop();
- await writeFile(f.journal,journalLines(empty,partial,f.observation,replaced,f.observation,observed(outer)));
+ await writeFile(f.journal,journalLines(empty,partial,f.observation,replaced,observed(outer)));
  const result=await checkSupernodeRun(f.events,expectedDirectory,[f.journal]);
- assert.equal(result.status,'PASS');assert.deepEqual(result.topology.map(t=>t.line),[3,5]);
+ assert.equal(result.status,'PASS');assert.deepEqual(result.topology.map(t=>t.line),[3]);
 });
 test('main audit retains MAIN_NESTED_OBSERVATION when the private journal has no graph',async t=>{
  const f=await mainFixture(t);await writeFile(f.journal,JSON.stringify({phase:'completed',outcome:{status:'SUCCEEDED'}}));
@@ -209,13 +232,14 @@ test('variable-boundary kit matches its independent oracle',()=>{
  assert.match(execFileSync('python3',[new URL('variables/oracle.py',expectedDirectory).pathname,'--check'],{encoding:'utf8'}),/OK/);
 });
 
-test('FOR REST topology uses observed IDs when the private graph omits node types',()=>{
- // live2a-rest main execution-events.jsonl:573,783–785: typed encoder receipt, untyped NW1 graph.
- const ids=['input','output','calc','convert','encoder','rest'];
- const g={nodes:ids.map(node_id=>({node_id,node_ref:{node_label:node_id},...(['input','output'].includes(node_id)?{boundary_role:node_id}:{})})),links:[
+const restGraph={nodes:['input','output','calc','convert','encoder','rest','connection'].map(node_id=>({node_id,node_ref:{node_label:node_id},...(['input','output'].includes(node_id)?{boundary_role:node_id}:{})})),links:[
   'MF;TF-1;Graph;input|Output_Var-0|convert|Input_Var-0','MF;TF-1;Graph;input|Output_Var-0|calc|Input_Var-1',
   'MF;TF-1;Graph;convert|Output_Data-0|calc|Input_Data-0','MF;TF-1;Graph;calc|Output_Data-0|encoder|Input_Data-0',
+  'MF;TF-1;Graph;connection|Output_Connection-0|rest|Input_Connection-0',
   'MF;TF-1;Graph;encoder|Output_Data-0|rest|Input_Data-2','MF;TF-1;Graph;rest|Output_Data-0|output|Input_Data-0']};
+test('FOR REST topology uses observed IDs when the private graph omits node types',()=>{
+ // live2a-rest main execution-events.jsonl:573,783–785: typed encoder receipt, untyped NW1 graph.
+ const g=restGraph;
  assert.equal(checkSupernodeGraph(g,'calc','convert','rest',['encoder']).calculator,'calc');
  assert.throws(()=>checkSupernodeGraph({...g,nodes:[...g.nodes,{node_id:'extra',type:'transform.sorting'}]},'calc','convert','rest',['encoder']),/UNEXPECTED_NODES/);
  const direct='MF;TF-1;Graph;calc|Output_Data-0|rest|Input_Data-2';
@@ -225,6 +249,33 @@ test('FOR REST topology uses observed IDs when the private graph omits node type
  assert.throws(()=>checkSupernodeGraph(g,'calc','convert','rest',['foreign']),/LOCAL_LINKS/);
  assert.throws(()=>checkSupernodeGraph({...g,links:g.links.slice(0,-1)},'calc','convert','rest',['encoder']),/LOCAL_LINKS/);
  assert.throws(()=>checkSupernodeGraph({...g,links:g.links.map(e=>e.replace('rest|Input_Data-2','rest|Input_Data-0'))},'calc','convert','rest',['encoder']),/LOCAL_LINKS/);
+});
+
+test('FOR REST requires exactly one matching connection reference',()=>{
+ const check=g=>checkSupernodeGraph(g,'calc','convert','rest',['encoder']);
+ const missing=restGraph.nodes.filter(n=>n.node_id!=='connection');
+ const other={node_id:'other',type:'bg-vendor-icon-restclientconnection',node_ref:{node_label:'other'}};
+ assert.throws(()=>check({...restGraph,nodes:missing}),/REST_CONNECTION/);
+ assert.throws(()=>check({...restGraph,nodes:[...missing,{...restGraph.nodes.at(-1),type:'transform.sorting'}]}),/REST_CONNECTION/);
+ assert.throws(()=>check({...restGraph,nodes:[...restGraph.nodes,other]}),/UNEXPECTED_NODES/);
+ assert.throws(()=>check({...restGraph,nodes:[...restGraph.nodes,other],links:[...restGraph.links,
+  'MF;TF-1;Graph;other|Output_Connection-0|rest|Input_Connection-0']}),/REST_CONNECTION/);
+});
+
+test('saved FOR REST graph uses the connection reference attached to the request',async()=>{
+ const connection={ref:{node_id:'connection'},type:'bg-vendor-icon-restclientconnection'};
+ const nodes=[...variableGraph.nodes,{ref:{node_id:'rest'},type:'integration.rest_request'},connection];
+ const links=[variableGraph.links[0],{source:'calc',output:0,target:'rest',input:0},{source:'rest',output:0,target:'output',input:0}];
+ const edge={source:'connection',output:'connection:0',target:'rest',input:'connection:0'};
+ const saved={...variableGraph,nodes,links,rest_connection_links:[edge]};
+ const graphs=[outer,saved,outer];
+ const result=await observeSupernodeSaved({loopFor:true,prepared:{document_id:'doc',workflow_ref:{}},
+  execute:async()=>({status:'READY',created_draft:false,workflow_ref:{}}),makeWorkspacePrepareCode:()=>'',record:async()=>{},
+  adapter:{observe:async()=>graphs.shift()}});
+ assert.deepEqual(result,outer);
+ for(const fault of [{target:'other'},{source:'other'},{input:'connection:1'},{output:'connection:1'}]){
+  assert.throws(()=>checkSupernodeGraph({...saved,rest_connection_links:[{...edge,...fault}]},'calc','convert','rest'),/REST_CONNECTION/);
+ }
 });
 
 test('FOR audit binds the URL encoder to its verified native target receipt',async t=>{
@@ -237,12 +288,9 @@ test('FOR audit binds the URL encoder to its verified native target receipt',asy
  const request={operation_id:'rest',target:{type:'integration.rest_request'},parameters:{query_parameters:[{name:'limit',field:'Limit'}]}};
  await writeFile(events,[{type:'tool_use',part:{state:{status:'completed',input:request,output:'{}'}}},
   ...replies.map(reply=>({type:'tool_use',part:{state:{status:'completed',output:JSON.stringify(reply)}}}))].map(e=>JSON.stringify(e)).join('\n'));
- const nodes=['input','output','calc','convert','encoder','rest'].map(node_id=>({node_id,node_ref:{node_label:node_id},...(['input','output'].includes(node_id)?{boundary_role:node_id}:{})}));
- const links=['input|Output_Var-0|convert|Input_Var-0','input|Output_Var-0|calc|Input_Var-1','convert|Output_Data-0|calc|Input_Data-0',
-  'calc|Output_Data-0|encoder|Input_Data-0','encoder|Output_Data-0|rest|Input_Data-2','rest|Output_Data-0|output|Input_Data-0'].map(s=>'MF;TF-1;Graph;'+s);
  const target={phase:'node_phase_completed',operation_id:'rest-url-'+createHash('sha256').update('rest').digest('hex').slice(0,32),
   receipt:{phase:'target',status:'verified',value:{target:{node:{type:'programming.javascript',ref:{node_id:'encoder'}}}}}};
- const observed={phase:'node_observation_completed',outcome:{status:'SUCCEEDED',output:{nodes,links}}};
+ const observed={phase:'node_observation_completed',outcome:{status:'SUCCEEDED',output:restGraph}};
  await writeFile(journal,[target,observed].map(e=>JSON.stringify(e)).join('\n'));
  assert.equal((await checkLoopForRun(events,[journal])).status,'PASS');
  for(const fault of [{...target,operation_id:'rest-url-foreign'},{...target,receipt:{...target.receipt,status:'failed'}}]){
