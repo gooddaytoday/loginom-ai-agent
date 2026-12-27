@@ -1,5 +1,6 @@
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { inputGroupIssue, LOGINOM_INPUT_MAX_FILES } from "@loginom-ai-agent/loginom-host/inputs"
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js"
 import { type Tool as AITool, type JSONSchema7, tool, jsonSchema, type ToolExecutionOptions } from "ai"
 import { Effect } from "effect"
@@ -18,6 +19,7 @@ import { TaskScope } from "@/session/task-scope"
 import { Tool } from "@/tool/tool"
 import { isRecord } from "@/util/record"
 import type { Truncate } from "@/tool/truncate"
+import { describeInputGroupIssue, loginomAdmissionFile } from "./attachment-resolver"
 import { toolPolicy } from "./tool-policy"
 
 export type ContributeInput = {
@@ -107,19 +109,7 @@ const contribute = Effect.fnUntraced(function* (input: ContributeInput) {
     }
     const admissions = history.flatMap((message) => {
       if (message.info.role !== "user" || TaskScope.replayOf(message)) return []
-      const files = message.parts.flatMap((part) => {
-        if (
-          part.type !== "file" ||
-          !part.url.startsWith("data:") ||
-          !part.filename ||
-          part.filename.toLowerCase().endsWith(".lgp") ||
-          part.mime.toLowerCase().split(";")[0] === "application/x-loginom-package"
-        )
-          return []
-        const match = part.url.match(/^data:([^,]*);base64,([A-Za-z0-9+/=]*)$/)
-        if (!match || match[1].toLowerCase().split(";")[0] === "application/x-loginom-package") return []
-        return [{ name: part.filename, data: match[2] }]
-      })
+      const files = message.parts.flatMap((part) => (part.type === "file" ? loginomAdmissionFile(part) : []))
       return files.length ? [{ userMessage: message.info.id, files }] : []
     })
     if (task && catalog)
@@ -195,6 +185,17 @@ const contribute = Effect.fnUntraced(function* (input: ContributeInput) {
                     })
                   }),
                 )
+                const toolAdmissions = toolPolicy.isLocalLoginom(definition.name) ? undefined : admissions
+                for (const admission of toolAdmissions ?? []) {
+                  const issue = inputGroupIssue(admission.files)
+                  if (issue)
+                    return yield* Effect.die(
+                      Error(
+                        `Loginom attachments in message ${admission.userMessage}: ${describeInputGroupIssue(issue)}. ` +
+                          `Remove or revert that message, or start a new chat. Send at most ${LOGINOM_INPUT_MAX_FILES} files with unique filenames per message.`,
+                      ),
+                    )
+                }
                 const forwarded = { ...args }
                 const packageInput =
                   definition.name === "dock_prepare" && typeof args.local_package_path === "string"
@@ -234,7 +235,7 @@ const contribute = Effect.fnUntraced(function* (input: ContributeInput) {
                         forwarded,
                         task.taskMessageID,
                         options.abortSignal,
-                        toolPolicy.isLocalLoginom(definition.name) ? undefined : admissions,
+                        toolAdmissions,
                         packageInput,
                         scanReceipt,
                       )

@@ -1,4 +1,10 @@
-import { attachmentResolver } from "@/product/attachment-resolver"
+import {
+  attachmentResolver,
+  inputGroupErrorMessage,
+  loginomAdmissionFile,
+  LoginomAttachmentGroupError,
+} from "@/product/attachment-resolver"
+import { inputGroupIssue } from "@loginom-ai-agent/loginom-host/inputs"
 import { turnLifecycle } from "@/product/turn-lifecycle"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
@@ -105,12 +111,14 @@ function isOrphanedInterruptedTool(part: SessionV1.ToolPart) {
   return part.state.status === "error" && part.state.metadata?.interrupted === true
 }
 
+type PromptError = Image.Error | LoginomAttachmentGroupError
+
 export interface Interface {
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
-  readonly prompt: (input: PromptInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
+  readonly prompt: (input: PromptInput) => Effect.Effect<SessionV1.WithParts, PromptError>
   readonly loop: (input: LoopInput) => Effect.Effect<SessionV1.WithParts>
   readonly shell: (input: ShellInput) => Effect.Effect<SessionV1.WithParts, Session.BusyError>
-  readonly command: (input: CommandInput) => Effect.Effect<SessionV1.WithParts, Image.Error>
+  readonly command: (input: CommandInput) => Effect.Effect<SessionV1.WithParts, PromptError>
   readonly resolvePromptParts: (template: string) => Effect.Effect<PromptInput["parts"]>
 }
 
@@ -621,7 +629,7 @@ const layer = Layer.effect(
       return yield* Effect.die(err)
     })
 
-    const currentModel = Effect.fnUntraced(function* (sessionID: SessionID) {
+    const currentModel = Effect.fnUntraced(function* (sessionID: SessionID, reverted?: Session.Info["revert"]) {
       const current = yield* db
         .select({ model: SessionTable.model })
         .from(SessionTable)
@@ -635,15 +643,25 @@ const layer = Layer.effect(
           ...(current.model.variant && current.model.variant !== "default" ? { variant: current.model.variant } : {}),
         }
       }
-      const match = yield* sessions
-        .findMessage(sessionID, (m) => m.info.role === "user" && !!m.info.model)
-        .pipe(Effect.orDie)
-      if (Option.isSome(match) && match.value.info.role === "user") return match.value.info.model
+      const hasModel = (message: SessionV1.WithParts) => message.info.role === "user" && !!message.info.model
+      const match = yield* (
+        reverted
+          ? sessions.messages({ sessionID }).pipe(
+              Effect.map((messages) => {
+                const index = messages.findIndex((message) => message.info.id === reverted.messageID)
+                const visible = index < 0 ? messages : messages.slice(0, index + (reverted.partID ? 1 : 0))
+                return visible.findLast(hasModel)
+              }),
+            )
+          : sessions.findMessage(sessionID, hasModel).pipe(Effect.map(Option.getOrUndefined))
+      ).pipe(Effect.orDie)
+      if (match?.info.role === "user") return match.info.model
       return yield* provider.defaultModel().pipe(Effect.orDie)
     })
 
     const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (
       input: PromptInput,
+      current: Session.Info,
       grant?: TaskScope.Activation,
     ) {
       const agentName = input.agent
@@ -656,7 +674,7 @@ const layer = Layer.effect(
         throw error
       }
 
-      const model = input.model ?? ag.model ?? (yield* currentModel(input.sessionID))
+      const model = input.model ?? ag.model ?? (yield* currentModel(input.sessionID, current.revert))
       const same = ag.model && model.providerID === ag.model.providerID && model.modelID === ag.model.modelID
       const full =
         !input.variant && ag.variant && same
@@ -682,25 +700,6 @@ const layer = Layer.effect(
         format: input.format,
       }
 
-      const current = yield* sessions.getForExecution(input.sessionID).pipe(Effect.orDie)
-      if (
-        current.agent !== info.agent ||
-        current.model?.providerID !== info.model.providerID ||
-        current.model?.id !== info.model.modelID ||
-        (current.model?.variant === "default" ? undefined : current.model?.variant) !== info.model.variant
-      ) {
-        yield* sessions.setAgentModel({
-          sessionID: input.sessionID,
-          agent: info.agent,
-          model: {
-            id: info.model.modelID,
-            providerID: info.model.providerID,
-            variant: info.model.variant ?? "default",
-          },
-          time: info.time.created,
-        })
-      }
-
       yield* Effect.addFinalizer(() => instruction.clear(info.id))
 
       type Draft<T> = T extends SessionV1.Part ? Omit<T, "id"> & { id?: string } : never
@@ -709,6 +708,7 @@ const layer = Layer.effect(
         id: part.id ? PartID.make(part.id) : PartID.ascending(),
       })
 
+      const bindReceipts: Effect.Effect<unknown>[] = []
       const resolvePart: (part: PromptInput["parts"][number]) => Effect.Effect<Draft<SessionV1.Part>[]> = Effect.fn(
         "SessionPrompt.resolveUserPart",
       )(function* (part) {
@@ -832,7 +832,10 @@ const layer = Layer.effect(
                 messageID: info.id,
                 sessionID: input.sessionID,
               })
-              if (reference) return reference
+              if (reference) {
+                bindReceipts.push(reference.bind)
+                return reference.parts
+              }
               const mime = (yield* fsys.isDir(filepath)) ? "application/x-directory" : part.mime
 
               const { read } = yield* registry.named()
@@ -1063,6 +1066,12 @@ const layer = Layer.effect(
             : Effect.succeed(part),
       )
 
+      const attachmentIssue = inputGroupIssue(
+        parts.flatMap((part) => (part.type === "file" ? loginomAdmissionFile(part) : [])),
+      )
+      if (attachmentIssue)
+        return yield* new LoginomAttachmentGroupError({ message: inputGroupErrorMessage(attachmentIssue) })
+
       if (grant) {
         const body = parts.find((part) => part.type === "text" && !part.synthetic && !part.ignored)
         if (body?.type !== "text") return yield* Effect.die(Error("LOGINOM_SCOPE_DENIED"))
@@ -1093,6 +1102,28 @@ const layer = Layer.effect(
         })
       }
 
+      yield* Effect.all(bindReceipts, { discard: true })
+      const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
+      // Cleanup removes the reverted suffix, so it must run before inserting the new message.
+      yield* revert.cleanup(session)
+      if (
+        session.agent !== info.agent ||
+        session.model?.providerID !== info.model.providerID ||
+        session.model?.id !== info.model.modelID ||
+        (session.model?.variant === "default" ? undefined : session.model?.variant) !== info.model.variant
+      ) {
+        yield* sessions.setAgentModel({
+          sessionID: input.sessionID,
+          agent: info.agent,
+          model: {
+            id: info.model.modelID,
+            providerID: info.model.providerID,
+            variant: info.model.variant ?? "default",
+          },
+          time: info.time.created,
+        })
+      }
+
       yield* sessions.updateMessage(info)
       for (const part of parts) yield* sessions.updatePart(part)
 
@@ -1102,13 +1133,12 @@ const layer = Layer.effect(
     const prompt: (
       input: PromptInput,
       grant?: TaskScope.Activation,
-    ) => Effect.Effect<SessionV1.WithParts, Image.Error> = Effect.fn("SessionPrompt.prompt")(function* (
+    ) => Effect.Effect<SessionV1.WithParts, PromptError> = Effect.fn("SessionPrompt.prompt")(function* (
       input: PromptInput,
       grant?: TaskScope.Activation,
     ) {
       const session = yield* sessions.getForExecution(input.sessionID).pipe(Effect.orDie)
-      yield* revert.cleanup(session)
-      const message = yield* createUserMessage(input, grant)
+      const message = yield* createUserMessage(input, session, grant)
       yield* sessions.touch(input.sessionID)
 
       const permissions: PermissionV1.Rule[] = []

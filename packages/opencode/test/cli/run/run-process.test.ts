@@ -6,6 +6,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
+import { mkdir } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { attachmentReceiptID } from "@loginom-ai-agent/loginom-host/attachment-receipt"
 import { reply } from "../../lib/llm-server"
@@ -13,6 +14,60 @@ import { cliIt } from "../../lib/cli-process"
 import { testProviderConfig } from "../../lib/test-provider"
 
 describe("opencode run (non-interactive subprocess)", () => {
+  for (const cliRoot of [false, true]) {
+    cliIt.live(
+      `rejects invalid Loginom attachment groups before sending a prompt (CLI_ROOT=${cliRoot})`,
+      ({ llm, opencode, home }) =>
+        Effect.gen(function* () {
+          const env = {
+            LOGINOM_AI_AGENT_DB: `${home}/attachments.sqlite`,
+            ...(cliRoot ? { LOGINOM_AI_AGENT_CLI_ROOT: `${home}/profile` } : {}),
+          }
+          for (const scenario of [
+            { names: Array.from({ length: 9 }, (_, i) => `data${i}.csv`), error: /9 > 8.*split/i },
+            { names: ["dirA/Data.csv", "dirB/data.CSV"], error: /same filename.*data\.csv.*rename/i },
+          ]) {
+            const paths = scenario.names.map((name) => `${home}/${name}`)
+            for (const file of paths) yield* Effect.promise(() => Bun.write(file, "amount\n1\n"))
+            yield* llm.text("the attachments should have been rejected")
+            const result = yield* opencode.run("inspect these files", {
+              extraArgs: [...paths.flatMap((file) => ["--file", file]), "--"],
+              env,
+            })
+            opencode.expectExit(result, 1)
+            expect(result.stderr).toMatch(scenario.error)
+          }
+          expect(yield* llm.hits).toHaveLength(0)
+          const sessions = yield* opencode.spawn(["session", "list", "--format", "json"], { env })
+          opencode.expectExit(sessions, 0)
+          expect(sessions.stdout.trim()).toBe("")
+        }),
+      60_000,
+    )
+  }
+
+  cliIt.live(
+    "accepts eight data files plus a package, local receipt and directory",
+    ({ llm, opencode, home }) =>
+      Effect.gen(function* () {
+        const files = [
+          ...Array.from({ length: 8 }, (_, i) => `${home}/data${i}.csv`),
+          `${home}/scenario.lgp`,
+          `${home}/binary.xls`,
+        ]
+        for (const file of files) yield* Effect.promise(() => Bun.write(file, "amount\n1\n"))
+        const directory = `${home}/folder`
+        yield* Effect.promise(() => mkdir(directory))
+        yield* llm.text("attachments received")
+        const result = yield* opencode.run("inspect these files", {
+          extraArgs: [...files.flatMap((file) => ["--file", file]), "--file", directory, "--"],
+        })
+        opencode.expectExit(result, 0)
+        expect(result.stdout).toContain("attachments received")
+      }),
+    60_000,
+  )
+
   cliIt.live(
     "keeps todowrite in provider requests outside standalone CLI",
     ({ llm, opencode }) =>

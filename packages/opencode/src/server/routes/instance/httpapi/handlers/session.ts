@@ -4,6 +4,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Command } from "@/command"
 import { Permission } from "@/permission"
+import { LoginomAttachmentGroupError, preflightPromptAttachmentGroup } from "@/product/attachment-resolver"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
 import { SessionCompaction } from "@/session/compaction"
@@ -314,13 +315,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PromptPayload.Type
     }) {
       yield* requireSession(ctx.params.sessionID)
+      yield* SessionError.mapPromptFailure(
+        preflightPromptAttachmentGroup(ctx.payload.parts.filter((part) => part.type === "file")),
+      )
       yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
             yield* Effect.logError("prompt_async failed", { sessionID: ctx.params.sessionID, cause })
+            const error = Cause.squash(cause)
             yield* events.publish(Session.Event.Error, {
               sessionID: ctx.params.sessionID,
-              error: new NamedError.Unknown({ message: Cause.pretty(cause) }).toObject(),
+              error: new NamedError.Unknown({
+                message: error instanceof LoginomAttachmentGroupError ? error.message : Cause.pretty(cause),
+              }).toObject(),
             })
             // The client marks the session busy before this request returns.
             // Preparation can fail while another prompt or shell still owns the session.

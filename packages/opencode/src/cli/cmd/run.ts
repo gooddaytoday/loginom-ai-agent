@@ -1,4 +1,4 @@
-import { createAttachmentReceipt, attachmentReceiptSource } from "@loginom-ai-agent/loginom-host/attachment-receipt"
+import { attachmentReceiptSource, createAttachmentReceipt } from "@loginom-ai-agent/loginom-host/attachment-receipt"
 import { standaloneCancellation } from "../standalone-cancellation"
 import { exitCli } from "../exit"
 import { runToolOutcome } from "../run-outcome"
@@ -500,6 +500,12 @@ export const RunCommand = effectCmd({
             filename: path.basename(resolvedPath),
             mime,
           })
+        }
+        const { preflightAttachmentGroup } = await import("@/product/attachment-resolver")
+        const attachmentError = preflightAttachmentGroup(files, { includeLocalTextFiles: true })
+        if (attachmentError) {
+          UI.error(attachmentError.message)
+          exitCli(1)
         }
       }
 

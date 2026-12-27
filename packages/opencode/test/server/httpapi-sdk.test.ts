@@ -1,7 +1,9 @@
 import { afterEach, describe, expect } from "bun:test"
+import { attachmentReceiptSource, createAttachmentReceipt } from "@loginom-ai-agent/loginom-host/attachment-receipt"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Deferred, Effect, Layer } from "effect"
+import { truncate } from "node:fs/promises"
 import type * as Scope from "effect/Scope"
 import { HttpServer } from "effect/unstable/http"
 import { ChildProcessSpawner } from "effect/unstable/process"
@@ -926,6 +928,234 @@ describe("HttpApi SDK", () => {
             .filter((text): text is string => typeof text === "string")
             .sort(),
         }
+      }),
+    ),
+  )
+
+  httpapi(
+    "returns a readable attachment group error without saving the prompt",
+    withStandardProject("default", ({ sdk }) =>
+      Effect.gen(function* () {
+        const session = yield* capture(() => sdk.session.create({ title: "attachment limit" }))
+        const sessionID = String(record(session.data).id)
+        const input = {
+          sessionID,
+          agent: "build",
+          noReply: true,
+          parts: Array.from({ length: 9 }, (_, i) => ({
+            type: "file" as const,
+            filename: `file${i}.csv`,
+            mime: "text/csv",
+            url: "data:text/csv;base64,YQ==",
+          })),
+        }
+        const prompt = yield* capture(() => sdk.session.prompt(input))
+        expect(prompt.status).toBe(400)
+        expect(record(prompt.error).message).toMatch(/9 > 8.*Split the files/)
+
+        const messages = yield* capture(() => sdk.session.messages({ sessionID }))
+        expect(messages.status).toBe(200)
+        expect(messages.data).toEqual([])
+      }),
+    ),
+  )
+
+  for (const local of [false, true]) {
+    for (const scenario of [
+      { names: Array.from({ length: 9 }, (_, i) => `file${i}.csv`), message: /9 > 8.*Split the files/ },
+      { names: ["data.csv", "DATA.CSV"], message: /same filename.*DATA\.CSV.*Rename the duplicate files/ },
+    ]) {
+      httpapi(
+        `prompt_async rejects ${scenario.names.length} ${local ? "file:" : "data:"} attachments with HTTP 400`,
+        withStandardProject("default", ({ sdk, directory }) =>
+          Effect.gen(function* () {
+            const session = yield* capture(() => sdk.session.create({ title: "attachment group" }))
+            const sessionID = String(record(session.data).id)
+            const parts = yield* Effect.forEach(scenario.names, (filename, index) =>
+              Effect.gen(function* () {
+                const file = path.join(directory, `attachment-${index}.csv`)
+                if (local) yield* call(() => Bun.write(file, "amount\n1\n"))
+                return {
+                  type: "file" as const,
+                  filename,
+                  mime: "text/csv",
+                  url: local ? pathToFileURL(file).href : "data:text/csv;base64,YQ==",
+                }
+              }),
+            )
+            const prompt = yield* capture(() =>
+              sdk.session.promptAsync({ sessionID, agent: "build", noReply: true, parts }),
+            )
+            expect(prompt.status).toBe(400)
+            expect(record(prompt.error).message).toMatch(scenario.message)
+            expect((yield* capture(() => sdk.session.messages({ sessionID }))).data).toEqual([])
+          }),
+        ),
+      )
+    }
+  }
+
+  for (const scenario of [
+    { name: "two review ranges in the same file", paths: ["notes.txt?start=1&end=5", "notes.txt?start=20&end=25"] },
+    { name: "eight CSV files plus a review range", paths: ["notes.txt?start=1&end=5"], csvCount: 8 },
+    { name: "file mentions with the same basename", paths: ["dirA/notes.txt", "dirB/notes.txt"] },
+    { name: "nine file mentions", paths: Array.from({ length: 9 }, (_, i) => `notes${i}.txt`) },
+  ]) {
+    httpapi(
+      `prompt_async accepts ${scenario.name}`,
+      withFakeLlm("default", ({ sdk, directory }) =>
+        Effect.gen(function* () {
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              const previous = process.env.LOGINOM_AI_AGENT_CLI_ROOT
+              delete process.env.LOGINOM_AI_AGENT_CLI_ROOT
+              return previous
+            }),
+            (previous) =>
+              Effect.sync(() => {
+                if (previous !== undefined) process.env.LOGINOM_AI_AGENT_CLI_ROOT = previous
+              }),
+          )
+          const mentions = yield* Effect.forEach(scenario.paths, (reference) =>
+            Effect.gen(function* () {
+              const [name, query] = reference.split("?")
+              const file = path.join(directory, name)
+              yield* call(() => Bun.write(file, "note\n".repeat(25)))
+              const url = pathToFileURL(file)
+              if (query) url.search = query
+              return { type: "file" as const, filename: path.basename(name), mime: "text/plain", url: url.href }
+            }),
+          )
+          const files = Array.from({ length: scenario.csvCount ?? 0 }, (_, i) => ({
+            type: "file" as const,
+            filename: `file${i}.csv`,
+            mime: "text/csv",
+            url: "data:text/csv;base64,YQ==",
+          }))
+          const session = yield* capture(() => sdk.session.create({ title: "file context" }))
+          const sessionID = String(record(session.data).id)
+          yield* expectStatus(
+            () => sdk.session.promptAsync({ sessionID, agent: "build", noReply: true, parts: [...mentions, ...files] }),
+            204,
+          )
+          const urls = yield* pollWithTimeout(
+            capture(() => sdk.session.messages({ sessionID })).pipe(
+              Effect.map((messages) =>
+                array(messages.data)
+                  .flatMap((message) => array(record(message).parts))
+                  .filter((part) => record(part).type === "file")
+                  .map((part) => record(part).url),
+              ),
+              Effect.map((urls) => (urls.length === mentions.length + files.length ? urls : undefined)),
+            ),
+            "prompt_async did not save the file context",
+          )
+          expect(urls).toEqual([...mentions, ...files].map((part) => part.url))
+        }),
+      ),
+    )
+  }
+
+  for (const scenario of [
+    { name: "an unreceipted CSV over 16 MiB", expectedMime: "text/plain" },
+    { name: "a directory sent as CSV", expectedMime: "application/x-directory" },
+  ]) {
+    httpapi(
+      `prompt_async accepts eight data files alongside ${scenario.name}`,
+      withStandardProject("default", ({ sdk, directory }) =>
+        Effect.gen(function* () {
+          const file = scenario.expectedMime === "text/plain" ? path.join(directory, "large.csv") : directory
+          if (file !== directory) {
+            yield* call(() => Bun.write(file, "amount\n1\n"))
+            yield* call(() => truncate(file, 16 * 1024 * 1024 + 1))
+          }
+          const url = pathToFileURL(file).href
+          const parts = [
+            ...Array.from({ length: 8 }, (_, i) => ({
+              type: "file" as const,
+              filename: `file${i}.csv`,
+              mime: "text/csv",
+              url: "data:text/csv;base64,YQ==",
+            })),
+            { type: "file" as const, filename: path.basename(file), mime: "text/csv", url },
+          ]
+          const session = yield* capture(() => sdk.session.create({ title: "automatic attachment classification" }))
+          const sessionID = String(record(session.data).id)
+          yield* expectStatus(() => sdk.session.promptAsync({ sessionID, agent: "build", noReply: true, parts }), 204)
+          yield* pollWithTimeout(
+            capture(() => sdk.session.messages({ sessionID })).pipe(
+              Effect.map((messages) =>
+                array(messages.data)
+                  .flatMap((message) => array(record(message).parts))
+                  .map(record)
+                  .find((part) => part.url === url && part.mime === scenario.expectedMime),
+              ),
+            ),
+            "prompt_async did not save the classified attachment",
+          )
+        }),
+      ),
+    )
+  }
+
+  httpapi(
+    "prompt_async accepts eight data files alongside a package, directory, and receipt",
+    withStandardProject("default", ({ sdk, directory }) =>
+      Effect.gen(function* () {
+        const session = yield* capture(() => sdk.session.create({ title: "attachment exclusions" }))
+        const sessionID = String(record(session.data).id)
+        const file = path.join(directory, "reference.csv")
+        yield* call(() => Bun.write(file, "amount\n1\n"))
+        const receipt = yield* call(() => createAttachmentReceipt(file))
+
+        yield* expectStatus(
+          () =>
+            sdk.session.promptAsync({
+              sessionID,
+              agent: "build",
+              noReply: true,
+              parts: [
+                ...Array.from({ length: 8 }, (_, i) => ({
+                  type: "file" as const,
+                  filename: `file${i}.csv`,
+                  mime: "text/csv",
+                  url: "data:text/csv;base64,YQ==",
+                })),
+                {
+                  type: "file",
+                  filename: "package.LGP",
+                  mime: "text/plain",
+                  url: pathToFileURL(path.join(directory, "package.LGP")).href,
+                },
+                {
+                  type: "file",
+                  filename: path.basename(directory),
+                  mime: "application/x-directory",
+                  url: pathToFileURL(directory).href,
+                },
+                {
+                  type: "file",
+                  filename: receipt.filename,
+                  mime: receipt.mime,
+                  url: pathToFileURL(file).href,
+                  source: attachmentReceiptSource(receipt),
+                },
+              ],
+            }),
+          204,
+        )
+        yield* pollWithTimeout(
+          capture(() => sdk.session.messages({ sessionID })).pipe(
+            Effect.map((messages) =>
+              array(messages.data)
+                .flatMap((message) => array(record(message).parts))
+                .filter((part) => record(part).type === "file").length === 11
+                ? true
+                : undefined,
+            ),
+          ),
+          "prompt_async did not save the accepted attachments",
+        )
       }),
     ),
   )
