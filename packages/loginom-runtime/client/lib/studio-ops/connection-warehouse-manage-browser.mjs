@@ -269,14 +269,16 @@ export function bindWarehouse(task, runtime, guid) {
     messagePrefix.test(tid(el)) && tid(el).replace(messagePrefix, '') === name && onscreen(el)));
   const messageBody = dialog =>
     messageControl(dialog, 'cnt;cnt;cmp') ?? messageControl(dialog, 'cnt;cnt');
-  const confirmDialog = (ownedWizard, prep) => {
+  const emptyTuneMask = (mask, tuneStep) =>
+    tuneStep?.contains(mask) && mask.matches('.x-mask:not(.x-mask-msg)') && !ui.text(mask);
+  const confirmDialog = (ownedWizard, prep, tuneStep = null) => {
     const {dialogs} = classifyOverlays({prep, ownedWizard});
     if (dialogs.length !== 1) return null;
     const [dialog] = dialogs;
     const overlay = classifyOverlays({prep, ownedWizard, expectedModal: dialog});
     return !overlay.foreignDialogs.length && !overlay.menus.length
-      && overlay.blockingMasks.every(mask => mask === graphRoot
-        && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) ? dialog : null;
+      && overlay.blockingMasks.every(mask => (mask === graphRoot
+        && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) || emptyTuneMask(mask, tuneStep)) ? dialog : null;
   };
   const shape = cell => cell && graph.view.getState(cell)?.shape?.node;
   const portName = port => {
@@ -523,9 +525,10 @@ export function bindWarehouse(task, runtime, guid) {
       && owner.FModelNode === current.model.FModelNode, 'Unowned warehouse wizard');
     if (!wizard || exact(wizardTid) !== wizard) return null;
     if (command === 'wizard') return true;
+    const tuneStep = exact(wizardTid + ';TuneDataSourceInputPortWizard', wizard);
     if (command === 'closeConfirm') {
       if (!closeArmed) return null;
-      const dialog = confirmDialog(wizard, current.prep);
+      const dialog = confirmDialog(wizard, current.prep, tuneStep);
       if (!dialog || !ui.text(messageBody(dialog) ?? dialog).includes('Вы действительно хотите закрыть мастер настройки?')) return null;
       return caption(messageControl(dialog, 'tlb;yes'), 'Да');
     }
@@ -556,12 +559,10 @@ export function bindWarehouse(task, runtime, guid) {
       }
       return null;
     }
-    const tuneStep = exact(wizardTid + ';TuneDataSourceInputPortWizard', wizard);
     const tuneCommand = command === 'wizardStep'
       || command === 'wizardButton' && (value === 'btnNext' || value === 'btnClose');
     const tuneMaskOnly = tuneStep && tuneCommand && !overlay.foreignDialogs.length && !overlay.menus.length
-      && overlay.blockingMasks.every(mask => tuneStep.contains(mask)
-        && mask.matches('.x-mask:not(.x-mask-msg)') && !ui.text(mask));
+      && overlay.blockingMasks.every(mask => emptyTuneMask(mask, tuneStep));
     if (dialog || overlay.hasBlockingOverlay && !tuneMaskOnly) return null;
     if (command === 'wizardButton') {
       const control = selector(exact(wizardTid + ';' + value, wizard));

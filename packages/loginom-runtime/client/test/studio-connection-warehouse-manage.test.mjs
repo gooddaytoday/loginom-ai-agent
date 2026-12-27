@@ -130,7 +130,7 @@ function addOffscreenMessageBox(f) {
 }
 
 function consumerWizard(f, target, {
-  kind = 'import', state = 'configured', activate, onSubmit, addTuneMask, numberedCloseConfirm,
+  kind = 'import', state = 'configured', activate, onSubmit, addTuneMask, onCloseConfirm, numberedCloseConfirm,
 } = {}) {
   const {addElement, controller, globals, workflow, page, graph} = f;
   const wizardTid = prefix + ';WizrdMCF';
@@ -240,6 +240,7 @@ function consumerWizard(f, target, {
     control(wizard, wizardTid + ';btnClose', 'Закрыть', () => {
       actions.push('close');
       const {mask, dialog, yesButton} = f.showCloseConfirm(wizard);
+      onCloseConfirm?.(first);
       if (numberedCloseConfirm) {
         f.root.style.display = 'block';
         f.root.classList.add('bg-mask-message');
@@ -274,6 +275,39 @@ test('inspects an export in a read-only package and closes its wizard without ac
   assert.equal(result.output.package_saved, false);
   assert.ok(!JSON.stringify(result).includes('database.example.invalid'));
   assert.deepEqual(actions, ['next', 'close', 'confirm-close']);
+});
+
+test('closes a masked export on the input-columns step when import was requested', async () => {
+  const f = warehouseFixture();
+  const actions = consumerWizard(f, f.addNode('dw-export'), {kind: 'export',
+    addTuneMask: step => f.addElement(step, 'div', {className: 'x-mask x-border-box'})});
+  const result = await f.run('inspect_consumer', {target_node_id: 'dw-export', consumer_kind: 'import'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'WAREHOUSE_NOT_DW_CONSUMER');
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(actions, ['close', 'confirm-close']);
+});
+
+test('blocks export close confirmation when another mask appears', async t => {
+  for (const [name, className, text, nested] of [
+    ['message mask', 'x-mask x-mask-msg', '', true],
+    ['mask with text', 'x-mask', 'Загрузка', true],
+    ['mask outside the input-columns step', 'x-mask', '', false],
+  ]) {
+    await t.test(name, async () => {
+      const f = warehouseFixture();
+      const actions = consumerWizard(f, f.addNode('dw-export'), {kind: 'export',
+        addTuneMask: step => f.addElement(step, 'div', {className: 'x-mask x-border-box'}),
+        onCloseConfirm: step => {
+          const container = nested ? step : f.addElement(step.parentElement, 'div');
+          f.addElement(container, 'div', {className, text});
+        }});
+      const result = await f.run('inspect_consumer', {target_node_id: 'dw-export', consumer_kind: 'import'});
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.cleanup_complete, false);
+      assert.deepEqual(actions, ['close']);
+    });
+  }
 });
 
 test('closes the consumer wizard through msgbox-1 with a graph backdrop and an offscreen clone', async () => {
