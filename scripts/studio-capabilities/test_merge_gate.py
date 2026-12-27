@@ -52,7 +52,16 @@ def review_thread(
     author_typename="Bot",
     author_login="chatgpt-codex-connector",
     body="P2 finding",
+    original_commit=None,
 ):
+    first_comment = {
+        "databaseId": 1001,
+        "author": {"__typename": author_typename, "login": author_login},
+        "body": body,
+        "createdAt": "2026-12-17T10:00:00Z",
+    }
+    if original_commit is not None:
+        first_comment["originalCommit"] = {"oid": original_commit}
     return {
         "id": thread_id,
         "isResolved": is_resolved,
@@ -62,12 +71,7 @@ def review_thread(
         "originalLine": line,
         "firstComments": {
             "totalCount": 1,
-            "nodes": [{
-                "databaseId": 1001,
-                "author": {"__typename": author_typename, "login": author_login},
-                "body": body,
-                "createdAt": "2026-12-17T10:00:00Z",
-            }],
+            "nodes": [first_comment],
         },
         "lastComments": {
             "nodes": [{
@@ -1178,6 +1182,30 @@ class MergeGateTest(unittest.TestCase):
                 self.assertIn("REVIEW_ACTION_REQUIRED", message)
                 self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
+    def test_allows_merge_when_codex_unresolved_flag_is_stale_and_threads_resolved(self):
+        resolved_thread = review_thread(
+            thread_id="PRRT_codex_resolved",
+            is_resolved=True,
+            author_typename="Bot",
+            author_login="chatgpt-codex-connector",
+            original_commit=SHA,
+        )
+        command, calls = self.services(
+            review_threads=[resolved_thread],
+            codex_state={
+                "code_review": {
+                    "commit_sha": SHA,
+                    "status": "completed",
+                    "has_any_findings": True,
+                    "has_unresolved_findings": True,
+                },
+            },
+        )
+        code, message = self.check_pr(command, "--merge")
+        self.assertEqual(code, 0, message)
+        self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
+        self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+
     def write_qa_evidence(self, sha=SHA, lines=None):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -1643,6 +1671,59 @@ class MergeGateTest(unittest.TestCase):
                 command, _ = self.services(new_files=non_handler_files)
                 code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
                 self.assertEqual(code, 0, f"{non_handler_files}: {message}")
+
+        with self.subTest(case="control_condition_and_supernode_client_tests_route_to_node_only"):
+            for node_only_files in (
+                [
+                    "packages/loginom-runtime/client/lib/control-condition-node.mjs",
+                    "packages/loginom-runtime/client/test/control-condition.test.mjs",
+                ],
+                [
+                    "packages/loginom-runtime/client/lib/supernode-node.mjs",
+                    "packages/loginom-runtime/client/test/supernode.test.mjs",
+                    "packages/loginom-runtime/client/test/supernode-input-context.test.mjs",
+                    "packages/loginom-runtime/client/test/supernode-leave-context.test.mjs",
+                ],
+            ):
+                command, _ = self.services(new_files=node_only_files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+                self.assertEqual(code, 0, f"{node_only_files}: {message}")
+
+        with self.subTest(case="node_client_tests_mixed_with_studio_or_skill_require_both"):
+            for mixed_node_files in (
+                [
+                    "packages/loginom-runtime/client/lib/supernode-node.mjs",
+                    "packages/loginom-runtime/client/test/supernode.test.mjs",
+                    STUDIO_OPS + "feature.mjs",
+                ],
+                [
+                    "packages/loginom-runtime/client/lib/control-condition-node.mjs",
+                    "packages/loginom-runtime/client/test/control-condition.test.mjs",
+                    SKILL,
+                ],
+            ):
+                command, _ = self.services(new_files=mixed_node_files)
+                code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+                self.assertEqual(code, 1, f"{mixed_node_files}: {message}")
+                self.assertIn("QA_REQUIRED", message)
+
+                command, _ = self.services(new_files=mixed_node_files)
+                code, message = self.check_pr(
+                    command, "--qa-evidence-file", str(qa_ev), "--node-evidence-file", str(node_ev), "--merge",
+                )
+                self.assertEqual(code, 0, f"{mixed_node_files}: {message}")
+
+        with self.subTest(case="unknown_client_tests_still_fail_closed_to_studio"):
+            for unknown_test in (
+                "packages/loginom-runtime/client/test/unknown-feature.test.mjs",
+                "packages/loginom-runtime/client/test/supernode-helper.mjs",
+                "packages/loginom-runtime/client/test/support/supernode.mjs",
+                "packages/loginom-runtime/client/test/node-output-context.test.mjs",
+            ):
+                command, _ = self.services(new_files=[unknown_test])
+                code, message = self.check_pr(command, "--node-evidence-file", str(node_ev), "--merge")
+                self.assertEqual(code, 1, f"{unknown_test}: {message}")
+                self.assertIn("QA_REQUIRED", message)
 
         with self.subTest(case="mixed_pr_requires_both_studio_and_node_evidence"):
             mixed_files = [STUDIO_OPS + "connection-dw.mjs", node_files[0]]

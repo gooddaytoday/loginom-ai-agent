@@ -30,6 +30,7 @@ def make_thread(
     last_body=None,
     last_author_login=None,
     total_count=None,
+    original_commit=None,
 ):
     author = None if author_typename is None else {"__typename": author_typename, "login": author_login}
     first = {
@@ -38,6 +39,8 @@ def make_thread(
         "body": first_body,
         "createdAt": "2026-12-17T10:00:00Z",
     }
+    if original_commit is not None:
+        first["originalCommit"] = {"oid": original_commit}
     if last_body is None:
         last = first
         count = 1 if total_count is None else total_count
@@ -699,6 +702,111 @@ class PrReviewsTest(unittest.TestCase):
         code_old, out_old, err_old = self.run_cli(runner_old, "inspect", "--pr", "42")
         self.assertEqual(code_old, 0, out_old + err_old)
         self.assertTrue(out_old.startswith("CLEAN:"), out_old)
+
+    def test_inspect_and_gate_ignore_stale_codex_unresolved_flag_when_threads_resolved(self):
+        # Positive 1: DISMISS + resolve on HEAD clears stale has_unresolved_findings=True.
+        resolved_codex_head = make_thread(
+            thread_id="PRRT_codex_head",
+            is_resolved=True,
+            author_typename="Bot",
+            author_login="chatgpt-codex-connector",
+            original_commit=HEAD,
+        )
+        state_head_unresolved = {
+            "code_review": {
+                "commit_sha": HEAD,
+                "status": "completed",
+                "has_any_findings": True,
+                "has_unresolved_findings": True,
+            },
+            "security_review": {
+                "commit_sha": OLD_SHA,
+                "status": "completed",
+                "has_any_findings": None,
+                "has_unresolved_findings": None,
+            },
+        }
+        runner_dismissed, _ = self.make_runner(
+            thread_pages=[([resolved_codex_head], False, None)],
+            comment_pages=[[codex_comment(state_head_unresolved)]],
+        )
+        code, out, err = self.run_cli(runner_dismissed, "inspect", "--pr", "42", "--head", HEAD, "--json")
+        self.assertEqual(code, 0, out + err)
+        payload = json.loads(out)
+        self.assertEqual(payload["verdict"], "CLEAN")
+        self.assertEqual(payload["open_thread_count"], 0)
+        self.assertIn("resolved Codex review thread(s)", payload["reason"])
+        code_gate, out_gate, err_gate = self.run_cli(runner_dismissed, "gate", "--pr", "42", "--reviewed-sha", HEAD)
+        self.assertEqual(code_gate, 0, out_gate + err_gate)
+        self.assertIn("REVIEWS_OK", out_gate)
+
+        # Positive 2: older resolved Codex thread clears stale flag when has_any_findings is False.
+        resolved_codex_old = make_thread(
+            thread_id="PRRT_codex_old",
+            is_resolved=True,
+            author_typename="Bot",
+            author_login="chatgpt-codex-connector",
+            original_commit=OLD_SHA,
+        )
+        state_no_findings = {
+            "code_review": {
+                "commit_sha": HEAD,
+                "status": "completed",
+                "has_any_findings": False,
+                "has_unresolved_findings": True,
+            },
+        }
+        runner_no_findings, _ = self.make_runner(
+            thread_pages=[([resolved_codex_old], False, None)],
+            comment_pages=[[codex_comment(state_no_findings)]],
+        )
+        code_nf, out_nf, err_nf = self.run_cli(runner_no_findings, "inspect", "--pr", "42")
+        self.assertEqual(code_nf, 0, out_nf + err_nf)
+        self.assertTrue(out_nf.startswith("CLEAN:"), out_nf)
+
+        # Negative fail-closed cases must still return ACTION_REQUIRED (3) on inspect and 1 on gate.
+        negative_cases = (
+            ("no resolved codex threads", [], state_head_unresolved),
+            ("resolved human mimicking codex login", [make_thread(
+                thread_id="PRRT_human_spoof",
+                is_resolved=True,
+                author_typename="User",
+                author_login="chatgpt-codex-connector",
+                original_commit=HEAD,
+            )], state_head_unresolved),
+            ("resolved non-codex bot", [make_thread(
+                thread_id="PRRT_other_bot",
+                is_resolved=True,
+                author_typename="Bot",
+                author_login="coderabbitai",
+                original_commit=HEAD,
+            )], state_head_unresolved),
+            ("resolved codex thread only on old SHA with has_any_findings=True", [resolved_codex_old], state_head_unresolved),
+            ("one resolved and one open codex thread", [
+                resolved_codex_head,
+                make_thread(thread_id="PRRT_codex_open", is_resolved=False, original_commit=HEAD),
+            ], state_head_unresolved),
+            ("security_review unresolved still blocks", [resolved_codex_head], {
+                **state_head_unresolved,
+                "security_review": {
+                    "commit_sha": HEAD,
+                    "status": "completed",
+                    "has_any_findings": True,
+                    "has_unresolved_findings": True,
+                },
+            }),
+        )
+        for label, threads, state in negative_cases:
+            with self.subTest(case=label):
+                runner_bad, _ = self.make_runner(
+                    thread_pages=[(threads, False, None)],
+                    comment_pages=[[codex_comment(state)]],
+                )
+                code_bad, out_bad, err_bad = self.run_cli(runner_bad, "inspect", "--pr", "42")
+                self.assertEqual(code_bad, 3, out_bad + err_bad)
+                self.assertTrue(out_bad.startswith("ACTION_REQUIRED:"), out_bad)
+                code_g, _, _ = self.run_cli(runner_bad, "gate", "--pr", "42", "--reviewed-sha", HEAD)
+                self.assertEqual(code_g, 1)
 
 
 if __name__ == "__main__":

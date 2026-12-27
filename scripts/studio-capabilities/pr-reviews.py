@@ -15,6 +15,7 @@ REPO = "gooddaytoday/loginom-ai-agent"
 OWNER, REPO_NAME = REPO.split("/", 1)
 SHA = re.compile(r"[0-9a-f]{40}")
 CODEX_BOT_LOGIN = "chatgpt-codex-connector[bot]"
+CODEX_BOT_GRAPHQL_LOGIN = CODEX_BOT_LOGIN.removesuffix("[bot]")
 CODEX_STATE_RE = re.compile(r"<!--\s*codex-review-state:v1\s+(\{(?:(?!-->).)*\})\s*-->", re.DOTALL)
 PENDING_STATUSES = frozenset({"running", "queued", "pending", "in_progress"})
 OK_SECURITY_STATUSES = frozenset({"completed", "skipped", "neutral"})
@@ -50,6 +51,9 @@ query($owner: String!, $repo: String!, $pr: Int!, $after: String) {
               }
               body
               createdAt
+              originalCommit {
+                oid
+              }
             }
           }
           lastComments: comments(last: 1) {
@@ -168,6 +172,18 @@ def is_bot_author(author):
     return author.get("type") == "Bot" or str(author.get("login") or "").endswith("[bot]")
 
 
+def is_codex_bot_author(author):
+    return is_bot_author(author) and author.get("login") in (CODEX_BOT_LOGIN, CODEX_BOT_GRAPHQL_LOGIN)
+
+
+def codex_findings_resolved_in_threads(code_review, head_sha, resolved_codex_threads):
+    if not resolved_codex_threads:
+        return False
+    if any(item.get("original_commit") == head_sha for item in resolved_codex_threads if isinstance(item, dict)):
+        return True
+    return code_review.get("has_any_findings") is False
+
+
 def compact_text(text, limit=COMPACT_LIMIT):
     collapsed = " ".join(str(text or "").split())
     if len(collapsed) <= limit:
@@ -233,6 +249,7 @@ def fetch_pr_threads(pr, runner=run):
     seen_cursors = set()
     pr_info = None
     open_threads = []
+    resolved_codex_threads = []
     while True:
         data = graphql(
             THREADS_QUERY,
@@ -253,7 +270,18 @@ def fetch_pr_threads(pr, runner=run):
             )
         conn = pull.get("reviewThreads") or {}
         for node in conn.get("nodes") or []:
-            if not isinstance(node, dict) or node.get("isResolved") is True:
+            if not isinstance(node, dict):
+                continue
+            if node.get("isResolved") is True:
+                first_nodes = [item for item in ((node.get("firstComments") or {}).get("nodes") or []) if isinstance(item, dict)]
+                first = first_nodes[0] if first_nodes else {}
+                if is_codex_bot_author(first.get("author")):
+                    orig = first.get("originalCommit")
+                    oid = orig.get("oid") if isinstance(orig, dict) else ""
+                    resolved_codex_threads.append({
+                        "thread_id": node.get("id") or "",
+                        "original_commit": oid if isinstance(oid, str) else "",
+                    })
                 continue
             open_threads.append(build_open_thread(node))
         page_info = conn.get("pageInfo") or {}
@@ -264,6 +292,7 @@ def fetch_pr_threads(pr, runner=run):
             raise RuntimeError("GraphQL reviewThreads pagination stalled (missing or repeated cursor)")
         seen_cursors.add(next_cursor)
         cursor = next_cursor
+    pr_info["resolved_codex_threads"] = resolved_codex_threads
     return pr_info, open_threads
 
 
@@ -332,7 +361,7 @@ def has_trigger_request(comments, section_name, head_sha):
     return False
 
 
-def evaluate_reviews(pr_info, open_threads, codex_state, *, allow_bot_review_skip=False):
+def evaluate_reviews(pr_info, open_threads, codex_state, *, allow_bot_review_skip=False, resolved_codex_threads=None):
     head_sha = pr_info["headRefOid"]
     if open_threads:
         return "ACTION_REQUIRED", 3, f"{len(open_threads)} open review thread(s)"
@@ -362,8 +391,12 @@ def evaluate_reviews(pr_info, open_threads, codex_state, *, allow_bot_review_ski
         )
     if code_status != "completed":
         return "ACTION_REQUIRED", 3, f"Codex code_review has status {code_status or 'unknown'} on HEAD {head_sha}"
+    resolved = pr_info.get("resolved_codex_threads", ()) if resolved_codex_threads is None else resolved_codex_threads
+    resolved_stale_flag = False
     if code_review.get("has_unresolved_findings") is True:
-        return "ACTION_REQUIRED", 3, f"Codex code_review reports unresolved findings on HEAD {head_sha}"
+        if not codex_findings_resolved_in_threads(code_review, head_sha, resolved):
+            return "ACTION_REQUIRED", 3, f"Codex code_review reports unresolved findings on HEAD {head_sha}"
+        resolved_stale_flag = True
     if security_review is not None and security_review.get("has_unresolved_findings") is True:
         return "ACTION_REQUIRED", 3, "Codex security_review reports unresolved findings"
     if (
@@ -372,7 +405,8 @@ def evaluate_reviews(pr_info, open_threads, codex_state, *, allow_bot_review_ski
         and sec_status not in OK_SECURITY_STATUSES
     ):
         return "ACTION_REQUIRED", 3, f"Codex security_review has status {sec_status or 'unknown'} on HEAD {head_sha}"
-    return "CLEAN", 0, f"no open review threads and Codex code_review completed on HEAD {head_sha}"
+    suffix = " (resolved Codex review thread(s))" if resolved_stale_flag else ""
+    return "CLEAN", 0, f"no open review threads and Codex code_review completed on HEAD {head_sha}{suffix}"
 
 
 def inspect_pr(pr, *, expected_head=None, allow_bot_review_skip=False, runner=run):
