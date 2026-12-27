@@ -1456,7 +1456,8 @@ export async function createBridge(config, session, { browserTransport: managedB
               } else {
                 const access = await packageEditAccess(prepared);
                 const created = access === 'created' || access === 'created_version';
-                const separateCopy = created && args.action_key === 'package.save_as'
+                // A draft gets the name of the result as a new package would: the scenario stays open and calculated.
+                const separateCopy = created && (args.action_key === 'package.save_as' || / черновик(?: \d+)?\.lgp$/u.test(active))
                   && args.parameters?.conflict_policy === 'fail'
                   && packageCopyPath(destination) && destination.startsWith(packageCopy.root + '/');
                 const overwritesCreated = created && active === destination;

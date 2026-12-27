@@ -703,6 +703,7 @@ async function managedDock(
     task,
     recordExport: receipts.record,
     refusal: () => undefined,
+    savesFreely: async () => false,
     wrap: (tool) => tool,
   })
   function tools() {

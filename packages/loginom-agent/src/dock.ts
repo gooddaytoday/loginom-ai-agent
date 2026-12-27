@@ -36,6 +36,7 @@ import { Option, Schema } from "effect"
 import { ReadExports, runsChain } from "@loginom-ai-agent/loginom-host/node-read-exports"
 import { local, type Profile } from "./access"
 import { confirmedLocalExport, exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
+import { draftAutosave } from "./draft-autosave"
 import { exactScanReceipt } from "./file-profile-core"
 import { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
@@ -100,6 +101,8 @@ export async function dockTools(input: {
   refusal: (sessionID: string) => string | undefined
   task: (sessionID: string) => Promise<string>
   recordExport: ReturnType<typeof exportReceipts>["record"]
+  /** Whether a package is saved without a question in this conversation. */
+  savesFreely: (call: ToolContext) => Promise<boolean>
   wrap: (tool: Info) => Info
 }) {
   const plugin = input.plugin
@@ -115,6 +118,10 @@ export async function dockTools(input: {
   const agreed = new Map<string, typeof ReadExports.Type>()
   // The copies the user has allowed, by their operation: «not ready yet» is answered by the same call, not by a new copy.
   const copies = new Map<string, Set<string>>()
+  const keepDraft = draftAutosave({
+    allowed: input.savesFreely,
+    title: async (sessionID) => (await plugin.session.get({ sessionID })).title,
+  })
   const agree = (sessionID: string, exports: typeof ReadExports.Type) =>
     agreed.set(sessionID, [...(agreed.get(sessionID) ?? []), ...exports])
 
@@ -471,9 +478,12 @@ export async function dockTools(input: {
       await rememberSavedPackage(plugin.storage, call.sessionID, packageSource, schemaRef.value.package_schema)
         .catch(() => undefined)
     }
+    const saved = await keepDraft(name, forwarded, result, call, async (tool, request) =>
+      decodeReply(await lease.call(tool, request, task, signal))).catch(() => undefined)
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       host,
+      note: saved,
       ...(editCopy && { copyOperationId: operationId }),
       ...(file && (recorded === "duplicate" || recorded === "unavailable"
         ? { duplicateArtifactId: file.artifactId }
@@ -509,6 +519,8 @@ type DockMetadataInput = LoginomMetadataInput & {
   missingExport?: string
   hasSession?: (id: SessionID) => Promise<unknown>
   packageReview?: { sessionID: string; turnID: string }
+  /** What the product did after the step, for the model. */
+  note?: string
   failureEdits?: ManualEditProgress
 }
 
@@ -594,7 +606,7 @@ export async function dockToolResult(
       : fields
   const notice = host && typeof host === "object" && "manualEdits" in host ? manualEditNotice(host.manualEdits) : undefined
   const windowRestarted = result._meta?.loginomWindowRestarted === true
-  const content = [windowRestarted ? "Окно Loginom перезапущено" : undefined, notice, body].filter(Boolean).join("\n\n")
+  const content = [windowRestarted ? "Окно Loginom перезапущено" : undefined, notice, body, feed?.note].filter(Boolean).join("\n\n")
   const operationId = notice && state !== "failed" ? loginomReceiptId(result) : undefined
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,

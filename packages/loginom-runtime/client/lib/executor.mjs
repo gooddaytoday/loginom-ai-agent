@@ -2228,6 +2228,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       }, { ...before.workflow_ref, session_id: task.storage_binding?.session_id, document_id: task.storage_binding?.document_id,
         agent_copy: task.arrangement_copy === true });
       if (admission?.reason) arrangement.reason = admission.reason;
+      // The one ordering of a new diagram belongs to the Save the agent makes, when there is more to order.
+      else if (task.autosave === true) arrangement.reason = 'autosave';
       // 6б: a draft's first Save, and only without explicit node positions. A later Save, also of an agent copy, only
       // after the agent inserted a node and left a link running backward (owner decision 22.12, D76).
       else if (!first && task.arrangement_backward !== true) arrangement.reason = 'saved_before';
@@ -2258,7 +2260,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
     })).modified;
     await read();
-    const arranged = task.arrangement_backward === true;
+    const arranged = task.arrangement_backward === true && task.autosave !== true;
     if (arranged) await arrangeOwned(before, { first: false });
     // A changed graph is refused before the package menu opens: Escape does not close that menu, and its cleanup would
     // hold the Save until its deadline. After the ordering, wait until the redraw shows the same graph twice in a row;
@@ -2323,7 +2325,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         .map(item => item.workflow_ref.workflow_id);
       if (workflowIds.length) return saveCurrentCheckpoint(before, workflowIds);
     }
-    const normalizeRest = before.package_identity.rest_reference === true
+    // Closing the package loses its calculated outputs: too much for a draft nobody asked for.
+    const normalizeRest = task.autosave !== true && before.package_identity.rest_reference === true
       && ['packages.close','packages.open'].every(symbol => task.action.selector_symbols.includes(symbol));
     const continuationsBefore = await packageContinuations(before.workflow_ref);
     if (normalizeRest && !continuationsBefore.length) throw Error('Saved workflow continuation unavailable before Save');
@@ -2860,7 +2863,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // this when it creates a draft or opens a package (notePackageChange).
   let explicitPositions = false, packageEpoch = 0;
   // The agent inserted a node into a chain and the new link runs backward (D76): the next Save lets Loginom order the
-  // nodes again, in the agent's own draft or in the agent copy of a package.
+  // nodes again, in the agent's own draft or in the agent copy of a package. So does one after the product's own Save.
   let backwardLinks = false, agentCopyOpen = false;
   const auxiliary = new Map();
   const observations = createObservationPages();
@@ -3090,7 +3093,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ...(operation.action.effect?.destination_policy==='session_storage'||['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
         ?{storage_binding:getStorageBinding()}:{}),
       ...(isSaveAction(operation.action.action_key)
-        ?{arrangement_positioned:explicitPositions,arrangement_backward:backwardLinks,arrangement_copy:agentCopyOpen}:{}),
+        ?{arrangement_positioned:explicitPositions,arrangement_backward:backwardLinks,arrangement_copy:agentCopyOpen,
+          autosave:operation.id.startsWith('autosave:')}:{}),
       ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
       ...receipt, ...(mutation ? { deadline_at: mode === 'apply' ? operation.deadline : now() + operation.action.timeout_ms }
         : unappliedSaveRead ? { deadline_at: cleanupReadDeadline }
@@ -3116,6 +3120,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     delete outcome.private_save_version;
     if (!isSaveAction(outcome.action_key)) return;
     if (outcome.trace?.some(event => event.event === 'package_arrangement' && event.status === 'attempted')) backwardLinks = false;
+    if (outcome.trace?.some(event => event.event === 'package_arrangement' && event.reason === 'autosave')) backwardLinks = true;
     if (graph !== undefined) operation.saveGraph = graph;
     if (graph) outcome.trace?.push({event: 'package_scheme', ...schemeFacts({nodes: graph.nodes, links: graph.links.map(([source, , target]) => [source, target])})});
     const captions = outcome.trace?.findLast(event => event.event === 'reopened_node_captions_changed')?.captions;

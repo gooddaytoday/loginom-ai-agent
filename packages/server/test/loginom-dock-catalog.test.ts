@@ -29,6 +29,7 @@ import { it } from "../../core/test/lib/effect"
 import { exportReceipts } from "../../loginom-agent/src/export-receipts"
 import { ServiceHost } from "../../loginom-agent/src/host"
 import { declinedText, deniedKindsText, deniedText, policyDeniedText } from "../../loginom-agent/src/permissions"
+import { settingRules } from "../../product/src/permissions"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { nodeResultReply } from "../../loginom-runtime/client/lib/node-result-reply.mjs"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
@@ -2737,6 +2738,47 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         ).toBe(204)
         yield* test.sessions.wait(second)
         expect(host.requests("call")).toHaveLength(2)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  for (const [mode, effect] of [["allowed", "allow"], ["asked", "ask"], ["denied", "deny"], ["allowed in this conversation", "ask"]] as const) it.live(
+    `a long build with saving ${mode} ${mode === "asked" || mode === "denied" ? "keeps no draft and asks nothing" : "keeps a draft without a question"}`,
+    () =>
+      Effect.gen(function* () {
+        const host = scriptedHost({
+          prepared: true,
+          catalog: () => ["dock_prepare", "dock_node_apply", "dock_action_run"].map((name) => tool(name, {})),
+          call: ({ name, args }) => {
+            const { operation_id, parameters } = args as { operation_id: string; parameters?: { path: string } }
+            const path = parameters?.path
+            const body = name === "dock_prepare"
+              ? { prepared: true, workspace: { document_id: "doc", package_ref: { path: null, persisted: false } }, storage_directories: { packages: "/user" } }
+              : { operation_id, status: "SUCCEEDED", cleanup_complete: true, effect_possible: true, ...(path
+                  ? { action_key: "package.save_checkpoint", output: { package_ref: { path, active_identity: path } } }
+                  : { action_key: "node.apply", node: { document_id: "doc", node_id: operation_id } }) }
+            return { content: [{ type: "text", text: JSON.stringify(body) }] }
+          },
+        })
+        const test = yield* boot(host, undefined, { permissions: settingRules("save", effect) })
+        const id = yield* test.create("Долгая сборка", true)
+        const prepare = { tool: "loginom_dock_prepare", input: { intent: "new_draft", operation_id: "draft" } }
+        const nodes = ["n1", "n2", "n3"].map((operation_id) => ({ tool: "loginom_dock_node_apply", input: { operation_id, target: { kind: "new", type: "transform.calculator", label: operation_id } } }))
+        const granted = mode === "allowed in this conversation"
+        // The person allows saving for the conversation on the agent's own save; the build that follows is another package.
+        const own = { ...save, input: { action_key: "package.save_checkpoint", operation_id: "own", parameters: { path: "/user/Другой.lgp", conflict_policy: "fail" } } }
+        yield* test.wizard(id, script(...(granted ? [own] : []), prepare, ...nodes, { text: "end" }), false)
+        if (granted) {
+          const asked = yield* test.question(id)
+          expect((yield* test.call("/api/rpc/loginom.permission/conversation", { input: { sessionID: id, requestID: asked.id } })).status).toBe(200)
+        }
+        // An open question would hold the turn here for good.
+        yield* test.sessions.wait(id)
+        const saves = host.requests("call").filter(({ name }) => name === "dock_action_run").map(({ args }) => (args as typeof own.input).parameters)
+        expect(saves.slice(granted ? 1 : 0)).toEqual(
+          mode === "asked" || mode === "denied" ? [] : [{ path: "/user/Долгая сборка черновик.lgp", conflict_policy: "fail" }],
+        )
+        expect((yield* test.calls(id)).map((part) => part.state.status)).toEqual(Array(granted ? 5 : 4).fill("completed"))
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

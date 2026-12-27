@@ -65,6 +65,7 @@ async function dock(plan: () => Approved, answer: () => Promise<void> = async ()
     task: async () => "msg_task",
     recordExport: () => undefined,
     refusal: () => undefined,
+    savesFreely: async () => false,
     wrap: (tool) => tool,
   })
   const sessionID = Session.ID.create()

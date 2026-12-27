@@ -1153,6 +1153,29 @@ test('6б: a later Save of the same draft keeps its layout', async () => {
   assert.deepEqual([page.storage.get('/user/data/packages/twice-2.lgp').nodes[0].x, page.storage.get('/user/data/packages/twice-2.lgp').nodes[0].y], [2400, 1700]);
 });
 
+test('a draft the product saves by itself keeps its layout, and the first Save the agent makes arranges it', async () => {
+  for (const anotherPackage of [false, true]) {
+    const page = await arrangePage(), path = '/user/data/packages/Отчёт черновик.lgp';
+    const engine = runtime(page, { getStorageBinding: () => page.storageBinding });
+    const save = (operationId, to) => engine.run('package.save_checkpoint', { path: to, conflict_policy: 'fail' }, { operationId });
+    const reason = outcome => outcome.trace.find(item => item.event === 'package_arrangement')?.reason;
+    const own = await save('autosave:1', path);
+    assert.equal(own.status, 'SUCCEEDED', JSON.stringify(own));
+    assert.equal(page.arrangements, 0);
+    assert.equal(reason(own), 'autosave');
+    if (anotherPackage) {
+      engine.notePackageChange();
+      assert.equal(reason(await save('opened', '/user/data/packages/opened.lgp')), 'saved_before');
+      assert.equal(page.arrangements, 0);
+      continue;
+    }
+    const result = await save('result', '/user/data/packages/result.lgp');
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(page.arrangements, 1);
+    assert.equal(reason(await save('again', '/user/data/packages/again.lgp')), 'saved_before');
+  }
+});
+
 test('6б: a node apply with an explicit position keeps the draft unarranged until the package changes', async () => {
   const page = await arrangePage();
   const engine = runtime(page, { getStorageBinding: () => page.storageBinding,
@@ -3250,4 +3273,15 @@ test('a dropped node beside a caption with a vertical bar reports its incident a
   const outcome=await run(page,'node.add',parameters);
   assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome.error));
   assert.deepEqual(outcome.output.auto_created_links,[page.prefix+';Graph;'+link]);
+});
+
+test('a draft the product saves by itself is not reopened, whatever its nodes; the agent\'s Save still normalizes it', async () => {
+ for(const [operationId,reopened] of [['autosave:1',false],['save-result',true]]){
+  const page=await restSavePage([false]);
+  const engine=runtime(page,{getStorageBinding:()=>({...page.storageBinding,loginom_build:build})});
+  const outcome=await engine.run('package.save_checkpoint',{path:'/user/data/packages/rest.lgp',conflict_policy:'fail'},{operationId});
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.reopened,reopened);
+  assert.equal(outcome.output.workflow_preserved,!reopened);
+ }
 });

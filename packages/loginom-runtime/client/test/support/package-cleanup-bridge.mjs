@@ -1853,7 +1853,7 @@ for(const scenario of ['different graph','matching graph','matching graph with r
   'named version of an agent copy requires that copy','named version of a locked agent copy requires its next copy',
   'Save As inspect with different bytes at the first observation',
   'Save As inspect with different bytes at confirmation','Save As inspect without version evidence',
-  'what to do after an unverified replacement refusal'])
+  'what to do after an unverified replacement refusal','a draft gets the name of the result'])
 test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const confirmation=scenario.startsWith('P4b')?'replay':scenario.startsWith('P4a')||scenario.startsWith('P6')?'inspect':null;
   const restartConfirmation=scenario.startsWith('PROBE2 ')?scenario.slice('PROBE2 '.length):null;
@@ -1884,6 +1884,7 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
   const replacedAfterConfirmation=scenario==='matching graph with replacement';
   const lostBinding=restartAfterBinding||saveAsAdvice||scenario.startsWith('separate copy after lost binding');
   const replacedBeforeBinding=scenario==='separate copy after lost binding with replacement';
+  const draftNamed=scenario==='a draft gets the name of the result';
   const directory=await mkdtemp(join(tmpdir(),'own-save-restart-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
@@ -1908,13 +1909,13 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
     workflow:{nodes:[calculator],serviceNodes:[],links:[],serviceLinks:[]}}]};
   const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
     confirmation,restartConfirmation:restartConfirmation||restartAfterBinding||inspectAfterSave||replacementAfterRestart
-      ||legacyRecord||firstCheckpointControl||saveFromReopenedTab,
+      ||legacyRecord||firstCheckpointControl||saveFromReopenedTab||draftNamed,
     saveAsInPlace:inspectSaveAs,nativeSavedVersions:new Map(),
     versionInOriginalReceipt:(inspectAfterSave&&!missingSaveVersion)||replacedBeforeInspection,
     loseId:confirmation||inspectAfterSave?'first-save':undefined,
     reopen:dirty||graphReadback,verifiedReopen:dirty||graphReadback,dirtyAfterSaveAs:dirty,
     bindingError:lostBinding||confirmation==='replay'||scenario==='dirty after unverified Save As',
-    checkpointInPlace:separate||restartAfterBinding||inspectCheckpoint||saveAsAdvice};
+    checkpointInPlace:separate||restartAfterBinding||inspectCheckpoint||saveAsAdvice||draftNamed};
   const config={resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true};
@@ -2041,6 +2042,18 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
       const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id,action_key,parameters}});
       return JSON.parse(reply.content[0].text);
     };
+    if(draftNamed){
+      const replaced=await save('result-over-a-file','package.save_checkpoint',{path,conflict_policy:'replace'});
+      assert.equal(replaced.status,'NOT_APPLIED',JSON.stringify(replaced));
+      const {document_id,workflow_ref}=JSON.parse(reply.content.find(block=>block.text?.startsWith('{"kind":"dock_saved_package_workspace"')).text);
+      const result=await save('result','package.save_checkpoint',{path,conflict_policy:'fail'});
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+      assert.equal(result.output.package_ref.path,path);
+      const edited=await editNode(client,{document_id,workflow_ref},'edit-after-result');
+      assert.equal(edited.structuredContent?.node?.node_id,'added-node',JSON.stringify(edited));
+      assert.equal(f.saves,2);
+      return;
+    }
     if(saveAsAdvice){
       // A replacement appeared on disk while the saved edit tab stayed bound.
       serverBytes=f.savedFixture=await packageBytes('other');
@@ -2162,17 +2175,18 @@ test('checkpoint access for an agent-created package: '+scenario,async t=>{
       assert.ok(serverBytes.equals(differentBytes??savedFixture));
     }
   };
-  const checkpointFirst=separate||restartAfterBinding||inspectCheckpoint||saveAsAdvice;
+  const checkpointFirst=separate||restartAfterBinding||inspectCheckpoint||saveAsAdvice||draftNamed;
   const afterFirstSave=inspectAfterSave?inspectSave:checkpointFirst?copyInSameRuntime:finishSave;
   const created=await runRuntime({intent:'new_draft'},checkpointFirst?'package.save_checkpoint':'package.save_as',
-    checkpointProbe?'create-save':'first-save',undefined,undefined,afterFirstSave);
+    checkpointProbe?'create-save':'first-save',undefined,undefined,afterFirstSave,
+    draftNamed?{path:'/test-2/packages/Отчёт черновик 2.lgp',conflict_policy:'fail'}:undefined);
   assert.equal(created.status,confirmation||inspectAfterSave?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(created));
   if (graphReadback) {
     assert.equal(created.output.persisted_content_verified,!mismatch&&!replacedAfterConfirmation&&!replaceBeforeSaveAsRead);
     if (replacedAfterConfirmation || replaceBeforeSaveAsRead) return;
     f.reopen=f.verifiedReopen=false;
   }
-  if(replacedBeforeBinding||confirmation||saveAsAdvice) return;
+  if(replacedBeforeBinding||confirmation||saveAsAdvice||draftNamed) return;
   f.scenario='opened-clean';
   if(saveFromReopenedTab){
     f.openNavigationPath=[{tid:'own;module',label:'Module'},{tid:'own;workflow',label:'Workflow'}];

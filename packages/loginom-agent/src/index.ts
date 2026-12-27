@@ -220,6 +220,8 @@ const token = "loginom.runner"
 const wizardKey = (sessionID: string, messageID: string) => `wizard:${sessionID}:${messageID}`
 // Permission request metadata key of the product's own check of the rules (B2.6b).
 const marker = "loginom.permission.probe"
+// The same for a save nobody asked for: what would ask the person is not done.
+const unasked = "loginom.permission.unasked"
 
 // The product's one `loginom.permission` registration: the terminal policy of a closed network and «Разрешать в этом
 // разговоре» (B2.6a), whose contract the permission dock shares.
@@ -654,6 +656,7 @@ export default (
       call: { sessionID: string; agent?: string; messageID?: string; id?: string },
       action: string,
       resources = ["*"],
+      check = marker,
     ) =>
       ctx.permission
         .assert({
@@ -662,7 +665,7 @@ export default (
           action,
           resources,
           ...(call.messageID && call.id ? { source: { type: "tool", messageID: call.messageID, id: call.id } } : {}),
-          metadata: { [marker]: probe },
+          metadata: { [check]: probe },
         })
         .then(
           () => undefined,
@@ -725,6 +728,7 @@ export default (
       const packageAllowed =
         settled.effect === "ask" && canGrant && packageAction && packageGrants.get(packageAction)?.has(event.sessionID)
       event.effect = packageAllowed ? "allow" : settled.effect
+      if (event.effect === "ask" && event.metadata?.[unasked] === probe) event.effect = "deny"
       if (event.effect === "ask" && packageAction === serverPackageCopyPermission.action && event.metadata) {
         const input = event.metadata.input
         if (input && typeof input === "object" && "Пакет" in input && typeof input.Пакет === "string") {
@@ -912,6 +916,8 @@ export default (
       refusal: (sessionID) => refused.get(sessionID),
       task,
       recordExport: receipts.record,
+      savesFreely: async (call) =>
+        !(await rules({ sessionID: call.sessionID, agent: call.agent, messageID: call.messageID, id: call.id }, "loginom_dock_action_run", ["*"], unasked)),
       wrap: repeats.wrap,
     })
 
