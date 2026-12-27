@@ -20,13 +20,23 @@ Use `dock_scheduler_jobs` in the prepared Studio 7.4.2 user profile. Pass a new
   It returns main fields, trigger state, variable names and types, and run
   settings. `cancel_add` and `cancel_edit` inspect a draft and cancel. Optional
   `caption` and `description` can be previewed in those drafts.
-- `create` requires `package_path` equal to the exact saved path of the
-  prepared package when creating from the scheduler or on a saved package.
+- `create` uses the exact saved path of the prepared package when creating
+  from the scheduler or on a saved package. Supply it in `package_path` or
+  select it with `package_picker: "dialog"`.
   It creates a trigger-free definition. For an existing
   node, supply both `node_guid` and its exact observed `node_name` (empty for
-  an unnamed node). The node must be rendered in the selector tree. Use the
-  GUID cell's selection marker. `cancel_edit` can take the same two node
-  fields to test cancellation of the node picker.
+  an unnamed node). The GUID cell's marker confirms selection.
+- `create`, `cancel_add` and `cancel_edit` accept `node_selector_mode`
+  (`tree` by default, or `table`), `node_filter` (string, empty or null to
+  clear), and `named_only` (boolean). Table mode accepts `sort_by_guid` as
+  `ASC` or `DESC`. With both node fields, `verify_mode_switch: true` checks
+  the marked GUID in the other mode. Read `node_selector` for completeness,
+  row count, active controls and the verified mark. Cancellation discards
+  the picker selection. Preview from the scheduler requires a saved package.
+- `create` and `cancel_add` accept `package_picker: "dialog"` to select the
+  exact prepared saved `.lgp` by its verified file row. This supplies the path
+  for `create`. Use `"cancel"` to open and dismiss the picker, checking the
+  field stays as it was. A subsequent create still requires its saved path.
 - `create` and `cancel_add` accept `entry_source`: `scheduler` (default),
   `storage`, `package_tree`, `packages_list`, or `canvas_node`. Open the
   contextual view and expose the exact prepared package row or node. Use
@@ -38,10 +48,13 @@ Use `dock_scheduler_jobs` in the prepared Studio 7.4.2 user profile. Pass a new
   a toast on the canvas, or no menu item in the Packages list. Report
   `SCHEDULER_DRAFT_PACKAGE_REFUSED` or
   `SCHEDULER_PERMISSION_REFUSED` as a refusal, with no task created.
-- `edit` changes the caption and/or description of one owned trigger-free
-  task. Conversion from a node to the whole prepared package requires
-  `whole_package: true` and its exact saved `package_path`. Check the
-  persisted target and reopened editor before reporting the change.
+- `edit` can change only the caption and/or description of an owned task
+  with triggers or package saving enabled. It verifies all other settings
+  before Apply and after reopening. `cancel_edit` verifies the four
+  reopened tabs and the unchanged next start time. Conversion from a node
+  to the whole prepared package requires empty triggers, package saving
+  switched off, `whole_package: true` and its exact saved `package_path`.
+  Check the persisted target and reopened editor before reporting the change.
 - `disable` and `enable` address the full supplied selection. Choose rows
   with the same initial enabled flag. Enabling requires empty triggers and
   package saving switched off in each task. `clone` makes an immediate

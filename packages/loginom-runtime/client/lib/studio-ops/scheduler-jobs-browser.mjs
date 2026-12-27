@@ -157,11 +157,13 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
     return {refused: dismissOk(box, dialogTid, modal, message => /^(Запускаемый пакет не указан|Не удалось найти запускаемый пакет)/i.test(message))};
   }
   const nodeStage = stage.startsWith('node:');
+  const fileStage = stage.startsWith('file:');
   if (stage === 'arrived') return destination(ui, {card, app, overlays: classifyOverlays(),
     target: expected, request: task.parameters});
-  const editorStage = stage.startsWith('editor:') || nodeStage;
+  const editorStage = stage.startsWith('editor:') || nodeStage || fileStage;
   const modal = editorStage ? one(ui.exact('MF;ModalWindow_JobEditor'), 'scheduler editor') : null;
-  const selector = nodeStage ? one(ui.exact('MF;ModalWindow_NodeSelector'), 'scheduler node picker') : null;
+  const selector = nodeStage ? one(ui.exact('MF;ModalWindow_NodeSelector'), 'scheduler node picker') :
+    fileStage ? one(ui.exact('OpenDialogForm'), 'scheduler package picker') : null;
   const deleteStage = ['cancel_delete', 'confirm_delete', 'delete_closed'].includes(stage);
   const confirmation = deleteStage ? one(all('.x-message-box'), 'scheduler deletion confirmation') : null;
   const state = prep.schedulerJobs;
@@ -184,7 +186,8 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
   if (['opened', 'refreshed', 'group_changed', 'delete_closed', 'updated_inventory',
     'active_tab', 'watch_active', 'idle'].includes(stage) &&
       !overlays.dialogs.length && !overlays.menus.length && overlays.blockingMasks.length) return null;
-  if (nodeStage && stage !== 'node:cancel' && overlays.blockingMasks.length && !overlays.menus.length &&
+  if ((nodeStage || fileStage) && !['node:cancel', 'file:cancel'].includes(stage) &&
+      overlays.blockingMasks.length && !overlays.menus.length &&
       overlays.foreignDialogs.every(dialog => dialog === modal)) return null;
   if (stage === 'editor:wait' && !modal && !overlays.dialogs.length) return null;
   if (stage === 'closed' && overlays.dialogs.length === 1 &&
@@ -347,7 +350,9 @@ export function schedulerSurface(ui, {stage, expected, ...task}, editor, nodeSel
       need(unchanged(inventory, expected.inventory), 'The scheduler inventory changed before Apply');
     }
     if (nodeStage) return nodeSelector(ui, {stage: stage.slice(5), modal, selector, task, state});
-    const answer = editor(ui, {stage: stage.slice(7), modal, task, expected: expected?.properties});
+    const answer = editor(ui, {
+      stage: fileStage ? stage : stage.slice(7), modal, task, expected: expected?.properties, selector, state,
+    });
     if (stage === 'editor:wait' && answer) {
       state.modal = modal;
       state.opening = false;

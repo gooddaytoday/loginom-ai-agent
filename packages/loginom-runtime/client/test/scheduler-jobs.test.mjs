@@ -248,7 +248,22 @@ function mockEditor(fixture, onApply, overrides = {}, buttonName = 'Add', {nodeK
       }
     }
     for (const grid of ['grdVariables', 'grdStartAfterJobs']) {
-      addElement(editor, 'div', {tid: j + ';' + grid, ext: {getStore: () => fixture.makeStore([])}});
+      addElement(editor, 'div', {tid: j + ';' + grid, ext: {getStore: () => fixture.makeStore(overrides[grid] ?? [])}});
+    }
+    if (overrides.scheduleFilters) {
+      addElement(editor, 'div', {tid: j + ';pnlScheduleFilters', ext: {}});
+      for (const id of ['edtTimeFilterStart', 'edtTimeFilterEnd']) {
+        addElement(editor, 'input', {tid: j + ';' + id, ext: {getValue: () => null}});
+      }
+      const buttons = [
+        ...['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(day => 'btn' + day),
+        ...Array.from({length: 31}, (_, i) => 'btnDay' + (i + 1)), 'btnLastDayOfMonth',
+        ...['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+          'September', 'October', 'November', 'December'].map(month => 'btn' + month),
+      ];
+      for (const id of buttons) {
+        addElement(editor, 'button', {tid: j + ';' + id, ext: {getPressed: () => overrides.scheduleFilters.includes(id)}});
+      }
     }
     clickAt(addElement(modal, 'button', {tid: win + ';btnApply', ext: {}}), () => { applied++; onApply?.(modal); });
     const cancel = addElement(modal, 'button', {tid: win + ';btnCancel', ext: {}});
@@ -270,6 +285,53 @@ test('can cancel a new task after reading all four editor tabs without applying 
 });
 
 const editorTid = 'MF;ModalWindow_JobEditor';
+
+for (const regression of ['none', 'draft variable changed', 'saved variable changed', 'saved schedule filter changed',
+  'cancel', 'cancel changed next start']) {
+  test('scheduled task metadata and cancellation: ' + regression, async () => {
+    const path = '/analyst/example.lgp';
+    const record = job(ownGuid);
+    const start = '2030-01-03T10:00:00.000Z';
+    record.data.NextStartTime = new Date(start);
+    const fixture = scheduler([record], {packagePath: path});
+    bindRows(fixture)(record);
+    const variable = {Name: 'BatchSize', DataType: 4, Value: 12};
+    const fields = {
+      cbxPackageFileName: path, edtCaption: record.data.Caption,
+      edtDescription: 'Original', chkEnabled: false, edtStartTime: start,
+      chkStartOnServerStartup: true, chkSavePackage: true, chkStopTimeout: true,
+      grdVariables: [{data: variable}],
+      grdStartAfterJobs: [{data: {JobGuid: otherGuid, StatusesArray: [3]}}],
+      scheduleFilters: ['btnMonday'],
+    };
+    const editor = mockEditor(fixture, modal => {
+      fields.edtDescription = 'Updated';
+      if (regression === 'saved variable changed') variable.Value = 13;
+      if (regression === 'saved schedule filter changed') fields.scheduleFilters = ['btnTuesday'];
+      modal.remove();
+    }, fields, 'Edit');
+    if (regression === 'draft variable changed') {
+      observeStage(fixture, 'editor:set', () => { variable.Value = 13; });
+    }
+    if (regression === 'cancel changed next start') {
+      observeStage(fixture, 'editor:cancel', () => { record.data.NextStartTime = new Date('2030-01-04T10:00:00.000Z'); });
+    }
+    const command = regression.startsWith('cancel') ? 'cancel_edit' : 'edit';
+    const result = await run(fixture, command, {jobs: addresses([record]), description: 'Updated'});
+    const status = {
+      'draft variable changed': 'NOT_APPLIED', 'saved variable changed': 'AMBIGUOUS', 'saved schedule filter changed': 'AMBIGUOUS',
+      'cancel changed next start': 'AMBIGUOUS',
+    }[regression] ?? 'SUCCEEDED';
+    assert.equal(result.status, status, JSON.stringify(result.error));
+    assert.equal(editor.applied(), Number(regression === 'none' || regression.startsWith('saved')));
+    assert.equal(editorElement(fixture), undefined);
+    if (regression === 'cancel') {
+      assert.equal(result.output.items[0].next_start_time, start);
+      assert.equal(result.output.properties.main.description, 'Original');
+      assert.equal(result.output.draft.main.description, 'Updated');
+    }
+  });
+}
 
 function editorElement(fixture, suffix = '') {
   return fixture.document.querySelectorAll(`[data-tid="${editorTid}${suffix}"]`)[0];
@@ -293,6 +355,98 @@ function observeStage(fixture, stage, before = () => {}) {
     return attempt.result;
   };
   return attempts;
+}
+
+for (const mode of ['dialog', 'create with dialog', 'nested package', 'cancel', 'foreign path', 'incomplete store']) {
+  test('package picker: ' + mode, async () => {
+    const path = mode === 'nested package' ? '/analyst/Nested/example.lgp' : '/analyst/example.lgp';
+    const fixture = scheduler([], {packagePath: path});
+    const bind = bindRows(fixture);
+    const editor = mockEditor(fixture, modal => {
+      const created = job(ownGuid);
+      created.data.Enabled = true;
+      fixture.root.childNodes.push(created);
+      bind(created);
+      modal.remove();
+    });
+    if (mode === 'create with dialog') {
+      mockEditor(fixture, undefined, {cbxPackageFileName: path}, 'Edit');
+      fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 493;
+    }
+    const tid = 'OpenDialogForm';
+    const record = {data: {FilePath: mode === 'foreign path' ? '/other/example.lgp' : path,
+      FileName: 'example.lgp', Type: 0}};
+    let opens = 0;
+    let cancels = 0;
+    fixture.page.mouse = {click: async (x, y) => fixture.document.elementFromPoint(x, y).click()};
+    let folderOpens = 0;
+    const waits = observeStage(fixture, 'editor:wait', () => {
+      if (waits.length) return;
+      const modal = editorElement(fixture);
+      const input = editorElement(fixture, ';JobEditor;cbxPackageFileName');
+      const trigger = fixture.addElement(modal, 'button', {tid: input.getAttribute('data-tid') + ';trg_trgSelectPackage'});
+      trigger.rect.x = 950;
+      trigger.rect.y = 500;
+      trigger.click = () => {
+        const dialog = fixture.addElement(fixture.document.body, 'div', {tid, className: 'x-window',
+          ext: {modal: true, $className: 'bg.filedialog.view.OpenDialogForm'}});
+        const panel = fixture.addElement(dialog, 'div', {tid: tid + ';pnlFileStorage'});
+        const folder = {data: {Type: 1, FilePath: '/analyst/Nested/', FileName: 'Nested'}};
+        let current = mode === 'nested package' ? folder : record;
+        let selection = [];
+        const grid = fixture.addElement(panel, 'div', {tid: tid + ';pnlFileStorage;tbl', ext: {
+          getStore: () => fixture.makeStore([current], {totalCount: mode === 'incomplete store' ? 2 : 1}),
+          getSelectionModel: () => ({getSelection: () => selection}),
+          getView: () => ({getNode: () => row, getRecord: () => current}),
+        }});
+        const row = fixture.addElement(grid, 'div', {className: 'x-grid-item'});
+        const name = fixture.addElement(row, 'span', {tid: tid + ';colName_' + current.data.FileName, text: current.data.FileName});
+        name.rect.x = 500;
+        if (mode === 'nested package') {
+          fixture.globals.MouseEvent = class { constructor(type) { this.type = type; } };
+          name.dispatchEvent = event => {
+            assert.equal(event.type, 'dblclick');
+            folderOpens++;
+            current = record;
+            name.setAttribute('data-tid', tid + ';colName_' + record.data.FileName);
+            name.textContent = record.data.FileName;
+          };
+        }
+        const fileName = {value: '', getValue() { return this.value; }};
+        const fileField = fixture.addElement(dialog, 'input', {tid: tid + ';edtFileName', ext: fileName});
+        name.click = () => {
+          selection = [record];
+          fixture.components.get(fileField.id).value = record.data.FileName;
+        };
+        const open = fixture.addElement(dialog, 'button', {tid: tid + ';btnOpen', ext: {}});
+        open.rect.x = 800;
+        open.click = () => {
+          opens++;
+          assert.deepEqual(selection, [record]);
+          fixture.components.get(input.id).setValue(record.data.FilePath);
+          dialog.remove();
+        };
+        const cancel = fixture.addElement(dialog, 'button', {tid: tid + ';btnCancel', ext: {}});
+        cancel.rect.x = 920;
+        cancel.click = () => { cancels++; dialog.remove(); };
+      };
+    });
+    const creates = mode === 'create with dialog';
+    const picks = ['dialog', 'create with dialog', 'nested package'].includes(mode);
+    const parameters = {package_picker: mode === 'cancel' ? mode : 'dialog'};
+    const result = creates ? await runWholePackage(fixture, 'create', parameters) : await run(fixture, 'cancel_add', parameters);
+    assert.equal(result.status, picks || mode === 'cancel' ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(opens, Number(picks));
+    assert.equal(cancels, Number(!picks));
+    assert.equal(editor.applied(), Number(creates));
+    assert.equal(folderOpens, Number(mode === 'nested package'));
+    assert.equal(editorElement(fixture), undefined);
+    if (creates) assert.equal(result.output.affected[0].package_path, path);
+    else if (picks || mode === 'cancel') {
+      assert.equal(result.output.properties.main.package_path, '');
+      assert.equal(result.output.draft.main.package_path, picks ? path : '');
+    }
+  });
 }
 
 for (const state of ['missing main tab', 'masked main tab', 'masked Cancel']) {
@@ -1949,10 +2103,13 @@ for (const [scenario, draftKey, nodeKey, nodeGuid, nodeName, succeeds] of [
   });
 }
 
-async function checkNodeSelector(transition) {
+async function checkNodeSelector(transition, options = {}) {
   const packagePath = '/analyst/example.lgp';
-  const fixture = scheduler([], {packagePath});
+  const existing = options.command === 'cancel_edit' ? job(ownGuid) : null;
+  if (existing) Object.assign(existing.data, {NodeKey: ownGuid, NodeGuid: ownGuid});
+  const fixture = scheduler(existing ? [existing] : [], {packagePath});
   const bind = bindRows(fixture);
+  if (existing) bind(existing);
   const win = 'MF;ModalWindow_JobEditor';
   const keyTid = win + ';JobEditor;edtNodeKey';
   const editor = mockEditor(fixture, modal => {
@@ -1962,8 +2119,9 @@ async function checkNodeSelector(transition) {
     fixture.root.childNodes.push(row);
     bind(row);
     modal.remove();
-  });
-  const add = fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnAdd"]')[0];
+  }, existing ? {cbxPackageFileName: packagePath, edtNodeKey: ownGuid, chkEnabled: false} : {},
+    existing ? 'Edit' : 'Add');
+  const add = fixture.document.querySelectorAll('[data-tid="' + prefix + (existing ? ';btnEdit' : ';btnAdd') + '"]')[0];
   const open = add.click;
   let picks = 0;
   const closed = observeStage(fixture, 'node:closed');
@@ -1981,24 +2139,105 @@ async function checkNodeSelector(transition) {
       const selector = fixture.addElement(fixture.document.body, 'div', {tid, className: 'x-window', ext: {modal: true}});
       const body = fixture.addElement(selector, 'div', {tid: tid + ';NodeSelector',
         ext: {$className: 'bg.app.scheduler.view.NodeSelector'}});
-      fixture.addElement(body, 'button', {tid: tid + ';NodeSelector;btnTreeMode', ext: {}, className: 'x-btn-pressed'});
-      const record = {};
-      const tree = fixture.addElement(body, 'div', {tid: tid + ';NodeSelector;TreeNodeSelector', ext: {
-        getView: () => ({getRecord: () => record, getNode: () => row}),
+      const bodyTid = tid + ';NodeSelector;';
+      const treeMode = fixture.addElement(body, 'button', {tid: bodyTid + 'btnTreeMode', ext: {}, className: 'x-btn-pressed'});
+      const tableMode = fixture.addElement(body, 'button', {tid: bodyTid + 'btnTableMode', ext: {}});
+      const named = fixture.addElement(body, 'button', {tid: bodyTid + 'btnNamedOnly', ext: {}});
+      [treeMode, tableMode, named].forEach((el, i) => { el.rect.x = 150 + 130 * i; });
+      named.click = () => named.classList.add('x-btn-pressed');
+      const input = fixture.addElement(body, 'input', {tid: bodyTid + 'edtNodeFilter', ext: {
+        value: transition === 'clear filter' ? 'missing' : '',
+        getValue() { return this.value; },
+        setValue(value) { this.value = value; },
       }});
-      const row = fixture.addElement(tree, 'div', {className: 'x-grid-item'});
-      fixture.addElement(row, 'span', {tid: tid + ';colTreeName', text: 'Node'});
-      const guid = fixture.addElement(row, 'span', {tid: tid + ';colTreeGuid', text: otherGuid});
-      const icon = fixture.addElement(guid, 'img', {className: 'x-action-col-icon bg-node-unchecked', attrs: {role: 'button'}});
-      icon.rect.x = 650;
+      const filter = fixture.components.get(input.id);
+      const clear = fixture.addElement(body, 'button', {tid: bodyTid + 'edtNodeFilter;trg_ClearFilterTrigger'});
+      clear.rect.x = 520;
+      clear.click = () => filter.setValue('');
+      const data = [
+        {Guid: ownGuid, Name: '', DisplayName: 'Duplicate caption', Path: 'Top'},
+        {Guid: otherGuid, Name: 'Node', DisplayName: 'Duplicate caption', Path: 'Nested'},
+      ];
+      if (transition === 'duplicate GUID') data[0].Guid = otherGuid;
+      if (transition === 'duplicate name') data[0].Name = 'Node';
+      const records = data.map(fields => ({data: fields, isLeaf: () => true}));
+      const root = {childNodes: records, isLoaded: () => true, isRoot: () => true};
+      const grids = {};
+      let direction;
+      let checked = false;
       const apply = fixture.addElement(selector, 'button', {tid: tid + ';btnApply', ext: {disabled: true}});
-      icon.click = () => {
-        picks++;
-        fixture.page.waitForTimeout = async () => {
-          icon.className = 'x-action-col-icon bg-node-checked';
-          fixture.page.waitForTimeout = async () => { fixture.components.get(apply.id).disabled = false; };
+      for (const mode of ['tree', 'table']) {
+        const table = mode === 'table';
+        const columns = [];
+        const shown = () => records.filter(({data}) =>
+          (!filter.value || [data.Name, data.DisplayName].some(value => value.includes(filter.value))) &&
+          (!named.classList.contains('x-btn-pressed') || data.Name));
+        const store = () => {
+          const visibleRows = shown();
+          if (table && direction === 'DESC') visibleRows.reverse();
+          return fixture.makeStore(records, {visibleRows, filtered: visibleRows.length !== records.length,
+            totalCount: transition === 'incomplete store' ? records.length + 1 : visibleRows.length});
         };
+        const rows = new Map();
+        const gridName = table ? 'GridNodeSelector' : 'TreeNodeSelector';
+        const grid = fixture.addElement(body, 'div', {tid: bodyTid + gridName, ext: {
+          $className: 'bg.app.scheduler.view.' + gridName, getColumns: () => columns,
+          getStore: () => ({...store(), getRoot: () => table ? null : root,
+            sort: (_field, value) => { direction = value; },
+            getSorters: () => ({getAt: () => ({getProperty: () => 'Guid', getDirection: () => direction})}),
+          }),
+          getView: () => ({
+            getRecord: row => [...rows].find(([, candidate]) => candidate === row)?.[0],
+            getNode: record => shown().includes(record) ? rows.get(record) : null,
+          }),
+        }});
+        const names = table ? ['DisplayName', 'Guid', 'Name', 'Path'] : ['DisplayName', 'Guid', 'Name'];
+        const col = key => 'col' + (table ? '' : 'Tree') + key;
+        for (const key of names) {
+          const el = fixture.addElement(grid, 'div', {tid: bodyTid + col(key)});
+          columns.push({dataIndex: key, el: {dom: el}});
+        }
+        for (const [index, record] of records.entries()) {
+          const row = fixture.addElement(grid, 'div', {className: 'x-grid-item'});
+          rows.set(record, row);
+          for (const key of names) {
+            const cell = fixture.addElement(row, 'span', {tid: tid + ';' + col(key), text: record.data[key]});
+            if (key !== 'Guid') continue;
+            const icon = fixture.addElement(cell, 'img', {
+              className: 'x-action-col-icon bg-node-unchecked', attrs: {role: 'button'},
+            });
+            icon.rect = {x: 650, y: 180 + index * 36, width: 50, height: 28};
+            if (index === 0) continue;
+            icon.click = () => {
+              picks++;
+              fixture.page.waitForTimeout = async () => {
+                checked = true;
+                icon.className = 'x-action-col-icon bg-node-checked';
+                fixture.page.waitForTimeout = async () => { fixture.components.get(apply.id).disabled = false; };
+              };
+            };
+            grids[mode] = {grid, icon};
+          }
+        }
+      }
+      const setMode = mode => {
+        for (const [key, button] of [['tree', treeMode], ['table', tableMode]]) {
+          button.classList[key === mode ? 'add' : 'remove']('x-btn-pressed');
+          const {grid, icon} = grids[key];
+          grid.style.display = key === mode ? '' : 'none';
+          icon.className = 'x-action-col-icon ' + (checked && transition !== 'lost selection' ?
+            'bg-node-checked' : 'bg-node-unchecked');
+          // The fixture only attaches the active view, like the live picker swaps its tabs.
+          if (key === mode) body.appendChild(grid);
+          else grid.remove();
+        }
       };
+      treeMode.click = () => setMode('tree');
+      tableMode.click = () => setMode('table');
+      setMode('tree');
+      const cancel = fixture.addElement(selector, 'button', {tid: tid + ';btnCancel', ext: {}});
+      cancel.rect.x = 925;
+      cancel.click = () => selector.remove();
       if (['mask', 'foreign dialog', 'foreign menu'].includes(transition)) {
         const mask = fixture.addElement(selector, 'div', {className: 'x-mask-msg'});
         fixture.page.waitForTimeout = async () => { mask.remove(); };
@@ -2020,9 +2259,18 @@ async function checkNodeSelector(transition) {
       };
     };
   };
-  mockEditor(fixture, undefined, {cbxPackageFileName: packagePath, edtNodeKey: otherGuid}, 'Edit');
-  fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 493;
-  const result = await run(fixture, 'create', {package_path: packagePath, node_guid: otherGuid, node_name: 'Node'});
+  if (!existing) {
+    mockEditor(fixture, undefined, {cbxPackageFileName: packagePath, edtNodeKey: otherGuid}, 'Edit');
+    fixture.document.querySelectorAll('[data-tid="' + prefix + ';btnEdit"]')[0].rect.x = 493;
+  }
+  const result = await run(fixture, options.command ?? 'create', {
+    package_path: packagePath, node_guid: otherGuid, node_name: 'Node',
+    ...(existing ? {jobs: addresses([existing])} : {}), ...options.parameters,
+  });
+  if (options.check) {
+    options.check({result, picks, applied: editor.applied()});
+    return;
+  }
   if (transition.startsWith('residual mask')) {
     assert.deepEqual(closed.map(attempt => attempt.result), [null, true]);
   }
@@ -2050,6 +2298,79 @@ for (const transition of ['checkmark', 'trigger', 'mask', 'foreign dialog', 'for
 for (const control of ['main tab', 'Cancel']) {
   test(`LAB-6916 node picker waits for residual mask on ${control}`, () => checkNodeSelector('residual mask on ' + control));
 }
+
+test('table picker checks the exact GUID with sort, search and named-only, then preserves it in the tree', () =>
+  checkNodeSelector('checkmark', {
+    parameters: {node_selector_mode: 'table', sort_by_guid: 'DESC', named_only: true, node_filter: 'Node', verify_mode_switch: true},
+    check({result, picks, applied}) {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(picks, 1);
+      assert.equal(applied, 1);
+      assert.deepEqual(result.output.node_selector, {
+        mode: 'table', total_rows: 1, complete: true, truncated: false, named_only: true,
+        filter: 'Node', sort_by_guid: 'DESC', checked_guid: otherGuid, preserved_after_switch: true,
+      });
+    },
+  }));
+
+for (const node_filter of [null, '']) {
+  test('cancel_add clears the node filter through its trigger: ' + JSON.stringify(node_filter), () =>
+    checkNodeSelector('clear filter', {
+      command: 'cancel_add',
+      parameters: {node_selector_mode: 'table', node_filter, named_only: false,
+        node_guid: undefined, node_name: undefined, package_path: undefined},
+      check({result, picks, applied}) {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+        assert.equal(result.output.node_selector.filter, '');
+        assert.equal(result.output.node_selector.total_rows, 2);
+        assert.equal(result.output.node_selector.checked_guid, null);
+        assert.equal(picks, 0);
+        assert.equal(applied, 0);
+      },
+    }));
+}
+
+test('table search can observe a complete empty result and cancel the draft', () => checkNodeSelector('checkmark', {
+  command: 'cancel_add',
+  parameters: {node_selector_mode: 'table', node_filter: 'absent', node_guid: undefined, node_name: undefined},
+  check({result, picks, applied}) {
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(result.output.node_selector.total_rows, 0);
+    assert.equal(result.output.node_selector.complete, true);
+    assert.equal(picks, 0);
+    assert.equal(applied, 0);
+  },
+}));
+
+for (const [problem, message] of [
+  ['duplicate GUID', /duplicate GUIDs/], ['duplicate name', /node name is ambiguous/],
+  ['incomplete store', /node picker list is incomplete/], ['lost selection', /GUID was lost/],
+]) {
+  test('table picker refuses ' + problem + ' without applying', () => checkNodeSelector(problem, {
+    parameters: {node_selector_mode: 'table', verify_mode_switch: true},
+    check({result, picks, applied}) {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+      assert.match(result.error.message, message);
+      assert.equal(applied, 0);
+      assert.equal(picks, Number(problem === 'lost selection'));
+    },
+  }));
+}
+
+test('cancel_edit preserves the saved node key after verifying a different checked GUID across modes', () =>
+  checkNodeSelector('checkmark', {
+    command: 'cancel_edit',
+    parameters: {node_selector_mode: 'tree', verify_mode_switch: true},
+    check({result, picks, applied}) {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(result.output.node_selector.checked_guid, otherGuid);
+      assert.equal(result.output.node_selector.preserved_after_switch, true);
+      assert.equal(result.output.draft.main.node_key, ownGuid);
+      assert.equal(result.output.items[0].node_key, ownGuid);
+      assert.equal(picks, 1);
+      assert.equal(applied, 0);
+    },
+  }));
 
 test('inspection still retrieves a verified scheduler receipt after its transport reply is lost', async () => {
   const fixture = scheduler([job(ownGuid)]);
