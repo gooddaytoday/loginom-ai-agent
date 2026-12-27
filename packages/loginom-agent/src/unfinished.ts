@@ -27,6 +27,13 @@ const blocked = (call: Call) => {
   return (status !== undefined && status !== "SUCCEEDED") || awaitsConnection(call)
 }
 
+/** A refusal that changed nothing and asks for a corrected request: the agent can go on, with this step or without it. */
+const correctable = (call: Call) => {
+  const loginom = call.state.status === "streaming" ? undefined : call.state.metadata?.loginom
+  const step = isRecord(loginom) && isRecord(loginom.step) ? loginom.step : undefined
+  return step?.outcome === "not_applied" && step.retryAvailable === true
+}
+
 const awaitsConnection = (call: Call) =>
   call.state.status === "completed" && call.state.metadata?.connectionRequired === true
 
@@ -240,7 +247,7 @@ function ending(messages: Messages): { open?: string[]; calledOff?: string[] } |
       if (part.state.status === "completed" && !planningCall(part.name, input)) changed = moved = true
     }
   }
-  if (!changed || agent === planner || !last || blocked(last) || text.trimEnd().endsWith("?")) return
+  if (!changed || agent === planner || !last || (blocked(last) && !correctable(last)) || text.trimEnd().endsWith("?")) return
   if (steps.length) return moved && rounds < mostRounds ? { open: steps } : undefined
   return calledOff.length ? { calledOff } : {}
 }

@@ -84,6 +84,22 @@ test("a scenario built from nothing is asked once for its logical blocks", () =>
   expect(loose(answer([...built, apply({ status: "error", error: { message: "denied" } })]))).toBeUndefined()
 })
 
+test("a refused step that may be sent again corrected is no reason to leave the rest undone", () => {
+  const refused = (retryAvailable: boolean, outcome = "not_applied") =>
+    call("loginom_dock_node_wait", { operation_id: "quality" }, {
+      status: "error",
+      error: { message: "Component unavailable" },
+      metadata: { loginom: { v: 1, operationId: "quality", state: "settled", step: { outcome, retryAvailable } } },
+    })
+  const off = (...messages: unknown[]) => calledOffSteps([{ type: "user", text: "Строй" }, ...messages] as Messages)
+  const stops = answer([says("Отчёт пока не готов.")])
+  expect(steps(answer([...open, refused(true)]), stops)).toEqual(["Шаг 2", "Шаг 3"])
+  expect(off(answer([apply(), refused(true), todos("completed", "cancelled")]), stops)).toEqual(["Шаг 2"])
+  // An outcome nobody knows, or a step that cannot be repeated, still explains why the agent stops.
+  expect(steps(answer([...open, refused(false, "check_required")]), stops)).toBeUndefined()
+  expect(steps(answer([...open, refused(false)]), stops)).toBeUndefined()
+})
+
 test("blocks are not asked for while Loginom holds an operation nobody could close", () => {
   const settled = (name: string, operationId: string, outcome: string, status = "completed") =>
     call(name, { operation_id: operationId }, {
