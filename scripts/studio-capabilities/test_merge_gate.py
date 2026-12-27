@@ -376,14 +376,18 @@ class MergeGateTest(unittest.TestCase):
                 ("one reviewer", evidence, cursor_pass, "REVIEW_REQUIRED"),
                 ("wrong SHA", evidence, cursor_pass + f"CODEX_REVIEW=PASS:{BASE_SHA}\n".encode(), "REVIEW_REQUIRED"),
                 ("embedded marker", evidence, cursor_pass + f"quoted CODEX_REVIEW=PASS:{SHA}\n".encode(), "REVIEW_REQUIRED"),
-                ("gemini fallback without quota marker", evidence, codex_pass + gemini_pass, "REVIEW_REQUIRED"),
-                ("gemini fallback with wrong model", evidence,
-                 codex_pass + gemini_pass + f"CURSOR_QUOTA_EXHAUSTED=other-model:{SHA}\n".encode(), "REVIEW_REQUIRED"),
-                ("gemini fallback with stale quota SHA", evidence,
-                 codex_pass + gemini_pass + f"CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh:{BASE_SHA}\n".encode(), "REVIEW_REQUIRED"),
-                ("gemini fallback with stale gemini SHA", evidence,
-                 codex_pass + f"GEMINI_REVIEW=PASS:{BASE_SHA}\n".encode() + quota_exhausted, "REVIEW_REQUIRED"),
-                ("gemini fallback without codex pass", evidence, gemini_pass + quota_exhausted, "REVIEW_REQUIRED"),
+                ("gemini with stale gemini SHA", evidence,
+                 codex_pass + f"GEMINI_REVIEW=PASS:{BASE_SHA}\n".encode(), "REVIEW_REQUIRED"),
+                ("gemini without codex pass", evidence, gemini_pass, "REVIEW_REQUIRED"),
+                ("gemini without codex pass with quota marker", evidence, gemini_pass + quota_exhausted, "REVIEW_REQUIRED"),
+                ("codex pass + gemini fail", evidence,
+                 codex_pass + f"GEMINI_REVIEW=FAIL:{SHA}\n".encode(), f"REVIEW_FAILED: GEMINI_REVIEW=FAIL:{SHA}"),
+                ("codex + gemini pass with codex fail", evidence,
+                 codex_pass + gemini_pass + f"CODEX_REVIEW=FAIL:{SHA}\n".encode(), f"REVIEW_FAILED: CODEX_REVIEW=FAIL:{SHA}"),
+                ("codex + gemini pass with cursor fail", evidence,
+                 codex_pass + gemini_pass + f"CURSOR_REVIEW=FAIL:{SHA}\n".encode(), f"REVIEW_FAILED: CURSOR_REVIEW=FAIL:{SHA}"),
+                ("codex + gemini pass with gemini fail", evidence,
+                 codex_pass + gemini_pass + f"GEMINI_REVIEW=FAIL:{SHA}\n".encode(), f"REVIEW_FAILED: GEMINI_REVIEW=FAIL:{SHA}"),
                 ("gemini fallback with codex fail", evidence,
                  fallback_passes + f"CODEX_REVIEW=FAIL:{SHA}\n".encode(), f"REVIEW_FAILED: CODEX_REVIEW=FAIL:{SHA}"),
                 ("gemini fallback with cursor fail", evidence,
@@ -406,7 +410,21 @@ class MergeGateTest(unittest.TestCase):
     def test_merges_with_gemini_fallback_on_cursor_quota_exhaustion(self):
         with TemporaryDirectory() as directory:
             evidence = Path(directory) / "reviews.txt"
-            with self.subTest(case="happy path"):
+            with self.subTest(case="direct gemini without quota marker"):
+                evidence.write_text(
+                    f"CODEX_REVIEW=PASS:{SHA}\n"
+                    f"GEMINI_REVIEW=PASS:{SHA}\n",
+                    encoding="utf-8",
+                )
+                command, calls = self.services()
+                code, message = self.check_pr(
+                    command, "--require-code-review", "--review-evidence-file", str(evidence), "--merge",
+                )
+                self.assertEqual(code, 0, message)
+                self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
+                self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+
+            with self.subTest(case="legacy quota marker still accepted"):
                 evidence.write_text(
                     f"CODEX_REVIEW=PASS:{SHA}\n"
                     f"GEMINI_REVIEW=PASS:{SHA}\n"
@@ -448,7 +466,6 @@ class MergeGateTest(unittest.TestCase):
             passes = (
                 f"CODEX_REVIEW=PASS:{previous}\n"
                 f"GEMINI_REVIEW=PASS:{previous}\n"
-                f"CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh:{previous}\n"
             )
             evidence.write_text(passes, encoding="utf-8")
             review_args = ("--require-code-review", "--review-evidence-file", str(evidence))

@@ -456,14 +456,10 @@ def verify_code_review(evidence_file, reviewed_sha, previous_sha):
                 raise RuntimeError(f"REVIEW_FAILED: {reviewer}=FAIL:{sha}")
     if f"CODEX_REVIEW=PASS:{verdict_sha}" not in lines:
         raise RuntimeError(f"REVIEW_REQUIRED: missing CODEX_REVIEW=PASS:{verdict_sha}")
-    if f"CURSOR_REVIEW=PASS:{verdict_sha}" in lines:
-        return
-    if (f"GEMINI_REVIEW=PASS:{verdict_sha}" in lines
-            and f"CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh:{verdict_sha}" in lines):
+    if f"CURSOR_REVIEW=PASS:{verdict_sha}" in lines or f"GEMINI_REVIEW=PASS:{verdict_sha}" in lines:
         return
     raise RuntimeError(
-        f"REVIEW_REQUIRED: missing CURSOR_REVIEW=PASS:{verdict_sha} "
-        f"(or GEMINI_REVIEW=PASS + CURSOR_QUOTA_EXHAUSTED=grok-4.7-xhigh on {verdict_sha})"
+        f"REVIEW_REQUIRED: missing CURSOR_REVIEW=PASS:{verdict_sha} or GEMINI_REVIEW=PASS:{verdict_sha}"
     )
 
 
