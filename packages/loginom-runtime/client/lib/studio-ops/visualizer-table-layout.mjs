@@ -7,7 +7,7 @@ import {makeStudioBrowserCode,makeStudioReceipt,makeStudioVerifyCode,prepareStud
 import {previewWireSize,USER_PREVIEW_WIRE_BUDGET} from '../user-preview-budget.mjs';
 import {layoutSurface,runTableLayout} from './visualizer-table-layout-browser.mjs';
 import {
-  editFormat,prepareTableExport,downloadTable,tableSignature,readExportEvidence,tableExportError,
+  editFormat,previewFormatSample,prepareTableExport,downloadTable,tableSignature,readExportEvidence,tableExportError,
   openTableExportDirectory,requireExportDirectory,checkExportTarget,checkExportDirectory,openExportFile,checkExportEvidence,
   flagButtons,layoutPlan,formatKeys,validateLayoutRequest,exportWarning,
 } from './visualizer-table-layout-helpers.mjs';
@@ -24,17 +24,17 @@ const count={type:'integer',minimum:0};
 const name={...str,minLength:1};
 const names={type:'array',items:name,uniqueItems:true};
 const optionalFlags=Object.fromEntries(Object.keys(flagButtons).map(flag=>[flag,bool]));
-const switches=Object.fromEntries(['show_all','restore_order','unpin_all','reset_format','reset_width',
+const switches=Object.fromEntries(['show_all','hide_all','restore_order','unpin_all','reset_format','reset_width',
   'reset_all_formats','reset_all_widths','overwrite','confirm_large_export'].map(flag=>[flag,{...bool,default:false}]));
 const formatColumn=shape({
   column:name,width:{oneOf:[{type:'number'},{const:null}]},decimals:{type:'integer'},thousands_separator:bool,
-  currency:str,scientific:bool,date_preset:name,custom_mask:name,
+  currency:str,scientific:bool,date_preset:name,custom_mask:name,sample_value:{oneOf:[name,{type:'number'}]},
   reset_format:switches.reset_format,reset_width:switches.reset_width,
   alignment:str,horizontal_alignment:str,vertical_alignment:str,negative_values_red:bool,
 },['column']);
 const exportFormat={enum:['xlsx','html']};
 const columns=shape({
-  hide:names,show:names,show_all:switches.show_all,order:names,restore_order:switches.restore_order,
+  hide:names,show:names,show_all:switches.show_all,hide_all:switches.hide_all,order:names,restore_order:switches.restore_order,
   pin:names,unpin:names,unpin_all:switches.unpin_all,...optionalFlags,
 },[]);
 const format=shape({
@@ -52,14 +52,14 @@ const exported={oneOf:[shape(downloaded),shape({...downloaded,
 const common={...identity,port_guid:view_guid,view_guid,returned_to_scenario:bool,package_saved:{const:false}};
 const column=shape({
   name:str,label:str,data_type:count,visible:bool,pinned:bool,order_index:count,width:{oneOf:[{type:'number'},{const:null}]},
-  auto_width:bool,use_custom_format:bool,display_format:{oneOf:[str,{const:null}]},sample_result:str,
+  auto_width:bool,use_custom_format:bool,display_format:{oneOf:[str,{const:null}]},sample_value:str,sample_result:str,
 },['name','label','data_type','visible','pinned','order_index','width','auto_width','use_custom_format','display_format']);
 const output={oneOf:[
-  shape({...common,flags:shape(optionalFlags),columns:{type:'array',items:column},
-    columns_total:count,columns_truncated:bool}),
+  shape({...common,applied:bool,flags:shape(optionalFlags),columns:{type:'array',items:column},
+    columns_total:count,columns_truncated:bool},[...Object.keys(common),'flags','columns','columns_total','columns_truncated']),
   shape({...common,export:exported}),
 ]};
-const surface='(rt,state)=>('+layoutSurface+')(rt,state,'+tableSurface+','+layoutPlan+','+editFormat+','
+const surface='(rt,state)=>('+layoutSurface+')(rt,state,'+tableSurface+','+layoutPlan+','+editFormat+','+previewFormatSample+','
   +JSON.stringify(flagButtons)+','+JSON.stringify(formatKeys)+','+exportWarning+')';
 const args=[surface,makeStudioReceipt,downloadTable,tableSignature];
 
@@ -81,14 +81,15 @@ export const visualizerTableLayoutOp={
       'Required operation_id, document_id, workflow_id, node_id, output_port and action (read/columns/format/export).',
       'view_guid selects an existing card and is required when the output has multiple Tables. return_to_scenario defaults true.',
       'read returns grid flags and columns (technical name, label, type, visibility, pinning, order, width, auto width, custom format and display format), with a truncation flag and total.',
-      'columns:{hide,show,show_all=false,order,restore_order=false,pin,unpin,unpin_all=false,show_row_number,show_record_number,header_word_wrap,show_type_icons,show_nulls}.',
+      'columns:{hide,show,show_all=false,hide_all=false,order,restore_order=false,pin,unpin,unpin_all=false,show_row_number,show_record_number,header_word_wrap,show_type_icons,show_nulls}.',
       'Column lists use exact technical names. order is a full permutation of the columns, including hidden ones. Omitted settings persist.',
       'Pinned columns stay on the left. Order and restore_order preserve the requested order within each group.',
-      'A new Table starts with # and type icons on, and №, word wrap and null markers off. Keep # or № enabled and keep a visible unpinned data column. Show a field before pinning it.',
-      'format:{columns:[{column,width,decimals,thousands_separator,currency,scientific,date_preset,custom_mask,reset_format=false,reset_width=false}],reset_all_formats=false,reset_all_widths=false,restore_order=false}.',
+      'A new Table starts with # and type icons on, and №, word wrap and null markers off. Keep # or № enabled. Hiding all data columns is allowed when none remain pinned; otherwise keep a visible unpinned data column and show a field before pinning it.',
+      'apply (columns/format only, default true): false stages Format-dialog changes (hide/show/show_all/hide_all/order/restore_order or format), previews samples, cancels and verifies live state is unchanged.',
+      'format:{columns:[{column,width,decimals,thousands_separator,currency,scientific,date_preset,custom_mask,sample_value,reset_format=false,reset_width=false}],reset_all_formats=false,reset_all_widths=false,restore_order=false}.',
       'Width 0..1000 px. Use 0 or null for automatic width. Standard number options are for Integer/Float; date_preset is an exact Studio DateTime preset such as DD/MM/YYYY.',
       'custom_mask is for Integer/Float or DateTime and is exclusive with standard number options and date_preset. Use reset_format or a custom_mask to clear a currency symbol.',
-      'Formatting String/Boolean, alignment and coloring negative values red are unsupported in BrowseView. Format receipts include the sample_result when available.',
+      'Formatting String/Boolean, alignment and coloring negative values red are unsupported in BrowseView. sample_value tests Integer/Float/DateTime in edtSampleSource; receipts include sample_value and sample_result when available.',
       'export:{format:xlsx|html,file_name="table",overwrite=false,confirm_large_export=false}. Writes only to artifacts/table-exports/.',
       'file_name: 1–64 ASCII letters, digits, dots, underscores or hyphens, with no leading dot or consecutive dots. Use a matching .xlsx or .html/.htm extension, or omit it.',
       'Existing targets require overwrite=true, which accepts regular files only. Warnings above 100 MB or for Excel dimensions require confirm_large_export=true.',
@@ -99,7 +100,7 @@ export const visualizerTableLayoutOp={
     ].join(' '),
     inputSchema:shape({
       operation_id,...identity,view_guid,return_to_scenario:{...bool,default:true},
-      action:{enum:['read','columns','format','export']},columns,format,
+      action:{enum:['read','columns','format','export']},apply:{...bool,default:true},columns,format,
       export:shape({format:exportFormat,file_name:str,overwrite:switches.overwrite,
         confirm_large_export:switches.confirm_large_export},['format']),
     },['operation_id',...Object.keys(identity),'action']),
@@ -112,7 +113,8 @@ export const visualizerTableLayoutOp={
   inspectInstruction:'Inspect the original Table layout operation before repeating any change.',
   prepare(request,context) {
     validateLayoutRequest(request);
-    const normalized={return_to_scenario:true,...request};
+    const normalized={return_to_scenario:true,
+      ...(request.action==='columns' || request.action==='format'?{apply:true}:{}),...request};
     const exportPaths=request.export && prepareTableExport(
       {...request.export,operation_id:request.operation_id},context.studioWorkspace?.metadata);
     if (exportPaths) {
@@ -265,6 +267,15 @@ export const visualizerTableLayoutOp={
       throw Error(uncertain);
     if (!r.export) {
       if (r.columns.length>r.columns_total || r.columns_truncated!==(r.columns.length<r.columns_total))
+        throw Error(uncertain);
+      if (q.action==='read' && r.applied!==undefined) throw Error(uncertain);
+      if ((q.action==='columns' || q.action==='format')
+        && (r.applied!==(q.apply!==false) || q.apply===false && receipt.effect_possible))
+        throw Error(uncertain);
+      if (q.action==='format' && !r.columns_truncated && q.format.columns?.some(patch=>
+        patch.sample_value!==undefined && !r.columns.some(col=>col.name===patch.column
+          && typeof col.sample_value==='string' && col.sample_value.length>0
+          && typeof col.sample_result==='string' && col.sample_result.length>0)))
         throw Error(uncertain);
       return;
     }
