@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
+import {validateActionParameters} from '../lib/action-catalog.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -533,6 +534,21 @@ for (const kind of ['active', 'log']) {
     }
   });
 }
+
+test('sort_active rejects non-string and invalid property values and output_schema validates property strictly', async () => {
+  const f = fixture({active: [session(1)], history: []});
+  for (const property of [123, ['colActiveSessionID'], 'null']) {
+    const failed = await f.run('sort_active', {property, direction: 'ASC'});
+    assert.equal(failed.error?.code, 'REQUEST_REJECTED', JSON.stringify({property, failed}));
+    assert.equal(failed.effect_possible, false);
+  }
+  const propertyOutput = findStudioOp('dock_scheduler_sessions').action.output_schema.properties.property;
+  assert.equal(validateActionParameters(propertyOutput, 'colActiveSessionID'), 'colActiveSessionID');
+  assert.equal(validateActionParameters(propertyOutput, null), null);
+  for (const invalid of ['bogus', 123]) {
+    assert.throws(() => validateActionParameters(propertyOutput, invalid));
+  }
+});
 
 test('sort_log waits for both scope and sort prefetch before reading the sorted history', async () => {
   const f = fixture({asyncHistory: true, history: [entry(1, 1), entry(2, 1), entry(3, 2)]});

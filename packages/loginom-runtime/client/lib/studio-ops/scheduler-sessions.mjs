@@ -87,7 +87,7 @@ const execution = studioObjectSchema(Object.fromEntries(Object.keys(settings).ma
 const sessionOutput = {...activeSnapshot, ...logSnapshot,
   items: array({oneOf: [activeRow, logRow]}),
   source_panel: {enum: ['SchedulerForm;LogEntries', 'SchedulerForm;ActiveSessions']},
-  property: extra.property, direction: {enum: [null, 'ASC', 'DESC']},
+  property: {oneOf: [{type: 'string', enum: [...Object.keys(columns.active), ...Object.keys(columns.log)]}, {const: null}]}, direction: {enum: [null, 'ASC', 'DESC']},
   visible: bool, height: {type: 'number'}, min_height: {type: 'number'}, active_tab: {enum: [null, 'active', 'log']},
   job, jobs: array(job), cancelled: bool, mode: extra.mode,
   active_sessions: studioObjectSchema(activeSnapshot), job_guid: guid, entry_guid: guid, session_id: extra.session_id,
@@ -161,7 +161,7 @@ function createOperation(run) {
           accepted.add('property').add('direction');
           const allowed = columns[command.slice(5)];
           if (request.property === null ? command !== 'sort_active' || request.direction !== undefined :
-            !Object.hasOwn(allowed, request.property) || !request.direction)
+            typeof request.property !== 'string' || !Object.hasOwn(allowed, request.property) || !request.direction)
             throw Error('Choose a sortable column and direction, or reset the active sort with property=null.');
           if (command === 'sort_log' && request.jobs?.length > 1)
             throw Error('Server order applies to one task or the root. List multiple jobs to read their separate histories.');
