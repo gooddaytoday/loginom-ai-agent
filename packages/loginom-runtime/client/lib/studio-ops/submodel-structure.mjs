@@ -477,9 +477,15 @@ async function inspectSubmodel({task,phase,tid,record,column,observed}) {
     if (added.length!==1 || !generic(added[0]) || after.nodes.length!==neighbors.length+1) return null;
     const submodel=added[0], external=after.edges.filter(e=>e.from.node===submodel.FGuid || e.to.node===submodel.FGuid);
     const occupied=new Set(external.map(e=>e.from.node===submodel.FGuid?'1:'+e.from.port:'0:'+e.to.port));
-    const declared=submodel.FPorts?.flatMap(group=>group.FCollection).filter(port=>port.FGuid && port.FSubType!==10);
-    if (!Array.isArray(declared) || declared.length!==occupied.size
-      || declared.some(port=>!occupied.has(port.FType+':'+port.FGuid))
+    const declared=submodel.FPorts?.flatMap(group=>group.FCollection)
+      .filter(port=>port.FGuid && port.FSubType!==10).map(port=>port.FType+':'+port.FGuid);
+    if (!Array.isArray(declared)) return null;
+    for (const port of [submodel.FOrderInputPort,submodel.FOrderOutputPort]) {
+      if (!port?.FGuid || port.FSubType!==9) continue;
+      const key=port.FType+':'+port.FGuid;
+      if (occupied.has(key) && !declared.includes(key)) declared.push(key);
+    }
+    if (declared.length!==occupied.size || declared.some(key=>!occupied.has(key))
       || !same(boundary(r.before.edges,moving),boundary(after.edges,new Set([submodel.FGuid])))) return null;
     const inner=await innerGraph(submodel);
     if (!inner || !same([...inner.nodeIds].sort(),[...moving].sort()) || stamp(nativeGraph())!==stamp(after)) return null;

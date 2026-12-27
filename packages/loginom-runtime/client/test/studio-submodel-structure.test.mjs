@@ -36,7 +36,7 @@ class InheritanceLink {
 
 function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmClose=false,modalMask=false,
   changeConfirmation,failRestore=false,rejectNext=false,initialPorts=[],modelQueueWaits=0,toolbarWaits=0,
-  exportInheritanceLink=true}={}) {
+  exportInheritanceLink=true,separateOrderPorts=false,extraBoundaryPort=false}={}) {
   const page=new Page(), app=page.app, gestures=[], handlers=new Map(), ext=new Map();
   let waitTicks=0, toolbarReadyAt=0;
   const add=(parent,tid,handler,text='',klass='')=>{
@@ -144,6 +144,13 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
     if (action==='collapse') {
       const moved=selected.map(n=>n.FGuid);
       const shell=makeNode('new-submodel',true).node;
+      if (separateOrderPorts) {
+        shell.FOrderInputPort={parent:shell,FType:0,FSubType:9,FGuid:'order-in'};
+        shell.FOrderOutputPort={parent:shell,FType:1,FSubType:9,FGuid:'order-out'};
+      }
+      if (extraBoundaryPort) {
+        shell.FPorts[1].FCollection.push({parent:shell,FType:1,FSubType:1,FGuid:'unoccupied-data'});
+      }
       const internal=links.filter(l=>moved.includes(l.FSourcePort.parent.FGuid) && moved.includes(l.FTargetPort.parent.FGuid));
       attach(shell,moved,internal.length);
       links.splice(0,links.length,...links.filter(l=>!internal.includes(l)));
@@ -151,6 +158,10 @@ function fixture(t,{loseStructure=false,loseDone=false,loseClose=false,confirmCl
         const key=moved.includes(link.FSourcePort.parent.FGuid) ? 'FSourcePort' : 'FTargetPort';
         const port=link[key];
         if (!moved.includes(port.parent.FGuid)) continue;
+        if (separateOrderPorts && port.FSubType===9) {
+          link[key]=port.FType===0?shell.FOrderInputPort:shell.FOrderOutputPort;
+          continue;
+        }
         const boundaryPort={...port,parent:shell,FGuid:shell.FGuid+'-'+link.FGuid};
         shell.FPorts[port.FType].FCollection.push(boundaryPort);
         link[key]=boundaryPort;
@@ -367,6 +378,29 @@ for (const nodeIds of [['A','B'],['A','B','C']]) {
     assert.deepEqual(f.gestures,['collapse']);
   });
 }
+
+test('SCNC-140 verifies collapse with a native order boundary port outside FPorts',async t=>{
+  const f=fixture(t,{separateOrderPorts:true});
+  mixedChain(f);
+
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['A','B']});
+
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.submodel_id,'new-submodel');
+  assert.deepEqual(result.output.node_ids,['A','B']);
+  assert.deepEqual(f.gestures,['collapse']);
+});
+
+test('SCNC-140 leaves collapse unconfirmed when an ordinary boundary port is unoccupied',async t=>{
+  const f=fixture(t,{separateOrderPorts:true,extraBoundaryPort:true});
+  mixedChain(f);
+
+  const result=await f.runtime.runStudioOp(op(),{...scope,operation_id:'collapse',mode:'collapse',node_ids:['A','B']});
+
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.error.code,'SUBMODEL_STRUCTURE_UNCONFIRMED');
+  assert.deepEqual(f.gestures,['collapse']);
+});
 
 for (const exportInheritanceLink of [true,false]) {
   const detection=exportInheritanceLink?'exported constructor':'native constructor names';
