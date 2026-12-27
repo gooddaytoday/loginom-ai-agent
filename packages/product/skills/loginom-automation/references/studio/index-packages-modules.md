@@ -5,6 +5,7 @@ Operations for opening module scenarios, managing submodels, derived components,
 | Area | Reference |
 | --- | --- |
 | Packages and modules | [Open a module's scenario](modules.md) |
+| Package properties | [Read or edit PackageForm properties](package-properties.md) |
 | Submodels | [Navigate, collapse, expand, and configure ports](submodels.md) |
 | Submodel access | [Local node access and Execute/Reference Node configuration](submodel-access.md) |
 | Derived components | [Create, place, update or reset](derived-components.md) |
