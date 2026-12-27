@@ -121,7 +121,9 @@ function readWarehouseWizard(task,command,value,runtime){
   if(!branch.record.isExpanded())return {expand:selector(ui.one(ui.exact(branch.tid.replace(/;TreeText$/,';TreeExpander'),branch.row)))};
   if(branch.record.isLoading?.())return null;
   const item=ui.one(rows.filter(row=>row.tid.endsWith(';colTree_0>'+value.group+'>'+value.id+';TreeText')));
-  return {item:selector(item?.el),selected:!!item&&cmp.getSelectionModel?.().isSelected(item.record)};
+  const selection=cmp.getSelectionModel?.(), selected=selection?.getSelection?.();
+  if(!Array.isArray(selected)||selected.length>1)return null;
+  return {item:selector(item?.el),selected:!!item&&selected[0]===item.record,has_selection:selected[0]?.isLeaf()===true};
  }
  if(command==='treeFields'){
   const rows=treeRows('trpMDFields');
@@ -146,7 +148,8 @@ function readWarehouseWizard(task,command,value,runtime){
   const rows=records('grdFields');
   if(!rows)return null;
   return rows.map(({data})=>({name:data.Name,label:data.DisplayName,checked:data.Checked,order:data.Order,
-   mask:data.FuncAggregates,group:data.MDGroupType,filter:data.FilterType,use_variables:data.UseVariables}));
+   mask:data.FuncAggregates,group:data.MDGroupType,filter:data.FilterType,use_variables:data.UseVariables,
+   filter_params:Boolean(Array.isArray(data.FilterParams)?data.FilterParams.length:data.FilterParams)}));
  }
  if(command==='mapping'){
   const rows=records('grdTargetColumns'), sources=records('grdSourceColumns');
@@ -203,6 +206,9 @@ export async function configureWarehouse(page,t,readNode,inspect,runtime,poll,re
   await locator[method]({timeout:Math.min(5000,remaining())});
  };
  const fields=()=>settle('fields');
+ const rejectFieldConditions=rows=>{
+  if(rows.some(field=>field.filter||field.filter_params||field.use_variables))fail('existing field filters and variables are unsupported');
+ };
  const mapping=()=>settle('mapping');
  const cell=(grid,name,tid,double=false)=>click('cell',[grid,name,tid],double);
  const control=key=>click('control',key);
@@ -210,6 +216,15 @@ export async function configureWarehouse(page,t,readNode,inspect,runtime,poll,re
  const next=()=>control('btnNext');
  const stateFor=stage=>settle('state',null,s=>s.stage===stage&&s.clean);
  const object={group:t.mode==='process'?0:1,id:t.settings.object_id};
+ const targetObject=async()=>{
+  let target=await settle('object',object);
+  if(target.expand){
+   await direct(target.expand);
+   target=await settle('object',object,value=>!value.expand);
+  }
+  if(!target.item)fail('DW object was not found in the selected mode');
+  return target;
+ };
  try{
   const ready=s=>s.stage===0&&(s.connect==='Активировано'&&s.clean || s.connect==='Активировать'&&s.clean || s.dialog==='DBLoginPromptForm');
   let state=await settle('state',null,ready);
@@ -220,17 +235,25 @@ export async function configureWarehouse(page,t,readNode,inspect,runtime,poll,re
   }
   if(state.dialog==='DBLoginPromptForm')fail('connection requires credentials; activate the Firebird card before retrying');
   if(state.connection_error||state.connect!=='Активировано')fail('Firebird connection did not activate'+(state.connection_error?' ('+state.connection_error+')':''));
-  let target=await settle('object',object);
-  if(target.expand){
-   await direct(target.expand);
-   target=await settle('object',object,value=>!value.expand);
+  let target=await targetObject();
+  if(t.existing&&!target.selected&&target.has_selection){
+   // Studio clears grdFields when the object changes. Read the saved draft first.
+   stage='existing field conditions';
+   await next();
+   await stateFor(1);
+   rejectFieldConditions(await fields());
+   await control('btnPrev');
+   await stateFor(0);
+   stage='object selection';
+   target=await targetObject();
   }
-  if(!target.item)fail('DW object was not found in the selected mode');
   if(!target.selected)await direct(target.item);
   await settle('object',object,target=>target.selected);
   await next();
   stage='field selection';
   await stateFor(1);
+  const firstFields=await fields();
+  rejectFieldConditions(firstFields);
 
   let inventory=await settle('treeFields');
   // Bare technical names must resolve uniquely, including in collapsed branches.
@@ -247,8 +270,6 @@ export async function configureWarehouse(page,t,readNode,inspect,runtime,poll,re
   try{selected=resolveFields(inventory.leaves,t.settings.fields).map(field=>({...field,process:t.mode==='process',
    aggregations:aggregations.filter(aggregation=>field.aggregations.includes(aggregation))}));}
   catch(error){fail(error.message);}
-  const firstFields=await fields();
-  if(firstFields.some(field=>field.filter||field.use_variables))fail('existing field filters and variables are unsupported');
   for(const saved of firstFields.filter(field=>field.checked&&!selected.some(leaf=>leaf.name===field.name))){
    await cell('grdFields',saved.name,'colChecked_');
    await settle('fields',null,rows=>rows.some(row=>row.name===saved.name&&!row.checked));

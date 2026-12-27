@@ -360,7 +360,7 @@ const treeTableConfigurationReadback=object({kind:values('tree_to_table'),mode:v
  composite_names:bool,composite_labels:bool,label_separator:values('.','|',' ','-','_'),global_index_paths:{...array(str),maxItems:1}});
 const warehouseImportConfigurationReadback=object({kind:values('warehouse_import'),scope:values('observed_before_verified_finish'),node:ref,
  values_are:values('observed_ui_values'),mode:values('process','dimension'),object_id:str,
- connection:object({provider:values('warehouse'),connection_id:str,label:nullable(str),reference_node_id:str}),
+ connection:object({provider:values('warehouse'),connection_id:str,reference_node_id:str}),
  fields:array(object({field:str,path:str,aggregations:array(values('sum','min','max','avg','count'))})),
  output_mapping:object({port:{const:0},fields:array(object({source_field:str,aggregation:values('sum','min','max','avg','count'),name:str,label:str},
   ['source_field','name','label']))}),receipt_ids:array(str),package_persistence_verified:{const:false}});

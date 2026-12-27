@@ -6,16 +6,17 @@ import {makeRestLinkCode} from './rest-request.mjs';
 
 export const WAREHOUSE_REFERENCE_ICON='bg-vendor-icon-fbddwconnection';
 
-export function selectWarehouseConnection(rows,selector,linkedId,normalize=normalizeWarehouseGuid){
- const id=selector.connection_id ? normalize(selector.connection_id) : selector.connection_label===undefined ? linkedId : null;
- if(!id&&selector.connection_label===undefined)throw Error('An existing Firebird connection is required');
- if(linkedId&&id&&linkedId!==id)throw Error('Input already links to a different connection');
- const matches=rows.filter(row=>id?row.connection_id===id:row.label===selector.connection_label);
- if(matches.length!==1)throw Error(matches.length?'Connection selector is ambiguous':'Connection was not found in the current module');
+export function selectWarehouseConnection(rows,requestedId,linkedId,normalize=normalizeWarehouseGuid){
+ const id=normalize(requestedId??linkedId);
+ if(!id)throw Error('An existing Firebird connection GUID is required');
+ if(linkedId&&linkedId!==id)throw Error('Input already links to a different connection');
+ const matches=rows.filter(row=>row.connection_id===id);
+ if(matches.length!==1)throw Error(matches.length?'Connection GUID is ambiguous':'Connection was not found in the current module');
  const [row]=matches;
- if(!row.warehouse||!row.connection_id)throw Error('The selected connection must be Deductor Warehouse [Firebird]');
- if(linkedId&&row.connection_id!==linkedId)throw Error('Input already links to a different connection');
- return row;
+ if(!row.warehouse)throw Error('The selected connection must be Deductor Warehouse [Firebird]');
+ // The cards inventory projects the native ConnectionPath as path.
+ if(typeof row.path!=='string'||!row.path.trim())throw Error('The Firebird connection path is empty');
+ return {provider:'warehouse',connection_id:id};
 }
 
 export function warehouseConnectionReference(graph,targetId,connectionId){
@@ -60,12 +61,8 @@ function bindConnectionSession(t,runtime,cards,graph,guid,select){
   if(command==='select'){
    const rows=await accessCards('rows');
    if(!rows)return null;
-   let row;
-   try{row=select(rows,t.selector,value,guid);}
+   try{return select(rows,t.requested_connection_id,value,guid);}
    catch(error){return {refusal:error.message};}
-   // Automatic card titles can be the connection path. Keep custom display labels only.
-   const label=row.label && row.label!==row.path && !/[:@=\p{Cc}]/u.test(row.label) ? row.label : null;
-   return {provider:'warehouse',connection_id:row.connection_id,label};
   }
   return (['where','quiet','control'].includes(command)?accessCards:accessGraph)(command,value);
  };

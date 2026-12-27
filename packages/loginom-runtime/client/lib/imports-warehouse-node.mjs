@@ -31,9 +31,9 @@ export function createWarehouseImportNodeSupport(config){
  nodeApplyHandlers.get(definition.type).unchangedExecution=unchangedWarehouseExecution;
  const verifyConnection=(options,ctx)=>{
   const request=options.operation.parameters, settings=request.parameters.warehouse??{};
-  const selector=Object.fromEntries(['connection_id','connection_label'].filter(key=>settings[key]!==undefined).map(key=>[key,settings[key]]));
   return runRestStep(options,ctx,'connection',makeWarehouseConnectionCode,{
-   selector,close:request.finish==='close',...(request.target.kind==='existing'?{existing_target:request.target.ref}:{}),
+   ...(settings.connection_id===undefined?{}:{requested_connection_id:settings.connection_id}),
+   close:request.finish==='close',...(request.target.kind==='existing'?{existing_target:request.target.ref}:{}),
   },config);
  };
  return {nodeApplyHandlers,verifyConnection,nodeApplyDriverFactory:options=>{
@@ -67,7 +67,7 @@ export function createWarehouseImportNodeSupport(config){
     try{
      const {object_id,fields,output_columns}=p.warehouse;
      const result=await runRestStep(options,ctx,'warehouse_configure',makeWarehouseConfigureCode,{
-      mode:request.mode,settings:{object_id,fields,...(output_columns?{output_columns}:{})},
+      existing:request.target.kind==='existing',mode:request.mode,settings:{object_id,fields,...(output_columns?{output_columns}:{})},
      },config);
      return {...result,configuration:{...result.configuration,connection}};
     }catch(error){

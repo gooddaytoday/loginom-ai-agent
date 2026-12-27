@@ -2,7 +2,7 @@ const pick=(value,keys)=>Object.fromEntries(keys.filter(key=>value[key]!==undefi
 
 export function publicWarehouseReadback(value){
  return {...pick(value,['kind','scope','node','values_are','mode','object_id','receipt_ids','package_persistence_verified']),
-  connection:pick(value.connection,['provider','connection_id','label','reference_node_id']),
+  connection:pick(value.connection,['provider','connection_id','reference_node_id']),
   fields:value.fields.map(field=>pick(field,['field','path','aggregations'])),
   output_mapping:{port:0,fields:value.output_mapping.fields.map(field=>pick(field,['source_field','aggregation','name','label']))}};
 }

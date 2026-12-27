@@ -4,20 +4,23 @@ export function normalizeWarehouseGuid(value){
 }
 
 export const WAREHOUSE_AGGREGATIONS = ['sum','min','max','avg','count'];
+const guidPattern='[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}';
+const outputName=/^[A-Za-z_][A-Za-z0-9_]*$/;
 const text=(maxLength,description)=>({type:'string',minLength:1,maxLength,description});
 const closed=(properties,required=[])=>({type:'object',additionalProperties:false,properties,required});
 const aggregation={type:'string',enum:WAREHOUSE_AGGREGATIONS,description:'Native fact aggregation.'};
 export const warehouseImportParametersSchema=closed({
  warehouse:closed({
-  connection_id:text(38,'GUID of an existing Firebird DW card in the current module. Prefer the GUID returned by dock_connection_warehouse.'),
-  connection_label:text(256,'Exact unique label of that card. Use one selector. Existing linked nodes can omit both.'),
+  connection_id:{...text(38,'Firebird DW card GUID from dock_connection_warehouse or the current module connection list. Required for new nodes.'),
+   pattern:'^(?:'+guidPattern+'|\\{'+guidPattern+'\\})$'},
   object_id:text(128,'Exact technical DW object ID in the process or dimension group, e.g. SALES or PRODUCT.'),
   fields:{type:'array',minItems:1,maxItems:80,description:'Ordered output leaves. Select a fact once and list its aggregations.',items:closed({
    field:text(256,'Exact technical leaf name or UI leaf path separated by > (e.g. Product>Product).'),
    aggregations:{type:'array',minItems:1,maxItems:5,uniqueItems:true,items:aggregation},
   },['field'])},
   output_columns:{type:'array',minItems:1,maxItems:80,description:'Complete final column order. Use the same field strings as fields; one column per selected aggregation or leaf.',items:closed({
-   source_field:text(256,'Field selector from fields.'),aggregation,name:text(200,'Output technical name.'),label:text(200,'Output display label.'),
+   source_field:text(256,'Field selector from fields.'),aggregation,
+   name:{...text(200,'ASCII technical identifier.'),pattern:outputName.source},label:text(200,'Output display label.'),
   },['source_field','name','label'])},
  },['object_id','fields']),
 });
@@ -47,10 +50,8 @@ export function validateWarehouseImportParameters(parameters,mode,request){
  }
  const settings=parameters.warehouse;
  need(object(settings,Object.keys(warehouseImportParametersSchema.properties.warehouse.properties)),'unsupported warehouse setting');
- const selectors=['connection_id','connection_label'].filter(key=>Object.hasOwn(settings,key));
- need(selectors.length<=1&&(request.target.kind==='existing'||selectors.length===1),'supply exactly one connection selector for a new node');
- if(selectors[0]==='connection_id')need(normalizeWarehouseGuid(settings.connection_id),'connection_id must be a GUID');
- if(selectors[0]==='connection_label')need(clean(settings.connection_label,256),'invalid connection_label');
+ if(request.target.kind==='new'||Object.hasOwn(settings,'connection_id'))
+  need(normalizeWarehouseGuid(settings.connection_id),'connection_id must be a GUID');
  need(clean(settings.object_id,128)&&!/[>;|]/.test(settings.object_id),'invalid object_id');
  need(Array.isArray(settings.fields)&&settings.fields.length>0&&settings.fields.length<=80,'fields must be a nonempty ordered list');
  const selectorsSeen=new Set(), expected=new Set();
@@ -69,6 +70,7 @@ export function validateWarehouseImportParameters(parameters,mode,request){
  const names=new Set();
  for(const column of columns){
   need(object(column,['source_field','aggregation','name','label'])&&clean(column.name,200)&&clean(column.label,200),'invalid output column');
+  need(outputName.test(column.name),'output column name must be an ASCII identifier');
   need(!Object.hasOwn(column,'aggregation')||WAREHOUSE_AGGREGATIONS.includes(column.aggregation),'invalid output aggregation');
   const key=warehouseFieldKey(column.source_field,column.aggregation);
   need(expected.delete(key),'output_columns must list every output exactly once');
