@@ -30,7 +30,7 @@ class ExternalClient {
     else if(code.includes('browser_recovery_page'))
       return {content:[{type:'text',text:JSON.stringify(JSON.stringify({kind:'browser_recovery_page',pages:1,origin:'http://loginom.invalid',document_id:'own-doc',tab_present:true}))}]};
     else if(code.includes('function readSavedPackageState')){
-      // The first read after Save is lost; the recovery reread succeeds.
+      // The read after a counter reset is lost; the recovery reread succeeds.
       if(f.stateReads++===0)throw Error('Read response lost');
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
         modified:f.modified,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
@@ -55,6 +55,26 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   browserRecoveryBasis(){throw Error('No browser recovery trigger for this operation');},
 })}});
 const {createBridge}=await import('../../lib/bridge.mjs');
+
+async function assertRecoveryLeavesChangesUntouched(client,operationId) {
+  f.stateReads=0;
+  const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:operationId}});
+  const pending=inspected.content.map(c=>{try{return JSON.parse(c.text);}catch{return {};}})
+    .find(v=>v.kind==='dock_saved_package_state');
+  assert.equal(pending?.state,'unavailable',JSON.stringify(inspected));
+  assert.deepEqual(pending.next_step.arguments,{action:'start',operation_id:operationId});
+  const started=await client.callTool({name:'dock_browser_recovery',arguments:{action:'start',operation_id:operationId}});
+  assert.equal(started.structuredContent?.phase,'browser',JSON.stringify(started));
+  const finished=await client.callTool({name:'dock_browser_recovery',arguments:{action:'finish',operation_id:operationId,
+    actions_performed:['Closed a notification over the scenario']}});
+  assert.equal(finished.structuredContent?.phase,'dock',JSON.stringify(finished));
+  const verification=finished.structuredContent.verification;
+  assert.equal(verification.state.modified,true);
+  assert.equal(verification.next_step,undefined);
+  assert.equal(verification.instruction,
+    'The earlier save succeeded. The package now has unsaved changes. Leave them untouched unless the user requests a new save.');
+  assert.doesNotMatch(finished.content[0].text, /next_step|package\.save_checkpoint|replace/);
+}
 
 for(const modified of [false,true])
 test('a confirmed Save with an unreadable package state is recovered by a runtime reread: modified='+modified,async t=>{
@@ -88,10 +108,20 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
     assert.equal(verification.state.modified,modified);
     assert.ok(verification.facts.includes(modified?'package_modified_after_save':'package_unmodified_after_save'));
     assert.deepEqual(verification.attested_by_model.actions_performed,['Closed a notification over the scenario']);
+    if(modified)assert.match(verification.next_step.instruction,/Save it again with package\.save_checkpoint/);
     const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     assert.ok(journal.some(e=>e.phase==='browser_recovery_receipt'&&e.receipt.id==='own-save:br-save'));
     const again=await client.callTool({name:'dock_browser_recovery',arguments:{action:'start',operation_id:'own-save'}});
     assert.equal(again.isError,true);
+    if(modified) {
+      f.stateReads=0;
+      const later=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',
+        parameters:{path,conflict_policy:'replace'},operation_id:'later-save'}});
+      const pending=later.content.map(c=>{try{return JSON.parse(c.text);}catch{return {};}})
+        .find(v=>v.kind==='dock_saved_package_state');
+      assert.equal(pending?.state,'unavailable',JSON.stringify(later));
+      await assertRecoveryLeavesChangesUntouched(client,'later-save');
+    }
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
@@ -116,5 +146,7 @@ test('inspection of an ambiguous Save delivers the original saved-package follow
     const state=blocks.find(v=>v.kind==='dock_saved_package_state');
     assert.equal(state?.save_operation_id,'own-save',JSON.stringify(inspected));
     assert.equal(state.package_path,path);assert.equal(state.modified,false);assert.equal(f.stateReads,2);
+    f.modified=true;
+    await assertRecoveryLeavesChangesUntouched(client,'own-save');
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
