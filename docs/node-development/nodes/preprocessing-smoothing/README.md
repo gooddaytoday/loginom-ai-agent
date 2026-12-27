@@ -7,7 +7,9 @@ LAB-1055 (07.11, mas3): **checkpoint / blocked после второго раз�
 Component ID: `component.preprocessing.Smoothing`, slug `preprocessing-smoothing`.
 Предложение runtime: `preprocessing.smoothing`, mode `hodrick_prescott`.
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `preprocessing.smoothing` зарегистрированы режимы `hodrick_prescott`, `wavelet`.
+
+## Срез v0.4.0
 
 Зарегистрирован `preprocessing.smoothing` / `hodrick_prescott`. Ходрик–Прескотт; Lambda или period; integer/real; сохранение исходных полей, NULL и порядка; добавление real _S.
 

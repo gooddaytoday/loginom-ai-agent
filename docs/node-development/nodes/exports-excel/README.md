@@ -4,7 +4,9 @@
 
 [Подплан](plan.md) · [реестр](../../registry.json).
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `exports.excel` зарегистрированы режимы `xlsx`, `xls`. Выгрузка в XLS отклоняется. Для экспорта доступен XLSX.
+
+## Срез v0.4.0
 
 Зарегистрирован `exports.excel` / `xlsx`. Новая XLSX-книга, один именованный лист; header none/names/labels; overwrite reject; output.file_artifacts, без табличных выходов.
 

@@ -9,7 +9,9 @@
 `normalization:"none"|"standardize"`; g-means и остальные нормировки остаются
 за пределами этого среза.
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `datamining.clustering` зарегистрированы режимы `k_means`, `g_means`, `apply`.
+
+## Срез v0.4.0
 
 Зарегистрирован `datamining.clustering` / `k_means`. k_means: k 2…1000, seed; normalization none/standardize/scale_minus_one_one/scale_zero_one/absolute_scale. Train текущего входа; выход 0 — строки, Cluster/Distance; выход 1 — центры в исходных единицах. Distance в нормированных единицах.
 

@@ -3,7 +3,9 @@
 Component ID `component.dataMining.AssnRules`, slug `datamining-assnrules`.
 Native fulltype `TBGAssnRulesEngine`, Loginom 7.4.2.
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `datamining.assn_rules` зарегистрированы режимы `fp_growth`, `apply`.
+
+## Срез v0.4.0
 
 Зарегистрирован `datamining.assn_rules` / `fp_growth`. FP-growth: дискретные строковые ID транзакций и товары; support/confidence 0…100, max_items; Train текущего входа; порты 0/1, доли результата 0…1.
 

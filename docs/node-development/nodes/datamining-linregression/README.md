@@ -4,7 +4,9 @@
 
 [Подплан](plan.md) · [реестр](../../registry.json).
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `datamining.lin_regression` зарегистрированы режимы `enter`, `apply`, `forward`, `backward`, `stepwise`, `ridge`, `lasso`, `elastic`.
+
+## Срез v0.4.0
 
 LAB-1740, C11: Enter/full принимает явно заданные дискретные строковые индикаторы
 через `linear_regression.normalization:[{field:"Category",method:"indicator",reference:"first"}]`.

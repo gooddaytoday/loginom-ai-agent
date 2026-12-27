@@ -4,7 +4,9 @@
 
 [Подплан](plan.md) · [реестр](../../registry.json).
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `exports.text` зарегистрированы режимы `delimited`, `fixed_width`.
+
+## Срез v0.4.0
 
 Зарегистрирован `exports.text` / `delimited`. delimited: UTF-8 и Windows-1251; CSV/TSV; delimiter ;/,/TAB; header none/names/labels; LF/CRLF; файловый sink. Windows-1251: BOM игнорируется, файл без BOM; символы вне CP1251 заменяются байтом 0x1A (SUB), требуется предупреждение о потере данных.
 

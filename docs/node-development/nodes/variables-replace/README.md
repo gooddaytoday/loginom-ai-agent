@@ -4,7 +4,9 @@
 
 [Подплан](plan.md) · [реестр](../../registry.json).
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `variables.replace` зарегистрированы режимы `exact`, `rules`.
+
+## Срез v0.4.0
 
 Зарегистрирован `variables.replace` / `exact`. Точные пары замен переменных integer/real/string/boolean, включая NULL; other=keep, строкам case_sensitive=true, числам precision=0; variable output 0.
 

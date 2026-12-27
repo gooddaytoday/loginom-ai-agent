@@ -3,7 +3,9 @@
 Component ID: `component.preprocessing.Elimoutlier`.
 Runtime type / mode предложения: `preprocessing.elim_outlier` / `detect`.
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `preprocessing.elim_outlier` зарегистрированы режимы `detect`, `edit`.
+
+## Срез v0.4.0
 
 Зарегистрирован `preprocessing.elim_outlier` / `detect`. SD/IQR с явными множителями; непрерывные числовые поля; keep/keep; Train перед Execute; три выхода 0/1/2.
 
