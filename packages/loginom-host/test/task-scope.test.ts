@@ -520,6 +520,71 @@ test.each(["interrupt", "release", "close"])("%s during journal admission preven
   }
 })
 
+test("a new call waits for an interrupt whose Help reply is delayed", async () => {
+  const f = await fixture(true, { strictRecovery: true })
+  const began = Promise.withResolvers<void>()
+  const resumeJournal = Promise.withResolvers<void>()
+  const helpInterrupted = Promise.withResolvers<void>()
+  const resumeHelp = Promise.withResolvers<void>()
+  try {
+    await f.scope("bind", "loginom-automation")
+    await f.call("dock_prepare")
+    await f.client.request("tools", { run: "one" })
+    const journal = f.host.journal
+    const begin = journal.begin
+    journal.begin = async (chat, generation) => {
+      journal.begin = begin
+      const id = await begin(chat, generation)
+      began.resolve()
+      await resumeJournal.promise
+      return id
+    }
+    const knowledge = f.host.knowledge(1)
+    const requestHelp = knowledge.request
+    knowledge.request = async (...args) => {
+      const result = await requestHelp(...args)
+      if (args[0] === "interrupt") {
+        helpInterrupted.resolve()
+        await resumeHelp.promise
+      }
+      return result
+    }
+    const runtime = await f.host.runtime(1, createHash("sha256").update("chat").digest("hex"))
+    const operations: string[] = []
+    const requestRuntime = runtime.request
+    runtime.request = (...args) => {
+      if (args[0] === "call" || args[0] === "interrupt") operations.push(args[0])
+      return requestRuntime(...args)
+    }
+
+    const checkpoint = f.client.request("call", {
+      run: "one",
+      name: "dock_action_run",
+      userMessage: "msg_original",
+      args: { action_key: "package.save_checkpoint", operation_id: "cancelled-checkpoint" },
+    }).catch((error: unknown) => error)
+    await began.promise
+    const interruption = f.client.request("interrupt", { run: "one" })
+    await helpInterrupted.promise
+    resumeJournal.resolve()
+    expect(await checkpoint).toMatchObject({ message: "LOGINOM_RUN_ABORTED" })
+
+    const next = f.call("dock_node_wait")
+    // Let an unguarded call reach IPC while the Help response is still held.
+    await Promise.race([next, Bun.sleep(250)])
+    resumeHelp.resolve()
+    expect(await interruption).toBe(true)
+    expect(await next).toEqual({ content: [] })
+    expect(operations).toEqual(["interrupt", "call"])
+    expect(await readdir(join(f.root, "recovery"))).toEqual([])
+    expect(journal.pending()).toEqual([])
+  } finally {
+    resumeJournal.resolve()
+    resumeHelp.resolve()
+    await f.close()
+  }
+})
+
 test("interrupt after checkpoint dispatch retains strict recovery if the reply is invalid", async () => {
   const f = await fixture(true, { strictRecovery: true })
   try {

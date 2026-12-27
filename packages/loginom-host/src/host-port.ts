@@ -92,6 +92,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       catalog?: { runtime: Runtime; names?: Set<string> }
       admitted: Set<string>
       dispatchControllers: Set<AbortController>
+      interrupting?: Promise<void>
       preparing?: boolean
       dashboardController?: AbortController
       // Operation of a browser recovery attempt that still holds the page.
@@ -463,6 +464,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       if (browserCall || referenceCall) run.browserDispatching = true
       run.calls++
       try {
+        // A delayed interrupt must reach the runtime before this call can become its target.
+        if (controller && run.interrupting) {
+          await run.interrupting.catch(() => undefined)
+          checkDispatch()
+        }
         if (data.method === "tools") {
           if (run.scope?.profile === "loginom-dashboard") {
             reply({ id: data.id, result: { tools: [] } })
@@ -580,21 +586,21 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         }
         if (data.method === "interrupt") {
           cancelCalls(run)
-          if (!run.lease) {
-            const status = await service.api.status()
-            if (service.hasRuntime(status.generation, run.chat)) await connectionLease(input.run, run)
-          }
-          if (!run.lease) {
-            reply({ id: data.id, result: true })
-            return
-          }
-          await service.knowledge(run.lease.generation).request("interrupt", { run: `${owner}:${input.run}` })
-          if (!service.hasRuntime(run.lease.generation, run.chat)) {
-            reply({ id: data.id, result: true })
-            return
-          }
-          const runtime = await service.runtime(run.lease.generation, run.chat)
-          await runtime.request("interrupt")
+          const runID = input.run
+          run.interrupting ??= (async () => {
+            if (!run.lease) {
+              const status = await service.api.status()
+              if (service.hasRuntime(status.generation, run.chat)) await connectionLease(runID, run)
+            }
+            if (!run.lease) return
+            await service.knowledge(run.lease.generation).request("interrupt", { run: `${owner}:${runID}` })
+            if (!service.hasRuntime(run.lease.generation, run.chat)) return
+            const runtime = await service.runtime(run.lease.generation, run.chat)
+            await runtime.request("interrupt")
+          })().finally(() => {
+            run.interrupting = undefined
+          })
+          await run.interrupting
           reply({ id: data.id, result: true })
           return
         }
