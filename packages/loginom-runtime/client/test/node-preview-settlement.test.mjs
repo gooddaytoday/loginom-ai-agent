@@ -3,9 +3,10 @@ import {readFileSync} from 'node:fs';
 const journalReceipt=JSON.parse(readFileSync(new URL('./fixtures/d68c-sort-preview-deadline.json',import.meta.url)));
 import assert from 'node:assert/strict';
 import {createSortingNodeSupport} from '../lib/sorting-node.mjs';
-import {createActionRuntime} from '../lib/executor.mjs';
+import {createActionRuntime,withBrowserReceipt} from '../lib/executor.mjs';
 import {NODE_RELEASE_BUDGET_MS} from '../lib/node-pending-release.mjs';
-import {NodeReadinessTimeout} from '../lib/node-procedure.mjs';
+import {createNodeProcedure,NodeReadinessTimeout} from '../lib/node-procedure.mjs';
+import {openOwnedNativePreview} from '../lib/collapse-native-output.mjs';
 
 function fixture(fault='none'){
  const workflow={workflow_id:'workflow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]},
@@ -20,12 +21,16 @@ function fixture(fault='none'){
  let operation={id:'group',parameters:request,deadline:10000,action:{action_key:'node.apply',revision:'1'},
   nodeApply:{request,node:null,pending:{phase:'target'}}},records=[],actions=[],receipts=new Map();
  let preview=false,busy=0,time=1000,release=false,previewReads=0;
+ // The hint of the port comes up over it after the selecting click and leaves by itself five seconds later.
+ let hintFrom=Infinity,moved=false;
+ const hinted=()=>time>=hintFrom&&(fault==='hint_stays'||time<hintFrom+5000);
  const loading=()=>busy>0||fault==='slow_loading'&&time<21000||fault==='late_settle'&&time<50000||['journal_deadline','schema_timeout'].includes(fault)&&!release||fault==='never_ready';
  const state=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,
   dom_epoch:{document:'document',revision:1},wizard:{status:'absent'},prepared_node_context:owner,scan:{complete:true},
   nodes:[{bounding_box:{x:100,y:100,width:50,height:50},node_id:'source',node_ref:{node_label:'Source',workflow_ref:workflow},ports:[{tid,ui_ref:'ui-port'}]}],
   ui:{elements:[{ref:'ui-graph',tid:'MF;TF-1;ModelForm;cmpDiagram'},
-   {ref:'ui-port',tid,kind:'port',allowed_actions:['click','press']},
+   {ref:'ui-port',tid,kind:'port',allowed_actions:['click','press'],...(!fault.startsWith('hint')?{}:{interaction:hinted()
+    ?{state:'point_not_observed',point:null,covering:[{tag:'i',tid:null,anchor_tid:null,role:null}]}:{state:'point_observed',point:{x:1485.5,y:808.5}}})},
    ...(preview?[{ref:'ui-preview',tid:root},{ref:'ui-close',tid:root+';p.h;close',allowed_actions:['click']}]:[])],
    dialogs:preview?[{ref:'ui-preview',identity:{anchor_tid:root}}]:[],
    masks:preview&&loading()?[{kind:'busy',dialog_ref:'ui-preview',target_tid:root+';PreviewForm;DataSetForm'}]:[],
@@ -57,7 +62,14 @@ function fixture(fault='none'){
   actions.push(task.action);
   const r={status:'SUCCEEDED',operation_id:task.operation_id,action_key:'ui.act',action_revision:'1',phase:'applied',
    cleanup_complete:true,effect_possible:true,output:state(),trace:[],error:null};
-  if(task.action.key==='F3'){
+  if(task.action.key==='F3'&&fault.startsWith('hint')&&hintFrom===Infinity)hintFrom=time;
+  if(task.action.key==='F3'&&fault.startsWith('hint')&&hinted()){
+   const error=fault!=='hint_at_once'&&!moved?{code:'UI_EPOCH_CHANGED',message:'The document changed since this observation'}
+    :{code:'UI_REFERENCE_OBSCURED',message:'The observed control has no verified visible interaction point'};
+   moved=true;Object.assign(r,{status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,output:state(),error,
+    trace:[{event:'ui_observation_started',at_ms:0},{event:'ui_action_failed',at_ms:116,code:error.code}]});
+  }else if(task.action.key==='F3'&&fault.startsWith('hint'))preview=true;
+  else if(task.action.key==='F3'){
    if(['late_settle','late_after_deadline','journal_deadline'].includes(fault))time=28800;
    preview=fault!=='no_preview';busy=fault==='loading'?1:0;
    if(fault==='transport')throw Error('Transport lost');
@@ -81,7 +93,7 @@ function fixture(fault='none'){
  },preflight:async()=>{},activateWorkflow:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
  verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow})};
  const drivers=createSortingNodeSupport(config).nodeApplyDriverFactory(options);
- return {operation,records,actions,beginRelease:()=>{release=true;},clock:()=>time,previewReads:()=>previewReads,publicRuntime(){
+ return {operation,records,actions,options,config,binding,beginRelease:()=>{release=true;},clock:()=>time,previewReads:()=>previewReads,publicRuntime(){
   return createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},now:()=>time,
    targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,execute:options.execute,onRecord:options.onRecord,
    nodeTargetAdapterFactory:()=>adapter,
@@ -133,4 +145,36 @@ test('late F3 readiness returned after the original deadline cannot authorize co
  const f=fixture('late_after_deadline');await assert.rejects(f.preflight());
  assert.equal(f.actions.filter(a=>a.key==='F3').length,1);assert.equal(f.actions.filter(a=>a.ref==='ui-close').length,0);
  assert.equal(f.records.filter(r=>r.phase==='upstream_preview_settled').length,0);
+});
+// Run 12d: a node in the bottom right corner of the diagram. The click selects its port, the pointer stays there, and the
+// hint of the port has no other place than over the whole node, so F3 was refused before the gesture every time.
+for(const [fault,refusals] of [['hint_after_move',['UI_EPOCH_CHANGED','UI_REFERENCE_OBSCURED']],['hint_at_once',['UI_REFERENCE_OBSCURED']]])
+test('F3 waits until the hint of the selected port leaves the port: '+fault,async()=>{
+ const f=fixture(fault),proof=await f.preflight();
+ assert.equal(proof.verified,true);assert.deepEqual(proof.schema.map(c=>c.name),['SKU']);
+ const refused=f.records.filter(r=>r.phase==='node_step_completed'&&r.outcome.status==='NOT_APPLIED');
+ assert.deepEqual(refused.map(r=>r.outcome.error.code),refusals);
+ assert.equal(f.actions.filter(a=>a.key==='F3').length,refusals.length+1);
+ assert.equal(f.actions.filter(a=>a.verb==='click'&&a.ref==='ui-port').length,1);
+ assert.ok(f.clock()>=6000&&f.clock()<8000,'waited '+f.clock());
+});
+test('A hint that never leaves keeps the refusal of F3, and the operation is still released',async()=>{
+ const f=fixture('hint_stays'),runtime=f.publicRuntime();runtime.startNodeApply(f.request);
+ const job=await runtime.waitNodeApply('group',{timeoutMs:1000});
+ assert.equal(job.outcome.status,'AMBIGUOUS');assert.equal(job.outcome.error.cause.code,'UI_REFERENCE_OBSCURED');
+ assert.equal(f.actions.filter(a=>a.key==='F3').length,2);
+ f.beginRelease();
+ const result=await runtime.recover('group',{strategy:'abandon_operation',recoveryOperationId:'release'});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+});
+test('Any other refusal of F3 is not repeated',async()=>{
+ const f=fixture('primary_not_applied');await assert.rejects(f.preflight());
+ assert.equal(f.actions.filter(a=>a.key==='F3').length,1);
+});
+test('The exact output preview waits for the hint in the same way',async()=>{
+ const f=fixture('hint_at_once'),{operation,options}=f;operation.deadline=60000;
+ const channel=createNodeProcedure({operation,execute:options.execute,record:options.onRecord,now:options.now,...f.config,preparedNodeContext:f.binding,
+  wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...options.receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
+ const opened=await openOwnedNativePreview(channel,{node:f.binding.node});
+ assert.equal(opened.preview.verified,true);assert.equal(f.actions.filter(a=>a.key==='F3').length,2);
 });

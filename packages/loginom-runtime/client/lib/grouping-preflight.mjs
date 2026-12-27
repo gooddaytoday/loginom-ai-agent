@@ -1,6 +1,6 @@
 import {showMissingValuesMappingTable} from './missing-values-output.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
-import {selectPreparedGraphNode} from './node-graph-selection.mjs';
+import {selectPreparedGraphNode,pressSelectedPort} from './node-graph-selection.mjs';
 import {readCalculatorOutputMapping} from './calculator-output-source.mjs';
 import {managedJavascriptPreviewAdmission} from './javascript-output-preview.mjs';
 import {makeJavascriptManagedSelectionReadCode,dispatchManagedJavascriptBody} from './javascript-managed-selection.mjs';
@@ -39,7 +39,7 @@ export async function openNodeSchemaPreview(options,ctx,config,channel,binding,p
   try{
    if(managed)await channel.openJavascriptPreview(port);
    else{
-    const result=await channel.perform({condition:'open temporary upstream schema preview',initialObservation:state,ready:graph,
+    const result=await pressSelectedPort(channel,port,{condition:'open temporary upstream schema preview',initialObservation:state,ready:graph,
      identity:()=>({node:binding.node,port_guid:port.port_guid}),
      resolve:s=>({verb:'press',ref:s.ui.elements.find(e=>e.tid===port.tid).ref,key:'F3'})});
     receipt=result;

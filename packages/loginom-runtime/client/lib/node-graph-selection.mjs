@@ -69,6 +69,21 @@ export async function showCutNode(channel,state,observe) {
   return observe();
 }
 
+// The key goes to the port a click has just selected, so the pointer rests there. Loginom then shows the hint of the port,
+// and beside a node in the corner of the diagram there is no room for it: it covers the port itself. The refused gesture
+// pressed nothing and the hint leaves by itself, so wait for the port and press once more. Otherwise the refusal stands.
+export async function pressSelectedPort(channel,port,options) {
+  try {return await channel.perform(options);}
+  catch(error) {
+    const r=error?.receipt;
+    if(r?.status!=='NOT_APPLIED'||r.effect_possible!==false||r.cleanup_complete!==true||r.error?.code!=='UI_REFERENCE_OBSCURED')throw error;
+    const free=await channel.observe({condition:'selected port free of the hint over it',
+      ready:s=>options.ready(s)&&s.ui.elements.some(e=>e.tid===port.tid&&e.interaction?.state==='point_observed')}).catch(()=>null);
+    if(!free)throw error;
+    return channel.perform({...options,initialObservation:free});
+  }
+}
+
 export async function selectPreparedGraphNode(channel, initialObservation, condition, {refreshReplacedBody=false,settleGraph=false}={}) {
   const node=initialObservation.prepared_node_context;
   const same=s=>s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'
