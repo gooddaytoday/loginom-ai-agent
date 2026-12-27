@@ -183,6 +183,25 @@ async function closeOwnProcessConsoleMenu(channel,node){
  }
 }
 
+// After No, Loginom 7.4.2 shows the scheme again but leaves «node > Настройка» in the path, also when a person has answered.
+// Every later step would miss its workflow. The crumb of the scenario brings the path back and opens nothing. A deep path can
+// cut that crumb off too: then Back of the same path bar, which is offered only when it leads to this open scenario.
+async function leaveUnopenedSettings(channel,node,path){
+ const graph=s=>sameNode(s.prepared_node_context,node)&&s.prepared_node_context.surface==='graph'&&s.wizard?.status==='absent'&&s.ui?.dialogs?.length===0;
+ const left=s=>graph(s)&&!!s.prepared_node_context.pending_wizard_node,{tid,label}=path.at(-1);
+ const crumbs=s=>{
+  const own=s.ui.elements.filter(e=>e.tid===tid&&e.label===label&&e.allowed_actions?.includes('click')&&e.interaction?.state==='point_observed');
+  return own.length?own:s.ui.elements.filter(e=>e.tid===s.workflow_ref?.prefix+';back'&&e.allowed_actions?.includes('click'));
+ };
+ if(!left(await channel.observe({condition:'scheme after the unopened settings',ready:graph})))return;
+ const s=await channel.observe({condition:'path after the unopened settings',readNavigation:true,ready:left});
+ if(crumbs(s).length!==1)throw new NodeReleaseBlocked('The path still names the settings that were not opened, and its scenario crumb is not visible',
+  'Ask the user to click «'+label+'» in the path above the scheme in Loginom, so that the path ends with this scenario.'+retry);
+ await channel.perform({condition:'return the path from the unopened settings to the scenario',initialObservation:s,ready:s=>left(s)&&crumbs(s).length===1,
+  identity:()=>({node,path}),resolve:s=>({verb:'click',ref:crumbs(s)[0].ref})});
+ await channel.observe({condition:'path returned to the scenario',readNavigation:true,ready:s=>graph(s)&&!left(s)});
+}
+
 const inputWizardBlocked=message=>Object.assign(new NodeReleaseBlocked(message,
  'Ask the user to preserve their manual settings and finish or close the input wizard themselves in Loginom. Return to the original scenario graph.'+retry),
  {userOnly:true});
@@ -414,6 +433,8 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  if(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='views'&&sameNode(current.prepared_node_context,node))
   cleanup.views_returned=(await returnFromNodeViews(channel,node)).returned;
  if(consoleMenu)await closeOwnProcessConsoleMenu(channel,node);
+ if(openingConfirmation||current.wizard.status==='absent'&&sameNode(current.prepared_node_context,node)&&current.prepared_node_context.pending_wizard_node)
+  await leaveUnopenedSettings(channel,node,state.request.workflow_ref.navigation_path);
  return verifyRelease();
 }
 

@@ -266,3 +266,12 @@ test('release leaves another message of the shared box and names it by its words
  const saved=f.events.find(e=>e.phase==='node_blocking_window_native');
  assert.equal(saved.snapshot.windows[0].text,text);assert.deepEqual(saved.snapshot.windows[0].buttons,labels);
 });
+
+// Live 2026-12-27: after No Loginom shows the scheme but leaves «node > Настройка» in the path, and no later step knows its workflow.
+for(const leftover of ['asked','person'])for(const fault of [null,'back-only','hidden-crumb'])
+test('release returns the path to the scenario after the unopened settings: '+leftover+' '+fault,async()=>{
+ const operation={id:'again',deadline:10000,action:{action_key:'node.apply',revision:'1'},nodeApply:{node,pending:{phase:'finish'},request:{document_id:'doc',workflow_ref:workflow,target:{type:'transform.join_data'}}}};
+ const f=stoppedImportOpen(operation,fault,{leftover}),answer=leftover==='asked'?[{verb:'click',ref:'ui-cancel'}]:[];
+ if(fault==='hidden-crumb'){await assert.rejects(f.run(),error=>/«Scenario»/.test(error.userAction));assert.deepEqual(f.gestures,answer);return;}
+ const proof=await f.run();assert.equal(proof.cleanup_complete,true);assert.deepEqual(f.gestures,[...answer,{verb:'click',ref:fault==='back-only'?'ui-back':'ui-scenario'}]);
+});
