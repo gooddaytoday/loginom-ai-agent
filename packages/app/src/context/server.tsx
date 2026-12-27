@@ -182,10 +182,15 @@ export function stripPersistedServerPasswords(value: unknown) {
   return { ...value, list }
 }
 
+export type SessionCredentials = {
+  username?: string
+  password?: string
+}
+
 export function resolveServerList(input: {
   props?: Array<ServerConnection.Any>
   stored: StoredServer[]
-  sessionPasswords?: Record<string, string | undefined>
+  sessionCredentials?: Record<string, SessionCredentials | undefined>
 }): Array<ServerConnection.Any> {
   const deduped = new Map<ServerConnection.Key, ServerConnection.Any>(
     input.props?.map((v) => [ServerConnection.key(v), v]) ?? [],
@@ -219,14 +224,20 @@ export function resolveServerList(input: {
     })
   }
 
-  if (input.sessionPasswords) {
+  if (input.sessionCredentials) {
     for (const [key, conn] of deduped) {
-      const sessionPassword = input.sessionPasswords[key]
-      if (!sessionPassword) continue
-      deduped.set(key, {
-        ...conn,
-        http: { ...conn.http, password: sessionPassword },
-      })
+      const override = input.sessionCredentials[key]
+      if (!override) continue
+      const http: ServerConnection.HttpBase = { url: conn.http.url }
+      if (override.username) http.username = override.username
+      if (override.password) http.password = override.password
+      if (conn.type === "http") {
+        const next: ServerConnection.Http = { ...conn, http }
+        delete next.authToken
+        deduped.set(key, next)
+        continue
+      }
+      deduped.set(key, { ...conn, http })
     }
   }
 
@@ -329,13 +340,13 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       }),
     )
 
-    // Keep user-entered server passwords strictly in memory for the current session.
-    const [sessionPasswords, setSessionPasswords] = createStore<Record<string, string | undefined>>({})
+    // Keep explicitly entered server credentials strictly in memory for the current session.
+    const [sessionCredentials, setSessionCredentials] = createStore<Record<string, SessionCredentials | undefined>>({})
 
     const url = (x: StoredServer) => (typeof x === "string" ? x : "type" in x ? x.http.url : x.url)
 
     const allServers = createMemo((): Array<ServerConnection.Any> => {
-      return resolveServerList({ stored: store.list, props: props.servers, sessionPasswords })
+      return resolveServerList({ stored: store.list, props: props.servers, sessionCredentials })
     })
 
     const [state, setState] = createStore({
@@ -352,6 +363,9 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       const liveConn: ServerConnection.Http = { ...input, authToken: undefined, http: { ...input.http, url: url_ } }
       const persistedConn = stripServerPassword(liveConn)
       const key = ServerConnection.key(persistedConn)
+      const override: SessionCredentials = {}
+      if (input.http.username) override.username = input.http.username
+      if (input.http.password) override.password = input.http.password
       return batch(() => {
         const existing = store.list.findIndex((x) => url(x) === url_)
         if (existing !== -1) {
@@ -359,7 +373,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         } else {
           setStore("list", store.list.length, persistedConn)
         }
-        setSessionPasswords(key, input.http.password || undefined)
+        setSessionCredentials(key, reconcile(override))
         invalidateServerHealthCache(url_)
         setState("active", key)
         return liveConn
@@ -371,7 +385,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       const list = store.list.filter((x) => url(x) !== key)
       batch(() => {
         setStore("list", list)
-        setSessionPasswords(key, undefined)
+        setSessionCredentials(key, undefined)
         invalidateServerHealthCache(key)
         if (state.active === key) setState("active", next)
       })

@@ -97,6 +97,7 @@ export function getLegacyTerminalStorageKeys(dir: string, legacySessionID?: stri
 type TerminalSession = ReturnType<typeof createWorkspaceTerminalSession>
 
 type TerminalCacheEntry = {
+  sdk: DirectorySDK
   value: TerminalSession
   dispose: VoidFunction
 }
@@ -487,18 +488,28 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
       }
     }
 
-    const loadWorkspace = (dir: string, legacySessionID: string | undefined, serverScope: ServerScopeValue) => {
+    const loadWorkspace = (
+      dir: string,
+      legacySessionID: string | undefined,
+      serverScope: ServerScopeValue,
+      currentSdk: DirectorySDK,
+    ) => {
       // Terminals are workspace-scoped so tabs persist while switching sessions in the same directory.
       const key = getWorkspaceTerminalCacheKey(dir, serverScope)
       const existing = cache.get(key)
-      if (existing) {
+      if (existing && existing.sdk === currentSdk) {
         cache.delete(key)
         cache.set(key, existing)
         return existing.value
       }
+      if (existing) {
+        existing.dispose()
+        cache.delete(key)
+      }
 
       const entry = createRoot((dispose) => ({
-        value: createWorkspaceTerminalSession(sdk(), dir, serverScope, legacySessionID),
+        sdk: currentSdk,
+        value: createWorkspaceTerminalSession(currentSdk, dir, serverScope, legacySessionID),
         dispose,
       }))
 
@@ -507,7 +518,7 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
       return entry.value
     }
 
-    const workspace = createMemo(() => loadWorkspace(directory(), params.id, scope()))
+    const workspace = createMemo(() => loadWorkspace(directory(), params.id, scope(), sdk()))
 
     createEffect(
       on(
@@ -516,7 +527,7 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
           if (!prev?.dir) return
           if (next.dir === prev.dir && next.id === prev.id && next.scope === prev.scope) return
           if (next.dir === prev.dir && next.id && next.scope === prev.scope) return
-          loadWorkspace(prev.dir, prev.id, prev.scope).trimAll()
+          cache.get(getWorkspaceTerminalCacheKey(prev.dir, prev.scope))?.value.trimAll()
         },
         { defer: true },
       ),

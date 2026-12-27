@@ -122,26 +122,99 @@ describe("resolveServerList", () => {
     })
   })
 
-  test("merges in-memory sessionPasswords onto matching URLs without reading stored passwords", () => {
+  test("overrides startup username and password together when sessionCredentials are explicitly saved", () => {
     const list = resolveServerList({
       stored: [
         {
           url: "https://server.example.test",
-          username: "admin",
+          username: "stale-user",
           password: "synthetic-disk-password",
         },
       ],
-      sessionPasswords: {
-        "https://server.example.test": "synthetic-session-password",
+      props: [
+        {
+          type: "http",
+          authToken: true,
+          http: {
+            url: "https://server.example.test",
+            username: "startup-user",
+            password: "synthetic-startup-password",
+          },
+        },
+      ],
+      sessionCredentials: {
+        "https://server.example.test": {
+          username: "edited-user",
+          password: "synthetic-edited-password",
+        },
       },
     })
 
     expect(list).toHaveLength(1)
     expect(list[0]?.http).toEqual({
       url: "https://server.example.test",
-      username: "admin",
-      password: "synthetic-session-password",
+      username: "edited-user",
+      password: "synthetic-edited-password",
     })
+    expect(list[0]?.type === "http" ? list[0].authToken : true).toBeUndefined()
+  })
+
+  test("clears startup password and username when sessionCredentials explicitly clear them", () => {
+    const passwordCleared = resolveServerList({
+      stored: [{ url: "https://server.example.test", username: "edited-user" }],
+      props: [
+        {
+          type: "http",
+          authToken: true,
+          http: {
+            url: "https://server.example.test",
+            username: "startup-user",
+            password: "synthetic-startup-password",
+          },
+        },
+      ],
+      sessionCredentials: {
+        "https://server.example.test": {
+          username: "edited-user",
+          password: undefined,
+        },
+      },
+    })
+
+    expect(passwordCleared).toHaveLength(1)
+    expect(passwordCleared[0]?.http).toEqual({
+      url: "https://server.example.test",
+      username: "edited-user",
+    })
+    expect("password" in passwordCleared[0]!.http).toBe(false)
+    expect(passwordCleared[0]?.type === "http" ? passwordCleared[0].authToken : true).toBeUndefined()
+
+    const bothCleared = resolveServerList({
+      stored: [{ url: "https://server.example.test" }],
+      props: [
+        {
+          type: "http",
+          authToken: true,
+          http: {
+            url: "https://server.example.test",
+            username: "startup-user",
+            password: "synthetic-startup-password",
+          },
+        },
+      ],
+      sessionCredentials: {
+        "https://server.example.test": {
+          username: undefined,
+          password: undefined,
+        },
+      },
+    })
+
+    expect(bothCleared).toHaveLength(1)
+    expect(bothCleared[0]?.http).toEqual({ url: "https://server.example.test" })
+    expect("username" in bothCleared[0]!.http).toBe(false)
+    expect("password" in bothCleared[0]!.http).toBe(false)
+    expect(bothCleared[0]?.type === "http" ? bothCleared[0].authToken : true).toBeUndefined()
   })
 })
 
