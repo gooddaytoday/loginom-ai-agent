@@ -19,6 +19,7 @@ import socket
 import subprocess
 import sys
 import time
+from unicodedata import category
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
@@ -28,6 +29,8 @@ SCENARIOS = {
     'C1': dict(model_timeout=2700),
     '5-REST': dict(model_timeout=2700),
 }
+DW_SCENARIOS = ('imports-warehouse', 'exports-warehouse')
+DW_SECRET_ENV = 'LOGINOM_DW_SECRET_STAND'
 # Model under test. Default is the established shared-OAuth model; RUN_CHECK_AUTH
 # points to an auth.json linked (never copied) into each profile for other providers.
 MODEL = os.environ.get('RUN_CHECK_MODEL') or 'openai/gpt-6.1-sol'
@@ -307,7 +310,7 @@ def pair_login(config, source, expected_url=None):
         validate_stand_url(login.get('url', ''), expected_url=expected_url)
     external_secrets = []
     dw_password = config.get('dw_password')
-    if isinstance(dw_password, str) and dw_password:
+    if isinstance(dw_password, str) and dw_password.strip():
         external_secrets.append(dw_password)
     if isinstance(config.get('external_secrets'), list):
         external_secrets.extend(s for s in config['external_secrets'] if isinstance(s, str) and s)
@@ -318,13 +321,36 @@ def pair_login(config, source, expected_url=None):
         if isinstance(external_audit.get('password'), str) and external_audit['password']:
             external_secrets.append(external_audit['password'])
     result = dict(login, package_directory=directory)
-    if isinstance(dw_password, str) and dw_password:
+    if isinstance(dw_password, str) and dw_password.strip():
         result['dw_password'] = dw_password
+    else:
+        result.pop('dw_password', None)
+    dw_options = ('dw_connection_string', 'dw_user', 'dw_character_set')
+    for field in dw_options:
+        if field in config:
+            result[field] = config[field]
+        if field not in result:
+            continue
+        value = result[field]
+        if (not isinstance(value, str) or any(category(ch) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') for ch in value)
+                or (field == 'dw_character_set' and not value.strip())):
+            raise ValueError(f'{source}: invalid {field}')
+    if 'dw_password' in result or any(field in result for field in dw_options):
+        result.setdefault('dw_character_set', 'UTF8')
+    if re.search(r'password\s*=|[^\s/:@]+:[^\s/@]+@', result.get('dw_connection_string', ''), re.IGNORECASE):
+        raise ValueError(f'{source}: dw_connection_string must not contain credentials')
     if external_audit is not None:
         result['external_audit'] = dict(external_audit)
     if external_secrets:
         result['external_secrets'] = list(dict.fromkeys(external_secrets))
     return result
+
+
+def require_dw_connection(login):
+    missing = [field for field in ('dw_connection_string', 'dw_user', 'dw_password')
+               if not isinstance(login.get(field), str) or not login[field].strip() or '\0' in login[field]]
+    if missing:
+        raise ValueError('DW_CONNECTION_CONFIG_REQUIRED: ' + ', '.join(missing))
 
 
 def scenario_names(value, case_root=None):
@@ -1392,7 +1418,7 @@ def scenario(name, case_root=None, *, cases=None):
     elif name == 'imports-warehouse' and not cases and not case_root:
         src = REPO / 'docs/node-development/nodes/imports-warehouse/acceptance'
         return dict(source=src, prompt=src / 'task.md', data=src / 'seed', base=None,
-                    input_files=[], oracle=src / 'oracle.py')
+                    input_files=[], no_csv=True, oracle=src / 'oracle.py')
     elif name == 'exports-warehouse' and not cases and not case_root:
         src = REPO / 'docs/node-development/nodes/exports-warehouse/acceptance'
         return dict(source=src, prompt=src / 'task.md', data=src / 'data', base=None,
@@ -2540,7 +2566,7 @@ class Runner:
         self.current = None
         self.env = {
             k: v for k, v in os.environ.items()
-            if not k.startswith(('MULTICA_', 'CODEX_', 'ISC_')) and k != 'LOGINOM_AI_AGENT_CLI_BUNDLE'
+            if not k.startswith(('MULTICA_', 'CODEX_', 'ISC_')) and k not in ('LOGINOM_AI_AGENT_CLI_BUNDLE', DW_SECRET_ENV)
         }
         self.env['LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT'] = self.options.get('viewport', '1280x800')
         proxy = self.env.get('HTTP_PROXY') or self.env.get('http_proxy') or 'http://127.0.0.1:2080'
@@ -2642,22 +2668,25 @@ class Runner:
                         raise TimeoutError(name + ' deadline')
                     try: child.wait(timeout=1)
                     except subprocess.TimeoutExpired: pass
-                secrets = getattr(self, 'external_secrets', ())
-                for suffix in ('.stdout', '.stderr'):
-                    log_file = folder / (name + suffix)
-                    if log_file.is_file():
-                        raw_text = log_file.read_text(encoding='utf-8', errors='replace')
-                        try:
-                            check_text_secrets(raw_text, secrets)
-                        except RuntimeError:
-                            log_file.write_text(redact_secrets(raw_text, secrets), encoding='utf-8')
-                            raise
                 assert child.returncode == 0, f'{name} exit={child.returncode}: {folder / (name + ".stderr")}:1'
         finally:
             timing['finished'] = time.time()
             timing['queue_seconds'] = (timing['started'] if timing['started'] is not None else timing['finished']) - timing['queued']
+            secrets = getattr(self, 'external_secrets', ())
+            leaked = False
+            for suffix in ('.stdout', '.stderr'):
+                log_file = folder / (name + suffix)
+                if secrets and timing['started'] is not None and log_file.is_file():
+                    raw = log_file.read_text(encoding='utf-8', errors='replace')
+                    try:
+                        check_text_secrets(raw, secrets)
+                    except RuntimeError:
+                        log_file.write_text(redact_secrets(raw, secrets), encoding='utf-8')
+                        leaked = True
             timing['duration_seconds'] = timing['finished'] - timing['started'] if timing['started'] is not None else 0
             self.save()
+            if leaked:
+                raise RuntimeError('SECRET_IN_RESULT')
 
     def build(self):
         cache = Path.home() / '.cache/loginom-run-check' / socket.gethostname() / self.report['head']
@@ -2865,12 +2894,25 @@ class Runner:
         return books
 
     def model(self, case, folder, profile, workspace, package, login, build, session=None):
+        dw_password = None
+        if case in DW_SCENARIOS:
+            require_dw_connection(login)
+            login = dict(login)
+            dw_password = login.pop('dw_password')
         spec = (self.prepared_case if isinstance(case, str) and case in D87 and not getattr(self, 'options', {}).get('case_root') else
                 dict(source=case, prompt=case / 'task.md', data=case / 'data')
                 if isinstance(case, Path) else scenario(case, getattr(self, 'options', {}).get('case_root'),
                     cases=getattr(self, 'options', {}).get('cases')))
         src = spec['source']
         prompt = spec['prompt'].read_text().replace('{{PACKAGE_PATH}}', package)
+        if dw_password is not None:
+            prompt += (
+                '\nПараметры тестового подключения Deductor Warehouse (Firebird): '
+                f'connection_string={json.dumps(login["dw_connection_string"], ensure_ascii=False)}, '
+                f'login={json.dumps(login["dw_user"], ensure_ascii=False)}, '
+                f'character_set={json.dumps(login.get("dw_character_set", "UTF8"), ensure_ascii=False)}, '
+                f'auth.password_ref={{"env":"{DW_SECRET_ENV}"}}. Не выводи пароли и секреты.\n'
+            )
         if spec.get('native_server_import'):
             spec['data'] = folder / 'server-inputs'
             source = spec['data'] / spec['input_files'][0]
@@ -2906,7 +2948,7 @@ class Runner:
         source_dir = self.source_dir(spec, login)
         if spec.get('text_folder_masks'): prompt = prompt.replace('{{SOURCE_DIR}}', source_dir)
         expected = bind_source_dir(expected_for(spec, package), source_dir)
-        if spec.get('excel_auto'):
+        if spec.get('excel_auto') or (case in DW_SCENARIOS and spec.get('oracle')):
             self.phase('fixture-oracle', [sys.executable, '-B', spec['oracle'], '--check'], folder, timeout=60)
         if spec.get('lgd_empty_variant') or spec.get('lgd_export_compression'):
             for fmt in expected['lgd']['formats']:
@@ -2985,6 +3027,8 @@ class Runner:
                 prompt += '\n' + logreg_normalization_exports(destinations)
             prompt += f'\nСохрани пакет как {package}.'
             if not spec.get('variable_only') and not spec.get('tree_only') and not spec.get('text_folder_masks') and not spec.get('text_export_cases') and not spec.get('text_file_variable') and not rejection and not refusal and not execution_error and not lgd_corrupt and not skip_csv: prompt += ' Выгрузи и скачай полную итоговую книгу XLSX.' if spec.get('xlsx') else ' Доставь все итоговые книги Excel.' if spec.get('excel_mode') else ' Выгрузи и скачай полный итоговый CSV.'
+        if dw_password is not None:
+            check_text_secrets(prompt, [dw_password])
         (folder / 'task.md').write_text(prompt)
         for index, output in enumerate(expected['outputs']):
             if spec.get('excel_mode') or spec.get('fs_case') == 'paths' or spec.get('text_file_variable'): output['export_destination'] = destinations[index]
@@ -3134,7 +3178,8 @@ class Runner:
         else:
             options = getattr(self, 'options', {})
             run_timeout = options.get('model_timeout') or spec.get('model_timeout', 1800)
-            self.phase('model', command + ['--', prompt], folder, timeout=run_timeout, env=env, cwd=workspace)
+            model_env = dict(env, **{DW_SECRET_ENV: dw_password}) if dw_password is not None else env
+            self.phase('model', command + ['--', prompt], folder, timeout=run_timeout, env=model_env, cwd=workspace)
         events = list(records(folder / 'model.stdout'))
         session = next(e['sessionID'] for _, e in events if e.get('sessionID'))
         replies = model_replies(events)
@@ -3906,6 +3951,10 @@ class Runner:
                     if isinstance(s, str) and s and not any(s in ident for ident in non_secret_ids)
                 ),
             ]))
+            dw_password = login.pop('dw_password', None)
+            if dw_password and 'external_secrets' in login:
+                login['external_secrets'] = [secret for secret in login['external_secrets'] if secret != dw_password]
+            dw_login = dict(login, dw_password=dw_password)
             self.report.update(role=role, account=login['username'])
             batch_stop_reason = None
             for r in self.report['runs']:
@@ -3933,13 +3982,15 @@ class Runner:
                 audit_query = None
                 count_query = None
                 try:
+                    case = r['scenario']
+                    if case in DW_SCENARIOS:
+                        require_dw_connection(dw_login)
                     if r['scenario'] in D87 and not self.options.get('case_root'):
                         self.prepared_case = self.prepare_d87(r['scenario'], folder)
                     self.phase('setup', [build / 'bin/loginom-ai-agent-cli', 'loginom', 'setup', '--headless', '--stdin-json', '--format', 'json'], folder, timeout=180, env=env, stdin=json.dumps(dict(url=login['url'], username=login['username'], password=login['password'])))
                     assert read(folder / 'setup.stdout').get('browser', {}).get('state') == 'verified', 'SETUP_NOT_VERIFIED'
                     (profile / 'data/auth.json').symlink_to(AUTH)
                     write(profile / 'config/loginom-ai-agent.json', model_profile_config(self.model_id, self.model_variant) if self.model_id in SUPPORTED_MODELS else {'provider': {'openai': {'models': {'gpt-6.1-sol': {'name': 'GPT-6.1 Sol', 'reasoning': True, 'tool_call': True, 'limit': {'context': 400000, 'output': 128000}, 'variants': {'medium': {'reasoningEffort': 'medium'}}}}}}})
-                    case = r['scenario']
                     spec = scenario(case, self.options.get('case_root'), cases=self.options.get('cases'))
                     if spec.get('fs_case') == 'paths':
                         r['package'] = self.fs_directory('paths', login) + '/original/paths.lgp'
@@ -3968,7 +4019,11 @@ class Runner:
                         audit_env = dict(self.env)
                         if isinstance(audit_cfg.get('user'), str) and audit_cfg['user']:
                             audit_env['ISC_USER'] = audit_cfg['user']
-                        audit_password = audit_cfg.get('password') or login.get('dw_password')
+                        audit_password = audit_cfg.get('password')
+                        if case not in DW_SCENARIOS:
+                            audit_password = audit_password or dw_password
+                        elif audit_password and audit_password == dw_password:
+                            raise ValueError('EXTERNAL_AUDIT_PASSWORD_MUST_BE_DISTINCT')
                         if isinstance(audit_password, str) and audit_password:
                             audit_env['ISC_PASSWORD'] = audit_password
                             if audit_password not in self.external_secrets:
@@ -4011,7 +4066,8 @@ class Runner:
                         r.update(csv='—', save='—', cleanup='—')
                         stage = folder / (step.parent.name if isinstance(step, Path) else step)
                         stage.mkdir()
-                        session, expected, actual, delimiter = self.model(step, stage, profile, workspace, r['package'], login, build, session)
+                        model_login = dw_login if step in DW_SCENARIOS else login
+                        session, expected, actual, delimiter = self.model(step, stage, profile, workspace, r['package'], model_login, build, session)
                     external_contract = expected.get('external_effects') if isinstance(expected.get('external_effects'), dict) else None
                     generated_audit = None
                     after_snap = None
@@ -4074,8 +4130,9 @@ class Runner:
                             cold_expected = stage / 'expected-cold.json'
                             write(cold_expected, cold_columns_by_name(expected, case))
                         cold_config = {'loginom_url': login['url'], 'workflow_profile': {'loginom_user': login['username'], 'password': login['password'], 'passwordless_login': login.get('passwordless_login', False)}}
-                        if self.external_secrets:
-                            cold_config['external_secrets'] = list(self.external_secrets)
+                        cold_secrets = [secret for secret in self.external_secrets if secret != dw_password]
+                        if cold_secrets:
+                            cold_config['external_secrets'] = cold_secrets
                         write(folder / 'cold-config.json', cold_config)
                         skip_csv = should_skip_csv_export(spec, expected)
                         try:
@@ -4246,14 +4303,16 @@ def main():
     head = git('rev-parse', '--verify', args.head + '^{commit}')
     names = scenario_names(args.scenarios, args.case_root)
     assert 'types300' not in names or args.cold, 'TYPES300_COLD_REQUIRED'
+    pair = args.pair.expanduser().resolve()
+    login = pair_login(read(pair / (args.role + '.json')), args.role + '.json', expected_url=args.expected_url)
+    if not args.prepare_only and any(name in DW_SCENARIOS for name in names):
+        require_dw_connection(login)
     for name in names:
         spec = scenario(name, args.case_root, cases=args.cases)
         if spec.get('generated'): continue
         assert spec['prompt'].is_file(), 'Scenario prompt missing'
         assert args.case_root or spec.get('oracle', spec['source'] / 'oracle.py').is_file(), 'Scenario oracle missing'
         expected_for(spec, '/preflight/package.lgp')
-    pair = args.pair.expanduser().resolve()
-    pair_login(read(pair / (args.role + '.json')), args.role + '.json', expected_url=args.expected_url)
     build = args.build.expanduser().resolve() if args.build else None
     if build:
         meta = read(build / 'cli-manifest.json')['metadata']
@@ -4277,7 +4336,7 @@ def main():
     temporary.mkdir()
     # Detached workers outlive the task that owns the inherited temp directory.
     # Set this before spawning so direct children (including oracles) inherit it.
-    env = {k: v for k, v in os.environ.items() if not k.startswith('CODEX_')}
+    env = {k: v for k, v in os.environ.items() if not k.startswith('CODEX_') and k != DW_SECRET_ENV}
     env.update(TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary))
     request = vars(args) | {'pair': str(pair), 'build': str(build) if build else None, 'out': str(out),
                             'cases': str(args.cases.expanduser().resolve()) if args.cases else None,
