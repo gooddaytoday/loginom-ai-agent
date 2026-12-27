@@ -52,6 +52,7 @@ import {visualizerChartCubeOp} from './visualizer-chart-cube.mjs';
 import {visualizerChartManageOp} from './visualizer-chart-manage.mjs';
 import {visualizerChartOp} from './visualizer-chart.mjs';
 import {visualizerCardOp} from './visualizer-card.mjs';
+import {visualizerStatisticsOp} from './visualizer-statistics.mjs';
 import {submodelStructureOp} from './submodel-structure.mjs';
 import {submodelAccessOp} from './submodel-access.mjs';
 import {collaborationAutosaveOp} from './collaboration-autosave.mjs';
@@ -136,6 +137,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerChartOp,
   visualizerChartManageOp,
   visualizerCardOp,
+  visualizerStatisticsOp,
   submodelStructureOp,
   submodelAccessOp,
   collaborationAutosaveOp,
