@@ -270,6 +270,9 @@ export function createToolRenderers(
 
         if (call.state.status === "streaming" || call.state.status === "running") return call.name !== "question"
 
+        // The product sent this terminal command back to the model by itself; nothing failed that a person could mend.
+        if (call.state.status === "error") return call.state.metadata?.loginomDataCommand === true
+
         if (call.state.status !== "completed") return false
 
         if (silent.has(call.name)) return true

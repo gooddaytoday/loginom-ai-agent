@@ -19,7 +19,9 @@ export function PlainWorkGroup(props: {
 }) {
   const i18n = useI18n()
   const data = useData()
-  const work = createMemo(() => plainWork(props.parts, data.toolRenderers?.activity, (key) => i18n.t(key)))
+  const work = createMemo(() =>
+    plainWork(props.parts, data.toolRenderers?.activity, (key) => i18n.t(key), data.toolRenderers?.separate()?.quiet),
+  )
   const extras = createMemo(() => props.parts.flatMap((part) => ("render" in part ? [part] : [])))
   // A group of nothing but failures the agent got past says just that, not what was tried.
   const retried = createMemo(() => {

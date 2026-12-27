@@ -65,3 +65,12 @@ test("never heads a stretch with words that say nothing", () => {
 
   expect(work([tool("1", "skill"), notice]).title).toBeUndefined()
 })
+
+test("a failure the host has nothing to say of is no line, any other failure is", () => {
+  const parts = [tool("back", "shell", "error"), tool("1", "loginom_join"), tool("broken", "shell", "error")]
+  const { title, lines } = plainWork(parts, activity, t, (call) => call.id === "back")
+
+  expect(title).toBe("Соединил таблицы")
+  expect(lines.map((line) => line.tool.id)).toEqual(["1", "broken"])
+  expect(plainWork([parts[0]], activity, t, () => true)).toEqual({ title: undefined, lines: [] })
+})

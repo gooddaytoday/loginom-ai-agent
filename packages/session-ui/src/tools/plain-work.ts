@@ -1,5 +1,5 @@
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
-import type { ToolRenderers } from "../context/data"
+import type { ToolRenderers, ToolSeparation } from "../context/data"
 import { currentToolError, currentToolInput, currentToolMetadata } from "../message/current-tool-state"
 
 /** The words for a call the host does not name: files read by OpenCode's own tools, or any other work. */
@@ -35,19 +35,21 @@ export function plainStep(
 /**
  * A finished stretch of work in a person's words: one line that names it, and the steps behind it. No tool, thought
  * count or input of a call shows; a call still under way is the live line's to say, and a failed one keeps its text for
- * whoever opens it.
+ * whoever opens it, unless the host has nothing to say of that failure.
  */
 export function plainWork(
   parts: readonly ({ type: string } | SessionMessageAssistantTool)[],
   activity: ToolRenderers["activity"],
   t: (key: PlainKey) => string,
+  quiet?: ToolSeparation["quiet"],
 ) {
   const tools = parts.filter(
     (part): part is SessionMessageAssistantTool =>
       part.type === "tool" &&
       "state" in part &&
       part.state.status !== "running" &&
-      part.state.status !== "streaming",
+      part.state.status !== "streaming" &&
+      !(part.state.status === "error" && quiet?.(part)),
   )
   const steps = tools.map((tool) => {
     const error = currentToolError(tool)

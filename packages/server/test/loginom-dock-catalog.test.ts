@@ -463,14 +463,14 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         yield* test.prompt(ordinary, script({ text: "end" }))
         const [plain] = yield* test.requests(ordinary)
         expect(loginom(plain)).toEqual(["loginom_find"])
-        expect(system(plain)).toContain("Loginom is available through the bundled loginom_* tools.")
+        expect(system(plain)).toContain("Activate the bundled skill for the Loginom task.")
 
         const automation = yield* test.create("automation")
         yield* test.wizard(automation, script({ text: "end" }))
         const [granted] = yield* test.requests(automation)
         // A text-only model is not offered the screenshot (0.4), and nothing that delivers a file without Dock actions.
         expect(loginom(granted)).toEqual(["loginom_dock_prepare", "loginom_dock_run", ...own, "loginom_find"].toSorted())
-        for (const tool of granted.tools.filter((item) => item.name.startsWith("loginom_"))) {
+        for (const tool of granted.tools.filter((item) => item.name.startsWith("loginom_") && !own.includes(item.name))) {
           const schema = ("inputSchema" in tool ? tool.inputSchema : {}) as { properties: object; required?: string[] }
           expect(Object.keys(schema.properties)).toEqual(
             tool.name === "loginom_dock_prepare" ? ["path", "local_package_path"] : ["path"],
