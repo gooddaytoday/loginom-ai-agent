@@ -53,6 +53,8 @@ def review_thread(
     author_login="chatgpt-codex-connector",
     body="P2 finding",
     original_commit=None,
+    last_body=None,
+    last_author_login="owner",
 ):
     first_comment = {
         "databaseId": 1001,
@@ -62,6 +64,22 @@ def review_thread(
     }
     if original_commit is not None:
         first_comment["originalCommit"] = {"oid": original_commit}
+    if last_body is None:
+        total_count = 1
+        last_nodes = [{
+            "databaseId": 1001,
+            "author": {"__typename": author_typename, "login": author_login},
+            "body": body,
+            "createdAt": "2026-12-17T10:00:00Z",
+        }]
+    else:
+        total_count = 2
+        last_nodes = [{
+            "databaseId": 1002,
+            "author": {"__typename": "User", "login": last_author_login},
+            "body": last_body,
+            "createdAt": "2026-12-17T10:15:00Z",
+        }]
     return {
         "id": thread_id,
         "isResolved": is_resolved,
@@ -70,16 +88,11 @@ def review_thread(
         "line": line,
         "originalLine": line,
         "firstComments": {
-            "totalCount": 1,
+            "totalCount": total_count,
             "nodes": [first_comment],
         },
         "lastComments": {
-            "nodes": [{
-                "databaseId": 1001,
-                "author": {"__typename": author_typename, "login": author_login},
-                "body": body,
-                "createdAt": "2026-12-17T10:00:00Z",
-            }],
+            "nodes": last_nodes,
         },
     }
 
@@ -1189,6 +1202,7 @@ class MergeGateTest(unittest.TestCase):
             author_typename="Bot",
             author_login="chatgpt-codex-connector",
             original_commit=SHA,
+            last_body="DISMISS: verified false positive",
         )
         command, calls = self.services(
             review_threads=[resolved_thread],
@@ -1205,6 +1219,30 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(code, 0, message)
         self.assertIn("MERGE_SHA=" + MERGE_SHA, message)
         self.assertEqual(calls[-3], ("gh", "pr", "merge", "42", "--merge", "--match-head-commit", SHA))
+
+    def test_blocks_merge_when_codex_thread_resolved_without_reply(self):
+        unreplied_thread = review_thread(
+            thread_id="PRRT_codex_unreplied",
+            is_resolved=True,
+            author_typename="Bot",
+            author_login="chatgpt-codex-connector",
+            original_commit=SHA,
+        )
+        command, calls = self.services(
+            review_threads=[unreplied_thread],
+            codex_state={
+                "code_review": {
+                    "commit_sha": SHA,
+                    "status": "completed",
+                    "has_any_findings": True,
+                    "has_unresolved_findings": True,
+                },
+            },
+        )
+        code, message = self.check_pr(command, "--merge")
+        self.assertEqual(code, 1, message)
+        self.assertIn("REVIEW_ACTION_REQUIRED", message)
+        self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
     def write_qa_evidence(self, sha=SHA, lines=None):
         directory = TemporaryDirectory()

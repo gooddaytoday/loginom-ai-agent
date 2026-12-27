@@ -56,7 +56,7 @@ query($owner: String!, $repo: String!, $pr: Int!, $after: String) {
               }
             }
           }
-          lastComments: comments(last: 1) {
+          lastComments: comments(last: 20) {
             nodes {
               databaseId
               author {
@@ -176,10 +176,37 @@ def is_codex_bot_author(author):
     return is_bot_author(author) and author.get("login") in (CODEX_BOT_LOGIN, CODEX_BOT_GRAPHQL_LOGIN)
 
 
-def codex_findings_resolved_in_threads(code_review, head_sha, resolved_codex_threads):
-    if not resolved_codex_threads:
+def is_non_bot_author(author):
+    return (
+        isinstance(author, dict)
+        and not is_bot_author(author)
+        and bool(str(author.get("login") or "").strip())
+    )
+
+
+def thread_has_non_bot_reply(node, first):
+    first_conn = node.get("firstComments") or {}
+    total_count = first_conn.get("totalCount")
+    if not isinstance(total_count, int) or total_count < 2:
         return False
-    if any(item.get("original_commit") == head_sha for item in resolved_codex_threads if isinstance(item, dict)):
+    first_id = first.get("databaseId")
+    last_nodes = [item for item in ((node.get("lastComments") or {}).get("nodes") or []) if isinstance(item, dict)]
+    for comment in last_nodes:
+        if first_id is not None and comment.get("databaseId") == first_id:
+            continue
+        if first_id is None and comment is first:
+            continue
+        body = comment.get("body")
+        if is_non_bot_author(comment.get("author")) and isinstance(body, str) and bool(body.strip()):
+            return True
+    return False
+
+
+def codex_findings_resolved_in_threads(code_review, head_sha, resolved_codex_threads):
+    threads = [item for item in (resolved_codex_threads or ()) if isinstance(item, dict)]
+    if not threads or not all(item.get("has_non_bot_reply") is True for item in threads):
+        return False
+    if any(item.get("original_commit") == head_sha for item in threads):
         return True
     return code_review.get("has_any_findings") is False
 
@@ -223,7 +250,7 @@ def build_open_thread(node):
     first_nodes = [item for item in (first_conn.get("nodes") or []) if isinstance(item, dict)]
     last_nodes = [item for item in (last_conn.get("nodes") or []) if isinstance(item, dict)]
     first = first_nodes[0] if first_nodes else {}
-    last = last_nodes[0] if last_nodes else first
+    last = last_nodes[-1] if last_nodes else first
     author = first.get("author") or {}
     last_author = last.get("author") or {}
     return {
@@ -281,6 +308,7 @@ def fetch_pr_threads(pr, runner=run):
                     resolved_codex_threads.append({
                         "thread_id": node.get("id") or "",
                         "original_commit": oid if isinstance(oid, str) else "",
+                        "has_non_bot_reply": thread_has_non_bot_reply(node, first),
                     })
                 continue
             open_threads.append(build_open_thread(node))

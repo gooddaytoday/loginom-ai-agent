@@ -29,6 +29,8 @@ def make_thread(
     first_body="P2 finding body",
     last_body=None,
     last_author_login=None,
+    last_author_typename="User",
+    last_comments=None,
     total_count=None,
     original_commit=None,
 ):
@@ -45,9 +47,13 @@ def make_thread(
         last = first
         count = 1 if total_count is None else total_count
     else:
+        last_author = None if last_author_typename is None else {
+            "__typename": last_author_typename,
+            "login": last_author_login or "reviewer",
+        }
         last = {
             "databaseId": comment_id + 1,
-            "author": {"__typename": "User", "login": last_author_login or "reviewer"},
+            "author": last_author,
             "body": last_body,
             "createdAt": "2026-12-17T10:15:00Z",
         }
@@ -60,7 +66,7 @@ def make_thread(
         "line": line,
         "originalLine": original_line,
         "firstComments": {"totalCount": count, "nodes": [first]},
-        "lastComments": {"nodes": [last]},
+        "lastComments": {"nodes": [last] if last_comments is None else last_comments},
     }
 
 
@@ -704,13 +710,15 @@ class PrReviewsTest(unittest.TestCase):
         self.assertTrue(out_old.startswith("CLEAN:"), out_old)
 
     def test_inspect_and_gate_ignore_stale_codex_unresolved_flag_when_threads_resolved(self):
-        # Positive 1: DISMISS + resolve on HEAD clears stale has_unresolved_findings=True.
+        # Positive 1: DISMISS + reasoned non-bot reply + resolve on HEAD clears stale has_unresolved_findings=True.
         resolved_codex_head = make_thread(
             thread_id="PRRT_codex_head",
             is_resolved=True,
             author_typename="Bot",
             author_login="chatgpt-codex-connector",
             original_commit=HEAD,
+            last_body="DISMISS: false positive; fallback is guarded.",
+            last_author_login="owner",
         )
         state_head_unresolved = {
             "code_review": {
@@ -740,13 +748,15 @@ class PrReviewsTest(unittest.TestCase):
         self.assertEqual(code_gate, 0, out_gate + err_gate)
         self.assertIn("REVIEWS_OK", out_gate)
 
-        # Positive 2: older resolved Codex thread clears stale flag when has_any_findings is False.
+        # Positive 2: older resolved Codex thread with reasoned reply clears stale flag when has_any_findings is False.
         resolved_codex_old = make_thread(
             thread_id="PRRT_codex_old",
             is_resolved=True,
             author_typename="Bot",
             author_login="chatgpt-codex-connector",
             original_commit=OLD_SHA,
+            last_body="Fixed in aaaaaaaa and covered by unit test.",
+            last_author_login="owner",
         )
         state_no_findings = {
             "code_review": {
@@ -764,6 +774,57 @@ class PrReviewsTest(unittest.TestCase):
         self.assertEqual(code_nf, 0, out_nf + err_nf)
         self.assertTrue(out_nf.startswith("CLEAN:"), out_nf)
 
+        # Positive 3: reasoned non-bot reply followed by a later bot comment still counts as replied.
+        first_bot = {
+            "databaseId": 1001,
+            "author": {"__typename": "Bot", "login": "chatgpt-codex-connector"},
+            "body": "P2 finding body",
+            "createdAt": "2026-12-17T10:00:00Z",
+            "originalCommit": {"oid": HEAD},
+        }
+        user_reply = {
+            "databaseId": 1002,
+            "author": {"__typename": "User", "login": "owner"},
+            "body": "DISMISS: verified false positive.",
+            "createdAt": "2026-12-17T10:15:00Z",
+        }
+        bot_followup = {
+            "databaseId": 1003,
+            "author": {"__typename": "Bot", "login": "chatgpt-codex-connector"},
+            "body": "Thanks for clarifying.",
+            "createdAt": "2026-12-17T10:20:00Z",
+        }
+        resolved_with_bot_followup = make_thread(
+            thread_id="PRRT_codex_followup",
+            is_resolved=True,
+            author_typename="Bot",
+            author_login="chatgpt-codex-connector",
+            original_commit=HEAD,
+            total_count=3,
+            last_comments=[first_bot, user_reply, bot_followup],
+        )
+        runner_followup, _ = self.make_runner(
+            thread_pages=[([resolved_with_bot_followup], False, None)],
+            comment_pages=[[codex_comment(state_head_unresolved)]],
+        )
+        code_fu, out_fu, err_fu = self.run_cli(runner_followup, "inspect", "--pr", "42", "--head", HEAD)
+        self.assertEqual(code_fu, 0, out_fu + err_fu)
+        self.assertTrue(out_fu.startswith("CLEAN:"), out_fu)
+        code_fu_gate, out_fu_gate, err_fu_gate = self.run_cli(runner_followup, "gate", "--pr", "42", "--reviewed-sha", HEAD)
+        self.assertEqual(code_fu_gate, 0, out_fu_gate + err_fu_gate)
+        self.assertIn("REVIEWS_OK", out_fu_gate)
+
+        # Open thread formatting must still report the newest comment when lastComments.nodes has multiple items.
+        open_multi = make_thread(
+            thread_id="PRRT_open_multi",
+            is_resolved=False,
+            total_count=3,
+            last_comments=[first_bot, user_reply, bot_followup],
+        )
+        built_open = reviews.build_open_thread(open_multi)
+        self.assertEqual(built_open["last_body"], "Thanks for clarifying.")
+        self.assertEqual(built_open["last_author_login"], "chatgpt-codex-connector")
+
         # Negative fail-closed cases must still return ACTION_REQUIRED (3) on inspect and 1 on gate.
         negative_cases = (
             ("no resolved codex threads", [], state_head_unresolved),
@@ -773,6 +834,7 @@ class PrReviewsTest(unittest.TestCase):
                 author_typename="User",
                 author_login="chatgpt-codex-connector",
                 original_commit=HEAD,
+                last_body="DISMISS: test",
             )], state_head_unresolved),
             ("resolved non-codex bot", [make_thread(
                 thread_id="PRRT_other_bot",
@@ -780,7 +842,47 @@ class PrReviewsTest(unittest.TestCase):
                 author_typename="Bot",
                 author_login="coderabbitai",
                 original_commit=HEAD,
+                last_body="DISMISS: test",
             )], state_head_unresolved),
+            ("resolved codex thread on HEAD without any reply", [make_thread(
+                thread_id="PRRT_codex_head_unreplied",
+                is_resolved=True,
+                original_commit=HEAD,
+            )], state_head_unresolved),
+            ("resolved codex thread on HEAD with whitespace-only reply", [make_thread(
+                thread_id="PRRT_codex_head_blank",
+                is_resolved=True,
+                original_commit=HEAD,
+                last_body="   \n\t  ",
+            )], state_head_unresolved),
+            ("resolved codex thread on HEAD with bot-only reply", [make_thread(
+                thread_id="PRRT_codex_head_bot_reply",
+                is_resolved=True,
+                original_commit=HEAD,
+                last_body="auto ack",
+                last_author_typename="Bot",
+                last_author_login="coderabbitai",
+            )], state_head_unresolved),
+            ("resolved codex thread on HEAD with missing reply author", [make_thread(
+                thread_id="PRRT_codex_head_ghost",
+                is_resolved=True,
+                original_commit=HEAD,
+                last_body="DISMISS: ghost",
+                last_author_typename=None,
+            )], state_head_unresolved),
+            ("two resolved codex threads on HEAD where one lacks a reply", [
+                resolved_codex_head,
+                make_thread(thread_id="PRRT_codex_head_2", is_resolved=True, original_commit=HEAD),
+            ], state_head_unresolved),
+            ("resolved codex thread on old SHA without reply when has_any_findings=False", [make_thread(
+                thread_id="PRRT_codex_old_unreplied",
+                is_resolved=True,
+                original_commit=OLD_SHA,
+            )], state_no_findings),
+            ("resolved codex thread on HEAD with reply plus old unreplied codex thread", [
+                resolved_codex_head,
+                make_thread(thread_id="PRRT_codex_old_unreplied", is_resolved=True, original_commit=OLD_SHA),
+            ], state_head_unresolved),
             ("resolved codex thread only on old SHA with has_any_findings=True", [resolved_codex_old], state_head_unresolved),
             ("one resolved and one open codex thread", [
                 resolved_codex_head,
