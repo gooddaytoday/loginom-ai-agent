@@ -80,7 +80,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
     if(snapshot.node_context?.verified===true&&snapshot.node_context.surface==='graph')await waitExisting(ctx,snapshot);
    }
    return verified(unchanged
-   ?{source_kind:unchangedImport?'unchanged_existing_'+(request.target.type==='imports.excel'?'excel':'text')+'_import':'unchanged_existing_transform',node:structuredClone(request.target.ref),settings_changed:false}
+   ?{source_kind:unchangedImport?'unchanged_existing_'+request.target.type.slice('imports.'.length)+'_import':'unchanged_existing_transform',node:structuredClone(request.target.ref),settings_changed:false}
    :{source_kind:'completed_local_node',source_operation_id:request.parameters.source_operation_id});
   },
   ...(existing?{beforeTarget:ctx=>waitExisting(ctx)}:javascript?{async beforeTarget(ctx){

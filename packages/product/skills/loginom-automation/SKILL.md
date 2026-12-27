@@ -245,6 +245,7 @@ The resource list is a sample of at most 10 files. Use the node path from the ta
 | CSV/TXT import | `imports.text` / delimited | [reference](references/nodes/imports.text.md) |
 | Loginom Data import | `imports.lgd` / native | [reference](references/nodes/imports.lgd.md) |
 | Database import (SQLite, PostgreSQL) | `imports.database` / table, sql | [reference](references/nodes/imports.database.md) |
+| Deductor Warehouse | `imports.warehouse` / process, dimension | [reference](references/nodes/imports.warehouse.md) |
 | Loginom Data export | `exports.lgd` / native | [reference](references/nodes/exports.lgd.md) |
 | Formulas, including Var.* | `transform.calculator` / expression | [reference](references/nodes/transform.calculator.md) |
 | Field settings: rename or swap names, label, change type, cache | `transform.reform_columns` / scalar | [reference](references/nodes/transform.reform_columns.md) |

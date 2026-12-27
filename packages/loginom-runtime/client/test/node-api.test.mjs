@@ -18,9 +18,10 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // LAB-5431 documents PostgreSQL function restrictions (+1664 full, 0 compact).
  // LAB-5493 expands REST connection settings and shortens the guidance (-791 full, 0 compact).
  // LAB-5507 documents typed REST URL bindings (+270 full, 0 compact).
+ // LAB-8203 adds Firebird warehouse import modes and its closed parameter schema.
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,211160,'384c833a4a549ca74dbcd88fdb8fb89337c144c85fa4d1dab33edcd5fb4d0154'],
-  [nodeApiTools.map(userNodeTool),14839,'6d59bccb09e8d3fd7d56aa2711c7ccfc2bef03461ab1fd6273177cb3f75763a0'],
+  [nodeApiTools,215072,'2e11bc45864502f5eaa1b78ccfacf3dc3c35c786766ada05f33ae282fe4c959a'],
+  [nodeApiTools.map(userNodeTool),14859,'00fad7c2034f6814853b16a678a938bfb825e8537d9f86e6ab43ba1d57c46cba'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);
