@@ -2432,6 +2432,44 @@ test('LAB-2775 calculator Preview preserves the live parse error and omits the m
  }
 });
 
+// Hunt run 03b, 2026-12-27: the message box was still repainting when the step checked the document before OK. The box stayed
+// open, the step had no result and the person was asked to close it by hand.
+for(const fault of ['repaints','hint','never_settles','other_text','other_box'])test('Preview parse-error msgbox is looked at again while it repaints: '+fault,async()=>{
+ const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
+ page.add('button',c.base+';CalcDataWizard;btnPreview','Предпросмотр',{x:20,y:20,width:90,height:24},c.form);
+ const message='Loginom '+build+' Настройка прервана 1. Ошибка разбора выражения "id" 1.1. Неизвестная функция Технические подробности OK';
+ const components={};page.context.Ext={getCmp:id=>components[id]};let dialog,ok,looks=0,hint;
+ const execute=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+  {expected_build:build,expected_origin:origin,prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1'}},...options},
+  async()=>({verified:true,document_id:'doc',workflow_id:'wf',node_id:'node',surface:'wizard',tid:c.base}));
+ const snapshot=(await execute({mode:'observe'})).output;snapshot.node_calculator={verified:true,expressions:[{name:'id',formula:'UpperCase(X)'}]};
+ const button=snapshot.ui.elements.find(e=>e.tid.endsWith(';btnPreview')),click=page.mouse.click;
+ const show=text=>{
+  dialog=page.add('div','msgbox','',{x:300,y:200,width:400,height:200});dialog.attrs.class='x-window x-message-box';dialog.id='error-box';dialog.innerText=text;
+  page.add('h1',null,'Loginom '+build,undefined,dialog).attrs.role='heading';page.add('div',null,text,undefined,dialog);
+  ok=page.add('a','msgbox;tlb;ok','OK',{x:450,y:350,width:60,height:30},dialog);
+  const box={el:{dom:dialog}};components['error-box']=box;page.context.bg.ext={errormessage:{ErrorMsg:{FInstance:{FMessageBox:box}}}};
+ };
+ page.mouse.click=async(...args)=>{await click(...args);if(dialog)dialog.remove();else{show(message);if(fault==='hint')hint=page.add('div','ttip','',{...ok.box});}};
+ page.beforeHandleGeometry=element=>{
+  if(element!==ok)return;
+  looks++;
+  if(fault==='repaints'&&looks<=3||fault==='never_settles')page.mutationObserver.pending.push({});
+  if(fault==='other_text')dialog.innerText=message.replace('"id"','"other"');
+  if(fault==='other_box'){dialog.remove();show(message);}
+  if(fault==='hint'&&looks===2)hint.remove();
+ };
+ page.waitForTimeout=async ms=>page.clock.advance(ms);
+ const result=await execute({mode:'act',snapshot,action:{verb:'click',ref:button.ref}}),clicks=page.events.filter(e=>e==='click').length;
+ if(['repaints','hint'].includes(fault)){
+  assert.equal(result.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED',JSON.stringify(result.error));assert.equal(result.error.message,message);
+  assert.equal(clicks,2);assert.equal(result.output.ui.dialogs.length,0);
+ }else{
+  assert.equal(result.status,'AMBIGUOUS');assert.equal(clicks,1);assert.equal(result.output.ui.dialogs.length,1);
+  assert.notEqual(result.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED');if(fault==='never_settles'){assert.equal(result.error.code,'UI_EPOCH_CHANGED');assert.equal(looks,10);}
+ }
+});
+
 test('observed Preview parse-error msgbox is read and dismissed before a typed refusal',async()=>{
  for(const tid of ['msgbox','msgbox-1','msgbox-12']) for(const fault of ['none','display_label','ambiguous_label','foreign_message','other_field','changed_owner']) {
   const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';

@@ -11,7 +11,7 @@ import {controlVariableMapping} from './variable-binding-parameters.mjs';
 import {validateCalculatorParameters} from './calculator-parameters.mjs';
 import {preflightCalculatorSource} from './calculator-preflight.mjs';
 import {configureCalculator,previewCalculator,advanceCalculatorInputColumns} from './calculator-procedure.mjs';
-import {rejectUnchangedCalculatorDraft,verifiedCalculatorSyntaxFailure} from './calculator-request-refusal.mjs';
+import {rejectUnchangedCalculatorDraft,verifiedCalculatorSyntaxFailure,unknownFunctionHint} from './calculator-request-refusal.mjs';
 import {calculatorConfigurationReadback} from './calculator-readback.mjs';
 import {calculatorParametersSchema} from './node-api.mjs';
 import {openPreparedWizard,inspectPendingWizardOpen} from './node-wizard-open.mjs';
@@ -167,7 +167,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      resolve:s=>({verb:'wizard_step',ref:control(s,'btnNext','wizard_step').ref,expected_stage:['output_mapping','done']})});}
     catch(error){
      if(!operation.transportUncertain&&operation.cleanupConfirmed===true&&verifiedCalculatorSyntaxFailure(error,baseline)) {
-      error.message='Calculator formula error; computed fields: '+configured.expressions.map(e=>e.name).join(', ')+'. '+error.message;
+      error.message='Calculator formula error; computed fields: '+configured.expressions.map(e=>e.name).join(', ')+'. '+unknownFunctionHint(error.receipt.error.message)+error.receipt.error.message;
       await rejectUnchangedCalculatorDraft(channel,baseline,error,{syntax:true,graphBefore:configurationGraph,readGraph:graphForRejection});
      }
      throw error;

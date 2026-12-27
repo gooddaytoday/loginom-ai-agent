@@ -53,6 +53,17 @@ export function boundInputMappingConflict(state,binding,requireControls=true) {
   ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions?.includes('click')).length===1);
 }
 
+// Loginom's own error message over this wizard. It only reports: OK is its single answer and changes nothing.
+export function boundNativeError(state,binding,requireControls=true) {
+ if(!wizardCloseDialogOwner(state,binding))return false;
+ const dialog=state.ui.dialogs[0],tid=dialog.identity?.anchor_tid;
+ if(dialog.native_error!==true||!/^msgbox(?:-\d+)?$/.test(tid??''))return false;
+ if(!requireControls)return true;
+ const buttons=state.ui.elements.filter(e=>e.tid?.startsWith(tid+';tlb;'));
+ return buttons.length===1&&buttons[0].tid===tid+';tlb;ok'&&buttons[0].label==='OK'
+  &&buttons[0].signature?.dialog_ref===dialog.ref&&buttons[0].allowed_actions?.includes('click')===true;
+}
+
 export function cancelledWizardReady(state,binding) {
  const node=state.prepared_node_context;
  return state.wizard?.status==='absent' && node?.verified===true && node.surface==='graph'
@@ -98,6 +109,13 @@ export async function closePreparedWizard(channel,{initialObservation}={}) {
    resolve:s=>({verb:'press',ref:ownedListOptions(s,binding)[0].ref,key:'Escape'})});
   s=await channel.observe({condition:'owned wizard list dismissed',
    ready:s=>same(wizardCloseBinding(s),binding)&&(closeControl(s)||ownedListOptions(s,binding).length>0)});
+ }
+ if(boundNativeError(s,binding)) {
+  await channel.perform({condition:'dismiss the Loginom error message before Close',initialObservation:s,
+   ready:s=>boundNativeError(s,binding),identity:()=>binding,
+   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>e.tid===s.ui.dialogs[0].identity.anchor_tid+';tlb;ok').ref})});
+  s=await channel.observe({condition:'Loginom error message dismissed',
+   ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&s.ui.masks.length===0&&closeControl(s)});
  }
  if(ownedColumnCancel(s,binding)) {
   await channel.perform({condition:'cancel the owned column editor before Close',initialObservation:s,

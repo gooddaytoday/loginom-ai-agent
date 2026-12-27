@@ -182,3 +182,54 @@ test('release leaves a foreign or unproved dialog over the output page: '+fault,
 for(const fault of ['lost-reply','stays-open'])test('release sends one Cancel to the column editor and nothing after it: '+fault,async()=>{
  const f=columnEditorFixture(fault);await assert.rejects(f.run());assert.deepEqual(f.gestures,[{verb:'cancel_output_column',ref:'ui-cancel'}]);
 });
+
+// Hunt run 03b, 2026-12-27: Loginom's own error message stayed open over the calculator after a wrong formula. Every release was
+// refused under it and the person was asked to close it by hand.
+function errorMessageFixture(fault,box='msgbox'){
+ let mode='message',lastAction;const gestures=[];
+ const operation={id:'apply',action:{action_key:'node.apply',revision:'1'},deadline:10000,lastReceipt:{id:'apply:n61',action_key:'ui.act',operation_id:'apply:n61'},
+  nodeApply:{node,pending:{phase:'configure'},request:{document_id:'doc',workflow_ref:workflow,target:{type:'transform.calculator'}}},
+  nodeTargetAdapter:{observe:async()=>({complete:true,document_id:'doc',workflow_ref:workflow,nodes:[{ref:node}],links:[],foreign_links:[]})}};
+ const button=(tid,ref,label)=>({ref,tid,label,signature:{dialog_ref:fault==='foreign-control'?'ui-other':'ui-dialog'},allowed_actions:['click',...(ref==='ui-yes'?['confirm_wizard_close']:[])]});
+ const state=()=>{
+  const graph=mode==='graph',message=mode==='message',confirmation=mode==='confirmation';
+  return {origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,dom_epoch:{document:'browser',revision:1},scan:{complete:true},
+   prepared_node_context:{...node,node_id:fault==='foreign-node'?'other':'node',verified:true,surface:graph?'graph':'wizard',locked:false},
+   wizard:graph?{status:'absent'}:{status:'observed',root_ref:'ui-wizard',root_tid:'W',stage:'calculator',owner_context:{status:'observed',node:{tid:'saved-node'},path:['package','workflow','node','settings']}},
+   ui:{truncated:{elements:false,dialogs:false,masks:false},
+    dialogs:message?[{ref:'ui-dialog',title:'Loginom 7.4.2',text:'Loginom 7.4.2 Настройка прервана',identity:{anchor_tid:box,path:[]},...(fault==='not-native'?{}:{native_error:true})},
+      ...(fault==='second-dialog'?[{ref:'ui-second',title:'Ошибка'}]:[])]
+     :confirmation?[{ref:'ui-dialog',title:'Подтвердить',text:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'}]:[],
+    masks:message&&fault==='busy'?[{kind:'busy',ref:'ui-wizard'}]:confirmation?[{kind:'modal_background',ref:'ui-wizard'}]:[],
+    elements:message?[button(box+';tlb;ok','ui-ok',fault==='other-label'?'Удалить':'OK'),...(fault==='question'?[button(box+';tlb;yes','ui-yes','Да')]:[])]
+     :confirmation?[button('msgbox;tlb;yes','ui-yes','Да'),button('msgbox;tlb;no','ui-no','Нет')]:graph?[]:[{ref:'ui-close',tid:'W;btnClose',allowed_actions:['click']}]}};
+ };
+ const channel=createNodeProcedure({operation,now:()=>1,wait:async()=>{},preparedNodeContext:{document_id:'doc',workflow_ref:workflow,node},
+  targetOrigin:'http://example.test',targetBuild:'7.4.2',
+  record:async e=>{if(e.phase==='node_step_prepared')lastAction=e.action;return structuredClone(e);},
+  wrapMutation:(code,ref)=>({code,ref}),
+  execute:async code=>{
+   if(typeof code==='string')return {status:'SUCCEEDED',output:state()};
+   gestures.push(lastAction);
+   if(fault==='lost-reply')throw Error('Transport response lost');
+   if(lastAction.ref==='ui-ok'){assert.equal(mode,'message');mode='wizard';}
+   else if(lastAction.ref==='ui-close'){assert.equal(mode,'wizard');mode='confirmation';}
+   else{assert.equal(lastAction.verb,'confirm_wizard_close');assert.equal(mode,'confirmation');mode='graph';}
+   return {status:'SUCCEEDED',action_key:'ui.act',operation_id:code.ref.id,cleanup_complete:true,effect_possible:true,output:state()};
+  }});
+ const receipt={status:'AMBIGUOUS',action_key:'ui.act',operation_id:'apply:n61',phase:'observing',effect_possible:true,cleanup_complete:true,error:{code:'UI_EPOCH_CHANGED'},
+  trace:[{event:'ui_gesture_applied',verb:'click'}],output:state()};
+ return {operation,gestures,run:()=>releasePendingNode({operation,channel,readReceipt:async()=>({state:'completed',receipt})})};
+}
+for(const box of ['msgbox','msgbox-1'])test('release dismisses the Loginom error message over its own wizard, then closes the wizard: '+box,async()=>{
+ const f=errorMessageFixture(null,box),proof=await f.run();
+ assert.equal(proof.verified,true);assert.equal(proof.cleanup.wizard_closed,true);assert.equal(proof.node_context.surface,'graph');
+ assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-ok'},{verb:'click',ref:'ui-close'},{verb:'confirm_wizard_close',ref:'ui-yes'}]);
+});
+for(const fault of ['not-native','second-dialog','question','other-label','foreign-control','foreign-node','busy'])
+test('release never answers a message box that is not a plain Loginom error: '+fault,async()=>{
+ const f=errorMessageFixture(fault);await assert.rejects(f.run());assert.deepEqual(f.gestures,[]);
+});
+test('a lost reply after dismissing the Loginom error message stops the release',async()=>{
+ const f=errorMessageFixture('lost-reply');await assert.rejects(f.run());assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-ok'}]);
+});

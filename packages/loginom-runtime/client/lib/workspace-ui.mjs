@@ -927,11 +927,18 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       Object.assign(checks,{caption_nonempty:!!caption,caption_bounded:caption.length<=241,message_nonempty:!!message.trim(),message_bounded:message.length<=4096});
       return finish(Object.values(checks).every(Boolean)?{kind:'error',caption,message}:null);
     };
+    // Loginom reports its own errors in the box of ErrorMsg. Questions live in other boxes.
+    const nativeError=element=>{
+      const own=(o,k)=>o&&Object.getOwnPropertyDescriptor(o,k)?.value;
+      const box=/^msgbox(?:-\d+)?$/.test(getTid(element)??'')?own(own(globalThis.bg?.ext?.errormessage?.ErrorMsg,'FInstance'),'FMessageBox'):null;
+      return !!box&&own(own(box,'el'),'dom')===element&&globalThis.Ext?.getCmp?.(element.id)===box;
+    };
     const dialogs = dialogElements.map(element => ({ ref: refOf(element), title: short(element.getAttribute('aria-label') ?? select('[role="heading"],.x-title-text').find(item => element.contains(item))?.textContent),
         text: getTid(element)==='toast'&&element.classList.contains('bg-notify-msg-color-error')?''
           :textOf(element, downloadToastObservation&&getTid(element)==='toast'),
         ...(downloadToastObservation&&getTid(element)==='toast'?{class_name:short(element.getAttribute('class'),512)}:{}),
         ...(errorToast(element)?{error_toast:errorToast(element)}:{}),
+        ...(nativeError(element)?{native_error:true}:{}),
         ...(nodeErrorToastObservation&&getTid(element)==='toast'?{error_toast_diagnostic:errorToastDiagnostics.get(element)}:{}),
         bounding_box: boxOf(element), z_index: Number(getComputedStyle(element).zIndex) || 0, identity: identityOf(element) }));
     const dialogRef = element => {
@@ -5541,6 +5548,7 @@ function readRenderedInputMapping(observation) {
           // by the action deadline; the read budget counts only other unsettled states.
           const computing=s=>!s.ui.dialogs.length&&s.ui.masks.length>0
             &&s.ui.masks.every(m=>m.kind==='busy'&&!m.dialog_ref&&m.target_tid===current.wizard.root_tid);
+          let errorText,errorLooks=0;
           for(let attempt=0;attempt<60&&owned(observed)&&!accepted(observed);attempt+=computing(observed)?0:1) {
             if(observed.ui.dialogs.length===1&&/^msgbox(?:-[0-9]+)?$/.test(observed.ui.dialogs[0].identity?.anchor_tid??'')) {
               const dialog=observed.ui.dialogs[0],wizardRoot=postActionRoot,dialogTid=dialog.identity.anchor_tid;
@@ -5562,17 +5570,23 @@ function readRenderedInputMapping(observation) {
                 const expressions=task.snapshot.node_calculator?.expressions?.filter(e=>e.name===nameOrLabel||e.label===nameOrLabel);
                 if(!owned(popup)||popup.ui.masks.length||popup.ui.dialogs.length!==1||popup.ui.dialogs[0].ref!==dialog.ref
                   ||popup.ui.dialogs[0].title!=='Loginom '+current.loginom_build||buttons.length!==1
-                  ||!nameOrLabel||task.snapshot.node_calculator?.verified!==true||expressions?.length!==1)break;
+                  ||!nameOrLabel||task.snapshot.node_calculator?.verified!==true||expressions?.length!==1
+                  ||message!==(errorText??=message))break;
                 const checked=await readUi();
-                if(!owned(checked)||checked.ui.masks.length||!same(checked.ui.dialogs,popup.ui.dialogs)
-                  ||!same(checked.dom_epoch,popup.dom_epoch)||await readError()!==message)break;
-                const target=await checkedHandle(buttons[0],checked.ui.elements.find(e=>e.ref===buttons[0].ref),'click');
-                if(!same(await boundNode(),current.prepared_node_context))break;
+                if(!owned(checked)||checked.ui.masks.length||!same(checked.ui.dialogs.map(d=>d.ref),[dialog.ref])||await readError()!==message)break;
+                // The message box repaints for a moment after it opens, and a hint can lie over OK. The same box with
+                // the same text is looked at again; another window or text is never answered.
+                const target=await checkedHandle(buttons[0],checked.ui.elements.find(e=>e.ref===buttons[0].ref),'click').catch(error=>{
+                  if(['UI_REFERENCE_STALE','UI_REFERENCE_OBSCURED'].includes(error?.code))return null;throw error;});
+                if(!same(await boundNode(),current.prepared_node_context)||await readError()!==message)break;
                 const epoch=await page.evaluate(()=>{const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
                   state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
-                if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','Calculator preview error changed before OK');
+                if(!target||!same(checked.dom_epoch,popup.dom_epoch)||!same(checked.dom_epoch,epoch)) {
+                  if(++errorLooks>=10)fail('UI_EPOCH_CHANGED','Calculator preview error changed before OK');
+                  await page.waitForTimeout(Math.min(100,timeout()));continue;
+                }
                 timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
-                calculatorDialogFailure={status:'observed',root_ref:current.wizard.root_ref,message,field_name:expressions[0].name,source:'loginom_calculator_preview_error_dialog'};
+                calculatorDialogFailure={status:'observed',root_ref:current.wizard.root_ref,message,field_name:expressions[0].name,quoted_as:nameOrLabel,source:'loginom_calculator_preview_error_dialog'};
                 record('wizard_calculator_preview_error_dismissed',{root_ref:current.wizard.root_ref,message});
               } finally {postActionRoot=wizardRoot;}
               if(calculatorDialogFailure) {
