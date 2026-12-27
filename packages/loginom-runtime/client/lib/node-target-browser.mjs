@@ -262,19 +262,22 @@ export async function readGraph(page, task, inspectClone) {
         variable_links.push({source:vs.node,output:vs.descriptor.port,target:vt.node,input:vt.descriptor.port,kind:vt.kind,
           source_port_guid:vs.port.FGuid,target_port_guid:vt.port.FGuid,...nativeIdentity});
       }else if(s&&t){if(s.kind!==t.kind)fail('Incompatible tree/table link');links.push({source:s.node,output:s.index,target:t.node,input:t.index,...nativeIdentity});}else {
-        foreign_links.push(tid);
         const source=connectionPorts.get(prefix+endpoints[0]+';'+endpoints[1]),target=connectionPorts.get(prefix+endpoints[2]+';'+endpoints[3]);
+        const warehouse=source?.node.FIconCls==='bg-vendor-icon-fbddwconnection'&&target?.node.FIconCls==='bg-vendor-icon-ddwimport';
         if(endpoints[1]==='Output_Connection-0' && endpoints[3]==='Input_Connection-0'
-          && (source?.node.FIconCls==='bg-vendor-icon-restclientconnection' && target?.node.FIconCls==='bg-vendor-icon-restclient'
+          && (warehouse || source?.node.FIconCls==='bg-vendor-icon-restclientconnection' && target?.node.FIconCls==='bg-vendor-icon-restclient'
             || ['bg-vendor-icon-sqliteunidacdbconnection','bg-vendor-icon-postgresunidacdbconnection'].includes(source?.node.FIconCls) && target?.node.FIconCls==='bg-vendor-icon-dbimport')
           && source.port.FCell.edges?.filter(edge=>edge.source===source.port.FCell && edge.target===target.port.FCell
-            && graph.view.getState(edge)?.shape?.node===e).length===1)
+            && (!warehouse||target.port.FCell.edges?.includes(edge))
+            && graph.view.getState(edge)?.shape?.node===e).length===1) {
           rest_connection_links.push({tid,source:source.node.FGuid,target:target.node.FGuid,output:'connection:0',input:'connection:0',...nativeIdentity});
+          if(!warehouse)foreign_links.push(tid);
+        } else foreign_links.push(tid);
       }
     }
     links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));foreign_links.sort();
     variable_links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    if(links.length+variable_links.length+foreign_links.length+unboundLinkIds.length>400)fail('Graph link bound exceeded');
+    if(links.length+variable_links.length+foreign_links.length+rest_connection_links.filter(edge=>!foreign_links.includes(edge.tid)).length+unboundLinkIds.length>400)fail('Graph link bound exceeded');
     rest_connection_links.sort((a,b)=>a.tid.localeCompare(b.tid));
     for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
     const cloneGraph=clone ? {nativeLinks:clone.links.map(({drawing,...link})=>link),annotations:clone.annotations,
@@ -544,7 +547,10 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       };
       const service=p.edge.output==='connection:0'&&p.edge.input==='connection:0';
       const serviceEdges=service?(before.rest_connection_links??[]).filter(e=>JSON.stringify(e)===JSON.stringify(p.edge)):[];
-      if(service&&(serviceEdges.length!==1||!before.foreign_links.includes(serviceEdges[0].tid)))throw Error('Exact owned REST service edge disappeared');
+      const warehouse=service&&before.nodes.some(node=>node.ref.node_id===p.edge.source&&node.type==='bg-vendor-icon-fbddwconnection')
+        &&before.nodes.some(node=>node.ref.node_id===p.edge.target&&node.type==='imports.warehouse');
+      if(service&&(serviceEdges.length!==1||!warehouse&&!before.foreign_links.includes(serviceEdges[0].tid)))
+        throw Error('Exact owned REST service edge disappeared');
       const source=service?null:resolve(p.edge.source,'outputs',p.edge.output),target=service?null:resolve(p.edge.target,'inputs',p.edge.input);
       if(!service&&source.kind!==target.kind&&!(source.kind==='var'&&target.kind==='control_var'))throw Error('Incompatible owned link port kinds');
       const linkTid=service?serviceEdges[0].tid:task.request.workflow_ref.prefix+';Graph;'+source.label+'|Output_'+(source.kind==='var'?'Var-':source.kind==='tree'?'DataTree-':'Data-')+source.index+'|'+target.label+'|Input_'+(target.kind==='control_var'?'ControlVar':(target.kind==='var'?'Var-':target.kind==='tree'?'DataTree-':'Data-')+target.index);
@@ -1017,7 +1023,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
     async choosePosition(value,graph,deadline,signal,reserved){
       // Only new REST auto-placement and its private implicit encoder (the
       // reserved argument) use the larger footprint; other nodes keep policy.
-      const clearance=value.target.kind==='new'&&!value.target.position&&(['integration.rest_request','imports.database'].includes(value.target.type)||reserved!==undefined);
+      const clearance=value.target.kind==='new'&&!value.target.position&&(['integration.rest_request','imports.database','imports.warehouse'].includes(value.target.type)||reserved!==undefined);
       signal?.throwIfAborted();
       if(JSON.stringify(await observeGraph(value,deadline))!==JSON.stringify(graph))
         throw Object.assign(Error('Graph changed before automatic placement'),{code:'NODE_PLACEMENT_GRAPH_CHANGED'});
