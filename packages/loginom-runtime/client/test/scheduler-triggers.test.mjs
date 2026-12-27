@@ -569,7 +569,7 @@ function schedulerFixture({enabled = false, savable = false, packagePath = '/ana
       const name = field(modal, tid + ';' + editorName + ';edtName', multi ? null : selected[0]?.data.Name ?? '', {
         disabled: () => multi, valid: () => typeof name.getValue() === 'string' && !/\s/.test(name.getValue()) && !!name.getValue(),
       });
-      if (coldNamePicker && adding) {
+      if (coldNamePicker && !multi) {
         const nameTid = tid + ';' + editorName + ';edtName';
         let picker;
         name.getPicker = () => picker;
@@ -1494,6 +1494,39 @@ test('edits a selected package variable using its locked type', async () => {
   const [row] = result.output.triggers.variables;
   assert.deepEqual([row.Name, row.DataType, row.Value], ['Flag', 1, true]);
 });
+
+test('rebinds a Boolean package variable to an Integer destination', async () => {
+  const fixture = schedulerFixture({coldNamePicker: true});
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'select_dest', names: ['Flag']},
+    {op: 'edit', target: 'Flag', name: 'Target', name_source: 'destination', data_type: 4, value: 7},
+  ]});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(fixture.applied, 1);
+  assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]), [['Target', 4, 7]]);
+});
+
+for (const [label, patch, message] of [
+  ['type', {data_type: 1, value: true}, /incompatible with the destination type/],
+  ['value', {data_type: 4, value: true}, /Invalid integer variable value/],
+]) {
+  test(`refuses an incompatible ${label} for the newly picked Integer destination`, async () => {
+    const fixture = schedulerFixture({variables: [['Flag', 1, false]], coldNamePicker: true});
+    fixture.primary.settings.variables[0].DestDataType = 1;
+    const before = structuredClone(fixture.primary.settings);
+    const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+      {op: 'edit', target: 'Flag', name: 'Target', name_source: 'destination', ...patch},
+    ]});
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+    assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+    assert.match(result.error.message, message);
+    assert.equal(result.cleanup_complete, true);
+    assert.equal(fixture.variableApplied, 0);
+    assert.equal(fixture.variableCancelled, 1);
+    assert.equal(fixture.applied, 0);
+    assert.deepEqual(fixture.primary.settings, before);
+  });
+}
 
 for (const [label, fixtureOptions, variables, code, message] of [
   ['different package type', {}, [

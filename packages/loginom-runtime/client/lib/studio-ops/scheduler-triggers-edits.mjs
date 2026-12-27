@@ -260,7 +260,8 @@ export async function editTriggerGrid(steps, grid, operations) {
       : undefined;
     const valueType = data_type ?? inferredType;
     const destinationTypes = new Set(selected.map(item => item.DestDataType).filter(type => type != null));
-    if ((value !== undefined || valueType !== undefined) &&
+    // A picked destination is validated by its value editor after name_pick.
+    if (name_source !== 'destination' && (value !== undefined || valueType !== undefined) &&
         (destinationTypes.size > 1 || destinationTypes.size === 1 && valueType !== undefined && !destinationTypes.has(valueType)))
       refuse('SCHEDULER_APPLY_REFUSED', 'The requested variable edit is incompatible with the destination type.');
     const originalNames = selected.map(item => item.Name);
