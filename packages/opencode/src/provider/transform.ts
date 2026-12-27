@@ -1574,7 +1574,9 @@ function sanitizeOpenAISchema(value: unknown): unknown {
   if (inferredTypes.length === 0) return {}
 
   result.type = inferredTypes.length === 1 ? inferredTypes[0] : inferredTypes
-  if (inferredTypes.includes("object") && !("properties" in result)) result.properties = {}
+  if (inferredTypes.includes("object") && !("properties" in result) && !compositionKeys.some((key) => key in result)) {
+    result.properties = {}
+  }
   if (inferredTypes.includes("array") && !("items" in result)) {
     const items = Array.isArray(result.enum) ? result.enum.flatMap((item) => (Array.isArray(item) ? item : [])) : []
     result.items = items.length ? sanitizeOpenAISchema({ enum: items }) : { type: "string" }
@@ -1674,17 +1676,26 @@ export function schema(model: Provider.Model, schema: JSONSchema7): JSONSchema7 
 
       const result: any = {}
       for (const [key, value] of Object.entries(obj)) {
-        if (key === "enum" && Array.isArray(value)) {
-          // Convert all enum values to strings
-          result[key] = value.map((v) => String(v))
-          // If we have integer type with enum, change type to string
-          if (result.type === "integer" || result.type === "number") {
+        if (typeof value === "object" && value !== null) {
+          result[key] = sanitizeGemini(value)
+          continue
+        }
+        result[key] = value
+      }
+
+      if (Array.isArray(result.enum)) {
+        const hasNull = result.enum.some((v: unknown) => v === null)
+        const nonNull = result.enum.filter((v: unknown) => v !== null)
+        if (hasNull) result.nullable = true
+        if (nonNull.length > 0) {
+          result.enum = nonNull.map((v: unknown) => String(v))
+          if (result.type === "integer" || result.type === "number" || result.type === undefined) {
             result.type = "string"
           }
-        } else if (typeof value === "object" && value !== null) {
-          result[key] = sanitizeGemini(value)
-        } else {
-          result[key] = value
+        }
+        if (nonNull.length === 0) {
+          delete result.enum
+          if (hasNull && result.type === undefined) result.type = "null"
         }
       }
 

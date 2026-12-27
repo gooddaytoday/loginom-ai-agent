@@ -20,7 +20,8 @@ const pages = [
   'WSDLRequestWizard', 'OperationOutputWizard', 'OperationFaultsWizard',
   'WSDLCustomHeadersWizard', 'AdditionalParamsWizard', 'DoneWizard',
 ];
-const portIndex = {enum:[0, 1, 2]};
+const portIndex = {type:'integer', minimum:0, maximum:2, description:'Port index: 0=response, 1=faults, 2=extra.'};
+const timeZoneMode = {type:'integer', minimum:0, maximum:2, description:'0, 1, or 2 (request_time_zone).'};
 const identity = {document_id:id, workflow_id:id, node_id:id};
 const headerName = {type:'string', pattern:"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$"};
 const settings = shape({
@@ -38,7 +39,7 @@ const actions = {
   connect:{}, expand:{target:path}, operation:{target:path},
   link:{target:path, column:{oneOf:[name, {const:null}]}},
   auto_link:{overwrite:{const:true}}, clear_links:{confirm:{const:true}},
-  request_time_zone:{value:byVariable({enum:[0, 1, 2]})},
+  request_time_zone:{value:byVariable(timeZoneMode)},
   check:{target:path, checked:bool},
   filter:{field:{enum:['text', 'description']}, value:text},
   header_add:{header:headerName, value:headerValue},
@@ -51,7 +52,7 @@ const actions = {
 const optional = {next:['allow_warning'], header_edit:['rename', 'value']};
 const input = {
   port_index:portIndex, allow_warning:bool, target:path, column:actions.link.column, overwrite:{const:true},
-  confirm:{const:true}, value:{oneOf:[headerValue.oneOf[0], {enum:[0, 1, 2]}, variable]},
+  confirm:{const:true}, value:{oneOf:[headerValue.oneOf[0], timeZoneMode, variable]},
   checked:bool, field:actions.filter.field, header:headerName, rename:headerName,
   settings, description:actions.description.description,
 };

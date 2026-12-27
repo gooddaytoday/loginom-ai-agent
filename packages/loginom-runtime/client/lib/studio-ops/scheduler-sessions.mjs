@@ -45,9 +45,9 @@ const fields = {
 };
 const settings = {
   skip_overlapped_execution: bool, teach: bool, save_package: bool, stop_timeout_enabled: bool,
-  stop_timeout_count: integer(1, 2147483647), stop_timeout_unit: {enum: [2, 3, 4, 5],
+  stop_timeout_count: integer(1, 2147483647), stop_timeout_unit: {...integer(2, 5),
     description: '2=seconds, 3=minutes, 4=hours, 5=days.'},
-  history_count: integer(0, 2147483647), deactivate_upstream_on_completion: {enum: [0, 1, 2],
+  history_count: integer(0, 2147483647), deactivate_upstream_on_completion: {...integer(0, 2),
     description: '0=package default, 1=enabled (force deactivate), 2=disabled.'},
 };
 const extra = {
@@ -56,7 +56,7 @@ const extra = {
       'omit on return, panel_state, show_details, hide_details, and all other commands.'},
   job_guid: {...guid, description: 'Job GUID for a row command. For stop_session, one owned jobs address can supply it instead.'},
   entry_guid: guid, session_id: integer(-1, Number.MAX_SAFE_INTEGER),
-  property: {enum: [null, ...Object.keys(columns.active), ...Object.keys(columns.log)]},
+  property: {oneOf: [{type: 'string', enum: [...Object.keys(columns.active), ...Object.keys(columns.log)]}, {const: null}]},
   direction: {enum: ['ASC', 'DESC']}, source: {enum: ['active', 'log']},
   max_pages: integer(1, 20),
   limit: {...integer(1, 500),
@@ -103,7 +103,7 @@ function createOperation(run) {
   const key = run ? 'scheduler.run' : 'scheduler.sessions';
   const guide = 'For {user_name, guid}, call dock_scheduler_jobs with command="open", then command="list". Omit entry_source on open/list. See references/studio/scheduler-sessions.md.';
   return {
-    mutates_package: run,
+    mutates_package: false,
     tool: {
       name,
       description: (run

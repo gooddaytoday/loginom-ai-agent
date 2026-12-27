@@ -26,8 +26,14 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
   const op=operation();
   assert.ok(op);
   assert.equal(op.action.action_key,'visualizer.table.detail');
+  assert.equal(op.tool.inputSchema.allOf,undefined);
+  assert.match(op.tool.inputSchema.properties.row.description??'',/go_to_row/);
+  assert.match(op.tool.inputSchema.properties.column.description??'',/copy_cell/);
   assert.deepEqual(op.tool.inputSchema.properties.action.enum,['read','configure','go_to_row','copy_cell']);
-  const {parameters}=op.prepare({...identity,action:'read'},createStudioFixture().workspaceContext);
+  const {workspaceContext}=createStudioFixture();
+  assert.throws(()=>op.prepare({...identity,action:'go_to_row'},workspaceContext),/TABLE_DETAIL_ARGUMENTS.*row/);
+  assert.throws(()=>op.prepare({...identity,action:'copy_cell'},workspaceContext),/TABLE_DETAIL_ARGUMENTS.*column/);
+  const {parameters}=op.prepare({...identity,action:'read'},workspaceContext);
   assert.equal(parameters.return_to_scenario,true);
 });
 

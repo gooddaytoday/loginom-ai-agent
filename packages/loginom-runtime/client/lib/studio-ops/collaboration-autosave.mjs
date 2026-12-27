@@ -32,7 +32,7 @@ export const collaborationAutosaveOp = {
     name: 'dock_collaboration_autosave',
     description: 'Read or explicitly configure the Studio autosave timer, or inspect recovery files for the prepared package. See references/studio/collaboration-session.md.',
     inputSchema: studioObjectSchema({
-      operation_id: STUDIO_ID_SCHEMA, ...identity, enabled: bool, period_minutes: {description: 'An integer from 1 to 35000. Invalid values return AUTOSAVE_INVALID_PERIOD.'}, apply: bool,
+      operation_id: STUDIO_ID_SCHEMA, ...identity, enabled: bool, period_minutes: {type: 'integer', description: 'An integer from 1 to 35000. Invalid values return AUTOSAVE_INVALID_PERIOD.'}, apply: bool,
     }, ['operation_id', ...Object.keys(identity)]),
     annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false},
   },

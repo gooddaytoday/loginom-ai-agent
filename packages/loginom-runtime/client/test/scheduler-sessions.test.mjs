@@ -5,9 +5,9 @@ import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
-test('registers sessions and manual launch with distinct package mutation flags', () => {
+test('registers sessions and manual launch without marking a clean package dirty', () => {
   assert.equal(findStudioOp('dock_scheduler_sessions')?.mutates_package, false);
-  assert.equal(findStudioOp('dock_scheduler_run')?.mutates_package, true);
+  assert.equal(findStudioOp('dock_scheduler_run')?.mutates_package, false);
 });
 
 test('both tool descriptions direct callers to open the scheduler before listing exact job addresses', () => {

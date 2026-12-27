@@ -17,6 +17,48 @@ test('access management admits read-only module inventory and refuses unsupporte
     visibility:'published'},f.workspaceContext),/ACCESS_MODULE_VISIBILITY_UNSUPPORTED/);
 });
 
+test('access management exposes a flat object inputSchema within 4096 bytes and validates per-action contracts', () => {
+  const op = findStudioOp('dock_access_manage');
+  const schema = op.tool.inputSchema;
+  assert.equal(schema.type, 'object');
+  assert.equal(schema.oneOf, undefined);
+  assert.equal(schema.anyOf, undefined);
+  assert.equal(schema.allOf, undefined);
+  assert.deepEqual(schema.required, ['operation_id', 'document_id', 'action']);
+  assert.equal(schema.properties.action.enum.length, 12);
+  assert.ok(Buffer.byteLength(JSON.stringify(schema)) <= 4096,
+    `inputSchema exceeds 4096 bytes: ${Buffer.byteLength(JSON.stringify(schema))}`);
+
+  const f = createStudioFixture();
+  const base = {operation_id:'validate',document_id:'doc-1',workflow_id:'wf-1'};
+  const refuses = (request, pattern) =>
+    assert.throws(() => op.prepare({...base, ...request}, f.workspaceContext), pattern);
+
+  // Mutually exclusive selectors: both supplied or neither supplied
+  refuses({action:'module_rename', module_id:'Unit1', module_label:'Scenario', new_label:'Next'}, /exactly one/i);
+  refuses({action:'module_rename', new_label:'Next'}, /exactly one/i);
+  refuses({action:'reference_add', package_path:'/a.lgp', open_package_name:'pkg'}, /exactly one/i);
+  refuses({action:'reference_add'}, /exactly one/i);
+  refuses({action:'reference_delete', name:'Provider', hint_path:'/p.lgp', confirm_delete:true}, /exactly one/i);
+  refuses({action:'reference_delete', confirm_delete:true}, /exactly one/i);
+
+  // Missing required fields per action
+  refuses({action:'module_rename', module_id:'Unit1'}, /new_label/);
+  refuses({action:'module_set_visibility', module_id:'Unit1'}, /visibility/);
+  refuses({action:'module_delete', module_id:'Unit1'}, /confirm_delete/);
+  refuses({action:'reference_delete', name:'Provider'}, /confirm_delete/);
+  refuses({action:'reference_set_version', name:'Provider'}, /version_mask/);
+  refuses({action:'find_object', search_by:'label', query:'x'}, /object_type/);
+  refuses({action:'find_object', object_type:'node', query:'x'}, /search_by/);
+  refuses({action:'find_object', object_type:'node', search_by:'label'}, /query/);
+  refuses({action:'package_properties_set'}, /ACCESS_PACKAGE_PROPERTIES_REQUIRED/);
+
+  // Unexpected fields for an action
+  refuses({action:'module_list', new_label:'Extra'}, /unexpected/i);
+  refuses({action:'module_create', package_path:'/a.lgp'}, /unexpected/i);
+  refuses({action:'unknown_action'}, /unknown action/i);
+});
+
 function fixture({publish=true,...options}={}) {
   const f=createStudioFixture(options);
   const scope=runInNewContext('globalThis',{...f.globals,setTimeout});

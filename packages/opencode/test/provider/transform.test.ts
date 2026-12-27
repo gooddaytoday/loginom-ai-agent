@@ -1871,6 +1871,103 @@ describe("ProviderTransform.schema - gemini non-object properties removal", () =
   })
 })
 
+describe("ProviderTransform.schema - gemini enum normalization", () => {
+  const geminiModel = {
+    providerID: "google",
+    api: {
+      id: "gemini-3-pro",
+    },
+  } as any
+
+  test("lifts null enum values to nullable instead of stringifying null", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        property: { enum: [null, "a", "b"] },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.property).toEqual({
+      type: "string",
+      enum: ["a", "b"],
+      nullable: true,
+    })
+  })
+
+  test("converts integer enums to string type regardless of property key order", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        code: { enum: [1, 2], type: "integer" },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.code).toEqual({
+      type: "string",
+      enum: ["1", "2"],
+    })
+  })
+
+  test("handles null-only enum without stringifying null", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        empty: { enum: [null] },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.empty).toEqual({
+      type: "null",
+      nullable: true,
+    })
+  })
+
+  test("keeps the four P1-1 studio-ops round-trip compatible with validateActionParameters on Gemini and OpenAI", async () => {
+    const { findStudioOp } = await import("../../../loginom-runtime/client/lib/studio-ops/registry.mjs")
+    const { validateActionParameters } = await import("../../../loginom-runtime/client/lib/action-catalog.mjs")
+    const openaiModel = { providerID: "openai", api: { id: "gpt-4.1", npm: "@ai-sdk/openai" } } as any
+    const checkEnums = (original: any, lowered: any, path: string) => {
+      if (!original || typeof original !== "object" || !lowered || typeof lowered !== "object") return
+      if (Array.isArray(lowered.enum)) {
+        for (const value of lowered.enum) {
+          expect(() => validateActionParameters(original, value, path)).not.toThrow()
+        }
+      }
+      if (original.properties && lowered.properties) {
+        for (const [key, child] of Object.entries(lowered.properties)) {
+          checkEnums(original.properties[key], child, `${path}.${key}`)
+        }
+      }
+      if (original.items && lowered.items) checkEnums(original.items, lowered.items, `${path}[]`)
+      for (const combiner of ["oneOf", "anyOf", "allOf"]) {
+        if (Array.isArray(original[combiner]) && Array.isArray(lowered[combiner])) {
+          lowered[combiner].forEach((branch: any, index: number) =>
+            checkEnums(original[combiner][index], branch, `${path}.${combiner}[${index}]`),
+          )
+        }
+      }
+    }
+    for (const name of [
+      "dock_soap_request",
+      "dock_scheduler_sessions",
+      "dock_scheduler_triggers",
+      "dock_visualizer_binary_classification",
+    ]) {
+      const op = findStudioOp(name)!
+      for (const model of [geminiModel, openaiModel]) {
+        const lowered = ProviderTransform.schema(model, op.tool.inputSchema as any)
+        checkEnums(op.tool.inputSchema, lowered, name)
+      }
+    }
+  })
+})
+
 describe("ProviderTransform.schema - openai supported schema subset", () => {
   const openaiModel = {
     providerID: "openai",

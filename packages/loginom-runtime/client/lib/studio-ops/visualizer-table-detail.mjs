@@ -16,18 +16,15 @@ const row={type:'integer',minimum:1};
 const name={...str,minLength:1};
 const surface={enum:['grid','detail'],default:'grid'};
 const actions={enum:['read','configure','go_to_row','copy_cell']};
-const inputSchema={
-  ...shape({
-    operation_id,...identity,view_guid,return_to_scenario:{...bool,default:true},action:actions,
-    open:bool,show_labels:bool,show_names:bool,
-    move_field:shape({column:name,direction:{enum:['up','down']},steps:{...row,maximum:50,default:1}},['column','direction']),
-    row:{type:'integer'},open_detail:bool,column:name,surface,
-  },['operation_id',...Object.keys(identity),'action']),
-  allOf:[
-    {if:{properties:{action:{const:'go_to_row'}}},then:{required:['row']}},
-    {if:{properties:{action:{const:'copy_cell'}}},then:{required:['column']}},
-  ],
-};
+const inputSchema=shape({
+  operation_id,...identity,view_guid,return_to_scenario:{...bool,default:true},action:actions,
+  open:bool,show_labels:bool,show_names:bool,
+  move_field:shape({column:name,direction:{enum:['up','down']},steps:{...row,maximum:50,default:1}},['column','direction']),
+  row:{type:'integer',description:'One-based row number; required when action is "go_to_row".'},
+  open_detail:bool,
+  column:{...name,description:'Exact visible column name; required when action is "copy_cell".'},
+  surface,
+},['operation_id',...Object.keys(identity),'action']);
 const common={...identity,port_guid:view_guid,view_guid,returned_to_scenario:bool,package_saved:{const:false}};
 const panel={
   open:bool,show_labels:bool,show_names:bool,row_count:count,selected_row:{oneOf:[row,{const:null}]},
@@ -66,6 +63,10 @@ export const visualizerTableDetailOp={
   uncertainCode:uncertain,
   inspectInstruction:'Inspect the original Table details operation before repeating any change.',
   prepare(request,context) {
+    if (request.action==='go_to_row' && !Number.isInteger(request.row))
+      throw Error('TABLE_DETAIL_ARGUMENTS: go_to_row requires row');
+    if (request.action==='copy_cell' && (typeof request.column!=='string' || !request.column.length))
+      throw Error('TABLE_DETAIL_ARGUMENTS: copy_cell requires column');
     try {
       return prepareStudioScenario({return_to_scenario:true,...request},context,{
         headlessOnly:request.action==='copy_cell',extraTask:{actionKey:key,uncertain,budget},

@@ -180,8 +180,19 @@ test('timer retry, apply and panel readback confirm period at the upper boundary
 
 test('timer cancel restores initial settings and invalid periods produce no gesture', async () => {
   const f = timerFixture();
-  for (const period_minutes of [0, 35001, 1.5, '2', null]) {
+  assert.equal(findStudioOp(autosave).tool.inputSchema.properties.period_minutes.type, 'integer');
+  for (const period_minutes of [0, 35001]) {
     const {result} = await run(f, autosave, {command: 'configure', enabled: true, period_minutes});
+    assert.equal(result.status, 'NOT_APPLIED');
+    assert.equal(result.error.code, 'AUTOSAVE_INVALID_PERIOD');
+  }
+  const operation = findStudioOp(autosave);
+  for (const period_minutes of [1.5, '2', null]) {
+    const request = {document_id: 'doc-1', workflow_id: 'wf-1', operation_id: 'attempt', command: 'configure', enabled: true, period_minutes};
+    assert.throws(() => validateActionParameters(operation.tool.inputSchema, request), /expected integer/);
+    const prepared = operation.prepare(request, f.workspaceContext);
+    const task = {...prepared.browserTask, operationId: request.operation_id, deadline: Date.now() + 1800};
+    const result = structuredClone(await runInNewContext('async page => ' + operation.browserCode(task))(f.page));
     assert.equal(result.status, 'NOT_APPLIED');
     assert.equal(result.error.code, 'AUTOSAVE_INVALID_PERIOD');
   }
