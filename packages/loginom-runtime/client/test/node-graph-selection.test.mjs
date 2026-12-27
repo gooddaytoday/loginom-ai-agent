@@ -111,11 +111,11 @@ test('a node cut by the edge of the diagram is shown whole before it is selected
   assert.deepEqual(f.calls,['reveal','click body'],edge);assert.ok(f.state().ui.elements.every(e=>e.interaction.state==='point_observed'),edge);
  }
 });
-test('hover controls, neighbours, the note, the label, a loading mask and the console are not the edge of the diagram',async()=>{
+test('hover controls, neighbours, the note, the label, a tooltip, a loading mask and the console are not the edge of the diagram',async()=>{
  const {isPreparedNodeCut}=await import('../lib/node-graph-selection.mjs');
  const covered=(tid,name='')=>{const s=graphEdgeFixture({x:700,selected:true}).state(),e=s.ui.elements.find(e=>e.tid==='MF;TF-1;Graph;Sum'+name);
   e.interaction={state:'point_not_observed',point:null,covering:[{tag:'div',tid,anchor_tid:null,role:null}]};return s;};
- for(const tid of ['MF;TF-1;Graph;Sum;Setting','MF;TF-1;Graph;Other;Label;Label','MF;TF-1;ModelForm;cmpDiagram','ConsoleForm;ProgressForm','MF;ConsoleForm',null])assert.equal(isPreparedNodeCut(covered(tid)),false,String(tid));
+ for(const tid of ['MF;TF-1;Graph;Sum;Setting','MF;TF-1;Graph;Other;Label;Label','MF;TF-1;ModelForm;cmpDiagram','ConsoleForm;ProgressForm','MF;ConsoleForm','ttip','ttip-1','toast;p','msgbox','mn;mniConfigurePort','MF;TF-2;ModelForm;pnlWorkarea',null])assert.equal(isPreparedNodeCut(covered(tid)),false,String(tid));
  assert.equal(isPreparedNodeCut(covered('MF;TF-1;ModelForm;pnlWorkarea;bordersplitter')),true);assert.equal(isPreparedNodeCut(covered('MF;TF-1;ModelForm;tlbModel',';Setting')),true);
  const masked=covered('MF;TF-1;ModelForm');masked.ui.masks=[{kind:'busy'}];assert.equal(isPreparedNodeCut(masked),false);
  const note=graphEdgeFixture({x:700}).state();for(const name of [';Note',';Note;Text',';Label;Label'])note.ui.elements.push({tid:'MF;TF-1;Graph;Sum'+name,interaction:{state:'outside_viewport'}});assert.equal(isPreparedNodeCut(note),false);
