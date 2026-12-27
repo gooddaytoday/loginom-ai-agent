@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {activateSources,withSourceActivation} from '../lib/source-activation.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {preflightVariablesToTable} from '../lib/variables-vartodata-preflight.mjs';
+import {fixture as runtimeFixture,request as runtimeRequest} from './support/node-pending-release-fixture.mjs';
 
 const workflow={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
@@ -102,6 +103,64 @@ test('an edit behind a source that cannot run waits, and the rest of the work go
  const f=fixture({nodes:[node('base','imports.database'),node('edited')],links:[link('base','edited')],inactive:['base']});
  f.runner.createDriver=()=>({prepare:async()=>{},waitCompleted:async()=>({verified:true,status:'failed',failure_verified:true,cleanup_complete:true,execution_id:'run',error:{message:'Нет связи с сервером'}})});
  await assert.rejects(f.run(),/Нет связи с сервером.*this edit has to wait: go on with the other work and name it in the summary/);
+});
+
+// Live 2026-12-27: Loginom refused to start the source of a new Join and said why in its own error window. No node was known
+// yet, so the step stayed without an outcome, its release was refused twice and the agent gave up on the unsaved draft.
+const port='Порт "Присоединяемая таблица" не настроен';
+const notStarted=(native={})=>Object.assign(Error('Loginom сообщил после запуска: '+port),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',
+ message:'Loginom сообщил после запуска: '+port,native:{source:'loginom_post_launch_error_toast',message:port,node:ref('source'),
+  launch_operation_id:'apply:n20',attribution:'own_action_wait',...native}}});
+async function newNodeBehind(failure,after={},errorWindow=0){
+ let skew=0,shown=0;
+ const f=fixture({nodes:[node('source')],inactive:['source']}),r=runtimeFixture({type:'transform.calculator'});
+ const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,nodes:[node('source')],links:[],foreign_links:[]};
+ Object.assign(r.adapter,{observe:async()=>structuredClone(graph),verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,
+  effect_possible:false,document_id:'doc',workflow_ref:workflow}),mutate:async e=>{r.calls.push(e.kind);
+  graph.nodes.push({ref:ref('created'),type:e.parameters.type,label:'Итог',position:e.parameters.position,locked:false,inputs:[0],outputs:[0]});return {status:'SUCCEEDED',cleanup_complete:true};}});
+ const request=(operation_id,inputs)=>({...runtimeRequest(),operation_id,workflow_ref:workflow,inputs,
+  target:{kind:'new',type:'transform.calculator',label:'Итог',position:{x:320,y:280}}});
+ r.drivers.beforeTarget=ctx=>{
+  const {operation}=r.context(),options={...f.options,operation,now:()=>Date.now()+skew,execute:async code=>{
+   const state=await f.options.execute(code);
+   if(launched&&state.output&&shown++<errorWindow)state.output.ui.dialogs=[{ref:'ui-toast',identity:{anchor_tid:'toast',path:[]}}];
+   return state;
+  }};
+  let launched=false;
+  return withSourceActivation({beforeTarget:async()=>{throw refusal('calculator preflight requires an active source output');}},options,{...config,wait:async ms=>{skew+=ms;},
+   createDriver:()=>({prepare:async()=>{},waitCompleted:()=>assert.fail('The launch was refused')}),finishGraph:async()=>{
+    launched=true;
+    // The launch gesture itself is confirmed; Loginom answered it with the error window.
+    Object.assign(operation,{nodeEffectPossible:true,cleanupConfirmed:true,...after});operation.nodeApply.target_preflight_effect_possible=true;
+    throw failure;
+   }}).beforeTarget(ctx);
+ };
+ const run=async(id,...inputs)=>{r.runtime.startNodeApply(request(id,inputs));return (await r.runtime.waitNodeApply(id,{timeoutMs:1000})).outcome;};
+ return {...r,run,outcome:await run('apply',{source:ref('source'),output:0,input:0}),shown:()=>shown};
+}
+test('a source Loginom refuses to start ends the new node with a known failure, and the next step is accepted',async()=>{
+ const f=await newNodeBehind(notStarted(),{},3),{outcome}=f;
+ // A Save under the error window ends without an outcome, so the step waits until it is gone.
+ assert.ok(f.shown()>3,String(f.shown()));
+ assert.equal(outcome.status,'FAILED',JSON.stringify(outcome.error));
+ assert.deepEqual([outcome.cleanup_complete,outcome.output.pending_phase,outcome.output.node],[true,null,null]);
+ assert.match(outcome.error.message,/«source».*could not run.*Порт "Присоединяемая таблица" не настроен.*Fix that source first/);
+ assert.deepEqual([outcome.error.code,outcome.error.native.message,outcome.error.native.node],['NODE_EXECUTION_FAILED',port,ref('source')]);
+ assert.match(outcome.output.next_step.instruction,/^No node was created.*no inspection or release is needed/);
+ assert.equal(f.runtime.hasUnsettledWork(),false);assert.ok(!f.calls.includes('create'));
+ f.drivers.beforeTarget=undefined;
+ const next=await f.run('apply-next');
+ assert.equal(next.status,'SUCCEEDED',JSON.stringify(next.error));
+});
+for(const [name,failure,after,errorWindow] of [
+ ['a stop without an answer from Loginom',Error('Node procedure readiness timeout: one new node execution group')],
+ ['a lost browser call',notStarted(),{transportUncertain:true}],
+ ['a launch whose cleanup is not confirmed',notStarted(),{cleanupConfirmed:false}],
+ ['an error of another node',notStarted({node:ref('other')})],
+ ['an error window that stays open',notStarted(),{},Infinity],
+])test('the outcome stays unknown after '+name,async()=>{
+ const {outcome,runtime}=await newNodeBehind(failure,after,errorWindow);
+ assert.deepEqual([outcome.status,outcome.output.pending_phase],['AMBIGUOUS','target']);assert.equal(runtime.hasUnsettledWork(),true);
 });
 
 // Loginom runs the first node of an execution-order link before the second, an export included.

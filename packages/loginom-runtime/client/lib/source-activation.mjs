@@ -50,7 +50,7 @@ export function refuseUnasked(request,source,nodes,reason){
 
 function sourceChannel({operation,execute,onRecord,now,receiptOptions},ctx,config,source){
  const request=operation.parameters;
- return createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,
+ return createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,settleReportedErrorToast:true,
   preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:source.ref},
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
 }
@@ -106,9 +106,23 @@ export async function activateSources(options,ctx,config){
   }
   const priorEffect=operation.nodeApply?.target_preflight_effect_possible;
   const driver=(config.createDriver??createNodeExecutionProcedure)(channel,found.ref);
-  await driver.prepare();
-  await (config.finishGraph??finishConfiguredGraph)(channel,driver,'execute',found.ref);
-  const execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});
+  let execution;
+  try{
+   await driver.prepare();
+   await (config.finishGraph??finishConfiguredGraph)(channel,driver,'execute',found.ref);
+   execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});
+  }catch(error){
+   // Loginom answered this launch in its own error window, so its outcome is as known as a failed process. The channel has
+   // proved and recorded that window and a free node. Any other stop keeps the outcome unknown.
+   const failure=error.nodeExecutionFailure,native=failure?.native;
+   if(failure?.code!=='NODE_EXECUTION_FAILED'||operation.transportUncertain||operation.cleanupConfirmed!==true
+     ||native?.node&&!['document_id','workflow_id','node_id'].every(k=>native.node[k]===found.ref[k]))throw error;
+   // The channel closes this window. While it is open a Save cannot confirm its outcome, so the step ends only without it.
+   await channel.observe({condition:'error window of the source launch closed',ready:s=>s.prepared_node_context?.surface==='graph'
+    &&s.prepared_node_context.locked===false&&s.wizard?.status==='absent'&&!s.ui.dialogs.length&&!s.ui.masks.length}).catch(()=>{throw error;});
+   execution={verified:true,status:'failed',failure_verified:true,cleanup_complete:true,execution_id:native?.execution_id??null,
+    error:{...failure,message:native?.message??failure.message}};
+  }
   if(execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true){
    const verification='source_activation_failed',proof={verified:true,settings_unchanged:true,cleanup_complete:true,
     source:found.ref,execution:{execution_id:execution.execution_id,error:execution.error??null}};
@@ -117,6 +131,8 @@ export async function activateSources(options,ctx,config){
    const error=Error('The source node «'+String(found.label).slice(0,100)+'» feeding this node could not run, so nothing was changed. Loginom: '
     +String(execution.error?.message||'failed').slice(0,400)+'. Fix that source first, then repeat this request with a NEW operation_id. If it cannot be fixed now, this edit has to wait: go on with the other work and name it in the summary.');
    error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification,proof};
+   // The step card shows the person Loginom's own words.
+   if(execution.error?.native)error.nodeExecutionFailure={...execution.error,message:error.message};
    throw error;
   }
   need(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
