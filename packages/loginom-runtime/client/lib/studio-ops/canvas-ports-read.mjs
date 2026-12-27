@@ -83,7 +83,7 @@ function canvasPortsSurface(rt) {
   need(!overlay.foreignDialogs.length && !overlay.menus.length, 'The canvas is covered');
   if (overlay.blockingMasks.length) return null;
   need(!graph.isMouseDown && !graph.isEditing?.() && !graph.connectionHandler?.first
-    && !model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph && !model.FDraggedNode, 'The canvas is busy');
+    && !model.FCreateDraggedNodeStarted && !model.FDraggingOverGraph, 'The canvas is busy');
 
   const nodes = diagram.FNodes?.FCollection;
   const links = diagram.FLinks?.FCollection;
@@ -138,6 +138,12 @@ function canvasPortsSurface(rt) {
         need(port.parent === node, 'Invalid socket identity');
         registerPort(node, port, port.FType, port.FSubType);
       }
+    }
+    for (const [port, type] of [[node.FOrderOutputPort, 1], [node.FOrderInputPort, 0]]) {
+      if (port == null || knownPorts.has(port)) continue;
+      need(port.parent === node && port.FType === type && port.FSubType === 9 && port.data
+        && (type === 1 ? port.IsSource : port.IsTarget), 'Invalid order endpoint');
+      registerPort(node, port, type, 9);
     }
   }
   const nodeCells = new Map(nodes.map(node => [node.FCell, node]));

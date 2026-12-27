@@ -96,6 +96,41 @@ test('SCNC-93,116 reports the count preference and the rendered autosync marker 
   assert.deepEqual(result.output.ports.map(port => port.autosync_off_marker), [true, false]);
 });
 
+test('Reads the canvas after a completed drag leaves FDraggedNode behind', async () => {
+  const ui = fixture();
+  ui.controller.FController.FDraggedNode = {};
+  const result = await ui.run();
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.effect_possible, false);
+});
+
+function addOrderPort(ui, type) {
+  const output = type === 1;
+  const port = ui.addPort('node', output ? 'order-out' : 'order-in', output ? 'Output_Order' : 'Input_Order', type, 9);
+  const node = port.parent;
+  node.FPorts[0].FCollection.pop();
+  node[output ? 'FOrderOutputPort' : 'FOrderInputPort'] = port;
+  Object.assign(port, { data: {}, IsSource: output, IsTarget: !output });
+  return port;
+}
+
+for (const visible of [true, false]) {
+  test(`Reads unlinked order ports outside FPorts when ${visible ? 'visible' : 'hidden'}`, async () => {
+    const ui = fixture();
+    for (const type of [1, 0]) {
+      const port = addOrderPort(ui, type);
+      if (!visible) ui.graph.view.getState(port.FCell).shape.node.style.display = 'none';
+    }
+    const result = await ui.run();
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.deepEqual(result.output.links, []);
+    assert.deepEqual(result.output.ports.map(({ port_id, direction, subtype, visible }) =>
+      [port_id, direction, subtype, visible]), [
+      ['order-out', 'output', 9, visible], ['order-in', 'input', 9, visible],
+    ]);
+  });
+}
+
 function addServiceLink(ui, kind) {
   const subtype = kind === 'order' ? 9 : 0;
   const source = ui.addPort('base', 'service-out', null, 1, subtype);
@@ -141,6 +176,7 @@ for (const [kind, subtype] of [['order', 9], ['inheritance', 0]]) {
 }
 
 for (const [reason, configure] of [
+  ['an invalid unlinked order input', ui => { addOrderPort(ui, 0).IsTarget = false; }],
   ['an invalid order target', ui => {
     const { FTargetPort: target } = addServiceLink(ui, 'order');
     target.parent.FOrderInputPort = { ...target };
@@ -167,6 +203,10 @@ for (const [reason, configure] of [
   ['a foreign dialog', ui => ui.showErrorDialog()],
   ['an open menu', ui => ui.addElement(ui.document.body, 'div', { className: 'x-menu' })],
   ['an active graph gesture', ui => { ui.graph.isMouseDown = true; }],
+  ['an active node drag', ui => {
+    ui.controller.FController.FDraggedNode = {};
+    ui.controller.FController.FDraggingOverGraph = true;
+  }],
 ]) {
   test(`Declines to read with ${reason}`, async () => {
     const ui = fixture();
