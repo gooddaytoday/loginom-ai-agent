@@ -9827,6 +9827,26 @@ test('completed graph node exposes only deactivation from rendered native mode a
  }
 });
 
+// Loginom redraws the whole graph when a closed wizard changed several nodes at once: the nodes get their new status, the
+// caption of the button does not. The press itself follows the status of the node.
+test('the graph launch button is read from the status of the node when Loginom left its caption behind',async()=>{
+ for(const [caption,status,mode] of [['deactivate',3,'execute'],['deactivate',0,'execute'],['deactivate',1,'deactivate'],['execute',1,'deactivate'],['execute',3,'execute']]){
+  const f=graphLaunchFixture(),name=caption+'/'+status;f.owner.GetStatus=()=>status;
+  if(caption==='deactivate'){f.button.attrs['data-qtip']='Деактивировать узел';f.button.children[0].attrs.class='bg-icon-stop';}
+  const r=await f.execute({mode:'observe'}),e=r.output.ui.elements.find(e=>e.tid===f.button.attrs['data-tid']);
+  assert.equal(e.graph_execution.mode,mode,name);assert.deepEqual(clone(e.allowed_actions),[mode+'_graph_node'],name);
+  const done=await f.execute({mode:'act',action:{verb:mode+'_graph_node',ref:e.ref},snapshot:r.output});
+  assert.equal(done.status,'SUCCEEDED',name);assert.equal(f.page.events.filter(e=>e==='click').length,1,name);
+ }
+});
+test('a node that changed its status after the observation is not pressed under the old caption',async()=>{
+ const f=graphLaunchFixture();let status=1;f.owner.GetStatus=()=>status;
+ f.button.attrs['data-qtip']='Деактивировать узел';f.button.children[0].attrs.class='bg-icon-stop';
+ const r=await f.execute({mode:'observe'}),e=r.output.ui.elements.find(e=>e.tid===f.button.attrs['data-tid']);status=3;
+ const done=await f.execute({mode:'act',action:{verb:'deactivate_graph_node',ref:e.ref},snapshot:r.output});
+ assert.equal(done.status,'NOT_APPLIED');assert.equal(f.page.events.filter(e=>e==='click').length,0);
+});
+
 // Independent float32 measurements reproduce Chromium's fractional device scale.
 function fractionalRows(container, rows, scale) {
   const start=container.box.y, height=27/scale;

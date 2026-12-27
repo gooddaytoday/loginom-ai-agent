@@ -3853,9 +3853,12 @@ function readRenderedInputMapping(observation) {
       const deactivate=native.tooltip==='Выполнить узел'&&element.getAttribute('data-qtip')==='Деактивировать узел'
         &&element.querySelectorAll('.bg-icon-stop').length===1;
       if(!execute&&!deactivate)return null;
+      // A graph redrawn as a whole after a wizard closes gives its nodes their new status and leaves this caption as it
+      // was. The press follows the status: under «Деактивировать узел» of an inactive node it would launch the node.
+      const status=matches[0].GetStatus?.(),active=Number.isInteger(status)?status===1:deactivate;
       const dom=d.FmxGraph.view?.getState?.(matches[0].FCell)?.shape?.node;
       if(!dom||!d.FmxGraph.container.contains(dom)||getTid(dom)!==workflow.prefix+';Graph;'+getTid(dom)?.split(';Graph;')[1])return null;
-      return {node_id:preparedNodeId,node_ref:refOf(dom),mode:execute?'execute':'deactivate',source:'native_selected_graph_node'};
+      return {node_id:preparedNodeId,node_ref:refOf(dom),mode:active?'deactivate':'execute',source:'native_selected_graph_node'};
     };
     // Large graphs can fill the compact page before its workflow toolbar or
     // the prepared predecessor's ports. Reserve their exact bound controls,
