@@ -122,7 +122,7 @@ for(const entry of ['mutate','probeLink'])test('an unreachable pair with a drag 
  const adapter=createNodeTargetBrowserAdapter({origin:'http://test',build:'7.4.2',pinned:{actions:new Map([['link.create',actions.get('link.create')]]),selectors},execute:async code=>{
   if(code.includes('const guard=async()=>{remaining();const graph=')){
    const page={evaluate:async fn=>fn.toString().includes("source_tid,target_tid,request")?structuredClone(held):structuredClone(before),
-    locator:()=>({evaluate:async fn=>fn.toString().includes('scrollWidth')?{left:0,top:0,max_left:400,max_top:0,client}:structuredClone(view)})};
+    locator:()=>({evaluate:async fn=>fn.toString().includes('max_left')?{left:0,top:0,max_left:400,max_top:0,client}:structuredClone(view)})};
    return vm.runInNewContext('('+code+')')(page);
   }
   if(code.startsWith('async page=>(async function prepareLinkHover'))return structuredClone(before);

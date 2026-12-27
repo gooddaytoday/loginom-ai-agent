@@ -45,7 +45,8 @@ export function nodePlacementViewport(element,nodeId) {
   nodeBounds={x,y,width:Math.max(...boxes.map(r=>r.x+r.width))-x,height:Math.max(...boxes.map(r=>r.y+r.height))-y};
  }
  return {...(nodeBounds?{node_bounds:nodeBounds}:{}),x:b.x,y:b.y,width:b.width,height:b.height,viewportWidth:innerWidth,viewportHeight:innerHeight,
-  scale:g.view.scale,translate:{x:g.view.translate.x,y:g.view.translate.y},scroll:{x:element.scrollLeft,y:element.scrollTop}};
+  scale:g.view.scale,translate:{x:g.view.translate.x,y:g.view.translate.y},scroll:{x:element.scrollLeft,y:element.scrollTop},
+  scroll_end:{x:element.scrollLeft+element.clientWidth>=element.scrollWidth-1,y:element.scrollTop+element.clientHeight>=element.scrollHeight-1}};
 }
 export function nodePlacementPoint(view,position) {
  if(![view.x,view.y,view.scale,view.translate?.x,view.translate?.y,view.scroll?.x,view.scroll?.y,position?.x,position?.y].every(Number.isFinite)||view.scale<=0)throw Error('Invalid native canvas transform');
@@ -113,8 +114,7 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
   return {x:bounds.x+Math.min(dx,0),y:bounds.y+Math.min(dy,0),width:bounds.width+Math.abs(dx),height:bounds.height+Math.abs(dy)};
  };
  const inset=v=>destination?{left:v.scroll.x>0?24:8,top:v.scroll.y>0?24:8,right:40,bottom:40}:{left:8,top:8,right:8,bottom:8};
- const inside=(b,v)=>{
-  const m=inset(v);
+ const inside=(b,v,m=inset(v))=>{
   // The complete drawing may sit exactly at the eight CSS pixel inset.
   return b.x>=Math.max(v.x,0)+m.left&&b.y>=Math.max(v.y,0)+m.top
    &&b.x+b.width<=Math.min(v.x+v.width,v.viewportWidth)-m.right&&b.y+b.height<=Math.min(v.y+v.height,v.viewportHeight)-m.bottom;
@@ -231,7 +231,10 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
  }
  if(error)throw error;
  await guard();view=await root.evaluate(readViewport,nodeId);point=project(view,position);
- const fully=within(view,point),suggested=destination&&!fully?reachableDestination(view):null;
+ // Loginom ends the canvas just past the last node, inside a submodel 3 px closer to it. After the smallest scale and the full
+ // scroll less than eight pixels can remain there, with the whole drawing in view and nothing further to scroll to.
+ const fully=within(view,point)||nodeId!==undefined&&!destination
+  &&inside(footprint(view,point),view,{left:8,top:8,right:view.scroll_end?.x?0:8,bottom:view.scroll_end?.y?0:8}),suggested=destination&&!fully?reachableDestination(view):null;
  return {view,point,zoom_steps:steps,outline_closed:opened,fully_visible:fully,navigation_steps:navigationSteps,...(suggested?{suggested_destination:suggested}:{})};
 }
 
