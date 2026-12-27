@@ -511,7 +511,9 @@ page = context.pages()[0]
   if(target.type==='control.condition'){
    // Only the branch whose port is read may have executed; its data alone does not prove blocking.
    if(ports.length!==1)throw Error('CONDITION_COLD_PORTS');
-   conditionBranchActivity=await inspectColdConditionBranches(channel,ports[0].port,{node});
+   conditionBranchActivity=await inspectColdConditionBranches(channel,ports[0].port,{
+    node,load,execute,binding:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node},
+   });
   }
   const samplingMappings=new Map();
   if(sampling)for(const {port} of ports){
@@ -720,8 +722,8 @@ page = context.pages()[0]
     phase: "independent_cold_reopen_readback",
     path: saved.path,
     ...(state.exportObservation?{export_observation:state.exportObservation}:{}),
-    ...(multiple||matched.length===0?{outputs:matched.map(a=>({node:a.node,execution:a.execution,output:{ports:[{...a.data,port:a.output_port}]}})),correspondence}
-      :{node:matched[0].node,execution:matched[0].execution,output:{ports:[{...matched[0].data,port:matched[0].output_port}]}}),
+    ...(multiple||matched.length===0?{outputs:matched.map(a=>({node:a.node,execution:a.execution,output:{ports:[{...a.data,port:a.output_port,...(a.port_guid?{port_guid:a.port_guid}:{})}]}})),correspondence}
+      :{node:matched[0].node,execution:matched[0].execution,output:{ports:[{...matched[0].data,port:matched[0].output_port,...(matched[0].port_guid?{port_guid:matched[0].port_guid}:{})}]}}),
     settingsReapplied: false,
     ...(state.externalWriteAudit?{external_write_audit:state.externalWriteAudit}:{}),
     ...(graph.loop_for?{loop_for:graph.loop_for}:{}),

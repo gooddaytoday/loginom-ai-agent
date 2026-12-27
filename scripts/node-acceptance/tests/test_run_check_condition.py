@@ -363,9 +363,12 @@ class RunCheckConditionTests(unittest.TestCase):
 
         valid_cold = {
             "status": "PASS",
-            "node": dict(COND_NODE),
-            "execution": {"execution_id": "cold-e1"},
-            "output": {"ports": [{"port": 1, "port_guid": GUID1, "execution_id": "cold-e1"}]},
+            "outputs": [{
+                "node": dict(COND_NODE),
+                "execution": {"execution_id": "cold-e1"},
+                "output": {"ports": [{"port": 1, "port_guid": GUID1, "execution_id": "cold-e1", "row_count": 4}]},
+            }],
+            "correspondence": {"matched": True},
             "condition_branch_activity": {
                 "node": dict(COND_NODE),
                 "execution_id": "cold-e1",
@@ -376,10 +379,38 @@ class RunCheckConditionTests(unittest.TestCase):
                     {"port": 1, "port_guid": GUID1, "label": "Иначе - Порт1", "executed": True},
                 ],
             },
+            "condition_saved_settings": {
+                "ports": [{"index": 0, "kind": "table", "label": "Порт1", "pass_to_output": True}],
+                "branch": "Detailed",
+                "condition": {"variable": "Mode", "relation": "=", "value": 1},
+                "debug_mode": False,
+                "settings_applied": False,
+            },
         }
         runner.verify_condition_cold_result(valid_cold)
+        singular_cold = {
+            "status": "PASS",
+            "node": dict(COND_NODE),
+            "execution": {"execution_id": "cold-e1"},
+            "output": {"ports": [{"port": 1, "port_guid": GUID1, "execution_id": "cold-e1", "row_count": 4}]},
+            "condition_branch_activity": copy.deepcopy(valid_cold["condition_branch_activity"]),
+            "condition_saved_settings": copy.deepcopy(valid_cold["condition_saved_settings"]),
+        }
+        runner.verify_condition_cold_result(singular_cold)
+        entry = valid_cold["outputs"][0]
         for bad in (
+            {**valid_cold, "outputs": []},
+            {**valid_cold, "outputs": [copy.deepcopy(entry), copy.deepcopy(entry)]},
+            {**valid_cold, "outputs": [{**entry, "node": dict(IMP_NODE)}]},
+            {**valid_cold, "outputs": [{**entry, "execution": {"execution_id": "other"}}]},
+            {**valid_cold, "outputs": [{**entry, "output": {"ports": [{"port": 0, "port_guid": GUID1, "execution_id": "cold-e1"}]}}]},
+            {**valid_cold, "outputs": [{**entry, "output": {"ports": [{"port": 1, "execution_id": "cold-e1"}]}}]},
+            {**valid_cold, "outputs": [{**entry, "output": {"ports": [{"port": 1, "port_guid": GUID0, "execution_id": "cold-e1"}]}}]},
+            {**valid_cold, "outputs": [{**entry, "output": {"ports": [{"port": 1, "port_guid": GUID1, "execution_id": "other"}]}}]},
             {k: v for k, v in valid_cold.items() if k != "condition_branch_activity"},
+            {k: v for k, v in valid_cold.items() if k != "condition_saved_settings"},
+            {**valid_cold, "condition_saved_settings": {**valid_cold["condition_saved_settings"], "settings_applied": True}},
+            {**valid_cold, "condition_saved_settings": {**valid_cold["condition_saved_settings"], "debug_mode": True}},
             {**valid_cold, "condition_branch_activity": {**valid_cold["condition_branch_activity"], "port_guid": GUID0}},
             {**valid_cold, "condition_branch_activity": {**valid_cold["condition_branch_activity"], "read_port": 0}},
             {**valid_cold, "condition_branch_activity": {**valid_cold["condition_branch_activity"], "execution_id": "other"}},

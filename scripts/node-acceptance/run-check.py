@@ -2338,19 +2338,28 @@ def condition_cold_expected(expected, proof):
 def verify_condition_cold_result(cold):
     activity = cold.get('condition_branch_activity')
     assert isinstance(activity, dict), 'CONDITION_COLD_ACTIVITY_MISSING'
-    node = cold.get('node')
-    exec_id = cold.get('execution', {}).get('execution_id')
-    ports_list = cold.get('output', {}).get('ports') or []
+    saved_settings = cold.get('condition_saved_settings')
+    assert isinstance(saved_settings, dict) and saved_settings.get('settings_applied') is False and saved_settings.get('debug_mode') is False, 'CONDITION_COLD_SAVED_SETTINGS_MISSING'
+    if 'outputs' in cold:
+        outputs = cold.get('outputs')
+        assert isinstance(outputs, list) and len(outputs) == 1 and isinstance(outputs[0], dict), 'CONDITION_COLD_OUTPUTS_MISMATCH'
+        entry = outputs[0]
+    else:
+        entry = cold
+    node = entry.get('node')
+    execution = entry.get('execution')
+    exec_id = execution.get('execution_id') if isinstance(execution, dict) else None
+    output = entry.get('output')
+    ports_list = output.get('ports') if isinstance(output, dict) else None
     assert isinstance(node, dict) and activity.get('node') == node, 'CONDITION_COLD_NODE_MISMATCH'
     assert isinstance(exec_id, str) and exec_id and activity.get('execution_id') == exec_id, 'CONDITION_COLD_EXECUTION_MISMATCH'
     assert activity.get('read_port') == 1, 'CONDITION_COLD_READ_PORT'
-    assert len(ports_list) == 1 and ports_list[0].get('port') == 1, 'CONDITION_COLD_PORT_MISMATCH'
+    assert isinstance(ports_list, list) and len(ports_list) == 1 and isinstance(ports_list[0], dict) and ports_list[0].get('port') == 1, 'CONDITION_COLD_PORT_MISMATCH'
     if 'execution_id' in ports_list[0]:
         assert ports_list[0].get('execution_id') == exec_id, 'CONDITION_COLD_EXECUTION_MISMATCH'
     port_guid = activity.get('port_guid')
     assert isinstance(port_guid, str) and port_guid, 'CONDITION_COLD_PORT_GUID'
-    if 'port_guid' in ports_list[0]:
-        assert ports_list[0].get('port_guid') == port_guid, 'CONDITION_COLD_PORT_GUID'
+    assert ports_list[0].get('port_guid') == port_guid, 'CONDITION_COLD_PORT_GUID'
     branches = activity.get('branch_activity')
     assert isinstance(branches, list) and len(branches) == 2 and [(b.get('port'), b.get('executed')) for b in branches] == [(0, False), (1, True)], 'CONDITION_COLD_BRANCH_ACTIVITY'
     assert branches[1].get('port_guid') == port_guid, 'CONDITION_COLD_PORT_GUID'

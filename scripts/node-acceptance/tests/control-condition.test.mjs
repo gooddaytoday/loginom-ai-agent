@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import vm from 'node:vm';
 import {
  checkConditionBranches,
  checkColdConditionActivity,
  inspectColdConditionBranches,
+ makeColdConditionPortEvidenceCode,
  verifyColdConditionGraph,
  verifyColdConditionReadBinding,
  observeColdConditionSavedSettings,
@@ -334,4 +336,144 @@ test('cold: observeColdConditionSavedSettings inspects ports and branch read-onl
  const bad=makeRunner([portsOk,{...branchesOk,conditions:[{...branchesOk.conditions[0],value:2}]}]);
  await assert.rejects(observeColdConditionSavedSettings({load:bad.loader,channel:bad.channel,execute:bad.execute,binding,expected:{branch_name:'Detailed',variable_name:'Mode',condition_value:1}}),/CONDITION_COLD_SAVED_CONDITION/);
  assert.equal(bad.getClosed(),1);
+});
+
+test('branch checker tracks export source connections from succeeded done checkpoints before execute',()=>{
+ const split=()=>{
+  const e=evidence();
+  e.splice(8,2,
+   prepared('op-exp0-cfg','exports.text','new',{mode:'delimited',finish:'done',inputs:[{source:{...node},output:0,input:0}],parameters:{destination:dest0}}),
+   checkpoint('op-exp0-cfg',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'applied',readback:{kind:'text_export',destination:dest0}}}),
+   prepared('op-exp0','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'execute',inputs:[],parameters:{}}),
+   checkpoint('op-exp0',{node:{...export0Node},execution:{status:'completed',execution_id:'e3'},output:{execution_id:'e3',file_artifacts:[{destination:dest0,execution_id:'e3'}]}}),
+  );
+  return e;
+ };
+ assert.equal(checkConditionBranches(initial,final,split(),condContext()).status,'PASS');
+
+ const foreign=split();
+ foreign[8].request.inputs=[{source:{...importNode},output:0,input:0}];
+ assert.throws(()=>checkConditionBranches(initial,final,foreign,condContext()),/CONDITION_EXPORT_INITIAL_SOURCE/);
+
+ const repointed=split();
+ repointed.splice(10,0,
+  prepared('op-exp0-relink','exports.text','existing',{target:{type:'exports.text',kind:'existing',ref:{...export0Node}},mode:'delimited',finish:'done',inputs:[{source:{...importNode},output:0,input:0}],parameters:{destination:dest0}}),
+  checkpoint('op-exp0-relink',{node:{...export0Node},execution:{status:'not_requested',execution_id:null},configuration:{status:'applied',readback:{kind:'text_export',destination:dest0}}}),
+ );
+ assert.throws(()=>checkConditionBranches(initial,final,repointed,condContext()),/CONDITION_EXPORT_INITIAL_SOURCE/);
+
+ const unexecuted=split();
+ unexecuted.splice(10,2);
+ assert.throws(()=>checkConditionBranches(initial,final,unexecuted,condContext()),/CONDITION_EXPORT_INITIAL_SOURCE/);
+
+ const failedDone=split();
+ failedDone[9].result.status='FAILED';
+ assert.throws(()=>checkConditionBranches(initial,final,failedDone,condContext()),/CONDITION_EXPORT_SOURCE/);
+});
+
+test('cold: inspectColdConditionBranches reads independent DOM/FStatus evidence when runtime omits table_state/native_status',async()=>{
+ const nodeTid='MF;TF-1;ModelForm;cmpDiagram;Node-1';
+ const binding={document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'x',label:'Сценарий'}]},node:coldNode};
+ const rawObserved={verified:true,surface:'graph',node_context:{verified:true,...coldNode},ports:[
+  {index:0,native_index:0,port_guid:g0,tid:nodeTid+';Output_Data-0',label:'Detailed - Порт1',active:false,activity_source:'rendered_port_icon'},
+  {index:1,native_index:2,port_guid:g1,tid:nodeTid+';Output_Data-2',label:'Иначе - Порт1',active:true,activity_source:'rendered_port_icon'},
+ ]};
+ const stubReadNode=async function stubReadNode(page,b){return page.__nextCtx();};
+ const loader=async path=>{
+  if(path.endsWith('node-context.mjs'))return {readPreparedNodeContext:stubReadNode};
+  throw Error('unexpected load '+path);
+ };
+ const makePage=(specs,ctxSeq)=>{
+  let ctxIdx=0;
+  const elements=new Map();
+  const makeEl=(tid,href)=>({
+   getAttribute:k=>k==='data-tid'?tid:null,
+   querySelectorAll:sel=>sel==='image'?[{getAttribute:k=>k==='href'?href:null}]:[],
+  });
+  const collection=specs.map((spec,i)=>{
+   const tid=nodeTid+';Output_Data-'+(spec.native_index??i*2);
+   const el=makeEl(tid,'/images/'+(spec.icon??''));
+   elements.set(tid,el);
+   const cell={id:'cell-'+i};
+   return {FGuid:spec.port_guid??(i===0?g0:g1),FDisplayName:spec.label??(['Detailed','Иначе'][i]+' - Порт1'),FStatus:spec.status,FCell:cell,__el:el};
+  });
+  const container={contains:el=>[...elements.values()].includes(el)};
+  const diagram={
+   FNodes:{FCollection:[{FGuid:coldNode.node_id,FPorts:[{FCollection:collection}]}]},
+   FmxGraph:{container,view:{getState:cell=>({shape:{node:collection.find(p=>p.FCell===cell)?.__el}})}},
+  };
+  return {
+   __nextCtx:()=>ctxSeq[Math.min(ctxIdx++,ctxSeq.length-1)],
+   __diagram:diagram,
+   __elements:elements,
+   evaluate:async(fn,arg)=>{
+    const sandbox={
+     document:{querySelectorAll:sel=>{
+      const m=/^\[data-tid=(.+)\]$/.exec(sel);
+      if(!m)return [];
+      const tid=JSON.parse(m[1]);
+      return elements.has(tid)?[elements.get(tid)]:[];
+     }},
+     globalThis:{bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:{FDiagram:diagram}}})}}}}}}}},
+    };
+    return vm.runInNewContext(`(${fn.toString()})(${JSON.stringify(arg)})`,sandbox);
+   },
+  };
+ };
+ const baseCtx={verified:true,surface:'graph',tid:nodeTid,...coldNode};
+ const runInspect=async(pages,opts={})=>{
+  let call=0;
+  const execute=async code=>{
+   const fn=vm.runInNewContext(`(${code})`,{});
+   return fn(pages[Math.min(call++,pages.length-1)]);
+  };
+  const channel={observe:async({readOutputs,ready,confirmIdentity})=>{
+   assert.equal(readOutputs,true);
+   assert.equal(ready({node_outputs:rawObserved}),true);
+   assert.ok(confirmIdentity({node_outputs:rawObserved}));
+   return {node_outputs:rawObserved};
+  }};
+  return inspectColdConditionBranches(channel,1,{node:coldNode,load:loader,execute,binding,attempts:4,intervalMs:1,...opts});
+ };
+
+ const transient=makePage([{icon:'output_table_inactive.svg',status:0},{icon:'output_table_active.svg',status:1}],[baseCtx,baseCtx]);
+ const valid=makePage([{icon:'output_table_warning.svg',status:2},{icon:'output_table_active.svg',status:1}],[baseCtx,baseCtx]);
+ const res=await runInspect([transient,valid,valid]);
+ assert.deepEqual(res,[
+  {port:0,port_guid:g0,label:'Detailed - Порт1',executed:false},
+  {port:1,port_guid:g1,label:'Иначе - Порт1',executed:true},
+ ]);
+ assert.equal(typeof makeColdConditionPortEvidenceCode(binding,stubReadNode),'string');
+
+ for(const badSpecs of [
+  [{icon:'output_table_custom.svg',status:2},{icon:'output_table_active.svg',status:1}],
+  [{icon:'output_table_warning.svg',status:undefined},{icon:'output_table_active.svg',status:1}],
+  [{icon:'output_table_warning.svg',status:1},{icon:'output_table_active.svg',status:1}],
+  [{icon:'output_table_warning.svg',status:2},{icon:'output_table_active.svg',status:2}],
+  [{icon:'output_table_warning.svg',status:2,port_guid:'00000000-0000-0000-0000-000000000099'},{icon:'output_table_active.svg',status:1}],
+ ]){
+  const p=makePage(badSpecs,[baseCtx,baseCtx]);
+  await assert.rejects(runInspect([p],{attempts:2}),/CONDITION_COLD_PORTS/);
+ }
+
+ const shifted=makePage([{icon:'output_table_warning.svg',status:2},{icon:'output_table_active.svg',status:1}],[baseCtx,{...baseCtx,tid:nodeTid+'-other'}]);
+ await assert.rejects(runInspect([shifted],{attempts:2}),/CONDITION_COLD_PORTS/);
+
+ // Fast path: when runtime already provides table_state & native_status, load/execute must not be called.
+ let loadCalls=0,execCalls=0;
+ const enriched=coldOutputs([false,true]);
+ const fastChannel={observe:async({ready,confirmIdentity})=>{
+  assert.equal(ready({node_outputs:enriched}),true);
+  assert.ok(confirmIdentity({node_outputs:enriched}));
+  return {node_outputs:enriched};
+ }};
+ const fast=await inspectColdConditionBranches(fastChannel,1,{
+  node:coldNode,
+  load:async()=>{loadCalls++;throw Error('must not load');},
+  execute:async()=>{execCalls++;throw Error('must not execute');},
+  binding,
+ });
+ assert.equal(loadCalls,0);
+ assert.equal(execCalls,0);
+ assert.deepEqual(fast.map(b=>b.executed),[false,true]);
 });

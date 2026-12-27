@@ -192,14 +192,11 @@ export function checkConditionBranches(initial,final,events,context={}){
   }
  }
 
- const exportSourceByNodeId=new Map(),exportRecords=[];
+ const exportSourceByNodeId=new Map(),exportDestByNodeId=new Map(),exportRecords=[];
  for(const req of preparedEvents){
   if(req.request?.target?.type!=='exports.text'||req.request.finish==='close')continue;
   const cp=checkpointByOp.get(req.operation_id);
   if(!cp||cp.index<=req.index||cp.result?.status!=='SUCCEEDED'||cp.result.cleanup_complete!==true)continue;
-  if(cp.result.execution?.status!=='completed'||!nonEmpty(cp.result.execution?.execution_id))continue;
-  const artifactExecId=cp.result.output?.file_artifacts?.[0]?.execution_id;
-  if(artifactExecId!==undefined&&artifactExecId!==cp.result.execution.execution_id)continue;
   const node=cp.result.node;
   need(validRef(node),'CONDITION_EXPORT_SOURCE');
   let link;
@@ -210,11 +207,18 @@ export function checkConditionBranches(initial,final,events,context={}){
    exportSourceByNodeId.set(node.node_id,link);
   }else if(!req.request.inputs?.length&&req.request.target.kind==='existing'){
    link=exportSourceByNodeId.get(node.node_id);
-   need(link,'CONDITION_EXPORT_SOURCE');
-  }else throw Error('CONDITION_EXPORT_SOURCE');
-  const destination=cp.result.output?.file_artifacts?.[0]?.destination
+  }else if(req.request.inputs?.length>1){
+   throw Error('CONDITION_EXPORT_SOURCE');
+  }
+  const cfgDest=cp.result.output?.file_artifacts?.[0]?.destination
    ??cp.result.configuration?.readback?.destination
    ??req.request.parameters?.destination;
+  if(nonEmpty(cfgDest))exportDestByNodeId.set(node.node_id,cfgDest);
+  if(cp.result.execution?.status!=='completed'||!nonEmpty(cp.result.execution?.execution_id))continue;
+  const artifactExecId=cp.result.output?.file_artifacts?.[0]?.execution_id;
+  if(artifactExecId!==undefined&&artifactExecId!==cp.result.execution.execution_id)continue;
+  need(link,'CONDITION_EXPORT_SOURCE');
+  const destination=cfgDest??exportDestByNodeId.get(node.node_id);
   need(nonEmpty(destination),'CONDITION_EXPORT_SOURCE');
   exportRecords.push({operation_id:req.operation_id,index:cp.index,node,destination,source:link.source,output:link.output});
  }
@@ -299,11 +303,104 @@ export function checkColdConditionActivity(outputs,port,{node}={}){
  return branches;
 }
 
-export async function inspectColdConditionBranches(channel,port,{node}={}){
+function hasStrictPortStatus(outputs){
+ return outputs?.verified===true&&outputs.surface==='graph'&&Array.isArray(outputs.ports)&&outputs.ports.length===2
+  &&outputs.ports.every(p=>p&&typeof p.table_state==='string'&&Object.hasOwn(p,'native_status'));
+}
+
+function portsMatchObserved(observedPorts,evidencePorts){
+ return Array.isArray(observedPorts)&&Array.isArray(evidencePorts)&&observedPorts.length===2&&evidencePorts.length===2
+  &&observedPorts.every((o,i)=>['index','native_index','port_guid','tid','label'].every(k=>o?.[k]===evidencePorts[i]?.[k]));
+}
+
+export async function readColdConditionPortEvidence(page,binding,readNode){
+ const before=await readNode(page,binding);
+ if(!before?.verified||before.surface!=='graph')return {verified:false,reason:'node_context',node_context:before};
+ const output=await page.evaluate(({binding:b,context})=>{
+  const fail=reason=>({verified:false,reason});
+  const exact=tid=>document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
+  const app=globalThis.bg?.app,card=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab(),model=card?.Controller?.FController;
+  const guid=v=>typeof v==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
+  const d=model?.FDiagram,nodes=d?.FNodes?.FCollection;
+  const node=Array.isArray(nodes)?nodes.filter(n=>n.FGuid===b.node.node_id):[];
+  if(node.length!==1||!Array.isArray(node[0].FPorts)||node[0].FPorts.length>16)return fail('graph_node');
+  const tableIconStates={
+   'output_table_active.svg':'active',
+   'output_table_active_no_automapping.svg':'active',
+   'output_table_warning.svg':'warning',
+   'output_table_warning_no_automapping.svg':'warning',
+   'output_table_inactive.svg':'inactive',
+   'output_table_inactive_no_automapping.svg':'inactive',
+   'output_table_error.svg':'error',
+   'output_table_error_no_automapping.svg':'error',
+   'output_table_hover.svg':'hover',
+   'output_table_hover_no_automapping.svg':'hover',
+  };
+  const ports=[];
+  for(const list of node[0].FPorts){
+   if(!Array.isArray(list.FCollection)||list.FCollection.length>100)return fail('port_bound');
+   for(const p of list.FCollection){
+    const el=d.FmxGraph.view.getState(p.FCell)?.shape?.node,tid=el?.getAttribute('data-tid');
+    const match=tid?.startsWith(context.tid+';')&&/^Output_Data(Tree)?-(\d+)$/.exec(tid.slice(context.tid.length+1));
+    if(!match)continue;
+    const tree=!!match[1],index=match[2];
+    if(!/^[0-9]{1,2}$/.test(index)||!guid(p.FGuid)||[...exact(tid)].filter(candidate=>d.FmxGraph.container.contains(candidate)).length!==1||!d.FmxGraph.container.contains(el))return fail('port_identity');
+    const images=[...el.querySelectorAll('image')];
+    if(images.length!==1)return fail('port_icon');
+    const rawHref=images[0].getAttribute('href')??images[0].getAttribute('xlink:href');
+    const trimmedHref=typeof rawHref==='string'?rawHref.trim():'';
+    const icon=trimmedHref?(trimmedHref.split('/').at(-1)||null):null;
+    const nativeStatus=Number.isInteger(p.FStatus)?p.FStatus:null;
+    const iconState=icon&&Object.hasOwn(tableIconStates,icon)?tableIconStates[icon]:null;
+    const tableState=!iconState?'unknown'
+     :iconState==='active'?(nativeStatus===1?'active':nativeStatus===null?'unknown':'inconsistent')
+     :iconState==='warning'?(nativeStatus===2?'partial_warning':nativeStatus===null?'unknown':'inconsistent')
+     :(nativeStatus===1?'inconsistent':iconState);
+    if(tree)return fail('tree_port_unexpected');
+    ports.push({native_index:Number(index),port_guid:p.FGuid,tid,label:p.FDisplayName,
+     active:iconState==='active',port_icon:icon,native_status:nativeStatus,table_state:tableState,activity_source:'rendered_port_icon'});
+   }
+  }
+  if(new Set(ports.map(p=>p.native_index)).size!==ports.length||new Set(ports.map(p=>p.port_guid)).size!==ports.length)return fail('duplicate_ports');
+  ports.sort((a,b)=>a.native_index-b.native_index);
+  return {verified:true,surface:'graph',ports:ports.map((p,index)=>({...p,index})),execution_freshness_verified:false};
+ },{binding,context:before});
+ const after=await readNode(page,binding);
+ if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'node_context_changed'};
+ return {...output,node_context:after};
+}
+
+export function makeColdConditionPortEvidenceCode(binding,readNode){
+ return `async page=>{const readNode=${readNode.toString()};return (${readColdConditionPortEvidence.toString()})(page,${JSON.stringify(binding)},readNode)}`;
+}
+
+export async function inspectColdConditionBranches(channel,port,{node,load,execute,binding,attempts=40,intervalMs=150}={}){
+ if(typeof load!=='function'||typeof execute!=='function'||!binding){
+  const observed=await channel.observe({condition:'cold Condition branch ports after execution',readOutputs:true,
+   ready:s=>provenColdConditionBranches(s.node_outputs,{node})!==null,
+   confirmIdentity:s=>provenColdConditionBranches(s.node_outputs,{node})});
+  return checkColdConditionActivity(observed.node_outputs,port,{node});
+ }
  const observed=await channel.observe({condition:'cold Condition branch ports after execution',readOutputs:true,
-  ready:s=>provenColdConditionBranches(s.node_outputs,{node})!==null,
-  confirmIdentity:s=>provenColdConditionBranches(s.node_outputs,{node})});
- return checkColdConditionActivity(observed.node_outputs,port,{node});
+  ready:s=>s.node_outputs?.verified===true&&s.node_outputs.surface==='graph'&&Array.isArray(s.node_outputs.ports)&&s.node_outputs.ports.length===2
+   &&(!hasStrictPortStatus(s.node_outputs)||provenColdConditionBranches(s.node_outputs,{node})!==null),
+  confirmIdentity:s=>hasStrictPortStatus(s.node_outputs)
+   ?provenColdConditionBranches(s.node_outputs,{node})
+   :s.node_outputs.ports.map(p=>[p?.index,p?.native_index,p?.port_guid,p?.tid,p?.label])});
+ if(hasStrictPortStatus(observed.node_outputs))return checkColdConditionActivity(observed.node_outputs,port,{node});
+ const {readPreparedNodeContext}=await load('client/lib/node-context.mjs');
+ const code=makeColdConditionPortEvidenceCode(binding,readPreparedNodeContext);
+ let prev=null,last={verified:false,reason:'port_evidence_missing'};
+ for(let attempt=0;attempt<attempts;attempt++){
+  const evidence=await execute(code);
+  const matched=evidence?.verified===true&&portsMatchObserved(observed.node_outputs.ports,evidence.ports);
+  const proven=matched?provenColdConditionBranches(evidence,{node}):null;
+  if(prev&&proven&&isDeepStrictEqual(proven,prev))return checkColdConditionActivity(evidence,port,{node});
+  prev=matched?proven:null;
+  last=matched?evidence:{verified:false,reason:'port_evidence_mismatch'};
+  if(attempt+1<attempts)await new Promise(resolve=>setTimeout(resolve,intervalMs));
+ }
+ return checkColdConditionActivity(last,port,{node});
 }
 
 export function verifyColdConditionGraph(graph,audit={}){
