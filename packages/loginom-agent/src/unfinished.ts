@@ -57,6 +57,16 @@ const stepRefused = (calls: readonly Call[], operationID: unknown) =>
         (call.state.status !== "streaming" && call.state.input.operation_id === operationID)),
   )
 
+/** Whether Loginom still holds an operation nobody could close: until it is released, no change and no save goes through. */
+function held(calls: readonly Call[]) {
+  const outcomes = new Map<unknown, unknown>()
+  for (const call of calls) {
+    const loginom = call.state.status === "streaming" ? undefined : call.state.metadata?.loginom
+    if (isRecord(loginom) && isRecord(loginom.step)) outcomes.set(loginom.operationId, loginom.step.outcome)
+  }
+  return [...outcomes.values()].includes("check_required")
+}
+
 const filled = (value: unknown): boolean =>
   Array.isArray(value) ? value.some(filled)
   : isRecord(value) ? Object.values(value).some(filled)
@@ -242,7 +252,8 @@ function ending(messages: Messages): { open?: string[]; calledOff?: string[] } |
 export function blocksOwed(messages: Messages) {
   if (messages.some((message) => message.type === "synthetic" && message.metadata?.source === blocksSource)) return
   const end = ending(messages)
-  const chains = end && !end.open ? builtChains(callsOf(messages)) : []
+  const calls = callsOf(messages)
+  const chains = end && !end.open && !held(calls) ? builtChains(calls) : []
   return chains.length ? chains : undefined
 }
 

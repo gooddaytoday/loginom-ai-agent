@@ -84,6 +84,23 @@ test("a scenario built from nothing is asked once for its logical blocks", () =>
   expect(loose(answer([...built, apply({ status: "error", error: { message: "denied" } })]))).toBeUndefined()
 })
 
+test("blocks are not asked for while Loginom holds an operation nobody could close", () => {
+  const settled = (name: string, operationId: string, outcome: string, status = "completed") =>
+    call(name, { operation_id: operationId }, {
+      status,
+      ...(status === "error" && { error: { message: outcome } }),
+      metadata: { loginom: { v: 1, operationId, state: "settled", step: { outcome } } },
+    })
+  const stopped = settled("loginom_dock_node_wait", "join", "check_required", "error")
+  const refused = settled("loginom_dock_operation_recover", "join", "check_required", "error")
+  const looked = settled("loginom_dock_operation_inspect", "join", "check_required")
+  const done = answer([says("Завершить расчёт не удалось.")])
+  expect(loose(answer([...built, stopped, refused, looked]), done)).toBeUndefined()
+  // Released, the draft can be changed again.
+  const released = settled("loginom_dock_operation_recover", "join", "released")
+  expect(labels(loose(answer([...built, stopped, released]), done))).toEqual([["parsed", "joined"]])
+})
+
 test("blocks are not asked for where there is nothing to gather or the choice is made", () => {
   const done = answer([says("Готово.")])
   expect(loose(answer([...built, call("loginom_dock_node_group", { operation_id: "g" }, { status: "error", error: { message: "Leave «Шаг parsed» out" } }), apply()]), done)).toBeUndefined()
