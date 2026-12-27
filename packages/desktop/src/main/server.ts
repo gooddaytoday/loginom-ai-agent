@@ -10,8 +10,9 @@ import { getStore } from "./store"
 import { DEFAULT_SERVER_URL_KEY } from "./store-keys"
 import { sidecarEnvironment, SidecarStartError, withoutProxyEnvironment } from "./proxy-env"
 import { CHANNEL } from "./constants"
+import { checkHealth, createSidecarHealthCheck, type HealthCheck } from "./sidecar-health"
 
-export type HealthCheck = { wait: Promise<void> }
+export { checkHealth, type HealthCheck }
 
 type SidecarMessage =
   | { type: "ready" }
@@ -32,6 +33,7 @@ type SpawnLocalServerOptions = {
   onStdout?: (message: string) => void
   onStderr?: (message: string) => void
   onExit?: (code: number) => void
+  healthTimeoutMs?: number
 }
 
 export function getDefaultServerUrl(): string | null {
@@ -157,32 +159,19 @@ export async function spawnLocalServer(
     throw error
   })
 
-  const wait = (async () => {
-    const url = `http://${hostname}:${port}`
-    let healthy = false
-    const gone = exit.promise.then((code) => {
-      if (healthy) return
-      throw new Error(`Sidecar exited before health check passed with code ${code}`)
-    })
-
-    const ready = async () => {
-      while (true) {
-        await new Promise((resolve) => setTimeout(resolve, 100))
-        if (await checkHealth(url, password)) {
-          healthy = true
-          return
-        }
-      }
-    }
-
-    await Promise.race([ready(), gone])
-  })()
+  const url = `http://${hostname}:${port}`
+  const health = createSidecarHealthCheck({
+    check: (signal) => checkHealth(url, password, signal),
+    exit: exit.promise,
+    timeoutMs: options.healthTimeoutMs ?? 30_000,
+  })
 
   let stopping: Promise<void> | undefined
 
   return {
     listener: {
       stop: () => {
+        health.cancel()
         if (stopping) return stopping
         if (exited) return Promise.resolve()
         child.postMessage({ type: "stop" })
@@ -193,35 +182,8 @@ export async function spawnLocalServer(
         return stopping
       },
     },
-    health: { wait },
+    health,
   }
-}
-
-export async function checkHealth(url: string, password?: string | null): Promise<boolean> {
-  let healthUrls: URL[]
-  try {
-    healthUrls = [new URL("/api/health", url), new URL("/global/health", url)]
-  } catch {
-    return false
-  }
-
-  const headers = new Headers()
-  if (password) {
-    const auth = Buffer.from(`loginom-ai-agent:${password}`).toString("base64")
-    headers.set("authorization", `Basic ${auth}`)
-  }
-
-  for (const healthUrl of healthUrls) {
-    try {
-      const res = await fetch(healthUrl, {
-        method: "GET",
-        headers,
-        signal: AbortSignal.timeout(3000),
-      })
-      if (res.ok) return true
-    } catch {}
-  }
-  return false
 }
 
 function createSidecarEnv(proxy?: Record<string, string>, withoutProxy?: boolean): Record<string, string> {
