@@ -165,6 +165,8 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
     reusedReference={node_id:edge.source,edge};
    }
   }
+  need(reusedReference||entryGraph.nodes.length<50,'a new connection fits a scenario of up to 49 nodes and this one has '+entryGraph.nodes.length
+   +'. Nothing was changed. Collect finished steps into submodels first (dock_node_group), then repeat the request with a NEW operation_id');
   await click(moduleTid);
   const connections=await moduleEntry('Подключения');
   const opening=await page.evaluateHandle(({b,tid})=>{
@@ -219,8 +221,21 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
   }finally{await opening.dispose();}
   await quiet();
   const tiles=()=>page.locator('[data-tid^='+JSON.stringify(form+';cntTile;ListView;headercontainer;title_')+']').evaluateAll(es=>es.map(e=>({tid:e.getAttribute('data-tid'),name:e.textContent.replace(/^Метка:/,'').trim()})));
-  const before=await tiles();need(before.length<=200,'connection inventory exceeds bound');
-  const existing=before.filter(c=>c.name===t.connection.name);need(existing.length<=1,'connection label is ambiguous');
+  // Only the list was looked at: nothing was added, opened or deactivated yet.
+  const refuseUnchanged=async message=>{
+   await click(moduleTid);await returnToWorkflow();
+   return await refusalCheckpoint({unchanged:true},'Database connection: '+message);
+  };
+  const own=sourceConnectionId&&(await page.evaluate(inspectTiles,{owner,form}))?.rows.find(r=>r.Module===sourceConnectionId.Module&&r.Instance===sourceConnectionId.Instance);
+  const otherReference='requested connection differs from the existing import reference: this import keeps '
+   +(own?'the connection '+JSON.stringify(own.label)+' to '+JSON.stringify(own.path):'its own connection')+', nothing was changed. '
+   +'To read another file: 1) dock_node_apply with these parameters, a NEW operation_id and target {kind:"new",type:"imports.database"} with a new label; '
+   +'2) connect every step this import feeds to the new node: dock_node_apply on that existing step with inputs [{source,output:0,input,replace_existing:true}]; 3) dock_node_delete the old import';
+  const before=await tiles();
+  if(before.length>200)return await refuseUnchanged('connection inventory exceeds bound');
+  const existing=before.filter(c=>c.name===t.connection.name);
+  if(existing.length>1)return await refuseUnchanged('connection label is ambiguous: the module has '+existing.length+' connections named by this path; ask the user to rename or remove the extra ones');
+  if(sourceConnectionId&&!existing.length)return await refuseUnchanged(otherReference);
   let tile=existing[0],nativeBefore;
   if(!tile){
    nativeBefore=(await page.evaluate(inspectTiles,{owner,form}))?.rows;
@@ -245,6 +260,8 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
   const candidate=added?.selected;
   const created=candidate?.label===tile.name&&candidate.Module===selected?.Module&&candidate.Instance===selected.Instance
    ?identifyTile(nativeBefore,added.rows,candidate):null;
+  if(sourceConnectionId&&selected&&(selected.Module!==sourceConnectionId.Module||selected.Instance!==sourceConnectionId.Instance))
+   return await refuseUnchanged(otherReference);
   // Loginom can suppress the deactivation question for an active connection.
   if(existing.length&&selected?.inactive!==true)deactivationLabel=tile.name;
   await openSettings();
@@ -275,15 +292,6 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
    const checked={};for(const f of flags)checked[f]=await find(await tidOf(f+';ValueControl')).evaluate(e=>e.classList.contains('x-form-cb-checked'));
    return {name:await value('fldLabel'),database_path:await value('pedDatabasePath;ValueControl'),...checked};
   };
-  let observed=await read();
-  need(flags.every(f=>observed[f]===false),'only a plain file SQLite connection is supported: in-memory, create-if-missing, encryption and login prompt must be off; use a NEW database_path for another connection');
-  need(!existing.length||observed.database_path===t.connection.database_path,'saved connection with this label points to another file');
-  const pathTid=await tidOf('pedDatabasePath;ValueControl'),labelTid=await tidOf('fldLabel');
-  if(observed.database_path!==t.connection.database_path){await fill(pathTid,t.connection.database_path);await committed(pathTid,t.connection.database_path);}
-  if((await read()).name!==t.connection.name){await fill(labelTid,t.connection.name);await committed(labelTid,t.connection.name);}
-  observed=await read();
-  need(observed.name===t.connection.name&&observed.database_path===t.connection.database_path&&flags.every(f=>observed[f]===false),'connection label or database path differs');
-  // Native test: the file must exist in storage and open as SQLite.
   const waitTestDialog=async(gesture,closing=false)=>{
    await ownedWizard();await quiet();
    const prior=await page.evaluateHandle(()=>({message:Ext.Msg?.cfg,error:bg.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox?.cfg}));
@@ -334,16 +342,13 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
     }finally{await result.dispose();}
    }finally{await prior.dispose();}
   };
-  const connectionTest=await waitTestDialog(await tidOf('btnTestConnection'));
-  if(connectionTest.failure&&!connectionTest.missingFile)
-   throw Error('Database connection: connection test failed: '+connectionTest.failure);
-  if(connectionTest.missingFile){
-   const error='Database connection: SQLite file '+JSON.stringify(t.connection.database_path)+' was not found';
+  // Close the settings unsaved, remove the connection this step added and prove the original scenario.
+  const discardSettings=async message=>{
    const ownsSelected=await page.evaluate(({b,s})=>{
     const id=b.node.FConnectionNode?.__ObjectId;
     return !!s&&id?.Module===s.Module&&id.Instance===s.Instance&&b.node.ParentNode===b.connections;
    },{b:connectionOwner,s:selected});
-   need(ownsSelected,'missing-file refusal has no exact selected connection owner');
+   need(ownsSelected,'refusal has no exact selected connection owner');
    await waitTestDialog(wizard+';btnClose',true);
    await wait('connection list restored',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
    const originalConnection=await page.evaluate(({b,s,form,label})=>{
@@ -368,8 +373,22 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
    }
    await connectionOwner.dispose();
    await click(moduleTid);await returnToWorkflow();
-   return await refusalCheckpoint({connection_test_refused:{database_path:t.connection.database_path,tile_label:tile.name,tile_created:!existing.length,tile_removed:tileRemoved}},error);
-  }
+   return await refusalCheckpoint({connection_test_refused:{database_path:t.connection.database_path,tile_label:tile.name,tile_created:!existing.length,tile_removed:tileRemoved}},'Database connection: '+message);
+  };
+  let observed=await read();
+  if(!flags.every(f=>observed[f]===false))return await discardSettings('only a plain file SQLite connection is supported: in-memory, create-if-missing, encryption and login prompt must be off; use a NEW database_path for another connection');
+  if(existing.length&&observed.database_path!==t.connection.database_path)
+   return await discardSettings('saved connection with this label points to another file: '+JSON.stringify(observed.database_path)+'; ask the user to rename or correct it, or use another file');
+  const pathTid=await tidOf('pedDatabasePath;ValueControl'),labelTid=await tidOf('fldLabel');
+  if(observed.database_path!==t.connection.database_path){await fill(pathTid,t.connection.database_path);await committed(pathTid,t.connection.database_path);}
+  if((await read()).name!==t.connection.name){await fill(labelTid,t.connection.name);await committed(labelTid,t.connection.name);}
+  observed=await read();
+  need(observed.name===t.connection.name&&observed.database_path===t.connection.database_path&&flags.every(f=>observed[f]===false),'connection label or database path differs');
+  // Native test: the file must exist in storage and open as SQLite.
+  const connectionTest=await waitTestDialog(await tidOf('btnTestConnection'));
+  if(connectionTest.failure)return await discardSettings(connectionTest.missingFile
+   ?'SQLite file '+JSON.stringify(t.connection.database_path)+' was not found; take the exact path from the delivery receipt or the storage list'
+   :'connection test failed: '+connectionTest.failure+'; the file may be damaged, encrypted or not SQLite: use another file');
   await click(wizard+';btnDone');await wait('connection wizard committed',()=>find(form+';cntTile;ListView;tbl').isVisible());await quiet();
   // Reopen the saved object and independently reread the visible settings.
   const saved=(await tiles()).filter(c=>c.name===t.connection.name);need(saved.length===1,'saved connection is not unique');
@@ -475,7 +494,7 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
     await placementGuard();const view=await canvas.evaluate(readViewport);initialViewport??=view;
     const occupied=await canvas.evaluate(e=>[...e.querySelectorAll('[data-tid*=";Graph;"]')].map(n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};}).filter(r=>r.width>0&&r.height>0));
     const position=overflow(view,occupied,64,10000);
-    need(position,'no free visible connection position or bounded model position');
+    if(!position)return await placementCheckpoint('no free visible connection position or bounded model position');
     const navigation=await reveal({page,root:canvas,position,prefix:t.workflow_ref.prefix,remaining,readViewport,project,guard:placementGuard});
     totalZoomSteps+=navigation.zoom_steps;
     placementNavigation={...navigation,initial_viewport:initialViewport,passes:pass+1,total_zoom_steps:totalZoomSteps};

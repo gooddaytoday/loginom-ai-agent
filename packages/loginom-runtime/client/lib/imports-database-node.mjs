@@ -41,12 +41,13 @@ async function runDatabaseStep(options,ctx,kind,makeCode,parameters,config){
  if(checkpoint&&!operation.targetPhase&&!operation.nodeApply?.node&&operation.nodeApply?.pending?.phase==='target'
    &&result.cleanup_complete===true&&checkpoint.graph?.complete===true&&checkpoint.graph.interaction_ready===true
    &&checkpoint.graph.document_id===ctx.document_id&&JSON.stringify(checkpoint.graph.workflow_ref)===JSON.stringify(ctx.workflow_ref)
-   &&(checkpoint.navigation_refused===true||ownsTestRefusal||checkpoint.connection?.name===parameters.connection?.name)){
+   &&(checkpoint.unchanged===true||checkpoint.navigation_refused===true||ownsTestRefusal||checkpoint.connection?.name===parameters.connection?.name)){
   operation.preTargetGraph=structuredClone(checkpoint.graph);
-  if(checkpoint.navigation_refused===true)
+  if(checkpoint.unchanged===true)operation.preTargetWarnings=[];
+  else if(checkpoint.navigation_refused===true)
    operation.preTargetWarnings=['Loginom refused to open the module connections. The original workflow was restored before any SQLite connection or import node was created.'];
   else if(ownsTestRefusal) {
-   operation.preTargetWarnings=['The SQLite file was missing. The rejected connection settings were discarded and the original workflow was restored.'];
+   operation.preTargetWarnings=['The rejected connection settings were discarded and the original workflow was restored.'];
    if(testRefusal.tile_created&&!testRefusal.tile_removed)
     operation.preTargetWarnings.push('The unconfigured connection '+JSON.stringify(testRefusal.tile_label)+' remains in the module. Safe deletion was not verified.');
    if(!testRefusal.tile_created)
@@ -54,9 +55,15 @@ async function runDatabaseStep(options,ctx,kind,makeCode,parameters,config){
   } else operation.preTargetWarnings=['The tested SQLite connection '+JSON.stringify(checkpoint.connection.name)
    +' remains in the module. Its graph reference and the import node were not created.'];
   operation.cleanupConfirmed=true;operation.nodeApply.cleanup_complete=true;
+  // The step closed what it had opened and reread the original scenario: a known refusal, nothing to release.
+  throw Object.assign(Error([result.error?.message??'Database connection refused',...operation.preTargetWarnings].join('. ')),
+   {nodePhaseRefusal:{phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'database_connection_refused'}});
  }
  if(result.status!=='SUCCEEDED'||!operation.cleanupConfirmed||result.output?.verified!==true)
-  throw Error(result.error?.message??'Database import: '+kind+' did not confirm completion');
+  throw Object.assign(Error(result.error?.message??'Database import: '+kind+' did not confirm completion'),
+   // Refused before the first gesture.
+   kind==='connection'&&result.status==='NOT_APPLIED'&&result.effect_possible===false&&operation.cleanupConfirmed
+    ?{nodePhaseRefusal:{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true}}:{});
  return result.output;
 }
 export function verifyDatabaseOutputMapping(m){

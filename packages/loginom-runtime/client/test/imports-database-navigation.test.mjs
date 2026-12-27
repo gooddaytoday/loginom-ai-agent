@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {databaseConnectionCapability} from '../lib/imports-database-connection.mjs';
 import {createDatabaseImportNodeSupport} from '../lib/imports-database-node.mjs';
 import {releaseNodeTarget} from '../lib/node-target.mjs';
+import {fixture as runtimeFixture,request as runtimeRequest} from './support/node-pending-release-fixture.mjs';
 
 const origin='https://app.loginom.ai',build='7.4.2',prefix='MF;TF-1';
 const moduleLabel='Модуль1',workflowLabel='Сценарий',errorText='При переходе на "Модуль1.Подключения" возникла ошибка.';
@@ -127,4 +128,48 @@ for(const kind of ['navigation','file test','file test with removed tile','file 
  assert.equal(proof.warnings.some(w=>w.includes('"SQLite" remains in the module')),kind==='file test'||kind==='file test with existing tile');
  operation.transportUncertain=true;
  await assert.rejects(release,/release boundary is unavailable/);
+});
+
+// The refusal itself is known, so the step ends with it: nothing waits for a release and the next step is accepted.
+async function refusedConnection(outcome,{transport,...output}={}){
+ const r=runtimeFixture({type:'imports.database'}),support=createDatabaseImportNodeSupport({targetOrigin:origin,targetBuild:build});
+ Object.assign(r.adapter,{verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id,workflow_ref:runtimeRequest().workflow_ref})});
+ const request=runtimeRequest(),checked={...graph,workflow_ref:request.workflow_ref};
+ r.drivers.beforeTarget=ctx=>{
+  const {operation}=r.context();operation.parameters.parameters={database:{database_path:connection.database_path,table:'sales'}};
+  return support.nodeApplyDriverFactory({operation,onRecord:async e=>e,receiptOptions:(id,key)=>{operation.lastReceipt={id,action_key:key};return {};},execute:async()=>{
+   if(transport)throw Error('lost');
+   return {operation_id:'apply:n1',action_key:'node.database.connection.internal',action_revision:'1',phase:'connection',trace:[],error:{code:'DATABASE_STEP_UNCONFIRMED',message:'Database connection: the reason'},
+    ...outcome,output:{verified:false,...(output.checkpoint?{pre_target_checkpoint:{graph:checked,...output.checkpoint}}:{})}};
+  }}).beforeTarget(ctx);
+ };
+ const run=async operation_id=>{r.runtime.startNodeApply({...runtimeRequest(),operation_id,target:{kind:'new',type:'imports.database',label:'Source',position:{x:320,y:280}}});return (await r.runtime.waitNodeApply(operation_id,{timeoutMs:1000})).outcome;};
+ return {...r,run,outcome:await run('apply')};
+}
+const closed={status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true};
+const tile={database_path:connection.database_path,tile_label:'SQLite',tile_created:true,tile_removed:false};
+for(const [name,checkpoint,text] of [
+ ['a file it is not linked to',{unchanged:true},/the reason$/],['a missing file',{connection_test_refused:tile},/the reason.*"SQLite" remains in the module/],
+ ['a refused navigation',{navigation_refused:true},/the reason/],['no room for the reference',{connection:{name:connection.name}},/the reason.*remains in the module/],
+])test('a known refusal of the database connection ends the step: '+name,async()=>{
+ const {outcome,runtime,drivers,run}=await refusedConnection(closed,{checkpoint});
+ assert.equal(outcome.status,'FAILED',JSON.stringify(outcome.error));
+ assert.deepEqual([outcome.cleanup_complete,outcome.output.pending_phase,outcome.output.node],[true,null,null]);
+ assert.match(outcome.error.message,text);
+ assert.match(outcome.output.next_step.instruction,/no inspection or release is needed.*what the error names.*NEW operation_id/);
+ assert.doesNotMatch(outcome.output.next_step.instruction,/target:/);
+ assert.equal(runtime.hasUnsettledWork(),false);
+ drivers.beforeTarget=undefined;
+ const next=await run('apply-next');assert.equal(next.status,'SUCCEEDED',JSON.stringify(next.error));
+});
+test('a database connection refused before the first click changed nothing',async()=>{
+ const {outcome,runtime}=await refusedConnection({status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});
+ assert.deepEqual([outcome.status,outcome.effect_possible,outcome.error.message],['NOT_APPLIED',false,'Database connection: the reason']);
+ assert.equal(runtime.hasUnsettledWork(),false);
+});
+for(const [name,outcome,output] of [
+ ['a window that may still be open',{...closed,cleanup_complete:false}],['no checked scenario',closed],['a lost reply',closed,{transport:true}],
+])test('the database connection stays unknown after '+name,async()=>{
+ const f=await refusedConnection(outcome,output);
+ assert.deepEqual([f.outcome.status,f.outcome.output.pending_phase],['AMBIGUOUS','target']);assert.equal(f.runtime.hasUnsettledWork(),true);
 });

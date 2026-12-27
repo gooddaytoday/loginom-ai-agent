@@ -21,7 +21,8 @@ async function runConnection(t,fault,deadlineMs=1000,box='msgbox') {
  // and drags it onto the graph again. Each browser reply costs time while the
  // palette accordion slides open (sliding) or Loginom drops nothing (ignored).
  const drag=['palette slide','drop ignored'].includes(fault),sliding=fault==='palette slide';
- const existing=['direct close','deactivation','silent deactivation','deactivation wrong label'].includes(fault)||drag;
+ const reference=fault?.startsWith('other reference');
+ const existing=['direct close','deactivation','silent deactivation','deactivation wrong label','other reference, saved file','another file','created if missing'].includes(fault)||drag;
  const activation=fault==='silent deactivation'||drag;
  const differentSelection=fault==='selection instance differs'||fault==='selection module differs';
  let surface='graph',visibleDialog=null,selection=[],readsSincePick=0,picked,activeWizard;
@@ -86,7 +87,7 @@ async function runConnection(t,fault,deadlineMs=1000,box='msgbox') {
  const makeRecord=(mod,id,label,path,active=false)=>({data:{Data:{__ObjectId:{Module:mod,Instance:id}},
   Title:label,ConnectionPath:path,ConnectionStatus:active?1:0,IconCls:'bg-vendor-icon-sqliteunidacdbconnection',Deletable:true}});
  const prior=makeRecord(fault==='selection module differs'?'other':'module',fault==='selection module differs'?2:1,
-  existing?connection.name:'SQLite',existing?connection.database_path:'',activation);
+  existing?connection.name:'SQLite',fault==='another file'?'/own/other.db':existing?connection.database_path:'',activation);
  const added=makeRecord('module',2,'SQLite','');
  let records=[prior];
  const listView={getRecords:predicate=>records.map(r=>r.data).filter(predicate)};
@@ -125,6 +126,15 @@ async function runConnection(t,fault,deadlineMs=1000,box='msgbox') {
   up:async()=>{if(pressed===row&&pointer.x>=2000&&fault!=='drop ignored'){calls.push('drop reference');
    diagram.FNodes.FCollection.push({FGuid:'reference',FCell:{geometry:{y:214}},FPorts:[{FCollection:[{FCell:{tid:prefix+';Graph;↶probe;Output_Connection-0'}}]}]});}pressed=null;}};
  moduleRoot.contains=e=>[connectionsEntry,workflowEntry].includes(e);
+ // An import already linked to another saved connection of the module.
+ if(reference){
+  const tid=prefix+';Graph;↶old',body=element(tid,'','graph');body.closest=selector=>selector==='[data-tid]'?body:null;
+  const {left}=body.getBoundingClientRect();body.getBoundingClientRect=()=>({x:left,y:15,left,right:left+10,top:15,bottom:25,width:10,height:10});
+  class ConnectionTreeNode {ParentNode=listNode;FConnectionNode={__ObjectId:{Module:'module',Instance:9}};}
+  element(tid+';ReferenceInfo','','graph',()=>{calls.push('open reference');change('list',new ConnectionTreeNode(),list);});
+  diagram.FNodes.FCollection.push({FGuid:'reference',FIconCls:'bg-vendor-icon-sqliteunidacdbconnection',FCell:{tid,geometry:{y:64}}});
+  active.Controller.FController=modelForm;
+ }
  element(moduleTid,'Модуль1','all',goModule);
  element(form+';cntTile;ListView;tbl','','list');
  const pick=record=>{
@@ -148,7 +158,7 @@ async function runConnection(t,fault,deadlineMs=1000,box='msgbox') {
  }
  for(const flag of ['pedInMemoryDB','pedCreateDBIfNotExists','pedUseEncryption','pedLoginPrompt']){
   const e=element(wizard+';fields;'+flag+';ValueControl','','wizard');
-  e.classList={contains:()=>false};
+  e.classList={contains:()=>fault==='created if missing'&&flag==='pedCreateDBIfNotExists'};
  }
  const nodeCrumb=element(crumbPrefix+'SQLite',existing?connection.name:'SQLite','list');
  const wizardCrumb=element(crumbPrefix+'Настройка','Настройка','list');
@@ -246,9 +256,14 @@ async function runConnection(t,fault,deadlineMs=1000,box='msgbox') {
  const page={evaluate:async(fn,args)=>{clock+=latency;return fn(unwrap(args));},evaluateHandle:async(fn,args)=>handle(fn(unwrap(args))),locator,
   mouse:{click,dblclick:click,...mouse},waitForTimeout:async ms=>{clock+=ms;}};
  const started=clock;
- const result=await databaseConnectionCapability(page,{deadline:Date.now()+deadlineMs,document_id,workflow_ref:flow,origin,build,connection},
-  async()=>{assert.equal(surface,'graph');assert.equal(visibleDialog,null);return graph;});
- return {result,calls,dialog:visibleDialog,records,elapsed:clock-started};
+ const ref=node_id=>({document_id,workflow_id:'flow',node_id});
+ const scenario={...graph,...(reference?{nodes:[{ref:ref('import'),type:'imports.database',locked:false},{ref:ref('reference'),type:'bg-vendor-icon-sqliteunidacdbconnection',locked:false}],
+   rest_connection_links:[{source:'reference',output:'connection:0',target:'import',input:'connection:0'}]}
+  :fault==='full scenario'?{nodes:Array.from({length:50},(_,i)=>({ref:ref('n'+i),type:'transform.calculator',locked:false}))}:{})};
+ const result=await databaseConnectionCapability(page,{deadline:Date.now()+deadlineMs,document_id,workflow_ref:flow,origin,build,connection,...(reference?{existing_target:ref('import')}:{})},
+  async()=>{assert.equal(surface,'graph');assert.equal(visibleDialog,null);
+   return fault==='other reference, scenario changed'&&calls.includes('return to graph')?{...scenario,foreign_links:['new']}:scenario;});
+ return {result,calls,dialog:visibleDialog,records,surface,elapsed:clock-started};
 }
 
 test('the missing-file path removes only the new tile, then checks the original graph',async t=>{
@@ -279,13 +294,43 @@ for(const fault of ['deactivation','silent deactivation'])test('a possibly deact
 
 for(const [fault,message] of [
  ['generic error',/База данных повреждена/],['wrong missing path',/other\.db/],['decorated success',/не подтверждено/],
-])test('the owned connection test dialog is dismissed and reports '+fault,async t=>{
- const {result,calls,dialog}=await runConnection(t,fault);
- assert.equal(dialog,null);
- assert.equal(result.cleanup_complete,false);
+])test('a file that fails the connection test leaves no window and no new connection: '+fault,async t=>{
+ const {result,calls,dialog,records,surface}=await runConnection(t,fault);
+ assert.equal(dialog,null);assert.equal(surface,'graph');
+ assert.equal(result.cleanup_complete,true,result.error);
  assert.match(result.error,message);
- assert.equal(calls.includes('dismiss test result'),true);
- for(const gesture of ['close wizard','open deletion','commit settings'])assert.ok(!calls.includes(gesture));
+ assert.equal(result.pre_target_checkpoint.connection_test_refused.tile_removed,true);
+ assert.deepEqual(records.map(r=>r.data.Data.__ObjectId.Instance),[1]);
+ assert.ok(!calls.includes('commit settings'));
+});
+
+// Live 2026-12-27: an existing import was given another file. The step had already added a blank connection and opened its
+// settings when it saw that, so the window stayed open and every release, change and save of the conversation was refused.
+for(const fault of ['other reference','other reference, saved file'])test('an import linked to another connection is refused before anything is added or opened: '+fault,async t=>{
+ const {result,calls,records,surface}=await runConnection(t,fault);
+ assert.equal(surface,'graph');assert.equal(records.length,1);
+ assert.equal(result.cleanup_complete,true,result.error);
+ assert.equal(result.pre_target_checkpoint?.unchanged,true,result.error);
+ assert.match(result.error,/requested connection differs from the existing import reference.*target \{kind:"new",type:"imports\.database"\}.*replace_existing:true.*dock_node_delete/);
+ assert.deepEqual(calls.filter(c=>!c.startsWith('pick ')),['open reference','module','module','return to graph']);
+});
+test('a scenario that changed meanwhile keeps the refusal unconfirmed',async t=>{
+ const {result}=await runConnection(t,'other reference, scenario changed');
+ assert.equal(result.cleanup_complete,false);assert.equal(result.pre_target_checkpoint,undefined);
+});
+for(const [fault,message] of [['another file',/points to another file/],['created if missing',/only a plain file SQLite connection/]])
+test('unsuitable settings of a saved connection are closed unchanged: '+fault,async t=>{
+ const {result,calls,records,surface}=await runConnection(t,fault);
+ assert.equal(surface,'graph');assert.match(result.error,message);
+ assert.equal(result.cleanup_complete,true,result.error);
+ assert.equal(result.pre_target_checkpoint.connection_test_refused.tile_created,false);
+ assert.equal(records.length,1);
+ for(const gesture of ['fill','test connection','open deletion'])assert.ok(!calls.includes(gesture));
+});
+test('a full scenario is refused before the first click',async t=>{
+ const {result,calls}=await runConnection(t,'full scenario');
+ assert.deepEqual([result.effect_possible,result.cleanup_complete,calls],[false,true,[]]);
+ assert.match(result.error,/up to 49 nodes.*dock_node_group/);
 });
 
 // D48b: a numbered question still needs its own exact Yes label inside the one verified dialog.
