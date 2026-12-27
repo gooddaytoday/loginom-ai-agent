@@ -157,7 +157,7 @@ export async function connectionService(
       await store.clearPending()
   }
   async function rejectPending(candidate: ActiveConnection, failure: string) {
-    if (state.closing || state.pending !== candidate) return
+    if (state.pending !== candidate) return
     state.pendingBrowser = undefined
     try {
       await clearOwnedPending(candidate)
@@ -189,7 +189,10 @@ export async function connectionService(
     state.phase = "starting"
     state.applying = (async () => {
       const prepared = await runtime.prepare(candidate).catch(() => undefined)
-      if (!prepared) return rejectPending(candidate, "LOGINOM_RUNTIME_START_FAILED")
+      if (!prepared) {
+        if (state.closing) return
+        return rejectPending(candidate, "LOGINOM_RUNTIME_START_FAILED")
+      }
       // Local activation may commit before the background catalog request settles.
       void prepared.ready?.catch(() => undefined)
       if (state.closing || state.pending !== candidate) {

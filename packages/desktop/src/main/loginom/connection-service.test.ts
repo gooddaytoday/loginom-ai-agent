@@ -569,6 +569,47 @@ test("close waits for rejected pending cleanup before reopening the profile", as
   }
 })
 
+test("close clears pending after activation fails before commit", async () => {
+  const closingPrepared = Promise.withResolvers<void>()
+  const resumeClose = Promise.withResolvers<void>()
+  const f = await fixture(
+    {
+      async check() {},
+      async prepare(record) {
+        return {
+          async close() {
+            if (record.generation !== 2) return
+            closingPrepared.resolve()
+            await resumeClose.promise
+          },
+        }
+      },
+    },
+    (store) => ({
+      async activate(generation) {
+        if (generation === 2) throw Error("active pointer write failed")
+        return store.activate(generation)
+      },
+    }),
+  )
+  try {
+    await save(f.service)
+    const validation = await f.service.api.check({ ...candidate, revision: 1, username: "Rejected" })
+    await f.service.api.save({ revision: 1, validationId: validation.validationId })
+    await closingPrepared.promise
+
+    const closing = f.service.close()
+    resumeClose.resolve()
+    await closing
+
+    expect(await f.store.pending()).toBeUndefined()
+    expect(await restartStatus(f)).toMatchObject({ generation: 1, state: "ready", username: "User" })
+  } finally {
+    resumeClose.resolve()
+    await f.close()
+  }
+})
+
 test.each([
   { generation: 2, revision: 3 },
   { generation: 3, revision: 2 },
