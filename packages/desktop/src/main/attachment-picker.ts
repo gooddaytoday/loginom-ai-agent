@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto"
 import { createAttachmentReceipt } from "@loginom-ai-agent/loginom-host/attachment-receipt"
+import { fileError, hostException } from "@loginom-ai-agent/loginom-host/errors"
 import { binaryReferenceMime } from "@opencode-ai/app/file-picker"
+import { constants } from "node:fs"
+import { open, stat } from "node:fs/promises"
 import { basename } from "node:path"
-import { stat } from "node:fs/promises"
-import { open } from "node:fs/promises"
 import { nativeT } from "./native-translations"
 
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -58,21 +59,31 @@ export function assertAttachmentBudget(files: { size: number; kind?: string }[])
   throw new Error(nativeT("desktop.picker.error.sizeLimit", { limit: MAX_ATTACHMENT_BYTES / 1024 / 1024 }))
 }
 
-export async function readAttachment(filePath: string, maxBytes = MAX_ATTACHMENT_BYTES) {
-  const file = await open(filePath, "r")
+export async function readAttachment(filePath: string, maxBytes = MAX_ATTACHMENT_BYTES, openFile = open) {
   try {
-    const info = await file.stat()
-    if (info.size > maxBytes)
-      throw new Error(nativeT("desktop.picker.error.sizeLimit", { limit: MAX_ATTACHMENT_BYTES / 1024 / 1024 }))
-    const bytes = Buffer.allocUnsafe(info.size)
-    let offset = 0
-    while (offset < info.size) {
-      const result = await file.read(bytes, offset, info.size - offset, offset)
-      if (result.bytesRead === 0) break
-      offset += result.bytesRead
+    const file = await openFile(filePath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    try {
+      const info = await file.stat()
+      if (!info.isFile()) throw hostException("LOGINOM_FILE_NOT_REGULAR")
+      if (info.size > maxBytes) throw hostException("LOGINOM_FILE_TOO_LARGE")
+      const bytes = Buffer.alloc(info.size)
+      let offset = 0
+      while (offset < info.size) {
+        const result = await file.read(bytes, offset, info.size - offset, offset)
+        if (result.bytesRead === 0) break
+        offset += result.bytesRead
+      }
+      const final = await file.stat()
+      if (offset !== info.size || final.size !== info.size || final.mtimeMs !== info.mtimeMs)
+        throw hostException("LOGINOM_FILE_CHANGED")
+      return bytes.buffer
+    } finally {
+      await file.close()
     }
-    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + offset) as ArrayBuffer
-  } finally {
-    await file.close()
+  } catch (error) {
+    const failure = fileError(error)
+    if (failure.message === "LOGINOM_FILE_TOO_LARGE")
+      throw new Error(nativeT("desktop.picker.error.sizeLimit", { limit: MAX_ATTACHMENT_BYTES / 1024 / 1024 }))
+    throw failure
   }
 }

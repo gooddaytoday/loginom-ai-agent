@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises"
+import { spawnSync } from "node:child_process"
+import { mkdtemp, open, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ACCEPTED_FILE_EXTENSIONS } from "@opencode-ai/app/file-picker"
@@ -21,13 +22,17 @@ describe("assertAttachmentBudget", () => {
   test("rejects the selection before files are read when its total exceeds the limit", () => {
     expect(() => assertAttachmentBudget([{ size: MAX_ATTACHMENT_BYTES }, { size: 1 }])).toThrow("20 MB limit")
   })
+})
 
-  test("reads an approved file through a bounded buffer", async () => {
+describe("readAttachment", () => {
+  test("returns the exact bytes at the remaining budget and rejects a smaller budget", async () => {
     const directory = await mkdtemp(join(tmpdir(), "opencode-attachment-"))
-    const file = join(directory, "example.txt")
+    const file = join(directory, "example.bin")
+    const bytes = Uint8Array.of(0, 255, 128, 10)
     try {
-      await writeFile(file, "lorem ipsum")
-      expect(new TextDecoder().decode(await readAttachment(file))).toBe("lorem ipsum")
+      await writeFile(file, bytes)
+      expect(new Uint8Array(await readAttachment(file, bytes.length))).toEqual(bytes)
+      await expect(readAttachment(file, bytes.length - 1)).rejects.toThrow("20 MB limit")
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
@@ -40,6 +45,87 @@ describe("assertAttachmentBudget", () => {
       await writeFile(file, "")
       await truncate(file, MAX_ATTACHMENT_BYTES + 1)
       await expect(readAttachment(file)).rejects.toThrow("20 MB limit")
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("rejects a directory and reports a missing file without exposing its path", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opencode-attachment-"))
+    try {
+      await expect(readAttachment(directory)).rejects.toMatchObject({ message: "LOGINOM_FILE_NOT_REGULAR" })
+      await expect(readAttachment(join(directory, "missing.txt"))).rejects.toMatchObject({
+        message: "LOGINOM_FILE_NOT_FOUND",
+      })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.platform === "win32")("rejects a FIFO without waiting for a writer", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "opencode-attachment-"))
+    try {
+      const fifo = join(directory, "input.fifo")
+      const link = join(directory, "link.txt")
+      expect(spawnSync("mkfifo", [fifo]).status).toBe(0)
+      await symlink(fifo, link)
+
+      // Run in a child so a blocking open cannot strand the test runner.
+      const result = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `import { readAttachment } from "./src/main/attachment-picker";
+          for (const path of process.argv.slice(1)) {
+            const result = await readAttachment(path).catch((error) => error.message);
+            if (result !== "LOGINOM_FILE_NOT_REGULAR") process.exit(1);
+          }`,
+          "--",
+          fifo,
+          link,
+        ],
+        { cwd: join(import.meta.dir, "../.."), timeout: 3000 },
+      )
+      expect(result.error).toBeUndefined()
+      expect(result.status).toBe(0)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  const initialMtime = 1_700_000_000
+  test.each([
+    { name: "early EOF", stopAfter: 2 },
+    {
+      name: "size change",
+      async change(path: string) {
+        await truncate(path, 8)
+        await utimes(path, initialMtime, initialMtime)
+      },
+    },
+    { name: "mtime change", change: (path: string) => utimes(path, initialMtime, initialMtime + 1) },
+  ])("rejects $name during a read", async ({ stopAfter, change }) => {
+    const directory = await mkdtemp(join(tmpdir(), "opencode-attachment-"))
+    const path = join(directory, "changing.bin")
+    try {
+      await writeFile(path, Uint8Array.of(0, 1, 2, 3))
+      await utimes(path, initialMtime, initialMtime)
+      const openFile: typeof open = async (path, flags) => {
+        const file = await open(path, flags)
+        const read = file.read.bind(file)
+        return Object.assign(file, {
+          async read(buffer: Buffer, offset: number, length: number, position: number) {
+            const count = stopAfter === undefined ? length : Math.min(length, stopAfter - offset)
+            const result = await read(buffer, offset, count, position)
+            await change?.(path)
+            return result
+          },
+        })
+      }
+
+      await expect(readAttachment(path, MAX_ATTACHMENT_BYTES, openFile)).rejects.toMatchObject({
+        message: "LOGINOM_FILE_CHANGED",
+      })
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
