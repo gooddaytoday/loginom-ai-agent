@@ -23,6 +23,17 @@ test('Russian source labels bind to observed technical names before editing fiel
   {...requested[1],source_name:'Kod_tovara'},{...requested[0],source_name:'Vyruchka_za_god_rub'}]);
  assert.equal(requested[0].source_name,'Выручка за год руб');
 });
+test('a complete list with invented names binds by the heading each column repeats as its label',()=>{
+ // The first request of a new import knows the file's headings, not the names Loginom makes of them.
+ const observed=[['Artikul','Артикул'],['Naimenovanie','Наименование']].map(([name,label],index)=>({...fields[1],name,label,index,status:'observed'}));
+ const requested=[{...fields[1],name:'Column1',label:'Артикул'},{...fields[1],name:'Column2',label:'Наименование'}];
+ assert.deepEqual(bindImportSourceColumns(requested,observed),[{...requested[0],source_name:'Artikul'},{...requested[1],source_name:'Naimenovanie'}]);
+ // A label that is not a heading, two equal headings, a partial list and a wrong source reference are never guessed.
+ assert.throws(()=>bindImportSourceColumns([requested[0],{...requested[1],label:'Товар'}],observed),/missing or ambiguous: "Column2"/);
+ assert.throws(()=>bindImportSourceColumns(requested,observed.map(c=>({...c,label:'Артикул'}))),/missing or ambiguous: "Column1"/);
+ assert.throws(()=>mergeImportColumnPatch(observed,[{name:'Column1',label:'Артикул'}]),/missing or ambiguous: "Column1"/);
+ assert.throws(()=>bindImportSourceColumns([{...requested[0],source_name:'Kod'},requested[1]],observed),/missing or ambiguous: "Kod"/);
+});
 test('source labels never guess between duplicates or consume one field twice',()=>{
  const observed=fields.slice(0,2).map((c,index)=>({...c,label:'Повтор',index,status:'observed'}));
  assert.throws(()=>bindImportSourceColumns([{...fields[0],source_name:'Повтор'},fields[1]],observed));

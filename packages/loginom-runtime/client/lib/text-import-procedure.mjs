@@ -361,7 +361,10 @@ export class ImportColumnCountError extends ImportColumnBindingError {
 function resolveImportSourceColumns(requested,observed) {
   const bound=requested.map(column=>{
     const key=column.source_name??column.name;
-    const candidates=observed.filter(field=>field.name===key||field.label===key);
+    let candidates=observed.filter(field=>field.name===key||field.label===key);
+    // A complete list may carry names of its own: then the heading repeated as the label is the reference to the source.
+    if(!candidates.length&&column.source_name===undefined&&requested.length===observed.length)
+      candidates=observed.filter(field=>field.label===column.label);
     if(candidates.length!==1)throw new ImportColumnBindingError(key,candidates,observed);
     // Later editor checks need the observed technical identity, not a guessed
     // transliteration or the original human-readable CSV heading.
