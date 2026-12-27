@@ -3178,25 +3178,30 @@ class Runner:
         else:
             options = getattr(self, 'options', {})
             run_timeout = options.get('model_timeout') or spec.get('model_timeout', 1800)
+            model_env = env
             if dw_password is not None:
-                # The CLI merges the environment after the profile's permissions.
-                permission_env = env.setdefault('LOGINOM_AI_AGENT_PERMISSION', '{"bash":"deny"}')
-                try:
-                    inherited = json.loads(permission_env or '{}')
-                except json.JSONDecodeError:
-                    raise ValueError('DW_BASH_DENY_REQUIRED: invalid LOGINOM_AI_AGENT_PERMISSION') from None
-                if not isinstance(inherited, dict) or any(
-                    rule not in ('deny', {'*': 'deny'}) and
-                    re.fullmatch(re.escape(tool).replace(r'\*', '.*').replace(r'\?', '.'), 'bash')
-                    for tool, rule in inherited.items()
+                model_env = dict(env)
+                for key in (
+                    'LOGINOM_AI_AGENT_PERMISSION', 'OPENCODE_PERMISSION',
+                    'LOGINOM_AI_AGENT_CONFIG', 'LOGINOM_AI_AGENT_CONFIG_CONTENT', 'LOGINOM_AI_AGENT_CONFIG_DIR',
+                    'OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_DIR',
+                    'LOGINOM_AI_AGENT_TEST_MANAGED_CONFIG_DIR',
                 ):
-                    raise ValueError('DW_BASH_DENY_REQUIRED: LOGINOM_AI_AGENT_PERMISSION must keep bash denied')
+                    model_env.pop(key, None)
+                # The CLI loads managed config after the isolated profile.
+                dw_managed = folder / 'dw-managed-config'
+                dw_managed.mkdir(mode=0o700)
+                model_env['LOGINOM_AI_AGENT_TEST_MANAGED_CONFIG_DIR'] = str(dw_managed.resolve())
+                model_env['LOGINOM_AI_AGENT_PERMISSION'] = '{"bash":"deny"}'
                 config_path = profile / 'config/loginom-ai-agent.json'
                 config = read(config_path)
                 config['permission'] = dict(config.get('permission', {}), bash='deny')
+                agents = config.setdefault('agent', {})
+                for name in ('build', 'plan', 'explore', 'general'):
+                    agents.setdefault(name, {}).setdefault('permission', {})['bash'] = 'deny'
                 write(config_path, config)
-                env[DW_SECRET_ENV] = dw_password
-            self.phase('model', command + ['--', prompt], folder, timeout=run_timeout, env=env, cwd=workspace)
+                model_env[DW_SECRET_ENV] = dw_password
+            self.phase('model', command + ['--', prompt], folder, timeout=run_timeout, env=model_env, cwd=workspace)
         events = list(records(folder / 'model.stdout'))
         session = next(e['sessionID'] for _, e in events if e.get('sessionID'))
         replies = model_replies(events)
