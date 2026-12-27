@@ -3965,6 +3965,29 @@ async function observeOutputColumnBatch({page,base},label='Sum'){
   return {node,snapshot,act:()=>run({mode:'act',snapshot,action})};
 }
 
+// Hunt run 02a, 2026-12-27: a hint over the middle of the name input. The observation proved another visible point of the
+// same input, but the step tried only the middle and stopped the node for good.
+for(const covered of ['middle','late','whole'])test('an output batch clicks the observed visible point of a partly covered input: '+covered,async()=>{
+  const editor=outputColumnEditorFixture(),{page,inputs}=editor;
+  Object.assign(page.context,{innerWidth:1000,innerHeight:800});
+  const hint=page.add('div',null,'',{...inputs.edtName.box,x:inputs.edtName.box.x+50,width:150});
+  if(covered==='whole')hint.box.x=inputs.edtName.box.x;
+  const {snapshot,act}=await observeOutputColumnBatch(editor);
+  const input=snapshot.ui.elements.find(e=>e.ref===snapshot.wizard.column_parameters.fields.name.input_ref);
+  if(covered==='whole')assert.equal(input.interaction.state,'point_not_observed');
+  else assert.deepEqual(clone(input.interaction),{state:'point_observed',point:{x:330,y:212.5}});
+  if(covered==='late')page.beforeHandleGeometry=element=>{if(element===inputs.edtName)hint.box.x=inputs.edtName.box.x;};
+  const result=await act();
+  if(covered==='middle'){
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.deepEqual(page.clickedPoints[0],{x:330,y:212.5,clickCount:1});
+    assert.deepEqual([inputs.edtName.value,inputs.edtDisplayName.value],['QuantitySum','Sum']);
+  }else{
+    assert.equal(result.status,'NOT_APPLIED');assert.equal(result.error.code,'UI_REFERENCE_OBSCURED');
+    assert.equal(result.effect_possible,false);assert.deepEqual(page.clickedPoints,[]);
+  }
+});
+
 test('W1 rejects an output batch when the native owner changes on Tab after the name',async()=>{
   const editor=outputColumnEditorFixture(),{page,inputs}=editor;
   const {node,act}=await observeOutputColumnBatch(editor);

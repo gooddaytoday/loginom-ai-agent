@@ -75,6 +75,17 @@ const ownedListOptions=(s,owner=s.wizard)=>{
    ||json&&e.role==='option'&&e.tid?.startsWith(jsonList+';')&&e.tid.slice(jsonList.length+1).length>0&&!e.tid.slice(jsonList.length+1).includes(';')));
 };
 
+// The small editor of one output column opens over this wizard's mapping page and is read as the sole observation root.
+// Only its own Cancel, bound to this wizard and to the single open dialog, is returned; an unapplied edit is dropped.
+const ownedColumnCancel=(s,binding)=>{
+ const editor=s.wizard?.column_parameters;
+ if(!wizardCloseDialogOwner(s,binding)||editor?.status!=='observed'||s.ui.dialogs[0].ref!==editor.root_ref)return null;
+ const controls=s.ui.elements.filter(e=>e.column_close?.scope==='output'&&e.column_close.mode==='cancel'
+  &&e.column_close.root_ref===editor.root_ref&&e.column_close.wizard_root_ref===binding.root_ref
+  &&e.signature?.dialog_ref===editor.root_ref&&e.allowed_actions?.includes('cancel_output_column'));
+ return controls.length===1?controls[0]:null;
+};
+
 export async function closePreparedWizard(channel,{initialObservation}={}) {
  let s=initialObservation??await channel.observe({condition:'prepared wizard can be cancelled',
   ready:s=>closeControl(s)||ownedListOptions(s).length>0});
@@ -87,6 +98,13 @@ export async function closePreparedWizard(channel,{initialObservation}={}) {
    resolve:s=>({verb:'press',ref:ownedListOptions(s,binding)[0].ref,key:'Escape'})});
   s=await channel.observe({condition:'owned wizard list dismissed',
    ready:s=>same(wizardCloseBinding(s),binding)&&(closeControl(s)||ownedListOptions(s,binding).length>0)});
+ }
+ if(ownedColumnCancel(s,binding)) {
+  await channel.perform({condition:'cancel the owned column editor before Close',initialObservation:s,
+   ready:s=>!!ownedColumnCancel(s,binding),identity:()=>binding,
+   resolve:s=>({verb:'cancel_output_column',ref:ownedColumnCancel(s,binding).ref})});
+  s=await channel.observe({condition:'owned column editor cancelled',
+   ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&closeControl(s)});
  }
  if(boundInputMappingConflict(s,binding)) {
   // Cancel only this exact owned mapping warning; neither affirmative answer

@@ -238,7 +238,9 @@ async function editOutputField(channel,field,initial) {
     &&s.wizard.column_parameters.selected_column?.name===original.name;
   const keys=['name','label'];
   const control=(s,key)=>s.ui.elements.find(e=>e.ref===s.wizard.column_parameters.fields[key]?.input_ref
-    &&e.wizard_field?.scope==='output_column'&&e.wizard_field.name===key&&e.allowed_actions.includes('set_wizard_field'));
+    &&e.wizard_field?.scope==='output_column'&&e.wizard_field.name===key&&e.allowed_actions.includes('set_wizard_field')
+    // A hint can cover the whole input for a few seconds: not ready, look again.
+    &&e.interaction?.state!=='point_not_observed');
   const propertyReady=(s,key)=>editorReady(s)&&(s.wizard.column_parameters.fields[key]?.value===field[key]||!!control(s,key));
   const batchAction=s=>({verb:'set_wizard_fields',fields:keys.map(key=>({ref:control(s,key).ref,text:field[key]}))});
   const batchReady=s=>{
