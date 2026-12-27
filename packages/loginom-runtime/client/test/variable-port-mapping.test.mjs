@@ -27,7 +27,7 @@ test('W1 mapping kind has an independent ordinal namespace and table handlers re
 // Execute the serialized production reader against native UI records. The old
 // journals identify the two failures but contain no intermediate inventories;
 // delayed updates below are explicit timing hypotheses, not recorded snapshots.
-function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstable=false,graphDelay=0,type=4,value=7,isNull=false,name='Amount',opened=false,confirm=null,confirmText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет',yesTid=null}={}){
+function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstable=false,graphDelay=0,type=4,value=7,isNull=false,name='Amount',opened=false,busyClick=false,confirm=null,confirmText='Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет',yesTid=null}={}){
  const clock=fixtureClock(),document=new Document(),components=new Map(),clicks=[];
  document.querySelector=selector=>document.querySelectorAll(selector)[0]??null;
  const root=workflow.prefix+';WizrdMCF',form=root+';TuneVariablesMappingWizard';
@@ -68,7 +68,7 @@ function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstabl
  const context=vm.createContext({document,Date:clock.Date,location:{origin:'https://loginom.test'},Ext:{getCmp:id=>components.get(id)},__loginomDockPreparationV1:preparation,
   bg:{app}});
  let pending=null,closed=null;
- const advance=ms=>{clock.advance(ms);if(cover==='owned-root'&&clock.Date.now()>=delay)wizard.attrs.class='';if(mask&&cover==='owned'&&clock.Date.now()>=delay)mask.style.display='none';if(pending&&clock.Date.now()>=pending){button.pressed=false;if(drift)record.data.DisplayValue=8;pending=null;}
+ const advance=ms=>{clock.advance(ms);if(cover==='owned-root'&&clock.Date.now()>=delay)wizard.attrs.class='';if(mask&&cover==='owned'&&clock.Date.now()>=delay)mask.style.display='none';if(pending&&clock.Date.now()>=pending){button.pressed=false;if(busyClick)wizard.attrs.class='';if(drift)record.data.DisplayValue=8;pending=null;}
   if(unstable&&clock.Date.now()>=delay)button.pressed=clock.Date.now()<delay+240&&Math.floor(clock.Date.now()/80)%2===1;
   if(closed!==null&&graphDelay)graphEl.attrs.class=clock.Date.now()>=closed+40&&clock.Date.now()<closed+graphDelay?'bg-mask-message':'';
  };
@@ -82,7 +82,7 @@ function mappingFixture({delay=240,cover=null,drift=false,readback=false,unstabl
    return {count:async()=>found().length,click:async()=>{clicks.push(tid);if(tid.endsWith(';tlb;yes')){question.style.display='none';wizard.style.display='none';graphEl.style.display='';card.Controller.FController=graphModel;closed=clock.Date.now();}}};
   },mouse:{click:async(x,y)=>{
    const e=document.elementFromPoint(x,y);clicks.push(e?.getAttribute('data-tid'));
-   if(e===auto)pending=clock.Date.now()+delay;
+   if(e===auto){pending=clock.Date.now()+delay;if(busyClick)wizard.attrs.class='bg-mask-message';}
    if(confirm&&e===close){question.style.display='';return;}
    if(e===done||e===close){wizard.style.display='none';graphEl.style.display='';card.Controller.FController=graphModel;closed=clock.Date.now();}
   }}};
@@ -161,18 +161,24 @@ test('W1 serializes native Date through the W2 civil decoder in the browser time
  }finally{await browser.close();}
 });
 
-test('Calculator waits for the native loading class on its exact wizard root; foreign/Ext/modal masks still refuse',async()=>{
- const f=mappingFixture({cover:'owned-root'}),result=await f.run();
- assert.equal(result.status,'SUCCEEDED',result.error);assert.ok(f.clock.Date.now()>=240);
- for(const fault of ['other-node','ext-mask','dialog']){
+test('any node waits for the native loading class on its exact wizard root; foreign/Ext/modal masks still refuse',async()=>{
+ for(const icon of ['calcdata','sortdata','filterdata']){
+  const f=mappingFixture({cover:'owned-root'});f.node.FIconCls='bg-vendor-icon-'+icon;
+  const result=await f.run();assert.equal(result.status,'SUCCEEDED',result.error);assert.ok(f.clock.Date.now()>=240);
+ }
+ for(const fault of ['ext-mask','dialog']){
   const x=mappingFixture({cover:'owned-root'});
-  if(fault==='other-node')x.node.FIconCls='bg-vendor-icon-sortdata';
   if(fault==='ext-mask')x.wizard.attrs.class+=' x-mask';
   if(fault==='dialog')x.wizard.attrs.role='dialog';
   const r=await x.run();assert.equal(r.status,'AMBIGUOUS',fault);assert.equal(x.clicks.length,0,fault);
  }
 });
 
+test('a Filter control mapping waits while the autosync click keeps its own wizard loading',async()=>{
+ const f=mappingFixture({busyClick:true});f.node.FIconCls='bg-vendor-icon-filterdata';f.port.FSubType=4;f.task.mapping.kind='control';
+ const r=await f.run();assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(r.mapping.autosync,false);
+ assert.equal(f.clicks.filter(t=>t.endsWith(';btnAutoSyncThroughColumns')).length,1);
+});
 test('mapping waits for delayed autosync application without clicking twice',async()=>{
  const f=mappingFixture(),result=await f.run();
  assert.equal(result.status,'SUCCEEDED',result.error);assert.equal(result.mapping.autosync,false);
