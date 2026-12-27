@@ -69,8 +69,10 @@ const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schem
 const decodeStep = Schema.decodeUnknownOption(StepFields)
 const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
 
-// The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
-const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_scan", "loginom_file_sample"]
+// The product's own tools that serve a delivery to Loginom, offered only beside a prepared Dock: the catalog then
+// describes Dock actions. The profile and the scan only read a local file. Hidden until then, they left a model that looks
+// at the data first, as one should, with nothing but the terminal, and the person answered for every command.
+const prepared = ["loginom_file_admit", "loginom_file_sample"]
 // OpenCode's default tool result limits (`core/src/tool-output.ts`); a larger Dock reply keeps its control summary.
 const limits = { lines: 2_000, bytes: 50 * 1024 }
 
@@ -195,15 +197,14 @@ export async function dockTools(input: {
     if (changed) await plugin.tool.reload().catch(() => undefined)
   }
 
-  // Hides the Dock tools the session's Host run does not offer, and the product's file tools until it offers Dock actions.
-  // Planning prepares nothing, so for it that moment never comes: it reads the data file without a Dock.
-  const hide = (event: Pick<SessionContext, "sessionID" | "tools">, plans: boolean) => {
+  // Hides the Dock tools the session's Host run does not offer, and the delivery tools until it offers Dock actions.
+  const hide = (event: Pick<SessionContext, "sessionID" | "tools">) => {
     const names = catalogs.get(event.sessionID)?.names ?? new Set<string>()
     Object.keys(event.tools)
       .filter(
         (name) =>
           (registered.has(name) && !names.has(name)) ||
-          (!plans && prepared.includes(name) && !names.has("loginom_dock_action_describe")),
+          (prepared.includes(name) && !names.has("loginom_dock_action_describe")),
       )
       .forEach((name) => delete event.tools[name])
   }

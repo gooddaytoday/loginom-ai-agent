@@ -1071,7 +1071,7 @@ export default (
         .forEach((name) => delete event.tools[name])
       if (!(await fixToReport(event.sessionID))) delete event.tools[packageFixReportTool]
       if (options.networkClosed()) for (const name of ["shell", "webfetch", "websearch"]) delete event.tools[name]
-      dock.hide(event, plans)
+      dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
       // After its dashboard's deletion the turn ends, as in 0.4: the request offers no tools, so the model answers once.

@@ -335,7 +335,7 @@ describe("planning changes nothing", () => {
 })
 
 it.live(
-  "planning a new task reads a data file before any package is open",
+  "a new task reads a data file before any package is open, planned or built at once",
   () =>
     Effect.gen(function* () {
       // Until a package is prepared the Host lists no Dock actions, and planning may not prepare one.
@@ -355,10 +355,13 @@ it.live(
         expect(JSON.stringify(call.state)).toContain("Region")
       }
 
-      // A build still gets them beside a prepared Dock, as before.
+      // So does a build. Without them the model opened the terminal (live 26.12).
       const build = yield* app.create("build")
-      yield* app.work(build, script({ text: "end" }))
-      expect((yield* app.requests(build))[0].tools.map((tool) => tool.name)).not.toContain("loginom_file_profile")
+      yield* app.work(build, script(profiled[0], { text: "end" }))
+      const tools = (yield* app.requests(build))[0].tools.map((tool) => tool.name)
+      expect(tools).toEqual(expect.arrayContaining(["loginom_file_profile", "loginom_file_scan"]))
+      expect(tools).not.toContain("loginom_file_admit")
+      expect((yield* app.calls(build)).at(-1)?.state).toMatchObject({ status: "completed" })
     }),
   timeout,
 )

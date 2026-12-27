@@ -49,6 +49,8 @@ const script = (...steps: Step[]) => `SCRIPT<${JSON.stringify(steps)}>SCRIPT`
 const timeout = 30_000
 const bundled = ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"]
 const fileTools = ["loginom_file_admit", "loginom_file_profile", "loginom_file_sample", "loginom_file_scan"]
+// What the product itself gives a task with automation, whatever the Host lists.
+const own = ["loginom_file_profile", "loginom_file_scan", "loginom_package_inspect"]
 
 type PluginContext = Parameters<Parameters<typeof define>[0]["effect"]>[0]
 type Host = ReturnType<typeof scriptedHost>
@@ -466,8 +468,8 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const automation = yield* test.create("automation")
         yield* test.wizard(automation, script({ text: "end" }))
         const [granted] = yield* test.requests(automation)
-        // A text-only model is not offered the screenshot (0.4), and no file tool without Dock actions.
-        expect(loginom(granted)).toEqual(["loginom_dock_prepare", "loginom_dock_run", "loginom_find"])
+        // A text-only model is not offered the screenshot (0.4), and nothing that delivers a file without Dock actions.
+        expect(loginom(granted)).toEqual(["loginom_dock_prepare", "loginom_dock_run", ...own, "loginom_find"].toSorted())
         for (const tool of granted.tools.filter((item) => item.name.startsWith("loginom_"))) {
           const schema = ("inputSchema" in tool ? tool.inputSchema : {}) as { properties: object; required?: string[] }
           expect(Object.keys(schema.properties)).toEqual(
@@ -544,7 +546,7 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const automation = yield* test.create("automation")
         yield* test.wizard(automation, script({ text: "end" }))
         const [granted] = yield* test.requests(automation)
-        expect(loginom(granted)).toEqual(["loginom_dock_action_describe", ...fileTools, "loginom_find"].toSorted())
+        expect(loginom(granted)).toEqual(["loginom_dock_action_describe", ...fileTools, "loginom_find", "loginom_package_inspect"].toSorted())
         const ordinary = yield* test.create("default")
         yield* test.prompt(ordinary, script({ text: "end" }))
         const [plain] = yield* test.requests(ordinary)
@@ -574,19 +576,19 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const id = yield* test.create("generations")
         yield* test.wizard(id, script({ text: "end" }))
         const [first] = yield* test.requests(id)
-        expect(loginom(first)).toEqual(["loginom_dock_prepare", "loginom_dock_run", "loginom_find"])
+        expect(loginom(first)).toEqual(["loginom_dock_prepare", "loginom_dock_run", ...own, "loginom_find"].toSorted())
 
         host.state.generation = 2
         yield* test.wizard(id, script({ tool: "loginom_dock_inspect", input: { path: "x" } }, { text: "end" }))
         const [, second, third] = yield* test.requests(id)
         // The first step of the next execution already has generation 2; the old tool is gone, the changed one changed.
-        expect(loginom(second)).toEqual(["loginom_dock_inspect", "loginom_dock_prepare", "loginom_find"])
+        expect(loginom(second)).toEqual(["loginom_dock_inspect", "loginom_dock_prepare", ...own, "loginom_find"].toSorted())
         expect(second.tools.find((tool) => tool.name === "loginom_dock_prepare")?.description).toBe(
           "dock_prepare of generation 2",
         )
         // Generation 3 arrived during the call; the next step of the same execution offers it, and the Location's
         // registry keeps only the current generation's tools.
-        expect(loginom(third)).toEqual(["loginom_dock_node_wait", "loginom_dock_prepare", "loginom_find"])
+        expect(loginom(third)).toEqual(["loginom_dock_node_wait", "loginom_dock_prepare", ...own, "loginom_find"].toSorted())
         expect(yield* test.registered).toEqual(["loginom_dock_node_wait", "loginom_dock_prepare", "loginom_find"])
         expect(host.requests("call").map((input) => input.name)).toEqual(["dock_inspect"])
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
@@ -631,13 +633,13 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         // Another session's run already brought these tools into the Location's registry.
         const other = yield* test.create("registered")
         yield* test.wizard(other, script({ text: "end" }))
-        expect(loginom((yield* test.requests(other))[0])).toEqual(["loginom_dock_prepare", "loginom_find"])
+        expect(loginom((yield* test.requests(other))[0])).toEqual(["loginom_dock_prepare", ...own, "loginom_find"].toSorted())
 
         failure.tools = "LOGINOM_KNOWLEDGE_UNAVAILABLE"
         const id = yield* test.create("failed catalog")
         yield* test.wizard(id, script({ text: "end" }))
         const [failed] = yield* test.requests(id)
-        expect(loginom(failed)).toEqual([])
+        expect(loginom(failed)).toEqual(own)
         expect(system(failed)).toContain(
           "Loginom tools are currently unavailable (catalog: LOGINOM_KNOWLEDGE_UNAVAILABLE: ",
         )
@@ -647,7 +649,7 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const refused = yield* test.create("refused lease")
         yield* test.wizard(refused, script({ text: "end" }))
         const [none] = yield* test.requests(refused)
-        expect(loginom(none)).toEqual([])
+        expect(loginom(none)).toEqual(own)
         expect(system(none)).toContain("Loginom tools are currently unavailable (acquire: LOGINOM_RECOVERY_REQUIRED: ")
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
@@ -689,7 +691,7 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         yield* test.prompt(id, script({ tool: "skill", input: { id: "loginom-automation" } }, { text: "end" }))
         const [before, after] = yield* test.requests(id)
         expect(loginom(before)).toEqual(["loginom_find"])
-        expect(loginom(after)).toEqual(["loginom_dock_prepare", "loginom_find"])
+        expect(loginom(after)).toEqual(["loginom_dock_prepare", ...own, "loginom_find"].toSorted())
         const task = (yield* test.sessions.messages({ sessionID: id })).find((item) => item.type === "user")?.id
         expect(host.requests("scope").map((input) => [input.mode, input.scope])).toEqual([
           ["bind", { taskMessageID: task, profile: "default" }],
@@ -719,7 +721,7 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
           ["apply", { taskMessageID: wizard, profile: "loginom-automation" }],
         ])
         const last = (yield* test.requests(running)).at(-1)
-        expect(loginom(last)).toEqual(["loginom_dock_prepare", "loginom_find"])
+        expect(loginom(last)).toEqual(["loginom_dock_prepare", ...own, "loginom_find"].toSorted())
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
