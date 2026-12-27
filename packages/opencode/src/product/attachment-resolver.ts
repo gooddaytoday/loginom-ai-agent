@@ -4,7 +4,7 @@ import {
   bindAttachmentReceipt,
   createAttachmentReceipt,
 } from "@loginom-ai-agent/loginom-host/attachment-receipt"
-import type { InputGroupIssue } from "@loginom-ai-agent/loginom-host/inputs"
+import { inputGroupIssue, type InputGroupIssue } from "@loginom-ai-agent/loginom-host/inputs"
 import { stat } from "node:fs/promises"
 import path from "path"
 import { fileURLToPath } from "url"
@@ -51,6 +51,26 @@ type Draft<T> = T extends SessionV1.Part ? Omit<T, "id"> & { id?: string } : nev
 type FileDraft = Omit<SessionV1.FilePart, "id" | "sessionID" | "messageID"> & { id?: string }
 type Owner = { messageID: MessageID; sessionID: SessionID }
 
+export function preflightAttachmentGroup(files: readonly FileDraft[]) {
+  const issue = inputGroupIssue(
+    files.flatMap<{ name: string }>((file) => {
+      if (file.source?.type === "resource") return []
+      if (file.url.startsWith("data:")) return loginomAdmissionFile(file)
+      if (
+        !file.url.startsWith("file:") ||
+        !file.filename ||
+        file.mime === "application/x-directory" ||
+        isLoginomPackage(file.mime, file.filename) ||
+        (URL.canParse(file.url) && isLoginomPackage(file.mime, new URL(file.url).pathname)) ||
+        attachmentReceiptID(file.source?.text.value)
+      )
+        return []
+      return [{ name: file.filename }]
+    }),
+  )
+  if (issue) return new LoginomAttachmentGroupError({ message: inputGroupErrorMessage(issue) })
+}
+
 export const attachmentResolver = {
   mentionMime: (filepath: string) => (FSUtil.mimeType(filepath) === PACKAGE_MIME ? PACKAGE_MIME : "text/plain"),
 
@@ -72,7 +92,6 @@ export const attachmentResolver = {
       ? part.source
       : attachmentReceiptSource(yield* Effect.promise(() => createAttachmentReceipt(filepath)))
     const id = attachmentReceiptID(source?.type === "file" ? source.text.value : undefined)!
-    yield* Effect.promise(() => bindAttachmentReceipt(id, filepath, { session: owner.sessionID, message: owner.messageID }))
     const guidance =
       part.mime === "application/octet-stream" || part.mime === "application/vnd.ms-excel"
         ? "Use loginom_file_admit for verified delivery, or explain if the format is unsupported."
@@ -88,7 +107,12 @@ export const attachmentResolver = {
       // Keep CSV/XLSX paths out of provider file/download handling.
       { ...part, mime: "text/plain", source, ...owner },
     ]
-    return parts
+    return {
+      parts,
+      bind: Effect.promise(() =>
+        bindAttachmentReceipt(id, filepath, { session: owner.sessionID, message: owner.messageID }),
+      ),
+    }
   }),
 
   dataContext: (url: string, fsys: FSUtil.Interface) =>

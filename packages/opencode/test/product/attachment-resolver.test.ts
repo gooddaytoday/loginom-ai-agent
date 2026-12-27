@@ -61,7 +61,7 @@ describe("attachmentResolver", () => {
   test("binary references direct the model to admission instead of CSV/XLSX profiling", async () => {
     const { filepath, url } = await attached("source.db", "binary data")
     const reference = await createAttachmentReceipt(filepath)
-    const parts = await Effect.runPromise(
+    const resolved = await Effect.runPromise(
       resolver.referenceParts(
         { type: "file", mime: "application/octet-stream", url: url.href, source: attachmentReceiptSource(reference) },
         filepath,
@@ -69,7 +69,7 @@ describe("attachmentResolver", () => {
         owner,
       ),
     )
-    const text = parts?.filter((part) => part.type === "text").map((part) => part.text).join("\n")
+    const text = resolved?.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n")
     expect(text).toContain(filepath)
     expect(text).toContain("loginom_file_admit")
     expect(text).not.toContain("loginom_file_profile")

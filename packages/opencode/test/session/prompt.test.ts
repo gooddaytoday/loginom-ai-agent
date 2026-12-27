@@ -3382,13 +3382,24 @@ for (const scenario of [
   { names: ["dirA/Café.csv", "dirB\\CAFE\u0301.CSV"], error: /same filename.*café\.csv/i },
 ]) {
   noLLMServer.instance(
-    `rejects an invalid Loginom attachment group before saving (${scenario.names.length} files)`,
+    `rejects an invalid Loginom attachment group without discarding reverted history (${scenario.names.length} files)`,
     () =>
       Effect.gen(function* () {
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
+        const revert = yield* SessionRevert.Service
         const session = yield* sessions.create({})
         const instance = yield* TestInstance
+        const previous = yield* prompt.prompt({
+          sessionID: session.id,
+          agent: "build",
+          model: ref,
+          noReply: true,
+          parts: [{ type: "text", text: "Restore this message" }],
+        })
+        const reverted = yield* revert.revert({ sessionID: session.id, messageID: previous.info.id })
+        expect(reverted.revert?.messageID).toBe(previous.info.id)
+        const history = yield* sessions.messages({ sessionID: session.id })
         for (const local of [false, true]) {
           const files = yield* Effect.forEach(scenario.names, (filename, index) =>
             Effect.gen(function* () {
@@ -3405,10 +3416,26 @@ for (const scenario of [
           const exit = yield* prompt
             .prompt({ sessionID: session.id, agent: "build", model: ref, noReply: true, parts: files })
             .pipe(Effect.exit)
-          expect(yield* sessions.messages({ sessionID: session.id })).toHaveLength(0)
           if (Exit.isSuccess(exit)) throw new Error("Invalid attachments were accepted")
           expect(String(Cause.squash(exit.cause))).toMatch(scenario.error)
+          expect((yield* sessions.get(session.id)).revert).toEqual(reverted.revert)
+          expect(yield* sessions.messages({ sessionID: session.id })).toEqual(history)
         }
+        expect((yield* revert.unrevert({ sessionID: session.id })).revert).toBeUndefined()
+        expect(yield* sessions.messages({ sessionID: session.id })).toEqual(history)
+
+        yield* revert.revert({ sessionID: session.id, messageID: previous.info.id })
+        const replacement = yield* prompt.prompt({
+          sessionID: session.id,
+          agent: "build",
+          model: ref,
+          noReply: true,
+          parts: [{ type: "text", text: "Replace the reverted message" }],
+        })
+        expect((yield* sessions.get(session.id)).revert).toBeUndefined()
+        expect((yield* sessions.messages({ sessionID: session.id })).map((msg) => msg.info.id)).toEqual([
+          replacement.info.id,
+        ])
       }),
     { config: cfg },
     30_000,
@@ -4305,7 +4332,7 @@ it.instance("an active browser recovery gets one persisted reminder before the l
 )
 
 noLLMServer.instance(
-  "native references persist as file URLs, bind the original message and never decode as text",
+  "native references bind only on acceptance and persist as file URLs without decoding as text",
   () =>
     Effect.gen(function* () {
       const instance = yield* TestInstance
@@ -4315,22 +4342,43 @@ noLLMServer.instance(
       const file = path.join(instance.directory, "данные %#.xlsx")
       yield* writeText(file, "MUST_NOT_DECODE_WORKBOOK")
       const reference = yield* Effect.promise(() => createAttachmentReceipt(file))
+      const localFile = {
+        type: "file" as const,
+        mime: reference.mime,
+        filename: reference.filename,
+        url: pathToFileURL(file).href,
+        source: attachmentReceiptSource(reference),
+      }
+      const csv = { type: "file" as const, mime: "text/csv", url: "data:text/csv;base64,YQ==", filename: "data.csv" }
+      const rejectedID = MessageID.ascending()
+      const rejected = yield* prompt
+        .prompt({
+          sessionID: session.id,
+          messageID: rejectedID,
+          agent: "build",
+          noReply: true,
+          parts: [localFile, csv, { ...csv, filename: "DATA.CSV" }],
+        })
+        .pipe(Effect.exit)
+      if (Exit.isSuccess(rejected)) throw new Error("Invalid attachments were accepted")
+      expect(String(Cause.squash(rejected.cause))).toMatch(/same filename.*data\.csv/i)
+      expect(yield* sessions.messages({ sessionID: session.id })).toHaveLength(0)
+      const rejectedBinding = yield* Effect.tryPromise({
+        try: () => verifyAttachmentReceipt(reference.receipt, file, { session: session.id, message: rejectedID }),
+        catch: (error) => error,
+      }).pipe(Effect.exit)
+      if (Exit.isSuccess(rejectedBinding)) throw new Error("The rejected message consumed the receipt")
+      expect(String(Cause.squash(rejectedBinding.cause))).toContain("LOGINOM_INPUT_INVALID")
+
       const message = yield* prompt.prompt({
         sessionID: session.id,
+        messageID: MessageID.ascending(),
         agent: "build",
         noReply: true,
-        parts: [
-          {
-            type: "file",
-            mime: reference.mime,
-            filename: reference.filename,
-            url: pathToFileURL(file).href,
-            source: attachmentReceiptSource(reference),
-          },
-        ],
+        parts: [localFile, csv],
       })
       const stored = yield* MessageV2.get({ sessionID: session.id, messageID: message.info.id })
-      expect(stored.parts.filter((part) => part.type === "file")).toMatchObject([
+      expect(stored.parts.filter((part) => part.type === "file" && part.url.startsWith("file:"))).toMatchObject([
         {
           url: pathToFileURL(file).href,
           mime: "text/plain",
@@ -4343,7 +4391,7 @@ noLLMServer.instance(
         .join("\n")
       expect(text).toContain("loginom_file_profile")
       expect(text).not.toContain("MUST_NOT_DECODE_WORKBOOK")
-      expect(JSON.stringify(stored.parts)).not.toMatch(/data:|base64/)
+      expect(stored.parts.filter((part) => part.type === "file" && part.url.startsWith("data:"))).toMatchObject([csv])
       yield* Effect.promise(() =>
         verifyAttachmentReceipt(reference.receipt, file, { session: session.id, message: message.info.id }),
       )
