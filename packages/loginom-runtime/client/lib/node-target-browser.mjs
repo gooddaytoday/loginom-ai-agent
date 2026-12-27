@@ -257,8 +257,13 @@ export async function readGraph(page, task) {
               ||[...exact(candidate)].filter(e=>containers[0].contains(e)).length!==1))return false;
             if(!variableRedraw&&[...exact(candidate)].filter(e=>containers[0].contains(e)).length!==1)return false;
             const portBox=e.getBoundingClientRect();
-            return graph.getCellAt(portBox.x-box.x+containers[0].scrollLeft+portBox.width/2,
-              portBox.y-box.y+containers[0].scrollTop+portBox.height/2)===p.FCell;
+            if(graph.getCellAt(portBox.x-box.x+containers[0].scrollLeft+portBox.width/2,
+              portBox.y-box.y+containers[0].scrollTop+portBox.height/2)===p.FCell)return true;
+            // Inside a submodel Loginom draws the graph 3 px away from its own coordinates, so at a small scale the hit misses a
+            // port 6 px wide. Its place beside the body of the node is the same on the page and in the diagram, give or take the rounding.
+            const own=graph.view.getState(p.FCell),owner=graph.view.getState(n.FCell),bodyBox=owner?.shape?.node?.getBoundingClientRect();
+            return !!bodyBox&&[['x','width'],['y','height']].every(([at,size])=>{
+              const centre=b=>b[at]+b[size]/2;return Math.abs(centre(portBox)-centre(bodyBox)-centre(own)+centre(owner))<=2;});
           });
           if(rendered.length===1){
             renderedPort=rendered[0];ptid=renderedPort.getAttribute('data-tid');nativeRebound=!!variableRedraw;
@@ -1192,7 +1197,9 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
         &&graph.view.getState(p.FCell)?.shape?.node===element);
       if(ports.length!==1)return null;
       const v=root.getBoundingClientRect();
-      if(graph.getCellAt(current.x-v.x+root.scrollLeft,current.y-v.y+root.scrollTop)!==ports[0].FCell)return null;
+      // The drawing above proves the port. Inside a submodel its centre is 3 px off in the diagram: a link or nothing is there.
+      const hit=graph.getCellAt(current.x-v.x+root.scrollLeft,current.y-v.y+root.scrollTop);
+      if(hit&&hit.edge!==true&&hit!==ports[0].FCell)return null;
       return revealed?null:{reveal:true};
     },{request:task.request,origin:task.origin,build:task.build,deadline:maskDeadline,sourceId:task.effect.parameters?.edge?.source,revealed});
     if(point?.status==='NOT_APPLIED')return point;

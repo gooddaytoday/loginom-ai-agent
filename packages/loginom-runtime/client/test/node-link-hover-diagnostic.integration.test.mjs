@@ -5,7 +5,7 @@ import {samePlacementGraph} from '../lib/node-placement.mjs';
 import {revealNodePlacement,nodePlacementViewport,nodePlacementPoint} from '../lib/node-placement.mjs';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
-for(const fault of ['none','clipped','foreign_panel','dialog','mask','menu','modal','unbound_panel','duplicate_source','native_cell','changed_graph','expired','cancelled'])test('console resize handle link source: '+fault,{
+for(const fault of ['none','clipped','small_link','small_nothing','foreign_panel','dialog','mask','menu','modal','unbound_panel','duplicate_source','native_cell','changed_graph','expired','cancelled'])test('console resize handle link source: '+fault,{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:15000,
 },async()=>{
  const {chromium}=await import('playwright-core');
@@ -22,7 +22,7 @@ for(const fault of ['none','clipped','foreign_panel','dialog','mask','menu','mod
    const root=document.querySelector('#graph'),port=document.querySelector('#port'),panel=document.querySelector('#console');
    const node={FGuid:'source',FCell:{},FPorts:[]},cell={parent:node.FCell};
    node.FPorts=[{FCollection:[{parent:node,FGuid:'output',data:{},FType:1,FSubType:1,FCell:cell}]}];
-   const graph={container:root,view:{scale:1,translate:{x:0,y:0},getState:()=>({shape:{node:port}})},getCellAt:()=>fault==='native_cell'?{}:cell};
+   const graph={container:root,view:{scale:1,translate:{x:0,y:0},getState:()=>({shape:{node:port}})},getCellAt:()=>fault==='native_cell'?{}:fault==='small_link'?{edge:true}:fault==='small_nothing'?null:cell};
    globalThis.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:{FDiagram:{FmxGraph:graph,FNodes:{FCollection:[node]}}}}})}}}}}}};
    globalThis.Ext={getCmp:()=>({el:{dom:fault==='unbound_panel'?document.body:panel},modal:fault==='modal'})};
    if(fault==='clipped'){port.style.top='501px';document.querySelector('#handle').style.top='-6px';document.querySelector('#handle').style.height='40px';}
@@ -40,7 +40,7 @@ for(const fault of ['none','clipped','foreign_panel','dialog','mask','menu','mod
   if(fault==='cancelled')page[Symbol.for('loginom-dock.node-target-cancel')]=new Set(['connect']);
   const read=async()=>++reads>1&&fault==='changed_graph'?{...graph,dom_epoch:4}:graph;
   const run=()=>prepareLinkHover(page,task,read,samePlacementGraph,revealNodePlacement,nodePlacementViewport,nodePlacementPoint);
-  if(['none','clipped'].includes(fault)){
+  if(['none','clipped','small_link','small_nothing'].includes(fault)){
    await run();assert.equal(moves,1);
    assert.equal(await page.locator('#graph').evaluate(e=>e.scrollTop>0),true);
    assert.equal(await page.locator('#port').evaluate((e,[x,y])=>{const hit=document.elementFromPoint(x,y);return hit===e||e.contains(hit);},hover),true);
