@@ -97,15 +97,16 @@ def decompress_deflated(raw, item, total_expanded):
             take = min(READ_CHUNK - len(data), raw_len - pos)
             data = bytes(data) + bytes(raw[pos:pos + take])
             pos += take
-        if not data:
-            break
         remaining = min(
             MAX_MEMBER - member_bytes,
             MAX_TOTAL - total_expanded - member_bytes,
             ratio_limit - member_bytes,
             item.file_size - member_bytes,
         )
-        append_out(decompressor.decompress(data, min(READ_CHUNK, remaining + 1)))
+        out = decompressor.decompress(data, min(READ_CHUNK, remaining + 1))
+        append_out(out)
+        if not data and not out and not decompressor.eof and not decompressor.unconsumed_tail:
+            break
     require(decompressor.eof, 'Truncated ZIP DEFLATE stream')
     require(not decompressor.unconsumed_tail, 'Unconsumed ZIP DEFLATE data')
     require(pos == raw_len and not decompressor.unused_data, 'Trailing bytes after ZIP DEFLATE stream')

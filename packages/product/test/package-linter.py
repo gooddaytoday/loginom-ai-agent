@@ -141,6 +141,16 @@ class PackageLinterTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Trailing bytes after ZIP DEFLATE stream"):
                 package_linter.inspect(source)
 
+    def test_accepts_valid_deflate_stream_requiring_empty_input_drain(self):
+        xml = b"<Unit><WorkFlow/></Unit>" + b" " * 65514
+        compressor = zlib.compressobj(1, zlib.DEFLATED, -zlib.MAX_WBITS)
+        compressed = compressor.compress(xml) + compressor.flush()
+        with TemporaryDirectory() as directory:
+            source = Path(directory).resolve() / "drain-deflate.lgp"
+            self.write_raw_deflated_zip(source, "Unit_0/Unit.xml", compressed, len(xml), zlib.crc32(xml) & 0xffffffff)
+            evidence = package_linter.inspect(source)
+            self.assertEqual(len(evidence["modules"]), 1)
+
     def test_read_zip_member_enforces_streaming_member_total_and_ratio_limits(self):
         def deflate(data):
             compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)

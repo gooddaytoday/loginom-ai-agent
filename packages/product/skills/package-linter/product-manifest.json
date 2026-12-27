@@ -29,8 +29,8 @@
     },
     {
       "path": "scripts/package_linter.py",
-      "size": 62012,
-      "sha256": "6c1a441219cbab86ca780ff58fed2105bf74f0df71bdbdcec629a08e5a354511"
+      "size": 62105,
+      "sha256": "f817ddefb59f8b155f41d85fee2688eac646d5b2641bf2b6f13cae63fc9e5a36"
     },
     {
       "path": "scripts/scoring.py",
