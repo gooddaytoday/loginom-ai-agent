@@ -2274,7 +2274,8 @@ async function checkNodeSelector(transition, options = {}) {
           if (table && direction === 'DESC') visibleRows.reverse();
           return fixture.makeStore(records, {
             visibleRows, filtered: visibleRows.length !== records.length, loaded: !table,
-            totalCount: transition === 'incomplete store' ? records.length + 1 : table ? 0 : visibleRows.length,
+            totalCount: transition === 'incomplete store' || !table && options.treeProjection ?
+              records.length + 1 : table ? 0 : visibleRows.length,
           });
         };
         const rows = new Map();
@@ -2435,6 +2436,22 @@ test('table picker scrolls to the exact GUID with sort, search and named-only, t
     },
   }));
 
+test('table picker verifies the checked GUID in a tree whose row count differs from the flat collection', () =>
+  checkNodeSelector('checkmark', {
+    treeProjection: true,
+    parameters: {node_selector_mode: 'table', verify_mode_switch: true},
+    check({result, picks, applied}) {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(result.output.node_selector.mode, 'table');
+      assert.equal(result.output.node_selector.complete, true);
+      assert.equal(result.output.node_selector.checked_guid, otherGuid);
+      assert.equal(result.output.node_selector.preserved_after_switch, true);
+      assert.equal(result.output.affected[0].node_guid, otherGuid);
+      assert.equal(picks, 1);
+      assert.equal(applied, 1);
+    },
+  }));
+
 for (const node_filter of [null, '']) {
   test('cancel_add clears the node filter through its trigger: ' + JSON.stringify(node_filter), () =>
     checkNodeSelector('clear filter', {
@@ -2469,6 +2486,7 @@ for (const [problem, message] of [
   ['incomplete store', /node picker list is incomplete/], ['lost selection', /GUID was lost/],
 ]) {
   test('table picker refuses ' + problem + ' without applying', () => checkNodeSelector(problem, {
+    treeProjection: problem === 'lost selection',
     parameters: {node_selector_mode: 'table', verify_mode_switch: true},
     check({result, picks, applied}) {
       assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
@@ -2478,6 +2496,17 @@ for (const [problem, message] of [
     },
   }));
 }
+
+test('an incomplete tree in the requested selection mode is still refused', () =>
+  checkNodeSelector('checkmark', {
+    treeProjection: true,
+    check({result, picks, applied}) {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+      assert.match(result.error.message, /node picker list is incomplete/);
+      assert.equal(picks, 0);
+      assert.equal(applied, 0);
+    },
+  }));
 
 test('cancel_edit preserves the saved node key after verifying a different checked GUID across modes', () =>
   checkNodeSelector('checkmark', {

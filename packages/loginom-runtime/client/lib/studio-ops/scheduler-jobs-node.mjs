@@ -62,7 +62,10 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
   const store = grid?.getStore?.();
   // Studio adds the flat records before showing this card. Store.add() leaves isLoaded() false.
   const flatTable = table && store?.getModel?.()?.$className === 'bg.app.scheduler.ModelItemFlatNodeModel';
-  if (!view || !store || store.isLoading?.() === true || !flatTable && store.isLoaded?.() === false) return null;
+  const checkingTreeMark = !table && node_selector_mode === 'table' && task.parameters.verify_mode_switch === true &&
+    (stage === 'switched' || stage === 'apply');
+  if (!view || !store || store.isLoading?.() === true ||
+      !flatTable && !checkingTreeMark && store.isLoaded?.() === false) return null;
 
   const column = key => {
     const name = 'col' + (table ? '' : 'Tree') + key;
@@ -124,6 +127,22 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
     return true;
   }
 
+  const readField = (record, field) => record.get?.(field) ?? record.data?.[field];
+  const isNodeCell = (el, key) =>
+    new RegExp(';col' + (table ? '' : 'Tree') + key + '(?:_|$)').test(el.getAttribute('data-tid'));
+  if (checkingTreeMark) {
+    // The complete table already proved uniqueness. The tree only has to confirm that exact mark.
+    const markedCell = one(all('[data-tid]', gridElement).filter(el =>
+      isNodeCell(el, 'Guid') && guid(ui.text(el)) === guid(node_guid)), 'rendered scheduler GUID');
+    const row = markedCell?.closest('.x-grid-item');
+    const record = row ? view.getRecord(row) : store.getRoot?.()?.findChildBy?.(
+      item => guid(readField(item, guidField)) === guid(node_guid), null, true);
+    if (!record) return null;
+    need(guid(readField(record, guidField)) === guid(node_guid), 'The scheduler tree row GUID changed');
+    need((readField(record, nameField) ?? '') === node_name, 'The node name does not match the requested GUID');
+    return nodeAction(record);
+  }
+
   const collection = store.getData?.();
   const visibleRows = collection?.items;
   const source = collection?.getSource?.()?.items;
@@ -162,7 +181,6 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
     };
     need(visit(store.getRoot()) && pool.size <= maxItems, 'The scheduler node tree is incomplete');
   }
-  const readField = (record, field) => record.get?.(field) ?? record.data?.[field];
   const hasGuid = record => {
     const value = guid(readField(record, guidField));
     return value !== '' && value !== '00000000-0000-0000-0000-000000000000';
@@ -189,42 +207,44 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
   need((readField(record, nameField) ?? '') === node_name, 'The node name does not match the requested GUID');
   need(!node_name || records.filter(record => readField(record, nameField) === node_name).length === 1,
     'The requested node name is ambiguous');
-  const row = view.getNode?.(record);
-  if (!visible(row)) {
-    if (!table || visibleRows.includes(record)) grid.ensureVisible?.(record, {select: false, focus: false});
-    return null;
-  }
-  need(gridElement.contains(row) && view.getRecord(row) === record, 'The scheduler node cell has no verified record');
-  const cell = key => one(all('[data-tid]', row).filter(el =>
-    new RegExp(';col' + (table ? '' : 'Tree') + key + '(?:_|$)').test(el.getAttribute('data-tid'))),
-    'scheduler node ' + key + ' cell');
-  const match = cell('Guid');
-  need(guid(ui.text(match)) === guid(node_guid) && ui.text(cell('Name')) === node_name,
-    'The rendered scheduler node does not match its record');
-  const icon = one(all('img.x-action-col-icon[role="button"]', match), 'scheduler node checkmark');
-  need(icon, 'The node selection checkmark is unavailable');
-  if (stage === 'select') {
-    if (!icon.classList.contains('bg-node-checked')) {
-      need(icon.classList.contains('bg-node-unchecked'), 'The node selection state cannot be verified');
-      if (!hitPoint(icon)) {
-        icon.scrollIntoView({block: 'nearest', inline: 'nearest'});
-        return null;
-      }
-      icon.click();
+  return nodeAction(record, snapshot);
+
+  function nodeAction(record, snapshot) {
+    const row = view.getNode?.(record);
+    if (!visible(row)) {
+      grid.ensureVisible?.(record, {select: false, focus: false});
+      return null;
     }
+    need(gridElement.contains(row) && view.getRecord(row) === record, 'The scheduler node cell has no verified record');
+    const cell = key => one(all('[data-tid]', row).filter(el => isNodeCell(el, key)), 'scheduler node ' + key + ' cell');
+    const match = cell('Guid');
+    need(guid(ui.text(match)) === guid(node_guid) && ui.text(cell('Name')) === node_name,
+      'The rendered scheduler node does not match its record');
+    const icon = one(all('img.x-action-col-icon[role="button"]', match), 'scheduler node checkmark');
+    need(icon, 'The node selection checkmark is unavailable');
+    if (stage === 'select') {
+      if (!icon.classList.contains('bg-node-checked')) {
+        need(icon.classList.contains('bg-node-unchecked'), 'The node selection state cannot be verified');
+        if (!hitPoint(icon)) {
+          icon.scrollIntoView({block: 'nearest', inline: 'nearest'});
+          return null;
+        }
+        icon.click();
+      }
+      return true;
+    }
+    need(['checked', 'switched', 'apply'].includes(stage), 'Unknown scheduler node selector stage');
+    if (stage === 'switched')
+      need(mode !== node_selector_mode && icon.classList.contains('bg-node-checked'),
+        'The checked node GUID was lost when switching picker modes');
+    if (icon.classList.contains('bg-node-unchecked')) return null;
+    need(icon.classList.contains('bg-node-checked'), 'The selected node changed');
+    const apply = ui.inside(selector, tid + ';btnApply');
+    const component = native(apply);
+    if (!apply || apply.disabled || component?.isDisabled?.() === true || component?.disabled === true ||
+        apply.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')) return null;
+    if (stage !== 'apply') return snapshot ?? true;
+    click(ui.control(selector, tid + ';btnApply'));
     return true;
   }
-  need(['checked', 'switched', 'apply'].includes(stage), 'Unknown scheduler node selector stage');
-  if (stage === 'switched')
-    need(mode !== node_selector_mode && icon.classList.contains('bg-node-checked'),
-      'The checked node GUID was lost when switching picker modes');
-  if (icon.classList.contains('bg-node-unchecked')) return null;
-  need(icon.classList.contains('bg-node-checked'), 'The selected node changed');
-  const apply = ui.inside(selector, tid + ';btnApply');
-  const component = native(apply);
-  if (!apply || apply.disabled || component?.isDisabled?.() === true || component?.disabled === true ||
-      apply.closest('.x-item-disabled,.x-btn-disabled,[aria-disabled="true"]')) return null;
-  if (stage !== 'apply') return snapshot;
-  click(ui.control(selector, tid + ';btnApply'));
-  return true;
 }
