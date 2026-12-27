@@ -32,7 +32,7 @@ class ExternalClient {
     else if(code.includes('function readSavedPackageState')){
       // The read after a counter reset is lost; the recovery reread succeeds.
       if(f.stateReads++===0)throw Error('Read response lost');
-      value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
+      value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:f.saved.output.package_ref.path,
         modified:f.modified,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
     } else throw Error('Unexpected browser code');
     return {content:[{type:'text',text:JSON.stringify(value)}]};
@@ -137,6 +137,47 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
       f.modified=true;
       const staleRecovery=await client.callTool({name:'dock_browser_recovery',arguments:{action:'start',operation_id:'inspected-save'}});
       assert.equal(staleRecovery.isError,true,JSON.stringify(staleRecovery));
+
+      const save=async(operation_id,action_key,parameters)=>{
+        const reply=await client.callTool({name:'dock_action_run',arguments:{operation_id,action_key,parameters}});
+        const state=reply.content.map(c=>{try{return JSON.parse(c.text);}catch{return {};}})
+          .find(v=>v.kind==='dock_saved_package_state');
+        assert.equal(state?.save_operation_id,operation_id,JSON.stringify(reply));
+        return state;
+      };
+      for (const {id,action,parameters,readFails} of [
+        {id:'checkpoint',action:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},readFails:false},
+        {id:'unreadable',action:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},readFails:true},
+        {id:'save-as',action:'package.save_as',parameters:{path:'/test-2/packages/copy.lgp'},readFails:false},
+      ]) {
+        const olderId=id+'-save-a';
+        const newerId=id+'-save-b';
+        f.stateReads=0;
+        const older=await save(olderId,'package.save_checkpoint',{path,conflict_policy:'replace'});
+        assert.equal(older.state,'unavailable');
+        assert.deepEqual(older.next_step.arguments,{action:'start',operation_id:olderId});
+
+        f.stateReads=readFails?0:1;
+        f.modified=false;
+        const newer=await save(newerId,action,parameters);
+        assert.equal(newer.package_path,parameters.path);
+        assert.equal(newer.modified,readFails?null:false);
+        if(readFails)assert.equal(newer.state,'unavailable');
+
+        f.modified=true;
+        const stale=await client.callTool({name:'dock_browser_recovery',arguments:{action:'start',operation_id:olderId}});
+        assert.equal(stale.isError,true,JSON.stringify(stale));
+        assert.match(stale.content[0].text,/No browser recovery trigger/);
+        if(readFails){
+          const recovery=await client.callTool({name:'dock_browser_recovery',arguments:{action:'start',operation_id:newerId}});
+          assert.equal(recovery.structuredContent?.phase,'browser',JSON.stringify(recovery));
+          assert.equal(recovery.structuredContent.reason,'SAVE_STATE_UNCONFIRMED');
+          const recovered=await client.callTool({name:'dock_browser_recovery',arguments:{action:'finish',operation_id:newerId,
+            actions_performed:['Closed a notification over the scenario']}});
+          assert.equal(recovered.structuredContent?.phase,'dock',JSON.stringify(recovered));
+          assert.equal(recovered.structuredContent.verification.state.modified,true);
+        }
+      }
     }
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
