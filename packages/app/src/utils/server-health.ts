@@ -18,13 +18,73 @@ const defaultTimeoutMs = 30_000
 const defaultRetryCount = 2
 const defaultRetryDelayMs = 100
 const cacheMs = 750
-const healthCache = new Map<
-  string,
-  { at: number; done: boolean; fetch: typeof globalThis.fetch; promise: Promise<ServerHealth> }
->()
+const MAX_CACHE_ENTRIES = 64
 
-function cacheKey(server: ServerConnection.HttpBase) {
-  return `${server.url}\n${server.username ?? ""}\n${server.password ?? ""}`
+type HealthCacheEntry = {
+  url: string
+  at: number
+  done: boolean
+  fetch: typeof globalThis.fetch
+  promise: Promise<ServerHealth>
+  timer?: ReturnType<typeof setTimeout>
+}
+
+const healthCache = new Map<string, HealthCacheEntry>()
+
+const credentialSalt = (() => {
+  const bytes = new Uint32Array(2)
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes)
+    return bytes
+  }
+  bytes[0] = Math.floor(Math.random() * 0xffffffff)
+  bytes[1] = Math.floor(Math.random() * 0xffffffff)
+  return bytes
+})()
+
+function credentialFingerprint(password?: string) {
+  if (!password) return ""
+  const bytes = new TextEncoder().encode(password)
+  let h1 = (0x811c9dc5 ^ credentialSalt[0]) >>> 0
+  let h2 = (0x01000193 ^ credentialSalt[1]) >>> 0
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i]!
+    h1 = Math.imul(h1 ^ byte, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ (byte + i), 0x85ebca6b) >>> 0
+  }
+  return `${bytes.length.toString(36)}:${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`
+}
+
+export function serverCredentialKey(server: Pick<ServerConnection.HttpBase, "username" | "password">) {
+  return `${server.username ?? ""}\0${credentialFingerprint(server.password)}`
+}
+
+export function healthCacheKey(server: ServerConnection.HttpBase) {
+  return `${server.url}\0${serverCredentialKey(server)}`
+}
+
+function deleteCacheEntry(key: string) {
+  const entry = healthCache.get(key)
+  if (!entry) return
+  if (entry.timer !== undefined) clearTimeout(entry.timer)
+  healthCache.delete(key)
+}
+
+function pruneHealthCache(now: number, ttl: number, maxEntries: number) {
+  for (const [key, entry] of healthCache) {
+    if (entry.done && now - entry.at >= ttl) deleteCacheEntry(key)
+  }
+  while (healthCache.size >= maxEntries) {
+    const oldest = healthCache.keys().next().value as string | undefined
+    if (!oldest) return
+    deleteCacheEntry(oldest)
+  }
+}
+
+export function invalidateServerHealthCache(url?: string) {
+  for (const [key, entry] of healthCache) {
+    if (url === undefined || entry.url === url) deleteCacheEntry(key)
+  }
 }
 
 function timeoutSignal(timeoutMs: number) {
@@ -114,24 +174,48 @@ export async function checkServerHealth(
 
 const pollMs = 10_000
 
-export function useCheckServerHealth() {
-  const platform = usePlatform()
-  const fetcher = platform.fetch ?? globalThis.fetch
+export function createServerHealthChecker(
+  fetcher: typeof globalThis.fetch,
+  opts?: {
+    cacheMs?: number
+    maxEntries?: number
+    now?: () => number
+    check?: typeof checkServerHealth
+  },
+) {
+  const ttl = opts?.cacheMs ?? cacheMs
+  const maxEntries = opts?.maxEntries ?? MAX_CACHE_ENTRIES
+  const now = opts?.now ?? Date.now
+  const check = opts?.check ?? checkServerHealth
 
   return (http: ServerConnection.HttpBase) => {
-    const key = cacheKey(http)
+    const key = healthCacheKey(http)
+    const timestamp = now()
     const hit = healthCache.get(key)
-    const now = Date.now()
-    if (hit && hit.fetch === fetcher && (!hit.done || now - hit.at < cacheMs)) return hit.promise
-    const promise = checkServerHealth(http, fetcher).finally(() => {
+    if (hit && hit.fetch === fetcher && (!hit.done || timestamp - hit.at < ttl)) return hit.promise
+    if (hit) deleteCacheEntry(key)
+    pruneHealthCache(timestamp, ttl, maxEntries)
+    const promise = check(http, fetcher).finally(() => {
       const next = healthCache.get(key)
       if (!next || next.promise !== promise) return
       next.done = true
-      next.at = Date.now()
+      next.at = now()
+      const timer = setTimeout(() => {
+        if (healthCache.get(key)?.promise === promise) deleteCacheEntry(key)
+      }, ttl)
+      if (typeof timer === "object" && timer !== null && "unref" in timer && typeof timer.unref === "function") {
+        timer.unref()
+      }
+      next.timer = timer
     })
-    healthCache.set(key, { at: now, done: false, fetch: fetcher, promise })
+    healthCache.set(key, { url: http.url, at: timestamp, done: false, fetch: fetcher, promise })
     return promise
   }
+}
+
+export function useCheckServerHealth() {
+  const platform = usePlatform()
+  return createServerHealthChecker(platform.fetch ?? globalThis.fetch)
 }
 
 export const useServerHealth = (servers: Accessor<ServerConnection.Any[]>, enabled: Accessor<boolean>) => {

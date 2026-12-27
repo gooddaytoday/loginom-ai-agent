@@ -3,10 +3,13 @@ import { createRoot, createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
 import {
   createServerProjects,
+  isLocalHost,
   migrateCanonicalLocalServerState,
   nextServerAfterRemoval,
   resolveServerList,
   ServerConnection,
+  stripPersistedServerPasswords,
+  stripServerPassword,
 } from "./server"
 import { ServerScope } from "@/utils/server-scope"
 
@@ -38,26 +41,176 @@ describe("resolveServerList", () => {
     expect(ServerConnection.key(list[0]!) as string).toBe("https://server.example.test")
   })
 
-  test("keeps persisted credentials when startup has no auth_token", () => {
+  test("strips persisted passwords when startup has no auth_token", () => {
     const list = resolveServerList({
       stored: [
         {
           url: "https://server.example.test",
           username: "opencode",
-          password: "saved",
+          password: "synthetic-saved-password",
+        },
+        {
+          type: "http",
+          displayName: "Remote B",
+          authToken: true,
+          http: {
+            url: "https://server-b.example.test",
+            username: "admin",
+            password: "synthetic-password-B",
+          },
         },
       ],
       props: [{ type: "http", http: { url: "https://server.example.test" } }],
     })
 
-    expect(list).toHaveLength(1)
+    expect(list).toHaveLength(2)
     expect(list[0]?.type).toBe("http")
     expect(list[0]?.http).toEqual({
       url: "https://server.example.test",
       username: "opencode",
-      password: "saved",
     })
+    expect("password" in list[0]!.http).toBe(false)
     expect(list[0]?.type === "http" ? list[0].authToken : true).toBeUndefined()
+
+    expect(list[1]).toEqual({
+      type: "http",
+      displayName: "Remote B",
+      http: {
+        url: "https://server-b.example.test",
+        username: "admin",
+      },
+    })
+    expect("password" in list[1]!.http).toBe(false)
+  })
+
+  test("preserves startup props credentials even when stored entry has conflicting credentials", () => {
+    const list = resolveServerList({
+      stored: [
+        {
+          type: "http",
+          displayName: "Primary",
+          http: {
+            url: "https://server.example.test",
+            username: "stale-user",
+            password: "synthetic-stale-password",
+          },
+        },
+      ],
+      props: [
+        {
+          type: "http",
+          authToken: true,
+          http: {
+            url: "https://server.example.test",
+            username: "startup-user",
+            password: "synthetic-startup-password",
+          },
+        },
+      ],
+    })
+
+    expect(list).toHaveLength(1)
+    expect(list[0]).toEqual({
+      type: "http",
+      displayName: "Primary",
+      authToken: true,
+      http: {
+        url: "https://server.example.test",
+        username: "startup-user",
+        password: "synthetic-startup-password",
+      },
+    })
+  })
+
+  test("merges in-memory sessionPasswords onto matching URLs without reading stored passwords", () => {
+    const list = resolveServerList({
+      stored: [
+        {
+          url: "https://server.example.test",
+          username: "admin",
+          password: "synthetic-disk-password",
+        },
+      ],
+      sessionPasswords: {
+        "https://server.example.test": "synthetic-session-password",
+      },
+    })
+
+    expect(list).toHaveLength(1)
+    expect(list[0]?.http).toEqual({
+      url: "https://server.example.test",
+      username: "admin",
+      password: "synthetic-session-password",
+    })
+  })
+})
+
+describe("stripServerPassword and stripPersistedServerPasswords", () => {
+  test("removes password and authToken while retaining display metadata", () => {
+    const stripped = stripServerPassword({
+      type: "http",
+      displayName: "Team Server",
+      label: "remote",
+      authToken: true,
+      http: {
+        url: "https://server.example.test",
+        username: "admin",
+        password: "synthetic-password-A",
+      },
+    })
+
+    expect(stripped).toEqual({
+      type: "http",
+      displayName: "Team Server",
+      label: "remote",
+      http: {
+        url: "https://server.example.test",
+        username: "admin",
+      },
+    })
+    expect("password" in stripped.http).toBe(false)
+    expect("authToken" in stripped).toBe(false)
+  })
+
+  test("strips plaintext passwords from legacy persisted server lists and leaves clean state untouched", () => {
+    const clean = {
+      list: ["https://a.test", { url: "https://b.test", username: "admin" }],
+      projects: {},
+      lastProject: {},
+      recentlyClosed: {},
+    }
+    expect(stripPersistedServerPasswords(clean)).toBe(clean)
+
+    const dirty = {
+      list: [
+        "https://a.test",
+        { url: "https://b.test", username: "admin", password: "synthetic-password-B" },
+        {
+          type: "http",
+          displayName: "Server C",
+          authToken: true,
+          http: { url: "https://c.test", username: "ops", password: "synthetic-password-C" },
+        },
+      ],
+      projects: { "https://b.test": [{ worktree: "/proj", expanded: true }] },
+      lastProject: {},
+      recentlyClosed: {},
+    }
+
+    expect(stripPersistedServerPasswords(dirty)).toEqual({
+      list: [
+        "https://a.test",
+        { url: "https://b.test", username: "admin" },
+        {
+          type: "http",
+          displayName: "Server C",
+          http: { url: "https://c.test", username: "ops" },
+        },
+      ],
+      projects: { "https://b.test": [{ worktree: "/proj", expanded: true }] },
+      lastProject: {},
+      recentlyClosed: {},
+    })
   })
 })
 
@@ -75,6 +228,33 @@ test("treats WSL sidecars as remote server connections", () => {
   )
   expect(ServerConnection.local({ type: "http", http: { url: "http://localhost:4096" } })).toBe(true)
   expect(ServerConnection.local({ type: "http", http: { url: "https://server.example.test" } })).toBe(false)
+})
+
+describe("isLocalHost", () => {
+  test("rejects userinfo spoofing, lookalike hosts, non-http schemes, and invalid URLs", () => {
+    expect(isLocalHost("http://localhost:x@remote.example:4096")).toBe(false)
+    expect(isLocalHost("https://127.0.0.1:secret@remote.example")).toBe(false)
+    expect(isLocalHost("http://user:pass@localhost:4096")).toBe(false)
+    expect(isLocalHost("http://localhost.evil.test:4096")).toBe(false)
+    expect(isLocalHost("ftp://localhost:4096")).toBe(false)
+    expect(isLocalHost("ws://localhost:4096")).toBe(false)
+    expect(isLocalHost("localhost:4096")).toBe(false)
+    expect(isLocalHost("")).toBe(false)
+    expect(isLocalHost("not-a-url")).toBe(false)
+    expect(ServerConnection.local({ type: "http", http: { url: "http://localhost:x@remote.example:4096" } })).toBe(false)
+  })
+
+  test("accepts loopback HTTP/HTTPS URLs including IPv6 and paths", () => {
+    expect(isLocalHost("http://[::1]:4096")).toBe(true)
+    expect(isLocalHost("http://[::1]/path")).toBe(true)
+    expect(isLocalHost("https://[::1]:4096")).toBe(true)
+    expect(isLocalHost("http://localhost/path")).toBe(true)
+    expect(isLocalHost("http://LOCALHOST:4096")).toBe(true)
+    expect(isLocalHost("http://127.0.0.1/path")).toBe(true)
+    expect(isLocalHost("https://127.0.0.1:4096")).toBe(true)
+    expect(ServerConnection.local({ type: "http", http: { url: "http://[::1]:4096" } })).toBe(true)
+    expect(ServerConnection.local({ type: "http", http: { url: "http://localhost/path" } })).toBe(true)
+  })
 })
 
 test("active server removal falls back across built-in and persisted servers", () => {

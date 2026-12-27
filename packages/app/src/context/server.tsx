@@ -1,8 +1,9 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { type Accessor, batch, createMemo } from "solid-js"
-import { createStore, type SetStoreFunction, type Store } from "solid-js/store"
+import { createStore, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import { Persist, persisted } from "@/utils/persist"
 import { pathKey } from "@/utils/path-key"
+import { invalidateServerHealthCache } from "@/utils/server-health"
 import { ServerScope } from "@/utils/server-scope"
 
 type StoredProject = { worktree: string; expanded: boolean }
@@ -33,9 +34,12 @@ export function serverName(conn?: ServerConnection.Any, ignoreDisplayName = fals
   return conn.http.url.replace(/^https?:\/\//, "").replace(/\/+$/, "")
 }
 
-function isLocalHost(url: string) {
-  const host = url.replace(/^https?:\/\//, "").split(":")[0]
-  if (host === "localhost" || host === "127.0.0.1") return "local"
+export function isLocalHost(url: string) {
+  if (!URL.canParse(url)) return false
+  const parsed = new URL(url)
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false
+  if (parsed.username || parsed.password) return false
+  return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]"
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -145,16 +149,50 @@ export function createServerProjects<T extends ServerProjectState>(input: {
   }
 }
 
+export function stripServerPassword(conn: ServerConnection.Http): ServerConnection.Http {
+  const http: ServerConnection.HttpBase = { url: conn.http.url }
+  if (conn.http.username) http.username = conn.http.username
+  const next: ServerConnection.Http = { type: "http", http }
+  if (conn.displayName) next.displayName = conn.displayName
+  if (conn.label) next.label = conn.label
+  return next
+}
+
+export function stripPersistedServerPasswords(value: unknown) {
+  if (!isRecord(value) || !Array.isArray(value.list)) return value
+  let changed = false
+  const list = value.list.map((entry) => {
+    if (!isRecord(entry)) return entry
+    if (isRecord(entry.http)) {
+      if (!("password" in entry.http) && !("authToken" in entry)) return entry
+      changed = true
+      const http = { ...entry.http }
+      delete http.password
+      const next: Record<string, unknown> = { ...entry, http }
+      delete next.authToken
+      return next
+    }
+    if (!("password" in entry)) return entry
+    changed = true
+    const next = { ...entry }
+    delete next.password
+    return next
+  })
+  if (!changed) return value
+  return { ...value, list }
+}
+
 export function resolveServerList(input: {
   props?: Array<ServerConnection.Any>
   stored: StoredServer[]
+  sessionPasswords?: Record<string, string | undefined>
 }): Array<ServerConnection.Any> {
   const deduped = new Map<ServerConnection.Key, ServerConnection.Any>(
     input.props?.map((v) => [ServerConnection.key(v), v]) ?? [],
   )
 
   for (const value of input.stored) {
-    const conn: ServerConnection.Http =
+    const raw: ServerConnection.Http =
       typeof value === "string"
         ? {
             type: "http" as const,
@@ -163,16 +201,33 @@ export function resolveServerList(input: {
         : "http" in value
           ? value
           : { type: "http", http: value }
+    const conn = stripServerPassword(raw)
     const key = ServerConnection.key(conn)
 
     const existing = deduped.get(key)
-    if (existing)
+    if (!existing) {
+      deduped.set(key, conn)
+      continue
+    }
+    const authToken =
+      existing.type === "http" && existing.authToken !== undefined ? { authToken: existing.authToken } : {}
+    deduped.set(key, {
+      ...existing,
+      ...conn,
+      ...authToken,
+      http: existing.http.password ? { ...conn.http, ...existing.http } : { ...existing.http, ...conn.http },
+    })
+  }
+
+  if (input.sessionPasswords) {
+    for (const [key, conn] of deduped) {
+      const sessionPassword = input.sessionPasswords[key]
+      if (!sessionPassword) continue
       deduped.set(key, {
-        ...existing,
         ...conn,
-        http: { ...existing.http, ...conn.http },
+        http: { ...conn.http, password: sessionPassword },
       })
-    else deduped.set(key, conn)
+    }
   }
 
   return [...deduped.values()]
@@ -239,7 +294,7 @@ export namespace ServerConnection {
 
   export const builtin = (conn: Any) => conn.type === "sidecar" && conn.variant === "base"
   export const local = (conn?: Any) =>
-    !!conn && (builtin(conn) || (conn.type === "http" && isLocalHost(conn.http.url) === "local"))
+    !!conn && (builtin(conn) || (conn.type === "http" && isLocalHost(conn.http.url)))
 }
 
 export function nextServerAfterRemoval(
@@ -263,7 +318,8 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const [store, setStore, _, ready] = persisted(
       {
         ...Persist.global("server", ["server.v3"]),
-        migrate: (value) => migrateCanonicalLocalServerState(value, props.canonicalLocalServer),
+        migrate: (value) =>
+          stripPersistedServerPasswords(migrateCanonicalLocalServerState(value, props.canonicalLocalServer)),
       },
       createStore({
         list: [] as StoredServer[],
@@ -273,10 +329,13 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       }),
     )
 
+    // Keep user-entered server passwords strictly in memory for the current session.
+    const [sessionPasswords, setSessionPasswords] = createStore<Record<string, string | undefined>>({})
+
     const url = (x: StoredServer) => (typeof x === "string" ? x : "type" in x ? x.http.url : x.url)
 
     const allServers = createMemo((): Array<ServerConnection.Any> => {
-      return resolveServerList({ stored: store.list, props: props.servers })
+      return resolveServerList({ stored: store.list, props: props.servers, sessionPasswords })
     })
 
     const [state, setState] = createStore({
@@ -290,16 +349,20 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     function add(input: ServerConnection.Http) {
       const url_ = normalizeServerUrl(input.http.url)
       if (!url_) return
-      const conn: ServerConnection.Http = { ...input, authToken: undefined, http: { ...input.http, url: url_ } }
+      const liveConn: ServerConnection.Http = { ...input, authToken: undefined, http: { ...input.http, url: url_ } }
+      const persistedConn = stripServerPassword(liveConn)
+      const key = ServerConnection.key(persistedConn)
       return batch(() => {
         const existing = store.list.findIndex((x) => url(x) === url_)
         if (existing !== -1) {
-          setStore("list", existing, conn)
+          setStore("list", existing, reconcile(persistedConn))
         } else {
-          setStore("list", store.list.length, conn)
+          setStore("list", store.list.length, persistedConn)
         }
-        setState("active", ServerConnection.key(conn))
-        return conn
+        setSessionPasswords(key, input.http.password || undefined)
+        invalidateServerHealthCache(url_)
+        setState("active", key)
+        return liveConn
       })
     }
 
@@ -308,6 +371,8 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       const list = store.list.filter((x) => url(x) !== key)
       batch(() => {
         setStore("list", list)
+        setSessionPasswords(key, undefined)
+        invalidateServerHealthCache(key)
         if (state.active === key) setState("active", next)
       })
     }
