@@ -1,5 +1,4 @@
-Подключись к тестовому хранилищу Deductor Warehouse (Firebird) и добавь импорт процесса продаж по измерению Product.
-Выведи элементы Product строго в порядке `Alpha`, `Beta`, `Gamma` и назови колонки `Product`, `AmountSum`, `RowCount`, `AmountMin`, `AmountMax`, `AmountAvg`.
-Посчитай пять агрегаций по сумме продаж: сумма, количество, минимум, максимум и среднее.
-Проверь итоговую таблицу результата.
+Подключись к тестовому хранилищу Deductor Warehouse (Firebird) и добавь один узел импорта процесса Sales по измерению Product.
+Выведи Product и все пять агрегаций факта Amount. Задай колонки в порядке `Product`, `AmountSum`, `RowCount`, `AmountMin`, `AmountMax`, `AmountAvg`. Метки должны совпадать с именами.
+Проверь, что таблица содержит по строке для Alpha, Beta и Gamma. Порядок строк произвольный.
 Сохрани пакет в {{PACKAGE_PATH}}.
