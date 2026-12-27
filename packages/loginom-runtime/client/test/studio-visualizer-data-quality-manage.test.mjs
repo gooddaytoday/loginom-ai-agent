@@ -410,6 +410,36 @@ test('finds a suffixed EmbeddedBrowseView and the export menu item by its label'
   assert.deepEqual(f.exportSteps,['menu:detail','select:html','early:html']);
 });
 
+test('delayed detail export waits for the menu-triggered download without clicking export a second time',async t=>{
+  const f=await fixture(t,{detail:true,ready:true,detailDownloadDelayMs:1000});
+  const result=await success(f,'export',{format:'html',target:'detail'});
+  assert.deepEqual(await readFile(join(f.artifacts,result.export.relative_path)),files.html);
+  assert.deepEqual(f.exportSteps,['menu:detail','select:html','early:html']);
+  assert.equal(f.downloads(),1);
+  assert.equal(f.downloadDeletes(),1);
+  assert.equal(f.waitedSteps.includes('dq_export_trigger'),false);
+});
+
+test('timed-out detail export stays uncertain without clicking export a second time',async t=>{
+  const f=await fixture(t,{detail:true,ready:true,detailDownloadNeverArrives:true});
+  const result=await f.run({action:'export',format:'html',target:'detail'});
+  assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+  assert.equal(result.effect_possible,true);
+  assert.equal(result.error?.code,'DQ_EXPORT_INTERRUPTED');
+  assert.deepEqual(f.exportSteps,['menu:detail','select:html','early:html']);
+  assert.equal(f.downloads(),0);
+  assert.deepEqual(await f.exportFiles(),[]);
+});
+
+test('unconfirmed detail export view refuses before opening the menu or starting a download',async t=>{
+  const f=await fixture(t,{detail:true,ready:true,unconfirmedExportView:true});
+  const result=await f.run({action:'export',format:'html',target:'detail'});
+  assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+  assert.equal(result.error?.code,'DQ_EXPORT_UNAVAILABLE');
+  assert.equal(f.downloads(),0);
+  assert.deepEqual(f.exportSteps,[]);
+});
+
 test('detail export resolves the exact field name in the overview store',async t=>{
   const f=await fixture(t,{numericField:true,overviewStore:'complete'});
   const result=await success(f,'export',{
@@ -1018,6 +1048,11 @@ async function fixture(t,options={}) {
             };
             if (detail) {
               exportSteps.push('early:'+format);
+              if (options.detailDownloadNeverArrives) return;
+              if (options.detailDownloadDelayMs) {
+                setTimeout(deliver, options.detailDownloadDelayMs);
+                return;
+              }
               deliver();
             }
           },
@@ -1035,7 +1070,8 @@ async function fixture(t,options={}) {
       panel=el(qualityRoot,viewTid+';pnlPreview');
       const browseTid=viewTid+';pnlPreview;EmbeddedBrowseView'+(options.suffixedDetail?'-1':'');
       el(panel,browseTid+';grdData');
-      makeExport(panel,browseTid+';btnExport',true);
+      const exportTid=options.unconfirmedExportView?viewTid+';pnlPreview;CustomExport;btnExport':browseTid+';btnExport';
+      makeExport(panel,exportTid,true);
     }
     if (options.detail) showDetail();
     const previewToggle=cmp(el(toolbar,viewTid+';btnShowPreview',()=>{
@@ -1224,11 +1260,17 @@ async function fixture(t,options={}) {
     waitForEvent() {
       return new Promise((resolve,reject)=>{
         resolveDownload=resolve;
-        setImmediate(()=>{
+        const rejectLater=()=>{
           if (resolveDownload!==resolve) return;
           resolveDownload=null;
           reject(Error('Fixture download was not triggered'));
-        });
+        };
+        if (options.detailDownloadDelayMs) return;
+        if (options.detailDownloadNeverArrives) {
+          setTimeout(rejectLater,20);
+          return;
+        }
+        setImmediate(rejectLater);
       });
     },
     mouse:{

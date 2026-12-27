@@ -345,9 +345,15 @@ export async function qualityManageSurface(rt,state,viewsSurface,reportSurface) 
     ??one(all('[data-tid]',preview).filter(el=>ends(el,'btnExport')),'detail export'))):
     (control(toolbar,'btnExport')??one(all('[data-tid]',scope)
       .filter(el=>ends(el,'btnExport') && !preview?.contains(el)),'QualityView export'));
+  const exportView=detailGrid && button && preview?.contains(button)
+    && /(?:^|;)EmbeddedBrowseView(?:-\d+)?;btnExport$/.test(tag(button)??'') ? 'detail'
+    : button && !preview?.contains(button) && (toolbar?.contains(button)
+      || /(?:^|;)QualityView(?:-\d+)?;/.test(tag(button)??'') && ends(button,'btnExport')) ? 'quality'
+    : null;
   const cmp=native(button), menu=cmp?.getMenu?.()??cmp?.menu;
   if (step==='dq_export_button') return clear && {
     enabled:Boolean(cmp && point(button)),
+    view:exportView,
     currentFormat:(cmp?.getText?.()??cmp?.text)?.trim?.().toLowerCase()??null,
   };
   if (step==='dq_export_open') {
@@ -415,10 +421,10 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
     actionKey:task.actionKey,status,output:{package_saved:false,save:0,save_as:0,...output},effectPossible:changed,cleanupComplete:clean,code,phase,
     message:code?code+' (stage='+stage+')':null,
   });
-  const refuse=async code=>{
+  const refuse=async(code,uncertain=false)=>{
     if (launched && !returned) await graph();
-    if (action==='export') changed=false;
-    return settle(changed?'AMBIGUOUS':'NOT_APPLIED',changed?task.uncertain:code);
+    if (action==='export' && !uncertain) changed=false;
+    return settle(changed?'AMBIGUOUS':'NOT_APPLIED',changed && !uncertain?task.uncertain:code);
   };
   const openViews=async scope=>{
     const bound=await wait('bind_graph',scope);
@@ -460,7 +466,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
     }
     if (view) {
       const exported=await download(page,task,ui,true);
-      if (exported.refusal) return await refuse(exported.refusal);
+      if (exported.refusal) return await refuse(exported.refusal,exported.uncertain);
       if (q.return_to_scenario) await graph();
       return settle('SUCCEEDED',null,{document_id,workflow_id,node_id,output_port,action,
         returned_to_scenario:returned,view_guid:view,export:exported},true,'downloaded');
@@ -491,7 +497,7 @@ export async function runQualityManage(page,task,runtime,poll,evaluate,surface,b
     ui.rename=rename;
     if (action==='export') {
       const exported=await download(page,task,ui);
-      if (exported.refusal) return await refuse(exported.refusal);
+      if (exported.refusal) return await refuse(exported.refusal,exported.uncertain);
       details={view_guid:view,export:exported};
     } else if (action.startsWith('report_')) {
       details=await runQualityReport(page,task,ui,view,runReport);

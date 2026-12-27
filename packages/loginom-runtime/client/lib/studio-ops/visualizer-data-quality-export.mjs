@@ -200,7 +200,8 @@ export async function downloadQuality(page,task,ui,alreadyOpen=false) {
     await ui.wait('dq_detail_grid');
   }
   const exportButton=await ui.wait('dq_export_button');
-  if (!exportButton.enabled) return unavailable;
+  const expectedView=target==='detail'?'detail':'quality';
+  if (!exportButton.enabled || exportButton.view!==expectedView) return unavailable;
   const timeout=task.deadline-Date.now()-5000;
   if (timeout<=0) throw Error('Data Quality download deadline exceeded');
   let item;
@@ -208,25 +209,31 @@ export async function downloadQuality(page,task,ui,alreadyOpen=false) {
     await ui.wait('dq_export_open');
     item=await ui.wait('dq_export_format',format);
   }
-  let button=item?null:await ui.wait('dq_export_trigger');
-  const waiting=page.waitForEvent('download',{timeout});
-  waiting.catch(()=>{});
-  ui.markEffect();
+  const button=item?null:await ui.wait('dq_export_trigger');
   let delivery, click;
-  if (item) {
-    await ui.mouse(item);
-    await ui.wait('dq_export_trigger');
-    // EmbeddedBrowseView downloads from its menu. QualityView only switches formats and has a click cooldown.
-    delivery=await Promise.race([
-      waiting.then(value=>({status:'fulfilled',value}),reason=>({status:'rejected',reason})),
-      page.waitForTimeout(700).then(()=>null),
-    ]);
+  if (item && exportButton.view==='detail') {
+    // EmbeddedBrowseView starts the download directly from its format menu item.
+    // Wait only for that download instead of racing and clicking btnExport again.
+    const waiting=page.waitForEvent('download',{timeout});
+    waiting.catch(()=>{});
+    ui.markEffect();
+    [delivery,click]=await Promise.allSettled([waiting,ui.mouse(item)]);
+  } else {
+    if (item) {
+      ui.markEffect();
+      await ui.mouse(item);
+      await ui.wait('dq_export_trigger');
+      await page.waitForTimeout(700);
+    }
+    const trigger=button??await ui.wait('dq_export_trigger');
+    const triggerTimeout=task.deadline-Date.now()-5000;
+    if (triggerTimeout<=0) throw Error('Data Quality download deadline exceeded');
+    const waiting=page.waitForEvent('download',{timeout:triggerTimeout});
+    waiting.catch(()=>{});
+    ui.markEffect();
+    [delivery,click]=await Promise.allSettled([waiting,ui.mouse(trigger)]);
   }
-  if (!delivery) {
-    button??=await ui.wait('dq_export_trigger');
-    [delivery,click]=await Promise.allSettled([waiting,ui.mouse(button)]);
-  }
-  if (delivery.status==='rejected') return {refusal:'DQ_EXPORT_INTERRUPTED'};
+  if (delivery.status==='rejected') return {refusal:'DQ_EXPORT_INTERRUPTED',uncertain:true};
   const download=delivery.value;
   try {
     if (click?.status==='rejected') throw click.reason;

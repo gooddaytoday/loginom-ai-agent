@@ -51,6 +51,148 @@ for (const [label,status,effect_possible,proofOverrides,refusal] of [
  });
 }
 
+test('Studio op with verifyCode and valid binding waits while running, then allows targeted verification on unknown receipt',async()=>{
+ const origin='https://loginom.invalid';
+ const workflowRef={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',
+  navigation_path:[{tid:'path',label:'Scenario'}]};
+ const wrongWorkflowRef={...workflowRef,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2'};
+ const operation_id='update-var-unknown';
+ const op=findStudioOp('dock_package_variable_update');
+ const verified={status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,operation_id,
+  action_key:op.action.action_key,action_revision:op.action.revision,phase:'verified',trace:[],
+  output:{document_id:'doc',name:'Keep',value:8,type:'integer'},error:null};
+ let receiptState='running', mutations=0, verifies=0, observedTab=wrongWorkflowRef;
+ const engine=runtime(new Page(),{
+  studioWorkspace:{loginomUrl:origin+'/app/',metadata:{sessionId:'session',workspaceReady:true,workflowRef,
+   workspacePreparation:{operation_id:'prepare',state:{status:'READY',document_id:'doc',loginom_account:'test',
+    workflow_ref:workflowRef,created_draft:true,package_ref:{path:null,persisted:false,read_only:false},
+    target:{loginom_build:build}}}}},
+  execute:async (code,options)=>{
+   if (code.includes('"receipt_read":true')) {
+    return {status:'SUCCEEDED',action_key:'operation.inspect',action_revision:'1',operation_id,
+     phase:'observed',effect_possible:false,output:{state:receiptState},error:null,trace:[]};
+   }
+   if (code.includes('function workspaceUiCapability(')) return {
+    status:'SUCCEEDED',trace:[],output:{origin,loginom_build:build,authenticated:true,workflow_ref:observedTab,ui:{elements:[]}},
+   };
+   if (options.studioConnection==='observe') { verifies++; return verified; }
+   mutations++;
+   throw Error('unhandled browser error');
+  },
+ });
+ const initial=await engine.runStudioOp(op,{operation_id,document_id:'doc',name:'Keep',value:8});
+ assert.equal(initial.status,'AMBIGUOUS');
+ assert.equal(mutations,1);
+
+ const whileRunning=await engine.inspect({operationId:operation_id});
+ assert.equal(whileRunning.output.effect_state,'unknown');
+ assert.equal(whileRunning.output.outcome.error.code,'OPERATION_STILL_PENDING');
+ assert.equal(whileRunning.output.next_steps[0]?.tool,'dock_operation_inspect');
+
+ receiptState='unknown';
+ const onUnknown=await engine.inspect({operationId:operation_id});
+ assert.equal(onUnknown.output.state,'pending');
+ assert.equal(onUnknown.output.effect_state,'unknown');
+ assert.equal(onUnknown.output.cleanup_confirmed,false);
+ assert.equal(onUnknown.output.outcome.status,'AMBIGUOUS');
+ assert.equal(onUnknown.output.outcome.error.code,'BROWSER_OPERATION_UNKNOWN');
+ assert.deepEqual(onUnknown.output.recovery_options,['accept_observed_state']);
+ assert.deepEqual(onUnknown.output.next_steps.map(s=>s.tool),['dock_workspace_observe','dock_operation_recover']);
+
+ await assert.rejects(engine.recover(operation_id,{strategy:'accept_observed_state',recoveryOperationId:'rec-missing'}));
+ const wrongObs=await engine.observe();
+ await assert.rejects(engine.recover(operation_id,{strategy:'accept_observed_state',
+  observationId:wrongObs.output.observation_id,recoveryOperationId:'rec-wrong'}));
+ assert.equal(verifies,0);
+
+ observedTab=workflowRef;
+ const goodObs=await engine.observe();
+ const recovered=await engine.recover(operation_id,{strategy:'accept_observed_state',
+  observationId:goodObs.output.observation_id,recoveryOperationId:'rec-ok'});
+ assert.equal(recovered.status,'SUCCEEDED');
+ assert.equal(mutations,1);
+ assert.equal(verifies,1);
+ assert.equal(engine.hasUnsettledWork(),false);
+});
+
+for (const [label,receiptState,workflowRef] of [
+ ['identity_mismatch receipt','identity_mismatch',{workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]}],
+ ['missing workflow binding','unknown',{workflow_id:'wf'}],
+]) {
+ test('Studio op with verifyCode refuses targeted verification without provable binding: '+label,async()=>{
+  const origin='https://loginom.invalid';
+  const operation_id='update-var-unbound';
+  const op=findStudioOp('dock_package_variable_update');
+  const engine=runtime(new Page(),{
+   studioWorkspace:{loginomUrl:origin+'/app/',metadata:{sessionId:'session',workspaceReady:true,workflowRef,
+    workspacePreparation:{operation_id:'prepare',state:{status:'READY',document_id:'doc',loginom_account:'test',
+     workflow_ref:workflowRef,created_draft:true,package_ref:{path:null,persisted:false,read_only:false},
+     target:{loginom_build:build}}}}},
+   execute:async code=>{
+    if (code.includes('"receipt_read":true')) {
+     return {status:'SUCCEEDED',action_key:'operation.inspect',action_revision:'1',operation_id,
+      phase:'observed',effect_possible:false,output:{state:receiptState},error:null,trace:[]};
+    }
+    throw Error('unhandled browser error');
+   },
+  });
+  await engine.runStudioOp(op,{operation_id,document_id:'doc',name:'Keep',value:8});
+  const inspected=await engine.inspect({operationId:operation_id});
+  assert.equal(inspected.output.effect_state,'unknown');
+  assert.equal(inspected.output.outcome.status,'AMBIGUOUS');
+  assert.equal(inspected.output.outcome.error.code,'BROWSER_OPERATION_UNKNOWN');
+  assert.deepEqual(inspected.output.recovery_options,[]);
+  assert.deepEqual(inspected.output.next_steps,[]);
+  await assert.rejects(engine.recover(operation_id,{
+   strategy:'accept_observed_state',recoveryOperationId:'rec-unbound',observationId:'obs-1',
+  }));
+ });
+}
+
+test('non-Studio action waits while running, stops inspect loop on unknown receipt, and blocks replay',async()=>{
+ const page=new Page();
+ const operationId='node-add-unknown';
+ let receiptState='running', reconcileCalls=0, applyCalls=0;
+ const engine=runtime(page,{
+  execute:async code=>{
+   if (code.includes('"receipt_read":true')) {
+    return {status:'SUCCEEDED',action_key:'operation.inspect',action_revision:'1',operation_id:operationId,
+     phase:'observed',effect_possible:false,output:{state:receiptState},error:null,trace:[]};
+   }
+   if (code.includes('"mode":"reconcile"')) { reconcileCalls++; throw Error('unexpected reconcile'); }
+   if (code.includes('"mode":"apply"')) { applyCalls++; throw Error('transport dropped after dispatch'); }
+   return page.execute(code);
+  },
+ });
+ const initial=await engine.run('node.add',nodeParameters,{operationId});
+ assert.equal(initial.status,'AMBIGUOUS');
+
+ const whileRunning=await engine.inspect({operationId});
+ assert.equal(whileRunning.output.outcome.error.code,'OPERATION_STILL_PENDING');
+ assert.ok(whileRunning.output.next_steps.some(s=>s.tool==='dock_operation_inspect'));
+
+ receiptState='unknown';
+ for (let attempt=0; attempt<2; attempt++) {
+  const onUnknown=await engine.inspect({operationId});
+  assert.equal(onUnknown.output.state,'pending');
+  assert.equal(onUnknown.output.effect_state,'unknown');
+  assert.equal(onUnknown.output.cleanup_confirmed,false);
+  assert.equal(onUnknown.output.outcome.status,'AMBIGUOUS');
+  assert.equal(onUnknown.output.outcome.error.code,'BROWSER_OPERATION_UNKNOWN');
+  assert.deepEqual(onUnknown.output.recovery_options,[]);
+  assert.equal(onUnknown.output.next_steps.some(s=>s.tool==='dock_operation_inspect'),false);
+ }
+ assert.equal(reconcileCalls,0);
+ await assert.rejects(engine.recover(operationId,{
+  strategy:'restore_control',recoveryOperationId:'rec-unknown',
+ }),/unhandled error|unknown/i);
+ const blocked=await engine.run('node.add',nodeParameters,{operationId:'second-node-add'});
+ assert.equal(blocked.operation_id,operationId);
+ assert.equal(blocked.status,'AMBIGUOUS');
+ assert.equal(blocked.error.code,'BROWSER_OPERATION_UNKNOWN');
+ assert.equal(applyCalls,1);
+});
+
 test('a retained preparation cannot mask a settled node worker using the same ID',async()=>{
  const page=new Page(),receipt={status:'READY',operation_id:'shared'};
  const engine=runtime(page,{getPreparationReceipt:id=>id==='shared'?receipt:null,
