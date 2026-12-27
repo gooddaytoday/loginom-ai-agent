@@ -1070,6 +1070,36 @@ test('rejects invalid column plans before any menu command', async () => {
   assert.throws(() => op.prepare({...request, columns: {hide: ['ID']}}, context), /WIZARD_PREVIEW_INVALID/);
 });
 
+test('resolves numeric column indices before matching labels', async () => {
+  const labels = ['Col0', '0', '1', '2'];
+  const studio = makePreview({startInWizard: true, strictMenu: true, labels});
+  const columns = changes => studio.run({action: 'columns', columns: changes, close_preview: false, max_rows: 0});
+
+  for (let i = 0; i < labels.length; i++) {
+    const pinnedIndex = String(i);
+    const hiddenIndex = String((i + 1) % labels.length);
+    const changed = await columns({pin: [pinnedIndex], hide: [hiddenIndex]});
+    assert.equal(changed.status, 'SUCCEEDED', changed.error?.code);
+    assert.deepEqual(changed.output.columns.find(col => col.index === pinnedIndex),
+      {index: pinnedIndex, label: labels[i], visible: true, pinned: true});
+    assert.deepEqual(changed.output.columns.find(col => col.index === hiddenIndex),
+      {index: hiddenIndex, label: labels[(i + 1) % labels.length], visible: false, pinned: false});
+    const reset = await columns({show: [hiddenIndex], unpin: [pinnedIndex]});
+    assert.equal(reset.status, 'SUCCEEDED', reset.error?.code);
+  }
+
+  const duplicate = await columns({hide: ['0', 'Col0']});
+  assert.equal(duplicate.status, 'NOT_APPLIED');
+  assert.equal(duplicate.error?.code, 'WIZARD_PREVIEW_INVALID');
+
+  const repeated = makePreview({startInWizard: true, labels: ['Col0', 'Value', 'Value', '2']});
+  const ambiguous = await repeated.run({
+    action: 'columns', columns: {hide: ['Value']}, close_preview: false, max_rows: 0,
+  });
+  assert.equal(ambiguous.status, 'NOT_APPLIED');
+  assert.equal(ambiguous.error?.code, 'WIZARD_PREVIEW_COLUMN_AMBIGUOUS');
+});
+
 for (const [side, hide] of [
   ['locked', ['ID']],
   ['normal', ['Precise amount', 'Event date', 'Category', 'Spare']],
