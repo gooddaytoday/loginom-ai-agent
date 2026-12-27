@@ -239,12 +239,12 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
 }
 
 // View navigation only: retain the prepared document and every graph setting.
-export async function revealPreparedGraphNode(page,args,read,reveal,readViewport,project,sameGraph) {
+export async function revealPreparedGraphNode(page,args,read,reveal,readViewport,project,sameGraph,observe=(page,task,read)=>read(page,task)) {
  const need=(v,m)=>{if(!v)throw Error('Prepared node viewport: '+m);};
  const task={request:{document_id:args.binding.document_id,workflow_ref:args.binding.workflow_ref},
   types:args.types,origin:args.origin,build:args.build};
  const remaining=()=>{const n=args.deadline-Date.now();need(n>0,'deadline');return n;};
- remaining();const before=await read(page,task),ref=args.binding.node;
+ remaining();const before=await observe(page,{...task,deadline:args.deadline},read,{maskOnly:true}),ref=args.binding.node;
  need(before.complete===true&&before.interaction_ready===true,'complete idle graph');
  const nodes=before.nodes.filter(n=>n.ref.node_id===ref.node_id);
  need(nodes.length===1&&nodes[0].locked===false&&['document_id','workflow_id','node_id'].every(k=>nodes[0].ref[k]===ref[k]),'node owner');

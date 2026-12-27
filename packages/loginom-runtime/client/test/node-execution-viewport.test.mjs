@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createNodeExecutionProcedure} from '../lib/node-execution-procedure.mjs';
 import {isPreparedBodyReplacement} from '../lib/node-graph-selection.mjs';
 import {revealPreparedGraphNode,samePlacementGraph} from '../lib/node-placement.mjs';
+import {observeLinkGraph} from '../lib/node-target-browser.mjs';
 import {createNodeProcedure} from '../lib/node-procedure.mjs';
 const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
 
@@ -190,6 +191,20 @@ test('prepared viewport preserves node GUID, settings and complete graph while u
   else await assert.rejects(revealPreparedGraphNode(page,{...args,deadline:fault==='deadline'?0:args.deadline},read,navigate,()=>{},()=>{},samePlacementGraph),/Prepared node viewport/);
   if(['foreign','missing','locked','deadline'].includes(fault))assert.equal(calls,0);
  }
+});
+
+// Hunt 04c, 27.12.2026: exports and the calculator bring a node they have just created into view the same way. Here the
+// refusal is not even caught: it reads as a lost reply.
+for(const shown of ['mask','dialog'])test('prepared viewport waits for a loading mask before its first read, never for a dialog: '+shown,async()=>{
+ const graph={complete:true,interaction_ready:true,nodes:[{ref:node,position:{x:80,y:80},locked:false}],links:[]};
+ const args={binding:{document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1'},node},deadline:Date.now()+10000};
+ let reads=0,waits=0,navigations=0;
+ const page={locator:()=>({count:async()=>1,isVisible:async()=>true}),evaluate:async()=>shown==='dialog',waitForFunction:async(fn,arg,{timeout})=>{assert.ok(timeout>0&&timeout<=15000);waits++;}};
+ const read=async()=>{if(++reads===1)throw Error('Graph is blocked');return structuredClone(graph);};
+ const reveal=async o=>{navigations++;await o.guard();return {fully_visible:true,zoom_steps:0};};
+ const run=revealPreparedGraphNode(page,args,read,reveal,()=>{},()=>{},samePlacementGraph,observeLinkGraph);
+ if(shown==='dialog'){await assert.rejects(run,/Graph is blocked/);assert.deepEqual([waits,navigations],[0,0]);}
+ else{assert.equal((await run).verified,true);assert.deepEqual([waits,navigations],[1,1]);}
 });
 
 test('actual serialized viewport step returns a valid durable capability receipt',async()=>{

@@ -1044,13 +1044,16 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
   return outcome;
 }
 
-// Read-only mask settling is shared by link navigation and hover preparation.
-async function observeLinkGraph(page,task,read) {
+// Read-only mask settling is shared by link navigation, hover preparation and the first look of the steps that follow the
+// creation of a node. For these a dialog is a refusal at once: only a loading mask goes away by itself.
+export async function observeLinkGraph(page,task,read,{maskOnly=false}={}) {
   for(let attempt=0;attempt<3;attempt++){
     try{return await read(page,task);}catch(error){
       if(attempt===2||!String(error.message).includes('Graph is blocked'))throw error;
+      if(maskOnly&&await page.evaluate(()=>[...document.querySelectorAll('[role="dialog"]')].some(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden')))throw error;
       const timeout=Math.min(15000,Math.max(1,task.deadline-Date.now()));
-      await page.waitForFunction(()=>![...document.querySelectorAll('[role="dialog"],.bg-mask-message,.x-mask-msg')].some(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden'),null,{timeout});
+      await page.waitForFunction(selector=>![...document.querySelectorAll(selector)].some(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden'),
+        (maskOnly?'':'[role="dialog"],')+'.bg-mask-message,.x-mask-msg',{timeout}).catch(timedOut=>{throw maskOnly?error:timedOut;});
     }
   }
 }

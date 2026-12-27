@@ -1,4 +1,4 @@
-import {readGraph} from './node-target-browser.mjs';
+import {observeLinkGraph,readGraph} from './node-target-browser.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementOverflow,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
 import {createdDatabaseTile,inspectDatabaseTiles,removeCreatedDatabaseTile} from './imports-database-tile-release.mjs';
@@ -590,12 +590,13 @@ export async function databaseConnectionCapability(page,t,readPlacementGraph=rea
 }
 
 // Brings the connection ports of a reference and of an import into one view before they are linked. The scenario does not change.
-export const makeDatabaseConnectionViewCode=task=>`async page=>(${databaseConnectionView.toString()})(page,${JSON.stringify({...task,types:NODE_TYPES})},${readGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${samePlacementGraph.toString()})`;
-export async function databaseConnectionView(page,t,readPlacementGraph,reveal,readViewport,project,sameGraph){
+export const makeDatabaseConnectionViewCode=task=>`async page=>(${databaseConnectionView.toString()})(page,${JSON.stringify({...task,types:NODE_TYPES})},${readGraph.toString()},${revealNodePlacement.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${samePlacementGraph.toString()},${observeLinkGraph.toString()})`;
+export async function databaseConnectionView(page,t,readPlacementGraph,reveal,readViewport,project,sameGraph,observe){
  try{
   const task={request:{document_id:t.document_id,workflow_ref:t.workflow_ref},origin:t.origin,build:t.build,types:t.types},ids=[t.connection.reference_node_id,t.node.node_id];
   const remaining=()=>{const ms=t.deadline-Date.now();if(ms<=0)throw Error('Database connection: operation deadline exceeded');return ms;};
-  const before=await readPlacementGraph(page,task),reference=before.nodes.find(n=>n.ref.node_id===ids[0]);
+  // The import was created a moment ago, and Loginom may still be redrawing the scheme.
+  const before=await observe(page,{...task,deadline:t.deadline},readPlacementGraph,{maskOnly:true}),reference=before.nodes.find(n=>n.ref.node_id===ids[0]);
   if(!before.complete||!before.interaction_ready||!reference||!before.nodes.some(n=>n.ref.node_id===ids[1]))throw Error('Database connection: complete idle graph with both nodes required before linking');
   const shown=await reveal({page,root:page.locator('[data-tid='+JSON.stringify(t.workflow_ref.prefix+';ModelForm;cmpDiagram')+']'),nodeId:ids.map(node_id=>({node_id,connection_only:true})),
    position:reference.position,prefix:t.workflow_ref.prefix,remaining,readViewport,project,

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {databaseConnectionCapability} from '../lib/imports-database-connection.mjs';
+import {databaseConnectionCapability,databaseConnectionView,makeDatabaseConnectionViewCode} from '../lib/imports-database-connection.mjs';
+import {observeLinkGraph} from '../lib/node-target-browser.mjs';
+import {samePlacementGraph} from '../lib/node-placement.mjs';
 import {createDatabaseImportNodeSupport} from '../lib/imports-database-node.mjs';
 import {releaseNodeTarget} from '../lib/node-target.mjs';
 import {fixture as runtimeFixture,request as runtimeRequest} from './support/node-pending-release-fixture.mjs';
@@ -172,4 +174,45 @@ for(const [name,outcome,output] of [
 ])test('the database connection stays unknown after '+name,async()=>{
  const f=await refusedConnection(outcome,output);
  assert.deepEqual([f.outcome.status,f.outcome.output.pending_phase],['AMBIGUOUS','target']);assert.equal(f.runtime.hasUnsettledWork(),true);
+});
+
+// Hunt 04c, 27.12.2026: the import was created, named and linked, and 14 ms later the view step read the scheme once, under the
+// loading mask of the redraw. «Graph is blocked» stopped the whole node, though the mask went away in a third of a second.
+async function viewed(shown){
+ const node=id=>({ref:{document_id,workflow_id:'flow',node_id:id},position:{x:64,y:64},locked:false});
+ const scheme={...graph,nodes:[node('reference'),node('import')]};
+ const seen={reads:0,waits:[],reveals:0};
+ const visible={getBoundingClientRect:()=>({width:10,height:10})},view={document:{querySelectorAll:selector=>selector.split(',').some(s=>shown[seen.reads-1]===s)?[visible]:[]},getComputedStyle:()=>({visibility:'visible'})};
+ const run=(fn,arg)=>Function(...Object.keys(view),'return ('+fn+')')(...Object.values(view))(arg);
+ const page={locator:()=>({}),evaluate:async(fn,arg)=>run(fn,arg),waitForFunction:async(fn,arg,{timeout})=>{
+  seen.waits.push(timeout);assert.equal(run(fn,arg),false);if(shown[seen.reads]===shown[seen.reads-1])throw Error('page.waitForFunction: Timeout exceeded');}};
+ const read=async()=>{seen.reads++;if(shown[seen.reads-1])throw Error('page.evaluate: Error: Graph is blocked');return structuredClone(scheme);};
+ const reveal=async options=>{seen.reveals++;await options.guard();return {fully_visible:true,zoom_steps:0};};
+ const task={document_id,workflow_ref:flow,node:{node_id:'import'},origin,build,types:{},deadline:Date.now()+60000,connection:{...connection,reference_node_id:'reference',linked:false}};
+ return {...seen,result:await databaseConnectionView(page,task,read,reveal,()=>{},()=>{},samePlacementGraph,observeLinkGraph),after:seen};
+}
+for(const mask of ['.bg-mask-message','.x-mask-msg'])test('the view before the connection link waits for the loading mask of the new node: '+mask,async()=>{
+ const {result,after}=await viewed([mask]);
+ assert.deepEqual(result,{verified:true,cleanup_complete:true,effect_possible:false,zoom_steps:0});
+ assert.equal(after.reads,3);assert.equal(after.reveals,1);assert.equal(after.waits.length,1);assert.ok(after.waits[0]>0&&after.waits[0]<=15000);
+});
+test('a dialog stops the view before the connection link at once, also one that the mask was hiding',async()=>{
+ for(const [shown,waits] of [[['[role="dialog"]'],0],[['.x-mask-msg','[role="dialog"]'],1]]){
+  const {result,after}=await viewed(shown);
+  assert.equal(result.verified,false);assert.equal(result.effect_possible,false);assert.equal(result.cleanup_complete,true);
+  assert.match(result.error,/Graph is blocked/);assert.equal(after.waits.length,waits);assert.equal(after.reveals,0);
+ }
+});
+test('a mask that stays, and one that comes while the view moves, still stop the view',async()=>{
+ const stays=await viewed(['.x-mask-msg','.x-mask-msg']);
+ assert.match(stays.result.error,/Graph is blocked/);assert.equal(stays.after.waits.length,1);assert.equal(stays.after.reveals,0);
+ const later=await viewed([null,'.x-mask-msg']);
+ assert.match(later.result.error,/Graph is blocked/);assert.equal(later.after.waits.length,0);assert.equal(later.after.reveals,1);
+});
+test('the view code that goes to the browser carries the wait',async()=>{
+ const steps=['read','dialog','read'];let waits=0;
+ const page={evaluate:async()=>{const step=steps.shift();if(step==='dialog')return false;throw Error(waits?'Prepared graph document changed':'page.evaluate: Error: Graph is blocked');},waitForFunction:async()=>{waits++;}};
+ const code=makeDatabaseConnectionViewCode({document_id,workflow_ref:flow,node:{node_id:'import'},origin,build,deadline:Date.now()+60000,connection:{...connection,reference_node_id:'reference',linked:false}});
+ const result=await (0,eval)('('+code+')')(page);
+ assert.deepEqual([waits,steps.length,result.error],[1,0,'Prepared graph document changed']);
 });
