@@ -938,7 +938,7 @@ test('output port opening uses the parent journal and receipt wrapper before any
  }
 });
 
-for(const direction of ['input','output'])test('offscreen '+direction+' port reveals its owned node before opening and refuses changed or uncertain navigation',async()=>{
+for(const direction of ['input','output'])for(const cut of [false,true])test('offscreen '+direction+' port'+(cut?' of a node with a visible sliver of its body':'')+' reveals its owned node before opening and refuses changed or uncertain navigation',async()=>{
  for(const fault of [null,'owner','transport','journal']) {
   const workflow_ref={workflow_id:'flow',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]};
   const node={document_id:'doc',workflow_id:'flow',node_id:'node'},binding={document_id:'doc',workflow_ref,node};
@@ -949,7 +949,8 @@ for(const direction of ['input','output'])test('offscreen '+direction+' port rev
    wrapMutation:(code,r)=>({code,r}),execute:async code=>{
     if(typeof code==='string')return {status:'SUCCEEDED',output:{origin:'http://example.test',loginom_build:'7.4.2',workflow_ref,dom_epoch:{document:'dom',revision:1},scan:{complete:true},
      prepared_node_context:{...node,node_id:revealed&&fault==='owner'?'foreign':'node',verified:true,surface:'graph',locked:false,tid:'body'},wizard:{status:'absent'},
-     ui:{elements:[{tid:'body',ref:'body',graph_node:{part:'body'},interaction:{state:revealed?'point_observed':'outside_viewport'}}],masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}}};
+     ui:{elements:[{tid:'body',ref:'body',graph_node:{part:'body'},interaction:{state:revealed||cut?'point_observed':'outside_viewport'}},
+      {tid:'body;Output_Data-0',ref:'port',interaction:{state:revealed?'point_observed':'outside_viewport'}}],masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}}};
     assert.equal(records.at(-1).phase,'node_step_prepared');effects.push(code.r.action_key);
     if(code.r.action_key==='node.viewport.reveal.internal'){
      if(fault==='transport')throw Error('unknown viewport reply');revealed=true;

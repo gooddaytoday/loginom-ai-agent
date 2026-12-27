@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {preparedGraphSelection} from '../lib/node-graph-selection.mjs';
+import {edges,graphEdgeFixture} from './support/graph-edge-fixture.mjs';
 const state=()=>({prepared_node_context:{verified:true,surface:'graph',tid:'Graph;Node'},ui:{elements:[
  {tid:'Graph;Node',ref:'body',graph_node:{part:'body'},allowed_actions:['click'],interaction:{state:'point_observed'}},
  {tid:'Graph;Node;Label;Label',ref:'label',graph_node:{part:'label'},allowed_actions:['click'],interaction:{state:'point_observed'}}]}});
@@ -97,4 +98,25 @@ test('D50 a prepared node outside the visible graph is revealed before it is sel
  // A visible node is selected without navigation.
  const visible=[];await selectPreparedGraphNode({...channel,revealGraphNode:async()=>visible.push('reveal'),perform:async o=>visible.push(o.resolve(o.initialObservation))},state(),'select');
  assert.deepEqual(visible,[{verb:'click',ref:'body'}]);
+});
+
+// Hunt run 01a: the node lay across the right edge after a zoom to another node; the sliver of its body was clicked, and
+// the settings button drawn by that click was past the window. At the bottom only the drawn controls show the cut: they
+// are checked where they are used.
+test('a node cut by the edge of the diagram is shown whole before it is selected',async()=>{
+ const {selectPreparedGraphNode}=await import('../lib/node-graph-selection.mjs');
+ for(const [edge,place] of Object.entries(edges)){
+  if(edge==='bottom')continue;
+  const f=graphEdgeFixture(place);await selectPreparedGraphNode(f.channel,f.state(),'select');
+  assert.deepEqual(f.calls,['reveal','click body'],edge);assert.ok(f.state().ui.elements.every(e=>e.interaction.state==='point_observed'),edge);
+ }
+});
+test('hover controls, neighbours, the note, the label, a loading mask and the console are not the edge of the diagram',async()=>{
+ const {isPreparedNodeCut}=await import('../lib/node-graph-selection.mjs');
+ const covered=(tid,name='')=>{const s=graphEdgeFixture({x:700,selected:true}).state(),e=s.ui.elements.find(e=>e.tid==='MF;TF-1;Graph;Sum'+name);
+  e.interaction={state:'point_not_observed',point:null,covering:[{tag:'div',tid,anchor_tid:null,role:null}]};return s;};
+ for(const tid of ['MF;TF-1;Graph;Sum;Setting','MF;TF-1;Graph;Other;Label;Label','MF;TF-1;ModelForm;cmpDiagram','ConsoleForm;ProgressForm','MF;ConsoleForm',null])assert.equal(isPreparedNodeCut(covered(tid)),false,String(tid));
+ assert.equal(isPreparedNodeCut(covered('MF;TF-1;ModelForm;pnlWorkarea;bordersplitter')),true);assert.equal(isPreparedNodeCut(covered('MF;TF-1;ModelForm;tlbModel',';Setting')),true);
+ const masked=covered('MF;TF-1;ModelForm');masked.ui.masks=[{kind:'busy'}];assert.equal(isPreparedNodeCut(masked),false);
+ const note=graphEdgeFixture({x:700}).state();for(const name of [';Note',';Note;Text',';Label;Label'])note.ui.elements.push({tid:'MF;TF-1;Graph;Sum'+name,interaction:{state:'outside_viewport'}});assert.equal(isPreparedNodeCut(note),false);
 });

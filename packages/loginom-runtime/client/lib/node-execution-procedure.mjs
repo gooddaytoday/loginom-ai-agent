@@ -1,5 +1,5 @@
 import {NodeReadinessTimeout} from './node-procedure.mjs';
-import {isPreparedBodyReplacement} from './node-graph-selection.mjs';
+import {isPreparedBodyReplacement,isPreparedNodeCut} from './node-graph-selection.mjs';
 import {captureExecutionBaseline,identifyNewExecution,verifyCompletedExecution,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution,selectExecutionChild,expectedExecutionStopProof,verifyCancelledExecution,verifyExecutionReadWait} from './node-execution-evidence.mjs';
 
 const requireValue=(v,m)=>{if(!v)throw new Error(m);};
@@ -286,7 +286,9 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
         &&s.wizard?.status==='absent'&&s.node_outputs?.verified===true;
       let s=graph&&same(graph)?graph:await channel.observe({condition:'configured graph node ready for execution',readOutputs:true,ready:same});
       const body=s.ui.elements.filter(e=>e.tid===s.prepared_node_context.tid&&e.graph_node?.part==='body');
-      if(body.length===1&&body[0].interaction?.state==='outside_viewport') {
+      // The launch control is in the toolbar: only a missing selection needs the body itself.
+      if(body.length===1&&(body[0].interaction?.state==='outside_viewport'
+        ||!s.node_outputs.node_selected&&body[0].interaction?.state==='point_not_observed'&&isPreparedNodeCut(s))) {
         await channel.revealGraphNode();
         s=await channel.observe({condition:'configured graph node revealed before execution',readOutputs:true,
           ready:s=>same(s)&&s.ui.elements.some(e=>e.tid===s.prepared_node_context.tid&&e.graph_node?.part==='body'&&e.interaction?.state==='point_observed')});

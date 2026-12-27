@@ -51,6 +51,25 @@ export function isPreparedGraphBusy({receipt,observation,action}) {
     &&typeof mask.graph_loading_owner_ref==='string'&&mask.graph_loading_owner_ref===observation.graph_identity.container_ref;
 }
 
+// A part of the prepared node lies past the window, or under the splitter or a panel beside the diagram. A sliver of the
+// body or the label can still have a point, while the settings button, the visualizers or a port cannot be clicked.
+// Its own hover controls, other nodes, a loading mask and the console are not the edge of the diagram. The label and the
+// floating note do not count: nothing but the selection uses the label, and at the very top it cannot be shown.
+export function isPreparedNodeCut(state) {
+  const {tid}=state.prepared_node_context,graph=state.graph_identity;
+  const beside=c=>{const at=c.tid??c.anchor_tid;return typeof at==='string'&&typeof graph?.native_prefix==='string'
+    &&!at.startsWith(graph.native_prefix)&&at!==graph.container_tid&&!/^(?:MF;)?ConsoleForm(?:;|$)/.test(at);};
+  return state.ui.elements.some(e=>(e.tid===tid||e.tid?.startsWith(tid+';')&&!/^(?:Label|Note)(?:;|$)/.test(e.tid.slice(tid.length+1)))
+    &&(e.interaction?.state==='outside_viewport'||e.interaction?.state==='point_not_observed'&&!state.ui.masks?.length&&e.interaction.covering?.some(beside)));
+}
+
+// Every gesture on the node or its controls starts from the whole node: navigate the view once, then observe again.
+export async function showCutNode(channel,state,observe) {
+  if(!isPreparedNodeCut(state)||typeof channel.revealGraphNode!=='function')return state;
+  await channel.revealGraphNode();
+  return observe();
+}
+
 export async function selectPreparedGraphNode(channel, initialObservation, condition, {refreshReplacedBody=false,settleGraph=false}={}) {
   const node=initialObservation.prepared_node_context;
   const same=s=>s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'
@@ -59,16 +78,11 @@ export async function selectPreparedGraphNode(channel, initialObservation, condi
   const refresh={...(refreshReplacedBody?{refreshReplacedBody:isPreparedBodyReplacement}:{}),
     ...(settleGraph?{refreshGraphBusy:isPreparedGraphBusy,confirmIdentity:s=>s.dom_epoch}:{})};
   if(settleGraph)initialObservation=await channel.observe({condition,ready:same,confirmIdentity:s=>s.dom_epoch});
-  // D50: a node placed beyond a narrower window (x past the viewport) has no selection point. Reveal it first, as port
-  // opening and execution do, then select it in the fresh observation.
-  const parts=s=>s.ui.elements.filter(e=>e.tid===node.tid||e.tid===node.tid+';Label;Label');
-  const pointed=s=>parts(s).some(e=>['body','label'].includes(e.graph_node?.part)&&e.interaction?.state==='point_observed');
-  if(!pointed(initialObservation)&&parts(initialObservation).some(e=>e.graph_node?.part==='body'&&e.interaction?.state==='outside_viewport')
-    &&typeof channel.revealGraphNode==='function'){
-    await channel.revealGraphNode();
-    initialObservation=await channel.observe({condition:condition+' after revealing the node',ready:s=>same(s)
-      &&s.ui.elements.some(e=>e.tid===node.tid&&e.graph_node?.part==='body'&&e.interaction?.state==='point_observed')});
-  }
+  // D50: a node placed beyond a narrower window (x past the viewport) has no selection point, and one across its edge has
+  // no reachable controls. Reveal it first, as port opening and execution do, then select it in the fresh observation.
+  initialObservation=await showCutNode(channel,initialObservation,()=>channel.observe({condition:condition+' after revealing the node',
+    ready:s=>same(s)&&s.ui.elements.some(e=>(e.tid===node.tid&&e.graph_node?.part==='body'||e.tid===node.tid+';Label;Label'&&e.graph_node?.part==='label')
+      &&e.interaction?.state==='point_observed')}));
   let receipt=await channel.perform({condition,initialObservation,ready:same,identity:()=>node,...refresh,resolve:s=>{
     const action=preparedGraphSelection(s);
     selection={observation:structuredClone(s),action};

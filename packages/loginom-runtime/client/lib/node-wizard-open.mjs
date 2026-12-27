@@ -1,4 +1,4 @@
-import {selectPreparedGraphNode,isPreparedBodyReplacement} from './node-graph-selection.mjs';
+import {selectPreparedGraphNode,isPreparedBodyReplacement,isPreparedNodeCut} from './node-graph-selection.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
 
 const joinDesignTitle=NODE_TYPES['transform.join_data'].title;
@@ -105,7 +105,9 @@ export async function openPreparedWizard(channel) {
   &&s.ui.elements.some(e=>e.tid===s.prepared_node_context.tid+';Setting'&&e.allowed_actions?.includes('begin_wizard'));
  // A cancelled wizard can still be redrawing the graph: a strict no-gesture
  // stale refusal may rebind the same native body once (isPreparedBodyReplacement).
- if(!settings(s)) {
+ // The selection draws the settings control, so only then is it known whether the edge of the diagram cuts it: the second
+ // round shows the whole node and selects it again.
+ for(let round=0;!settings(s)||round<2&&isPreparedNodeCut(s);round++) {
   const selection=await selectPreparedGraphNode(channel,s,'select prepared node before reopening settings',{refreshReplacedBody:true});
   const now=()=>channel.now?.()??Date.now(),deadline=now()+15000;
   // A succeeded click can precede Loginom's asynchronous SVG replacement.

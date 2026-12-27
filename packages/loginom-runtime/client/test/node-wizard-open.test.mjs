@@ -14,6 +14,7 @@ import {createTreeNodeSupport,treeConfigurationReadback} from '../lib/tree-node.
 import {closePreparedWizard} from '../lib/node-wizard-close.mjs';
 import {TREE_LABEL_SEPARATOR_REQUIRES_COMPOSITE,validateTreeParameters} from '../lib/tree-parameters.mjs';
 import {scriptGraphFixture,clone,build,origin} from './support/workspace-ui-fixture.mjs';
+import {edges,graphEdgeFixture} from './support/graph-edge-fixture.mjs';
 
 // A long source caption overflows into a hidden native pending breadcrumb.
 const hiddenPendingSources=[
@@ -375,10 +376,10 @@ for(const fault of ['same-body','foreign-guid','foreign-document','foreign-workf
 // click. Only the strict no-gesture refusal may rebind the same native body once.
 for(const fault of [null,'twice','effect'])test('reopen selects a body replaced before its click and opens settings once: '+(fault??'none'),async()=>{
  const f=scriptGraphFixture('Import','bg-vendor-icon-importtextfile'),{page}=f;f.node.FGuid='node';Object.assign(page.context,{innerWidth:1000,innerHeight:800});
- const base='MF;TF-1;',panel=page.add('div',base+'NavigationBar;NavigationPanel');const path=[];let chain='',mode='graph';
+ const base='MF;TF-1;',bar={x:0,y:0,width:100,height:20},panel=page.add('div',base+'NavigationBar;NavigationPanel','',bar);const path=[];let chain='',mode='graph';
  for(const label of ['Сервер','Пакеты','Package1','Модуль1','Сценарий']){
-  chain+=(chain?'>':'')+label;const tid=base+'cnrNaviMode;b.s_'+chain;path.push({tid,label});const e=page.add('a',tid,label,undefined,panel);
-  if(label==='Сценарий')page.add('span',null,'',undefined,e).attrs.class='maptree-icon-workflow';
+  chain+=(chain?'>':'')+label;const tid=base+'cnrNaviMode;b.s_'+chain;path.push({tid,label});const e=page.add('a',tid,label,bar,panel);
+  if(label==='Сценарий')page.add('span',null,'',bar,e).attrs.class='maptree-icon-workflow';
  }
  class ModelNodeTreeNode{};page.app.ModelNodeTreeNode=ModelNodeTreeNode;const native=new ModelNodeTreeNode(),workflow={};native.FGuid='node';native.ParentNode=workflow;
  page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab=()=>({Controller:{FController:f.model,Node:{data:{node:mode==='wizard'?native:workflow}}}});
@@ -445,4 +446,20 @@ test('D48b private JavaScript opening answers the deactivation question of '+box
  const result=await open();
  assert.equal(result.verified,true);assert.equal(result.deactivation_required,true);
  assert.deepEqual(actions,[{verb:'confirm_wizard_deactivation',ref:'ui-yes'}]);
+});
+
+// Hunt run 01a: a repeated edit of an existing node stopped twice in phase «open» with UI_REFERENCE_OBSCURED. Zooming to
+// another node had left this one across the right edge: a 5 px sliver of the body and the label had a selection point, so
+// no reveal ran, and the settings button drawn by the selection lay past the window.
+for(const [edge,place] of Object.entries(edges))for(const [name,extra] of Object.entries({unselected:{},'already selected':{selected:true},
+ 'losing its selection with the navigation':{keepsSelection:false},'without ports':{without:[';Input_Data-0',';Output_Data-0']}}))
+ test('settings of a node cut by the edge open after the whole node is shown: '+edge+', '+name,async()=>{
+  const f=graphEdgeFixture({...place,...extra});assert.equal((await openPreparedWizard(f.channel)).verified,true);
+  assert.equal(f.calls.filter(call=>call==='reveal').length<=1,true);assert.equal(f.calls.at(-1),'begin_wizard ;Setting');
+ });
+test('the reported geometry is revealed once and a node in the middle is opened without navigation',async()=>{
+ const cut=graphEdgeFixture(edges.right);await openPreparedWizard(cut.channel);
+ assert.deepEqual(cut.calls,['reveal','click body','begin_wizard ;Setting']);
+ const middle=graphEdgeFixture({x:700});await openPreparedWizard(middle.channel);
+ assert.deepEqual(middle.calls,['click body','begin_wizard ;Setting']);
 });
