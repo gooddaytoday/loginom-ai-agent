@@ -480,6 +480,95 @@ test.each(["read", "clear"] as const)("failed rollback %s leaves pending cancell
   }
 })
 
+test("beginClose lets cancellation remove the rejected pending connection before returning", async () => {
+  const reading = Promise.withResolvers<void>()
+  const resumeRead = Promise.withResolvers<void>()
+  let rollbackFailed = false
+  const f = await fixture(
+    {
+      async check() {},
+      async prepare(record) {
+        if (record.generation === 2) throw Error("runtime unavailable")
+        return { async close() {} }
+      },
+    },
+    (store) => ({
+      async pending() {
+        if (rollbackFailed) {
+          reading.resolve()
+          await resumeRead.promise
+        }
+        return store.pending()
+      },
+      async clearPending() {
+        if ((await store.pending())?.generation === 2 && !rollbackFailed) {
+          rollbackFailed = true
+          throw Error("pending removal failed")
+        }
+        return store.clearPending()
+      },
+    }),
+  )
+  try {
+    await save(f.service)
+    await save(f.service, { ...candidate, revision: 1, username: "Rejected" })
+    expect(await f.service.api.status()).toMatchObject({ state: "pending", failure: "LOGINOM_STORE_WRITE_FAILED" })
+
+    const cancelling = f.service.api.cancelPending({ revision: 2 })
+    await reading.promise
+    f.service.beginClose()
+    resumeRead.resolve()
+
+    expect(await cancelling).toMatchObject({ generation: 1, revision: 3, state: "ready" })
+    expect(await f.store.pending()).toBeUndefined()
+    expect(await restartStatus(f)).toMatchObject({ generation: 1, state: "ready", username: "User" })
+  } finally {
+    resumeRead.resolve()
+    await f.close()
+  }
+})
+
+test("close waits for rejected pending cleanup before reopening the profile", async () => {
+  const reading = Promise.withResolvers<void>()
+  const resumeRead = Promise.withResolvers<void>()
+  let pauseCleanup = false
+  const f = await fixture(
+    {
+      async check() {},
+      async prepare(record) {
+        if (record.generation === 2) throw Error("runtime unavailable")
+        return { async close() {} }
+      },
+    },
+    (store) => ({
+      async pending() {
+        if (pauseCleanup) {
+          reading.resolve()
+          await resumeRead.promise
+        }
+        return store.pending()
+      },
+    }),
+  )
+  try {
+    await save(f.service)
+    pauseCleanup = true
+    const validation = await f.service.api.check({ ...candidate, revision: 1, username: "Rejected" })
+    await f.service.api.save({ revision: 1, validationId: validation.validationId })
+    await reading.promise
+
+    const closing = f.service.close()
+    resumeRead.resolve()
+    await closing
+
+    expect(await f.store.pending()).toBeUndefined()
+    expect(await restartStatus(f)).toMatchObject({ generation: 1, state: "ready", username: "User" })
+  } finally {
+    resumeRead.resolve()
+    await f.close()
+  }
+})
+
 test.each([
   { generation: 2, revision: 3 },
   { generation: 3, revision: 2 },

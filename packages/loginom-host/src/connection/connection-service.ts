@@ -33,6 +33,7 @@ export async function connectionService(
     readiness: "starting" | "ready" | "recoverable-error"
     loading?: Promise<void>
     applying?: Promise<void>
+    cancelling?: Promise<void>
     failure?: string
     writing?: boolean
     closing?: boolean
@@ -151,7 +152,7 @@ export async function connectionService(
   }
   async function clearOwnedPending(candidate: ActiveConnection) {
     const persisted = await store.pending()
-    if (state.closing || state.pending !== candidate) return
+    if (state.pending !== candidate) return
     if (persisted?.generation === candidate.generation && persisted.revision === candidate.revision)
       await store.clearPending()
   }
@@ -161,14 +162,14 @@ export async function connectionService(
     try {
       await clearOwnedPending(candidate)
     } catch {
-      if (state.closing || state.pending !== candidate) return
+      if (state.pending !== candidate) return
       // Only explicit cancellation should retry this cleanup.
       state.pendingRejected = true
       state.phase = "pending"
       state.failure = "LOGINOM_STORE_WRITE_FAILED"
       return
     }
-    if (state.closing || state.pending !== candidate) return
+    if (state.pending !== candidate) return
     state.pending = undefined
     state.phase = state.handle ? state.readiness : "recoverable-error"
     state.failure = failure
@@ -191,7 +192,7 @@ export async function connectionService(
       if (!prepared) return rejectPending(candidate, "LOGINOM_RUNTIME_START_FAILED")
       // Local activation may commit before the background catalog request settles.
       void prepared.ready?.catch(() => undefined)
-      if (state.pending !== candidate) {
+      if (state.closing || state.pending !== candidate) {
         await prepared.close().catch(() => undefined)
         return
       }
@@ -390,8 +391,10 @@ export async function connectionService(
       if (!pending) return view()
       state.writing = true
       try {
-        await (state.pendingRejected ? clearOwnedPending(pending) : store.clearPending())
+        state.cancelling = state.pendingRejected ? clearOwnedPending(pending) : store.clearPending()
+        await state.cancelling
       } finally {
+        state.cancelling = undefined
         state.writing = false
       }
       if (state.pendingRejected) {
@@ -463,10 +466,12 @@ export async function connectionService(
       beginClose()
       await state.loading?.catch(() => undefined)
       await Promise.allSettled([...checks.values()])
-      state.pending = undefined
       clearValidations()
       await state.recovering?.catch(() => undefined)
       await state.applying
+      await state.cancelling?.catch(() => undefined)
+      // Keep the candidate owned until any in-flight pending cleanup has settled.
+      state.pending = undefined
       await state.handle?.close()
       state.handle = undefined
       state.phase = state.active ? "recoverable-error" : "unconfigured"
