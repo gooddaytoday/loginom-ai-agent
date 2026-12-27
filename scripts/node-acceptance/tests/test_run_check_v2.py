@@ -656,7 +656,8 @@ class RunCheckV2Tests(unittest.TestCase):
             self.assertNotIn("ISC_PASSWORD", inst.env)
             self.assertNotIn("ISC_USER", inst.env)
 
-    def _run_warehouse_case(self, root, case, *, cold=True, missing=None, blank=False, leak=False, audit_shares_password=False):
+    def _run_warehouse_case(self, root, case, *, cold=True, missing=None, blank=False, leak=False,
+                            audit_shares_password=False, permission=None):
         secret = "test-secret-value"
         stem = "LOGINOM_DW_SECRET_STAND"
         spec = runner.scenario(case)
@@ -696,6 +697,10 @@ class RunCheckV2Tests(unittest.TestCase):
             "runs": [{"scenario": case, "status": "PENDING"}],
         })
         with patch.dict(os.environ, {stem: "stale-test-value"}):
+            if permission is None:
+                os.environ.pop("LOGINOM_AI_AGENT_PERMISSION", None)
+            else:
+                os.environ["LOGINOM_AI_AGENT_PERMISSION"] = permission
             instance = runner.Runner(out)
         phases = []
         real_phase = instance.phase
@@ -793,12 +798,21 @@ class RunCheckV2Tests(unittest.TestCase):
                 phase_names = [name for name, _, _ in phases]
                 self.assertEqual(result["status"], "PASS", result.get("detail"))
                 self.assertEqual(result["cold"], "PASS")
+                config_path = Path(result["profile"]) / "config/loginom-ai-agent.json"
+                profile_config = runner.read(config_path)
+                self.assertEqual(profile_config.get("permission"), {"bash": "deny"})
+                self.assertNotIn("LOGINOM_DW_SECRET_STAND", config_path.read_text())
+                self.assertEqual(
+                    profile_config["provider"],
+                    runner.model_profile_config(instance.model_id, instance.model_variant)["provider"],
+                )
                 self.assertIn("test-secret-value", instance.external_secrets)
                 self.assertLess(phase_names.index("fixture-oracle"), phase_names.index("model"))
                 self.assertLess(phase_names.index("model"), phase_names.index("cold"))
                 for name, command, env in phases:
                     if name == "model":
                         self.assertEqual(env["LOGINOM_DW_SECRET_STAND"], "test-secret-value")
+                        self.assertEqual(json.loads(env["LOGINOM_AI_AGENT_PERMISSION"]), {"bash": "deny"})
                         prompt = command[-1]
                         self.assertIn("db.example.test/18531:/var/tmp/example.fdb", prompt)
                         self.assertIn("TEST_USER", prompt)
@@ -806,6 +820,7 @@ class RunCheckV2Tests(unittest.TestCase):
                         self.assertIn('auth.password_ref={"env":"LOGINOM_DW_SECRET_STAND"}', prompt)
                     else:
                         self.assertNotIn("LOGINOM_DW_SECRET_STAND", env)
+                        self.assertNotIn("LOGINOM_AI_AGENT_PERMISSION", env)
                         self.assertNotIn("test-secret-value", env.values())
                     if name == "fixture-oracle":
                         self.assertEqual(command[-2:], [runner.scenario(case)["oracle"], "--check"])
@@ -817,6 +832,52 @@ class RunCheckV2Tests(unittest.TestCase):
                 for path in instance.out.rglob("*"):
                     if path.is_file() and not path.is_symlink():
                         self.assertNotIn(b"test-secret-value", path.read_bytes(), str(path))
+
+    def test_warehouse_inherited_permissions_cannot_enable_bash(self):
+        for permission, allowed in [
+            ('{"read":"ask"}', True),
+            ('{"bash":"allow"}', False),
+            ('{"b*":"ask"}', False),
+        ]:
+            with self.subTest(permission=permission), tempfile.TemporaryDirectory() as directory:
+                instance, phases = self._run_warehouse_case(
+                    Path(directory), "imports-warehouse", permission=permission,
+                )
+                result = runner.read(instance.out / "results.json")["runs"][0]
+                model_envs = [env for name, _, env in phases if name == "model"]
+                if allowed:
+                    self.assertEqual(result["status"], "PASS", result)
+                    self.assertEqual(len(model_envs), 1)
+                    self.assertEqual(model_envs[0]["LOGINOM_AI_AGENT_PERMISSION"], permission)
+                else:
+                    self.assertEqual(len(model_envs), 0)
+                    self.assertEqual(result.get("failure_class"), "DW_BASH_DENY_REQUIRED")
+
+    def test_non_warehouse_model_keeps_permissions_and_has_no_dw_secret(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder, workspace, profile = root / "run", root / "workspace", root / "profile"
+            folder.mkdir()
+            workspace.mkdir()
+            (profile / "config").mkdir(parents=True)
+            config = runner.model_profile_config("openai/gpt-6.1-sol")
+            config["permission"] = {"bash": "ask"}
+            config_path = profile / "config/loginom-ai-agent.json"
+            runner.write(config_path, config)
+            instance = runner.Runner.__new__(runner.Runner)
+            instance.out, instance.options, instance.current = root, {}, {}
+            instance.env = {"LOGINOM_AI_AGENT_PERMISSION": '{"bash":"ask"}'}
+
+            def phase(name, *args, **kwargs):
+                if name == "model":
+                    self.assertEqual(runner.read(config_path), config)
+                    self.assertEqual(kwargs["env"]["LOGINOM_AI_AGENT_PERMISSION"], '{"bash":"ask"}')
+                    self.assertNotIn("LOGINOM_DW_SECRET_STAND", kwargs["env"])
+                    raise InterruptedError
+
+            with patch.object(instance, "phase", side_effect=phase), self.assertRaises(InterruptedError):
+                instance.model("rest-error-descriptions", folder, profile, workspace, "/test/run.lgp",
+                               {"package_directory": "/test"}, root / "build")
 
     def test_warehouse_password_in_model_output_is_redacted_and_fails_run(self):
         with tempfile.TemporaryDirectory() as directory:

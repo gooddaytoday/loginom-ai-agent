@@ -3178,8 +3178,25 @@ class Runner:
         else:
             options = getattr(self, 'options', {})
             run_timeout = options.get('model_timeout') or spec.get('model_timeout', 1800)
-            model_env = dict(env, **{DW_SECRET_ENV: dw_password}) if dw_password is not None else env
-            self.phase('model', command + ['--', prompt], folder, timeout=run_timeout, env=model_env, cwd=workspace)
+            if dw_password is not None:
+                # The CLI merges the environment after the profile's permissions.
+                permission_env = env.setdefault('LOGINOM_AI_AGENT_PERMISSION', '{"bash":"deny"}')
+                try:
+                    inherited = json.loads(permission_env or '{}')
+                except json.JSONDecodeError:
+                    raise ValueError('DW_BASH_DENY_REQUIRED: invalid LOGINOM_AI_AGENT_PERMISSION') from None
+                if not isinstance(inherited, dict) or any(
+                    rule not in ('deny', {'*': 'deny'}) and
+                    re.fullmatch(re.escape(tool).replace(r'\*', '.*').replace(r'\?', '.'), 'bash')
+                    for tool, rule in inherited.items()
+                ):
+                    raise ValueError('DW_BASH_DENY_REQUIRED: LOGINOM_AI_AGENT_PERMISSION must keep bash denied')
+                config_path = profile / 'config/loginom-ai-agent.json'
+                config = read(config_path)
+                config['permission'] = dict(config.get('permission', {}), bash='deny')
+                write(config_path, config)
+                env[DW_SECRET_ENV] = dw_password
+            self.phase('model', command + ['--', prompt], folder, timeout=run_timeout, env=env, cwd=workspace)
         events = list(records(folder / 'model.stdout'))
         session = next(e['sessionID'] for _, e in events if e.get('sessionID'))
         replies = model_replies(events)
