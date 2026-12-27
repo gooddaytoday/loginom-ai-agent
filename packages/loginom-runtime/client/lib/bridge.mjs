@@ -1442,7 +1442,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           }
           if (config.acceptanceCleanupPackage && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {
             browser_transport_closed:false, browser_process_terminated:false, clipboard_leases_retained:heldLeases.size,
-            package_cleanup:cleanup,
+            acceptance_cleanup_refused:true, package_cleanup:cleanup,
           };
         }
         await server.close(); const closed=await closeClients();

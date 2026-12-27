@@ -1443,6 +1443,7 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
     const receipt=JSON.parse(await readFile(join(directory,mode==='normal'?'saved-package-cleanup.json':'package-cleanup.json'),'utf8'));
     if(['product-native-blocked','product-native-error','product-native-malformed'].includes(scenario)){
       assert.equal(receipt.status,'BLOCKED');assert.equal(result.package_cleanup.status,'BLOCKED');
+      assert.equal(result.acceptance_cleanup_refused,undefined);
       assert.equal(result.browser_transport_closed,true);assert.equal(f.events.includes('package-cleanup'),true);return;
     }
     if(['product-unsettled','product-gate-unsettled','product-busy'].includes(scenario)){
@@ -1460,12 +1461,14 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
     }
     if(['success','unprepared','dirty-after-save','state-unavailable','product-success','latest-same-path','older-save-retry','inspected-older-save','failed-new-save'].includes(scenario)){
       assert.equal(result.browser_transport_closed,true);assert.equal(result.clipboard_leases_retained,0);
+      assert.equal(result.acceptance_cleanup_refused,undefined);
       assert.equal(receipt.status,scenario!=='unprepared'?'SUCCEEDED':'SKIPPED_UNPREPARED');
       if(scenario!=='unprepared')assert.ok(f.events.indexOf('package-cleanup')<f.events.indexOf('browser-close'));
       else assert.equal(f.events.includes('package-cleanup'),false);
       assert.ok(f.events.indexOf('browser-close')<f.events.indexOf('release-uploads'));
     }else{
       assert.equal(result.browser_transport_closed,mode==='normal');assert.equal(receipt.status,'BLOCKED');
+      assert.equal(result.acceptance_cleanup_refused,mode==='normal'?undefined:true);
       assert.equal(f.events.includes('browser-close'),mode==='normal');assert.equal(f.events.includes('release-uploads'),mode==='normal');
       assert.equal(f.events.includes('package-cleanup'),!['no-save','busy','changed-document'].includes(scenario));
     }

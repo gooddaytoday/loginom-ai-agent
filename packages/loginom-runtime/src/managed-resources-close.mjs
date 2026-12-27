@@ -28,10 +28,22 @@ export async function closeManagedResources(state, requests) {
     const bridge = await Promise.allSettled([Promise.resolve().then(() => state.bridge.close())])
     await record("bridge", bridge[0].status)
     const bridgeValue = bridge[0].status === "fulfilled" ? bridge[0].value : undefined
+    const cleanup = bridgeValue?.package_cleanup
+    const acceptanceCleanupRefused = bridge[0].status === "fulfilled"
+      && bridgeValue != null && typeof bridgeValue === "object"
+      && (bridgeValue.acceptance_cleanup_refused === true
+        || (Boolean(state.acceptanceCleanupPackage)
+          && bridgeValue.browser_transport_closed === false
+          && bridgeValue.browser_process_terminated === false
+          && cleanup != null && typeof cleanup === "object"
+          && !["SUCCEEDED", "SKIPPED_UNPREPARED"].includes(cleanup.status)))
     bridgeFailed = bridge[0].status !== "fulfilled" || bridgeValue?.browser_transport_closed !== true
       || bridgeValue.browser_process_terminated !== true || bridgeValue.clipboard_leases_retained !== 0
+      || acceptanceCleanupRefused
     await record("bridge_ack", bridgeFailed ? "rejected" : "fulfilled")
-    const cleanup = bridgeValue?.package_cleanup
+    // Strict acceptance refusal intentionally stops before closing transports or
+    // outer browser handles so the acceptance environment remains intact.
+    if (acceptanceCleanupRefused) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
     packageCleanupFailed = ["last_confirmed_own_save", "opened_saved_package", "unsaved_draft"].includes(cleanup?.policy)
       && !(cleanup.status === "SKIPPED_UNPREPARED" && cleanup.policy === "last_confirmed_own_save"
         || cleanup.status === "SUCCEEDED" && cleanup.package_closed === true && cleanup.logged_out === true)

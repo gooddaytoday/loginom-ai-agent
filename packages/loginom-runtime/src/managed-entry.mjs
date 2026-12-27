@@ -20,6 +20,7 @@ const require = createRequire(new URL("../client/package.json", import.meta.url)
 process.umask(0o077)
 const state = {
   starting: false,
+  acceptanceCleanupPackage: null,
   startupController: new AbortController(),
   startupCleanupFailed: false,
   startupDiagnostics: [],
@@ -146,6 +147,7 @@ async function handle(message) {
       state.starting = true
       const input = message.input
       const { acceptanceCleanupPackage, closeSavedPackageOnShutdown, browserRecovery, validationHttpCache } = validateStartInput(input)
+      state.acceptanceCleanupPackage = acceptanceCleanupPackage
       state.owner = { chat: input.chat, generation: input.generation }
       state.startupStateDir = input.stateDir
       state.startupStarted = performance.now()
