@@ -224,12 +224,16 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
       need(cmp.getRawValue() === record.data[cmp.displayField], 'The picker label differs from the selected value');
     return true;
   };
-  const tab = id => {
+  const tabButton = id => {
     const cmp = native(element(id));
-    const button = cmp?.tab?.el?.dom ?? cmp?.el?.dom;
+    return cmp?.tab?.el?.dom ?? cmp?.el?.dom;
+  };
+  const tab = id => {
+    const button = tabButton(id);
     need(button && body.contains(button), 'Scheduler tab is unavailable: ' + id);
     return click(button);
   };
+  const activeTab = tabs => Object.keys(tabs).find(key => tabButton(tabs[key])?.classList.contains('x-tab-active'));
   const windowButton = (window, tid, name) => exact(tid + ';btn' + name, window);
   const cancel = windowButton(modal, windowTid, 'Cancel');
   if (stage === 'editor:ready') {
@@ -247,6 +251,22 @@ export function triggersBrowser(ui, {stage, task, input}, scheduler, schedule, g
   const ctx = {ui, task, state, input, modal, nested, body, prefix, exact, bySuffix, element, field, enabled, value,
     stamp, point, click, set, rows, readLocalStore, picker, tab, windowButton};
   if (stage === 'editor:tab') return tab(input);
+  if (stage === 'editor:defaults') {
+    const default_editor_tab = activeTab({
+      main: 't.br;tb', triggers: 'tabTriggers', variables: 't.br;tb-1', execution: 't.br;tb-2',
+    });
+    if (!default_editor_tab) return null;
+    const defaults = {default_editor_tab};
+    if (default_editor_tab === 'triggers') {
+      defaults.default_trigger_tab = activeTab({
+        schedule: 'tabSchedule', dependencies: 'pnlTriggers;t.br;tb', startup: 'tabStartOnServerStartup',
+      });
+      if (!defaults.default_trigger_tab) return null;
+      if (defaults.default_trigger_tab === 'schedule')
+        Object.assign(defaults, schedule('default_filter_tab', {...ctx, activeTab}));
+    }
+    return defaults;
+  }
   if (stage === 'editor:main' || stage === 'editor:execution')
     return readEditor(ui, {stage: 'read:' + stage.slice(7), modal, task}).value;
   if (stage === 'editor:startup') return {value: value('chkStartOnServerStartup')};

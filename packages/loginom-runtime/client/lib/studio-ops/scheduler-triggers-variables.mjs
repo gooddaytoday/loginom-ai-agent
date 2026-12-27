@@ -156,7 +156,9 @@ export function triggersVariables(stage, ctx) {
     need(!enabled(name) && name.getValue() === null, 'Multi-edit would change a variable name');
   if (stage === 'set_name') {
     need(enabled(name) && !name.readOnly, 'The variable name field is disabled');
-    name.setValue(input);
+    const invalid = nameError(input.name, input.originalNames);
+    if (invalid) return {invalid};
+    name.setValue(input.name);
     name.inputEl?.dom?.blur();
     return true;
   }
@@ -198,6 +200,7 @@ export function triggersVariables(stage, ctx) {
         const {el, cmp} = valueField();
         if (el?.getAttribute('data-tid').endsWith(';pgcValue;' + suffixByType[input.valueType]) && enabled(cmp))
           return {already: true};
+        if (enabled(cmp)) return {invalid: 'The requested variable type is incompatible with the destination type.'};
       }
       need(false, 'The variable type trigger is disabled');
     }
@@ -224,31 +227,39 @@ export function triggersVariables(stage, ctx) {
     need(enabled(cmp) && !cmp.readOnly, 'The variable value field is disabled');
     const suffix = el.getAttribute('data-tid').match(widget)[1];
     const value = parseVariableValue(suffix, input);
-    if (value === undefined) {
-      const type = {cbx: 'boolean', datetimefield: 'datetime', num: 'numeric', Int64Field: 'integer', txt: 'string'}[suffix];
-      return {invalid: 'Invalid ' + type + ' variable value'};
-    }
+    const type = {cbx: 'boolean', datetimefield: 'datetime', num: 'numeric', Int64Field: 'integer', txt: 'string'}[suffix];
+    if (value === undefined) return {invalid: 'Invalid ' + type + ' variable value'};
     if (suffix === 'datetimefield' || suffix === 'num' || suffix === 'Int64Field') {
       cmp.focus?.();
       cmp.inputEl?.dom?.focus?.();
     }
     cmp.setValue(value);
     cmp.inputEl?.dom?.blur?.();
-    return cmp.isValid?.() === false ? {invalid: String(cmp.getActiveError?.() || 'Invalid variable value')} : true;
+    if (cmp.isValid?.() === false || cmp.getActiveError?.() || cmp.getErrors?.().length)
+      return {invalid: 'Studio rejected the ' + type + ' variable value'};
+    return true;
   }
   if (stage === 'apply') {
     if (state.variableCommand !== 'edit_multi') {
       name.inputEl?.dom?.blur();
       const current = name.getValue();
       const text = typeof current === 'object' && current ? current.Name : current;
-      if (!text || /\s/.test(text) || name.isValid?.() !== true || name.getActiveError?.() ||
-          records().some(record => !input.originalNames.includes(record.data.Name) &&
-            record.data.Name.toLowerCase() === text.toLowerCase()))
-        return {invalid: String(name.getActiveError?.() || 'Invalid or duplicate variable name')};
+      const invalid = nameError(text, input.originalNames);
+      if (invalid) return {invalid};
+      if (name.isValid?.() !== true || name.getActiveError?.())
+        return {invalid: 'Studio rejected the variable name as an invalid identifier.'};
     }
     return click(apply);
   }
   throw Error('Unknown variable editor step');
+
+  function nameError(text, originalNames) {
+    if (typeof text !== 'string' || !text.trim()) return 'A variable name is required.';
+    if (/\s/.test(text)) return 'A variable name cannot contain whitespace.';
+    if (records().some(({data}) => !originalNames.includes(data.Name) && data.Name.toLowerCase() === text.toLowerCase()))
+      return 'That variable name already exists (case-insensitive).';
+    return null;
+  }
 
   function parseVariableValue(suffix, input) {
     switch (suffix) {

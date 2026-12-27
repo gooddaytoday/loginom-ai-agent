@@ -98,6 +98,8 @@ export const schedulerTriggersOp = {
         description: 'Exactly one owned task address [{user_name, guid}] for inspect_triggers, list_predecessors, ' +
           'list_dest_variables, edit_triggers, cancel_edit_triggers. Omit jobs on command="return".'},
       schedule, dependencies, startup: bool, variables,
+      verify_period_round_trip: {...bool, description: 'Only for cancel_edit_triggers. Verify 4 → 5 → 6 → 4 ' +
+        'with both hourly time boundaries set in the draft.'},
       refresh: {...bool, description: 'Only for command="list_dest_variables". Omit on all other commands.'},
       allow_save_package: {...bool,
         description: 'Only for command="edit_triggers" when the task has save_package enabled and the user ' +
@@ -109,12 +111,13 @@ export const schedulerTriggersOp = {
     action_key: key, revision: '1', capability: key, timeout_ms: 60_000,
     output_schema: studioObjectSchema({document_id: STUDIO_ID_SCHEMA, command, package_saved: {const: false}, job: address,
       triggers: record, predecessors: record, destination_variables: record,
-      filters: array(record, 40), cancelled: bool}, ['document_id', 'command', 'package_saved']),
+      filters: array(record, 40), cancelled: bool, period_round_trip: record}, ['document_id', 'command', 'package_saved']),
   },
   enabled: ({userProfile}) => userProfile,
   connectionGuard: 'in-receipt',
   prepare(request, context) {
-    const {command, jobs, schedule, dependencies, startup, variables, refresh, allow_save_package} = request;
+    const {command, jobs, schedule, dependencies, startup, variables, refresh,
+      verify_period_round_trip, allow_save_package} = request;
     const editing = command === 'edit_triggers' || command === 'cancel_edit_triggers';
     const prepared = prepareStudioScenario(request, context, {writable: editing, build: '7.4.2', extraTask: {key}});
     if (command === 'return' && jobs !== undefined)
@@ -123,7 +126,9 @@ export const schedulerTriggersOp = {
         (jobs?.length !== 1 || jobs[0].user_name !== prepared.checkpoint.account || !validGuid(jobs[0].guid)))
       throw Error('Provide exactly one task address owned by the authenticated Loginom account.');
     const patch = [schedule, dependencies, startup, variables].some(value => value !== undefined);
-    if (editing && !patch)
+    if (verify_period_round_trip !== undefined && command !== 'cancel_edit_triggers')
+      throw Error('Parameter "verify_period_round_trip" is only valid for command="cancel_edit_triggers".');
+    if (editing && !patch && !verify_period_round_trip)
       throw Error(`Command "${command}" requires at least one section: schedule, dependencies, startup, or variables.`);
     if (!editing && patch)
       throw Error('Section parameters (schedule, dependencies, startup, variables) ' +
@@ -168,13 +173,15 @@ export const schedulerTriggersOp = {
   verifyCode: task => makeStudioVerifyCode(runSchedulerTriggers, task, ...browserArgs),
   validateReceipt({parameters, checkpoint}, result) {
     if (result.status !== 'SUCCEEDED') return;
-    const {command, job, triggers, predecessors, destination_variables, cancelled, package_saved} = result.output;
+    const {command, job, triggers, predecessors, destination_variables, cancelled, package_saved,
+      period_round_trip} = result.output;
     if (command !== parameters.command || result.output.document_id !== checkpoint.documentId ||
         package_saved !== false || command !== 'return' && (job?.user_name !== checkpoint.account ||
           normalizeGuid(job?.guid) !== normalizeGuid(parameters.jobs[0].guid)) ||
         ['inspect_triggers', 'edit_triggers', 'cancel_edit_triggers'].includes(command) && !triggers ||
         command === 'edit_triggers' && !result.effect_possible ||
         command === 'cancel_edit_triggers' && (cancelled !== true || result.effect_possible) ||
+        Boolean(period_round_trip) !== (parameters.verify_period_round_trip === true) ||
         command === 'list_predecessors' && !predecessors ||
         command === 'list_dest_variables' && !destination_variables)
       throw Error('Scheduler receipt differs from the admitted request.');
