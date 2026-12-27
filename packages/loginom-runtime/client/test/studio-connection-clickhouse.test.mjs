@@ -40,8 +40,8 @@ const peds = {
 };
 const ped = name => 'ped' + name + ';ValueControl';
 
-function fixture({ status = 0, mode = 'success', policy = false, stuck = false, busyDisabled = false,
-  race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [] } = {}) {
+function fixture({ status = 0, statusAfterTest, mode = 'success', policy = false, stuck = false, busyDisabled = false,
+  race = false, empty = false, duplicate = false, stalePath = false, delayedFields = [], readOnlyInputs = [] } = {}) {
   const f = createStudioFixture(), { document, globals, pkg, workflow, controller, components } = f;
   const { workflow_ref: ref } = f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state;
   ref.navigation_path = [{ label: 'Module' }, { label: 'Scenario' }];
@@ -137,11 +137,12 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
     const field = el(root, name, { getValue: () => tick < loadedAt ? null : values[key], readOnly: options.readOnly });
     const input = el(field, name + ';InputEl');
     input.type = options.password ? 'password' : 'text';
+    input.readOnly = readOnlyInputs.includes(key);
     cmp(field).inputEl = { dom: input };
     if (options.disabled) Object.defineProperty(cmp(field), 'disabled', { get: options.disabled });
     const write = value => { values[key] = value; options.change?.(); };
     edits.set(input, value => {
-      assert.ok(!cmp(field).disabled && !cmp(field).readOnly);
+      assert.ok(!cmp(field).disabled && !cmp(field).readOnly && !input.readOnly);
       if (value !== undefined) write(typeof values[key] === 'number' && !options.password ? Number(value) : value);
       options.blur?.();
     });
@@ -250,7 +251,10 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
       if (name === 'btnExecute') record.data.ConnectionStatus = 1;
       discard();
     });
-    button(form, 'btnTestConnection', () => testResult(values.connection_string));
+    button(form, 'btnTestConnection', () => {
+      if (statusAfterTest !== undefined) record.data.ConnectionStatus = statusAfterTest;
+      testResult(values.connection_string);
+    });
   };
   button(listRoot, 'tbrActions;btnConfigConnection', () => {
     if (race) chosen.data.ConnectionStatus = 1;
@@ -326,6 +330,9 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
 test('verified connect tests first and refuses deferred activation on a closed port', async () => {
   const failed = fixture({ mode: 'Connection refused' });
   const refusal = await failed.run('connect');
+  assert.equal(refusal.status, 'NOT_APPLIED', JSON.stringify(refusal));
+  assert.equal(refusal.effect_possible, false);
+  assert.equal(refusal.cleanup_complete, true);
   assert.equal(refusal.error?.code, 'CLICKHOUSE_CONNECT_TEST_FAILED', JSON.stringify(refusal));
   assert.equal(refusal.output.live_verified, false);
   assert.equal(refusal.output.test_error_category, 'connection_refused');
@@ -342,10 +349,30 @@ test('verified connect waits for the wizard address before matching the login pr
   const f = fixture({ mode: 'prompt', delayedFields: ['connection_string', 'connection_timeout'] });
   const out = await f.run('connect', { label: 'Example CH', prompt_auth: { action: 'cancel' } });
   assert.equal(out.error?.code, 'CLICKHOUSE_CONNECT_TEST_FAILED', JSON.stringify(out));
+  assert.equal(out.status, 'NOT_APPLIED', JSON.stringify(out));
+  assert.equal(out.effect_possible, false);
   assert.equal(out.output.test_error_category, 'prompt_cancelled');
   assert.equal(out.cleanup_complete, true);
   assert.equal(f.base.data.ConnectionStatus, 0);
   assert.ok(!f.clicks.some(tid => tid.endsWith(';btnExecute')));
+});
+
+test('verified connect reports a change when its wizard test fails after a status change or deactivation', async () => {
+  for (const [options, deactivated, finalStatus] of [
+    [{ statusAfterTest: 3 }, undefined, 3],
+    [{ status: 1 }, true, 2],
+  ]) {
+    const f = fixture({ mode: 'Connection refused', ...options });
+    const out = await f.run('connect', { label: 'Example CH', allow_deactivate: true });
+    assert.equal(out.status, 'FAILED', JSON.stringify(out));
+    assert.equal(out.error?.code, 'CLICKHOUSE_CONNECT_TEST_FAILED');
+    assert.equal(out.effect_possible, true);
+    assert.equal(out.cleanup_complete, true);
+    assert.equal(out.output.connection_id, sampleId(1));
+    assert.equal(out.output.deactivated_for_edit, deactivated);
+    assert.equal(f.base.data.ConnectionStatus, finalStatus);
+    assert.ok(!f.clicks.some(tid => tid.endsWith(';btnExecute')));
+  }
 });
 
 test('requires wizard scope for explicit connect verification at admission', () => {
@@ -407,6 +434,22 @@ test('applies ClickHouse settings and reads them back from the same card', async
   const emptyTitle = await f.run('update', { connection_id: draft.output.connection_id, allow_empty_title: true,
     settings: { title: '' } });
   assert.equal(emptyTitle.status, 'SUCCEEDED', JSON.stringify(emptyTitle));
+});
+
+test('switches ClickHouse dropdowns with read-only text inputs', async () => {
+  const f = fixture({ readOnlyInputs: ['label_mode', 'compression', 'cert_check_mode', 'lock_timeout'] });
+  for (const [label_mode, compression, cert_check_mode, lock_timeout] of [
+    ['auto', 'lz4', 'disable', 'infinite'],
+    ['custom', 'none', 'full', 'default'],
+  ]) {
+    const settings = { label_mode, compression, lock_timeout, ssl: { use_ssl: true, cert_check_mode } };
+    const out = await f.run('update', { connection_id: sampleId(1), settings });
+    assert.equal(out.status, 'SUCCEEDED', JSON.stringify(out));
+    assert.equal(out.output.settings.label_mode, label_mode);
+    assert.equal(out.output.settings.compression, compression);
+    assert.equal(out.output.settings.ssl.cert_check_mode, cert_check_mode);
+    assert.equal(out.output.settings.lock_timeout, lock_timeout);
+  }
 });
 
 const delayedWizardValues = {
@@ -625,7 +668,7 @@ test('does not disclose embedded credentials in a pre-existing address or automa
   assert.equal(result.output.settings.title, '[redacted]');
 });
 
-test('hides both dialog fields when inspecting a saved address with credentials', async () => {
+test('reads properties and masks a saved address without opening the dialog for credentials', async () => {
   const sample = 'synthetic-' + 'legacy';
   for (const address of [
     'user:' + sample + '@db.example.test:9440:db',
@@ -635,8 +678,15 @@ test('hides both dialog fields when inspecting a saved address with credentials'
     const f = fixture();
     Object.assign(f.base.state, { connection_string: address, title: address, label_mode: true });
     Object.assign(f.base.data, { ConnectionPath: address, Title: address });
-    const result = await f.run('read', { connection_id: sampleId(1), connection_dialog: { action: 'inspect' } });
+    const result = await f.run('read', {
+      connection_id: sampleId(1), include_properties: true, connection_dialog: { action: 'inspect' },
+    });
     assert.equal(result.status, 'SUCCEEDED');
+    assert.equal(result.cleanup_complete, true);
+    assert.deepEqual(result.output.properties, [
+      { name: 'Настройка кавычек', depth: 0, value: 'Двойные кавычки' },
+      { name: 'Пароль', depth: 0, value_redacted: true },
+    ]);
     assert.deepEqual(result.output.connection_dialog_state, {
       initial_server: '', initial_database: '', applied_string: null,
     });
@@ -644,6 +694,7 @@ test('hides both dialog fields when inspecting a saved address with credentials'
     assert.equal(JSON.stringify([result, f.journal]).includes(sample), false);
     assert.equal(result.output.settings.title, '[redacted]');
     assert.equal(result.output.label, '[redacted]');
+    assert.ok(!f.clicks.some(tid => tid.endsWith(';pedDatabasePath;ValueControl;trg_picker')));
   }
 });
 

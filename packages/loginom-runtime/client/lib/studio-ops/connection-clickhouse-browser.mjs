@@ -99,9 +99,12 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
 
   const editPath = async request => {
     const source = (await field('connection_string')).value;
-    await gesture('pathOpen', { arm: 'pathOpen' });
     // The dialog splits the source, so a credential fragment may look safe on its own.
     const showInitial = safeAddress(source);
+    if (!showInitial && request.action === 'inspect') {
+      return { initial_server: '', initial_database: '', applied_string: null };
+    }
+    await gesture('pathOpen', { arm: 'pathOpen' });
     const initial_server = showInitial ? (await field('server')).value : '';
     const initial_database = showInitial ? (await field('database')).value : '';
     let applied_string = null;
@@ -195,8 +198,10 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
     }
     await gesture('resultOK');
     await ready(scope === 'list' ? 'list' : 'wizard');
-    pending = false;
-    changed = true;
+    if (action === 'test' || result.test_passed) {
+      pending = false;
+      changed = true;
+    }
     return result;
   };
 
@@ -302,6 +307,10 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
       }
     }
     card = await current();
+    if (failure === 'CLICKHOUSE_CONNECT_TEST_FAILED') {
+      changed = deactivated || card.status !== target.status;
+      pending = false;
+    }
   } catch (error) {
     failure = /^CLICKHOUSE_[A-Z_]+$/.test(error.message) ? error.message : 'CLICKHOUSE_EDIT_UNAVAILABLE';
   } finally {
@@ -482,7 +491,8 @@ export function bindClickHouse(task, runtime, guid, spec) {
       return null;
     };
     const secretField = name => ['password', 'keyPassword', 'promptPassword'].includes(name);
-    const editable = el => enabled(el) && ui.native(el)?.readOnly !== true && ui.native(el)?.inputEl?.dom?.readOnly !== true;
+    const controlEditable = el => enabled(el) && ui.native(el)?.readOnly !== true;
+    const inputEditable = el => controlEditable(el) && ui.native(el)?.inputEl?.dom?.readOnly !== true;
     const state = name => {
       if (secretField(name)) return null;
       const el = field(name), cmp = ui.native(el);
@@ -492,7 +502,8 @@ export function bindClickHouse(task, runtime, guid, spec) {
       let v = choices ? Object.keys(choices).find(key => String(choices[key]) === String(raw)) : raw;
       if (name === 'lock_timeout' && v === undefined) v = raw == null || raw === '' ? null : Number(raw);
       if (!choices && v == null) v = spec.strings.includes(name) ? '' : null;
-      return v !== undefined ? { value: v, editable: editable(el) } : null;
+      const editable = choices || typeof v === 'boolean' ? controlEditable(el) : inputEditable(el);
+      return v !== undefined ? { value: v, editable } : null;
     };
     const snapshot = names => {
       const entries = names.map(name => [name, state(name)?.value]);
@@ -519,7 +530,7 @@ export function bindClickHouse(task, runtime, guid, spec) {
     if (command === 'ssl' && ssl) return snapshot(spec.sslNames);
     if (command === 'passwordPolicy' && wizard && quiet) {
       const loginPrompt = state('login_prompt'), password = field('password');
-      return loginPrompt && password && { prompt: loginPrompt.value, promptEditable: loginPrompt.editable, passwordEditable: editable(password) };
+      return loginPrompt && password && { prompt: loginPrompt.value, promptEditable: loginPrompt.editable, passwordEditable: inputEditable(password) };
     }
     if (command === 'secretEquals' && secretField(value.name)) {
       const cmp = ui.native(field(value.name));
@@ -550,7 +561,7 @@ export function bindClickHouse(task, runtime, guid, spec) {
       if (prompt && value === 'promptCancel') return control(exact(P + ';btnCancel', dialog), 'Отмена');
       if (Array.isArray(value)) {
         const [kind, name, choice] = value, el = field(name), cmp = ui.native(el);
-        if (!editable(el)) return null;
+        if (!(kind === 'input' ? inputEditable(el) : controlEditable(el))) return null;
         if (kind === 'input') {
           const input = cmp?.inputEl?.dom;
           return input && (input.type === 'password') === secretField(name) ? control(input) : null;
