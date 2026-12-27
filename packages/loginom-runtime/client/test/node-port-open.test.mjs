@@ -1325,3 +1325,15 @@ for(const hit of ['link','nothing'])test('a drawing of no port is refused when t
  g.view.getState=c=>c===f.port.FCell?{cell:c,shape:{node:{}}}:state(c);
  const r=await f.run();assert.equal(r.status,'NOT_APPLIED');assert.match(r.error,/Port native hit identity unavailable/);assert.equal(f.gestures.length,0);
 });
+
+// The live filter A inside a submodel at the scale 0.386: Loginom has redrawn its output, the labelled drawing is no longer that
+// of the native cell, and the diagram finds nothing at its centre. Its place beside the body of the node still tells the port.
+for(const [name,away] of [['its own place',0],['the place of the next port',10.8]])test('a redrawn small port at '+name+' is '+(away?'refused':'opened'),async()=>{
+ const f=fixture('output'),g=f.graph.FDiagram.FmxGraph,box=(e,x,y,width,height)=>{e.getBoundingClientRect=()=>({x,y,width,height});};
+ const body=g.view.getState(f.node.FCell).shape.node;box(body,374,218,22,29);box(f.portDom,395,222+away,6,9);
+ g.getCellAt=()=>null;
+ g.view.getState=c=>c===f.node.FCell?{cell:c,shape:{node:body},x:371,y:215,width:21.6,height:29.3}:{cell:c,shape:{node:{}},x:392.2,y:218.6,width:5.8,height:9.3};
+ const r=await f.run();
+ assert.equal(r.status,away?'NOT_APPLIED':'SUCCEEDED',r.error);assert.equal(f.gestures.length,away?0:2);
+ if(away)assert.match(r.error,/Port native hit identity unavailable/);
+});
