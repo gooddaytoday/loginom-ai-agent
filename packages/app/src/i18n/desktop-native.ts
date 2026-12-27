@@ -221,7 +221,7 @@ function locale(value: string) {
   }
 }
 
-export const DESKTOP_UPDATER_ENGLISH = {
+const DESKTOP_NATIVE_FALLBACK_ENGLISH = {
   "desktop.updater.verificationFailed":
     "Update verification failed. Nothing was downloaded. Check the update feed and signature in the logs.",
   "desktop.updater.deferred":
@@ -230,7 +230,15 @@ export const DESKTOP_UPDATER_ENGLISH = {
   "desktop.updater.download": "Download",
   "desktop.updater.onClose": "Version {{version}} is downloaded and will be installed when you close the application.",
   "desktop.updater.closeAndUpdate": "Close and update",
+  "desktop.drafts.action.retry": "Retry",
+  "desktop.drafts.error.saveFailed":
+    "Could not save the draft. Your changes remain queued for retry. See the logs for details.",
+  "desktop.drafts.error.saveFailedOnExit":
+    "Could not save the draft before closing. The latest changes could not be written. See the logs for details.",
 } as const
+
+// en.ts uses this export to share English defaults with the other locale dictionaries.
+export { DESKTOP_NATIVE_FALLBACK_ENGLISH as DESKTOP_UPDATER_ENGLISH }
 
 export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.menu.app": "Loginom AI Agent",
@@ -330,7 +338,7 @@ export const DESKTOP_NATIVE_ENGLISH = {
 
   "desktop.picker.error.notSelected": "File was not selected by the picker",
   "desktop.picker.error.sizeLimit": "Selected attachments exceed the {{limit}} MB limit",
-  ...DESKTOP_UPDATER_ENGLISH,
+  ...DESKTOP_NATIVE_FALLBACK_ENGLISH,
 } as const
 
 export type DesktopNativeKey = keyof typeof DESKTOP_NATIVE_ENGLISH

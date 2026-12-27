@@ -31,6 +31,7 @@ import {
 import type { setupAutoUpdater } from "./updater"
 import { createUpdaterSubscriptions } from "./updater-subscriptions"
 import { createDesktopDraftStore } from "./draft-store"
+import { write } from "./logging"
 import { nativeT } from "./native-translations"
 
 const pickerFilters = (ext?: string[]) => {
@@ -75,12 +76,95 @@ type Deps = {
 }
 
 export function registerIpcHandlers(deps: Deps) {
-  const drafts = createDesktopDraftStore(join(app.getPath("userData"), "drafts.sqlite"))
+  const draftFile = "drafts.sqlite"
+  let draftErrorShown = false
+  let draftQuitConfirmed = false
+  const logDraftError = (error: unknown) => {
+    // Keep SQL parameters and draft contents out of the dialog and logs.
+    const reason =
+      error instanceof Error && "errstr" in error && typeof error.errstr === "string" ? error.errstr : undefined
+    write("main", "draft persistence failed", { reason }, "error")
+  }
+  const getDraftWindow = () =>
+    BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().findLast((candidate) => !candidate.isDestroyed())
+  const reportDraftError = async (error: unknown) => {
+    logDraftError(error)
+    if (draftErrorShown) return
+    const win = getDraftWindow()
+    if (!win || win.isDestroyed()) return
+    draftErrorShown = true
+    try {
+      await dialog.showMessageBox(win, {
+        type: "error",
+        message: nativeT("desktop.drafts.error.saveFailed"),
+        detail: draftFile,
+      })
+    } catch {
+      draftErrorShown = false
+      write("main", "draft error dialog failed", undefined, "warn")
+    }
+  }
+  const drafts = createDesktopDraftStore(join(app.getPath("userData"), draftFile), {
+    onError: (error) => void reportDraftError(error),
+    onSaved: () => {
+      draftErrorShown = false
+      draftQuitConfirmed = false
+    },
+  })
   const updaterSubscriptions = createUpdaterSubscriptions()
   app.once("will-quit", updaterSubscriptions.clear)
-  app.on("before-quit", () => drafts.flush())
-  app.once("will-quit", () => drafts.close())
-  app.on("browser-window-created", (_event, win) => win.on("session-end", () => drafts.flush()))
+  app.on("before-quit", () => {
+    // Shutdown closes the windows after the synchronous before-quit listeners finish.
+    while (true) {
+      try {
+        drafts.flush()
+        return
+      } catch (error) {
+        logDraftError(error)
+      }
+
+      if (draftQuitConfirmed) return
+      const win = getDraftWindow()
+      if (!win || win.isDestroyed()) return
+      try {
+        const choice = dialog.showMessageBoxSync(win, {
+          type: "error",
+          message: nativeT("desktop.drafts.error.saveFailed"),
+          detail: draftFile,
+          buttons: [nativeT("desktop.drafts.action.retry"), nativeT("desktop.recovery.action.quit")],
+          defaultId: 0,
+          cancelId: 0,
+        })
+        if (choice === 0) continue
+        draftQuitConfirmed = choice === 1
+      } catch {
+        write("main", "draft error dialog failed", undefined, "warn")
+      }
+      return
+    }
+  })
+  app.once("will-quit", () => {
+    try {
+      drafts.close()
+    } catch (error) {
+      logDraftError(error)
+      if (draftQuitConfirmed) return
+      try {
+        dialog.showErrorBox(nativeT("desktop.drafts.error.saveFailedOnExit"), draftFile)
+      } catch {
+        write("main", "draft error dialog failed", undefined, "warn")
+      }
+    }
+  })
+  app.on("browser-window-created", (_event, win) => {
+    win.on("session-end", () => {
+      try {
+        drafts.flush()
+      } catch (error) {
+        void reportDraftError(error)
+      }
+    })
+  })
 
   ipcMain.handle("kill-sidecar", () => deps.killSidecar())
   ipcMain.handle("await-initialization", () => deps.awaitInitialization())

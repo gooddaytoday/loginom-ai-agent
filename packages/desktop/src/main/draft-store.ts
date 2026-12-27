@@ -13,7 +13,10 @@ const blobs = sqliteTable("blob", {
   data: blob({ mode: "buffer" }).notNull(),
 })
 
-export function createDesktopDraftStore(filename: string) {
+export function createDesktopDraftStore(
+  filename: string,
+  options?: { onError?: (error: unknown) => void; onSaved?: () => void },
+) {
   const native = new DatabaseSync(filename)
   native.exec(
     "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS document (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS blob (id TEXT PRIMARY KEY, data BLOB NOT NULL);",
@@ -39,8 +42,8 @@ export function createDesktopDraftStore(filename: string) {
   const flush = () => {
     if (timer) clearTimeout(timer)
     timer = undefined
+    if (pending.size === 0) return
     const writes = [...pending]
-    pending.clear()
     db.transaction((tx) => {
       writes.forEach(([key, value]) => {
         if (value === null) tx.delete(documents).where(eq(documents.key, key)).run()
@@ -51,9 +54,20 @@ export function createDesktopDraftStore(filename: string) {
             .run()
       })
     })
+    for (const [key, value] of writes) {
+      if (pending.get(key) === value) pending.delete(key)
+    }
+    options?.onSaved?.()
   }
   const schedule = () => {
-    if (!timer) timer = setTimeout(flush, 500)
+    if (timer) return
+    timer = setTimeout(() => {
+      try {
+        flush()
+      } catch (error) {
+        options?.onError?.(error)
+      }
+    }, 500)
   }
   return {
     get: (key: string) =>
@@ -75,8 +89,11 @@ export function createDesktopDraftStore(filename: string) {
     getBlob: (id: string) => db.select({ data: blobs.data }).from(blobs).where(eq(blobs.id, id)).get()?.data ?? null,
     flush,
     close() {
-      flush()
-      native.close()
+      try {
+        flush()
+      } finally {
+        native.close()
+      }
     },
   }
 }
