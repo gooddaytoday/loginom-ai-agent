@@ -1355,7 +1355,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
         top:model(b.top,view.y,view.scroll.y,view.translate.y),bottom:model(b.bottom,view.y,view.scroll.y,view.translate.y)}));
   },${JSON.stringify(except??null)})`,deadline).catch(()=>null);
   // The place along the links for a new node, or for an existing one whose port another node covers.
-  const layoutPlace=async(value,graph,tid,deadline,reserved=[])=>{
+  const layoutPlace=async(value,graph,tid,deadline,reserved=[],connection)=>{
     const moving=value.target.kind==='existing'?value.target.ref.node_id:undefined,others=graph.nodes.filter(n=>n.ref.node_id!==moving);
     // On an empty canvas the grid search below picks the first visible place.
     if(!others.length||others.some(n=>!Number.isFinite(n.position?.x)||!Number.isFinite(n.position?.y)))return null;
@@ -1366,7 +1366,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       outputs:(n.outputs?.length??0)+(n.variable_outputs?.length??0)});
     return layoutPosition({nodes:others.map(n=>({id:n.ref.node_id,...n.position,height:size(n).height,scenario:n.type==='variables.user'||n.boundary_role!==undefined})),
       links:[...graph.links,...graph.variable_links??[]].map(e=>[e.source,e.target]).filter(ids=>!ids.includes(moving)),
-      sources:[...value.inputs,...value.variable_inputs??[]].map(i=>i.source.node_id),
+      sources:[...[...value.inputs,...value.variable_inputs??[]].map(i=>i.source.node_id),...connection?[connection]:[]],
       footprint:own?size(own):nodeFootprint({type:value.target.type,label:value.target.label}),
       obstacles:[...obstacles,...reserved.map(p=>({left:p.x-32,right:p.x+96,top:p.y-40,bottom:p.y+160}))],
       requested:own?undefined:value.target.position,min:NODE_POSITION_MIN});
@@ -1403,7 +1403,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       return call(`async page=>page.evaluate(${schemaRowCountEvent.toString()},${JSON.stringify(event)})`,deadline).catch(()=>false);
     },
     observeInputLink:(value,nodeId,deadline)=>call(readCode(task({request:value,read_only:true,capture_input_for:nodeId})),deadline),
-    async choosePosition(value,graph,deadline,signal,reserved){
+    async choosePosition(value,graph,deadline,signal,reserved,connection){
       // Only new REST auto-placement and its private implicit encoder (the
       // reserved argument) use the larger footprint; other nodes keep policy.
       const clearance=value.target.kind==='new'&&!value.target.position&&(['integration.rest_request','integration.soap_request','imports.database'].includes(value.target.type)||reserved!==undefined);
@@ -1413,7 +1413,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       const tid=value.workflow_ref.prefix+';ModelForm;cmpDiagram';
       // Lay the node out along its links first (D74). The grid search below knows only the visible canvas and stays
       // for a canvas whose drawings cannot be measured or leave no such place.
-      const laidOut=await layoutPlace(value,graph,tid,deadline,reserved);
+      const laidOut=await layoutPlace(value,graph,tid,deadline,reserved,connection);
       if(laidOut)return laidOut;
       if(value.target.kind==='new'&&value.target.position)return structuredClone(value.target.position);
       return call(`async page=>page.locator('[data-tid='+${JSON.stringify(JSON.stringify(tid))}+']').evaluate(e=>{

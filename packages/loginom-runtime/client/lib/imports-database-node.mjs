@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {databaseImportParametersSchema,validateDatabaseImportParameters,readOnlySelect,sqlRefusal} from './imports-database-parameters.mjs';
-import {makeDatabaseConnectionCode} from './imports-database-connection.mjs';
+import {makeDatabaseConnectionCode,makeDatabaseConnectionViewCode} from './imports-database-connection.mjs';
 import {makeDatabaseImportConfigureCode} from './imports-database-procedure.mjs';
 import {makeRestLinkCode} from './rest-request.mjs';
 import {withBrowserReceipt} from './executor.mjs';
@@ -102,10 +102,13 @@ export function createDatabaseImportNodeSupport(config){
   // "Активировать" in the wizard starts its own native process group; capture
   // the execution baseline after configuration, before the one final launch.
   executionBaselineAfterConfigure:()=>true};
+ // This session's memory: which connection each reference it has used stands for.
+ const known=new Map(),scope=request=>request.document_id+'|'+request.workflow_ref.workflow_id;
  return {nodeApplyHandlers:createTabularTransformNodeSupport(config,definition).nodeApplyHandlers,nodeApplyDriverFactory:options=>{
   const request=options.operation.parameters;let connection=null;
   const linkConnection=async ctx=>{
    if(!connection)return null;
+   if(!connection.linked)await runDatabaseStep(options,ctx,'view',makeDatabaseConnectionViewCode,{connection},config);
    const graph=await options.operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline,ctx.signal);
    need(graph.complete,'complete graph is required for the connection link');
    return runDatabaseStep(options,ctx,'link',makeRestLinkCode,{connection,dom_epoch:graph.dom_epoch},config);
@@ -115,9 +118,13 @@ export function createDatabaseImportNodeSupport(config){
     const path=request.parameters?.database?.database_path;
     if(!path)return verified({not_applicable:true});
     const result=await runDatabaseStep(options,{...ctx,document_id:request.document_id,workflow_ref:request.workflow_ref},'connection',makeDatabaseConnectionCode,
-     {connection:{name:path,database_path:path},...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})},config);
-    need(result.connection?.database_path===path&&result.connection.connection_test==='passed'&&typeof result.connection.reference_node_id==='string','connection readback differs');
-    connection={name:path,database_path:path,reference_node_id:result.connection.reference_node_id};
+     {connection:{name:path,database_path:path},known_references:known.get(scope(request))??[],...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})},config);
+    need(result.connection?.database_path===path&&['passed','active'].includes(result.connection.connection_test)&&typeof result.connection.reference_node_id==='string','connection readback differs');
+    const {reference_node_id,source,linked}=result.connection;
+    connection={name:path,database_path:path,reference_node_id,linked:linked===true};
+    if(source)known.set(scope(request),[...(known.get(scope(request))??[]).filter(k=>k.node_id!==reference_node_id),{node_id:reference_node_id,source}]);
+    // The new import goes right of its connection, where the link between them can be drawn.
+    if(request.target.kind==='new')options.operation.layoutSource=reference_node_id;
     return result;
    },
    beforeInput:(_,ctx)=>linkConnection(ctx),

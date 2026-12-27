@@ -706,7 +706,7 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       // sources, otherwise the new node goes where its links lead (D74).
       if(request.target.kind==='new' && (!request.target.position||typeof adapter.choosePosition==='function')){
         if(typeof adapter.choosePosition!=='function')throw Error('target.position: automatic placement is unavailable in this driver');
-        try{state.newPosition=await adapter.choosePosition(request,graph,operation.deadline,signal);}
+        try{state.newPosition=await adapter.choosePosition(request,graph,operation.deadline,signal,undefined,operation.layoutSource);}
         catch(error){
           // Placement only observed the graph: re-admit the sources and palette
           // on a fresh complete graph before preparing any effect or gesture.

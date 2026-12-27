@@ -33,7 +33,7 @@ export function nodePlacementViewport(element,nodeId) {
    // The open comment tooltip is positioned independently of the node.
    const note=tid+';Note';
    // Existing Export settings open targets the full native body, not its label/ports.
-   const footprint=id?.body_only===true?[body]:id?.ports_only===true
+   const footprint=id?.body_only===true?[body]:id?.connection_only===true?drawings.filter(e=>/^(?:Input|Output)_Connection-0$/.test(e.getAttribute('data-tid').slice(tid.length+1))):id?.ports_only===true
     ?drawings.filter(e=>/^(?:(?:Input|Output)_(?:Data(?:Tree)?|Var)-\d+|Input_ControlVar)$/.test(e.getAttribute('data-tid').slice(tid.length+1)))
     :drawings.filter(e=>{const part=e.getAttribute('data-tid');return part!==note&&!part.startsWith(note+';');});
    const bounds=footprint.map(e=>e.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0);
