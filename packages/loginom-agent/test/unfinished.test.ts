@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { packageFixReportTool } from "../src/package-review-contract"
 import {
-  blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -66,7 +66,7 @@ const built = [
   node("total", "transform.group_data", ["joined"]),
 ]
 const loose = (...messages: unknown[]) => blocksOwed([{ type: "user", text: "Построй" }, ...messages] as Messages)
-const labels = (chains: ReturnType<typeof loose>) => chains?.map((chain) => chain.map((step) => step.guid))
+const labels = (offer: ReturnType<typeof loose>) => offer?.chains.map((chain) => chain.map((step) => step.guid))
 
 test("a scenario built from nothing is asked once for its logical blocks", () => {
   const done = answer([says("Готово, итог в таблице.")])
@@ -74,7 +74,7 @@ test("a scenario built from nothing is asked once for its logical blocks", () =>
   expect(labels(loose(answer(built), done))).toEqual([["parsed", "joined"]])
   expect(blocksReminder(loose(answer(built), done)!)).toContain("- «Шаг parsed» parsed; «Шаг joined» joined")
   // A person who builds step by step gets submodels only on request (references/blocks.md of the skill).
-  expect(blocksReminder([])).toMatch(/собирает сценарий по шагам или просил без подмоделей — ничего не меняй/)
+  expect(blocksReminder({ chains: [], gathered: 0, extended: false })).toMatch(/собирает сценарий по шагам или просил без подмоделей — ничего не меняй/)
   // The compaction of a long build takes nothing away: the turn still has its calls.
   expect(labels(loose(answer(built.slice(0, 4)), { type: "compaction", summary: "" }, answer(built.slice(4)), done))).toEqual([["parsed", "joined"]])
   expect(loose(answer(built), done, { type: "synthetic", text: "", metadata: { source: blocksSource } }, answer([apply()]), done)).toBeUndefined()
@@ -134,9 +134,82 @@ test("blocks are not asked for where there is nothing to gather or the choice is
   const target = { kind: "existing", type: "transform.join_data", ref: { node_id: "joined" } }
   const loginom = { v: 1, operationId: "again", state: "settled", status: "SUCCEEDED", stepNode: { document_id: "doc", workflow_id: "wf", node_id: "joined" } }
   const again = call("loginom_dock_node_apply", { operation_id: "again", target, inputs: [] }, { metadata: { loginom } })
-  expect(loose(answer([...built.slice(0, 4), failed, again, built[5]!]), done)).toEqual([
+  expect(loose(answer([...built.slice(0, 4), failed, again, built[5]!]), done)?.chains).toEqual([
     [{ guid: "parsed", label: "Шаг parsed" }, { guid: "joined", label: "Шаг joined" }],
   ])
+})
+
+const names = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => `s${from + index}`)
+/** «sales → s1 → … → total», every step taking the one before it. */
+const line = (count: number) =>
+  ["sales", ...names(1, count), "total"].map((id, index, all) =>
+    node(id, index ? "transform.calculator" : "imports.text", index ? [all[index - 1]!] : []),
+  )
+const gather = (id: string, ids: string[], state: Part = {}) =>
+  call("loginom_dock_node_group", { operation_id: id, nodes: ids.map((node_id) => ({ document_id: "doc", workflow_id: "wf", node_id })), label: id }, {
+    metadata: { loginom: { v: 1, operationId: id, state: "settled", status: "SUCCEEDED", step: { outcome: "completed", retryAvailable: false, persistence: "unknown", save: null } } },
+    ...state,
+  })
+const reminded = (source: string) => ({ type: "synthetic", text: "", metadata: { source } })
+
+test("a scenario gathered in part goes back once for the steps that are still outside", () => {
+  const done = answer([says("Готово, схема собрана в 2 блока.")])
+  const left = (count: number, ...blocks: string[][]) =>
+    loose(answer([draft, ...line(count), ...blocks.map((ids, index) => gather(`block${index}`, ids))]), done)
+  // A submodel in the middle parts what is left: no block can reach over it.
+  expect(labels(left(12, ["s4", "s5"]))).toEqual([names(1, 3), names(6, 12)])
+  expect(left(12, ["s4", "s5"])?.gathered).toBe(2)
+  expect(labels(left(12, names(1, 3), names(4, 6)))).toEqual([names(7, 12)])
+  // Five steps, or a small share of a long scheme, are no reason to keep the person waiting.
+  expect(left(12, names(1, 7))).toBeUndefined()
+  expect(left(24, names(1, 18))).toBeUndefined()
+  expect(labels(left(18, names(1, 12)))).toEqual([names(13, 18)])
+
+  // The first reminder left the word to the model: a step-by-step build, or a person who wants no submodels, ends it there.
+  expect(loose(answer([draft, ...line(12)]), done, reminded(blocksSource), done)).toBeUndefined()
+  const partly = answer([draft, ...line(12), gather("block", names(1, 3))])
+  expect(labels(loose(answer([draft, ...line(12)]), done, reminded(blocksSource), answer([gather("block", names(1, 3))]), done))).toEqual([names(4, 12)])
+  expect(loose(partly, done, reminded(blocksLeftSource), done)).toBeUndefined()
+  expect(loose(partly, done, reminded(blocksLeftSource), answer([gather("more", names(4, 5))]), done)).toBeUndefined()
+})
+
+test("a reminder of blocks keeps the result for the person whole, with the sentence about blocks last", () => {
+  const table = "| Месяц | Сумма |\n|---|---|\n| Октябрь | 120 |"
+  const first = loose(answer([draft, ...line(12)]), answer([says(table)]))!
+  const blocks = answer([gather("block", names(1, 3))])
+  const second = (...between: unknown[]) =>
+    blocksReminder(loose(answer([draft, ...line(12)]), answer([says(table)]), reminded(blocksSource), blocks, ...between, answer([says("Итог: 120.")]))!)
+  for (const text of [blocksReminder(first), second()]) {
+    expect(text).toMatch(/дай прежний итог целиком[^\n]*таблицы[^\n]*пояснения[^\n]*В самом конце[^\n]*о блоках/)
+    expect(text).toMatch(/связанные шаги остались снаружи[^\n]*сколько их и почему/)
+    expect(text).toMatch(/собирает сценарий по шагам или просил без подмоделей — ничего не меняй/)
+  }
+  expect(second()).toContain("шагов в подмоделях — 3, связанных шагов снаружи — 9")
+  expect(second()).toContain("«Шаг s4» s4; «Шаг s5» s5")
+  // «Собери подготовку в подмодель» asks for one block and no more.
+  expect(second()).toContain("пользователь сам назвал, что собрать")
+  expect(blocksReminder(first)).not.toContain("сам назвал")
+  // A compaction between the two answers takes the table away from the model, so the service gives it back.
+  expect(second()).not.toContain(table)
+  expect(second({ type: "compaction", summary: "Итог: 120." })).toContain(table)
+
+  expect(blocksReminder(first)).not.toContain("Бери только шаги")
+  // Nobody may have asked to save an opened package.
+  expect(blocksReminder({ ...first, extended: true })).toContain("Если в этом ходе ты уже сохранял пакет, сохрани его снова")
+  expect(blocksReminder({ ...first, extended: true })).toContain("Бери только шаги из списка: остальная схема была в пакете раньше")
+})
+
+test("no more steps are asked for where Loginom refused, a block was taken apart, or an operation is held", () => {
+  const done = answer([says("Готово.")])
+  const refusal = { status: "error", error: { message: "Leave «Шаг s1» out" }, metadata: {} }
+  expect(loose(answer([draft, ...line(12), gather("block", names(1, 3), refusal), apply()]), done)).toBeUndefined()
+  const apart = call("loginom_dock_node_ungroup", { operation_id: "apart" })
+  expect(loose(answer([draft, ...line(12), gather("block", names(1, 3)), apart]), done)).toBeUndefined()
+  const held = call("loginom_dock_operation_inspect", { operation_id: "late" }, {
+    metadata: { loginom: { v: 1, operationId: "late", state: "settled", step: { outcome: "check_required" } } },
+  })
+  expect(loose(answer([draft, ...line(12), gather("block", names(1, 3)), held]), done)).toBeUndefined()
+  expect(loose(answer([draft, ...line(12), gather("block", names(1, 3)), says("Собрать остальное?")]))).toBeUndefined()
 })
 
 test("a turn ends when its last call says why", () => {

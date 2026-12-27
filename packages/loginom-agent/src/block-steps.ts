@@ -19,7 +19,14 @@ type StepCall = Parameters<typeof succeeded>[0]
 type Workflow = PackageInspection["modules"][number]["workflow"]
 type Node = Workflow["nodes"][number]
 type Link = Workflow["links"][number]
-export type BlockChain = { module: string; steps: { guid: string; label: string }[] }
+type Chain = { guid: string; label: string }[]
+export type BlockChain = { module: string; steps: Chain }
+export type LooseSteps = {
+  chains: Chain[]
+  gathered: number
+  /** The steps were added to an opened package, whose other nodes are not the agent's to rearrange. */
+  extended: boolean
+}
 
 const mostPorts = 8
 // A source stays on the diagram, and so does what holds other steps, points at one, or acts outside the scenario.
@@ -77,37 +84,46 @@ function linked(ids: ReadonlySet<string>, links: readonly { from: string; to: st
   return groups
 }
 
-/** The steps of a saved package that a submodel can take, in linked groups. */
-export function blockChains(inspection: Pick<PackageInspection, "modules">): BlockChain[] {
+/** The steps of a saved package that a submodel can take, in linked groups, without those that are `gone` into one since. */
+export function blockChains(inspection: Pick<PackageInspection, "modules">, gone: ReadonlySet<string> = new Set()): BlockChain[] {
   return inspection.modules.flatMap(({ workflow, label, name }) => {
     const links = workflow.links.map((link) => ({ from: link.sourceNodeGuid, to: link.targetNodeGuid }))
-    return linked(movable(inspection, workflow), links).map((chain) => ({
+    return linked(movable(inspection, workflow).difference(gone), links).map((chain) => ({
       module: label || name,
       steps: workflow.nodes.flatMap((node) => (chain.has(node.guid) ? [{ guid: node.guid, label: node.label || node.name }] : [])),
     }))
   })
 }
 
+const decodeInspection = Schema.decodeUnknownOption(Schema.fromJsonString(PackageInspection))
+const inspectionOf = ({ name, state }: NonNullable<Inspecting["content"]>[number]) =>
+  name === packageInspectTool && state?.status === "completed"
+    ? Option.getOrUndefined(decodeInspection(state.content?.find((item) => item.type === "text")?.text))
+    : undefined
+
 // The palette groups whose nodes only work on data.
 const processing = /^(transform|preprocessing|research|datamining)\./
 
-/**
- * The linked steps of a scenario these calls built from nothing and left one by one on the diagram. The calls name every
- * node and its sources, so the package need not be read for it; a submodel tried once is a decision already made.
- */
-export function builtChains(calls: readonly StepCall[]): { guid: string; label: string }[][] {
-  const inputOf = (call: StepCall) => (call.state.status === "streaming" ? {} : call.state.input)
-  const fresh = calls.some(
-    (call) =>
-      call.name === "loginom_dock_prepare" &&
-      call.state.status === "completed" &&
-      (inputOf(call).intent ?? "new_draft") === "new_draft",
+const inputOf = (call: StepCall) => (call.state.status === "streaming" ? {} : call.state.input)
+/** The input of the step an answer belongs to: a step that runs on is answered by the call that waits for it. */
+const inputsOf = (calls: readonly StepCall[], tool: string) =>
+  new Map(calls.flatMap((call) => (call.name === tool ? [[inputOf(call).operation_id, inputOf(call)] as const] : [])))
+
+/** The steps these calls gathered into submodels. */
+function gatheredSteps(calls: readonly StepCall[]) {
+  const groups = inputsOf(calls, "loginom_dock_node_group")
+  return new Set(
+    calls.flatMap((call) => {
+      const nodes = succeeded(call) ? groups.get(facts(call)?.operationId)?.nodes : undefined
+      return Array.isArray(nodes) ? nodes.flatMap((node) => (isRecord(node) ? [String(node.node_id)] : [])) : []
+    }),
   )
-  if (!fresh || calls.some((call) => call.name === "loginom_dock_node_group")) return []
-  const applies = new Map(
-    calls.flatMap((call) => (call.name === "loginom_dock_node_apply" ? [[inputOf(call).operation_id, inputOf(call)] as const] : [])),
-  )
-  const nodes = new Map<string, { type: string; label: string; done: boolean }>()
+}
+
+/** The nodes these calls set up, with their links: the calls name both, so the package need not be read for it. */
+function drawn(calls: readonly StepCall[]) {
+  const applies = inputsOf(calls, "loginom_dock_node_apply")
+  const nodes = new Map<string, { type: string; label: string; done: boolean; added: boolean }>()
   const links: { from: string; to: string }[] = []
   for (const call of calls) {
     if (call.name === "loginom_dock_node_delete") {
@@ -121,17 +137,64 @@ export function builtChains(calls: readonly StepCall[]): { guid: string; label: 
     // A step that failed may have left its node on the diagram, linked, for the next one to set up.
     const id = stepNode.node_id
     const known = nodes.get(id)
-    const label = String(apply.target.label ?? known?.label ?? "")
-    nodes.set(id, { type: String(apply.target.type), label, done: known?.done || succeeded(call) })
+    nodes.set(id, {
+      type: String(apply.target.type),
+      label: String(apply.target.label ?? known?.label ?? ""),
+      done: known?.done || succeeded(call),
+      added: known?.added || apply.target.kind === "new",
+    })
     for (const input of Array.isArray(apply.inputs) ? apply.inputs : [])
       if (isRecord(input) && isRecord(input.source)) links.push({ from: String(input.source.node_id), to: id })
   }
-  const inner = [...nodes].filter(
-    ([id, { type, done }]) => done && processing.test(type) && links.some((link) => link.from === id && nodes.has(link.to)),
+  return { nodes, links }
+}
+
+// So many new nodes in an opened package are a build of its own, and not a correction.
+const manyAdded = 10
+const size = (chains: readonly Chain[]) => chains.flat().length
+
+/**
+ * The linked steps these calls leave one by one on the diagram, and how many they gathered: of a scenario built from nothing
+ * all of them, of an opened package what was added to it, or all of them when it was only gathered, as the person asked.
+ * Once something is gathered, the rest counts only while it is a real part of the scheme: six steps make a block or two, and
+ * a third of all is more than leftovers. Blocks that Loginom refused, or that were taken apart, are a decision already made.
+ */
+export function looseSteps(calls: readonly StepCall[]): LooseSteps | undefined {
+  const gone = gatheredSteps(calls)
+  const tried = calls.some((call) => call.name === "loginom_dock_node_group")
+  if ((tried && !gone.size) || calls.some((call) => call.name === "loginom_dock_node_ungroup")) return
+  const fresh = calls.some(
+    (call) =>
+      call.name === "loginom_dock_prepare" &&
+      call.state.status === "completed" &&
+      (inputOf(call).intent ?? "new_draft") === "new_draft",
   )
-  return linked(new Set(inner.map(([id]) => id)), links).map((chain) =>
-    inner.flatMap(([guid, { label }]) => (chain.has(guid) ? [{ guid, label }] : [])),
-  )
+  const { nodes, links } = drawn(calls)
+  const extended = !fresh && [...nodes.values()].filter((node) => node.added).length >= manyAdded
+  if (!fresh && !extended && !tried) return
+  const inspections = fresh ? [] : calls.flatMap((call) => inspectionOf(call) ?? [])
+  const mainNodes = (inspection: PackageInspection) => inspection.modules.flatMap(({ workflow }) => workflow.nodes)
+  // Submodels in a package mean that the person arranged it already; without an inspection nobody knows.
+  if (extended && !tried && (!inspections.length || inspections.flatMap(mainNodes).some((node) => node.submodel))) return
+
+  const built = (without: ReadonlySet<string>) => {
+    const inner = [...nodes].filter(
+      ([id, { type, done, added }]) =>
+        done && (fresh || added) && !without.has(id) && processing.test(type) && links.some((link) => link.from === id && nodes.has(link.to)),
+    )
+    return linked(new Set(inner.map(([id]) => id)), links).map((chain) =>
+      inner.flatMap(([guid, { label }]) => (chain.has(guid) ? [{ guid, label }] : [])),
+    )
+  }
+  // The package as it was read before the first of these steps was gathered.
+  const read = tried && inspections.findLast((found) => gone.isSubsetOf(new Set(mainNodes(found).map((node) => node.guid))))
+  const chainsWithout = (without: ReadonlySet<string>) =>
+    fresh || extended ? built(without) : read ? blockChains(read, without).map(({ steps }) => steps) : []
+
+  const chains = chainsWithout(gone)
+  const left = size(chains)
+  if (!left || (tried && (left < 6 || left * 3 < size(chainsWithout(new Set()))))) return
+  return { chains, gathered: gone.size, extended }
 }
 
 /** Why Loginom would not gather these blocks, one phrase for each. */
@@ -175,7 +238,6 @@ export function blockProblems(
   })
 }
 
-const decodeInspection = Schema.decodeUnknownOption(Schema.fromJsonString(PackageInspection))
 const notConsidered = "Submodels are not considered yet: "
 
 /**
@@ -186,11 +248,7 @@ export function blockRefusal(messages: readonly Inspecting[], report: PackageRev
   const calls = messages.flatMap(({ type, content }) =>
     type === "assistant" && content ? content.filter((part) => part.type === "tool") : [],
   )
-  const inspections = calls.map(({ name, state }) =>
-    name === packageInspectTool && state?.status === "completed"
-      ? Option.getOrUndefined(decodeInspection(state.content?.find((item) => item.type === "text")?.text))
-      : undefined,
-  )
+  const inspections = calls.map(inspectionOf)
   const at = inspections.findLastIndex((found) => found?.path === report.packagePath)
   const inspection = inspections[at]
   if (!inspection) return

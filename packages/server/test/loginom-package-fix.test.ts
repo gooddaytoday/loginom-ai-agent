@@ -526,6 +526,45 @@ describe("a scenario built from nothing", () => {
       }),
     timeout,
   )
+
+  const names = Array.from({ length: 12 }, (_, index) => `s${index + 1}`)
+  const long = [...build.slice(0, 3), ...names.map((name, index) => node(name, "transform.calculator", names[index - 1] ?? "sales")), node("total", "transform.group_data", "s12")]
+  const gather = (id: string, from: number, to: number) => ({
+    tool: "loginom_dock_node_group",
+    input: { operation_id: id, label: id, nodes: names.slice(from - 1, to).map((node_id) => ({ node_id })) },
+  })
+
+  it.live(
+    "goes back once more for the steps that its first blocks left outside",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        yield* app.prompt(session, [...long, done, gather("a", 1, 3), done, gather("b", 4, 5), done, gather("never", 6, 7)])
+        expect(yield* app.reminders(session)).toEqual(["loginom.blocks", "loginom.blocks-left"])
+        expect(yield* app.calls(session, "loginom_dock_node_group")).toHaveLength(2)
+        const told = (yield* app.requests(session)).at(-1)!.messages.map(text).join("\n")
+        expect(told).toContain("шагов в подмоделях — 3, связанных шагов снаружи — 9")
+        expect(told).toContain("- «s4» s4; «s5» s5; «s6» s6")
+
+        const whole = yield* app.create()
+        yield* app.prompt(whole, [...long, gather("a", 1, 4), gather("b", 5, 9), done, gather("never", 10, 11)])
+        expect(yield* app.reminders(whole)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "is left to the card when a fix built it: the person chose there what to gather",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        yield* app.prompt(session, [skill(), ...long.slice(1), gather("a", 1, 3), done, done], plan)
+        expect(yield* app.reminders(session)).toEqual(["loginom.fix-report"])
+      }),
+    timeout,
+  )
 })
 
 function respond(request: LLMRequest) {

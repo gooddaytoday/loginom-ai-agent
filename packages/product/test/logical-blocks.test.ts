@@ -21,6 +21,10 @@ test("a scenario built from scratch ends with blocks before exports and Save, a 
   expect(Buffer.byteLength(blocks)).toBeLessThanOrEqual(3_500)
   expect(blocks.indexOf("Подписи узлам дай раньше")).toBeGreaterThan(0)
   expect(blocks).toMatch(/При `allowed:false` или просьбе считать один раз не выполняй/)
+  // Two runs of 27.12.2026 left 57 elements outside after «4 подмодели»: what a long scheme should come to is said here.
+  expect(blocks).toMatch(/крупны[^\n]*по смыслу работы[^\n]*десять–пятнадцать элементов[^\n]*слева направо/)
+  expect(blocks).toMatch(/сначала итог[^\n]*в конце[^\n]*остались снаружи — сколько их и почему/)
+  expect(blocks).toMatch(/при правке готового сценария — по просьбе или напоминанию приложения/)
   // An export below a block sends the requests of that block again, so with them the export comes first.
   expect(blocks).toMatch(/запрос, база или программа — сначала выгрузи, потом собери блоки и не пересчитывай/)
 })
