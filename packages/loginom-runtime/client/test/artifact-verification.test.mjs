@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {createArtifactStore} from '../lib/artifacts.mjs';
 import {Page,runtime} from './support/executor-fixture.mjs';
 
-async function fixture({submissionFailure=false,name='sales.csv',bytes=Buffer.from('abc'),conflict=false,uncleanUpload=false}={}) {
+async function fixture({submissionFailure=false,name='sales.csv',bytes=Buffer.from('abc'),conflict=false,uncleanUpload=false,now,captureDownload=false,downloadReceiptState=null}={}) {
   const directory=await mkdtemp(join(tmpdir(),'dock-verify-'));
   const sourcePath=join(directory,'source');await writeFile(sourcePath,bytes);
   const store=await createArtifactStore({directory:join(directory,'store')});
@@ -18,6 +18,9 @@ async function fixture({submissionFailure=false,name='sales.csv',bytes=Buffer.fr
   page.elements=()=>[...elements(),page.element(tid,{label:name,kind:'file'})];
   page.uiSnapshot=()=>({...snapshot(),file_storage:{status:'observed',directory:'/test',listing_complete:false}});
   const counts={uploads:0,downloads:0,verifications:0};
+  const leaseReleases={upload:0,download:0};
+  let capturedDownloadCode=null;
+  let receiptReads=0;
   const input={count:async()=>1,isEnabled:async()=>true,elementHandle:async()=>input,dispose:async()=>{},
     evaluate:async fn=>fn({isConnected:true,tagName:'INPUT',type:'file'}),setInputFiles:async path=>{
       assert.deepEqual(await readFile(path),bytes);counts.uploads++;
@@ -30,15 +33,27 @@ async function fixture({submissionFailure=false,name='sales.csv',bytes=Buffer.fr
     saveAs:async path=>{counts.downloads++;await writeFile(path,page.downloadBytes);}};
   page.waitForEvent=async()=>new Promise(resolve=>{event=resolve;});
   const click=page.mouse.click;page.mouse.click=async(...args)=>{await click(...args);event(download);};
+  const stageUpload=store.stageUpload;store.stageUpload=async id=>{
+    const lease=await stageUpload(id);return {...lease,release:async()=>{leaseReleases.upload++;return lease.release();}};
+  };
   const stage=store.stageDownload;store.stageDownload=async id=>{
     const lease=await stage(id);return {...lease,verify:async name=>{counts.verifications++;return lease.verify(name);},
-      release:async()=>{if(page.failDownloadRelease)throw new Error('cleanup failed');return lease.release();}};
+      release:async()=>{if(page.failDownloadRelease)throw new Error('cleanup failed');leaseReleases.download++;return lease.release();}};
   };
   const events=[];
-  const rt=runtime(page,{artifactStore:store,onRecord:async record=>{
+  const rt=runtime(page,{artifactStore:store,...(now?{now}:{}),onRecord:async record=>{
     if(page.failJournalPhase===record.phase){page.failJournalPhase=null;throw new Error('journal unavailable');}
     events.push(record);
   },execute:async code=>{
+    if(code.includes('"receipt_read":true')) {
+      receiptReads++;
+      if(downloadReceiptState)return {status:'SUCCEEDED',action_key:'operation.inspect',action_revision:'1',
+        operation_id:'upload',phase:'observed',effect_possible:false,output:{state:downloadReceiptState},error:null,trace:[]};
+    }
+    if(captureDownload&&code.includes('async function browserArtifactDownload(')&&!capturedDownloadCode) {
+      capturedDownloadCode=code;
+      throw new Error('download reply lost before receipt');
+    }
     if(conflict&&code.includes('async function browserArtifactUpload'))return {
       status:'FAILED',action_key:'artifact.upload',action_revision:'1',operation_id:'upload',phase:'submitted',
       effect_possible:true,cleanup_complete:true,error:{code:'UPLOAD_PATH_CONFLICT',message:'UPLOAD_PATH_CONFLICT'},trace:[],
@@ -49,13 +64,16 @@ async function fixture({submissionFailure=false,name='sales.csv',bytes=Buffer.fr
     return result;
   }});
   const observed=await rt.observe();
-  await rt[conflict?'uploadDeliveredArtifact':'upload']({artifactId:artifact.artifact_id,grantId:artifact.upload.grant_id,
-    observationId:observed.output.observation_id,operationId:'upload',...(conflict?{deliveryOperationId:'delivery'}:{})});
+  const uploadRequest={artifactId:artifact.artifact_id,grantId:artifact.upload.grant_id,
+    observationId:observed.output.observation_id,operationId:'upload',...(conflict?{deliveryOperationId:'delivery'}:{})};
+  await rt[conflict?'uploadDeliveredArtifact':'upload'](uploadRequest);
   const request=async()=>{
     const row=await rt.observe();return {operationId:'upload',verificationId:'verify',observationId:row.output.observation_id,
       fileRef:row.output.ui.elements.find(item=>item.tid===tid).ref};
   };
-  return {rt,page,events,counts,request,artifact,cleanup:async()=>{await store.releaseUploads();await rm(directory,{recursive:true,force:true});}};
+  return {rt,page,events,counts,leaseReleases,uploadRequest,request,artifact,
+    capturedDownloadCode:()=>capturedDownloadCode,receiptReads:()=>receiptReads,
+    cleanup:async()=>{await store.releaseUploads();await rm(directory,{recursive:true,force:true});}};
 }
 
 for(const content of ['abc','bad','longer'])test('current server bytes settle an owned reject conflict: '+content,async()=>{
@@ -326,5 +344,70 @@ test('C8 JSON uses the existing exact server-copy byte and hash verification',as
   assert.equal(result.status,'SUCCEEDED');assert.equal(result.output.bytes_verified,true);
   assert.equal(result.output.sha256,createHash('sha256').update(bytes).digest('hex'));
   assert.deepEqual(f.counts,{uploads:1,downloads:1,verifications:1});
+ }finally{await f.cleanup();}
+});
+
+test('lost download receipt rechecks missing state, preserves upload receipt, and releases both leases after byte verification',async()=>{
+ let clock=1_000_000;
+ const f=await fixture({now:()=>clock,captureDownload:true});
+ try{
+  const request=await f.request();
+  assert.equal((await f.rt.verifyArtifact(request)).error.code,'BROWSER_CALL_UNCERTAIN');
+  assert.ok(f.capturedDownloadCode());
+  assert.equal(f.leaseReleases.upload,0);
+  assert.equal(f.leaseReleases.download,0);
+
+  const firstInspect=await f.rt.inspect({operationId:'upload'});
+  assert.equal(firstInspect.output.state,'pending');
+  assert.equal(firstInspect.output.outcome.error.code,'OPERATION_STILL_PENDING');
+
+  const replayedUpload=await f.rt.upload(f.uploadRequest);
+  assert.equal(replayedUpload.output.upload_submitted,true);
+  assert.equal(replayedUpload.cleanup_complete,true);
+
+  await f.page.execute(f.capturedDownloadCode());
+  clock+=500;
+  const secondInspect=await f.rt.inspect({operationId:'upload'});
+  assert.equal(secondInspect.output.state,'resolved');
+  assert.equal(secondInspect.output.cleanup_confirmed,true);
+  assert.equal(secondInspect.output.outcome.status,'SUCCEEDED');
+  assert.equal(secondInspect.output.outcome.output.upload_submitted,true);
+  assert.equal(secondInspect.output.outcome.output.server_copy_verification.bytes_verified,true);
+  assert.equal(secondInspect.output.outcome.output.server_copy_verification.upload_completion_verified,true);
+  assert.equal(f.leaseReleases.upload,1);
+  assert.equal(f.leaseReleases.download,1);
+  assert.equal(f.rt.hasUnsettledWork(),false);
+ }finally{await f.cleanup();}
+});
+
+test('terminal download receipt loss records failure on artifact.verify and preserves the original upload receipt',async()=>{
+ const f=await fixture({downloadReceiptState:'unknown'});
+ try{
+  const request=await f.request();
+  f.page.dropReply=true;
+  assert.equal((await f.rt.verifyArtifact(request)).error.code,'BROWSER_CALL_UNCERTAIN');
+
+  const firstInspect=await f.rt.inspect({operationId:'upload'});
+  assert.equal(firstInspect.output.state,'pending');
+  assert.equal(firstInspect.output.effect_state,'unknown');
+  assert.equal(firstInspect.output.cleanup_confirmed,false);
+  assert.equal(firstInspect.output.outcome.action_key,'artifact.verify');
+  assert.equal(firstInspect.output.outcome.operation_id,'verify');
+  assert.equal(firstInspect.output.outcome.error.code,'BROWSER_OPERATION_UNKNOWN');
+  assert.equal(firstInspect.output.outcome.cleanup_complete,false);
+  assert.equal(firstInspect.output.next_steps.some(s=>s.tool==='dock_operation_inspect'||s.tool==='dock_artifact_verify'),false);
+  assert.ok(f.events.some(e=>e.phase==='download_receipt_failed'&&e.action_key==='artifact.verify'&&e.operation_id==='verify'));
+  assert.equal(f.receiptReads(),1);
+
+  const replayedUpload=await f.rt.upload(f.uploadRequest);
+  assert.equal(replayedUpload.action_key,'artifact.upload');
+  assert.equal(replayedUpload.output.upload_submitted,true);
+  assert.equal(replayedUpload.cleanup_complete,true);
+
+  assert.equal((await f.rt.verifyArtifact(request)).error.code,'BROWSER_OPERATION_UNKNOWN');
+
+  const secondInspect=await f.rt.inspect({operationId:'upload'});
+  assert.equal(secondInspect.output.outcome.error.code,'BROWSER_OPERATION_UNKNOWN');
+  assert.equal(f.receiptReads(),1);
  }finally{await f.cleanup();}
 });

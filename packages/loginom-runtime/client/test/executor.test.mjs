@@ -193,6 +193,79 @@ test('non-Studio action waits while running, stops inspect loop on unknown recei
  assert.equal(applyCalls,1);
 });
 
+test('node.add retries missing receipt by the same ID within the recheck window and resolves once completed',async()=>{
+ const page=new Page();
+ const operationId='node-add-delayed-missing';
+ let clock=1_000_000, capturedApplyCode=null;
+ const engine=runtime(page,{
+  now:()=>clock,
+  execute:async code=>{
+   if (code.includes('"mode":"apply"') && !capturedApplyCode) {
+    capturedApplyCode=code;
+    throw Error('transport dropped before receipt recorded');
+   }
+   return page.execute(code);
+  },
+ });
+ const initial=await engine.run('node.add',nodeParameters,{operationId});
+ assert.equal(initial.status,'AMBIGUOUS');
+ assert.ok(capturedApplyCode);
+
+ const firstInspect=await engine.inspect({operationId});
+ assert.equal(firstInspect.output.state,'pending');
+ assert.equal(firstInspect.output.effect_state,'unknown');
+ assert.equal(firstInspect.output.outcome.error.code,'OPERATION_STILL_PENDING');
+ assert.ok(firstInspect.output.next_steps.some(s=>s.tool==='dock_operation_inspect'));
+
+ await page.execute(capturedApplyCode);
+ clock+=500;
+ const secondInspect=await engine.inspect({operationId});
+ assert.equal(secondInspect.output.state,'resolved');
+ assert.equal(secondInspect.output.cleanup_confirmed,true);
+ assert.equal(secondInspect.output.outcome.status,'SUCCEEDED');
+ assert.equal(page.drops,1);
+ assert.equal(engine.hasUnsettledWork(),false);
+});
+
+test('node.add terminates missing receipt with BROWSER_OPERATION_UNKNOWN after the recheck window expires',async()=>{
+ const page=new Page();
+ const operationId='node-add-expired-missing';
+ let clock=1_000_000, receiptReads=0;
+ const engine=runtime(page,{
+  now:()=>clock,
+  execute:async code=>{
+   if (code.includes('"receipt_read":true')) receiptReads++;
+   if (code.includes('"mode":"apply"')) throw Error('request never reached browser');
+   return page.execute(code);
+  },
+ });
+ assert.equal((await engine.run('node.add',nodeParameters,{operationId})).status,'AMBIGUOUS');
+
+ const first=await engine.inspect({operationId});
+ assert.equal(first.output.outcome.error.code,'OPERATION_STILL_PENDING');
+ assert.equal(receiptReads,1);
+
+ clock=1_005_000;
+ const second=await engine.inspect({operationId});
+ assert.equal(second.output.outcome.error.code,'OPERATION_STILL_PENDING');
+ assert.equal(receiptReads,2);
+
+ clock=1_010_000;
+ const expired=await engine.inspect({operationId});
+ assert.equal(expired.output.state,'pending');
+ assert.equal(expired.output.effect_state,'unknown');
+ assert.equal(expired.output.cleanup_confirmed,false);
+ assert.equal(expired.output.outcome.status,'AMBIGUOUS');
+ assert.equal(expired.output.outcome.error.code,'BROWSER_OPERATION_UNKNOWN');
+ assert.equal(expired.output.next_steps.some(s=>s.tool==='dock_operation_inspect'),false);
+ assert.equal(receiptReads,3);
+
+ clock=1_015_000;
+ const repeated=await engine.inspect({operationId});
+ assert.equal(repeated.output.outcome.error.code,'BROWSER_OPERATION_UNKNOWN');
+ assert.equal(receiptReads,3);
+});
+
 test('a retained preparation cannot mask a settled node worker using the same ID',async()=>{
  const page=new Page(),receipt={status:'READY',operation_id:'shared'};
  const engine=runtime(page,{getPreparationReceipt:id=>id==='shared'?receipt:null,
