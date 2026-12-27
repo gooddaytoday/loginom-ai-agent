@@ -4042,7 +4042,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           return returned;
         }
         if (operation.transportUncertain) throw new Error('The browser operation has not confirmed completion; inspect before recovery');
-        if (operation.effectUnknown) throw new Error('The browser operation ended with an unhandled error; its effect is unknown and cannot be automatically recovered');
+        if (operation.effectUnknown) throw new Error('The browser operation has not confirmed completion; its effect is unknown after an unhandled error or unverified receipt and cannot be automatically recovered');
         if (strategy !== 'restore_control' && !operation.cleanupConfirmed) throw new Error('Restore browser control before repairing the graph');
         if (strategy === 'accept_observed_state' || strategy === 'abandon_operation') {
           const snapshot = observations.get(observationId);
