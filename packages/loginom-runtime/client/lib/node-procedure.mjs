@@ -48,7 +48,8 @@ import {makeEnrichContextCode} from './enrich-context.mjs';
 import {makeUnionContextCode} from './union-context.mjs';
 import {makeUngroupContextCode} from './ungroup-context.mjs';
 import {makeJoinContextCode} from './join-context.mjs';
-import {makeFilterContextCode} from './filter-context.mjs';
+import {makeFilterContextCode,nameFilterVariables} from './filter-context.mjs';
+import {controlVariableMapping} from './variable-binding-parameters.mjs';
 import {makeDuplicatesContextCode} from './duplicates-context.mjs';
 import {makeReformContextCode} from './reform-context.mjs';
 import {makeGroupingContextCode} from './grouping-context.mjs';
@@ -851,6 +852,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         if(readFilter){
           result.output.node_filter=await read(makeFilterContextCode(preparedNodeContext),{timeout:readTimeout()});
           if(result.output.node_filter.node_context&&JSON.stringify(canonical(result.output.node_filter.node_context))!==JSON.stringify(canonical(result.output.prepared_node_context)))throw Error('Native filter context changed during observation');
+          const control=controlVariableMapping(operation);if(control)nameFilterVariables(result.output,control);
         }
         if(readMissingValues){
           result.output.node_missing_values=await read(makeMissingValuesContextCode(preparedNodeContext),{timeout:readTimeout()});

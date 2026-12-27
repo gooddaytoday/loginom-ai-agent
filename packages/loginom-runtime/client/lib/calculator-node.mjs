@@ -7,6 +7,7 @@ import {verifyCalculatorInlineSync} from './calculator-inline-mapping.mjs';
 import {releaseNodeSchemaPreview} from './grouping-preflight.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
+import {controlVariableMapping} from './variable-binding-parameters.mjs';
 import {validateCalculatorParameters} from './calculator-parameters.mjs';
 import {preflightCalculatorSource} from './calculator-preflight.mjs';
 import {configureCalculator,previewCalculator,advanceCalculatorInputColumns} from './calculator-procedure.mjs';
@@ -140,7 +141,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      if(implementation.inspectConfigure){configureProgress.signature??=operation.nodeApply.signature;configureProgress.node??=structuredClone(operation.nodeApply.node);}
      try{
       const changed=await implementation.configure(channel,p,{request:operation.nodeApply.request,inputMapping:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.native_mapping,preconfiguration,
-       ...(implementation.bindingSchema?{bindingSource:operation.variableBindingSource,bindingMapping:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.variable_mappings?.find(m=>m.kind==='control')??operation.variableBindingMapping}:{}),
+       ...(implementation.bindingSchema?{bindingSource:operation.variableBindingSource,bindingMapping:controlVariableMapping(operation)}:{}),
        ...(implementation.type==='transform.col_union_data'?{inputMappings:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.ports}:{}),
        ...(implementation.inspectConfigure?{progress:configureProgress}:{})});configured=changed.configuration;processesChanged=changed.processes_changed===true;return changed;
      }catch(error){
