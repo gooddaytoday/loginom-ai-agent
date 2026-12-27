@@ -11,7 +11,7 @@ Use `dock_connection_clickhouse` in a writable root scenario prepared by `dock_p
 | `update` | Change the supplied fields and reopen the card to verify the applied settings. |
 | `cancel` | Try settings and discard them. `verify_stay_open: true` first answers “No” and checks the wizard remains open with the edits, then closes it and verifies the original settings. |
 | `test` | Check the current connection or try temporary settings in `scope: "wizard"` (default). The result includes `test_passed` and, on failure, `test_error_category`. Wizard tests return `tested_settings` and the restored `settings`. `scope: "list"` tests a selected inactive card without edits. |
-| `connect` | Wizard scope tests the connection first and activates it only after Studio reports success. `verify: false` or `scope: "list"` confirms the activation flag and reports `live_verified: false`. Studio can set the flag even on a closed port. |
+| `connect` | Wizard scope tests the connection first and activates it only after Studio reports success. Explicit `verify: true` requires wizard scope. `verify: false` or `scope: "list"` confirms the activation flag and reports `live_verified: false`. Studio can set the flag even on a closed port. |
 | `disconnect` | Deactivate the target card from the list. |
 
 For existing cards supply exactly one of `connection_id` (Studio GUID) or the exact `label`. Prefer the GUID when labels can change or match multiple cards. Opening an active card requires `allow_deactivate: true`. This authorizes deactivation before opening the wizard, including for reads and cancel. Check `deactivated_for_edit` in the receipt. Use the existing list tools for inventory, clone, access, rename, and deletion.

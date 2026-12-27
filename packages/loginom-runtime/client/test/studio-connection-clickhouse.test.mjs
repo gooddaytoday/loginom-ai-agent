@@ -164,11 +164,11 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
     return field;
   };
   const ok = [['ok', 'OK']];
-  const testResult = () => {
+  const testResult = address => {
     if (mode === 'success') msg('Тестирование соединения прошло успешно', ok);
     else if (mode.startsWith('prompt')) {
       const root = el(document.body, P, { $className: 'bg.app.view.DBLoginPromptForm' }, '', 'x-window');
-      const login = { label: 'Example CH', path: defaults.connection_string, user: 'default', pw: '' };
+      const login = { label: 'Example CH', path: address, user: 'default', pw: '' };
       editor(root, 'edtDatabaseTag', login, 'label', { readOnly: true });
       editor(root, 'edtDatabasePath', login, 'path', { readOnly: true });
       editor(root, 'edtLogin', login, 'user');
@@ -189,7 +189,7 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
     const discard = () => { wizard.remove(); navigate(connections, view); };
     const values = { ...record.state, title: record.state.title || 'ClickHouse', password: '\x1b'.repeat(8) };
     let sslValues = { ...record.ssl }, pathWindow;
-    let busy = busyDisabled;
+    let busy = busyDisabled && !values.single_session;
     const autoTitle = () => { if (values.label_mode) values.title = values.connection_string || 'ClickHouse'; };
     editor(form, 'cbxConnectionTitleMode', values, 'label_mode', { choices: [['Авто', true], ['Вручную', false]], change: autoTitle });
     const title = editor(form, 'fldLabel', values, 'title');
@@ -250,7 +250,7 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
       if (name === 'btnExecute') record.data.ConnectionStatus = 1;
       discard();
     });
-    button(form, 'btnTestConnection', testResult);
+    button(form, 'btnTestConnection', () => testResult(values.connection_string));
   };
   button(listRoot, 'tbrActions;btnConfigConnection', () => {
     if (race) chosen.data.ConnectionStatus = 1;
@@ -262,7 +262,7 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
     ]);
   });
   button(listRoot, 'tbrActions;btnConnect', () => { chosen.data.ConnectionStatus = chosen.data.ConnectionStatus === 1 ? 2 : 1; });
-  button(listRoot, 'tbrActions;btnTestConnection', testResult);
+  button(listRoot, 'tbrActions;btnTestConnection', () => testResult(chosen.data.ConnectionPath));
   let inspector;
   const toggle = button(listRoot, 'btnShowDescription', () => {
     if (inspector) {
@@ -303,13 +303,18 @@ function fixture({ status = 0, mode = 'success', policy = false, stuck = false, 
       };
     },
   };
+  const execute = code => runInNewContext(code, { Date: globals.Date })(page);
   const runtime = createActionRuntime({
     ...f.workspaceContext, pinned: { actions: new Map(), selectors: new Map() }, now: () => tick,
-    execute: code => runInNewContext(code, { Date: globals.Date })(page), onRecord: record => journal.push(record),
+    execute, onRecord: record => journal.push(record),
     redactor: Object.assign(value => value, { prime: obj => primed.push(obj.secret) }),
   });
   return {
-    records, base, clicks, journal, primed, submitted,
+    records, base, clicks, journal, primed, submitted, workspaceContext: f.workspaceContext,
+    runBrowser(browserTask) {
+      const task = { ...browserTask, operationId: request.operation_id, deadline: tick + 20_000 };
+      return execute('async page => ' + op().browserCode(task));
+    },
     async run(action, args = action === 'create' ? {} : { label: 'Example CH' }) {
       const outcome = await runtime.runStudioOp(op(), { ...request, operation_id: 'ch-' + ++sequence, action, ...args });
       if (outcome.cleanup_complete) assert.equal(controller.Node.data.node, workflow);
@@ -331,6 +336,33 @@ test('verified connect tests first and refuses deferred activation on a closed p
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome));
   assert.equal(outcome.output.live_verified, true);
   assert.ok(ok.clicks.findIndex(tid => tid.endsWith(';btnExecute')) > ok.clicks.findIndex(tid => tid.endsWith(';btnTestConnection')));
+});
+
+test('verified connect waits for the wizard address before matching the login prompt', async () => {
+  const f = fixture({ mode: 'prompt', delayedFields: ['connection_string', 'connection_timeout'] });
+  const out = await f.run('connect', { label: 'Example CH', prompt_auth: { action: 'cancel' } });
+  assert.equal(out.error?.code, 'CLICKHOUSE_CONNECT_TEST_FAILED', JSON.stringify(out));
+  assert.equal(out.output.test_error_category, 'prompt_cancelled');
+  assert.equal(out.cleanup_complete, true);
+  assert.equal(f.base.data.ConnectionStatus, 0);
+  assert.ok(!f.clicks.some(tid => tid.endsWith(';btnExecute')));
+});
+
+test('requires wizard scope for explicit connect verification at admission', () => {
+  const { workspaceContext } = createStudioFixture();
+  assert.throws(() => op().prepare({
+    ...request, action: 'connect', label: 'Example CH', scope: 'list', verify: true,
+  }, workspaceContext), { code: 'CLICKHOUSE_VERIFY_REQUIRES_WIZARD' });
+});
+
+test('browser refuses explicit list verification before interacting with Studio', async () => {
+  const f = fixture({ mode: 'Connection refused' });
+  const { browserTask } = op().prepare({ ...request, action: 'connect', label: 'Example CH', scope: 'list' }, f.workspaceContext);
+  const out = await f.runBrowser({ ...browserTask, parameters: { ...browserTask.parameters, verify: true } });
+  assert.equal(out.status, 'NOT_APPLIED', JSON.stringify(out));
+  assert.equal(out.error?.code, 'CLICKHOUSE_VERIFY_REQUIRES_WIZARD');
+  assert.equal(f.base.data.ConnectionStatus, 0);
+  assert.deepEqual(f.clicks, []);
 });
 
 test('unverified activation and disconnect only confirm the flag', async () => {
@@ -490,6 +522,16 @@ test('uses the current busy timeout availability and confirms the wizard actuall
   assert.equal(stuck.base.state.lock_timeout, -1);
 });
 
+test('updates the busy timeout together with enabling or disabling single session', async () => {
+  const f = fixture({ busyDisabled: true });
+  for (const [single_session, busy_timeout] of [[true, 11], [false, 22]]) {
+    const result = await f.run('update', { label: 'Example CH', settings: { single_session, busy_timeout } });
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.settings.single_session, single_session);
+    assert.equal(result.output.settings.busy_timeout, busy_timeout);
+  }
+});
+
 test('validates selector, values, credentials, and action-specific arguments at admission', async () => {
   const { workspaceContext } = createStudioFixture();
   const rejects = [
@@ -581,6 +623,28 @@ test('does not disclose embedded credentials in a pre-existing address or automa
   assert.equal(result.output.label, '[redacted]');
   assert.equal(result.output.settings.connection_string, '[redacted]');
   assert.equal(result.output.settings.title, '[redacted]');
+});
+
+test('hides both dialog fields when inspecting a saved address with credentials', async () => {
+  const sample = 'synthetic-' + 'legacy';
+  for (const address of [
+    'user:' + sample + '@db.example.test:9440:db',
+    'db.example.test:password=' + sample,
+    'user:prefix:' + sample + '@db.example.test:9440:db',
+  ]) {
+    const f = fixture();
+    Object.assign(f.base.state, { connection_string: address, title: address, label_mode: true });
+    Object.assign(f.base.data, { ConnectionPath: address, Title: address });
+    const result = await f.run('read', { connection_id: sampleId(1), connection_dialog: { action: 'inspect' } });
+    assert.equal(result.status, 'SUCCEEDED');
+    assert.deepEqual(result.output.connection_dialog_state, {
+      initial_server: '', initial_database: '', applied_string: null,
+    });
+    assert.equal(result.output.settings.connection_string, '[redacted]');
+    assert.equal(JSON.stringify([result, f.journal]).includes(sample), false);
+    assert.equal(result.output.settings.title, '[redacted]');
+    assert.equal(result.output.label, '[redacted]');
+  }
 });
 
 test('reads bounded UTF-8 files under the configured root without following symlinks or reusing secrets', t => {

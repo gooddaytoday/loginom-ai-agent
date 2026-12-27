@@ -198,7 +198,8 @@ export const connectionClickHouseOp = {
     name: 'dock_connection_clickhouse',
     description: 'Configure and test a ClickHouse connection in a writable prepared Studio module. '
       + 'Use create, read, update, cancel, test, connect or disconnect. Select an existing card by GUID or exact label. '
-      + 'Wizard connect tests by default. List connect and verify:false only confirm the activation flag. '
+      + 'Wizard connect tests by default. Explicit verify:true requires wizard scope. '
+      + 'List connect and verify:false only confirm the activation flag. '
       + 'Use password references and see references/studio/connections-clickhouse.md.',
     inputSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -210,6 +211,11 @@ export const connectionClickHouseOp = {
     try { validateActionParameters(inputSchema, request); }
     catch { throw Error('Invalid ClickHouse request'); }
     const { action, connection_id, label, connection_dialog: dialog, settings, auth, prompt_auth: prompt } = request;
+    if (action === 'connect' && request.scope === 'list' && request.verify === true) {
+      throw Object.assign(Error('ClickHouse connect with verify:true requires wizard scope'), {
+        code: 'CLICKHOUSE_VERIFY_REQUIRES_WIZARD',
+      });
+    }
     const targetCount = Number(connection_id !== undefined) + Number(label !== undefined);
     const wizardEdits = ['create', 'update', 'cancel', 'test'].includes(action) && request.scope !== 'list';
     if (targetCount !== Number(action !== 'create') || (connection_id !== undefined && !guid(connection_id)) ||

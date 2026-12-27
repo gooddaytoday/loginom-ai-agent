@@ -100,8 +100,10 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
   const editPath = async request => {
     const source = (await field('connection_string')).value;
     await gesture('pathOpen', { arm: 'pathOpen' });
-    const initial_server = (await field('server')).value;
-    const initial_database = (await field('database')).value;
+    // The dialog splits the source, so a credential fragment may look safe on its own.
+    const showInitial = safeAddress(source);
+    const initial_server = showInitial ? (await field('server')).value : '';
+    const initial_database = showInitial ? (await field('database')).value : '';
     let applied_string = null;
     if (request.server !== undefined) await set('server', request.server);
     if (request.database !== undefined) await set('database', request.database);
@@ -148,7 +150,10 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
     }
     if (p.refresh_title && (await field('title')).value !== 'ClickHouse') await gesture('refreshTitle');
     if (p.refresh_title) await wait(async () => (await field('title')).value === 'ClickHouse');
+    const busyFirst = patch.single_session === false && patch.busy_timeout !== undefined;
     for (const name of Object.keys(spec.fields)) {
+      if (busyFirst && name === 'single_session') await set('busy_timeout', patch.busy_timeout);
+      if (busyFirst && name === 'busy_timeout') continue;
       if (Object.hasOwn(patch, name) && !['connection_string', 'label_mode', 'login_prompt'].includes(name)) {
         await set(name, patch[name]);
       }
@@ -166,7 +171,9 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
   };
 
   const runTest = async () => {
-    const address = scope === 'list' ? (await current()).path : (await field('connection_string')).value;
+    const address = scope === 'list'
+      ? (await current()).path
+      : (await wait(() => send('snapshot'))).connection_string;
     if (!safeAddress(address)) fail('CLICKHOUSE_UNSAFE_ADDRESS');
     await gesture(scope === 'list' ? 'listTest' : 'test', { arm: 'test', address, effect: true });
     let result = await wait(() => send('result'), 68000);
@@ -194,6 +201,7 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
   };
 
   try {
+    if (action === 'connect' && scope === 'list' && p.verify === true) fail('CLICKHOUSE_VERIFY_REQUIRES_WIZARD');
     handle = await page.evaluateHandle(`(${bind})(${JSON.stringify(task)},${runtime},${guid},${JSON.stringify(spec)})`);
     await ready('scenario');
     await enterModule();
@@ -334,16 +342,24 @@ export async function runClickHouse(page, task, runtime, poll, _evaluate, bind, 
   if (deactivated && clean) output.deactivated_for_edit = true;
 
   // Native messages and password controls never contribute strings to the receipt.
+  const unsafeAddresses = [card?.path, output.settings?.connection_string, output.tested_settings?.connection_string,
+    dialogState?.applied_string].filter(address => typeof address === 'string' && !safeAddress(address));
   const redact = value => {
     if (typeof value === 'string') {
       return /\x1b|\b(?:password|passwd|pwd|token|secret|authorization)\s*=|(?:^|\/\/|\s)[^\s:/@]*:[^\s:/@]*@/iu.test(value) ||
+        unsafeAddresses.some(address => value.includes(address)) ||
         Object.values(secrets).some(secret => value.includes(secret)) ? '[redacted]' : value;
     }
     if (Array.isArray(value)) return value.map(redact);
-    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) =>
-      [k, ['label', 'title', 'comment', 'connection_string', 'login', 'cluster', 'summary', 'initial_server', 'initial_database',
-        'applied_string', 'name', 'ca_cert_path', 'client_cert_path', 'client_key_path'].includes(k) ||
-        (v && typeof v === 'object') ? redact(v) : v]));
+    if (value && typeof value === 'object') {
+      const hideInitial = typeof value.applied_string === 'string' && !safeAddress(value.applied_string);
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => {
+        if (hideInitial && (k === 'initial_server' || k === 'initial_database')) return [k, ''];
+        return [k, ['label', 'title', 'comment', 'connection_string', 'login', 'cluster', 'summary', 'initial_server', 'initial_database',
+          'applied_string', 'name', 'ca_cert_path', 'client_cert_path', 'client_key_path'].includes(k) ||
+          (v && typeof v === 'object') ? redact(v) : v];
+      }));
+    }
     return value;
   };
   return receipt(task, {
