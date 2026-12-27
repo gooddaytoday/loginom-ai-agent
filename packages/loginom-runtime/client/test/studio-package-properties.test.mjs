@@ -48,9 +48,17 @@ function createPackagePropertiesFixture({
   checkboxDisabled = {},
   invalidOnBlur = {},
   confirmLocale = false,
+  confirmPromptText = 'Изменение локали пакета может изменить интерпретацию данных. Продолжить?',
+  alwaysConfirmPrompt = false,
+  confirmDelayMaskMs = 0,
   applyError = null,
   deactivateInputReadOnly = true,
   localeInputReadOnly = true,
+  deactivationModesOverride = null,
+  deactivationSelectValue = undefined,
+  breadcrumbMode = 'full',
+  onModalOpen = null,
+  packageRef = null,
   transportLoss = null,
   publish = true,
 } = {}) {
@@ -75,6 +83,11 @@ function createPackagePropertiesFixture({
   };
   f.pkg.DisplayName = state.name;
   const crumbs = breadcrumbs({ ...f, prefix }, state.name);
+  if (packageRef) {
+    f.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.package_ref = {
+      ...packageRef,
+    };
+  }
 
   const packagesRoot = f.addElement(f.document.body, 'div', { tid: `${prefix};PackagesListForm` });
   packagesRoot.style.display = 'none';
@@ -138,7 +151,7 @@ function createPackagePropertiesFixture({
     { Name: 'ru_RU', DisplayText: 'Russian (Russia)', text: 'Russian (Russia)', Value: 'ru_RU' },
     { Name: 'en_US', DisplayText: 'English (United States)', text: 'English (United States)', Value: 'en_US' },
   ];
-  const deactivationModes = [
+  const deactivationModes = deactivationModesOverride ?? [
     { Value: 0, text: 'Как задано на сервере' },
     { Value: 1, text: 'Включено' },
     { Value: 2, text: 'Выключено' },
@@ -158,7 +171,12 @@ function createPackagePropertiesFixture({
     nameDisabled,
     checkboxDisabled: { ...checkboxDisabled },
     confirmLocale,
+    confirmPromptText,
+    alwaysConfirmPrompt,
+    confirmDelayMaskMs,
     applyError,
+    deactivationSelectValue,
+    breadcrumbMode,
   };
 
   makeButton(packagesRoot, 'btnEdit', () => {
@@ -228,10 +246,17 @@ function createPackagePropertiesFixture({
           return hit ? hit[displayField] : '';
         },
         select: (record) => {
+          if (fieldKey === 'deactivate_upstream_on_completion' && flags.deactivationSelectValue !== undefined) {
+            draft[fieldKey] = flags.deactivationSelectValue;
+            return;
+          }
           draft[fieldKey] = record.data[valueField];
         },
         fireEvent: (event, self, record) => {
           assert.equal(event, 'select');
+          if (fieldKey === 'deactivate_upstream_on_completion' && flags.deactivationSelectValue !== undefined) {
+            return;
+          }
           assert.equal(self.getValue(), record.data[valueField]);
         },
         setValue: (v) => {
@@ -291,7 +316,44 @@ function createPackagePropertiesFixture({
       const prevName = state.name;
       Object.assign(state, draft);
       f.pkg.DisplayName = state.name;
-      if (state.name !== prevName) crumbs.update(state.name);
+      if (state.name !== prevName) {
+        if (flags.breadcrumbMode === 'truncated' || flags.breadcrumbMode === 'delayed') {
+          const shortNames = ['Server', 'Packages', state.name];
+          crumbs.nodes.slice(0, 3).forEach((entry, i) => {
+            const tid = `${prefix};cnrNaviMode;b.s_${shortNames.slice(0, i + 1).join('>')}`;
+            entry.el.setAttribute('data-tid', tid);
+            entry.el.textContent = shortNames[i];
+            entry.tid = tid;
+            entry.label = shortNames[i];
+          });
+          crumbs.nodes.slice(3).forEach((entry) => {
+            entry.el.setAttribute('data-tid', `${prefix};hidden_${entry.label}`);
+          });
+          if (flags.breadcrumbMode === 'delayed') {
+            setTimeout(() => crumbs.update(state.name), 60);
+          }
+        } else if (flags.breadcrumbMode === 'mismatch-parent') {
+          const badNames = ['Server', 'OtherRoot', state.name, 'Scenario', 'Сценарий'];
+          crumbs.nodes.forEach((entry, i) => {
+            const tid = `${prefix};cnrNaviMode;b.s_${badNames.slice(0, i + 1).join('>')}`;
+            entry.el.setAttribute('data-tid', tid);
+            entry.el.textContent = badNames[i];
+            entry.tid = tid;
+            entry.label = badNames[i];
+          });
+        } else if (flags.breadcrumbMode === 'mismatch-tail') {
+          const badNames = ['Server', 'Packages', state.name, 'OtherModule', 'Сценарий'];
+          crumbs.nodes.forEach((entry, i) => {
+            const tid = `${prefix};cnrNaviMode;b.s_${badNames.slice(0, i + 1).join('>')}`;
+            entry.el.setAttribute('data-tid', tid);
+            entry.el.textContent = badNames[i];
+            entry.tid = tid;
+            entry.label = badNames[i];
+          });
+        } else {
+          crumbs.update(state.name);
+        }
+      }
       modal.remove();
       packagesRoot.className = 'bg-mask-message';
       setTimeout(() => {
@@ -300,6 +362,8 @@ function createPackagePropertiesFixture({
         packagesRoot.className = '';
       }, 60);
     };
+
+    if (onModalOpen) onModalOpen(modal, events.opens, f);
 
     makeButton(modal, 'btnCancel', () => {
       events.cancels++;
@@ -322,7 +386,7 @@ function createPackagePropertiesFixture({
         }, 'OK', false);
         return;
       }
-      if (flags.confirmLocale && draft.locale !== state.locale) {
+      if (flags.alwaysConfirmPrompt || (flags.confirmLocale && draft.locale !== state.locale)) {
         const msg = f.addElement(f.document.body, 'div', {
           tid: 'msgbox',
           className: 'x-window x-message-box',
@@ -331,17 +395,35 @@ function createPackagePropertiesFixture({
         });
         f.addElement(msg, 'div', {
           tid: 'msgbox;cnt;cnt;cmp',
-          text: 'Изменение локали пакета может изменить интерпретацию данных. Продолжить?',
+          text: flags.confirmPromptText,
         });
-        makeButton(msg, 'msgbox;tlb;ok', () => {
+        const okBtn = makeButton(msg, 'msgbox;tlb;ok', () => {
           events.msgboxActions.push('confirm-locale');
           msg.remove();
           commit();
-        }, 'OK', false);
-        makeButton(msg, 'msgbox;tlb;cancel', () => {
+        }, 'OK', flags.confirmDelayMaskMs > 0);
+        const cancelBtn = makeButton(msg, 'msgbox;tlb;cancel', () => {
           events.msgboxActions.push('cancel-locale');
           msg.remove();
-        }, 'Отмена', false);
+        }, 'Отмена', flags.confirmDelayMaskMs > 0);
+        if (flags.confirmDelayMaskMs > 0) {
+          const mask = f.addElement(f.document.body, 'div', {
+            className: 'x-mask-msg',
+            text: 'Подождите...',
+          });
+          setTimeout(() => {
+            mask.remove();
+            for (const btn of [okBtn, cancelBtn]) {
+              btn.disabled = false;
+              btn.classList.remove('x-btn-disabled');
+              const cmp = f.components.get(btn.id);
+              if (cmp) {
+                cmp.disabled = false;
+                cmp.isDisabled = () => false;
+              }
+            }
+          }, flags.confirmDelayMaskMs);
+        }
         return;
       }
       commit();
@@ -773,4 +855,255 @@ test('error msgbox, transport loss verifyCode, and validateReceipt tamper checks
       properties: { ...validReceipt.output.properties, version: '1.0.0' },
     },
   }));
+});
+
+test('LAB-8447 blocker 1: fails closed on unexpected two-button msgbox and waits for ready confirmation dialog', async () => {
+  // 1a: unexpected two-button msgbox when locale is NOT being changed.
+  const withoutLocale = createPackagePropertiesFixture({ alwaysConfirmPrompt: true });
+  const resNoLocale = await withoutLocale.run({ action: 'set', version: '2.5.0' });
+  assert.equal(resNoLocale.status, 'NOT_APPLIED', JSON.stringify(resNoLocale));
+  assert.equal(resNoLocale.error.code, 'PACKAGE_PROPERTIES_UNEXPECTED_CONFIRMATION');
+  assert.equal(resNoLocale.effect_possible, false);
+  assert.equal(resNoLocale.cleanup_complete, true);
+  assert.deepEqual(withoutLocale.events.msgboxActions, ['cancel-locale']);
+  assert.equal(withoutLocale.state.version, '1.0.0');
+
+  // 1b: empty or unrecognized confirmation text even when locale is present.
+  for (const confirmPromptText of ['', '   ', 'Удалить кэш?']) {
+    const f = createPackagePropertiesFixture({
+      initial: { locale: 'en_US' },
+      confirmLocale: true,
+      confirmPromptText,
+    });
+    const res = await f.run({ action: 'set', locale: 'ru_RU', confirm_locale_change: true });
+    assert.equal(res.status, 'NOT_APPLIED', JSON.stringify(res));
+    assert.equal(res.error.code, 'PACKAGE_PROPERTIES_UNEXPECTED_CONFIRMATION');
+    assert.equal(res.effect_possible, false);
+    assert.equal(res.cleanup_complete, true);
+    assert.deepEqual(f.events.msgboxActions, ['cancel-locale']);
+    assert.equal(f.state.locale, 'en_US');
+  }
+
+  // 1c: waits for x-mask-msg and button readiness on valid locale confirmation prompt.
+  const masked = createPackagePropertiesFixture({
+    initial: { locale: 'en_US' },
+    confirmLocale: true,
+    confirmDelayMaskMs: 70,
+  });
+  const resMasked = await masked.run({ action: 'set', locale: 'ru_RU', confirm_locale_change: true });
+  assert.equal(resMasked.status, 'SUCCEEDED', JSON.stringify(resMasked));
+  assert.equal(resMasked.output.applied, true);
+  assert.equal(resMasked.output.confirmation_prompted, true);
+  assert.equal(resMasked.effect_possible, true);
+  assert.equal(masked.state.locale, 'ru_RU');
+});
+
+test('LAB-8447 blocker 2: strict cbxDeactivateUpstreamOnCompletion rejects null, empty, whitespace, and boolean', async () => {
+  for (const raw of [null, '', '   ', false]) {
+    const f = createPackagePropertiesFixture({ initial: { deactivate_upstream_on_completion: raw } });
+    const res = await f.run({ action: 'read' });
+    assert.equal(res.status, 'NOT_APPLIED', `expected rejection for ${JSON.stringify(raw)}: ${JSON.stringify(res)}`);
+    assert.equal(res.error.code, 'PACKAGE_PROPERTIES_VALUE_UNSUPPORTED');
+    assert.equal(res.effect_possible, false);
+    assert.equal(res.cleanup_complete, true);
+  }
+
+  // Store row with Value: null must not match code 0.
+  const nullRow = createPackagePropertiesFixture({
+    initial: { deactivate_upstream_on_completion: 1 },
+    deactivationModesOverride: [
+      { Value: null, text: 'Не задано' },
+      { Value: 1, text: 'Включено' },
+      { Value: 2, text: 'Выключено' },
+    ],
+  });
+  const resNullRow = await nullRow.run({ action: 'set', deactivate_upstream_on_completion: 0 });
+  assert.equal(resNullRow.status, 'NOT_APPLIED', JSON.stringify(resNullRow));
+  assert.equal(resNullRow.error.code, 'PACKAGE_PROPERTIES_CHOICE_UNAVAILABLE');
+  assert.equal(nullRow.state.deactivate_upstream_on_completion, 1);
+
+  // Readback returning empty string after select(0) must not coerce to 0.
+  const emptyReadback = createPackagePropertiesFixture({
+    initial: { deactivate_upstream_on_completion: 1 },
+    deactivationSelectValue: '',
+  });
+  const resEmpty = await emptyReadback.run({ action: 'set', deactivate_upstream_on_completion: 0 });
+  assert.equal(resEmpty.status, 'NOT_APPLIED', JSON.stringify(resEmpty));
+  assert.equal(resEmpty.error.code, 'PACKAGE_PROPERTIES_CHOICE_UNVERIFIED');
+  assert.equal(emptyReadback.state.deactivate_upstream_on_completion, 1);
+});
+
+test('LAB-8447 blocker 3: verifyCode without checkpoint preserves effect_possible from task.writable', async () => {
+  const op = findStudioOp(toolName);
+  for (const [action, extra, expectedEffect] of [
+    ['set', { version: '2.4.0' }, true],
+    ['read', {}, false],
+  ]) {
+    const f = createPackagePropertiesFixture();
+    const task = {
+      ...op.prepare(
+        { operation_id: `missing-cp-${action}`, document_id: 'doc-1', workflow_id: 'wf-1', action, ...extra },
+        f.workspaceContext,
+      ).browserTask,
+      operationId: `missing-cp-${action}`,
+      deadline: Date.now() + 10_000,
+    };
+    const res = await runInNewContext(op.verifyCode(task), {
+      Date,
+      Set,
+      Map,
+      JSON,
+      Promise,
+      setTimeout,
+    })(f.page);
+    assert.equal(res.status, 'AMBIGUOUS', JSON.stringify(res));
+    assert.equal(res.error.code, 'PACKAGE_PROPERTIES_CHECKPOINT_UNAVAILABLE');
+    assert.equal(res.cleanup_complete, false);
+    assert.equal(res.effect_possible, expectedEffect);
+  }
+});
+
+test('LAB-8447 blocker 4: draft rename verifies full breadcrumb depth and unchanged segments', async () => {
+  // Delayed full breadcrumb update: ignores transient 3-segment path, succeeds with 5 segments.
+  const delayed = createPackagePropertiesFixture({
+    breadcrumbMode: 'delayed',
+    packageRef: { path: null, name: 'Draft_1', persisted: false, read_only: false },
+  });
+  const ok = await delayed.run({ action: 'set', name: 'Draft_3' });
+  assert.equal(ok.status, 'SUCCEEDED', JSON.stringify(ok));
+  assert.equal(ok.output.workflow_ref.navigation_path.length, 5);
+  assert.equal(ok.output.workflow_ref.navigation_path[2].label, 'Draft_3');
+  assert.equal(
+    delayed.workspaceContext.studioWorkspace.metadata.workspacePreparation.state.package_ref.name,
+    'Draft_3',
+  );
+
+  // Truncated 3-segment or mismatched parent/tail paths must fail with PACKAGE_PROPERTIES_BREADCRUMBS_UNVERIFIED.
+  for (const breadcrumbMode of ['truncated', 'mismatch-parent', 'mismatch-tail']) {
+    const f = createPackagePropertiesFixture({ breadcrumbMode });
+    const res = await f.run({ action: 'set', name: 'Draft_3' });
+    assert.equal(res.status, 'AMBIGUOUS', `${breadcrumbMode}: ${JSON.stringify(res)}`);
+    assert.equal(res.error.code, 'PACKAGE_PROPERTIES_BREADCRUMBS_UNVERIFIED');
+    assert.equal(res.effect_possible, true);
+  }
+});
+
+test('LAB-8447 hardening: toggleCheckbox respects ready(modal) and validateReceipt enforces strict invariants', async () => {
+  // Blocking mask on PackageForm right before toggleCheckbox prevents raw checkbox click.
+  let markdownReads = 0;
+  const masked = createPackagePropertiesFixture({
+    onModalOpen: (modal, openCount, f) => {
+      if (openCount !== 1) return;
+      const cmp = f.components.get(
+        modal.querySelectorAll('[data-tid="chbMarkdownEnabled"]')[0].id,
+      );
+      const origGetValue = cmp.getValue;
+      cmp.getValue = () => {
+        markdownReads++;
+        if (markdownReads === 2) {
+          const maskEl = f.addElement(f.document.body, 'div', { className: 'x-mask-msg', text: 'Busy' });
+          setTimeout(() => maskEl.remove(), 120);
+        }
+        return origGetValue();
+      };
+    },
+  });
+  const maskRes = await masked.run({ action: 'set', markdown_enabled: false });
+  assert.equal(maskRes.status, 'NOT_APPLIED', JSON.stringify(maskRes));
+  assert.equal(maskRes.error.code, 'PACKAGE_PROPERTIES_CONTROL_UNAVAILABLE');
+  assert.equal(maskRes.effect_possible, false);
+  assert.equal(masked.events.checkboxClicks.length, 0);
+  assert.equal(masked.state.markdown_enabled, true);
+
+  // Strict validateReceipt checks.
+  const op = findStudioOp(toolName);
+  const f = createPackagePropertiesFixture();
+  const sourceRef = f.workspaceContext.studioWorkspace.metadata.workflowRef;
+  const baseOutput = {
+    document_id: 'doc-1',
+    workflow_id: 'wf-1',
+    action: 'set',
+    applied: true,
+    cancelled: false,
+    confirmation_prompted: false,
+    confirmation_text: null,
+    read_only: false,
+    apply_disabled: false,
+    package_saved: false,
+    properties: {
+      name: 'Draft_1',
+      version: '1.0.0',
+      locale: 'ru_RU',
+      locale_display: 'Russian (Russia)',
+      deactivate_upstream_on_completion: 0,
+      binary_cmp_uniq_values: false,
+      use_base_package_file_storage: true,
+      markdown_enabled: true,
+    },
+    disabled: {
+      name: false,
+      version: false,
+      locale: false,
+      deactivate_upstream_on_completion: false,
+      binary_cmp_uniq_values: false,
+      use_base_package_file_storage: false,
+      markdown_enabled: false,
+    },
+  };
+  const makeReceipt = (outputOverrides, effectPossible) => ({
+    status: 'SUCCEEDED',
+    phase: 'verified',
+    cleanup_complete: true,
+    effect_possible: effectPossible,
+    output: { ...baseOutput, ...outputOverrides },
+  });
+  const checkpoint = { workflowRef: sourceRef };
+
+  // set with applied: false, cancelled: false
+  assert.throws(() => op.validateReceipt(
+    { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', version: '1.0.0' }, checkpoint },
+    makeReceipt({ applied: false, cancelled: false }, false),
+  ));
+  // apply: false with cancelled: false
+  assert.throws(() => op.validateReceipt(
+    { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', version: '1.0.0', apply: false }, checkpoint },
+    makeReceipt({ applied: false, cancelled: false }, false),
+  ));
+  // default apply & confirm with applied: false, cancelled: true
+  assert.throws(() => op.validateReceipt(
+    { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', version: '1.0.0' }, checkpoint },
+    makeReceipt({ applied: false, cancelled: true }, false),
+  ));
+  // confirm_locale_change: false with confirmation_prompted: true and applied: true
+  assert.throws(() => op.validateReceipt(
+    { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', locale: 'ru_RU', confirm_locale_change: false }, checkpoint },
+    makeReceipt({ confirmation_prompted: true, confirmation_text: 'Change locale?', applied: true, cancelled: false }, true),
+  ));
+  // confirmation_prompted: true with empty/whitespace text or missing locale param
+  for (const text of ['', '   ', null]) {
+    assert.throws(() => op.validateReceipt(
+      { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', locale: 'ru_RU' }, checkpoint },
+      makeReceipt({ confirmation_prompted: true, confirmation_text: text }, true),
+    ));
+  }
+  assert.throws(() => op.validateReceipt(
+    { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', version: '1.0.0' }, checkpoint },
+    makeReceipt({ confirmation_prompted: true, confirmation_text: 'Change locale?' }, true),
+  ));
+  // confirmation_prompted: false with non-null confirmation_text
+  assert.throws(() => op.validateReceipt(
+    { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', version: '1.0.0' }, checkpoint },
+    makeReceipt({ confirmation_prompted: false, confirmation_text: 'Unexpected' }, true),
+  ));
+  // workflow_ref navigation_path checks: truncated, wrong [2] label, changed [3] label
+  for (const navigation_path of [
+    sourceRef.navigation_path.slice(0, 3),
+    sourceRef.navigation_path.map((c, i) => (i === 2 ? { ...c, label: 'WrongName' } : c)),
+    sourceRef.navigation_path.map((c, i) => (i === 3 ? { ...c, label: 'ChangedModule' } : c)),
+  ]) {
+    assert.throws(() => op.validateReceipt(
+      { parameters: { document_id: 'doc-1', workflow_id: 'wf-1', action: 'set', name: 'Draft_1' }, checkpoint },
+      makeReceipt({ workflow_ref: { ...sourceRef, navigation_path } }, true),
+    ));
+  }
 });

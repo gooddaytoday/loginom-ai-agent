@@ -213,6 +213,7 @@ export async function packagePropertiesSession(ui, task, operate) {
       if (!entry || !context) {
         return finish('AMBIGUOUS', {
           code: 'PACKAGE_PROPERTIES_CHECKPOINT_UNAVAILABLE',
+          effectPossible: writable,
           cleanupComplete: false,
         });
       }
@@ -415,6 +416,8 @@ export async function packagePropertiesInStudio(api) {
     }
     return typeof cmp.getRawValue === 'function' ? String(cmp.getRawValue() ?? '') : '';
   };
+  const parseDeactivationCode = (raw) =>
+    [0, 1, 2].find((code) => raw === code || raw === String(code));
   const readSnapshot = (modal) => {
     const name = field(modal, 'edtName');
     const version = field(modal, 'edtVersion');
@@ -424,8 +427,8 @@ export async function packagePropertiesInStudio(api) {
     const baseStorage = field(modal, 'chbUseBasePackageFileStorage');
     const markdown = field(modal, 'chbMarkdownEnabled');
     const localeCode = locale.getValue() == null ? null : String(locale.getValue());
-    const deactivateValue = Number(deactivate.getValue());
-    if (![0, 1, 2].includes(deactivateValue)) {
+    const deactivateValue = parseDeactivationCode(deactivate.getValue());
+    if (deactivateValue === undefined) {
       refuse('PACKAGE_PROPERTIES_VALUE_UNSUPPORTED');
     }
     return {
@@ -509,7 +512,7 @@ export async function packagePropertiesInStudio(api) {
     if (comboDisabled(cmp)) refuse('PACKAGE_PROPERTIES_FIELD_READONLY');
     const store = readStoreRows(cmp.getStore?.(), { maxItems: 20 });
     const matches = store.items.filter(
-      (record) => Number(record.data?.Value ?? record.get?.(cmp.valueField)) === code,
+      (record) => parseDeactivationCode(record.data?.Value ?? record.get?.(cmp.valueField)) === code,
     );
     if (!store.complete || matches.length !== 1) refuse('PACKAGE_PROPERTIES_CHOICE_UNAVAILABLE');
     guard();
@@ -520,20 +523,22 @@ export async function packagePropertiesInStudio(api) {
     } else {
       cmp.setValue(code);
     }
-    if (Number(cmp.getValue()) !== code) refuse('PACKAGE_PROPERTIES_CHOICE_UNVERIFIED');
+    if (parseDeactivationCode(cmp.getValue()) !== code) refuse('PACKAGE_PROPERTIES_CHOICE_UNVERIFIED');
   };
   const toggleCheckbox = (modal, tid, target) => {
     const cmp = field(modal, tid);
     if (checkboxDisabled(cmp)) refuse('PACKAGE_PROPERTIES_FIELD_READONLY');
     if ((cmp.getValue() === true) === target) return;
+    if (!ready(modal)) refuse('PACKAGE_PROPERTIES_CONTROL_UNAVAILABLE');
     guard();
     const displayEl = matching(tid + ';DisplayEl', modal);
     const inputEl = matching(tid + ';InputEl', modal) ?? cmp.inputEl?.dom;
     const clickTarget =
       displayEl && !unavailable(displayEl) ? displayEl : inputEl && !unavailable(inputEl) ? inputEl : null;
-    if (clickTarget) clickTarget.click();
-    if ((cmp.getValue() === true) !== target && typeof cmp.setValue === 'function') {
-      cmp.setValue(target);
+    if (clickTarget) click(clickTarget, { modal });
+    if ((cmp.getValue() === true) !== target) {
+      if (!ready(modal)) refuse('PACKAGE_PROPERTIES_CONTROL_UNAVAILABLE');
+      if (typeof cmp.setValue === 'function') cmp.setValue(target);
     }
     if ((cmp.getValue() === true) !== target) refuse('PACKAGE_PROPERTIES_FIELD_UNVERIFIED');
   };
@@ -608,7 +613,16 @@ export async function packagePropertiesInStudio(api) {
 
   const outcome = await wait(() => {
     const msg = popup('msgbox');
-    if (msg && ui.visible(msg)) return { msg };
+    if (msg && ui.visible(msg)) {
+      if (!ready(msg)) return null;
+      const confirmBtn = matching('msgbox;tlb;yes', msg) ?? matching('msgbox;tlb;ok', msg);
+      const cancelBtn = matching('msgbox;tlb;cancel', msg) ?? matching('msgbox;tlb;no', msg);
+      const readyButtons =
+        Boolean(confirmBtn || cancelBtn) &&
+        (!confirmBtn || !unavailable(confirmBtn)) &&
+        (!cancelBtn || !unavailable(cancelBtn));
+      return readyButtons ? { msg, confirmBtn, cancelBtn } : null;
+    }
     if (!ui.visible(modal) && ready()) return { closed: true };
     return null;
   }, 'PACKAGE_PROPERTIES_APPLY_UNCONFIRMED');
@@ -616,13 +630,26 @@ export async function packagePropertiesInStudio(api) {
   let confirmationPrompted = false;
   let confirmationText = null;
   if (outcome.msg) {
-    const msg = outcome.msg;
+    const { msg, confirmBtn, cancelBtn } = outcome;
     const text = message(msg);
-    const confirmBtn = matching('msgbox;tlb;yes', msg) ?? matching('msgbox;tlb;ok', msg);
-    const cancelBtn = matching('msgbox;tlb;cancel', msg) ?? matching('msgbox;tlb;no', msg);
     if (confirmBtn && cancelBtn) {
+      const isLocaleConfirmation =
+        input.locale !== undefined &&
+        expected.properties.locale !== before.properties.locale &&
+        text.trim().length > 0 &&
+        /локал|locale/i.test(text);
+      if (!isLocaleConfirmation) {
+        click(cancelBtn, { modal: msg });
+        await wait(() => !ui.visible(msg) && ui.visible(modal), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
+        await close(modal, 'btnCancel');
+        const reopened = await reopenAndRead(root);
+        if (propsEqual(reopened.properties, before.properties)) {
+          entry.effect = false;
+        }
+        refuse('PACKAGE_PROPERTIES_UNEXPECTED_CONFIRMATION');
+      }
       confirmationPrompted = true;
-      confirmationText = text || null;
+      confirmationText = text;
       if (input.confirm_locale_change === false) {
         click(cancelBtn, { modal: msg });
         await wait(() => !ui.visible(msg) && ui.visible(modal), 'PACKAGE_PROPERTIES_DIALOG_OPEN');
@@ -677,16 +704,20 @@ export async function packagePropertiesInStudio(api) {
     await navigate(context.workflow);
     await wait(canvas, 'PACKAGE_PROPERTIES_SCENARIO_NOT_READY');
     const source = task.workflowRef;
+    const expectedPath = source.navigation_path;
     const breadcrumbs = await wait(() => {
       const path = ui
         .all('[data-tid]')
         .filter((el) => el.getAttribute('data-tid').startsWith(prefix + ';cnrNaviMode;b.s_'))
         .map((el) => ({ tid: el.getAttribute('data-tid'), label: ui.text(el) }));
-      return path.length >= 3 &&
-        path[0].tid === source.navigation_path[0].tid &&
-        path[2].label === persisted.properties.name
-        ? path
-        : null;
+      if (path.length !== expectedPath.length) return null;
+      if (path[0].tid !== expectedPath[0].tid || path[0].label !== expectedPath[0].label) return null;
+      if (path[1].tid !== expectedPath[1].tid || path[1].label !== expectedPath[1].label) return null;
+      if (path[2].label !== persisted.properties.name) return null;
+      if (!path.slice(3).every((crumb, idx) => crumb.label === expectedPath[idx + 3].label)) {
+        return null;
+      }
+      return path;
     }, 'PACKAGE_PROPERTIES_BREADCRUMBS_UNVERIFIED');
     for (const receipt of prep.receipts.values()) {
       if (receipt.workflowId === source.workflow_id) receipt.crumbs = breadcrumbs;

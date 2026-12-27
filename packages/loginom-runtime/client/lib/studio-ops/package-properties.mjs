@@ -238,15 +238,44 @@ export const packagePropertiesOp = {
     ) {
       throw Error('Package properties receipt differs from the admitted request');
     }
-    if (out.action === 'read' && (out.applied || out.cancelled)) {
+    if (
+      out.action === 'read' &&
+      (out.applied ||
+        out.cancelled ||
+        out.confirmation_prompted ||
+        out.confirmation_text !== null ||
+        out.workflow_ref !== undefined)
+    ) {
       throw Error('Package properties read receipt cannot report mutation');
+    }
+    if (out.action === 'set') {
+      if (out.applied === out.cancelled) {
+        throw Error('Package properties set receipt must be either applied or cancelled');
+      }
+      if (parameters.apply === false && (!out.cancelled || out.applied || out.confirmation_prompted)) {
+        throw Error('Cancel-only package properties request must report cancelled without prompt');
+      }
+      if (
+        parameters.apply !== false &&
+        parameters.confirm_locale_change !== false &&
+        (!out.applied || out.cancelled)
+      ) {
+        throw Error('Package properties apply request cannot report cancelled changes');
+      }
+      if (
+        parameters.confirm_locale_change === false &&
+        out.confirmation_prompted &&
+        (out.applied || !out.cancelled)
+      ) {
+        throw Error('Declined locale confirmation cannot report applied changes');
+      }
     }
     if (out.cancelled && (out.applied || result.effect_possible)) {
       throw Error('Cancelled package properties receipt cannot report applied changes');
     }
     if (out.applied) {
-      if (out.cancelled || parameters.apply === false) {
-        throw Error('Cancelled package properties request cannot report applied changes');
+      if (out.cancelled || parameters.apply === false || out.read_only || out.apply_disabled) {
+        throw Error('Cancelled or read-only package properties request cannot report applied changes');
       }
       if (parameters.name !== undefined && out.properties.name !== parameters.name) {
         throw Error('Applied package name does not match request');
@@ -287,25 +316,49 @@ export const packagePropertiesOp = {
         throw Error('Applied Markdown flag does not match request');
       }
     }
-    if (out.confirmation_prompted && typeof out.confirmation_text !== 'string') {
-      throw Error('Locale confirmation receipt is missing confirmation text');
+    if (out.confirmation_prompted) {
+      if (
+        parameters.locale === undefined ||
+        typeof out.confirmation_text !== 'string' ||
+        out.confirmation_text.trim().length === 0
+      ) {
+        throw Error('Locale confirmation receipt is missing confirmation text or locale parameter');
+      }
+    } else if (out.confirmation_text !== null) {
+      throw Error('Unexpected confirmation text without a confirmation prompt');
     }
     if (out.workflow_ref) {
       const source = checkpoint.workflowRef;
+      const actualPath = out.workflow_ref.navigation_path;
+      const expectedPath = source.navigation_path;
       if (
         out.workflow_ref.workflow_id !== source.workflow_id ||
         out.workflow_ref.prefix !== source.prefix ||
         out.workflow_ref.tab_tid !== source.tab_tid ||
-        !Array.isArray(out.workflow_ref.navigation_path)
+        !Array.isArray(actualPath) ||
+        !Array.isArray(expectedPath) ||
+        actualPath.length !== expectedPath.length ||
+        actualPath.length < 3 ||
+        actualPath[0]?.tid !== expectedPath[0]?.tid ||
+        actualPath[0]?.label !== expectedPath[0]?.label ||
+        actualPath[1]?.tid !== expectedPath[1]?.tid ||
+        actualPath[1]?.label !== expectedPath[1]?.label ||
+        actualPath[2]?.label !== out.properties.name ||
+        !actualPath.slice(3).every((crumb, idx) => crumb?.label === expectedPath[idx + 3]?.label)
       ) {
         throw Error('Updated workflow_ref differs from the prepared scenario');
       }
     }
   },
   async publish(operation, { output }, { metadata, remember, save }) {
-    const next = output.workflow_ref;
-    if (!next) return;
+    const next = output.workflow_ref ?? null;
     const previous = metadata.workspacePreparation;
+    const nextName = output.applied && output.properties?.name ? output.properties.name : null;
+    const nameChanged =
+      nextName !== null &&
+      previous?.state?.package_ref != null &&
+      previous.state.package_ref.name !== nextName;
+    if (!next && !nameChanged) return;
     if (
       previous?.operation_id !== operation.checkpoint.sourceOperation ||
       previous.state.document_id !== output.document_id ||
@@ -313,9 +366,13 @@ export const packagePropertiesOp = {
     ) {
       throw Error('The prepared package properties source changed');
     }
-    const state = { ...previous.state, workflow_ref: next };
+    const state = {
+      ...previous.state,
+      ...(next ? { workflow_ref: next } : {}),
+      ...(nameChanged ? { package_ref: { ...previous.state.package_ref, name: nextName } } : {}),
+    };
     const identity = previous.identity ? JSON.parse(previous.identity) : null;
-    if (identity?.intent === 'existing_workflow') {
+    if (next && identity?.intent === 'existing_workflow') {
       identity.workflow_ref = { document_id: state.document_id, ...next };
     }
     metadata.workspacePreparation = {
@@ -323,7 +380,7 @@ export const packagePropertiesOp = {
       state,
       ...(identity ? { identity: JSON.stringify(identity) } : {}),
     };
-    metadata.workflowRef = next;
+    if (next) metadata.workflowRef = next;
     try {
       if (typeof save === 'function') await save();
     } catch (error) {
