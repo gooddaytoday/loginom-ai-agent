@@ -29,6 +29,7 @@ import { createObservationPages } from './observation-pages.mjs';
 import { editedDraftAdvice, makeWorkspaceBootstrapCode, packageReadOnlyAdvice, retainedDraftCaptureCode, verifyRetainedDraft, verifyRetainedStep } from './workspace.mjs';
 import {readPreparedNodeContext} from './node-context.mjs';
 import { createNodeProcedure } from './node-procedure.mjs';
+import {answerClientError,withClientErrors} from './client-error-window.mjs';
 import {cancelNodePortOutput,makeNodePortOutputCode,nodePortOutputCleanupConfirmed} from './node-port-output.mjs';
 import {nodeOutputReadBudget,nodeOutputCleanupAllowance} from '../../src/call-timeout.mjs';
 import {readQualityPortOutput} from './quality-moda.mjs';
@@ -3378,7 +3379,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     :'Do not calculate it again on your own: that would also run '+recalculation.because.map(n=>'«'+n.label+'»').join(', ')+'. Tell the user that the results will be calculated at the next run.';
   const runTargetTool=async({id,request,actionKey,signal,refused,blocks})=>{
     const known=operations.get(id),active=nodeJobs.active;
-    const settled=(outcome,next)=>({operation_id:id,attempt:1,state:'settled',outcome:{...outcome,action_key:actionKey,...(next?{next_step:next}:{})}});
+    const settled=(outcome,next)=>({operation_id:id,attempt:1,state:'settled',
+      outcome:{...outcome,output:withClientErrors(operations.get(id),outcome.output),action_key:actionKey,...(next?{next_step:next}:{})}});
     if(nodeJobs.busy||sourceReads.busy||sourceReads.unsettled||delivery.busy||delivery.blocksMutations||running
       ||nodeJobs.unsettled||pending&&pending!==known||storageNavigating||serverDownloads?.unsettled)
       return {settled,outcome:{status:'NOT_APPLIED',operation_id:id,phase:'preconditions',effect_possible:false,cleanup_complete:true,
@@ -3393,16 +3395,26 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       outcome=await runtime.runNodeTarget(request,{operationId:id,signal,resume:true,actionKey,blocks});
     return {settled,outcome,operation};
   };
-  const targetAdapter=operation=>nodeTargetAdapterFactory({execute:async(code,options)=>{
+  const nativeRead=operation=>async(code,options)=>{
     const wrapped='async page => {const base={action_key:"node.target.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"observed",effect_possible:false,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",output:{},error:{code:"NODE_TARGET_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
     const response=await execute(wrapped,options);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
-  },pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord,
+  };
+  const closeClientError=(operation,options)=>answerClientError(operation,{origin:targetOrigin,build:targetBuild,record:onRecord,
+    run:code=>nativeRead(operation)(code,{timeout:5000}),...options});
+  // Loginom's own client can fail after the last step has ended: its window is closed before the next look at the scheme.
+  const closeClientErrorBetween=async(operation,moment,signal)=>{
+    running=true;
+    try{await closeClientError(operation,{moment,fresh:true});}finally{running=false;}
+    signal?.throwIfAborted();
+  };
+  const targetAdapter=operation=>nodeTargetAdapterFactory({execute:nativeRead(operation),answerClientError:()=>closeClientError(operation),
+    pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord,
     requireNoNativeWindow:operation.parameters?.mode===NODE_ADD_ONLY_MODE});
   const nodeApplyOutcome=(operation,result)=>({status:result.status,action_key:'node.apply',
     action_revision:operation.action.revision,operation_id:operation.id,
     phase:result.status==='SUCCEEDED'?'node_ready':result.checkpoint_kind==='local_node_released'?'node_released':result.pending_phase??'node_incomplete',
     effect_possible:result.effect_possible,cleanup_complete:result.cleanup_complete,
-    output:structuredClone(result),error:result.error??null,trace:[]});
+    output:withClientErrors(operation,structuredClone(result)),error:result.error??null,trace:[]});
   const hasPendingPreflightClose=operation=>!!operation.preflightCloseReceipt&&operation.preflightCloseReceipt===operation.lastReceipt;
   const inspectNodeReleaseReceipt=async(operation,signal)=>{
     if(!operation.transportUncertain)return;
@@ -3955,6 +3967,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             :{...(userAction?trigger?{ui_blocker:userAction}:{user_action:userAction}:{}),
               ...(nextStep?{next_step:nextStep}:{})})}};
       }
+      returned.output=withClientErrors(operation,returned.output,returned.output.original_outcome?.output?.warnings);
       await remember(record,'recovery_completed',returned);
       auxiliary.set(recoveryOperationId,{signature,outcome:structuredClone(returned)});
       return structuredClone(returned);
@@ -4320,7 +4333,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       next_step: receipt.next_step, original_operation: { operation_id: operation.id, status: operation.outcome?.status } };
   }
   const view = (operation, outcome, draftCheckUnavailable = false) => ({ status: 'SUCCEEDED', action_key: 'operation.inspect', action_revision: '1',
-    operation_id: operation?.id, phase: 'observed', effect_possible: false, error: null, trace: [], output: {
+    operation_id: operation?.id, phase: 'observed', effect_possible: false, error: null, trace: [], output: withClientErrors(operation, {
       operation_id: operation?.id ?? null, state: !operation ? 'idle' : pending === operation ? 'pending' : 'resolved',
       outcome: outcome ?? operation?.outcome ?? null, cleanup_confirmed: operation ? operation.cleanupConfirmed === true : true,
       effect_state: !operation ? 'none' : operation.transportUncertain ? 'unknown' : pending === operation ? 'partial_or_unverified'
@@ -4330,7 +4343,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           tool:'dock_operation_inspect',arguments:{operation_id:operation.id},required_fields:[],
           instruction:'The retained Loginom draft could not be checked. Inspect this operation again before attempting recovery.',
         }]}:recoveryAdvice(operation)),
-    } });
+    },(outcome??operation?.outcome)?.output?.warnings) });
   const retainObservation = (outcome, options) => {
     try { return observations.retain(outcome, options); }
     catch {
@@ -4352,6 +4365,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if (operationId && !operation) throw new Error('Operation is not known in this session');
     if (!operation || pending !== operation) return view(operation);
+    if(!observeOnly&&!running&&!leased&&!nodeJobs.busy)await closeClientErrorBetween(operation,'inspect',signal);
     if (isSaveAction(operation.action.action_key)) {
       if (observeOnly || running) return view(operation);
       running = true;
@@ -5059,6 +5073,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const operation = operations.get(operationId);
       if (!operation || pending !== operation) throw new Error('Recovery requires the pending operation of this session');
       if(operation.action.capability==='node.target.internal')throw new Error('Use the enclosing node procedure to resume this internal phase');
+      if(!running&&!leased&&!nodeJobs.busy)await closeClientErrorBetween(operation,'release',signal);
       if(operation.action.capability==='node.apply')return releaseApply(operation,{strategy,recoveryOperationId,signature,signal});
       if(operation.action.capability==='artifact.upload')throw new Error(operation.cleanupConfirmed!==false
         ?'Upload requires server transfer verification before recovery or abandonment'
@@ -5684,6 +5699,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation.nodeTargetAdapter=targetAdapter(operation);
           operation.checkpoint={workflow_ref:request.workflow_ref,document_id:request.document_id};
         }
+        await closeClientError(operation,{moment:'start',fresh:true});signal?.throwIfAborted();
         operation.deadline=now()+60000;
         await remember(operation,resume?'node_target_resume_prepared':'prepared');signal?.throwIfAborted();
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
@@ -5815,6 +5831,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(resume&&['workflow','target'].includes(operation?.nodeApply?.pending?.phase))await inspectApply(operation);
       if(resume&&nodeResumeBlocked(operation))throw new Error(nodeResumeRefusal);
       const admissionDeadline=operation?.deadline??now()+request.budgets.total_ms;
+      const starting=operation??{id:operationId,checkpoint:{document_id:request.document_id}};
+      await closeClientErrorBetween(starting,'start',signal);
       const nodeHistory=()=>[...operations.values()].map((o,sequence)=>({o,sequence})).filter(({o})=>o!==operation&&o.action.capability==='node.apply')
         .map(({o,sequence})=>structuredClone({sequence,request:o.parameters,outcome:o.outcome,cleanup_confirmed:o.cleanupConfirmed,
           source:o.nodeApply?.phases.find(p=>p.phase==='source')?.value?.source,scan_receipt:o.scanReceipt}));
@@ -5881,7 +5899,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         if(!operation){
           operation={id:operationId,signature,parameters:request,scanReceipt:structuredClone(scanReceipt),nativeErrorRedactor:redactor,
             action:{action_key:'node.apply',capability:'node.apply',revision:request.contract_revision},
-            checkpoint:{document_id:request.document_id,workflow_ref:request.workflow_ref},deadline:admissionDeadline};
+            checkpoint:{document_id:request.document_id,workflow_ref:request.workflow_ref},deadline:admissionDeadline,
+            ...(starting.clientErrors?{clientErrors:starting.clientErrors}:{})};
           if(nodeOutputRedactor)operation.nodeOutputWitnesses=new Map();
           if(admissionUncertainty?.child){
             const child=admissionUncertainty.child;
@@ -6231,6 +6250,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           ...(sharedPackageDestination && {sharedPackageDestination}),
           ...(deadlineAt !== undefined ? {parentDeadline: deadlineAt, deadline: Math.min(deadlineAt, now() + action.timeout_ms)} : {}) };
         if (deadlineAt !== undefined && now() >= operation.deadline) throw new Error('Action parent deadline expired');
+        // A Save of the person's own window, which outlives the steps, starts like any other step.
+        if (retainedWorkspace && isSaveAction(actionKey)) await closeClientError(operation, { moment: 'start', fresh: true });
+        signal?.throwIfAborted();
         let prepared;
         try { prepared = await invoke(operation, 'prepare', { signal }); }
         catch (error) { return failed(operation, 'PREFLIGHT_FAILED', String(error?.message ?? error).slice(0, 1000), 'FAILED'); }
@@ -6261,6 +6283,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation.transportUncertain = true;
           outcome = failed(operation, 'BROWSER_CALL_UNCERTAIN', String(error?.message ?? error).slice(0, 1000));
         }
+        if (operation.clientErrors) outcome = { ...outcome, output: withClientErrors(operation, outcome.output) };
         operation.outcome = outcome;
         operation.cleanupConfirmed = outcome.cleanup_complete === true;
         try { await remember(operation, 'completed', outcome); }

@@ -7,6 +7,7 @@ import {exportPaletteScroll} from './text-export-palette.mjs';
 import {schemaRowCountEvent} from './schema-row-counts.mjs';
 import {layoutPosition,nodeFootprint} from './node-layout.mjs';
 import {readNodeGroup} from './node-group.mjs';
+import {clientErrorNote} from './client-error-window.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlacementGap,nodePlacementOverflow,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
 
 // Read cached graph objects and rendered SVG only. Never dereference the data
@@ -1270,7 +1271,7 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
   return after;
 }
 
-export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,record=async()=>{},requireNoNativeWindow=false}) {
+export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,record=async()=>{},requireNoNativeWindow=false,answerClientError=async()=>null}) {
   if(build!=='7.4.2')throw new Error('Node target browser profile is verified only for Loginom 7.4.2');
   let request;
   const graphBlockers='[role="dialog"],.bg-mask-message,.x-mask-msg';
@@ -1282,7 +1283,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
   const observeGraph=async(value,deadline,{readBindings=false,releaseNode}={})=>{
       request=value;
       const renderDeadline=Math.min(deadline,Date.now()+15000);
-      let maskRefresh=0;
+      let maskRefresh=0,clientErrorAsked=false;
       for(;;){
         try{return await call(readCode(task({read_bindings:readBindings,release_node:releaseNode})),deadline);}
         catch(error){
@@ -1296,6 +1297,12 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
             await call('async page => {await page.evaluate(()=>new Promise(resolve=>{const timer=setTimeout(resolve,100);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(timer);resolve();}));}));return true;}',deadline);
             await new Promise(resolve=>setTimeout(resolve,80));
             continue;
+          }
+          if(!clientErrorAsked&&message.includes('Graph is blocked')){
+            clientErrorAsked=true;
+            const answered=await answerClientError(deadline);
+            if(answered?.status==='closed')continue;
+            if(answered)throw Error(clientErrorNote(answered));
           }
           if(requireNoNativeWindow&&message.includes('Graph is blocked by a native window'))
             throw Object.assign(Error('Graph is blocked by a native window. Close it, wait for the graph to settle, then inspect the same operation.'),

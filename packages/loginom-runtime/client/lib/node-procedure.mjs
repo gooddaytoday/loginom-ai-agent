@@ -62,6 +62,7 @@ import {makeNodeProcessContextCode} from './node-process-context.mjs';
 import {makeNodeOutputContextCode,makeTreeWizardContextCode} from './node-output-context.mjs';
 import {captureExecutionBaseline,failedExecutionChildError,identifyNewExecution,selectFailedExecutionChild,verifyFailedExecution} from './node-execution-evidence.mjs';
 import {nativeErrorText} from './node-failure.mjs';
+import {answerClientError,clientErrorNote,lastKnownScheme,sameScheme} from './client-error-window.mjs';
 import {makeNodeVariableOutputCode,makeBuiltinVariablesPreviewCode,makeNodePortOutputCode} from './node-port-output.mjs';
 import {makeExcelSourceReadCode} from './imports-excel-procedure.mjs';
 import {makeNodeTableContextCode} from './node-table-context.mjs';
@@ -273,6 +274,16 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       || state.scan?.complete !== true) {
       throw new Error('Node procedure is blocked by a mask or dialog');
     }
+  };
+  // A failure of Loginom's client may have broken off its own work, so a step goes on only over the scheme it knew.
+  const clientErrorStop=async state=>{
+    const stop=reason=>'The step stopped here because '+reason+'; inspect it before anything is repeated.';
+    if(state.wizard?.status!=='absent'||state.prepared_node_context?.surface!=='graph')return stop('the scheme cannot be read under the open wizard or view');
+    let current;
+    try{current=await operation.nodeTargetAdapter?.observe({document_id:preparedNodeContext.document_id,workflow_ref:preparedNodeContext.workflow_ref},
+      Math.min(operation.deadline,now()+15000),{releaseNode:preparedNodeContext.node});}
+    catch(error){return stop('the scheme could not be read again: '+String(error.message).slice(0,300));}
+    return sameScheme(lastKnownScheme(operation),current)?null:stop('the scheme has changed or could not be compared');
   };
   const crossTableOwnedStep=async(verb,payload,makeCode,shown=false)=>{
     checkBudget();
@@ -962,6 +973,22 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
               await entry('node_blocking_dialog_observation_failed',{step,sample,internal_operation_id:id,
                 condition,dialog_ref:blocker.ref,reason:String(inspectionError?.message??inspectionError)}).catch(()=>{});
             }
+          }
+          // The outcome of the last gesture is in the journal by now, and nothing here repeats that gesture.
+          if(error.message==='Node procedure is blocked by a mask or dialog'&&dialogs?.length===1&&dialogs[0].native_error===true
+              &&!signal?.aborted&&now()+MIN_OBSERVATION_READ_MS<operation.deadline) {
+            const asked=now();
+            const answered=await answerClientError(operation,{origin:targetOrigin,build:targetBuild,record:event=>entry(event.phase,{step,...event}),
+              run:code=>execute(code,{timeout:MIN_OBSERVATION_READ_MS})});
+            if(answered?.status==='closed') {
+              const stopped=releaseWizard||quietGraph?null:await clientErrorStop(result.output);
+              if(stopped)throw Error(clientErrorNote(answered)+' '+stopped);
+              if(!settleWizard&&!settleOutputPort)deadline=Math.min(operation.deadline,deadline+now()-asked);
+              resetPollSample();
+              satisfied=false;confirmations=0;previousIdentity=undefined;
+              continue;
+            }
+            if(answered)error.message=clientErrorNote(answered);
           }
           if(words){error.windowWords=words;error.message+='. Loginom shows '+words;}
           throw error;

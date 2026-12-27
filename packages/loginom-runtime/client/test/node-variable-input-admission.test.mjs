@@ -35,7 +35,7 @@ function fixture(){
  const {nodeApplyHandlers}=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
  const admitted=Error('Reached driver factory');
  const runtime=createActionRuntime({allowCandidate:true,pinned:{actions:new Map(),selectors:new Map(),pins:{}},nodeApplyHandlers,
-  execute:async()=>{calls.push('transport');throw Error('Unexpected browser transport');},
+  execute:async code=>{if(!code.includes('function closeClientErrorWindow'))calls.push('transport');throw Error('Unexpected browser transport');},
   nodeTargetAdapterFactory:()=>{calls.push('target_adapter');return {};},
   nodeApplyDriverFactory:()=>{calls.push('drivers');throw admitted;},
   onRecord:async event=>{calls.push(event.phase);return event;}});

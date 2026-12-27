@@ -1338,6 +1338,7 @@ test('sample refuses a changed document or disconnected session without restorin
  const {runtime}=fixture({
   sampleRuntime:{nodeOutputRedactor:createRedactor(),nodeOutputPages:()=>[page],targetOrigin:origin,targetBuild:build},
   execute:async(code,{storageSession,onStorageIdentityRefusal}={})=>{
+   if(code.includes('function closeClientErrorWindow'))throw Error('No window of the client is open');
    const run=vm.runInNewContext('('+withStorageIdentity(code,binding,storageSession,undefined,onStorageIdentityRefusal)+')');
    let response;
    try{response={content:[{type:'text',text:JSON.stringify(await run(page))}]};}
