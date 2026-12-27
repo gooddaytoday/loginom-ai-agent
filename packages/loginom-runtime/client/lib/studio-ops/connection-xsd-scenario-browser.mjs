@@ -43,12 +43,9 @@ export async function xsdScenarioSurface(rt,args) {
     return candidates[0];
   };
   const snapshot = ({nodes,links})=>({
-    nodes:nodes.map(({FGuid,FCell})=>{
-      const {x,y,width,height} = FCell?.geometry??{};
-      return [FGuid,x,y,width,height];
-    }).sort((a,b)=>a[0].localeCompare(b[0])),
-    links:links.map(link=>[link.FGuid,link.FSourcePort.parent.FGuid,link.FSourcePort.FGuid,
-      link.FTargetPort.parent.FGuid,link.FTargetPort.FGuid]).sort((a,b)=>a[0].localeCompare(b[0])),
+    nodes:nodes.map(node=>node.FGuid).sort(),
+    links:links.map(link=>[link.FGuid,link.FSourcePort?.parent?.FGuid??null,link.FSourcePort?.FGuid,
+      link.FTargetPort?.parent?.FGuid??null,link.FTargetPort?.FGuid]).sort((a,b)=>a[0].localeCompare(b[0])),
   });
   const same = (left,right)=>JSON.stringify(left)===JSON.stringify(right);
   const cache = (from,to)=>diagram.FValidatedConnectionsCache?.FCache?.[from.FCell.id]?.[to.FCell.id];
@@ -165,9 +162,7 @@ export async function xsdScenarioSurface(rt,args) {
     return start && end?{from:start,to:end}:null;
   }
   if (step==='drag_begin') {
-    const point = hitPoint(drawing(from));
-    need(idle() && !source.FLocked && !target.FLocked
-      && point?.x===args.point.x && point?.y===args.point.y,'XSD_SCENARIO_UNAVAILABLE');
+    need(idle() && !source.FLocked && !target.FLocked,'XSD_SCENARIO_UNAVAILABLE');
     state.effect = true;
     return true;
   }

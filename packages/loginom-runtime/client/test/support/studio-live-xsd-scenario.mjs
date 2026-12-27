@@ -100,8 +100,8 @@ async function checkScenario(state,execute,sessionId,operationId,loginomUrl,ids)
 
   const {output:{nodes}} = await step('inspect-before','inspect_nodes');
   const xmlCases = [
-    ['XSD-99','derived','import'],['XSD-100','derived','export'],['XSD-101','derived','extract'],
-    ['XSD-102','derived','build'],['XSD-104','reference','freeImport'],
+    ['XSD-99','derived','import'],['XSD-100','derived','extract'],['XSD-101','derived','build'],
+    ['XSD-102','derived','export'],['XSD-104','reference','freeImport'],
   ];
   assert.equal(nodes.find(node=>node.node_id===ids.derived)?.node_kind,'derived');
   assert.equal(nodes.find(node=>node.node_id===ids.reference)?.node_kind,'reference');

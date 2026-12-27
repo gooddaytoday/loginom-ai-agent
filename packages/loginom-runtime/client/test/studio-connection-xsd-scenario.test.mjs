@@ -175,6 +175,29 @@ test('link_xsd connects only the named input on each of the four XML consumers',
   assert.deepEqual(inspected.output.nodes[0].outgoing_xsd.map(link=>link.link_id),before.map(edge=>edge.FGuid));
 });
 
+test('link_xsd connects when a hover layer covers the source after mouse move', async () => {
+  const ui = scenario();
+  const {presses} = wireUi(ui);
+  const from = ui.makeNode('schema').node.FPorts[0].FCollection[0];
+  const to = ui.makeNode('xml','xml','bg-vendor-icon-importxml').port('Input_Connection-1','XSDConnection',0,6,1);
+  const {x,y,width,height} = ui.shapes.get(from.FCell).rect;
+  const move = ui.page.mouse.move;
+  ui.page.mouse.move = async (mouseX,mouseY,options)=>{
+    await move(mouseX,mouseY,options);
+    if (mouseX===x+width/2 && mouseY===y+height/2) {
+      const hover = ui.addElement(ui.canvas,'div');
+      hover.rect = {x,y,width,height};
+      assert.equal(ui.document.elementFromPoint(mouseX,mouseY),hover);
+    }
+  };
+
+  const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.deepEqual(presses,[from]);
+  assert.equal(ui.links.length,1);
+  assert.equal(ui.links[0].FTargetPort,to);
+});
+
 test('link_xsd rehovers after a cold drag validation cache warms up',async t=>{
   t.mock.timers.enable({apis:['Date']});
   const ui = scenario(), {handler,releases} = wireUi(ui);
@@ -261,7 +284,8 @@ test('link_xsd cancels after three rehovers when the handler still rejects the d
 
   const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'},{budgetMs:5000});
 
-  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',error:{code:'XSD_SCENARIO_UNCONFIRMED'},
+  assert.partialDeepStrictEqual(result,{status:'NOT_APPLIED',
+    error:{code:'XSD_SCENARIO_UNCONFIRMED',message:'XSD_SCENARIO_UNCONFIRMED (drag_guard)'},
     cleanup_complete:true,effect_possible:false});
   assert.equal(rehoverTimes.length,3);
   assert.ok(rehoverTimes.slice(1).every((time,i)=>time-rehoverTimes[i]>=250));
@@ -357,6 +381,39 @@ for (const fault of ['mouse down','mouse move','stuck drag']) {
   });
 }
 
+test('link_xsd confirms the new link alongside a service line with no parent GUIDs', async () => {
+  const ui = scenario();
+  wireUi(ui);
+  const {node} = ui.makeNode('schema','derived');
+  const to = ui.makeNode('xml','xml','bg-vendor-icon-importxml').port('Input_Connection-1','XSDConnection',0,6,1);
+  const serviceLine = connect(ui,{FGuid:'inheritance-source'},{FGuid:'inheritance-target',parent:{}});
+
+  const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(ui.links.length,2);
+  assert.equal(ui.links[0],serviceLine);
+  assert.equal(ui.links[1].FSourcePort,node.FPorts[0].FCollection[0]);
+  assert.equal(ui.links[1].FTargetPort,to);
+});
+
+test('link_xsd confirms the new link when the XML node auto-resizes', async () => {
+  const ui = scenario();
+  wireUi(ui);
+  ui.makeNode('schema');
+  const xml = ui.makeNode('xml','xml','bg-vendor-icon-importxml');
+  const to = xml.port('Input_Connection-1','XSDConnection',0,6,1);
+  xml.node.FCell.geometry = {width:100};
+  const up = ui.page.mouse.up;
+  ui.page.mouse.up = async ()=>{
+    await up();
+    xml.node.FCell.geometry.width = 120;
+  };
+
+  const result = await run(ui,'link_xsd',{source_node_id:'schema',target_node_id:'xml'});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(ui.links[0].FTargetPort,to);
+});
+
 test('link_xsd does not confirm success if the gesture also changes another line', async () => {
   const ui = scenario();
   wireUi(ui);
@@ -381,7 +438,7 @@ test('inspect_nodes maps unknown native errors and redacts paths and titles in l
   const result = await run(ui,'inspect_nodes');
   assert.partialDeepStrictEqual(result,{
     status:'NOT_APPLIED',cleanup_complete:true,
-    error:{code:'XSD_SCENARIO_UNCONFIRMED',message:'XSD_SCENARIO_UNCONFIRMED'},
+    error:{code:'XSD_SCENARIO_UNCONFIRMED',message:'XSD_SCENARIO_UNCONFIRMED (inspect)'},
   });
   assert.deepEqual(findStudioOp(tool).redactForLog({output:{
     nodes:[{node_id:'schema',label:'Private caption',title:'Private title',path:'sample.xsd'}],

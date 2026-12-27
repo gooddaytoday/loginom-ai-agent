@@ -73,11 +73,15 @@ export const connectionXsdScenarioOp = {
 
 async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt) {
   const {action,document_id,workflow_id} = task.parameters;
+  let activeStep = 'begin';
   const call = (step,args={})=>evaluate(page,task,runtime,surface,{task,step,...args});
-  const wait = (step,args,reserve=2200)=>poll(page,task.deadline-reserve,()=>call(step,args),{label:step});
-  const finish = (status,state,data={},code)=>receipt(task,{
+  const wait = (step,args,reserve=2200)=>{
+    activeStep = step;
+    return poll(page,task.deadline-reserve,()=>call(step,args),{label:step});
+  };
+  const finish = (status,state,data={},code,message)=>receipt(task,{
     actionKey:task.actionKey,status,effectPossible:state.effect,cleanupComplete:state.clean,
-    output:{action,document_id,workflow_id,package_saved:false,...data},code,
+    output:{action,document_id,workflow_id,package_saved:false,...data},code,message,
   });
   const settle = async ()=>{
     await wait('dismiss',{},400);
@@ -92,8 +96,9 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt) {
     const {existing} = await wait('link_target');
     if (!existing) {
       const {from,to} = await wait('drag_points');
+      activeStep = 'drag_begin';
       await page.mouse.move(from.x,from.y);
-      await wait('drag_begin',{point:from});
+      if (!await call('drag_begin')) throw Error('XSD_SCENARIO_UNAVAILABLE');
       try {
         try {
           await page.mouse.down();
@@ -101,6 +106,7 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt) {
           await page.mouse.move(destination.x,destination.y,{steps:10});
           let rehovers = 0;
           let lastRehoverAt = Date.now();
+          activeStep = 'drag_guard';
           for (;;) {
             const guard = await poll(page,task.deadline-2200,async ()=>{
               const result = await call('drag_guard',{point:destination});
@@ -126,13 +132,16 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt) {
           await page.mouse.up();
         }
       } catch (error) {
+        const failedStep = activeStep;
         await wait('drag_cancelled',{},400);
+        activeStep = failedStep;
         throw error;
       }
     }
     const data = await wait('link_proof');
     return finish('SUCCEEDED',await settle(),data);
   } catch (error) {
+    const failedStep = activeStep;
     let state = {effect:task.writable,clean:false};
     try {
       state = await settle();
@@ -140,6 +149,6 @@ async function runXsdScenario(page,task,runtime,poll,evaluate,surface,receipt) {
     const errorCodes = ['XSD_SCENARIO_UNAVAILABLE','XSD_NODE_NOT_FOUND','XSD_INCOMPATIBLE_PORT'];
     const reported = error?.message?.match(/\bXSD_[A-Z_]+\b/)?.[0];
     const code = errorCodes.includes(reported) ? reported : 'XSD_SCENARIO_UNCONFIRMED';
-    return finish(state.effect || !state.clean ? 'AMBIGUOUS' : 'NOT_APPLIED',state,{},code);
+    return finish(state.effect || !state.clean ? 'AMBIGUOUS' : 'NOT_APPLIED',state,{},code,`${code} (${failedStep})`);
   }
 }
