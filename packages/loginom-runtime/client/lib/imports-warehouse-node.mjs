@@ -7,6 +7,7 @@ import {unchangedWarehouseExecution,validateWarehouseImportParameters,warehouseI
 import {warehouseImportReadback} from './imports-warehouse-readback.mjs';
 
 const verified=value=>({verified:true,cleanup_complete:true,effect_possible:false,...value});
+const connectionCode=({targetPathname})=>task=>makeWarehouseConnectionCode({...task,pathname:targetPathname});
 
 export function createWarehouseImportNodeSupport(config){
  const definition={type:'imports.warehouse',modes:['process','dimension'],revision:'warehouse-import-firebird-v1',
@@ -31,7 +32,7 @@ export function createWarehouseImportNodeSupport(config){
  nodeApplyHandlers.get(definition.type).unchangedExecution=unchangedWarehouseExecution;
  const verifyConnection=(options,ctx)=>{
   const request=options.operation.parameters, settings=request.parameters.warehouse??{};
-  return runRestStep(options,ctx,'connection',makeWarehouseConnectionCode,{
+  return runRestStep(options,ctx,'connection',connectionCode(options),{
    ...(settings.connection_id===undefined?{}:{requested_connection_id:settings.connection_id}),
    close:request.finish==='close',...(request.target.kind==='existing'?{existing_target:request.target.ref}:{}),
   },config);
@@ -48,7 +49,7 @@ export function createWarehouseImportNodeSupport(config){
    },
    configureInputs:async()=>verified({not_applicable:true,effect_possible:linkEffect,connection}),
    beforeInput:async(_,ctx)=>{
-    const ref=await runRestStep(options,ctx,'warehouse_reference',makeWarehouseConnectionCode,{connection_id:connection.connection_id},config);
+    const ref=await runRestStep(options,ctx,'warehouse_reference',connectionCode(options),{connection_id:connection.connection_id},config);
     connection={...connection,reference_node_id:ref.reference_node_id};
     const before=await graph(ctx);
     const source=before.nodes?.find(node=>node.ref.node_id===ref.reference_node_id);

@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {runInNewContext} from 'node:vm';
 import {validateWarehouseImportParameters, unchangedWarehouseExecution, warehouseFieldKey, warehouseImportParametersSchema} from '../lib/imports-warehouse-parameters.mjs';
-import {selectWarehouseConnection, warehouseConnectionReference} from '../lib/imports-warehouse-connection.mjs';
+import {makeWarehouseConnectionCode,selectWarehouseConnection,warehouseConnectionReference} from '../lib/imports-warehouse-connection.mjs';
 import {configureWarehouse,resolveWarehouseFields,warehouseMappingPlan,makeWarehouseConfigureCode} from '../lib/imports-warehouse-procedure.mjs';
 import {warehouseImportReadback} from '../lib/imports-warehouse-readback.mjs';
 import {pollStudioUntil} from '../lib/studio-ops/shared-browser.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {createWarehouseImportNodeSupport} from '../lib/imports-warehouse-node.mjs';
+import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const id='66666666-6666-6666-6666-666666666666';
 const firebirdPath='fixture-host.example:/test/warehouse.fdb';
@@ -88,8 +90,10 @@ test('refuses a label before journaling and an empty Firebird card before graph 
   read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
  const events=[];
  const ok={verified:true,cleanup_complete:true,effect_possible:false};
+ let generatedCode;
  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},
-  ...createWarehouseImportNodeSupport({}),
+  ...createWarehouseImportNodeSupport({targetOrigin:'https://studio.example.invalid'}),
+  studioWorkspace:{loginomUrl:'https://studio.example.invalid/studio/?testable=true'},
   onRecord:async event=>{events.push(event);return structuredClone(event);},
   nodeTargetAdapterFactory:()=>({
    verifyWorkflow:async()=>({...ok,status:'SUCCEEDED',document_id:'doc',workflow_ref:workflow}),
@@ -97,7 +101,8 @@ test('refuses a label before journaling and an empty Firebird card before graph 
    preflight:async()=>assert.fail('an empty card must not reach graph target preparation'),
    mutate:async()=>assert.fail('an empty card must not mutate the graph'),
   }),
-  execute:async()=>{
+  execute:async code=>{
+   generatedCode=code;
    const step=events.findLast(event=>event.phase==='node_step_prepared');
    let output;
    try {
@@ -123,6 +128,7 @@ test('refuses a label before journaling and an empty Firebird card before graph 
   const step=events.find(event=>event.phase==='node_step_prepared');
   assert.equal(prepared.request.parameters.warehouse.connection_id,id);
   assert.equal(step.action.requested_connection_id,id);
+  assert.match(generatedCode,/"pathname":"\/studio\/"/);
   assert.doesNotMatch(JSON.stringify(events),/fixture-host|warehouse\.fdb|connection_label/);
  });
  await t.test('label refuses before journal preparation',()=>{
@@ -131,6 +137,41 @@ test('refuses a label before journaling and an empty Firebird card before graph 
    parameters:{warehouse:{...settings,connection_label:firebirdPath}}}),/unsupported warehouse setting/i);
   assert.equal(events.length,recorded);
  });
+});
+
+test('warehouse connection capability requires the exact configured Studio pathname',async()=>{
+ const origin='https://studio.example.invalid',pathname='/studio/';
+ const f=createStudioFixture({origin,pathname});
+ const {controller,document,pkg,workflow}=f;
+ const workflowRef=f.workspaceContext.studioWorkspace.metadata.workflowRef;
+ workflow.ParentNode={ParentNode:pkg,FWorkflowNode:workflow,FConnectionsNode:{}};
+ const canvas=f.addElement(document.body,'div',{tid:workflowRef.prefix+';ModelForm;cmpDiagram'});
+ const portDrawing=f.addElement(canvas,'g',{tid:workflowRef.prefix+';Graph;reference;Output_Connection-0'});
+ const reference={FGuid:'reference',FIconCls:'bg-vendor-icon-fbddwconnection',
+  data:{SourceNode:{Guid:id}},FPorts:[{FCollection:[{FCell:{}}]}]};
+ controller.FController.FDiagram={FNodes:{FCollection:[reference]},FLinks:{FCollection:[]},
+  FmxGraph:{container:canvas,view:{getState:()=>({shape:{node:portDrawing}})}}};
+ const browserErrors=[];
+ const page={evaluateHandle:async code=>{
+  try{
+   const dispatch=runInNewContext(code,{...f.globals,URL});
+   return {evaluate:(fn,args)=>fn(dispatch,args),dispose:async()=>{}};
+  }catch(error){
+   browserErrors.push(error.message);
+   throw error;
+  }
+ }};
+ const task={deadline:Date.now()+1000,origin,document_id:'doc-1',workflow_ref:workflowRef,connection_id:id};
+ const run=options=>runInNewContext(makeWarehouseConnectionCode({...task,...options}),f.globals)(page);
+ f.globals.location.pathname='/app/';
+ assert.equal((await run({})).reference_node_id,'reference',browserErrors.join('\n'));
+ f.globals.location.pathname=pathname;
+ assert.equal((await run({pathname})).reference_node_id,'reference',browserErrors.join('\n'));
+ for(const wrongPath of ['/app/','/studio','/studio/other']){
+  f.globals.location.pathname=wrongPath;
+  assert.deepEqual(structuredClone(await run({pathname})),{verified:false,cleanup_complete:true,effect_possible:false,
+   error:'Warehouse import: could not verify prepared workflow'});
+ }
 });
 
 test('requires a current-module native reference and refuses an occupied connection input',()=>{

@@ -13,6 +13,7 @@ import {dispatchNodeApi,nodeApiTools} from '../lib/node-api.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {javascriptCodeReadback} from '../lib/javascript-code-node.mjs';
 import {restRequestReadback} from '../lib/rest-request-node.mjs';
+import {warehouseImportReadback} from '../lib/imports-warehouse-readback.mjs';
 import {existingOutputExecution} from '../lib/node-execution-evidence.mjs';
 const node={document_id:'doc',workflow_id:'wf',node_id:'node'};
 const schema=[{index:0,name:'value',label:'Value',type:'real'}];
@@ -279,6 +280,34 @@ for(const [name,mutate] of Object.entries({
  wrongType:s=>s.parameters.target.type='transform.calculator',
 }))test('REST reread retains ownership and phase guards: '+name,()=>{
  const s=restSource();mutate(s);assert.throws(()=>buildNodeReadRequest(args,s));
+});
+function warehouseSource(){
+ const s=source(),n=s.outcome.output;
+ s.parameters.target.type='imports.warehouse';
+ const configuration={node_context:node,mode:'process',object_id:'SALES',
+  connection:{provider:'warehouse',connection_id:'card',reference_node_id:'reference'},
+  fields:[{field:'Amount',aggregations:['sum']}],
+  output_mapping:{port:0,fields:[{source_field:'Amount',aggregation:'sum',name:'value',label:'Value'}]}};
+ n.phases=Object.entries({configure:{configuration},node_finish:{settings_applied:true,mode:'done'},finish:{}})
+  .map(([phase,value])=>({phase,receipt_id:'created:'+phase,status:'verified',value:{...value,verified:true,cleanup_complete:true}}));
+ n.configuration={status:'applied',readback:warehouseImportReadback({node:structuredClone(node),phases:n.phases,operation_id:'created'})};
+ return s;
+}
+test('warehouse reread uses the verified preview schema',()=>{
+ const s=warehouseSource(),request=buildNodeReadRequest({...args,execution:undefined},s);
+ assert.deepEqual(request.parameters.schemas,[{port:0,schema}]);
+ s.outcome.output.output.ports=[];
+ assert.throws(()=>buildNodeReadRequest(args,s),/no verified table output/);
+});
+for(const phase of ['configure','node_finish','finish'])test('warehouse reread requires the verified '+phase+' receipt',()=>{
+ const s=warehouseSource(),id='created:'+phase;
+ const withoutId=structuredClone(s),withoutPhase=structuredClone(s);
+ const readback=withoutId.outcome.output.configuration.readback;
+ readback.receipt_ids=readback.receipt_ids.filter(receiptId=>receiptId!==id);
+ withoutPhase.outcome.output.phases=withoutPhase.outcome.output.phases.filter(p=>p.phase!==phase);
+ s.outcome.output.phases.find(p=>p.phase===phase).status='pending';
+ for(const invalid of [withoutId,withoutPhase,s])
+  assert.throws(()=>buildNodeReadRequest(args,invalid),/output mapping readback ownership or receipts differ/);
 });
 test('first read uses verified local output mapping without a prior preview',()=>{
  const s=unreadSource(),before=structuredClone(s),r=buildNodeReadRequest(args,s);validateNodeApplyRequest(r,handlers);

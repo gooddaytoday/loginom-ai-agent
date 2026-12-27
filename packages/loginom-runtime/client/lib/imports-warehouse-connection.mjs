@@ -50,7 +50,7 @@ function bindConnectionSession(t,runtime,cards,graph,guid,select){
   &&r.workflowId===t.workflow_ref.workflow_id&&r.nodeTargetWorkflowNode&&r.stepSession)??[];
  if(!receipt)throw Error('Prepared warehouse workflow unavailable');
  const file=receipt.packageNode?.PackageFileName;
- const task={deadline:t.deadline,origin:t.origin,build:t.build,pathname:new URL('/app/',t.origin).pathname,
+ const task={deadline:t.deadline,origin:t.origin,build:t.build,pathname:t.pathname??'/app/',
   documentId:t.document_id,workflowRef:t.workflow_ref,sourceOperation,sessionId:JSON.parse(receipt.request).session,
   account:receipt.stepSession.account,packagePath:file?'/'+String(file).replaceAll('\\','/').replace(/^\/+/, ''):null,
   parameters:{action:'inspect_references'}};

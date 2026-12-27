@@ -10,6 +10,20 @@ const ref = id => ({ document_id: 'doc', workflow_id: 'wf', node_id: id });
 const workflow = { workflow_id: 'wf', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix: 'MF;TF-1', navigation_path: [{tid:'path',label:'Scenario'}] };
 const source = { ref: ref('source'), type: 'imports.text', label: 'Source', position: {x:8,y:8}, inputs: [], outputs: [0] };
 const request = () => ({ document_id:'doc', workflow_ref:workflow, target:{kind:'new',type:'transform.union_data',label:'Target',position:{x:160,y:160}}, inputs:[{source:ref('source'),output:0,input:0},{source:ref('source'),output:0,input:1},{source:ref('source'),output:0,input:2}] });
+for(const [kind,change] of [['rename',{label:'Renamed'}],['move',{position:{x:80,y:80}}]])
+ test(kind+' preserves unrelated warehouse service edges',()=>{
+  const edge={tid:'warehouse-edge',source:'connection',target:'warehouse',output:'connection:0',input:'connection:0'};
+  const before={complete:true,document_id:'doc',workflow_ref:workflow,links:[],foreign_links:[],rest_connection_links:[edge],
+   nodes:[source,{ref:ref('warehouse'),type:'imports.warehouse'},...['connection','other-connection']
+    .map(id=>({ref:ref(id),type:'bg-vendor-icon-fbddwconnection'}))]};
+  const effect={kind,before,parameters:{ref:source.ref,...change}};
+  const after=structuredClone(before);
+  Object.assign(after.nodes[0],change);
+  const positionMatches=(n,p)=>n.position.x===p.x&&n.position.y===p.y;
+  assert.deepEqual(verifyNodeTargetEffect(effect,after,positionMatches),{});
+  for(const links of [[],[{...edge,source:'other-connection'}]])
+   assert.equal(verifyNodeTargetEffect(effect,{...after,rest_connection_links:links},positionMatches),null);
+ });
 test('W1 builtin is existing-only before any browser work',()=>{
  assert.throws(()=>validateNodeTargetRequest({...request(),target:{kind:'new',type:'variables.user'},inputs:[]}),/existing/);
 });

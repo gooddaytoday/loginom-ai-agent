@@ -116,7 +116,7 @@ export function verifyNodeTargetEffect(effect, after, positionMatches) {
       &&![...after.links,...after.variable_links??[],...after.rest_connection_links??[]].some(touches)&&same(remaining(before),remaining(after))
       ?{removed_links:before.links.filter(touches),removed_variable_links:(before.variable_links??[]).filter(touches),removed_service_links:service}:null;
   }
-  if(!same(after.foreign_links,before.foreign_links))return null;
+  if(!same(after.foreign_links,before.foreign_links)||!same(after.rest_connection_links??[],before.rest_connection_links??[]))return null;
   if(kind==='add_variable_input'){
     let current,original;try{current=node(after,p.ref.node_id);original=node(before,p.ref.node_id);}catch{return null;}
     const ports=current.variable_inputs,old=original.variable_inputs;
