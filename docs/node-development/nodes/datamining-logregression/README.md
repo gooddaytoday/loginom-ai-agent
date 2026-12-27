@@ -4,7 +4,9 @@
 
 [Подплан](plan.md) · [реестр](../../registry.json).
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `datamining.log_regression` зарегистрированы режимы `enter`, `forward`, `backward`, `stepwise`, `ridge`, `apply`, `lasso`, `elastic_net`.
+
+## Срез v0.4.0
 
 Зарегистрирован `datamining.log_regression`: Enter, Forward/Backward/Stepwise,
 ручные Ridge, LASSO и Elastic Net (`elastic_net`). Бинарная String-цель,

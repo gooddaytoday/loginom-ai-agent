@@ -3,7 +3,9 @@
 Component ID: `component.preprocessing.Sampling`. Runtime type:
 `preprocessing.sampling`. Зарегистрирован; текущие режимы и источники ниже.
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `preprocessing.sampling` зарегистрированы режимы `sequential`, `random`, `stratified`, `biased`, `uniform`.
+
+## Срез v0.4.0
 
 Зарегистрирован `preprocessing.sampling` / `sequential`, `random`, `stratified`, `biased`. sequential, random, stratified, biased; явные размеры и seed для случайных методов; strata_fields для stratified, bias_field/bias_factors для biased. Сэмплинг: count; разбиение: train_count/test_count и выходы combined/train/test; allocation_order только для sequential.
 

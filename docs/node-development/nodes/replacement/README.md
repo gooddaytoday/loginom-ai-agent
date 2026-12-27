@@ -4,7 +4,9 @@
 
 [Подплан](plan.md) · [реестр](../../registry.json).
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `transform.replace_columns` зарегистрированы режимы `exact`, `regex`, `mixed`, `external`.
+
+## Срез v0.4.0
 
 Зарегистрирован `transform.replace_columns` / `exact`, `regex`. exact и regex; внутренняя таблица правил; output_mode add/replace; политика отсутствия совпадения. exact: rules[].result_type string/integer/real/datetime; пропуск сохраняет входной type. type/from — тип ключа; to и other.value — тип результата.
 

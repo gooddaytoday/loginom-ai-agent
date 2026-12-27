@@ -4,7 +4,9 @@
 `research.factor_analysis` / `pca_fixed`.
 [Подплан](plan.md) · [исследование](discovery.md) · [приёмка](acceptance/README.md).
 
-## Текущий срез v0.4.0
+В [реестре](../../registry.json) для `research.factor_analysis` зарегистрированы режимы `pca_fixed`, `pca_eigenvalue`, `pca_variance`, `apply`.
+
+## Срез v0.4.0
 
 Зарегистрирован `research.factor_analysis` / `pca_fixed`. PCA корреляционной матрицы: полный набор конечных continuous Integer/Real, фиксированное число факторов, rotation=none; порты 0/1.
 

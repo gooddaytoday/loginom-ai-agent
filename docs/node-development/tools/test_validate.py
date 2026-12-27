@@ -38,17 +38,46 @@ class RegistryTests(unittest.TestCase):
     def test_current_registry_and_grouped_dispatch_types(self):
         result=self.check()
         self.assertEqual(result['errors'],[])
-        self.assertEqual(result['handler_types'],49)
-        self.assertEqual(result['counts'],{'implemented':48,'backlog':27,'conditional_reserve':3})
+        self.assertEqual(result['handler_types'],55)
+        self.assertEqual(result['counts'],{'implemented':53,'backlog':22,'conditional_reserve':3})
         types={n['handler']['type'] for n in self.data['nodes'] if n['handler']}
         self.assertTrue({'transform.join_data','integration.rest_request','transform.ungroup_data'}<=types)
-        self.assertEqual([h['type'] for h in self.data['builtin_handlers']],['variables.user'])
+        self.assertEqual([h['type'] for h in self.data['builtin_handlers']],['variables.user','control.supernode_output'])
         for node in self.data['nodes']:
             if not node['handler']:continue
+            implementation=node['readiness']['implementation']
+            self.assertEqual(implementation['status'],'implemented',node['slug'])
+            self.assertTrue(set(implementation['evidence'])<=set(self.data['source_snapshot']['evidence']),node['slug'])
             card=(self.docs/node['card']).read_text()
             self.assertNotRegex(card,r'Обработчика (?:пока )?нет')
             for mode in node['handler']['modes']:
                 self.assertIn('`'+mode+'`',card)
+
+    def test_registration_does_not_imply_acceptance(self):
+        for slug in ['control-condition','control-supernode','imports-database','control-loop']:
+            with self.subTest(slug=slug):
+                node=next(n for n in self.data['nodes'] if n['slug']==slug)
+                self.assertEqual(node['queue_class'],'implemented')
+                self.assertEqual(node.get('acceptance',{}).get('status'),'not_validated')
+                self.assertEqual(node['readiness']['historical_acceptance']['status'],'not_accepted')
+                self.assertEqual(node['readiness']['client_technical_validation']['status'],'not_validated')
+                self.assertEqual(node['readiness']['analytical_validation']['status'],'not_revalidated_standalone')
+
+    def test_current_snapshot_covers_handler_sources_and_references(self):
+        snapshot=self.data['source_snapshot']
+        sources={key:self.data['evidence_catalog'][key] for key in snapshot['evidence']}
+        for source in sources.values():
+            self.assertEqual(source['source_commit'],snapshot['commit'])
+            self.assertRegex(source['sha256'],r'^[0-9a-f]{64}$')
+        handlers=[n['handler'] for n in self.data['nodes'] if n['handler']]
+        for handler in handlers+self.data['builtin_handlers']:
+            with self.subTest(handler=handler['type']):
+                paths={sources[key]['path'] for key in handler.get('source_evidence',[])}
+                files=handler['source'] if isinstance(handler['source'],list) else [handler['source']]
+                self.assertTrue(set(files)<=paths)
+                if handler.get('parameters_source'):
+                    self.assertIn(handler['parameters_source'],paths)
+                self.assertIn('../../packages/product/skills/loginom-automation/references/nodes/'+handler['type']+'.md',paths)
 
     def test_dropped_handler_is_rejected(self):
         node=next(n for n in self.data['nodes'] if n['slug']=='exports-excel')
