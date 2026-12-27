@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {preflightFilterSource,prepareFilterInput,createFilterNodeSupport} from '../lib/filter-node.mjs';
 import {readFilterBindings} from '../lib/variable-binding-readback.mjs';
 import {createNodeProcedure} from '../lib/node-procedure.mjs';
+import {releaseNodeTarget} from '../lib/node-target.mjs';
 import {nameFilterVariables} from '../lib/filter-context.mjs';
 
 const ref={document_id:'doc',workflow_id:'flow',node_id:'source'};
@@ -159,4 +160,44 @@ for(const [kind,parameters,linked,reads] of [['resent reference',{groups:[[{valu
  const calls=[],request={target:{kind:'existing'},finish:'done',inputs:[],variable_inputs:[],parameters,mappings:[]},operation={nodeApply:{request},filterControlLinked:linked};
  await prepareFilterInput({operation},{},{channel:{readVariablePortMapping:async m=>{calls.push(m);return {verified:true,cleanup_complete:true,independent_readback:true,mapping:{fields:[]}};}}});
  assert.equal(calls.length,reads);assert.equal(operation.variableBindingMapping!==undefined,reads===1);
+});
+
+// Hunt run 08a, 2026-12-27: the bounds of a period were bound in a filter that had no control link yet. Loginom shows the
+// control port only together with its link, so the saved mapping was read from a port that did not exist.
+function firstBinding(options={}){
+ const f=savedBuiltin(options);
+ const condition={field:{kind:'input_field',name:'Amount'},type:'integer',operator:'>'};
+ Object.assign(f.r,{bindings:[{parameter:'/groups/0/0/value',variable:{kind:'control',input:0,name:options.name??'Limit'}}],parameters:{groups:[[condition]]},
+  variable_inputs:[{source:{document_id:'doc',workflow_id:'wf',node_id:'vars'},output:4,input:0,kind:'control'}]});
+ f.graph.variable_links=[];
+ return f;
+}
+for(const active of [true,false])test('the first control link of an existing filter needs no saved mapping, active source='+active,async()=>{
+ const f=firstBinding({active});
+ assert.equal((await preflightFilterSource(f.options,f.ctx,f.config)).verified,true);
+ assert.ok(!f.actions.includes('variable_mapping_read'),JSON.stringify(f.actions));
+ const proof=f.options.operation.variableBindingSource;
+ assert.equal(proof.verified,true);assert.equal(proof.mapping,undefined);
+});
+test('an existing control link still has its saved mapping read before a new binding',async()=>{
+ const f=firstBinding();f.graph.variable_links=[{source:'vars',target:'filter',kind:'control',input:0,output:4,source_port_guid:'source-port',target_port_guid:'input'}];
+ assert.equal((await preflightFilterSource(f.options,f.ctx,f.config)).verified,true);
+ assert.ok(f.actions.includes('variable_mapping_read'));assert.equal(f.options.operation.variableBindingSource.mapping.port_guid,'input');
+});
+for(const fault of [null,'changed graph','unsettled'])test('a binding refused after its source was read is released on the unchanged graph: '+fault,async()=>{
+ const f=firstBinding({active:false,name:'Missing'}),{operation}=f.options;
+ await assert.rejects(preflightFilterSource(f.options,f.ctx,f.config),/BINDING_VARIABLE_MISSING/);
+ Object.assign(f.graph,{interaction_ready:true,links:[],foreign_links:[]});
+ f.graph.nodes=[...f.graph.nodes.map(n=>({...n,locked:false,label:'Vars',position:{x:0,y:0},inputs:[],outputs:[]})),
+  {ref:f.r.target.ref,type:'transform.filter_data',locked:false,label:'Filter',position:{x:9,y:9},inputs:[0],outputs:[0,1]}];
+ if(operation.sourceReadGraph)operation.sourceReadGraph=structuredClone(f.graph);
+ if(fault==='changed graph')f.graph.nodes.pop();
+ // As applyNode leaves it: the source was opened and closed, and the parent phase stays unresolved.
+ Object.assign(operation,{nodeEffectPossible:true,cleanupConfirmed:false,lastReceipt:{id:'saved-filter:n2',operation_id:'saved-filter:n2',action_key:'node.variables.user_values.internal'}});
+ operation.nodeApply={request:f.r,phases:[],pending:{phase:'target'}};
+ operation.nodeTargetAdapter={...operation.nodeTargetAdapter,verifyWorkflow:async()=>({verified:true,status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:f.r.workflow_ref})};
+ const release=()=>releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,record:async e=>e,deadline:Date.now()+10000,
+  readReceipt:async()=>({state:'completed',receipt:{operation_id:'saved-filter:n2',status:'SUCCEEDED',effect_possible:true,cleanup_complete:fault!=='unsettled'}})});
+ if(fault)await assert.rejects(release(),fault==='unsettled'?/confirmed browser completion/:/differs from its settled checkpoint/);
+ else{const proof=await release();assert.equal(proof.verified,true);assert.deepEqual(proof.node,f.r.target.ref);}
 });

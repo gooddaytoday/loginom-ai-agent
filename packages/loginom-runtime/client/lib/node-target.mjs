@@ -1056,7 +1056,10 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     if(response?.state!=='completed'||response.receipt?.cleanup_complete!==true&&!childCleanup)
       throw preflightBlocker(receiptRequired,true);
   }
-  if(!operation.targetPhase&&operation.nodeEffectPossible===true&&operation.cleanupConfirmed!==true&&!childCleanup)
+  // Reading the source of a binding only opens and closes it: its last gesture has confirmed the cleanup above, and the
+  // graph from before it is compared below.
+  if(!operation.targetPhase&&operation.nodeEffectPossible===true&&operation.cleanupConfirmed!==true&&!childCleanup
+    &&!(operation.lastReceipt&&operation.sourceReadGraph))
     throw Error('Pre-target child effects have no settled checkpoint');
   check();
   const ctx={deadline,signal};
@@ -1082,7 +1085,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     &&g.nodes.every(n=>n.locked===false&&n.ref.document_id===request.document_id&&n.ref.workflow_id===request.workflow_ref.workflow_id)
     &&new Set(g.nodes.map(n=>n.ref.node_id)).size===g.nodes.length;
   if(!quiet(first))throw Error('Complete quiet original graph required for pre-target release');
-  const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph;
+  const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph??operation.sourceReadGraph;
   if(checkedPreCreateGraph?!sameObservedNodeGraph(checkedPreCreateGraph,first):baseline&&!sameDomainGraph(baseline,first))
     throw preflightBlocker('Pre-target graph differs from its settled checkpoint');
   if(!baseline&&(target?.effect_possible||target?.receipts?.length||target?.targetId))

@@ -89,7 +89,7 @@ export async function preflightFilterSource(options,ctx,config){
    const nodes=graph.nodes.filter(n=>n.ref.node_id===id);need(nodes.length===1,'Unique filter control source required');
    const legacy=request.parameters.groups?.flatMap((g,i)=>g.map((c,j)=>({condition:c,parameter:`/groups/${i}/${j}/value`}))).filter(({condition:c})=>isFilterVariable(c.value??c.values))??[];
    if(nodes[0].type==='variables.user'&&request.target.kind==='existing'&&legacy.length){
-    const proof=await preflightBuiltinBindings(options,ctx,config,nodes[0]);
+    const proof=await preflightBuiltinBindings(options,ctx,config,nodes[0],graph);
     const channel=createNodeProcedure({operation:options.operation,execute:options.execute,record:options.onRecord,now:options.now,...config,maxSteps:1024,signal:ctx.signal,
      preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:request.target.ref},
      wrapMutation:(code,p)=>withBrowserReceipt('('+code+')(page)',{...options.receiptOptions(p.id,p.action_key,p.signature),operation_id:p.id})});
@@ -103,7 +103,7 @@ export async function preflightFilterSource(options,ctx,config){
     const error=Error('Filter control variables require an executed source such as Table to variables or Variables calculator. Builtin Scenario variables output 4 is inactive and cannot supply filter values; omit groups, or resend the bound row without value via `bindings`.');
     error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
    }
-   else if(nodes[0].type==='variables.user'&&request.bindings?.length)options.operation.variableBindingSource=await preflightBuiltinBindings(options,ctx,config,nodes[0]);
+   else if(nodes[0].type==='variables.user'&&request.bindings?.length)options.operation.variableBindingSource=await preflightBuiltinBindings(options,ctx,config,nodes[0],graph);
   }
  }
  return preflightTabularSource(options,ctx,config,{required:request.parameters.groups!==undefined,

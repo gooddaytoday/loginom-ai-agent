@@ -1,12 +1,15 @@
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
-export async function preflightBuiltinBindings(options,ctx,config,source){
+// `graph` is the scheme read before the target phase. Its gestures only look at the source, so it is also what a release
+// of this step must find again.
+export async function preflightBuiltinBindings(options,ctx,config,source,graph){
  const {operation,execute,onRecord,now,receiptOptions}=options,r=operation.parameters;
  const channelFor=node=>createNodeProcedure({operation,execute,record:onRecord,now,...config,maxSteps:1024,signal:ctx.signal,
   preparedNodeContext:{document_id:r.document_id,workflow_ref:r.workflow_ref,node},
   wrapMutation:(code,p)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(p.id,p.action_key,p.signature),operation_id:p.id})});
  const channel=channelFor(source.ref),ports=source.variable_outputs?.filter(p=>p.kind==='variables'&&p.port===4);
  if(ports?.length!==1)throw Error('BINDING_SOURCE_UNVERIFIED');
+ if(graph)operation.sourceReadGraph??=structuredClone(graph);
  // Values/Cancel deactivates an active builtin. Preview first; open Values
  // only for an already inactive source, retaining the existing typed reader.
  let result=await channel.readBuiltinVariablesPreview({port_guid:ports[0].port_guid});
@@ -14,7 +17,9 @@ export async function preflightBuiltinBindings(options,ctx,config,source){
  if(result.source_active===false)result=await channel.configureUserVariables([],'close');
  if(result.verified!==true||result.cleanup_complete!==true||result.independent_readback!==true||result.settings_applied===true)throw Error('BINDING_SOURCE_UNVERIFIED');
  let savedMapping;
- if(r.target.kind==='existing'){
+ // Loginom shows the control port of a node only together with its link: before the first link there is no saved mapping.
+ const linked=!graph||(graph.variable_links??[]).some(l=>l.kind==='control'&&l.target===r.target.ref?.node_id);
+ if(r.target.kind==='existing'&&linked){
   const read=await channelFor(r.target.ref).readVariablePortMapping({direction:'input',kind:'control',port:0});
   if(read.verified!==true||read.cleanup_complete!==true||read.independent_readback!==true)throw Error('BINDING_SOURCE_UNVERIFIED');
   savedMapping=read.mapping;
@@ -45,7 +50,7 @@ export async function preflightBooleanBindings(options,ctx,config){
  if(links.length!==1)throw Error('BINDING_PORT_MISMATCH');
  const sources=graph.nodes.filter(n=>n.ref.node_id===(links[0].source?.node_id??links[0].source));
  if(sources.length!==1)throw Error('BINDING_SOURCE_UNVERIFIED');
- if(sources[0].type==='variables.user')op.variableBindingSource=await preflightBuiltinBindings(options,ctx,config,sources[0]);
+ if(sources[0].type==='variables.user')op.variableBindingSource=await preflightBuiltinBindings(options,ctx,config,sources[0],graph);
 }
 export async function prepareBooleanBindingInput(options,ctx,{channel}){
  const r=options.operation.nodeApply.request;
