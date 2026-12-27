@@ -259,7 +259,12 @@ export async function editTriggerGrid(steps, grid, operations) {
         (typeof value === 'boolean' ? 1 : typeof value === 'string' ? 5 : Number.isInteger(value) ? 4 : 3)
       : undefined;
     const valueType = data_type ?? inferredType;
-    const destinationTypes = new Set(selected.map(item => item.DestDataType).filter(type => type != null));
+    const destinationTypes = new Set(selected.map(item => {
+      if (item.DestDataType != null || !item.DestDisplayName) return item.DestDataType;
+      // Studio drops DestDataType on reopen. A single NULL row has no saved type to compare.
+      if (op === 'edit_multi' || (data_type !== undefined && item.DataType !== 0)) return item.DataType;
+      return null;
+    }).filter(type => type != null));
     // A picked destination is validated by its value editor after name_pick.
     if (name_source !== 'destination' && (value !== undefined || valueType !== undefined) &&
         (destinationTypes.size > 1 || destinationTypes.size === 1 && valueType !== undefined && !destinationTypes.has(valueType)))

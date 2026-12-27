@@ -1861,12 +1861,15 @@ test('edits variables individually and in bulk, verifies hidden selection and de
 
 test('edits a String and an Integer to the same Integer without renaming them', async () => {
   const fixture = schedulerFixture({variables: [['vText', 5, 'x'], ['vInt', 4, 42]]});
+  fixture.primary.settings.variables[0].DestDisplayName = null;
   const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
     {op: 'edit_multi', targets: ['vText', 'vInt'], data_type: 4, value: 7},
   ]});
   assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output.triggers.variables.map(row => [row.Name, row.DataType, row.Value]),
     [['vText', 4, 7], ['vInt', 4, 7]]);
+  assert.equal(fixture.variableApplied, 1);
+  assert.equal(fixture.applied, 1);
 });
 
 test('refuses bulk changes across incompatible destination types before variable Apply', async () => {
@@ -1887,8 +1890,38 @@ test('refuses bulk changes across incompatible destination types before variable
   assert.deepEqual(fixture.primary.settings, before);
 });
 
-test('unlocks a single NULL variable and reads its explicit value on reopen', async () => {
+test('refuses bulk changes to incompatible bound variables after reopening the task', async () => {
+  const fixture = schedulerFixture({variables: [['Flag', 1, false], ['Target', 4, 0]]});
+  for (const row of fixture.primary.settings.variables) row.DestDisplayName = row.Name;
+  const before = structuredClone(fixture.primary.settings);
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'edit_multi', targets: ['Flag', 'Target'], data_type: 4, value: 7},
+  ]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.match(result.error.message, /incompatible with the destination type/);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(fixture.variableApplied, 0);
+  assert.equal(fixture.variableCancelled, 1);
+  assert.equal(fixture.applied, 0);
+  assert.deepEqual(fixture.primary.settings, before);
+});
+
+test('refuses an explicit type conflict for a bound variable after reopening the task', async () => {
+  const fixture = schedulerFixture({variables: [['Flag', 1, false]]});
+  fixture.primary.settings.variables[0].DestDisplayName = 'Flag';
+  const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
+    {op: 'edit', target: 'Flag', data_type: 4, value: 7},
+  ]});
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+  assert.equal(result.error.code, 'SCHEDULER_APPLY_REFUSED');
+  assert.equal(fixture.variableApplied, 0);
+  assert.equal(fixture.applied, 0);
+});
+
+test('unlocks a single bound NULL variable and reads its explicit value on reopen', async () => {
   const fixture = schedulerFixture({variables: [['Empty', 0, null], ['Other', 5, 'keep']]});
+  fixture.primary.settings.variables[0].DestDisplayName = 'Empty';
   const result = await run(fixture, 'edit_triggers', {jobs: [address], variables: [
     {op: 'edit', target: 'Empty', is_null: false, data_type: 4, value: 7},
   ]});
