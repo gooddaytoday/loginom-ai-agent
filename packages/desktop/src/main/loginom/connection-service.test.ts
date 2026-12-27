@@ -14,12 +14,15 @@ const candidate: Loginom.Candidate = {
   apiKey: { operation: "replace", value: "private-api-key" },
   password: { operation: "empty" },
 }
-async function fixture(runtime?: ConnectionRuntime) {
+async function fixture(
+  runtime?: ConnectionRuntime,
+  overrideStore?: (store: ReturnType<typeof connectionStore>) => Partial<ReturnType<typeof connectionStore>>,
+) {
   const directory = await mkdtemp(join(tmpdir(), "loginom-service-"))
   const closed: number[] = []
   const store = connectionStore(directory, credentials("linux"))
   const service = await connectionService(
-    store,
+    { ...store, ...overrideStore?.(store) },
     runtime ?? {
       async check() {},
       async prepare(record) {
@@ -45,6 +48,22 @@ async function save(service: Awaited<ReturnType<typeof connectionService>>, inpu
   const validation = await service.api.check(input)
   await service.api.save({ validationId: validation.validationId, revision: input.revision })
   await service.settled()
+}
+
+async function restartStatus(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.service.close()
+  const restarted = await connectionService(f.store, {
+    async check() {},
+    async prepare() {
+      return { async close() {} }
+    },
+  })
+  try {
+    await restarted.settled()
+    return await restarted.api.status()
+  } finally {
+    await restarted.close()
+  }
 }
 
 test("preserving a password requires the active connection's address and exact username", async () => {
@@ -352,9 +371,11 @@ test("cancelling a pending switch keeps the active identity and invalidates stal
   }
 })
 
-test("failed readiness keeps the old runtime and durable connection", async () => {
+test("failed preparation clears the rejected pending connection before restart", async () => {
   const f = await fixture({
-    async check() {},
+    async check(record) {
+      if (record.generation === 2) return { state: "failed", failure: "LOGINOM_LOGIN_REJECTED" }
+    },
     async prepare(record) {
       if (record.generation === 2) throw new Error("internal failure private-api-key")
       return { async close() {} }
@@ -363,9 +384,155 @@ test("failed readiness keeps the old runtime and durable connection", async () =
   try {
     await save(f.service)
     await save(f.service, { ...candidate, revision: 1, username: "Other" })
-    expect(await f.service.api.status()).toMatchObject({ state: "ready", generation: 1, username: "User" })
-    expect((await f.store.read())?.generation).toBe(1)
+    expect(await f.service.api.status()).toMatchObject({
+      generation: 1,
+      revision: 2,
+      state: "ready",
+      username: "User",
+      browser: { state: "unknown" },
+      failure: "LOGINOM_RUNTIME_START_FAILED",
+    })
+    expect(await f.store.pending()).toBeUndefined()
+    expect(await f.service.api.cancelPending({ revision: 2 })).toMatchObject({ generation: 1, revision: 2 })
+    expect(await f.store.pending()).toBeUndefined()
+    expect(await restartStatus(f)).toMatchObject({ generation: 1, state: "ready", username: "User" })
   } finally {
+    await f.close()
+  }
+})
+
+test.each(["stage", "activate"] as const)("failed %s before commit clears pending before restart", async (step) => {
+  const f = await fixture(undefined, (store) =>
+    step === "stage"
+      ? {
+          async stage(record) {
+            if (record.generation === 2) throw Error("generation write failed")
+            return store.stage(record)
+          },
+        }
+      : {
+          async activate(generation) {
+            if (generation === 2) throw Error("active pointer write failed")
+            return store.activate(generation)
+          },
+        },
+  )
+  try {
+    await save(f.service)
+    await save(f.service, { ...candidate, revision: 1, username: "Other" })
+    expect(await f.service.api.status()).toMatchObject({
+      generation: 1,
+      revision: 2,
+      state: "ready",
+      failure: "LOGINOM_STORE_WRITE_FAILED",
+    })
+    expect(f.closed).toEqual([2])
+    expect(await f.store.pending()).toBeUndefined()
+    expect(await restartStatus(f)).toMatchObject({ generation: 1, state: "ready", username: "User" })
+  } finally {
+    await f.close()
+  }
+})
+
+test.each(["read", "clear"] as const)("failed rollback %s leaves pending cancellable without another prepare", async (step) => {
+  let prepares = 0
+  let rollbackFails = false
+  const f = await fixture(
+    {
+      async check() {},
+      async prepare(record) {
+        if (record.generation === 2 && ++prepares === 1) throw Error("runtime unavailable")
+        return { async close() {} }
+      },
+    },
+    (store) => ({
+      async pending() {
+        if (step === "read" && rollbackFails) throw Error("pending read failed")
+        return store.pending()
+      },
+      async clearPending() {
+        if (step === "clear" && rollbackFails) throw Error("pending removal failed")
+        return store.clearPending()
+      },
+    }),
+  )
+  try {
+    await save(f.service)
+    rollbackFails = true
+    await save(f.service, { ...candidate, revision: 1, username: "Rejected" })
+    expect(prepares).toBe(1)
+    expect(await f.service.api.status()).toMatchObject({
+      generation: 1,
+      revision: 2,
+      state: "pending",
+      failure: "LOGINOM_STORE_WRITE_FAILED",
+    })
+    expect(await f.store.pending()).toMatchObject({ generation: 2, revision: 2 })
+    rollbackFails = false
+    const cancelled = await f.service.api.cancelPending({ revision: 2 })
+    expect(cancelled).toMatchObject({ generation: 1, revision: 3, state: "ready", username: "User" })
+    expect(cancelled.failure).toBeUndefined()
+    expect(await f.store.pending()).toBeUndefined()
+    await save(f.service, { ...candidate, revision: 3, username: "Replacement" })
+    expect(await f.store.read()).toMatchObject({ generation: 3, revision: 4, username: "Replacement" })
+  } finally {
+    await f.close()
+  }
+})
+
+test.each([
+  { generation: 2, revision: 3 },
+  { generation: 3, revision: 2 },
+])("failed activation preserves a replacement pending record (%j)", async (newer) => {
+  const f = await fixture(undefined, (store) => ({
+    async activate(generation) {
+      if (generation !== 2) return store.activate(generation)
+      const active = (await store.read())!
+      await store.stage({ ...active, generation: 4, revision: 4 })
+      await store.activate(4)
+      await store.savePending({ ...active, ...newer, username: "Replacement" })
+      throw Error("active pointer changed")
+    },
+  }))
+  try {
+    await save(f.service)
+    await save(f.service, { ...candidate, revision: 1, username: "Rejected" })
+    expect(f.closed).toEqual([2])
+    expect(await f.service.api.status()).toMatchObject({ generation: 1, failure: "LOGINOM_STORE_WRITE_FAILED" })
+    expect(await f.store.read()).toMatchObject({ generation: 4 })
+    expect(await f.store.pending()).toMatchObject({ ...newer, username: "Replacement" })
+    await f.service.api.cancelPending({ revision: 2 })
+    expect(await f.store.pending()).toMatchObject({ ...newer, username: "Replacement" })
+  } finally {
+    await f.close()
+  }
+})
+
+test("close preserves pending when preparation finishes during shutdown", async () => {
+  const preparing = Promise.withResolvers<void>()
+  const prepared = Promise.withResolvers<void>()
+  const f = await fixture({
+    async check() {},
+    async prepare(record) {
+      if (record.generation === 2) {
+        preparing.resolve()
+        await prepared.promise
+        throw Error("runtime stopped")
+      }
+      return { async close() {} }
+    },
+  })
+  try {
+    await save(f.service)
+    const validation = await f.service.api.check({ ...candidate, revision: 1, username: "Other" })
+    await f.service.api.save({ revision: 1, validationId: validation.validationId })
+    await preparing.promise
+    const closing = f.service.close()
+    prepared.resolve()
+    await closing
+    expect(await f.store.pending()).toMatchObject({ generation: 2, revision: 2 })
+  } finally {
+    prepared.resolve()
     await f.close()
   }
 })

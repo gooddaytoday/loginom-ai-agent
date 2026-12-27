@@ -26,6 +26,7 @@ export async function connectionService(
     generation: number
     setupRequired?: true
     pending?: ActiveConnection
+    pendingRejected?: boolean
     browser: Loginom.BrowserStatus
     pendingBrowser?: Loginom.BrowserStatus
     phase: Loginom.View["state"]
@@ -148,23 +149,46 @@ export async function connectionService(
       ...(state.failure ? { failure: state.failure } : {}),
     }
   }
+  async function clearOwnedPending(candidate: ActiveConnection) {
+    const persisted = await store.pending()
+    if (state.closing || state.pending !== candidate) return
+    if (persisted?.generation === candidate.generation && persisted.revision === candidate.revision)
+      await store.clearPending()
+  }
+  async function rejectPending(candidate: ActiveConnection, failure: string) {
+    if (state.closing || state.pending !== candidate) return
+    state.pendingBrowser = undefined
+    try {
+      await clearOwnedPending(candidate)
+    } catch {
+      if (state.closing || state.pending !== candidate) return
+      // Only explicit cancellation should retry this cleanup.
+      state.pendingRejected = true
+      state.phase = "pending"
+      state.failure = "LOGINOM_STORE_WRITE_FAILED"
+      return
+    }
+    if (state.closing || state.pending !== candidate) return
+    state.pending = undefined
+    state.phase = state.handle ? state.readiness : "recoverable-error"
+    state.failure = failure
+  }
   function progress() {
-    if (state.closing || !state.pending || leases.size || state.applying || state.writing || recovery?.pending().length)
+    if (
+      state.closing ||
+      !state.pending ||
+      state.pendingRejected ||
+      leases.size ||
+      state.applying ||
+      state.writing ||
+      recovery?.pending().length
+    )
       return
     const candidate = state.pending
     state.phase = "starting"
     state.applying = (async () => {
-      const prepared = await runtime.prepare(candidate).catch(() => {
-        state.failure = "LOGINOM_RUNTIME_START_FAILED"
-        return undefined
-      })
-      if (!prepared) {
-        if (state.pending === candidate) {
-          state.pending = undefined
-          state.phase = state.handle ? state.readiness : "recoverable-error"
-        }
-        return
-      }
+      const prepared = await runtime.prepare(candidate).catch(() => undefined)
+      if (!prepared) return rejectPending(candidate, "LOGINOM_RUNTIME_START_FAILED")
       // Local activation may commit before the background catalog request settles.
       void prepared.ready?.catch(() => undefined)
       if (state.pending !== candidate) {
@@ -204,11 +228,8 @@ export async function connectionService(
           },
         )
       if (!committed) {
-        state.failure = "LOGINOM_STORE_WRITE_FAILED"
         await prepared.close().catch(() => undefined)
-        state.pending = undefined
-        state.phase = state.handle ? state.readiness : "recoverable-error"
-        return
+        return rejectPending(candidate, "LOGINOM_STORE_WRITE_FAILED")
       }
       const previous = state.handle
       state.active = candidate
@@ -354,6 +375,7 @@ export async function connectionService(
       state.generation = candidate.generation
       state.revision = candidate.revision
       state.pending = candidate
+      state.pendingRejected = undefined
       state.pendingBrowser = validation.browser
       state.phase = "pending"
       progress()
@@ -364,12 +386,17 @@ export async function connectionService(
       if (input.revision !== state.revision) throw new Error("LOGINOM_REVISION_CONFLICT")
       // Once a filesystem commit begins, cancellation cannot race the active pointer.
       if (state.applying || state.writing) throw new Error("LOGINOM_APPLICATION_COMMITTING")
-      if (!state.pending) return view()
+      const pending = state.pending
+      if (!pending) return view()
       state.writing = true
       try {
-        await store.clearPending()
+        await (state.pendingRejected ? clearOwnedPending(pending) : store.clearPending())
       } finally {
         state.writing = false
+      }
+      if (state.pendingRejected) {
+        state.pendingRejected = undefined
+        if (state.failure === "LOGINOM_STORE_WRITE_FAILED") state.failure = undefined
       }
       state.pending = undefined
       state.pendingBrowser = undefined

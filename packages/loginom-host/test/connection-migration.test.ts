@@ -217,7 +217,7 @@ for (const [name, codec] of [
     })
   }
 
-  test(`${name}: explicit pending old-default choice survives failed preparation and restart`, async () => {
+  test(`${name}: explicit pending old-default choice survives a leased connection and restart`, async () => {
     const f = await fixture(codec)
     try {
       await f.store.stage(original)
@@ -227,13 +227,11 @@ for (const [name, codec] of [
         revision: 1, url: original.url, username: original.username,
         apiKey: { operation: "preserve" }, password: { operation: "preserve" },
       })
-      const prepare = f.runtime.prepare
-      f.runtime.prepare = async () => { throw Error("unavailable") }
+      expect(first.acquire("migration-test")?.generation).toBe(1)
       await first.api.save({ revision: 1, validationId: validation.validationId })
       await first.settled()
       expect(await f.store.pending()).toMatchObject({ url: original.url, urlSource: "explicit", generation: 2 })
       await first.close()
-      f.runtime.prepare = prepare
       const restarted = await f.start()
       expect(await restarted.api.status()).toMatchObject({ url: original.url, generation: 2, state: "ready" })
       // The new generation does not carry the saved key forward; Help uses the built-in key.
