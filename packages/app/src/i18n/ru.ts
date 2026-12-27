@@ -163,8 +163,11 @@ export const dict = {
   "desktop.dialog.chooseFile": "Выберите файл",
   "desktop.dialog.saveFile": "Сохранить файл",
   "desktop.dialog.files": "Файлы",
+  "desktop.drafts.action.retry": "Повторить",
   "desktop.drafts.error.saveFailed":
     "Не удалось сохранить черновик. Правки остались в очереди для повторной попытки. Подробности — в журнале.",
+  "desktop.drafts.error.saveFailedOnExit":
+    "Не удалось сохранить черновик перед закрытием. Последние правки не записаны. Подробности — в журнале.",
   "desktop.server.local": "Локальный сервер",
 
   "desktop.wsl.error.windowsOnly": "WSL доступна только в Windows",

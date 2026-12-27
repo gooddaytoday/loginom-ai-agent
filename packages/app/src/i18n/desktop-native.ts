@@ -230,8 +230,11 @@ const DESKTOP_NATIVE_FALLBACK_ENGLISH = {
   "desktop.updater.download": "Download",
   "desktop.updater.onClose": "Version {{version}} is downloaded and will be installed when you close the application.",
   "desktop.updater.closeAndUpdate": "Close and update",
+  "desktop.drafts.action.retry": "Retry",
   "desktop.drafts.error.saveFailed":
     "Could not save the draft. Your changes remain queued for retry. See the logs for details.",
+  "desktop.drafts.error.saveFailedOnExit":
+    "Could not save the draft before closing. The latest changes could not be written. See the logs for details.",
 } as const
 
 // en.ts uses this export to share English defaults with the other locale dictionaries.

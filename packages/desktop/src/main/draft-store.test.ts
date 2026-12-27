@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
+import { DatabaseSync, StatementSync } from "node:sqlite"
 import { test } from "node:test"
 import { setTimeout } from "node:timers/promises"
 import { createDesktopDraftStore } from "./draft-store.ts"
@@ -120,6 +120,47 @@ test("reports a timed flush failure once and waits for a new write or explicit f
     store.flush()
     assert.equal(saves, 1)
     assert.equal(control.prepare("SELECT value FROM document WHERE key = 'prompt'").get()?.value, latestDraft)
+  } finally {
+    control.exec("DROP TRIGGER IF EXISTS fail_draft_write")
+    control.close()
+    store.close()
+  }
+})
+
+test("keeps a newer edit of the same key during a failed flush and a successful retry", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "desktop-drafts-"))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const filename = join(directory, "drafts.sqlite")
+  const store = createDesktopDraftStore(filename)
+  const control = new DatabaseSync(filename)
+  const first = JSON.stringify({ text: "first" })
+  const newer = JSON.stringify({ text: "newer" })
+  const latest = JSON.stringify({ text: "latest" })
+  const select = control.prepare("SELECT value FROM document WHERE key = 'prompt'")
+  const run = StatementSync.prototype.run
+  t.mock.method(StatementSync.prototype, "run", function (this: StatementSync, ...params: unknown[]) {
+    // Queue another edit after flush has taken its snapshot, before SQLite executes the statement.
+    if (params[0] === "prompt" && params[1] === first) store.set("prompt", newer)
+    if (params[0] === "prompt" && params[1] === newer) store.set("prompt", latest)
+    return Reflect.apply(run, this, params)
+  })
+
+  try {
+    control.exec(`CREATE TRIGGER fail_draft_write BEFORE INSERT ON document
+      BEGIN SELECT RAISE(ABORT, 'draft write failed'); END;`)
+    store.set("prompt", first)
+
+    assert.throws(() => store.flush(), /draft write failed/)
+    assert.equal(store.get("prompt"), newer)
+    assert.equal(select.get(), undefined)
+
+    control.exec("DROP TRIGGER fail_draft_write")
+    store.flush()
+    assert.equal(select.get()?.value, newer)
+    assert.equal(store.get("prompt"), latest)
+
+    store.flush()
+    assert.equal(select.get()?.value, latest)
   } finally {
     control.exec("DROP TRIGGER IF EXISTS fail_draft_write")
     control.close()
