@@ -194,7 +194,11 @@ export function schedulerNodeSelector(ui, {stage, modal, selector, task, state})
   if (stage === 'select') {
     if (!icon.classList.contains('bg-node-checked')) {
       need(icon.classList.contains('bg-node-unchecked'), 'The node selection state cannot be verified');
-      click(icon);
+      if (!hitPoint(icon)) {
+        icon.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        return null;
+      }
+      icon.click();
     }
     return true;
   }

@@ -357,9 +357,27 @@ function observeStage(fixture, stage, before = () => {}) {
   return attempts;
 }
 
-for (const mode of ['dialog', 'create with dialog', 'nested package', 'cancel', 'foreign path', 'incomplete store']) {
+function clipPickerRow(fixture, grid, row, control) {
+  const {document} = fixture;
+  const hit = document.elementFromPoint.bind(document);
+  grid.rect.y = 160;
+  grid.rect.height = 40;
+  row.rect.y = control.rect.y = 216;
+  document.elementFromPoint = (x, y) => {
+    const element = hit(x, y);
+    return row.contains(element) && y >= grid.rect.y + grid.rect.height ? grid : element;
+  };
+  control.scrollIntoView = () => { row.rect.y = control.rect.y = grid.rect.y; };
+}
+
+for (const mode of [
+  'dialog', 'create with dialog', 'nested package', 'sibling folder', 'space and comma', 'clipped row',
+  'cancel', 'foreign path', 'incomplete store',
+]) {
   test('package picker: ' + mode, async () => {
-    const path = mode === 'nested package' ? '/analyst/Nested/example.lgp' : '/analyst/example.lgp';
+    const file = mode === 'space and comma' ? 'Example, Package.lgp' : 'example.lgp';
+    const folders = mode === 'nested package' || mode === 'sibling folder';
+    const path = (folders ? '/analyst/Nested/' : '/analyst/') + file;
     const fixture = scheduler([], {packagePath: path});
     const bind = bindRows(fixture);
     const editor = mockEditor(fixture, modal => {
@@ -375,7 +393,7 @@ for (const mode of ['dialog', 'create with dialog', 'nested package', 'cancel', 
     }
     const tid = 'OpenDialogForm';
     const record = {data: {FilePath: mode === 'foreign path' ? '/other/example.lgp' : path,
-      FileName: 'example.lgp', Type: 0}};
+      FileName: file, Type: 0}};
     let opens = 0;
     let cancels = 0;
     fixture.page.mouse = {click: async (x, y) => fixture.document.elementFromPoint(x, y).click()};
@@ -392,24 +410,33 @@ for (const mode of ['dialog', 'create with dialog', 'nested package', 'cancel', 
           ext: {modal: true, $className: 'bg.filedialog.view.OpenDialogForm'}});
         const panel = fixture.addElement(dialog, 'div', {tid: tid + ';pnlFileStorage'});
         const folder = {data: {Type: 1, FilePath: '/analyst/Nested/', FileName: 'Nested'}};
-        let current = mode === 'nested package' ? folder : record;
+        const parent = {data: {Type: 2, FilePath: '/analyst/', FileName: '..'}};
+        const steps = [...(mode === 'sibling folder' ? [parent] : []), ...(folders ? [folder] : []), record];
+        let current = steps[0];
         let selection = [];
         const grid = fixture.addElement(panel, 'div', {tid: tid + ';pnlFileStorage;tbl', ext: {
-          getStore: () => fixture.makeStore([current], {totalCount: mode === 'incomplete store' ? 2 : 1}),
+          getStore: () => {
+            const items = current === parent ? [parent, {data: {Type: 0, FileName: file, FilePath: '/analyst/Sibling/' + file}}]
+              : [current];
+            return fixture.makeStore(items, {totalCount: mode === 'incomplete store' ? 2 : items.length});
+          },
           getSelectionModel: () => ({getSelection: () => selection}),
-          getView: () => ({getNode: () => row, getRecord: () => current}),
+          getView: () => ({getNode: entry => entry === current ? row : null, getRecord: () => current}),
         }});
         const row = fixture.addElement(grid, 'div', {className: 'x-grid-item'});
-        const name = fixture.addElement(row, 'span', {tid: tid + ';colName_' + current.data.FileName, text: current.data.FileName});
+        const name = fixture.addElement(row, 'span', {
+          tid: tid + ';colName_' + (mode === 'space and comma' ? 'Example_Package.lgp' : current.data.FileName),
+          text: current.data.FileName,
+        });
         name.rect.x = 500;
-        if (mode === 'nested package') {
+        if (mode === 'clipped row') clipPickerRow(fixture, grid, row, name);
+        if (folders) {
           fixture.globals.MouseEvent = class { constructor(type) { this.type = type; } };
           name.dispatchEvent = event => {
             assert.equal(event.type, 'dblclick');
-            folderOpens++;
-            current = record;
-            name.setAttribute('data-tid', tid + ';colName_' + record.data.FileName);
-            name.textContent = record.data.FileName;
+            current = steps[++folderOpens];
+            name.setAttribute('data-tid', tid + ';colName_' + current.data.FileName);
+            name.textContent = current.data.FileName;
           };
         }
         const fileName = {value: '', getValue() { return this.value; }};
@@ -432,14 +459,14 @@ for (const mode of ['dialog', 'create with dialog', 'nested package', 'cancel', 
       };
     });
     const creates = mode === 'create with dialog';
-    const picks = ['dialog', 'create with dialog', 'nested package'].includes(mode);
+    const picks = folders || ['dialog', 'create with dialog', 'space and comma', 'clipped row'].includes(mode);
     const parameters = {package_picker: mode === 'cancel' ? mode : 'dialog'};
     const result = creates ? await runWholePackage(fixture, 'create', parameters) : await run(fixture, 'cancel_add', parameters);
     assert.equal(result.status, picks || mode === 'cancel' ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result.error));
     assert.equal(opens, Number(picks));
     assert.equal(cancels, Number(!picks));
     assert.equal(editor.applied(), Number(creates));
-    assert.equal(folderOpens, Number(mode === 'nested package'));
+    assert.equal(folderOpens, Number(folders) + Number(mode === 'sibling folder'));
     assert.equal(editorElement(fixture), undefined);
     if (creates) assert.equal(result.output.affected[0].package_path, path);
     else if (picks || mode === 'cancel') {
@@ -2208,6 +2235,7 @@ async function checkNodeSelector(transition, options = {}) {
             });
             icon.rect = {x: 650, y: 180 + index * 36, width: 50, height: 28};
             if (index === 0) continue;
+            if (transition === 'clipped row') clipPickerRow(fixture, grid, row, icon);
             icon.click = () => {
               picks++;
               fixture.page.waitForTimeout = async () => {
@@ -2294,6 +2322,8 @@ async function checkNodeSelector(transition, options = {}) {
 for (const transition of ['checkmark', 'trigger', 'mask', 'foreign dialog', 'foreign menu', 'GUID_NULL']) {
   test('LAB-6823.6 handles NodeSelector transition ' + transition, () => checkNodeSelector(transition));
 }
+
+test('NodeSelector scrolls a clipped row before clicking its checkmark', () => checkNodeSelector('clipped row'));
 
 for (const control of ['main tab', 'Cancel']) {
   test(`LAB-6916 node picker waits for residual mask on ${control}`, () => checkNodeSelector('residual mask on ' + control));

@@ -54,16 +54,28 @@ export function schedulerEditor(ui, {stage, modal, task, expected, selector, sta
     const {complete, items} = ui.readCompleteStoreRows(store, {maxItems: 10000});
     need(complete, 'The package picker list is incomplete');
     let record = one(items.filter(({data}) => data?.FilePath === task.packagePath), 'prepared package row');
-    const folder = !record && stage === 'file:select';
-    if (folder) {
+    let type = 0;
+    if (!record && stage === 'file:select') {
+      type = 1;
       record = one(items.filter(({data}) => data?.Type === 1 && data.FilePath?.endsWith('/') &&
         task.packagePath.startsWith(data.FilePath)), 'prepared package folder');
-      if (record && state.fileFolder === record.data.FilePath) return null;
+      if (!record) {
+        const entry = items.find(({data}) => [0, 1].includes(data?.Type) && typeof data.FilePath === 'string');
+        const entryPath = entry?.data.FilePath.replace(/\/$/, '');
+        const directory = entryPath?.slice(0, entryPath.lastIndexOf('/') + 1);
+        if (!directory || !task.packagePath.startsWith(directory)) {
+          type = 2;
+          record = one(items.filter(({data}) => data?.Type === 2 && data.FileName === '..' &&
+            data.FilePath?.endsWith('/')), 'package picker parent folder');
+        }
+      }
     }
     const path = record?.data.FilePath?.replace(/\/$/, '');
-    const name = path?.slice(path.lastIndexOf('/') + 1);
-    need(name && record.data.Type === Number(folder) && record.data.FileName === name,
+    const name = type === 2 ? '..' : path?.slice(path.lastIndexOf('/') + 1);
+    need(record && name && record.data.Type === type && record.data.FileName === name,
       'The prepared package file is absent from the picker');
+    const folderStep = type ? type + ':' + record.data.FilePath : null;
+    if (folderStep && state.fileFolderSteps?.has(folderStep)) return null;
     const view = grid.getView?.() ?? grid;
     const row = view.getNode?.(record);
     if (!ui.visible(row)) {
@@ -72,12 +84,16 @@ export function schedulerEditor(ui, {stage, modal, task, expected, selector, sta
     }
     need(panel.contains(row) && view.getRecord(row) === record, 'The package row does not match the file record');
     if (stage === 'file:select') {
-      const cell = one(all('[data-tid]', row).filter(el => el.getAttribute('data-tid').endsWith(';colName_' + name)),
+      const suffix = ';colName_' + name.replace(/\s/g, '_').replaceAll(',', '');
+      const cell = one(all('[data-tid]', row).filter(el => el.getAttribute('data-tid').endsWith(suffix)),
         'prepared package filename');
       const point = hitPoint(cell);
-      if (!point) return null;
-      if (folder) {
-        state.fileFolder = record.data.FilePath;
+      if (!point) {
+        cell?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        return null;
+      }
+      if (folderStep) {
+        (state.fileFolderSteps ??= new Set()).add(folderStep);
         cell.dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
         return null;
       }
