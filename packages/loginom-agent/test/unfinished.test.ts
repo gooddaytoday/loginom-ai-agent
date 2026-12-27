@@ -73,6 +73,8 @@ test("a scenario built from nothing is asked once for its logical blocks", () =>
   // The source, the request and the result stay outside; the steps between them may be a block.
   expect(labels(loose(answer(built), done))).toEqual([["parsed", "joined"]])
   expect(blocksReminder(loose(answer(built), done)!)).toContain("- «Шаг parsed» parsed; «Шаг joined» joined")
+  // A person who builds step by step gets submodels only on request (references/blocks.md of the skill).
+  expect(blocksReminder([])).toMatch(/собирает сценарий по шагам или просил без подмоделей — ничего не меняй/)
   // The compaction of a long build takes nothing away: the turn still has its calls.
   expect(labels(loose(answer(built.slice(0, 4)), { type: "compaction", summary: "" }, answer(built.slice(4)), done))).toEqual([["parsed", "joined"]])
   expect(loose(answer(built), done, { type: "synthetic", text: "", metadata: { source: blocksSource } }, answer([apply()]), done)).toBeUndefined()
