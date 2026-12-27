@@ -164,7 +164,7 @@ export async function configureTextExport(channel,p,ctx,options){
      resolve:s=>({verb:'set_wizard_field',ref:field(s).ref,text:value})});
    }else{
     const picker=s=>one(s.ui.elements.filter(e=>e.tid===tid+';trg_picker'&&e.allowed_actions.includes('click')));
-    await channel.perform({condition:'export options '+key,initialObservation:s,refreshWizardBusy:key==='header',
+    await channel.perform({condition:'export options '+key,initialObservation:s,
      ready:s=>s.wizard?.stage===stage&&s.ui.elements.some(e=>e.tid===tid+';trg_picker'&&e.allowed_actions.includes('click')&&e.interaction?.state==='point_observed'),
      identity:s=>({node:ctx.node,key,field:tid,name:picker(s).wizard_combo?.field?.name,wizard:s.wizard.root_ref,root:s.wizard.root_tid,value:picker(s).wizard_combo?.field?.value}),
      resolve:s=>({verb:'click',ref:picker(s).ref})});

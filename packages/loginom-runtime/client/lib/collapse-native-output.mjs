@@ -6,7 +6,7 @@ import {decodeVariantFrame} from './variant-native-decode.mjs';
 import {readNativeVariant,cancelNativeVariant,nativeVariantStatus} from './variant-native-read.mjs';
 import {adaptRead,nativeUserPort,temporalProfile} from './variant-native-values.mjs';
 import {verifiedNativeReadRefusal} from './native-read-refusal.mjs';
-import {pressSelectedPort,showCutNode} from './node-graph-selection.mjs';
+import {showCutNode} from './node-graph-selection.mjs';
 const need=(x,m)=>{if(!x)throw Error(m);};
 export async function recordNativeProof(onRecord,operationId,proof) {
  // The journal canonicalizes URLs during redaction. Normalize the non-secret
@@ -52,7 +52,7 @@ export async function openOwnedNativePreview(channel,ctx) {
  const control=(s,verb)=>{const es=s.ui.elements.filter(e=>e.tid===port.tid&&e.allowed_actions.includes(verb));need(es.length===1,'Exact output control unavailable');return es[0];};
  await channel.perform({condition:'select exact output Preview',initialObservation:state,ready:graph,identity:()=>ctx.node,resolve:s=>({verb:'click',ref:control(s,'click').ref})});
  const s=await channel.observe({condition:'exact output Preview command',ready:s=>graph(s)&&s.ui.elements.some(e=>e.tid===port.tid&&e.allowed_actions.includes('press'))});
- await pressSelectedPort(channel,port,{condition:'open exact output Preview',initialObservation:s,ready:graph,identity:()=>ctx.node,resolve:s=>({verb:'press',ref:control(s,'press').ref,key:'F3'})});
+ await channel.perform({condition:'open exact output Preview',initialObservation:s,ready:graph,identity:()=>ctx.node,resolve:s=>({verb:'press',ref:control(s,'press').ref,key:'F3'})});
  const observed=await channel.observe({condition:'exact output complete schema',readPreview:true,
   ready:s=>s.node_preview_schema?.verified===true&&s.node_preview_schema.port_guid===port.port_guid&&s.node_preview_schema.port===0});
  return {node:structuredClone(ctx.node),port,preview:observed.node_preview_schema};

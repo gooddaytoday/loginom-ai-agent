@@ -34,23 +34,6 @@ export function isPreparedBodyReplacement({receipt,observation,action}) {
     &&same(old.identity,next.identity)&&same(old.signature,next.signature);
 }
 
-// A late graph mask can arrive after materialization but before selection.
-// Only an unchanged native target and this graph's own loading mask may wait.
-export function isPreparedGraphBusy({receipt,observation,action}) {
-  const after=receipt?.output,node=observation?.prepared_node_context,same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-  if(action?.verb!=='click'||node?.verified!==true||node.surface!=='graph'||node.locked!==false
-    ||!same(node,after?.prepared_node_context)||!['origin','loginom_build','workflow_ref','graph_identity'].every(k=>observation[k]!==undefined&&same(observation[k],after[k]))
-    ||!observation.dom_epoch?.document||observation.dom_epoch.document!==after.dom_epoch?.document
-    ||after.scan?.complete!==true||after.ui?.truncated?.dialogs!==false||after.ui?.truncated?.masks!==false
-    ||after.ui.dialogs.length!==0||after.ui.masks.length!==1)return false;
-  const mask=after.ui.masks[0],before=observation.ui.elements.filter(e=>e.ref===action.ref),next=after.ui.elements.filter(e=>e.ref===action.ref);
-  return before.length===1&&next.length===1&&before[0].scope==='graph'&&['body','label'].includes(before[0].graph_node?.part)
-    &&same(before[0].identity,next[0].identity)&&same(before[0].signature,next[0].signature)
-    &&next[0].interaction?.state==='point_not_observed'&&next[0].allowed_actions?.includes('click')
-    &&mask.kind==='busy'&&!mask.dialog_ref&&mask.target_tid===observation.workflow_ref.prefix+';ModelForm'
-    &&typeof mask.graph_loading_owner_ref==='string'&&mask.graph_loading_owner_ref===observation.graph_identity.container_ref;
-}
-
 // A part of the prepared node lies past the window, or under the splitter or a panel beside the diagram. A sliver of the
 // body or the label can still have a point, while the settings button, the visualizers or a port cannot be clicked.
 // What lies over the diagram (hover controls, a tooltip, the console) is not its edge; a loading mask passes by itself.
@@ -82,28 +65,13 @@ export async function showCutSource(channel,state,observe) {
   }
 }
 
-// The key goes to the port a click has just selected, so the pointer rests there. Loginom then shows the hint of the port,
-// and beside a node in the corner of the diagram there is no room for it: it covers the port itself. The refused gesture
-// pressed nothing and the hint leaves by itself, so wait for the port and press once more. Otherwise the refusal stands.
-export async function pressSelectedPort(channel,port,options) {
-  try {return await channel.perform(options);}
-  catch(error) {
-    const r=error?.receipt;
-    if(r?.status!=='NOT_APPLIED'||r.effect_possible!==false||r.cleanup_complete!==true||r.error?.code!=='UI_REFERENCE_OBSCURED')throw error;
-    const free=await channel.observe({condition:'selected port free of the hint over it',
-      ready:s=>options.ready(s)&&s.ui.elements.some(e=>e.tid===port.tid&&e.interaction?.state==='point_observed')}).catch(()=>null);
-    if(!free)throw error;
-    return channel.perform({...options,initialObservation:free});
-  }
-}
-
 export async function selectPreparedGraphNode(channel, initialObservation, condition, {refreshReplacedBody=false,settleGraph=false}={}) {
   const node=initialObservation.prepared_node_context;
   const same=s=>s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'
     &&['document_id','workflow_id','node_id','tid'].every(k=>s.prepared_node_context[k]===node[k]);
   let label=false,selection;
   const refresh={...(refreshReplacedBody?{refreshReplacedBody:isPreparedBodyReplacement}:{}),
-    ...(settleGraph?{refreshGraphBusy:isPreparedGraphBusy,confirmIdentity:s=>s.dom_epoch}:{})};
+    ...(settleGraph?{confirmIdentity:s=>s.dom_epoch}:{})};
   if(settleGraph)initialObservation=await channel.observe({condition,ready:same,confirmIdentity:s=>s.dom_epoch});
   // D50: a node placed beyond a narrower window (x past the viewport) has no selection point, and one across its edge has
   // no reachable controls. Reveal it first, as port opening and execution do, then select it in the fresh observation.

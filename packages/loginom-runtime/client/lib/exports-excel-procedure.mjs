@@ -71,7 +71,7 @@ export async function configureExcelExport(channel,p,ctx,options){
    await channel.perform({condition:'Excel thousands separator',initialObservation:s,ready:s=>s.wizard?.stage==='excel_export',identity:s=>({node:ctx.node,checkbox:checkbox(s)}),resolve:s=>({verb:'set_checked',ref:checkbox(s).ref,checked:value})});
   }else{
    const picker=s=>one(s.ui.elements.filter(e=>e.tid===tid+';trg_picker'&&e.allowed_actions.includes('click')));
-   await channel.perform({condition:'Excel export options '+key,initialObservation:s,refreshWizardBusy:key==='header',ready:s=>s.wizard?.stage==='excel_export',identity:s=>({node:ctx.node,field:tid,value:picker(s).wizard_combo?.field?.value}),resolve:s=>({verb:'click',ref:picker(s).ref})});
+   await channel.perform({condition:'Excel export options '+key,initialObservation:s,ready:s=>s.wizard?.stage==='excel_export',identity:s=>({node:ctx.node,field:tid,value:picker(s).wizard_combo?.field?.value}),resolve:s=>({verb:'click',ref:picker(s).ref})});
    const opened=await channel.observe({condition:'Excel export option '+key,ready:s=>s.wizard?.stage==='excel_export'&&s.ui.elements.some(e=>e.allowed_actions.includes('select_wizard_option'))});
    const label=key==='header'?{none:'Нет строки заголовков',names:'Имена полей',labels:'Метки полей'}[value]:key==='file_type'?(value===0?'Excel 2003':'Excel 2007'):(value==='numeric'?'Числовой':'Общий');
    const choice=one(opened.ui.elements.filter(e=>e.allowed_actions.includes('select_wizard_option')&&e.label===label&&e.tid.startsWith(tid+';boundlist;')));

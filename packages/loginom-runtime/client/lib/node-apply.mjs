@@ -793,8 +793,12 @@ export async function applyNode({request, operation, handlers, drivers, record,
       await acknowledge({phase:'node_draft_cleanup_required',signature,receipt});
       state.node=node;state.pending=receipt;state.cleanup_complete=false;
     }
+    // No free point for the control, so the gesture was refused before the act: this step did nothing, and all before it is confirmed.
+    const covered=error.receipt?.status==='NOT_APPLIED'&&error.receipt.effect_possible===false&&error.receipt.cleanup_complete===true
+      &&error.receipt.phase==='preconditions'&&error.receipt.error?.code==='UI_REFERENCE_OBSCURED';
     const releaseNow=failure=>{
-      const release=()=>releaseNodeApply({operation,handlers,drivers,record,signal,failure});
+      const release=()=>releaseNodeApply({operation,handlers,drivers,record,signal,failure,
+        launchRefused:covered&&['execute_graph_node','execute_wizard'].includes(error.verb)});
       return operation.releaseOwnDraft?operation.releaseOwnDraft(release):release();
     };
     if(calculatorVariableMappingRefusal(operation,error.receipt)||restVariableMappingNoEffectRefusal(operation,error.receipt)||unionWizardOpeningRefusal(operation,error.receipt)
@@ -825,11 +829,11 @@ export async function applyNode({request, operation, handlers, drivers, record,
     // draft at once, so the answer is the reason and the next request.
     // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection, and so do an
     // export, whose release cannot tell whether a file was written, and JavaScript, which proves its own refusals.
-    if(['input_mapping','open','configure','output_mapping','read'].includes(state.pending?.phase)&&!operation.transportUncertain
-      &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED')
+    if(['input_mapping','open','configure','output_mapping','read',...(covered?['node_finish','finish']:[])].includes(state.pending?.phase)&&!operation.transportUncertain
+      &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED'||covered)
       &&!signal?.aborted&&now()<(state.pending.phase==='read'?state.deadline:draftDeadline)
       &&!state.output_mapping_refusal&&!['exports.text','exports.excel','exports.lgd','programming.javascript'].includes(request.target.type)){
-      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)});}
+      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:(covered?'The control of this step had no free place to press, so the gesture was not made: '+error.receipt.error.message:String(error.message)).slice(0,1000)});}
       catch { /* Without the proof of a quiet node the phase stays pending. */ }
     }
     // A cancelled output reread has no unresolved launch. Release only after
@@ -927,7 +931,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
  * release proof clears the phase; verified phases keep their facts, while an
  * unverified commit or launch is reported as unknown rather than inferred.
  */
-export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,editedDraft=false,cancelledRead=false}) {
+export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,editedDraft=false,cancelledRead=false,launchRefused=false}) {
   const state=operation.nodeApply,pending=state?.pending??(!state?.node&&state?.target_reconciled?{phase:'target'}:null),request=state?.request;
   requireValue(!cancelledRead||pending?.phase==='read'&&request?.mode===NODE_READ_MODE
     &&request.target.type==='programming.javascript','Only a stopped JavaScript output reread can complete as cancelled');
@@ -967,7 +971,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   const nodeRemoved=editedDraft&&proof.node_removed===true;
   const verified=name=>state.phases.some(p=>p.phase===name);
   const committed=request.finish!=='close'&&(verified('finish')||handler.output_wizard==='separate'&&verified('node_finish')&&verified('output_mapping'));
-  const launch=['materialization_start','materialization_execute','execute'].includes(pending.phase)||pending.phase==='finish'&&request.finish==='execute';
+  const launch=!launchRefused&&(['materialization_start','materialization_execute','execute'].includes(pending.phase)||pending.phase==='finish'&&request.finish==='execute');
   const readingOnly=request.mode===NODE_READ_MODE||isUnchangedTextImportExecution(request)||handler?.unchangedExecution?.(request)===true||isUnchangedTransformExecution(request,handler);
   // Export release proves only workspace cleanup. An unconfirmed launch may
   // already have written a file; never infer its settings or offer a replay.
@@ -986,7 +990,8 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   // A released reread keeps its source unless that schema was observed stale.
   const readSource=readingOnly&&!state.read_schema_changed?request.parameters.source_operation_id
     :pending.phase==='read'&&execution.status==='completed'&&configuration.readback?operation.id:null;
-  const result={operation_id:operation.id,status:'FAILED',effect_possible:true,phases:state.phases.map(({value,...p})=>p),
+  const nothingDone=launchRefused&&readingOnly&&state.phases.every(p=>p.effect_possible===false);
+  const result={operation_id:operation.id,status:nothingDone?'NOT_APPLIED':'FAILED',effect_possible:!nothingDone,phases:state.phases.map(({value,...p})=>p),
     node:nodeRemoved?null:state.node,execution,output:state.output,package_saved:false,cleanup_complete:true,
     warnings:[...(proof.cleanup.wizard_closed?['The unsaved wizard draft of this node was cancelled during release.']:[]),
       ...(!readingOnly&&proof.cleanup.read_view_restored?['The output Table view opened for reading was restored and closed during release.']:[]),
@@ -1031,7 +1036,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     phase:'node_operation_released',signature:state.signature,receipt:{...pending,proof},result};
   const saved=await record(event);
   requireValue(saved&&hash(Object.fromEntries(Object.keys(event).map(k=>[k,saved[k]])))===hash(journalCopy(event,saved)),'Node phase journal acknowledgement differs');
-  state.pending=null;state.cleanup_complete=true;state.effect_possible=true;state.result=structuredClone(result);
+  state.pending=null;state.cleanup_complete=true;state.effect_possible=!nothingDone;state.result=structuredClone(result);
   return result;
 }
 

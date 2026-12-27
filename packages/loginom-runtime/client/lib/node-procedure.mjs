@@ -1480,7 +1480,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(result.effect_possible===true&&['finish_wizard','execute_wizard'].includes(action.verb))operation.wizardCommitted=true;
       const completed=await entry('node_step_completed', { step, internal_operation_id: id, outcome: structuredClone(result) });
       if (result.status !== 'SUCCEEDED' || !operation.cleanupConfirmed) {
-        throw new NodeProcedureStepError(result);
+        throw Object.assign(new NodeProcedureStepError(result),{verb:action.verb});
       }
       if(action.verb==='set_wizard_fields'){
         if(completed?.outcome?.operation_id!==id||!completed.outcome.output
@@ -1508,11 +1508,11 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     // input never contains a resolver or a recipe. Only a durably recorded,
     // strictly pre-gesture epoch/scan refusal, owned busy mask or proved body replacement
     // permits a new local attempt with unchanged identity and intent.
-    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, refreshWizardBusy, refreshGraphBusy, processControl, settleProcessConsole, launchedProcessGesture=false, consoleMenuGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false }) {
+    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, processControl, settleProcessConsole, launchedProcessGesture=false, consoleMenuGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false }) {
       if (typeof resolve !== 'function' || typeof identity !== 'function') {
         throw new Error('A bound action resolver and domain identity are required');
       }
-      let binding, intent, bodyRefreshes = 0, launchGeometryRefreshed = false;
+      let binding, intent, bodyRefreshes = 0, launchGeometryRefreshed = false, covered, coveredLooks = 0;
       const quietConsole=settleProcessConsole&&launchConfirmed;
       // Only the driver's own console-row gestures of the launched prepared node opt in.
       const processGesture=launchedProcessGesture===true&&launchConfirmed&&!!preparedNodeContext;
@@ -1521,7 +1521,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       const menuGesture=consoleMenuGesture===true&&!launchConfirmed&&!!preparedNodeContext;
       const initialPage=initialObservation?.wizard?.import_columns?.page;
       const initialOutputPage=initialObservation?.wizard?.output_columns?.page;
-      for (let attempt = 0; quietConsole || attempt < (processGesture||menuGesture ? 8 : 3); attempt++) {
+      for (let attempt = 0; quietConsole || attempt < (processGesture||menuGesture ? 8 : 3) + coveredLooks; attempt++) {
         let observed;
         if (!attempt && initialObservation !== undefined) {
           checkBudget();
@@ -1529,7 +1529,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             throw new Error('Initial bound observation is no longer current or ready');
           }
           observed=structuredClone(snapshot);
-        } else observed = await channel.observe({ condition, ready, confirmIdentity, timeoutMs,
+        } else observed = await channel.observe({ condition, ready:covered?s=>ready(s)&&covered.free(s):ready, confirmIdentity, timeoutMs,
           ...(initialPage?{importColumnPage:{offset:initialPage.offset,limit:initialPage.limit}}:{}),
           ...(initialOutputPage?{outputColumnPage:{offset:initialOutputPage.offset,limit:initialOutputPage.limit}}:{}),
           tablePage:initialObservation?.node_table_request,
@@ -1575,7 +1575,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           readPreview:initialObservation?.node_preview_schema!==undefined,
           readProcessControls:initialObservation?.node_process_controls_read===true,
           readProcesses:initialObservation?.node_processes!==undefined,readOutputs:initialObservation?.node_outputs!==undefined,tableDialog:initialObservation?.node_table_dialog,
-          tableFormatPage:initialObservation?.table_settings?.format?.page?{offset:initialObservation.table_settings.format.page.offset,limit:initialObservation.table_settings.format.page.limit}:undefined });
+          tableFormatPage:initialObservation?.table_settings?.format?.page?{offset:initialObservation.table_settings.format.page.offset,limit:initialObservation.table_settings.format.page.limit}:undefined })
+          .catch(later=>{throw covered&&!signal?.aborted&&!later.nodeExecutionFailure?covered.error:later;});
+        covered=null;
         if(settleProcessConsole&&(observed.prepared_node_context?.surface!=='graph'
           ||observed.prepared_node_context?.verified!==true||typeof observed.prepared_node_context.locked!=='boolean'))
           throw Error('Running node console owner is unknown');
@@ -1640,7 +1642,15 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
               throw new Error('Lock release acceptance was not durably preserved');
             return structuredClone(r);
           }
-          if (launchGeometryRefreshed || r?.status !== 'NOT_APPLIED'
+          // The control had no free point at the moment of the act, so nothing was done. The hint of a port, a loading mask or a
+          // toolbar being redrawn passes by itself: look until this same control is free, then act once more. What lies past
+          // the window does not come by waiting.
+          const controls=(s,a)=>[a.ref,a.source_ref,a.target_ref,...(a.fields??[]).map(f=>f.ref)].filter(Boolean).map(ref=>s.ui.elements.find(e=>e.ref===ref));
+          const name=e=>e?digest(canonical([e.tid,e.identity,e.kind,e.role,e.label,e.graph_execution?.node_id,e.graph_execution?.mode])):null;
+          const own=controls(observed,action).map(name),away=r?.output?.ui?.elements?.some(e=>own.includes(name(e))
+            &&(e.interaction?.state==='outside_viewport'||e.interaction?.beyond_diagram===true&&!r.output.ui.masks?.length));
+          const coveredRefusal=r?.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_OBSCURED'&&!coveredLooks&&own.length>0&&!own.includes(null)&&!away;
+          if (launchGeometryRefreshed&&!coveredRefusal || r?.status !== 'NOT_APPLIED'
             || r.effect_possible !== false || r.cleanup_complete !== true
             || r.trace?.some(e => ['ui_preconditions_verified','ui_gesture_applied'].includes(e.event))
             || !Array.isArray(r.trace)) throw error;
@@ -1653,7 +1663,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             &&r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED';
           const menuEpochRefusal=menuGesture&&['right_click','press','click'].includes(action.verb)
             &&r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED';
-          if(attempt>=(processEpochRefusal||menuEpochRefusal?7:2)&&!consoleEpochRefusal)throw error;
+          if(attempt>=(processEpochRefusal||menuEpochRefusal?7:2)+coveredLooks&&!consoleEpochRefusal&&!coveredRefusal)throw error;
           const scanRefusal=timeScanRefusal(r,'ui.act');
           const graphRefusal=action.verb==='execute_graph_node'&&r.phase==='preconditions'
             &&r.error?.code==='GRAPH_EXECUTION_CONTEXT_CHANGED';
@@ -1678,32 +1688,15 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             &&JSON.stringify(canonical({...before,locked:false}))===JSON.stringify(canonical({...observed.prepared_node_context,locked:false}));
           // Only an opting-in source selector can prove a replaced native body.
           // This remains a new observation and bound attempt, never a raw retry.
-          const bodyRefusal=r.phase==='preconditions'&&['UI_REFERENCE_STALE','UI_REFERENCE_OBSCURED'].includes(r.error?.code)
+          const bodyRefusal=r.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_STALE'
             &&bodyRefreshes===0&&typeof refreshReplacedBody==='function'
             &&refreshReplacedBody({receipt:r,observation:observed,action})===true;
-          const graphBusyRefusal=r.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_OBSCURED'
-            &&typeof refreshGraphBusy==='function'&&refreshGraphBusy({receipt:r,observation:observed,action})===true;
-          const wizard=observed.wizard,masked=r.output,control=observed.ui.elements.find(e=>e.ref===action.ref);
-          const covered=masked?.ui?.elements?.filter(e=>e.tid===control?.tid);
-          // An opting-in picker may wait for its own late loading mask only
-          // after a matched no-effect refusal. A new read must clear every
-          // blocker and rebind the same owner/field before another guarded act.
-          const busyRefusal=refreshWizardBusy===true&&!!preparedNodeContext&&action.verb==='click'
-            &&r.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_OBSCURED'
-            &&wizard?.status==='observed'&&masked?.wizard?.status==='observed'
-            &&['root_ref','root_tid','stage'].every(k=>wizard[k]&&wizard[k]===masked.wizard[k])
-            &&[observed,masked].every(s=>s.prepared_node_context?.surface==='wizard'&&s.prepared_node_context.tid===wizard.root_tid)
-            &&control?.wizard_combo?.kind==='picker'&&control.wizard_combo.field?.root_ref===wizard.root_ref
-            &&covered?.length===1&&covered[0].wizard_combo?.kind==='picker'
-            &&covered[0].wizard_combo.field?.root_ref===wizard.root_ref
-            &&covered[0].wizard_combo.field.name===control.wizard_combo.field.name
-            &&covered[0].interaction?.state==='point_not_observed'
-            &&covered[0].interaction.covering?.length===1&&covered[0].interaction.covering[0].tid===wizard.root_tid
-            &&masked.ui.dialogs?.length===0&&masked.ui.masks?.length===1
-            &&masked.ui.masks[0].kind==='busy'&&masked.ui.masks[0].ref===wizard.root_ref
-            &&masked.ui.masks[0].target_tid===wizard.root_tid&&masked.ui.masks[0].dialog_ref===null;
-          if(busyRefusal)assertContext(masked,true);
-          if(!epochRefusal&&!bodyRefusal&&!scanRefusal&&!graphRefusal&&!launchGeometryRefusal&&!nodeLockRefusal&&!busyRefusal&&!graphBusyRefusal)throw error;
+          if(!epochRefusal&&!bodyRefusal&&!scanRefusal&&!graphRefusal&&!launchGeometryRefusal&&!nodeLockRefusal&&!coveredRefusal)throw error;
+          if(coveredRefusal){
+            coveredLooks++;
+            covered={error,free:s=>{let next;try{next=resolve(s);}catch{return false;}
+              const now=controls(s,next);return next.verb===action.verb&&JSON.stringify(now.map(name))===JSON.stringify(own)&&now.every(e=>e.interaction?.state==='point_observed');}};
+          }
           if(bodyRefusal)bodyRefreshes++;
           launchGeometryRefreshed=launchGeometryRefusal;
           const event = await entry('node_step_refresh_authorized', {
@@ -1720,8 +1713,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             ...(processEpochRefusal?{reason:'launched_process_epoch_changed'}:{}),
             ...(menuEpochRefusal?{reason:'process_console_menu_epoch_changed'}:{}),
             ...(processLockRefusal?{reason:'launched_process_lock_changed'}:{}),
-            ...(busyRefusal?{reason:'owned_wizard_busy_mask'}:{}),
-            ...(graphBusyRefusal?{reason:'owned_graph_busy_mask'}:{}),
+            ...(coveredRefusal?{reason:'control_covered'}:{}),
           });
           if (event?.rejected_operation_id !== r.operation_id || event.retry !== attempt + 1
             || event.binding_sha256 !== binding || event.intent_sha256 !== intent) {

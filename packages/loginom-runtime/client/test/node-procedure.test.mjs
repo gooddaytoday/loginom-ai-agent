@@ -514,6 +514,58 @@ test('recovery journal failure prevents a second gesture',async()=>{
   const f=recoveryFixture({recordFailure:true});await assert.rejects(f.perform(),/disk failure/);assert.equal(f.mutations,1);
 });
 
+// Three runs of one day: the hint of a port lay over the port, a source lay past the window, and Loginom moved «Выполнить» while
+// it was about to be pressed. The refusal says only that the control had no free point then, so any step looks again and acts once more.
+function coveredFixture({freeAt=6000,free=()=>true,deadline=60000,after,receipts=[{}],element=()=>({}),over={},signal,onLook,verb='click'}={}){
+ let clock=1000,mutations=0,reads=0;const records=[],refs=[];
+ const operation={id:'covered',action:{action_key:'node.apply',revision:'1'},deadline,checkpoint:{document_id:'doc',workflow_ref:{prefix:'MF;TF-1',tab_tid:'tab'}}};
+ const output=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:{tab_tid:'tab',prefix:'MF;TF-1'},dom_epoch:{document:'doc',revision:mutations},
+  scan:{complete:true},wizard:{status:'absent'},binding:{node:'node-guid'},ui:{masks:[],dialogs:[],...(mutations&&clock<freeAt?over:{}),truncated:{masks:false,dialogs:false},elements:[{ref:'ui-'+mutations,tid:'MF;TF-1;ModelForm;btnRun',
+   identity:{anchor_tid:'MF;TF-1;ModelForm;btnRun',path:[]},kind:'control',allowed_actions:[verb],signature:{tag:'a'},bounding_box:{x:864+50*mutations,y:75,width:22,height:22},
+   interaction:!mutations||clock>=freeAt&&free()?{state:'point_observed',point:{x:875,y:86}}:{state:'point_not_observed',point:null},...element(mutations)}]}});
+ const channel=createNodeProcedure({operation,signal,now:()=>clock,monotonicNow:()=>clock,wait:async ms=>{clock+=ms;},maxSteps:400,targetOrigin:'http://example.test',targetBuild:'7.4.2',
+  record:async e=>{records.push(e);return structuredClone(e);},wrapMutation:(code,reference)=>({reference}),execute:async code=>{
+   if(typeof code==='string'){reads++;onLook?.(mutations);return {status:'SUCCEEDED',output:output()};}
+   const refused=receipts[mutations++];refs.push(records.filter(e=>e.phase==='node_step_prepared').at(-1).action.ref);
+   const seen=output();if(after)Object.assign(seen.ui.elements[0],after);
+   return {operation_id:code.reference.id,action_key:'ui.act',cleanup_complete:true,effect_possible:!refused,status:refused?'NOT_APPLIED':'SUCCEEDED',phase:refused?'preconditions':'completed',
+    error:refused?{code:'UI_REFERENCE_OBSCURED',message:'no free point'}:null,trace:[],output:seen,...refused};
+  }});
+ const perform=()=>channel.perform({condition:'run the node',ready:()=>true,identity:s=>s.binding,resolve:s=>({verb,ref:s.ui.elements[0].ref})});
+ return {perform,records,refs,clock:()=>clock,get mutations(){return mutations;},reasons:()=>records.filter(e=>e.phase==='node_step_refresh_authorized').map(e=>e.reason)};
+}
+for(const [name,options,from,to] of [['a hint that leaves after five seconds',{},6000,8000],['a toolbar that was moving',{freeAt:0},1000,2500],
+ ['the loading mask of the scheme',{over:{masks:[{kind:'busy',target_tid:'MF;TF-1;ModelForm',dialog_ref:null}]}},6000,8000],
+ ['a late cover after two changed epochs',{receipts:[{error:{code:'UI_EPOCH_CHANGED'}},{error:{code:'UI_EPOCH_CHANGED'}},{}]},6000,8000],
+ ['a changed epoch after the cover has gone',{receipts:[{},{error:{code:'UI_EPOCH_CHANGED'}}]},6000,8000]])
+test('a step refused under a cover looks again and acts once more: '+name,async()=>{
+ const f=coveredFixture(options);await f.perform();
+ const refusals=options.receipts?.length??1;assert.equal(f.mutations,refusals+1);assert.equal(f.reasons().filter(r=>r==='control_covered').length,1);
+ assert.ok(f.clock()>=from&&f.clock()<to,'waited until '+f.clock());assert.equal(new Set(f.refs).size,refusals+1,'a fresh look before each gesture');
+});
+for(const [name,options,until] of [['the cover never leaves',{free:()=>false},17000],['the deadline of the operation comes first',{free:()=>false,deadline:4000},5000],
+ ['the control lies past the window, where waiting cannot help',{free:()=>false,after:{interaction:{state:'outside_viewport',point:null}}},1500],
+ ['the control lies under the edge of the diagram',{free:()=>false,after:{interaction:{state:'point_not_observed',point:null,beyond_diagram:true}}},1500],
+ ['another control has taken its place',{element:n=>n?{identity:{anchor_tid:'MF;TF-1;ModelForm;btnOther',path:[]}}:{}},17000],
+ ['its button now does something else',{element:n=>({graph_execution:{node_id:'node-guid',mode:n?'deactivate':'execute'}})},17000]])
+test('a step refused under a cover keeps its refusal when '+name,async()=>{
+ const f=coveredFixture(options);
+ await assert.rejects(f.perform(),error=>{assert.equal(error.receipt?.error.code,'UI_REFERENCE_OBSCURED');return true;});
+ assert.equal(f.mutations,1);assert.ok(f.clock()<=until,'waited until '+f.clock());
+});
+for(const [name,receipt] of Object.entries({effect:{effect_possible:true},unknown:{status:'AMBIGUOUS'},cleanup:{cleanup_complete:false},phase:{phase:'applying'},
+ gesture:{trace:[{event:'ui_gesture_applied'}]},preconditions:{trace:[{event:'ui_preconditions_verified'}]},missingTrace:{trace:undefined}}))
+test('a covered step whose act may have happened is never repeated: '+name,async()=>{
+ const f=coveredFixture({freeAt:0,receipts:[receipt]});await assert.rejects(f.perform());assert.equal(f.mutations,1);assert.deepEqual(f.reasons(),[]);
+});
+test('a step covered a second time ends with that refusal',async()=>{
+ const f=coveredFixture({receipts:[{},{},{}]});await assert.rejects(f.perform(),/no free point/);assert.equal(f.mutations,2);
+});
+test('a cancelled step does not wait for a cover to leave',async()=>{
+ const controller=new AbortController(),f=coveredFixture({free:()=>false,signal:controller.signal,onLook:n=>{if(n)controller.abort(Error('stopped by the user'));}});
+ await assert.rejects(f.perform(),/stopped by the user/);assert.equal(f.mutations,1);
+});
+
 test('bound action consumes an already journalled observation without another read',async()=>{
  const f=fixture();const observed=await f.channel.observe({condition:'button ready',ready:()=>true});
  await f.channel.perform({condition:'same button ready',ready:()=>true,initialObservation:observed,
@@ -1284,7 +1336,7 @@ test('missing values prompt is read through its portal and requires a bound cons
  }
 });
 
-for(const code of ['UI_REFERENCE_STALE','UI_REFERENCE_OBSCURED'])test('a source body proof permits only one strict '+code+' refusal refresh',async()=>{
+for(const code of ['UI_REFERENCE_STALE'])test('a source body proof permits only one strict '+code+' refusal refresh',async()=>{
  for(const refusals of [1,2]){
   const f=recoveryFixture({refusals,receipt:{error:{code}},refreshReplacedBody:()=>true});
   if(refusals===1)await f.perform();else await assert.rejects(f.perform());

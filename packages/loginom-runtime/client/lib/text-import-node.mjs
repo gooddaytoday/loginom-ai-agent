@@ -600,7 +600,7 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
                 const owns=e=>e.wizard_combo?.field?.scope==='import_source'&&e.wizard_combo.field.name==='encoding'
                   &&e.wizard_combo.field.root_ref===s.wizard.root_ref
                   &&e.wizard_combo.field.owner_ref===s.wizard.import_source.fields.encoding.owner_ref;
-                await channel.perform({condition:'server preview code page picker',initialObservation:s,refreshWizardBusy:true,
+                await channel.perform({condition:'server preview code page picker',initialObservation:s,
                   ready:s=>s.wizard?.stage==='text_import_file',identity:s=>s.wizard.owner_context,
                   resolve:s=>({verb:'click',ref:one(s.ui.elements.filter(e=>owns(e)&&e.wizard_combo.kind==='picker'),'Preview code page picker required').ref})});
                 const options=await read('text_import_file','server preview code page option',s=>s.ui.elements.some(e=>owns(e)&&e.wizard_combo.kind==='option'&&e.wizard_combo.label===encoding.label));

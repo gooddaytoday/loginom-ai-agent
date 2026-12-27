@@ -1151,6 +1151,38 @@ for(const fault of [null,'other-node','transport','receipt','effect','phase','jo
  const r=await f.run(p);assert.equal(r.status,fault?'AMBIGUOUS':'FAILED',JSON.stringify(r.error));assert.equal(r.cleanup_complete,!fault);assert.equal(r.pending_phase,fault?'input_mapping':null);assert.equal(r.error.code,'NODE_APPLY_STOPPED');
  assert.equal(f.calls.includes('release-rest-variable-refusal'),!fault||fault==='journal');assert.ok(!f.calls.includes('configure')&&!f.calls.includes('execute'));
 });
+// Run p3a: «Выполнить» of an existing node had no free point, nothing was pressed, and the step called its outcome unknown.
+const covered=(verb,receipt={})=>Object.assign(Error('Node procedure step did not confirm completion; inspect before retry: no free point'),{verb,
+ receipt:{operation_id:'apply1:n8',action_key:'ui.act',phase:'preconditions',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:{code:'UI_REFERENCE_OBSCURED',message:'no free point'},...receipt}});
+const stopping=(phase,error,{unproved=false,unchanged=false}={})=>{
+ const f=fixture(),p=request(),released={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ if(unchanged){Object.assign(p,{target:{kind:'existing',type:'imports.text',ref:released},parameters:{settings:{}},inputs:[],mappings:[]});
+  f.drivers.prepareTarget=async()=>({verified:true,cleanup_complete:true,effect_possible:false,node:released});}
+ const stop=async()=>{throw error;};
+ if(phase==='configure')f.handlers.get('imports.text').configure=stop;else f.drivers[{input_mapping:'mapPorts',open:'openWizard',finish:'finish'}[phase]]=stop;
+ f.drivers.finishGraph=stop;
+ f.drivers.releasePending=async()=>{if(unproved)throw Error('the node is not quiet');return {verified:true,cleanup_complete:true,node_context:released,cleanup:{wizard_closed:phase!=='finish'}};};
+ return f.run(p);
+};
+for(const phase of ['input_mapping','open','configure','finish'])test('a step whose control never came free ends with its reason and leaves nothing to release: '+phase,async()=>{
+ const r=await stopping(phase,covered(phase==='finish'?'execute_graph_node':'click'));
+ assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],['FAILED',true,null],JSON.stringify(r.error));
+ assert.equal(r.node.node_id,'node1');assert.match(r.error.message,/no free point/);assert.equal(r.execution.status,'not_requested');
+});
+test('an unchanged node whose Execute was never pressed is not applied',async()=>{
+ const r=await stopping('finish',covered('execute_graph_node'),{unchanged:true});
+ assert.deepEqual([r.status,r.effect_possible,r.cleanup_complete,r.execution.status],['NOT_APPLIED',false,true,'not_requested'],JSON.stringify(r.error));
+});
+test('a covered control after the launch leaves the execution unknown',async()=>{
+ const r=await stopping('finish',covered('click'),{unchanged:true});
+ assert.deepEqual([r.status,r.effect_possible,r.execution.status],['FAILED',true,'unknown'],JSON.stringify(r.error));
+});
+for(const [name,receipt,options] of [['another refusal',{error:{code:'UI_CONTEXT_CHANGED',message:'changed'}}],['an unknown act',{status:'AMBIGUOUS',effect_possible:true}],
+ ['an unfinished cleanup',{cleanup_complete:false}],['a node that is not proved quiet',{},{unproved:true}]])
+test('a stopped step keeps its phase for the inspection: '+name,async()=>{
+ const r=await stopping('finish',covered('execute_graph_node',receipt),options);
+ assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],['AMBIGUOUS',false,'finish'],JSON.stringify(r.error));
+});
 for(const field of ['created','configured','executed','unconnected_verified'])test('add_only needs verified '+field+' in the target receipt',async()=>{
  const f=fixture(),prepare=f.drivers.prepareTarget;
  const args={...request(),mode:'add_only',finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false}};
