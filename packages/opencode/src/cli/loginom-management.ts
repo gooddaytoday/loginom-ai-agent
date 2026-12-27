@@ -1,6 +1,7 @@
 import { Option, Schema } from "effect"
 import { Loginom } from "@opencode-ai/schema/loginom"
 import type { launchNodeHost } from "@loginom-ai-agent/loginom-host/node-client"
+import { CONNECTION_CHECK_TIMEOUT_MS } from "@loginom-ai-agent/loginom-host/transport"
 
 const setupSchema = Schema.Struct({
   url: Schema.optionalKey(Schema.String),
@@ -114,7 +115,9 @@ export async function loginomManagement(
   }
   if (command === "check") {
     if (!current.generation) throw new Error("LOGINOM_CONFIG_REQUIRED")
-    const checked = validation(await host.request("connection.check", setupCandidate("{}", current)))
+    const checked = validation(
+      await host.request("connection.check", setupCandidate("{}", current), CONNECTION_CHECK_TIMEOUT_MS),
+    )
     if (Option.isNone(checked)) throw new Error("LOGINOM_REPLY_INVALID")
     return {
       ok: true,
@@ -126,7 +129,7 @@ export async function loginomManagement(
   if (command !== "setup") throw new Error("CLI_ARGUMENT_INVALID")
   const candidate = options.stdinJSON ? setupCandidate(await readSetup(), current) : await interactiveSetup(current)
   await host.request("connection.verify-resources", {})
-  const checked = validation(await host.request("connection.check", candidate))
+  const checked = validation(await host.request("connection.check", candidate, CONNECTION_CHECK_TIMEOUT_MS))
   if (Option.isNone(checked)) throw new Error("LOGINOM_REPLY_INVALID")
   const saved = view(
     await host.request("connection.save", { revision: current.revision, validationId: checked.value.validationId }),
