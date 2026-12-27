@@ -2,9 +2,13 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -97,16 +101,42 @@ class RunCheckV2Tests(unittest.TestCase):
         cfg = {
             "package_directory": "/own",
             "loginom": {"username": "tester", "password": "studio-password", "url": "http://127.0.0.1:18530/app/"},
+            "dw_connection_string": "db.example.test/18531:/var/tmp/example.fdb",
+            "dw_user": "TEST_USER",
             "dw_password": "isolated-dw-password",
             "external_secrets": ["extra-dw-token"],
         }
         login = runner.pair_login(copy.deepcopy(cfg), "reviewer.json", expected_url="http://127.0.0.1:18530/app/")
         self.assertEqual(login["package_directory"], "/own")
+        self.assertEqual(login["dw_connection_string"], cfg["dw_connection_string"])
+        self.assertEqual(login["dw_user"], "TEST_USER")
+        self.assertEqual(login["dw_character_set"], "UTF8")
         self.assertEqual(login["dw_password"], "isolated-dw-password")
         self.assertEqual(login["external_secrets"], ["isolated-dw-password", "extra-dw-token"])
         with self.assertRaisesRegex(RuntimeError, "SECRET_IN_RESULT"):
             runner.check_result_secrets({"detail": "leaked isolated-dw-password"}, login["external_secrets"])
         runner.check_result_secrets({"detail": "clean"}, login["external_secrets"])
+
+    def test_pair_login_validates_public_dw_fields_without_echoing_invalid_values(self):
+        config = {"username": "tester", "package_directory": "/test"}
+        self.assertEqual(
+            runner.pair_login({**config, "dw_character_set": "WIN1251"}, "worker.json")["dw_character_set"],
+            "WIN1251",
+        )
+        for field in ("dw_connection_string", "dw_user", "dw_character_set"):
+            for value in (42, None, "invalid\nvalue", "invalid\x7fvalue"):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, field):
+                        runner.pair_login({**config, field: value}, "worker.json")
+        for value in (
+            "db.example.test:/var/tmp/example.fdb?PASSWORD = test-secret-value",
+            "firebird://TEST_USER:test-secret-value@db.example.test/example.fdb",
+            "TEST_USER:test-secret-value@db.example.test/18531:/var/tmp/example.fdb",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "dw_connection_string") as exc:
+                    runner.pair_login({**config, "dw_connection_string": value}, "worker.json")
+                self.assertNotIn("test-secret-value", str(exc.exception))
 
     def test_arguments_accept_reviewer_terra_budget_and_sha256(self):
         sha256 = "f" * 64
@@ -615,6 +645,7 @@ class RunCheckV2Tests(unittest.TestCase):
         exp = runner.scenario("exports-warehouse")
         self.assertTrue(imp["prompt"].is_file())
         self.assertTrue(exp["prompt"].is_file())
+        self.assertTrue(imp["no_csv"])
         self.assertTrue(exp["no_csv"])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -624,6 +655,271 @@ class RunCheckV2Tests(unittest.TestCase):
                 inst = runner.Runner(root)
             self.assertNotIn("ISC_PASSWORD", inst.env)
             self.assertNotIn("ISC_USER", inst.env)
+
+    def _run_warehouse_case(self, root, case, *, cold=True, missing=None, blank=False, leak=False,
+                            audit_shares_password=False, inherited_env=None):
+        secret = "test-secret-value"
+        stem = "LOGINOM_DW_SECRET_STAND"
+        spec = runner.scenario(case)
+        effect = runner.read(spec["source"] / "expected.json").get("external_effects")
+        out = root / "run"
+        out.mkdir()
+        (root / "pair").mkdir()
+        config = {
+            "package_directory": "/test",
+            "loginom": {"username": "tester", "password": "studio-password", "url": "https://app.loginom.ai"},
+            "dw_connection_string": "db.example.test/18531:/var/tmp/example.fdb",
+            "dw_user": "TEST_USER",
+            "dw_password": secret,
+            "external_audit": {
+                "db_spec": "127.0.0.1/18531:/var/tmp/example.fdb",
+                "db_file": "/var/tmp/example.fdb",
+                "backup_file": "/var/tmp/example.fbk",
+                "user": "TEST_AUDITOR",
+                "password": "test-audit-value",
+                "query": "SELECT k, v FROM t",
+                "write_count_query": "SELECT COUNT(*) AS CNT FROM t",
+            },
+        }
+        if missing:
+            if blank:
+                config[missing] = " "
+            else:
+                del config[missing]
+        if audit_shares_password:
+            config["external_audit"]["password"] = secret
+        runner.write(root / "pair/worker.json", config)
+        runner.write(out / "request.json", {
+            "pair": str(root / "pair"), "cold": cold, "spacing": 0, "host_load_max": 10000,
+        })
+        runner.write(out / "results.json", {
+            "head": "a" * 40, "tree": "b" * 40, "started": time.time(), "phase": "build",
+            "runs": [{"scenario": case, "status": "PENDING"}],
+        })
+        with patch.dict(os.environ, {stem: "stale-test-value"}):
+            os.environ.pop("LOGINOM_AI_AGENT_PERMISSION", None)
+            os.environ.update(inherited_env or {})
+            instance = runner.Runner(out)
+        phases = []
+        real_phase = instance.phase
+
+        def fake_phase(name, command, folder, **kwargs):
+            env = kwargs.get("env") or instance.env
+            phases.append((name, command, env))
+            if name == "setup":
+                (folder / "profile/data").mkdir(parents=True)
+                (folder / "profile/config").mkdir()
+                runner.write(folder / "setup.stdout", {"browser": {"state": "verified"}})
+            elif name == "fixture-oracle":
+                real_phase(name, command, folder, **kwargs)
+            elif name == "model":
+                if leak:
+                    real_phase(name, [sys.executable, "-c", (
+                        "import os, sys; value = os.environ.get('LOGINOM_DW_SECRET_STAND', 'missing'); "
+                        "print(value); print(value, file=sys.stderr)"
+                    )], folder, **kwargs)
+                profile = Path(env["LOGINOM_AI_AGENT_CLI_PROFILE"])
+                runner.write(profile / "saved-package-cleanup.json", {"package_closed": True, "logged_out": True})
+                runner.write(profile / "runtime-close-1.json", {"closed_ack": True})
+                reply = {
+                    "status": "SUCCEEDED", "action_key": "package.save_as", "output": {"save_completed": True},
+                }
+                events = [{"type": "tool_use", "sessionID": "s", "part": {
+                    "tool": "loginom_dock_action_run", "state": {"status": "completed", "output": json.dumps(reply)},
+                }}]
+                if effect:
+                    events.extend([
+                        {"type": "tool_use", "part": {"tool": "loginom_dock_node_apply", "state": {
+                            "input": {"operation_id": "op", "target": {"type": "exports.warehouse"}},
+                            "output": json.dumps({"operation_id": "op", "state": "running"}),
+                        }}},
+                        {"type": "tool_use", "part": {"tool": "loginom_dock_node_wait", "state": {
+                            "input": {"operation_id": "op"}, "output": json.dumps({
+                                "operation_id": "op", "status": "SUCCEEDED",
+                                "execution": {"status": "completed", "execution_id": "exec"},
+                            }),
+                        }}},
+                    ])
+                (folder / "model.stdout").write_text("".join(json.dumps(ev) + "\n" for ev in events))
+            elif name.startswith("dw-snapshot-"):
+                runner.write(command[command.index("--output") + 1], effect["before" if name.endswith("before") else "after"])
+            elif name.startswith("dw-count-"):
+                runner.write(command[command.index("--output") + 1], {"CNT": "0" if name.endswith("before") else "1"})
+            elif name == "cold":
+                result = {"status": "PASS", "settingsReapplied": False, "cleanup": {
+                    "package_closed": True, "logged_out": True,
+                }}
+                if effect:
+                    result["external_write_audit"] = {"status": "PASS", "cold_exports_executed": 0}
+                (folder / "cold").mkdir()
+                runner.write(folder / "cold/result.json", result)
+
+        with patch.object(runner, "AUTH", root / "auth.json"), \
+             patch.object(instance, "build", return_value=root / "fake-build"), \
+             patch.object(instance, "phase", side_effect=fake_phase):
+            instance.run()
+        return instance, phases
+
+    def test_warehouse_requires_cold_before_model(self):
+        for case in ("imports-warehouse", "exports-warehouse"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                instance, phases = self._run_warehouse_case(Path(directory), case, cold=False)
+                result = runner.read(instance.out / "results.json")["runs"][0]
+                self.assertEqual(result["status"], "FAIL", result)
+                self.assertEqual(result["failure_class"], "WAREHOUSE_COLD_REQUIRED")
+                self.assertEqual(phases, [])
+
+    def test_warehouse_requires_all_connection_fields_before_model(self):
+        for case in ("imports-warehouse", "exports-warehouse"):
+            for field in ("dw_connection_string", "dw_user", "dw_password"):
+                for blank in (False, True):
+                    with self.subTest(case=case, field=field, blank=blank), tempfile.TemporaryDirectory() as directory:
+                        instance, phases = self._run_warehouse_case(Path(directory), case, missing=field, blank=blank)
+                        result = runner.read(instance.out / "results.json")["runs"][0]
+                        self.assertEqual(result["failure_class"], "DW_CONNECTION_CONFIG_REQUIRED")
+                        self.assertIn(field, result["detail"])
+                        self.assertEqual(phases, [])
+
+    def test_warehouse_rejects_non_linux_before_model(self):
+        for platform in ("darwin", "win32"):
+            for case in ("imports-warehouse", "exports-warehouse"):
+                with self.subTest(platform=platform, case=case), tempfile.TemporaryDirectory() as directory:
+                    with patch.object(runner.sys, "platform", platform):
+                        instance, phases = self._run_warehouse_case(Path(directory), case)
+                    report = instance.out / "results.json"
+                    result = runner.read(report)["runs"][0]
+                    self.assertEqual(result["status"], "FAIL", result)
+                    self.assertEqual(result["failure_class"], "DW_LINUX_ONLY_REQUIRED")
+                    self.assertEqual(phases, [])
+                    self.assertNotIn("LOGINOM_DW_SECRET_STAND", instance.env)
+                    self.assertNotIn("test-secret-value", report.read_text())
+
+    def test_warehouse_export_stops_before_reset_if_audit_shares_model_password(self):
+        with tempfile.TemporaryDirectory() as directory:
+            instance, phases = self._run_warehouse_case(Path(directory), "exports-warehouse", audit_shares_password=True)
+            result = runner.read(instance.out / "results.json")["runs"][0]
+            self.assertEqual(result["failure_class"], "EXTERNAL_AUDIT_PASSWORD_MUST_BE_DISTINCT")
+            self.assertEqual([name for name, _, _ in phases], ["setup"])
+
+    def test_warehouse_runs_oracle_then_scopes_password_to_model_env(self):
+        for case in ("imports-warehouse", "exports-warehouse"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                instance, phases = self._run_warehouse_case(root, case)
+                result = runner.read(instance.out / "results.json")["runs"][0]
+                phase_names = [name for name, _, _ in phases]
+                self.assertEqual(result["status"], "PASS", result.get("detail"))
+                self.assertEqual(result["cold"], "PASS")
+                config_path = Path(result["profile"]) / "config/loginom-ai-agent.json"
+                profile_config = runner.read(config_path)
+                self.assertEqual(profile_config.get("permission"), {"bash": "deny"})
+                for agent in ("build", "plan", "explore", "general"):
+                    self.assertEqual(profile_config.get("agent", {}).get(agent), {"permission": {"bash": "deny"}}, agent)
+                self.assertNotIn("LOGINOM_DW_SECRET_STAND", config_path.read_text())
+                self.assertEqual(
+                    profile_config["provider"],
+                    runner.model_profile_config(instance.model_id, instance.model_variant)["provider"],
+                )
+                self.assertIn("test-secret-value", instance.external_secrets)
+                self.assertNotIn("LOGINOM_DW_SECRET_STAND", instance.env)
+                self.assertNotIn("LOGINOM_AI_AGENT_PERMISSION", instance.env)
+                self.assertLess(phase_names.index("fixture-oracle"), phase_names.index("model"))
+                self.assertLess(phase_names.index("model"), phase_names.index("cold"))
+                for name, command, env in phases:
+                    if name == "model":
+                        self.assertEqual(env["LOGINOM_DW_SECRET_STAND"], "test-secret-value")
+                        self.assertEqual(env["LOGINOM_AI_AGENT_PERMISSION"], '{"bash":"deny"}')
+                        prompt = command[-1]
+                        self.assertIn("db.example.test/18531:/var/tmp/example.fdb", prompt)
+                        self.assertIn("TEST_USER", prompt)
+                        self.assertIn("UTF8", prompt)
+                        self.assertIn('auth.password_ref={"env":"LOGINOM_DW_SECRET_STAND"}', prompt)
+                    else:
+                        self.assertNotIn("LOGINOM_DW_SECRET_STAND", env)
+                        self.assertNotIn("LOGINOM_AI_AGENT_PERMISSION", env)
+                        self.assertNotIn("test-secret-value", env.values())
+                    if name == "fixture-oracle":
+                        self.assertEqual(command[-2:], [runner.scenario(case)["oracle"], "--check"])
+                    if name == "cold":
+                        self.assertNotIn("--csv", command)
+                    if name.startswith("dw-"):
+                        self.assertEqual(env["ISC_PASSWORD"], "test-audit-value")
+                    self.assertNotIn("test-secret-value", " ".join(map(str, command)))
+                for path in instance.out.rglob("*"):
+                    if path.is_file() and not path.is_symlink():
+                        self.assertNotIn(b"test-secret-value", path.read_bytes(), str(path))
+
+    def test_warehouse_model_isolates_inherited_permissions_and_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inherited_managed = root / "inherited-managed"
+            inherited_managed.mkdir()
+            permissive_config = {"agent": {"build": {"permission": {"bash": "allow"}}}}
+            config_path = inherited_managed / "loginom-ai-agent.json"
+            runner.write(config_path, permissive_config)
+            config_overrides = {
+                "LOGINOM_AI_AGENT_CONFIG": str(config_path),
+                "LOGINOM_AI_AGENT_CONFIG_CONTENT": json.dumps(permissive_config),
+                "LOGINOM_AI_AGENT_CONFIG_DIR": str(inherited_managed),
+                "OPENCODE_CONFIG": str(config_path),
+                "OPENCODE_CONFIG_CONTENT": json.dumps(permissive_config),
+                "OPENCODE_CONFIG_DIR": str(inherited_managed),
+                "OPENCODE_PERMISSION": '{"bash":"allow"}',
+            }
+            inherited_env = dict(
+                config_overrides,
+                LOGINOM_AI_AGENT_PERMISSION='{"bash *":"allow"}',
+                LOGINOM_AI_AGENT_TEST_MANAGED_CONFIG_DIR=str(inherited_managed),
+            )
+            instance, phases = self._run_warehouse_case(root, "imports-warehouse", inherited_env=inherited_env)
+            result = runner.read(instance.out / "results.json")["runs"][0]
+            self.assertEqual(result["status"], "PASS", result.get("detail"))
+            model_env, = [env for name, _, env in phases if name == "model"]
+            self.assertEqual(model_env["LOGINOM_AI_AGENT_PERMISSION"], '{"bash":"deny"}')
+            self.assertTrue(config_overrides.keys().isdisjoint(model_env))
+            model_folder = Path(result["profile"]).parent / "imports-warehouse"
+            managed = Path(model_env["LOGINOM_AI_AGENT_TEST_MANAGED_CONFIG_DIR"])
+            self.assertEqual(managed, model_folder / "dw-managed-config")
+            self.assertEqual(list(managed.iterdir()), [])
+            self.assertEqual({key: instance.env[key] for key in inherited_env}, inherited_env)
+            self.assertNotIn("LOGINOM_DW_SECRET_STAND", instance.env)
+
+    def test_non_warehouse_model_keeps_permissions_and_has_no_dw_secret(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder, workspace, profile = root / "run", root / "workspace", root / "profile"
+            folder.mkdir()
+            workspace.mkdir()
+            (profile / "config").mkdir(parents=True)
+            config = runner.model_profile_config("openai/gpt-6.1-sol")
+            config["permission"] = {"bash": "ask"}
+            config_path = profile / "config/loginom-ai-agent.json"
+            runner.write(config_path, config)
+            instance = runner.Runner.__new__(runner.Runner)
+            instance.out, instance.options, instance.current = root, {}, {}
+            instance.env = {"LOGINOM_AI_AGENT_PERMISSION": '{"bash":"ask"}'}
+
+            def phase(name, *args, **kwargs):
+                if name == "model":
+                    self.assertEqual(runner.read(config_path), config)
+                    self.assertEqual(kwargs["env"]["LOGINOM_AI_AGENT_PERMISSION"], '{"bash":"ask"}')
+                    self.assertNotIn("LOGINOM_DW_SECRET_STAND", kwargs["env"])
+                    raise InterruptedError
+
+            with patch.object(instance, "phase", side_effect=phase), self.assertRaises(InterruptedError):
+                instance.model("rest-error-descriptions", folder, profile, workspace, "/test/run.lgp",
+                               {"package_directory": "/test"}, root / "build")
+
+    def test_warehouse_password_in_model_output_is_redacted_and_fails_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            instance, phases = self._run_warehouse_case(Path(directory), "imports-warehouse", leak=True)
+            result = runner.read(instance.out / "results.json")["runs"][0]
+            self.assertEqual(result["failure_class"], "SECRET_IN_RESULT")
+            self.assertNotIn("cold", [name for name, _, _ in phases])
+            stage = instance.out / "imports-warehouse/imports-warehouse"
+            for name in ("model.stdout", "model.stderr"):
+                self.assertEqual((stage / name).read_text().strip(), "[REDACTED]")
+            self.assertNotIn("test-secret-value", (instance.out / "results.json").read_text())
 
     def test_secret_collision_still_writes_finished_report_so_wait_never_hangs(self):
         from unittest.mock import patch
