@@ -1886,6 +1886,25 @@ class MergeGateTest(unittest.TestCase):
             self.assertEqual(code, 0, message)
             self.assertTrue(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
+        with self.subTest(case="literal_head_in_request_json_passes_with_resolved_results_head"):
+            ev = self.write_node_evidence(
+                SHA,
+                worker_multi=[[dict(row) for row in neg_pair] for _ in range(3)],
+                reviewer_multi=[[dict(row) for row in neg_pair] for _ in range(3)],
+                evidence_overrides={"required_scenarios": ["linreg-short", "throw1"]},
+                per_run_dirs=True,
+                write_requests=True,
+                worker_request_overrides={"head": "HEAD"},
+                reviewer_request_overrides={"head": "HEAD"},
+            )
+            command, calls = self.services(
+                new_files=import_files,
+                explicit_cases=["linreg-short", "throw1"],
+            )
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 0, message)
+            self.assertTrue(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
         with self.subTest(case="two_of_three_pass_with_transient_fail_and_clean_requests"):
             linreg_pass = dict(neg_pair[0])
             linreg_fail = {
@@ -2123,6 +2142,7 @@ class MergeGateTest(unittest.TestCase):
             ("request_prepare_only_int_zero", {"prepare_only": 0}),
             ("request_wrong_build_sha256", {"build_sha256": "2" * 64}),
             ("request_empty_build_sha256", {"build_sha256": ""}),
+            ("request_missing_head_key", {"head": OMIT_KEY}),
         ):
             assert_rejected(label, neg_row("linreg-short"), worker_request_overrides=override)
 
@@ -2138,14 +2158,33 @@ class MergeGateTest(unittest.TestCase):
         )
 
         for bad_head in (
-            "b" * 40, "bbbbbbb", "merge-gate-noncold", "HEAD",
-            SHA[:6], SHA + "a", SHA[:10].upper(), "", None,
+            "b" * 40, "bbbbbbb", "merge-gate-noncold", "studio-capabilities",
+            "head", "HEAD~1", "HEAD^", "HEAD ",
+            SHA[:6], SHA + "a", SHA[:10].upper(), "", None, 123, True,
         ):
             assert_rejected(
                 f"request_bad_head_{bad_head!r}",
                 neg_row("linreg-short"),
                 worker_request_overrides={"head": bad_head},
             )
+
+        with self.subTest(case="literal_head_with_mismatched_results_head_rejected"):
+            ev = self.write_node_evidence(
+                SHA,
+                scenario="linreg-short",
+                worker_runs=[neg_row("linreg-short") for _ in range(3)],
+                reviewer_runs=[neg_row("linreg-short") for _ in range(3)],
+                per_run_dirs=True,
+                write_requests=True,
+                worker_overrides={"head": "b" * 40},
+                worker_request_overrides={"head": "HEAD"},
+                reviewer_request_overrides={"head": "HEAD"},
+            )
+            command, calls = self.services(new_files=import_files, explicit_cases=["linreg-short"])
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message, message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
         for bad_scenarios in ("", "   ", None, ["linreg-short"], "s1", "linreg-short,"):
             assert_rejected(

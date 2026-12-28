@@ -619,11 +619,11 @@ def verify_non_cold_request(
             f"NODE_QA_REQUIRED: {expected_role} request.json role mismatch at {request_path}"
         )
     req_head = req.get("head")
-    if (
-        not isinstance(req_head, str)
-        or not SHORT_OR_FULL_SHA.fullmatch(req_head)
-        or not reviewed_sha.startswith(req_head)
-    ):
+    valid_head = isinstance(req_head, str) and (
+        req_head == "HEAD"
+        or (bool(SHORT_OR_FULL_SHA.fullmatch(req_head)) and reviewed_sha.startswith(req_head))
+    )
+    if not valid_head:
         raise RuntimeError(
             f"NODE_QA_REQUIRED: {expected_role} request.json head does not match {reviewed_sha} at {request_path}"
         )
