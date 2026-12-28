@@ -8,11 +8,11 @@ import { isRecord } from "@opencode/util/record"
 import { looseSteps, type LooseSteps } from "./block-steps"
 import { type DataFact, decisionsMarker, decisionsReportTool, type DecisionsReport, readDecisions, standingTotals } from "./decisions-contract"
 import {
-  changedFindings, isOffer, type NumbersRead, packageFixMarker, packageFixReportTool, packageReviewReportTool, readPackageFixRecord,
+  changedFindings, isOffer, type NumbersRead, packageFixMarker, packageFixReportTool, packageReviewReportTool, readPackageFixRecord, samePackage,
   type PackageFixRecord, type PackageFixReport, type PackageReviewPlan,
 } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
-import { facts, isPoll, stepShown, succeeded, type Attempt } from "./step-attempts"
+import { facts, isPoll, openedPackage, stepShown, succeeded, type Attempt } from "./step-attempts"
 
 type Messages = Awaited<ReturnType<SessionDomain["turnMessages"]>>
 type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][number], { type: "tool" }>
@@ -326,9 +326,28 @@ function changes(calls: readonly Call[]) {
 }
 
 /**
+ * The files of the package that stood open at each call: Loginom keeps one open at a time, so it is the last one prepared.
+ * None for a new draft, undefined when the steps do not say.
+ */
+function openPackages(calls: readonly Call[]) {
+  let open: readonly string[] | undefined
+  return calls.map((call) => {
+    const input = call.state.status === "streaming" ? {} : call.state.input
+    const saved = String(input.action_key).startsWith("package.save") && isRecord(input.parameters) ? input.parameters.path : undefined
+    if (call.name === "loginom_dock_prepare") open = openedPackage(call)
+    // Taken without its outcome: the draft may be that file now.
+    if (open && typeof saved === "string") open = [...open, saved]
+    // The application saves a draft by itself, and the review may be of that very file.
+    if (call.name === packageReviewReportTool && !open?.length) open = undefined
+    return open
+  })
+}
+
+/**
  * Where the steps of a fix read the numbers of the result: before its first change of the calculation, also in an earlier
  * round, or after its last one. A fix begins after the review of its package. The review itself reads no numbers, and
- * what was read before it may have changed since: the person works in Loginom between the turns.
+ * what was read before it may have changed since: the person works in Loginom between the turns. Work on another package
+ * is no part of the fix.
  */
 export function numbersRead(stored: readonly SessionMessage.MediaInfo[], turn: Messages, packagePath: string): NumbersRead {
   const own = new Set(turn.map(({ id }) => id))
@@ -340,7 +359,9 @@ export function numbersRead(stored: readonly SessionMessage.MediaInfo[], turn: M
   )
   const rounds = [...earlier.slice(review + 1), ...turn]
   const calls = callsOf(rounds)
-  const edits = changes(calls)
+  const packages = openPackages(callsOf([...earlier, ...turn])).slice(-calls.length)
+  const foreign = (at: number) => packages[at] !== undefined && !packages[at].some((path) => samePackage(packagePath, path))
+  const edits = changes(calls).filter(({ at }) => !foreign(at))
   // A node made for a check and deleted after it leaves the calculation as it was.
   const passing = new Set(edits.filter(({ gone, node }) => gone && edits.some((edit) => edit.made && edit.node === node)).map(({ node }) => node))
   const kept = edits.filter(({ node }) => !passing.has(node))
@@ -351,6 +372,7 @@ export function numbersRead(stored: readonly SessionMessage.MediaInfo[], turn: M
     const at = calls.findIndex(
       ({ name, state }) => !isPoll(name) && state.status !== "streaming" && state.input.operation_id === operationId,
     )
+    if (foreign(at)) return
     return {
       original: at < (kept[0]?.at ?? Infinity),
       // A change that calculates at once shows its own result.

@@ -74,9 +74,12 @@ const boot = Effect.gen(function* () {
       const made = input.name === "dock_node_apply" && "target" in (input.args as object)
       const stepNode = { document_id: "doc", workflow_id: "workflow", node_id: id }
       const value = { ...receipt(String(input.name), id), ...(made && { stepNode }) }
+      const path = (input.args as { package_path?: string }).package_path?.replace(/^\/user/, "/ivan")
+      const copy = path?.replace(".lgp", " — правка агента.lgp")
+      const workspace = { document_id: "doc", workflow_ref: { workflow_id: "workflow" }, package_ref: { path: copy ?? null, persisted: !!copy } }
       return {
-        content: [{ type: "text", text: JSON.stringify({ operation_id: id, ...value }) }],
-        _meta: { loginom: { v: 1, operationId: id, ...value } },
+        content: [{ type: "text", text: JSON.stringify({ operation_id: id, ...value, ...(input.name === "dock_prepare" && { prepared: true, workspace }) }) }],
+        _meta: { loginom: { v: 1, operationId: id, ...value }, ...(copy && { loginomFields: { agentCopy: { originalPath: path, path: copy } } }) },
       }
     },
   })
@@ -379,6 +382,31 @@ describe("the report of a fix", () => {
           { status: "completed", metadata: { loginomPackageFix: missing } },
         ])
         expect(yield* app.reminders(session)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "takes the numbers of the original after work on another package, and not after an edit of this one",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const open = (id: string, package_path: string) => ({
+          tool: "loginom_dock_prepare",
+          input: { operation_id: id, intent: "open_package", package_path, copy_for_edit: true },
+        })
+        const fixing = [skill(), refusedName, open("fix", "/user/Заказы.lgp"), read("base"), change("edit"), read("check")]
+        const told = numbered(totals("base", "check"), fixed("check"), failed)
+        for (const [path, outcome] of [
+          ["/user/Склад.lgp", { status: "completed", metadata: { loginomPackageFix: totals("base", "check") } }],
+          ["/user/Заказы.lgp", { status: "error", error: { message: expect.stringContaining("not before the first change") } }],
+        ] as const) {
+          const session = yield* app.create()
+          yield* app.prompt(session, [skill("loginom-automation"), open("chat", path), change("chat-edit"), decide(), { text: "Готово." }])
+          yield* app.prompt(session, [...fixing, told, { text: "Готово." }], plan)
+          expect((yield* app.calls(session, "loginom_dock_prepare")).map((call) => call.status)).toEqual(["completed", "completed"])
+          expect((yield* app.calls(session, tool))[0]).toMatchObject(outcome)
+        }
       }),
     timeout,
   )

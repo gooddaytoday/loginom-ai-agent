@@ -10,6 +10,7 @@ import {
   readPackageFixRecord,
   readPackageReviewPlan,
   readPackageReviewReport,
+  samePackage,
   tidySchemeFindingId,
   type PackageFixRecord,
   type PackageReviewFinding,
@@ -20,6 +21,8 @@ import { stepShown } from "@loginom-ai-agent/loginom-agent/step-attempts"
 import type { SessionMessageInfo, SessionMessageUser } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 import { uploadName } from "./import-source-label"
+
+export { samePackage }
 
 type Finding = typeof PackageReviewFinding.Type
 
@@ -590,13 +593,6 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
     names: new Map(rounds.flatMap((round) => [...round.names])),
     reported: rounds.at(-1)?.record !== undefined,
   }
-}
-
-/** The agent writes the account's own folder as `/user`, and the copy's card has the folder's real name. */
-export function samePackage(told: string, stored: string) {
-  const inFolder = (path: string) => path.replace(/^\/[^/]+/, "")
-
-  return told === stored || ([told, stored].some((path) => path.startsWith("/user/")) && inFolder(told) === inFolder(stored))
 }
 
 /** Edits of this package that the agent left in the copy without checking them, by the title the person knows. */

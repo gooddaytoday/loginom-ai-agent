@@ -48,6 +48,26 @@ const existingFile = Schema.decodeUnknownOption(
   ),
 )
 
+const preparedReply = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      prepared: Schema.Literal(true),
+      workspace: Schema.Struct({ package_ref: Schema.Struct({ path: Schema.NullOr(Schema.String) }) }),
+      agent_copy: Schema.optional(Schema.Struct({ originalPath: Schema.optional(Schema.String) })),
+    }),
+  ),
+)
+
+/** The files of the package that this call opened: a copy has its original too, a new draft none. Undefined when the reply does not say. */
+export function openedPackage(tool: StepTool): readonly string[] | undefined {
+  if (tool.state.status !== "completed") return
+  // This receipt has no status of its own: the runtime names the copy only once the package is open.
+  const copy = facts(tool)?.agentCopy
+  if (copy) return [copy.originalPath, copy.path]
+  const reply = replyTexts(tool).flatMap((text) => text.split("\n\n")).flatMap((part) => Option.toArray(preparedReply(part)))[0]
+  return reply && [reply.agent_copy?.originalPath, reply.workspace.package_ref.path].flatMap((path) => path ?? [])
+}
+
 export function stepFacts(value: unknown) {
   return Option.getOrUndefined(decode(value))
 }

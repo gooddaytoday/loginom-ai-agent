@@ -623,6 +623,49 @@ test("a further round has the numbers of the original from the first one, and re
   expect(readBy([started, set("edit"), waited])("long")).toEqual({ original: true, current: false })
 })
 
+/** A package opened in Loginom, as the reply says it: by its file, as a copy to edit, or as a draft without a file. */
+const opened = (id: string, path: string | null, copy?: string) =>
+  call("loginom_dock_prepare", { operation_id: id }, {
+    content: [{ type: "text", text: JSON.stringify({ prepared: true, workspace: { document_id: "doc", package_ref: { path: copy ?? path, persisted: path !== null } } }) + "\n\nЗаметка" }],
+    metadata: { loginom: { v: 1, operationId: id, state: "settled", ...(copy && { agentCopy: { originalPath: path, path: copy } }) } },
+  })
+const saveAs = (path: string) =>
+  call("loginom_dock_action_run", { action_key: "package.save_as", operation_id: "as", parameters: { path } }, receipt("as"))
+const chat = (...parts: Part[]) => ({ ...answer(parts), id: "chat" })
+/** The fix itself: Loginom names the account's folder by its login, the review by «/user». */
+const fixing = [opened("fix", "/ivan/a.lgp", "/ivan/a — правка агента.lgp"), step("base"), set("edit"), step("check")]
+
+test.each([
+  ["a copy of another package", [opened("other", "/ivan/b.lgp", "/ivan/b — правка агента.lgp"), set("chat")]],
+  ["another package itself", [opened("other", "/ivan/b.lgp"), set("chat")]],
+  ["a new draft", [opened("other", null), node("sales", "imports.text"), node("total", "transform.group_data", ["sales"])]],
+  ["a new draft saved to its own file", [opened("other", null), node("sales", "imports.text"), saveAs("/user/b.lgp"), set("chat")]],
+])("work on %s between the review and the fix leaves the numbers of the original as they were", (_told, parts) => {
+  const read = readBy(fixing, reviewed, chat(...parts, step("theirs")))
+  expect(read("base")).toEqual({ original: true, current: false })
+  expect(read("check")).toEqual({ original: false, current: true })
+  // What was read there is no number of this package.
+  expect(read("theirs")).toBeUndefined()
+})
+
+test("a copy is known by its original when only the text of the reply names it", () => {
+  const prepared = { prepared: true, workspace: { package_ref: { path: "/ivan/a — правка агента.lgp" } }, agent_copy: { originalPath: "/ivan/a.lgp" } }
+  const told = call("loginom_dock_prepare", { operation_id: "own" }, { content: [{ type: "text", text: JSON.stringify(prepared) }] })
+  expect(readBy([step("late"), set("edit")], reviewed, chat(told, set("chat")))("late")).toEqual({ original: false, current: false })
+})
+
+test.each([
+  ["the copy of this package", [reviewed, chat(opened("own", "/ivan/a.lgp", "/ivan/a — правка агента.lgp"), set("chat"))]],
+  ["a copy opened before the review", [{ ...answer([opened("own", "/ivan/a.lgp", "/ivan/a — правка агента.lgp")]), id: "early" }, reviewed, chat(set("chat"))]],
+  ["a draft that took the place of this package", [reviewed, chat(opened("own", null), saveAs("/user/a.lgp"), set("chat"))]],
+  // The application saves a draft by itself, so the package under review may be the draft that stood open.
+  ["a draft that was open by the review", [{ ...answer([opened("own", null)]), id: "early" }, reviewed, chat(set("chat"))]],
+  ["a package that no step names", [reviewed, chat(set("chat"))]],
+  ["a package that did not open for sure", [reviewed, chat(opened("other", "/ivan/b.lgp"), call("loginom_dock_prepare", {}, { status: "error", error: { message: "LOGINOM_CALL_UNCERTAIN" } }), set("chat"))]],
+])("a change of %s before the fix still takes the numbers of the original away", (_told, stored) => {
+  expect(readBy(fixing, ...stored)("base")?.original).toBe(false)
+})
+
 test("the note of a fix asks for the numbers of the original once, and names what an earlier round already told", () => {
   const sent = (...ids: string[]) => ({
     version: 1 as const, reviewTurnID: "msg_review", packagePath: path, packageName: "a", mode: "batch" as const, customItems: [],

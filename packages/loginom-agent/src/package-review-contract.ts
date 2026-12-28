@@ -112,6 +112,12 @@ export const PackageFixItem = Schema.Struct({
   checkedBy: Schema.optionalKey(Schema.NonEmptyString),
 })
 
+/** The agent writes the account's own folder as `/user`, and the steps in Loginom give the folder's real name. */
+export function samePackage(told: string, stored: string) {
+  const inFolder = (path: string) => path.replace(/^\/[^/]+/, "")
+  return told === stored || ([told, stored].some((path) => path.startsWith("/user/")) && inFolder(told) === inFolder(stored))
+}
+
 /** A main number of the result as the answer writes it, with the steps that read it: in the original and in the finished copy. */
 export const PackageFixTotal = Schema.Struct({
   name: Schema.String,
