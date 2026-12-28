@@ -36,7 +36,7 @@ export async function sandboxCommand(input: {
         throw new SandboxFailure("SHARED_AUTH_FILE_PRIVATE")
     }))
   }
-  if (inside(repoRoot, installation) || !await Bun.file(path.join(installation, "cli-manifest.json")).exists())
+  if (inside(repoRoot, installation) || inside(installation, repoRoot) || !await Bun.file(path.join(installation, "cli-manifest.json")).exists())
     throw new EvalFailure("Изоляция eval требует установленный CLI с cli-manifest.json вне checkout", 2)
   if ([profile, workspace].some((root) => inside(repoRoot, root) || inside(installation, root)) ||
     inside(profile, workspace) || inside(workspace, profile) || inside(profile, installation) || inside(workspace, installation))

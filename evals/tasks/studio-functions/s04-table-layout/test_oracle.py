@@ -118,10 +118,20 @@ def _detail_event() -> dict:
 class TestS04Oracle(unittest.TestCase):
     def test_pass_case(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
+            rows = [["OrderId", "Region", "Category", "Amount"], [2.0, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
             kwargs, csv_path = _setup(Path(tmp), [_detail_event()], rows)
             res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_incomplete_or_mismatched_rows(self) -> None:
+        for rows in (
+            [["Amount"], [99.0], [42.25], [10.5]],
+            [["OrderId", "Region", "Category", "Amount"], [2, "C", "Y", 99.0], [3, "B", "Z", 42.25], [1, "A", "X", 10.5]],
+        ):
+            with self.subTest(header=rows[0]), tempfile.TemporaryDirectory() as tmp:
+                kwargs, csv_path = _setup(Path(tmp), [_detail_event()], rows)
+                res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
+                self.assertEqual(res["verdict"], "FAIL")
 
     def test_fail_missing_xlsx(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

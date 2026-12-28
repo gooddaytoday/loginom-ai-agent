@@ -80,6 +80,14 @@ class TestS09Oracle(unittest.TestCase):
             res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=_good_jobs()), exit_code=0)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
 
+    def test_fail_schedule_and_dependency_on_separate_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = _good_jobs()
+            jobs.append({**jobs[1], "guid": "third-job", "schedule": {}})
+            jobs[1]["dependencies"] = []
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL")
+
     def test_pass_utc_iso_converted_to_browser_timezone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             evs = _good_events()

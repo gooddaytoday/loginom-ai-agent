@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import sys
 from pathlib import Path
 
@@ -17,14 +18,10 @@ def _to_float(val: object) -> float:
     return float(str(val).strip().replace(" ", "").replace("\u00a0", "").replace(",", "."))
 
 
-def _compute_csv_expected(csv_path: Path) -> dict:
-    rows = oc.load_csv_rows(csv_path, delimiter=",")
-    amounts = sorted((_to_float(row["Amount"]) for row in rows), reverse=True)
-    return {
-        "row_count": len(rows),
-        "top10_amounts": amounts[:10],
-        "total_amount": sum(amounts),
-    }
+def _cell_text(cell: object) -> str:
+    if isinstance(cell, float) and cell.is_integer():
+        return str(int(cell))
+    return str(cell).strip()
 
 
 def _find_exported_xlsx(archive_dir: Path | None) -> Path | None:
@@ -39,34 +36,40 @@ def _check_xlsx(xlsx_path: Path | None, csv_path: Path) -> tuple[bool, str]:
         return False, "exported xlsx missing in archive"
     if not csv_path.is_file():
         return False, f"fixture csv missing: {csv_path.name}"
-    expected = _compute_csv_expected(csv_path)
+    expected = oc.load_csv_rows(csv_path, delimiter=",")
+    if not expected:
+        return False, "fixture CSV has no data rows"
     try:
         rows = oc.read_xlsx_rows(xlsx_path)
     except Exception as exc:
         return False, f"xlsx read error: {type(exc).__name__}"
     if len(rows) < 2:
         return False, f"xlsx too short: rows={len(rows)}"
-    header = [str(cell or "").strip() for cell in rows[0]]
-    amount_col = next((i for i, name in enumerate(header) if name.lower() == "amount"), None)
-    if amount_col is None:
-        return False, f"Amount column missing in header={header}"
+    header = [str(cell or "").strip().casefold() for cell in rows[0]]
+    expected_header = [name.casefold() for name in expected[0]]
+    if sorted(header) != sorted(expected_header):
+        return False, f"xlsx headers do not match fixture CSV: {header}"
+    columns = {name: header.index(name.casefold()) for name in expected[0]}
     data_rows = [row for row in rows[1:] if any(cell is not None and str(cell).strip() != "" for cell in row)]
-    if len(data_rows) != expected["row_count"]:
-        return False, f"row_count mismatch: got={len(data_rows)} expected={expected['row_count']}"
+    if len(data_rows) != len(expected):
+        return False, f"row_count mismatch: got={len(data_rows)} expected={len(expected)}"
     try:
-        actual_amounts = [_to_float(row[amount_col]) for row in data_rows]
+        actual_amounts = [_to_float(row[columns["Amount"]]) for row in data_rows]
+        actual_values = Counter(
+            tuple(f"{amount:.2f}" if name == "Amount" else _cell_text(row[index]) for name, index in columns.items())
+            for row, amount in zip(data_rows, actual_amounts)
+        )
     except (IndexError, ValueError):
-        return False, "non-numeric Amount cell in xlsx"
-    is_desc = all(actual_amounts[i] >= actual_amounts[i + 1] - 1e-6 for i in range(len(actual_amounts) - 1))
-    if not is_desc:
+        return False, "xlsx has missing cells or a non-numeric Amount"
+    if any(a < b - 1e-6 for a, b in zip(actual_amounts, actual_amounts[1:])):
         return False, "xlsx Amount column is not sorted descending"
-    top10_ok = all(abs(a - e) <= 0.01 for a, e in zip(actual_amounts[:10], expected["top10_amounts"]))
-    if not top10_ok:
-        return False, f"top10 mismatch: got={actual_amounts[:3]} expected={expected['top10_amounts'][:3]}"
-    total_actual = sum(actual_amounts)
-    if abs(total_actual - expected["total_amount"]) > 0.05:
-        return False, f"total_amount mismatch: got={total_actual:.2f} expected={expected['total_amount']:.2f}"
-    return True, f"file={xlsx_path.name} rows={len(data_rows)} total={total_actual:.2f} desc=True"
+    expected_values = Counter(
+        tuple(f"{_to_float(row[name]):.2f}" if name == "Amount" else row[name].strip() for name in columns)
+        for row in expected
+    )
+    if actual_values != expected_values:
+        return False, "xlsx row values do not match fixture CSV"
+    return True, f"file={xlsx_path.name} rows={len(data_rows)} total={sum(actual_amounts):.2f} desc=True"
 
 
 def evaluate(

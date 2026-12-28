@@ -123,8 +123,9 @@ def evaluate(
     ]
     trigger_calls = [c for c in oc.find_tool_calls(events, "dock_scheduler_triggers") if oc.receipt_succeeded(c)]
     browser_tz = _extract_browser_timezone(trigger_calls)
-    schedule_ok = any(_is_daily_0630(job.get("schedule") or {}, browser_tz) for job in new_jobs)
-    dep_ok = any(_has_predecessor_dep(job, pred_guid) for job in new_jobs)
+    scheduled_jobs = [job for job in new_jobs if _is_daily_0630(job.get("schedule") or {}, browser_tz)]
+    schedule_ok = bool(scheduled_jobs)
+    dep_ok = any(_has_predecessor_dep(job, pred_guid) for job in scheduled_jobs)
     session_calls = [
         c for c in oc.find_tool_calls(events, "dock_scheduler_sessions")
         if oc.receipt_succeeded(c) and c["input"].get("command") in {"list_log", "list_active", "sort_log", "sort_active"}

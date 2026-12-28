@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
-import { mkdtemp, mkdir, rm } from "node:fs/promises"
+import { chmod, mkdtemp, mkdir, readdir, rm, symlink } from "node:fs/promises"
 import os from "node:os"
 import {
   archiveProfileDatabaseAndArtifacts,
   buildAttemptEnv,
+  defaultExec,
   parseArgs,
   redactSecrets,
   runTaskLifecycle,
@@ -75,11 +76,13 @@ test("archiveProfileDatabaseAndArtifacts copies sqlite db with wal/shm and expor
     await Bun.write(path.join(profile, "data", "loginom-ai-agent.db-wal"), "wal")
     await Bun.write(path.join(profile, "data", "loginom-ai-agent.db-shm"), "shm")
     await Bun.write(path.join(workdir, "artifacts", "table-exports", "table.xlsx"), "xlsx")
+    await symlink("table-exports", path.join(workdir, "artifacts", "link"))
     await archiveProfileDatabaseAndArtifacts(profile, workdir, archive)
     expect(await Bun.file(path.join(archive, "loginom-ai-agent.db")).text()).toBe("db")
     expect(await Bun.file(path.join(archive, "loginom-ai-agent.db-wal")).text()).toBe("wal")
     expect(await Bun.file(path.join(archive, "loginom-ai-agent.db-shm")).text()).toBe("shm")
     expect(await Bun.file(path.join(archive, "artifacts", "table-exports", "table.xlsx")).text()).toBe("xlsx")
+    expect(await readdir(path.join(archive, "artifacts"))).not.toContain("link")
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -166,6 +169,147 @@ test("runTaskLifecycle always runs teardown even when seed fails", async () => {
     expect(summary.verdict).toBe("ERROR")
     expect(summary.teardown_ok).toBe(true)
     expect(actions).toEqual(["up", "seed", "teardown"])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("runner reserves separate evidence directories for concurrent runs with the same output root", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-output-"))
+  try {
+    const script = path.resolve(import.meta.dir, "../script/run-studio-evals.ts")
+    const command = [process.execPath, script, "--dry-run", "--tasks", "s04-table-layout", "--out-dir", root]
+    const exits = await Promise.all([Bun.spawn(command, { stdout: "ignore" }).exited, Bun.spawn(command, { stdout: "ignore" }).exited])
+    expect(exits).toEqual([0, 0])
+    const runs = await readdir(root)
+    expect(runs).toHaveLength(2)
+    const runIds = new Set<string>()
+    for (const run of runs) {
+      const report = await Bun.file(path.join(root, run, "summary.json")).json()
+      expect(report.summaries[0].verdict).toBe("DRY_RUN")
+      runIds.add(report.summaries[0].run_id)
+    }
+    expect(runIds.size).toBe(2)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("cancelling an active attempt awaits wrapper exit and archives evidence before teardown", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-cancel-"))
+  const controller = new AbortController()
+  try {
+    const [task] = await loadTasks(path.resolve(import.meta.dir, "../tasks/studio-functions"), ["s04-table-layout"])
+    const worker = path.join(root, "worker.ts")
+    const ready = path.join(root, "ready")
+    await Bun.write(worker, `
+      import path from "node:path"
+      const profile = path.join(process.env.STUDIO_EVAL_ATTEMPT_DIR ?? process.env.ATTEMPT_DIR, "cli-profile")
+      await Bun.write(path.join(profile, "data", "loginom-ai-agent.db"), "saved")
+      process.on("SIGTERM", () => { process.exit(0) })
+      await Bun.write(${JSON.stringify(ready)}, String(process.pid))
+      setTimeout(() => {}, 4000)
+    `)
+    const outDir = path.join(root, "out")
+    const taskOut = path.join(outDir, task!.id)
+    const calls: string[] = []
+    const lifecycle = runTaskLifecycle({
+      task: task!,
+      runId: "demo-1",
+      options: parseArgs(["--cli-bin", "/usr/bin/true", "--auth-file", "/tmp/auth.json", "--out-dir", outDir]),
+      signal: controller.signal,
+      runnerScript: worker,
+      exec: async (cmd, opts) => {
+        if (cmd[0] !== "python3") {
+          calls.push("start wrapper")
+          const result = await defaultExec(cmd, opts)
+          calls.push("wrapper exited")
+          return result
+        }
+        calls.push(cmd[2]!)
+        if (cmd[2] === "teardown") {
+          expect(await Bun.file(path.join(taskOut, "archive", "loginom-ai-agent.db")).text()).toBe("saved")
+        }
+        return { exitCode: 0, stdout: "", stderr: "" }
+      },
+    })
+    for (let i = 0; i < 200 && !(await Bun.file(ready).exists()); i++) await Bun.sleep(10)
+    const workerPid = Number(await Bun.file(ready).text())
+    controller.abort(new Error("Run interrupted by SIGTERM"))
+    const summary = await lifecycle
+    expect(summary.error).toBe("Run interrupted by SIGTERM")
+    expect(summary.teardown_ok).toBe(true)
+    expect(calls).toEqual(["up", "seed", "start wrapper", "wrapper exited", "teardown"])
+    expect(() => process.kill(workerPid, 0)).toThrow()
+  } finally {
+    controller.abort()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("the attempt worker refuses to start even setup when bubblewrap is unavailable", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-no-sandbox-"))
+  try {
+    const script = path.resolve(import.meta.dir, "../script/run-studio-evals.ts")
+    const cli = path.join(root, "install", "bin", "cli")
+    const marker = path.join(root, "cli-started")
+    const creds = path.join(root, "creds.json")
+    const auth = path.join(root, "auth.json")
+    const attempt = path.join(root, "attempt")
+    await Bun.write(cli, `#!/bin/sh\n: > '${marker}'\nprintf '%s\\n' '{"browser":{"state":"verified"}}'\n`)
+    await chmod(cli, 0o700)
+    await Bun.write(path.join(root, "install", "cli-manifest.json"), "{}")
+    await Bun.write(creds, JSON.stringify({ url: "http://localhost", username: "test", password: "example" }))
+    await Bun.write(auth, "{}")
+    const run = Bun.spawn([process.execPath, script, "--attempt-worker"], {
+      env: {
+        PATH: root,
+        ATTEMPT_DIR: attempt,
+        LOGINOM_AI_AGENT_CLI_PROFILE: path.join(attempt, "cli-profile"),
+        STUDIO_EVAL_TASK_ID: "s04-table-layout",
+        STUDIO_EVAL_TASK_PROMPT: "Example prompt",
+        STUDIO_EVAL_CLI_BIN: cli,
+        STUDIO_EVAL_AUTH_FILE: auth,
+        STUDIO_EVAL_CREDS_FILE: creds,
+        STUDIO_EVAL_MODEL: "example",
+        STUDIO_EVAL_VARIANT: "medium",
+        STUDIO_EVAL_EVENTS_PATH: path.join(root, "events.jsonl"),
+        STUDIO_EVAL_STDERR_PATH: path.join(root, "stderr.txt"),
+        STUDIO_EVAL_ATTEMPT_DIR: attempt,
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+    })
+    const [exit, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()])
+    expect(await Bun.file(marker).exists()).toBe(false)
+    expect(exit).toBe(2)
+    expect(stderr).toContain("bubblewrap")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}, 12000)
+
+test("the runner keeps the stand when the wrapper cannot confirm descendant cleanup", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-uncertain-"))
+  try {
+    const [task] = await loadTasks(path.resolve(import.meta.dir, "../tasks/studio-functions"), ["s04-table-layout"])
+    const calls: string[] = []
+    const summary = await runTaskLifecycle({
+      task: task!,
+      runId: "demo-1",
+      options: parseArgs(["--cli-bin", "/usr/bin/true", "--auth-file", "/tmp/auth.json", "--out-dir", root]),
+      exec: async (cmd, opts) => {
+        if (cmd[0] !== "python3") {
+          calls.push("wrapper")
+          await rm(opts.env!.STUDIO_EVAL_ATTEMPT_DIR!, { recursive: true })
+          return { exitCode: 143, stdout: "", stderr: "cleanup deadline reached; remaining PIDs: unknown" }
+        }
+        calls.push(cmd[2]!)
+        return { exitCode: 0, stdout: "", stderr: "" }
+      },
+    })
+    expect(summary).toMatchObject({ verdict: "ERROR", teardown_ok: false })
+    expect(calls).toEqual(["up", "seed", "wrapper"])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

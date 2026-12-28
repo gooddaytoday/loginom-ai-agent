@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
+import os from "node:os"
 import path from "node:path"
-import { appendFile, chmod, cp, lstat, mkdir, readdir, readlink, realpath, rm, symlink } from "node:fs/promises"
+import { appendFile, chmod, cp, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, writeFile } from "node:fs/promises"
 import { loadTasks, type Task } from "../src/task"
+import { assertNoDebuggers, sandboxCommand, SandboxFailure } from "../src/sandbox"
 
 export const DEFAULT_PORT = 18610
 export const PORT_MIN = 18610
@@ -41,8 +43,9 @@ export type CliOptions = {
   httpImage?: string
 }
 
-export type ExecResult = { exitCode: number; stdout: string; stderr: string }
-export type ExecFn = (cmd: string[], opts: { env?: Record<string, string>; cwd?: string; stdin?: string }) => Promise<ExecResult>
+export type ExecResult = { exitCode: number; stdout: string; stderr: string; cleanupUnconfirmed?: boolean }
+type ExecOptions = { env?: Record<string, string>; cwd?: string; stdin?: string; signal?: AbortSignal }
+export type ExecFn = (cmd: string[], opts: ExecOptions) => Promise<ExecResult>
 
 export type TaskSummary = {
   task_id: string
@@ -166,13 +169,10 @@ export async function archiveProfileDatabaseAndArtifacts(
 ) {
   await mkdir(archiveDir, { recursive: true, mode: 0o700 })
   const dataDir = path.join(profileDir, "data")
-  const dataEntries = await readdir(dataDir).catch(() => [])
-  for (const name of dataEntries) {
-    if (!/^loginom-ai-agent\.db(?:-wal|-shm|-journal)?$/.test(name)) continue
-    const src = path.join(dataDir, name)
-    const info = await lstat(src).catch(() => undefined)
-    if (!info || !info.isFile() || info.isSymbolicLink()) continue
-    const dest = path.join(archiveDir, name)
+  for (const entry of await archiveEntries(dataDir)) {
+    if (!entry.isFile() || !/^loginom-ai-agent\.db(?:-wal|-shm|-journal)?$/.test(entry.name)) continue
+    const src = path.join(dataDir, entry.name)
+    const dest = path.join(archiveDir, entry.name)
     await cp(src, dest)
     await chmod(dest, 0o600)
   }
@@ -182,7 +182,10 @@ export async function archiveProfileDatabaseAndArtifacts(
     if (!info || !info.isDirectory() || info.isSymbolicLink()) continue
     const dest = path.join(archiveDir, "artifacts")
     await mkdir(dest, { recursive: true, mode: 0o700 })
-    await cp(root, dest, { recursive: true, verbatimSymlinks: false })
+    await cp(root, dest, { recursive: true, filter: async (source) => {
+      const entry = await lstat(source)
+      return entry.isFile() || entry.isDirectory()
+    } })
   }
   const resolvedArchive = await realpath(archiveDir).catch(() => path.resolve(archiveDir))
   const seenXlsx = new Set<string>()
@@ -219,9 +222,16 @@ export async function archiveProfileDatabaseAndArtifacts(
   }
 }
 
+async function archiveEntries(dir: string) {
+  const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error
+  })
+  return info?.isDirectory() ? readdir(dir, { withFileTypes: true }) : []
+}
+
 async function findLoginomDiagnostics(root: string, depth = 0): Promise<string[]> {
   if (depth > 8) return []
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+  const entries = await archiveEntries(root)
   const found: string[] = []
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue
@@ -247,7 +257,7 @@ async function findExportedXlsx(root: string, resolvedArchive: string, depth = 0
   if (depth > 8) return []
   const resolvedRoot = await realpath(root).catch(() => path.resolve(root))
   if (resolvedRoot === resolvedArchive || resolvedRoot.startsWith(resolvedArchive + path.sep)) return []
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+  const entries = await archiveEntries(root)
   const found: string[] = []
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue
@@ -265,7 +275,7 @@ async function findExportedXlsx(root: string, resolvedArchive: string, depth = 0
 
 async function findNestedArtifactDirs(root: string, depth = 0): Promise<string[]> {
   if (depth > 8) return []
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
+  const entries = await archiveEntries(root)
   const found: string[] = []
   for (const entry of entries) {
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue
@@ -286,6 +296,7 @@ export async function runTaskLifecycle(input: {
   options: CliOptions
   runId: string
   exec: ExecFn
+  signal?: AbortSignal
   standScript?: string
   wrapperScript?: string
   runnerScript?: string
@@ -323,9 +334,11 @@ export async function runTaskLifecycle(input: {
 
   let teardownOk = false
   let standStarted = false
+  let attemptCleanupConfirmed = true
   const secretsCheckPath = path.join(standState, "secrets-check.json")
   let summary: TaskSummary
   try {
+    input.signal?.throwIfAborted()
     standStarted = true
     const upCmd = [
       "python3", standScript, "up",
@@ -340,6 +353,7 @@ export async function runTaskLifecycle(input: {
     const upRes = await input.exec(upCmd, { cwd: evalsRoot })
     if (upRes.exitCode !== 0) throw new Error(`stand up failed (exit=${upRes.exitCode}): ${upRes.stderr.slice(0, 300)}`)
 
+    input.signal?.throwIfAborted()
     const seedRes = await input.exec([
       "python3", standScript, "seed",
       "--state-dir", standState,
@@ -347,6 +361,11 @@ export async function runTaskLifecycle(input: {
     ], { cwd: evalsRoot })
     if (seedRes.exitCode !== 0) throw new Error(`stand seed failed (exit=${seedRes.exitCode}): ${seedRes.stderr.slice(0, 300)}`)
 
+    input.signal?.throwIfAborted()
+    const credsData = await Bun.file(credsPath).json().catch(() => undefined) as { password?: string } | undefined
+    const secretValues = typeof credsData?.password === "string" && credsData.password.length > 0 ? [credsData.password] : []
+    // The wrapper deletes its own temporary directory before returning.
+    const attemptDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "studio-eval-attempt-")))
     const timeoutSec = input.options.timeoutSec ?? Math.max(60, Math.ceil((input.task.timeoutMs ?? DEFAULT_TIMEOUT_SEC * 1000) / 1000))
     const attemptEnv = buildAttemptEnv(process.env, {
       STUDIO_EVAL_TASK_ID: input.task.id,
@@ -358,14 +377,14 @@ export async function runTaskLifecycle(input: {
       STUDIO_EVAL_VARIANT: input.options.variant,
       STUDIO_EVAL_EVENTS_PATH: eventsPath,
       STUDIO_EVAL_STDERR_PATH: stderrPath,
-      STUDIO_EVAL_ARCHIVE_DIR: archiveDir,
+      STUDIO_EVAL_ATTEMPT_DIR: attemptDir,
       STUDIO_EVAL_TIMEOUT_SEC: String(timeoutSec),
     })
     const passEnvNames = [
       "STUDIO_EVAL_TASK_ID", "STUDIO_EVAL_TASK_PROMPT", "STUDIO_EVAL_CLI_BIN",
       "STUDIO_EVAL_AUTH_FILE", "STUDIO_EVAL_CREDS_FILE", "STUDIO_EVAL_MODEL",
       "STUDIO_EVAL_VARIANT", "STUDIO_EVAL_EVENTS_PATH", "STUDIO_EVAL_STDERR_PATH",
-      "STUDIO_EVAL_ARCHIVE_DIR", "STUDIO_EVAL_TIMEOUT_SEC",
+      "STUDIO_EVAL_ATTEMPT_DIR", "STUDIO_EVAL_TIMEOUT_SEC",
     ]
     const cliRes = await input.exec([
       wrapperScript,
@@ -376,7 +395,22 @@ export async function runTaskLifecycle(input: {
       process.execPath,
       runnerScript,
       "--attempt-worker",
-    ], { env: attemptEnv, cwd: evalsRoot })
+    ], { env: attemptEnv, cwd: evalsRoot, signal: input.signal })
+    attemptCleanupConfirmed = !cliRes.cleanupUnconfirmed &&
+      !cliRes.stderr.includes("cleanup deadline reached; remaining PIDs:")
+    if (!attemptCleanupConfirmed) {
+      throw new Error("Attempt process cleanup was not confirmed; the stand remains available for recovery")
+    }
+    await archiveProfileDatabaseAndArtifacts(
+      path.join(attemptDir, "cli-profile"), path.join(attemptDir, "work"), archiveDir, attemptDir, secretValues,
+    )
+    const receipt = await Bun.file(path.join(attemptDir, "worker-result.json")).json().catch(() => undefined) as
+      { exit_code?: number; error?: string } | undefined
+    await rm(attemptDir, { recursive: true })
+    input.signal?.throwIfAborted()
+    if (!receipt || receipt.exit_code !== cliRes.exitCode) {
+      throw new Error(receipt?.error ?? `Attempt did not complete (wrapper exit=${cliRes.exitCode})`)
+    }
 
     const inspectRes = await input.exec([
       "python3", standScript, "inspect",
@@ -389,8 +423,7 @@ export async function runTaskLifecycle(input: {
 
     const oracleScript = input.task.oracleScript
     if (!oracleScript) throw new Error(`${input.task.id}: oracle_script missing`)
-    const credsData = await Bun.file(credsPath).json().catch(() => undefined) as { password?: string } | undefined
-    const secretValues = typeof credsData?.password === "string" && credsData.password.length > 0 ? [credsData.password] : []
+    input.signal?.throwIfAborted()
     await Bun.write(secretsCheckPath, JSON.stringify(secretValues))
     await chmod(secretsCheckPath, 0o600)
     const oracleRes = await input.exec([
@@ -441,12 +474,12 @@ export async function runTaskLifecycle(input: {
     }
   } finally {
     await rm(secretsCheckPath, { force: true }).catch(() => undefined)
-    if (standStarted) {
+    if (standStarted && attemptCleanupConfirmed) {
       const down = await input.exec([
         "python3", standScript, "teardown",
-        "--state-dir", standState,
-      ], { cwd: evalsRoot }).catch(() => ({ exitCode: 1, stdout: "", stderr: "teardown threw" }))
-      teardownOk = down.exitCode === 0
+        "--state-dir", standState, "--run-id", input.runId,
+      ], { cwd: evalsRoot }).catch(() => ({ exitCode: 1, stdout: "", stderr: "teardown threw", cleanupUnconfirmed: true }))
+      teardownOk = down.exitCode === 0 && !down.cleanupUnconfirmed
     }
   }
   summary.teardown_ok = teardownOk
@@ -463,16 +496,22 @@ export async function streamExec(
     stderrPath?: string
     secrets?: string[]
     timeoutMs?: number
+    sandboxStatusPath?: string
     onSpawn?: (kill: (signal: NodeJS.Signals) => void) => void
   },
 ): Promise<{ exitCode: number; timedOut: boolean }> {
-  const child = Bun.spawn(cmd, {
-    cwd: opts.cwd,
-    env: opts.env ?? process.env,
-    stdin: opts.stdin !== undefined ? "pipe" : "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
+  const receipt = opts.sandboxStatusPath ? await open(opts.sandboxStatusPath, "wx", 0o600) : undefined
+  const child = await (async () => {
+    try {
+      return Bun.spawn(cmd, {
+        cwd: opts.cwd,
+        env: opts.env ?? process.env,
+        stdio: [opts.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe", ...(receipt ? [receipt.fd] : [])],
+      })
+    } finally {
+      await receipt?.close()
+    }
+  })()
   const killChild = (sig: NodeJS.Signals) => {
     try {
       child.kill(sig)
@@ -543,14 +582,24 @@ export async function streamExec(
   if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
   if (sigkillTimer !== undefined) clearTimeout(sigkillTimer)
   // Avoid hanging if a grandchild inherited stdout/stderr after the CLI exited.
-  await Promise.race([Promise.all([stdoutDone, stderrDone]), Bun.sleep(5_000)])
+  let drainTimer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([Promise.all([stdoutDone, stderrDone]), new Promise<void>((resolve) => {
+    drainTimer = setTimeout(resolve, 5_000)
+  })])
+  clearTimeout(drainTimer)
   await Promise.all([...writeQueues.values()])
+  if (opts.sandboxStatusPath) {
+    const status = await Bun.file(opts.sandboxStatusPath).text()
+    const records = status.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>)
+    const started = records.some((record) => Number.isSafeInteger(record["child-pid"]) && Number(record["child-pid"]) > 0)
+    const completed = records.some((record) => record["exit-code"] === exitCode)
+    if (!started || (!state.timedOut && !completed)) throw new SandboxFailure("bubblewrap did not confirm the isolated CLI")
+  }
   return { exitCode: state.timedOut ? 124 : exitCode, timedOut: state.timedOut }
 }
 
 async function runAttemptWorker() {
-  const attemptDir = process.env.ATTEMPT_DIR
-  const profileDir = process.env.LOGINOM_AI_AGENT_CLI_PROFILE
+  const attemptDir = process.env.STUDIO_EVAL_ATTEMPT_DIR
   const taskId = process.env.STUDIO_EVAL_TASK_ID
   const prompt = process.env.STUDIO_EVAL_TASK_PROMPT
   const cliBin = process.env.STUDIO_EVAL_CLI_BIN
@@ -560,8 +609,7 @@ async function runAttemptWorker() {
   const variant = process.env.STUDIO_EVAL_VARIANT
   const eventsPath = process.env.STUDIO_EVAL_EVENTS_PATH
   const stderrPath = process.env.STUDIO_EVAL_STDERR_PATH
-  const archiveDir = process.env.STUDIO_EVAL_ARCHIVE_DIR
-  if (!attemptDir || !profileDir || !taskId || !prompt || !cliBin || !authFile || !credsFile || !model || !variant || !eventsPath || !stderrPath || !archiveDir) {
+  if (!attemptDir || !taskId || !prompt || !cliBin || !authFile || !credsFile || !model || !variant || !eventsPath || !stderrPath) {
     throw new Error("ATTEMPT_WORKER_MISSING_ENV")
   }
 
@@ -574,6 +622,7 @@ async function runAttemptWorker() {
   await chmod(stderrPath, 0o600)
 
   const workdir = path.join(attemptDir, "work")
+  const profileDir = path.join(attemptDir, "cli-profile")
   const dataDir = path.join(profileDir, "data")
   const configDir = path.join(profileDir, "config")
   const setupStdoutPath = path.join(attemptDir, "setup-stdout.json")
@@ -586,22 +635,35 @@ async function runAttemptWorker() {
   const logWorker = (line: string) =>
     appendFile(stderrPath, `[worker ${new Date().toISOString()}] ${redactSecrets(line, secrets)}\n`, { mode: 0o600 }).catch(() => undefined)
 
+  let interrupted = false
   const active = { kill: undefined as ((signal: NodeJS.Signals) => void) | undefined }
   const onSigterm = () => {
+    interrupted = true
     void logWorker("received SIGTERM; terminating active child")
     active.kill?.("SIGTERM")
   }
-  process.once("SIGTERM", onSigterm)
+  process.on("SIGTERM", onSigterm)
 
-  const env = buildAttemptEnv(process.env, { LOGINOM_AI_AGENT_CLI_PROFILE: profileDir })
+  const env = buildAttemptEnv(process.env, {
+    LOGINOM_AI_AGENT_CLI_PROFILE: profileDir,
+    LOGINOM_AI_AGENT_EXPERIMENTAL_WEBSOCKETS: "false",
+  })
+  const setupCmd = [cliBin, "loginom", "setup", "--headless", "--stdin-json", "--format", "json"]
   try {
+    const setupBoundary = await sandboxCommand({ cmd: setupCmd, profileDir, workdir, env })
+    await assertNoDebuggers()
+    await mkdir(dataDir, { mode: 0o700 })
+    await mkdir(configDir, { mode: 0o700 })
+    await writeFile(path.join(dataDir, "auth.json"), await Bun.file(authFile).bytes(), { mode: 0o600, flag: "wx" })
+    await Bun.write(path.join(configDir, "loginom-ai-agent.json"), JSON.stringify({ permission: { "loginom_*": "allow" } }, null, 2))
     await Bun.write(setupStdoutPath, "")
     await chmod(setupStdoutPath, 0o600)
     const setupStarted = Date.now()
     await logWorker("setup start")
-    const setup = await streamExec([cliBin, "loginom", "setup", "--headless", "--stdin-json", "--format", "json"], {
-      env,
-      cwd: workdir,
+    const setup = await streamExec(setupBoundary.cmd, {
+      env: setupBoundary.env,
+      cwd: setupBoundary.cwd,
+      sandboxStatusPath: path.join(attemptDir, "setup-sandbox.jsonl"),
       stdin: JSON.stringify({ url: creds.url, username: creds.username, password: creds.password }),
       stdoutPath: setupStdoutPath,
       stderrPath,
@@ -609,6 +671,7 @@ async function runAttemptWorker() {
       timeoutMs: 510_000,
       onSpawn: (kill) => {
         active.kill = kill
+        if (interrupted) kill("SIGTERM")
       },
     })
     active.kill = undefined
@@ -631,18 +694,10 @@ async function runAttemptWorker() {
       return 1
     }
 
-    await mkdir(dataDir, { recursive: true, mode: 0o700 })
-    await mkdir(configDir, { recursive: true, mode: 0o700 })
-    await chmod(dataDir, 0o700)
-    await chmod(configDir, 0o700)
-    const authTarget = path.join(dataDir, "auth.json")
-    const existingLink = await readlink(authTarget).catch(() => undefined)
-    if (!existingLink) await symlink(authFile, authTarget)
-    await Bun.write(path.join(configDir, "loginom-ai-agent.json"), JSON.stringify({ permission: { "loginom_*": "allow" } }, null, 2))
-
+    if (interrupted) return 143
     const runStarted = Date.now()
     await logWorker(`run start timeoutSec=${timeoutSec}`)
-    const run = await streamExec([
+    const runCmd = [
       cliBin, "run",
       "--headless",
       "--format", "json",
@@ -652,15 +707,19 @@ async function runAttemptWorker() {
       "--title", `studio-eval-${taskId}`,
       "--dir", workdir,
       "--", prompt,
-    ], {
-      env,
-      cwd: workdir,
+    ]
+    const runBoundary = await sandboxCommand({ cmd: runCmd, profileDir, workdir, env })
+    const run = await streamExec(runBoundary.cmd, {
+      env: runBoundary.env,
+      cwd: runBoundary.cwd,
+      sandboxStatusPath: path.join(attemptDir, "run-sandbox.jsonl"),
       stdoutPath: eventsPath,
       stderrPath,
       secrets,
       timeoutMs: timeoutSec * 1000,
       onSpawn: (kill) => {
         active.kill = kill
+        if (interrupted) kill("SIGTERM")
       },
     })
     active.kill = undefined
@@ -668,7 +727,6 @@ async function runAttemptWorker() {
     return run.exitCode
   } finally {
     process.removeListener("SIGTERM", onSigterm)
-    await archiveProfileDatabaseAndArtifacts(profileDir, workdir, archiveDir, attemptDir, secrets)
   }
 }
 
@@ -687,8 +745,10 @@ function parseSetupOutput(raw: string): { browser?: { state?: string; failure?: 
   return undefined
 }
 
-async function defaultExec(cmd: string[], opts: { env?: Record<string, string>; cwd?: string; stdin?: string }): Promise<ExecResult> {
+export async function defaultExec(cmd: string[], opts: ExecOptions): Promise<ExecResult> {
+  opts.signal?.throwIfAborted()
   const child = Bun.spawn(cmd, {
+    detached: true,
     cwd: opts.cwd,
     env: opts.env ?? process.env,
     stdin: opts.stdin !== undefined ? "pipe" : "ignore",
@@ -699,21 +759,46 @@ async function defaultExec(cmd: string[], opts: { env?: Record<string, string>; 
     child.stdin.write(opts.stdin)
     child.stdin.end()
   }
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ])
-  return { exitCode, stdout, stderr }
+  const cancel = () => child.kill("SIGTERM")
+  opts.signal?.addEventListener("abort", cancel, { once: true })
+  try {
+    const [exitCode, stdout, stderr] = await Promise.allSettled([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    const cleanupUnconfirmed = Boolean(child.signalCode) ||
+      exitCode.status === "rejected" || stdout.status === "rejected" || stderr.status === "rejected"
+    return {
+      cleanupUnconfirmed,
+      exitCode: exitCode.status === "fulfilled" ? exitCode.value : 1,
+      stdout: stdout.status === "fulfilled" ? stdout.value : "",
+      stderr: stderr.status === "fulfilled" ? stderr.value : "",
+    }
+  } finally {
+    opts.signal?.removeEventListener("abort", cancel)
+  }
 }
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.attemptWorker) {
-    process.exitCode = await runAttemptWorker()
+    const attemptDir = process.env.STUDIO_EVAL_ATTEMPT_DIR
+    if (!attemptDir) throw new Error("ATTEMPT_WORKER_MISSING_ENV")
+    const receipt = path.join(attemptDir, "worker-result.json")
+    try {
+      const exitCode = await runAttemptWorker()
+      await writeFile(receipt, JSON.stringify({ exit_code: exitCode }), { mode: 0o600 })
+      process.exitCode = exitCode
+    } catch (error) {
+      await writeFile(receipt, JSON.stringify({ error: error instanceof Error ? error.message : String(error) }), { mode: 0o600 })
+      throw error
+    }
     return
   }
   await mkdir(options.outDir, { recursive: true, mode: 0o700 })
+  options.outDir = await mkdtemp(path.join(options.outDir, "run-"))
+  process.stdout.write(`Output directory: ${options.outDir}\n`)
   const tasks = await loadTasks(options.tasksDir, options.taskIds)
   if (!options.dryRun && options.cliBin) {
     const installDir = path.dirname(path.dirname(options.cliBin))
@@ -721,34 +806,22 @@ async function main() {
     if (!(await Bun.file(manifestPath).exists())) throw new Error(`Missing cli-manifest.json beside ${options.cliBin}`)
   }
   const summaries: TaskSummary[] = []
-  let activeCleanup: (() => Promise<void>) | undefined
-  const onSignal = () => {
-    if (activeCleanup) {
-      void activeCleanup().finally(() => process.exit(130))
-      return
-    }
-    process.exit(130)
+  const cancellation = new AbortController()
+  let signalExitCode: number | undefined
+  for (const [signal, code] of [["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    process.on(signal, () => {
+      if (cancellation.signal.aborted) return
+      signalExitCode = code
+      cancellation.abort(new Error(`Run interrupted by ${signal}`))
+    })
   }
-  process.once("SIGINT", onSignal)
-  process.once("SIGTERM", onSignal)
-
   for (const task of tasks) {
+    if (cancellation.signal.aborted) break
     const runId = makeRunId(task.id)
-    const standState = path.join(options.outDir, task.id, "stand-state")
-    activeCleanup = async () => {
-      if (options.dryRun) return
-      await defaultExec(["python3", defaultStandScript, "teardown", "--state-dir", standState], { cwd: evalsRoot })
-    }
-    const summary = await runTaskLifecycle({ task, options, runId, exec: defaultExec })
-    // Reflect actual teardown result from finally block by checking stand state cleanup marker.
-    const standJsonExists = await Bun.file(path.join(standState, "stand.json")).exists()
-    if (!options.dryRun) {
-      const credsExists = await Bun.file(path.join(standState, "credentials", "qa_designer.json")).exists()
-      summary.teardown_ok = !credsExists && !standJsonExists
-    }
+    const summary = await runTaskLifecycle({ task, options, runId, exec: defaultExec, signal: cancellation.signal })
     summaries.push(summary)
     process.stdout.write(`${task.id}: ${summary.verdict} (exit=${summary.exit_code}, ms=${summary.duration_ms})\n`)
-    activeCleanup = undefined
+    if (summary.verdict === "ERROR" || !summary.teardown_ok) break
   }
 
   const output = {
@@ -760,7 +833,8 @@ async function main() {
     summaries,
   }
   await Bun.write(path.join(options.outDir, "summary.json"), JSON.stringify(output, null, 2) + "\n")
-  if (summaries.some((s) => s.verdict === "ERROR")) process.exitCode = 1
+  if (signalExitCode !== undefined) process.exitCode = signalExitCode
+  else if (summaries.some((s) => s.verdict === "ERROR" || !s.teardown_ok)) process.exitCode = 1
 }
 
 if (import.meta.main) {

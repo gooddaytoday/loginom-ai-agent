@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import io
 import json
 import sys
+import tarfile
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "studio-stand-ephemeral.py"
@@ -105,10 +110,78 @@ class TestStudioStandEphemeral(unittest.TestCase):
             self.assertTrue(any(c[:3] == ["docker", "rm", "-f"] for c in runner.calls))
             self.assertTrue(any(c[:3] == ["docker", "network", "rm"] for c in runner.calls))
 
+    def test_rollback_skips_missing_http_and_removes_server_and_network(self) -> None:
+        class PartialStandRunner(FakeRunner):
+            def run(self, args, **kwargs):
+                if args[:2] == ["docker", "inspect"] and args[2].endswith("-http"):
+                    self.calls.append(args)
+                    return "[]\n"
+                return super().run(args, **kwargs)
+
+        runner = PartialStandRunner(fail_on="docker start")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(MOD.StandError, "forced failure on docker start"):
+                MOD.cmd_up(runner, run_id="demo-1", port=18610, state_dir=Path(tmp), provision_users=False)
+            names = MOD.stand_names("demo-1")
+            self.assertIn(["docker", "rm", "-f", names["server"]], runner.calls)
+            self.assertIn(["docker", "network", "rm", names["network"]], runner.calls)
+
+    def test_teardown_accepts_missing_network(self) -> None:
+        class NoNetworkRunner(FakeRunner):
+            def run(self, args, **kwargs):
+                if args[:3] == ["docker", "network", "inspect"]:
+                    return "[]\n"
+                return super().run(args, **kwargs)
+
+        res = MOD.cmd_teardown(NoNetworkRunner(), state_dir=None, run_id="demo-1")
+        self.assertFalse(res["removed_network"])
+        self.assertEqual(len(res["removed_containers"]), 2)
+
+    def test_up_reports_rollback_failure(self) -> None:
+        runner = FakeRunner(fail_on="docker start", bad_label=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(MOD.StandError, "rollback failed.*refusing to remove"):
+                MOD.cmd_up(runner, run_id="demo-1", port=18610, state_dir=Path(tmp), provision_users=False)
+
     def test_teardown_refuses_unlabeled_container(self) -> None:
         runner = FakeRunner(bad_label=True)
         with self.assertRaises(MOD.StandError):
             MOD.cmd_teardown(runner, state_dir=None, run_id="demo-1")
+
+    def test_seed_s04_respects_the_package_relative_csv_path(self) -> None:
+        class SeedRunner(FakeRunner):
+            def __init__(self):
+                super().__init__()
+                self.files = {}
+
+            def run(self, args, **kwargs):
+                if args[:3] == ["docker", "cp", "-"]:
+                    with tarfile.open(fileobj=io.BytesIO(kwargs["input_bytes"])) as tar:
+                        for member in tar:
+                            if member.isfile():
+                                self.files[f"/workdir/{member.name}"] = tar.extractfile(member).read()
+                    return ""
+                if args[:2] == ["docker", "exec"] and "find /workdir/UserStorage" in args[-1]:
+                    return "\n".join(f"{p}\t{hashlib.sha256(data).hexdigest()}\t{len(data)}" for p, data in self.files.items())
+                return super().run(args, **kwargs)
+
+        runner = SeedRunner()
+        task_dir = SCRIPT_PATH.parent.parent / "tasks" / "studio-functions" / "s04-table-layout"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "stand.json").write_text(json.dumps({
+                "server_container": "demo-server", "run_id": "demo-1", "port": 18610,
+            }))
+            MOD.cmd_seed(runner, state_dir=state, task_dir=task_dir)
+            manifest = json.loads((state / "seed-manifest.json").read_text())
+            package = Path(next(f["container_path"] for f in manifest["files"] if f["kind"] == "package"))
+            with zipfile.ZipFile(io.BytesIO(runner.files[str(package)])) as archive:
+                unit = ET.fromstring(archive.read("Unit_0/Unit.xml"))
+            relative_csv = next(element.attrib["FileName"] for element in unit.iter()
+                                if element.attrib.get("FileName", "").endswith("sales_sample.csv"))
+            expected = str(package.parent / relative_csv)
+            self.assertIn(expected, list(runner.files))
+            self.assertIn(expected, [f["container_path"] for f in manifest["files"]])
 
     def test_inspect_redacts_passwords_and_detects_changed_lgp(self) -> None:
         runner = FakeRunner()

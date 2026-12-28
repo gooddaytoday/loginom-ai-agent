@@ -784,6 +784,22 @@ def _is_ephemeral_container(info: dict, run_id: str | None = None) -> bool:
     return True
 
 
+def _inspect_for_teardown(runner: SystemRunner, kind: str, name: str) -> dict | None:
+    inspect = ["docker", "inspect"] if kind == "container" else ["docker", "network", "inspect"]
+    raw = runner.run([*inspect, name], check=False)
+    matches = json.loads(raw) if raw.strip() else []
+    if matches:
+        return matches[0]
+    # Docker can also give no inspect result when the daemon is unavailable.
+    list_args = ["docker", kind, "ls"]
+    if kind == "container":
+        list_args.append("--all")
+    names = runner.run([*list_args, "--format", "{{.Name}}" if kind == "network" else "{{.Names}}"])
+    if name in names.splitlines():
+        raise StandError(f"unable to inspect ephemeral {kind}: {name}")
+    return None
+
+
 def cmd_teardown(runner: SystemRunner, *, state_dir: Path | None, run_id: str | None) -> dict:
     if state_dir and not run_id:
         stand_file = state_dir / "stand.json"
@@ -795,18 +811,16 @@ def cmd_teardown(runner: SystemRunner, *, state_dir: Path | None, run_id: str | 
     names = stand_names(run_id)
     removed: list[str] = []
     for cname in (names["http"], names["server"]):
-        raw = runner.run(["docker", "inspect", cname], check=False)
-        if not raw.strip():
+        info = _inspect_for_teardown(runner, "container", cname)
+        if info is None:
             continue
-        info = json.loads(raw)[0]
         if not _is_ephemeral_container(info, run_id):
             raise StandError(f"refusing to remove non-ephemeral container: {cname}")
         runner.run(["docker", "rm", "-f", cname])
         removed.append(cname)
-    net_raw = runner.run(["docker", "network", "inspect", names["network"]], check=False)
+    net_info = _inspect_for_teardown(runner, "network", names["network"])
     net_removed = False
-    if net_raw.strip():
-        net_info = json.loads(net_raw)[0]
+    if net_info is not None:
         net_labels = net_info.get("Labels") or {}
         if net_labels.get(LABEL_MANAGED) != "true" or net_labels.get(LABEL_RUN_ID) != run_id:
             raise StandError(f"refusing to remove non-ephemeral network: {names['network']}")
@@ -815,7 +829,7 @@ def cmd_teardown(runner: SystemRunner, *, state_dir: Path | None, run_id: str | 
     if state_dir:
         creds_dir = state_dir / "credentials"
         if creds_dir.exists():
-            shutil.rmtree(creds_dir, ignore_errors=True)
+            shutil.rmtree(creds_dir)
         (state_dir / "stand.json").unlink(missing_ok=True)
     return {"action": "teardown", "run_id": run_id, "removed_containers": removed, "removed_network": net_removed}
 
@@ -953,12 +967,12 @@ def cmd_up(
         }
         _write_private_json(state_dir / "stand.json", meta)
         return {"action": "up", "status": "ready", **{k: v for k, v in meta.items() if k != "credentials_files"}}
-    except Exception:
+    except Exception as startup_error:
         if created_http or created_server or created_network:
             try:
                 cmd_teardown(runner, state_dir=state_dir, run_id=run_id)
-            except Exception:
-                pass
+            except Exception as rollback_error:
+                raise StandError(f"startup failed: {startup_error}; rollback failed: {rollback_error}") from rollback_error
         raise
 
 
@@ -1043,17 +1057,19 @@ def cmd_seed(
         runner.run(["docker", "restart", server_name])
         _wait_ready(runner, server_name, meta["port"])
     else:
+        # S04's package opens inputs/sales_sample.csv relative to its own directory.
+        inputs_dir = "packages/inputs" if task_id == "s04-table-layout" else "inputs"
         tar_entries.extend([
             (f"UserStorage/{user}", None, 0o700),
             (f"UserStorage/{user}/packages", None, 0o700),
-            (f"UserStorage/{user}/inputs", None, 0o700),
+            (f"UserStorage/{user}/{inputs_dir}", None, 0o700),
         ])
         for item in sorted(fixtures_dir.iterdir()):
             if not item.is_file():
                 continue
             raw = item.read_bytes()
             is_pkg = item.suffix.lower() == ".lgp"
-            sub = "packages" if is_pkg else "inputs"
+            sub = "packages" if is_pkg else inputs_dir
             rel = f"UserStorage/{user}/{sub}/{item.name}"
             tar_entries.append((rel, raw, 0o644))
             expected_records.append({
