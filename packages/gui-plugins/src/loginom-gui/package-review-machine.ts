@@ -451,7 +451,7 @@ export type ReviewRound = {
 }
 
 /** What is left of a conversation after an undo. */
-function kept(messages: readonly ReviewHistoryMessage[], revertID: string | undefined) {
+export function kept<Message extends Pick<ReviewHistoryMessage, "id">>(messages: readonly Message[], revertID: string | undefined) {
   const end = revertID ? messages.findIndex((message) => message.id === revertID) : -1
 
   return end < 0 ? messages : messages.slice(0, end)
@@ -576,7 +576,7 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
 }
 
 /** The agent writes the account's own folder as `/user`, and the copy's card has the folder's real name. */
-function samePackage(told: string, stored: string) {
+export function samePackage(told: string, stored: string) {
   const inFolder = (path: string) => path.replace(/^\/[^/]+/, "")
 
   return told === stored || ([told, stored].some((path) => path.startsWith("/user/")) && inFolder(told) === inFolder(stored))

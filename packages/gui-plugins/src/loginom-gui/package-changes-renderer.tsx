@@ -1,11 +1,10 @@
 import { TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import type { Plugin } from "@opencode/plugin/gui"
 import { Collapsible } from "@opencode/ui/collapsible"
-import { Option } from "effect"
 import { createMemo, createSignal, lazy, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import { repeatsCopy } from "./conversation-skill-repeat"
-import { decodePackageChanges, type PackageChanges } from "./package-changes-data"
+import { latestChanges, type PackageChanges } from "./package-changes-data"
 import type { ReplacementRequests } from "./package-changes-replacements"
 import type { PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
@@ -25,29 +24,7 @@ function setup(
 ) {
   ctx.add(TurnResultRenderer, {
     render(props) {
-      const changes = createMemo(() => {
-        let deferred = false
-
-        for (const message of props.messages.toReversed()) {
-          for (const part of message.content.toReversed()) {
-            if (part.type !== "tool" || part.state.status !== "completed") continue
-            const review = Option.getOrUndefined(decodePackageChanges(part.state.metadata))?.loginomPackageChanges
-
-            if (review?.sessionID === props.session.id && review.turnID === message.id &&
-                (review.edits.length || review.summary)) {
-              return {
-                key: JSON.stringify([props.session.key, props.session.directory, message.id, part.id, review.revision]),
-                review,
-                deferred,
-              }
-            }
-
-            if (part.state.metadata?.loginomCopyReviewDeferred === true) deferred = true
-          }
-        }
-
-        return { deferred }
-      })
+      const changes = createMemo(() => latestChanges(props.session, props.messages))
 
       // A repeat saved its own copy and asks nothing: one line, the whole card a press away.
       const repeat = createMemo(() => {

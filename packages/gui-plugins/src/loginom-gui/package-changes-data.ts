@@ -5,6 +5,7 @@ import { compareFacts, peerLabel, portLabel, snapshotFacts, type Direction, type
 import { Option, Schema } from "effect"
 import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 import { guid, SchemaPair } from "./package-schema/contract"
+import type { SessionMessageAssistant } from "@opencode/client/promise"
 
 const metadata = Schema.Struct({
   loginomPackageChanges: Schema.Struct({
@@ -18,6 +19,38 @@ const metadata = Schema.Struct({
 export type PackageChanges = typeof metadata.Type.loginomPackageChanges
 
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
+
+/**
+ * The latest comparison that a confirmed Save left in these messages, with the key that its actions are kept under.
+ * `deferred`: a Save after it, or the only one, was not compared.
+ */
+export function latestChanges(
+  session: { readonly id: string; readonly key: string; readonly directory: string },
+  messages: readonly SessionMessageAssistant[],
+  wanted: (review: PackageChanges) => boolean = () => true,
+) {
+  let deferred = false
+
+  for (const message of messages.toReversed()) {
+    for (const part of message.content.toReversed()) {
+      if (part.type !== "tool" || part.state.status !== "completed") continue
+      const review = Option.getOrUndefined(decodePackageChanges(part.state.metadata))?.loginomPackageChanges
+
+      if (review?.sessionID === session.id && review.turnID === message.id &&
+          (review.edits.length || review.summary) && wanted(review)) {
+        return {
+          key: JSON.stringify([session.key, session.directory, message.id, part.id, review.revision]),
+          review,
+          deferred,
+        }
+      }
+
+      if (part.state.metadata?.loginomCopyReviewDeferred === true) deferred = true
+    }
+  }
+
+  return { deferred }
+}
 
 export type ChangesWithSchema = PackageChanges & { schemaDiff: SchemaPair }
 
@@ -38,7 +71,7 @@ type Edit = PackageChanges["edits"][number]
 type EditLink = Extract<Edit, { link: unknown }>["link"]
 
 /** A GUID that the package repeats is written as `guid@holder` in the comparison. */
-function place(value: string) {
+export function place(value: string) {
   const [node, holder] = value.split("@")
 
   return { node: guid(node) ?? node, holder }
@@ -186,7 +219,8 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
   const coords = ({ x, y }: Position) => `${x}, ${y}`
 
   return [...rows].map(([guid, row]) => {
-    const steps = moved?.of(guid)?.map((node) => uploadName(node.label))
+    const inside = moved?.of(guid)
+    const steps = inside?.map((node) => uploadName(node.label))
     const snapshots = steps ? actual : joined
     const before = snapshots?.before.get(guid)
     const after = snapshots?.after.get(guid)
@@ -229,6 +263,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
       label: uploadName(row.label),
       kind: row.kind,
       steps: steps?.length,
+      stepGuids: inside?.flatMap((node) => node.guid ?? []),
       reasons: row.reasons,
       component: after?.component ?? before?.component,
       facts,
