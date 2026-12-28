@@ -1,11 +1,23 @@
 import {ensureGroupingOutputSources as ensureDerivedOutputSources} from './grouping-output-sources.mjs';
 import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureRequestedOutputAutosync} from './port-mapping-procedure.mjs';
 import {verifyCalculatorInlineSync} from './calculator-inline-mapping.mjs';
+import {configureDerivedInlineMapping} from './grouping-inline-mapping.mjs';
 export async function configureSortingOutput(channel,configuration,parameters,mapping={}){
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
  const sources=configuration.input_fields.map(f=>({...f,used:true})),requested={direction:'output',port:0,...mapping},changes=[];
- let s=await channel.observe({condition:'sorting output inventory',readMappings:true,ready});
- s=await ensureDerivedOutputSources(channel,s);
+ // Loginom keeps an excluded column that went away above this node in the list, without a source. The input of the node tells
+ // it from one whose source is only unread.
+ const gone=m=>!configuration.input_incomplete&&m?.reason==='mapping_excluded_source_absent'&&m.absent_excluded_sources?.length>0
+  &&m.absent_excluded_sources.every(name=>!configuration.input_fields.some(f=>f.name===name));
+ const listed=s=>s.node_mapping?.verified===true||gone(s.node_mapping);
+ let s=await channel.observe({condition:'sorting output inventory',readMappings:true,ready:s=>s.wizard?.stage==='output_mapping'&&listed(s)});
+ s=await ensureDerivedOutputSources(channel,s,{page:listed});
+ if(gone(s.node_mapping)){
+  const absent=s.node_mapping.absent_excluded_sources;
+  changes.push(await configureDerivedInlineMapping(channel,configuration,(_,m)=>m.target_fields.filter(f=>f.excluded&&absent.includes(f.name)),undefined,
+   {mappingWizard:s.node_mapping.mapping_wizard,nextStage:null,goneExclusions:true,sync:false}));
+  s=await channel.observe({condition:'sorting output without the columns that are gone',readMappings:true,ready});
+ }
  // A saved port can retain only the narrowed input's outputs. A full layout
  // explicitly requests every configured source, including newly restored ones.
  if(requested.fields){

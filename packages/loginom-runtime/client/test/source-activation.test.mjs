@@ -292,6 +292,16 @@ test('a confirmed source run leaves a later refusal clean and counts as a run of
  assert.equal((await preflightVariablesToTable({operation},{deadline:Date.now()+1000})).verified,true);
 });
 
+// Hunt run 03d: the stopped step had run the source, then its workflow got a new identifier. The next request was told to run it again.
+test('a source whose output Loginom shows as active counts as run, whoever ran it',async()=>{
+ const f=fixture({nodes:[node('vars','variables.calculator'),node('edited','variables.to_table')],variable_links:[{...link('vars','edited'),kind:'variables'}],
+  request:{target:{kind:'existing',type:'variables.to_table',ref:ref('edited')},mode:'columns',parameters:{}}});
+ const {operation}=f.options;
+ operation.nodeTargetAdapter.observe=(observe=>async()=>({...await observe(),complete:true,document_id:'doc',workflow_ref:workflow}))(operation.nodeTargetAdapter.observe);
+ await f.run();assert.deepEqual(f.runs,[]);
+ assert.equal((await preflightVariablesToTable({operation,nodeHistory:()=>[]},{deadline:Date.now()+1000})).verified,true);
+});
+
 for(const [name,request,runs] of [
  ['a union of variables',{target:{kind:'new',type:'variables.column_union'},variable_inputs:[{source:ref('middle'),output:0,input:0,kind:'variables'}],parameters:{}},true],
  ['an existing union of variables',{target:{kind:'existing',type:'variables.column_union',ref:ref('edited')},variable_inputs:[{source:ref('middle'),output:0,input:0,kind:'variables'}],parameters:{}},true],

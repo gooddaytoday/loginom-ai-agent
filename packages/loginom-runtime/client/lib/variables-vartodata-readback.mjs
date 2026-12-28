@@ -37,5 +37,6 @@ export function variablesToTableConfigurationReadback({node,phases,operation_id}
  need(new Set(fields.map(f=>f.name.toLowerCase())).size===fields.length,'unique output names');
  return {kind:'variables_to_table',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),
   receipt_ids:[targeted,configured,saved,mapped,finished].map(p=>p.receipt_id),mode:c.mode,variable_input:{kind:'variables',source:{document_id:node.document_id,workflow_id:node.workflow_id,node_id:edge.source},output:edge.output,input:0,source_port_guid:edge.source_port_guid,target_port_guid:edge.target_port_guid},
-  output_mapping:{port:0,autosync:m.autosync,fields},package_persistence_verified:false};
+  output_mapping:{port:0,autosync:m.autosync,fields,...(mapped.value.followed_source?{followed_source:structuredClone(mapped.value.followed_source)}:{})},
+  package_persistence_verified:false};
 }

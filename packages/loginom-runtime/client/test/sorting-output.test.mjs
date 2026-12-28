@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {configureSortingOutput} from '../lib/sorting-output.mjs';
+import {derivedOutputPage} from './support/derived-output-page.mjs';
 
 function fixture(autosync=true) {
  const fields=[['Id','integer'],['Key','real'],['Text','string']].map(([name,type],index)=>({index,name,label:name,type,data_kind:'Дискретный'}));
@@ -104,4 +105,20 @@ test('Sorting synchronization refuses source, retained output, ownership and aut
   await assert.rejects(configureSortingOutput(f.channel,f.configuration,{},f.mapping,{target:{kind:'existing'}}));
   assert.deepEqual(f.gestures,[{verb:'click',ref:'sync'}]);
  }
+});
+
+// Live 2026-12-27, the same stop as in the table of variables (hunt run 03d): a column was excluded, then it went away above the node.
+// Filter, Missing values and Duplicates write their output with this driver too.
+const names=['Place','Balance','StartN','TurnoverN'];
+const gonePage=({incomplete,...options}={})=>{const f=derivedOutputPage({sources:names,active:['Place','Balance','StartN'],excluded:['Balance_Null'],...options});
+ return {...f,run:(input=names)=>configureSortingOutput(f.channel,{input_fields:input.map(name=>({name,label:'Метка '+name,type:'real'})),...(incomplete?{input_incomplete:true}:{})},{},{},{target:{kind:'existing'}})};};
+for(const fetched of [true,false])test('an excluded column that the input no longer has goes away, and nothing else changes (sources already listed: '+fetched+')',async()=>{
+ const f=gonePage({fetched}),r=await f.run();
+ assert.deepEqual(f.deleted(),['Balance_Null']);assert.equal(r.effect_possible,true);assert.equal(r.native_mapping.autosync,false);
+ // A new column of the input stays out of a fixed output, as before.
+ assert.deepEqual(r.native_mapping.target_fields.map(t=>t.name),['Place','Balance','StartN']);
+});
+test('an excluded column that the input still has is only unread, and is never removed',async()=>{
+ for(const fetched of [true,false]){const f=gonePage({fetched});await assert.rejects(f.run([...names,'Balance_Null']),/readiness timeout/);assert.deepEqual(f.deleted(),[]);}
+ const f=gonePage({incomplete:true});await assert.rejects(f.run(),/readiness timeout/);assert.deepEqual(f.deleted(),[]);
 });

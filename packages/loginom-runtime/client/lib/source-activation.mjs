@@ -54,11 +54,11 @@ function sourceChannel({operation,execute,onRecord,now,receiptOptions},ctx,confi
   preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:source.ref},
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
 }
-async function idle(channel,source){
+async function outputActive(channel,source){
  const state=await channel.observe({condition:'source output activity before the edit',readOutputs:true,
   ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
  const ports=source.kind==='table'?state.node_outputs.ports:state.node_outputs.variable_ports??[];
- return ports.find(p=>p.index===source.output)?.active===false;
+ return ports.find(p=>p.index===source.output)?.active;
 }
 // The table input of a reopened submodel shows a new node only the fields its saved nodes use, all of them linked, even after the
 // outer source has run. The submodel's own run fills it.
@@ -68,7 +68,7 @@ async function refusePartialSubmodelInput(options,ctx,config){
  const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
  for(const source of inputSources(graph,request)){
   const found=graph.nodes.find(n=>n.ref.node_id===source.node_id);
-  if(source.kind!=='table'||found?.boundary_role!=='input'||!await idle(sourceChannel(options,ctx,config,found),source))continue;
+  if(source.kind!=='table'||found?.boundary_role!=='input'||await outputActive(sourceChannel(options,ctx,config,found),source)!==false)continue;
   // The export plan asks about exports, programs and SQL scripts only (node-read-exports.mjs).
   const instruction='The submodel has to run first. Look at the nodes inside it and at those feeding it: if a REST, SOAP, code (Python, JavaScript) or database import node there sends or changes something outside, ask the user before running, because these run without a question from the application. '
    +'Then leave the submodel with dock_prepare (graph_navigation direction:"leave"). 1) Execute it: dock_node_apply on this control.supernode with mode:"tabular_boundary", parameters:{}, inputs:[], mappings:[], finish:"execute". '
@@ -92,7 +92,10 @@ export async function activateSources(options,ctx,config){
   if(!found||found.locked||found.boundary_role!==undefined||found.type==='variables.user')continue;
   // Read just before the decision: an earlier run may have activated this source through a common ancestor.
   const channel=sourceChannel(options,ctx,config,found);
-  if(!await idle(channel,source))continue;
+  const active=await outputActive(channel,source);
+  // Loginom itself shows that this source has run, also when a stopped step or the person ran it.
+  if(active===true)(operation.activatedSources??=new Set()).add(found.ref.node_id);
+  if(active!==false)continue;
   if(request.finish==='done'){
    const nodes=unasked(graph,source.node_id);
    if(nodes.length){

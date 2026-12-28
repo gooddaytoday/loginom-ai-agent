@@ -338,7 +338,9 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       ...(materialization?{input_materialization:materialization}:{})});
     }
     enter(ctx);requireValue(configured,'Configured calculator missing');
-    if(implementation?.configureAllOutputs){multipleOutputs=await implementation.configureAllOutputs(channel,configured,operation.nodeApply.request.parameters,mappings,finishWizard);return multipleOutputs;}
+    // A source that was not run may give only a part of its fields, so nothing missing in the input is proved to be gone.
+    const outputConfiguration=operation.skippedSource?{...configured,input_incomplete:true}:configured;
+    if(implementation?.configureAllOutputs){multipleOutputs=await implementation.configureAllOutputs(channel,outputConfiguration,operation.nodeApply.request.parameters,mappings,finishWizard);return multipleOutputs;}
     // CrossTable generates its output only on Execute. This internal hook is
     // restricted to that component; all existing handlers keep strict mappings.
     if(implementation?.type==='transform.cross_table'&&implementation.materializedSchema){
@@ -385,7 +387,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     await channel.openOutputPort(0);
     const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
     if(implementation){
-     const result=await implementation.configureOutput(channel,configured,operation.nodeApply.request.parameters,mappings[0]??{},operation.nodeApply.request);
+     const result=await implementation.configureOutput(channel,outputConfiguration,operation.nodeApply.request.parameters,mappings[0]??{},operation.nodeApply.request);
      mapping=result.native_mapping;columns=mapping.target_fields.filter(f=>!f.excluded);
      const definition=await readOutputDefinitionPages(channel,{expectedCount:mapping.target_fields.length});
      requireValue(definition.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===mapping.target_fields[i][k])),'Derived output definition differs');

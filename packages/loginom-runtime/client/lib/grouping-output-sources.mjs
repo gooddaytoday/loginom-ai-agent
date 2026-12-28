@@ -1,21 +1,23 @@
 const need=(v,m)=>{if(!v)throw Error(m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export function verifyGroupingSourceFetch(before,after){
+ // Named only when the caller has proved that these excluded fields lost their source.
+ const gone=after.absent_excluded_sources??[];
  // Loginom recreates excluded placeholders (including their synthetic field
  // IDs) when sources are fetched. Active output field IDs remain persistent.
  const project=f=>{const {record_id,source,exclusion_source,...rest}=f;if(f.excluded===true)delete rest.field_id;return rest;};
- need(before.source_fields.length===0&&after.source_fields.length>0&&after.inventory_complete===true&&after.source_identity_verified===true
+ need(before.source_fields.length===0&&after.source_fields.length>0&&after.inventory_complete===true&&(after.source_identity_verified===true||gone.length>0)
   &&same(before.node_context,after.node_context)&&before.autosync===after.autosync
   &&same(before.target_fields.map(project),after.target_fields.map(project)),
   'Fetching grouping sources changed the output definition');
- need(after.target_fields.every(f=>f.excluded===true?f.source===null&&f.exclusion_source!=null:f.source!=null),'Grouping output has an unbound source after schema retrieval');
+ need(after.target_fields.every(f=>f.excluded===true?f.source===null&&(f.exclusion_source!=null||gone.includes(f.name)):f.source!=null),'Grouping output has an unbound source after schema retrieval');
  return true;
 }
 // Native "Get source columns" retrieves the schema without executing the node.
 // The temporary Links view is restored before any field configuration.
-export async function ensureGroupingOutputSources(channel,initial,{verify=verifyGroupingSourceFetch}={}){
+export async function ensureGroupingOutputSources(channel,initial,{verify=verifyGroupingSourceFetch,page}={}){
  if(initial.node_mapping.source_fields.length)return initial;
- return fetchOutputSources(channel,initial,{verify});
+ return fetchOutputSources(channel,initial,{verify,page});
 }
 // After a run in this session an output page can still list the columns of that run: the same native button reads them again.
 export async function fetchOutputSources(channel,initial,{verify=()=>true,ready=m=>m.source_fields.length>0,page=s=>s.node_mapping?.verified===true}={}){
