@@ -36,13 +36,13 @@ export const canCompare = (line: readonly Line[]) => line.length > 0 && !line.so
 
 /**
  * What stands under the answer about a Save that has no card of its own. `below`: the card of the Save before it, by
- * what it has found out about the files since: they are other ones now and it shows them (`changed`), it could not tell and
- * says so (`unavailable`), or nothing yet (`earlier`).
+ * what it has found out about the files since: they are the very same, they are other ones and it shows them (`changed`), it
+ * could not tell and says so (`unavailable`), or nothing yet (`earlier`).
  */
 export function copyLine(
   reason: GapReason | "unrecorded" | undefined,
   answer?: CopyAnswer,
-  below?: "earlier" | "changed" | "unavailable",
+  below?: "earlier" | "same" | "changed" | "unavailable",
 ): readonly Line[] {
   if (!reason) return []
 
@@ -67,10 +67,10 @@ export function copyLine(
 
   const why = answer?.kind === "compared" && answer.found.kind === "skipped" ? answer.found.reason : reason
 
-  if (below === "changed") return why === "copy_unsaved" ? ["unsavedLeft"] : []
+  // The card tells this reason beside the button that it takes away. Other files of the copy mean that the original is back.
+  if (below && below !== "changed" && why === "original_changed") return ["notCompared", "earlierBelow"]
 
-  // The card tells this reason beside the button that it takes away.
-  if (below && why === "original_changed") return ["notCompared", "earlierBelow"]
+  if (below === "changed" || below === "same") return why === "copy_unsaved" ? ["unsavedLeft"] : []
 
   return [why, ...earlier]
 }

@@ -14,7 +14,7 @@ import {
   readPackageReviewPlan,
 } from "../../../loginom-agent/src/package-review-contract"
 import { pageMessagesFrom } from "../utils/app"
-import { comparedAgain, packageSaved, setupPackageChanges } from "../utils/loginom-package-changes"
+import { comparedAgain, connectedCopy, packageSaved, savedSince, setupPackageChanges } from "../utils/loginom-package-changes"
 import { savedPackageFixture } from "../utils/loginom-schema"
 import { loginomProductPlugin, loginomSettingsFixture } from "../utils/loginom-settings"
 import type { MockServerConfig } from "../utils/mock-server"
@@ -995,7 +995,7 @@ for (const originalChanged of [true, undefined])
   test(`a comparison made again only to look at has no actions from the review either${originalChanged ? ", with a changed original" : ""}`, async ({ page }) => {
     await fixedCopy(page, [source, totals], {
       review: "changes", laterSave: { loginomCopyReviewSkipped: originalChanged ? "original_changed" : "copy_unsaved" },
-      items: [sourceUnchecked, totalsFixed], onRpc: loginomSettingsFixture().onRpc,
+      items: [sourceUnchecked, totalsFixed], onRpc: connectedCopy(() => ({ kind: "unavailable" })).onRpc,
       compare: () => comparedAgain({ viewOnly: true, ...(originalChanged && { originalChanged }) }),
     })
 
@@ -1019,7 +1019,7 @@ for (const originalChanged of [true, undefined])
 test("a new comparison that finds no edits takes the earlier ones off the review", async ({ page }) => {
   await fixedCopy(page, [source, totals], {
     review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed],
-    onRpc: loginomSettingsFixture().onRpc, compare: () => ({ output: { kind: "unchanged" } }),
+    onRpc: connectedCopy(() => ({ kind: "unavailable" })).onRpc, compare: () => ({ output: { kind: "unchanged" } }),
   })
 
   const card = resultCard(page)
@@ -1031,14 +1031,20 @@ test("a new comparison that finds no edits takes the earlier ones off the review
   await expect(card.getByRole("button", compareOnSchema)).toHaveCount(0)
 })
 
-test("the review follows the copy's card when that compares the saved files itself", async ({ page }) => {
-  const connection = loginomSettingsFixture()
-  const scoped = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+test("a save that changed nothing in the copy leaves the settings under the findings the present ones", async ({ page }) => {
   await fixedCopy(page, [source, totals], {
-    review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed],
-    onRpc: (request) => request.rpcID === "loginom.package-copy" && request.method === "status" && scoped(request.body)
-      ? { output: { kind: "draft", review: { kind: "changed", value: comparedAgain({ viewOnly: true }).output.value } } }
-      : connection.onRpc?.(request),
+    review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed], onRpc: connectedCopy(() => undefined).onRpc,
+  })
+
+  const card = resultCard(page)
+  await expect(copyCard(page).getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+  await expect(card.getByRole("note")).toHaveCount(0)
+  await expect(card.getByText(noEdits)).toHaveCount(1)
+})
+
+test("the review follows the copy's card when that compares the saved files itself", async ({ page }) => {
+  await fixedCopy(page, [source, totals], {
+    review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed], onRpc: connectedCopy(savedSince).onRpc,
   })
 
   const card = resultCard(page)

@@ -90,7 +90,7 @@ function setup(
       })
 
       const line = createMemo(() => {
-        const below = !again() && recorded().review ? (actions()?.savedReview()?.kind ?? "earlier") : undefined
+        const below = !again() && recorded().review ? (actions()?.draftFiles() ?? "earlier") : undefined
 
         return copyLine(gap()?.reason, answer(), below)
       }, undefined, { equals: (prior, next) => prior.join() === next.join() })

@@ -16,6 +16,12 @@ export function createPackageChangeActions() {
 
       if (status?.kind === "draft") return status.review
     },
+    /** The files of the draft against the ones that its card compared: a status without a review found the very same. */
+    draftFiles() {
+      const status = draftStatus()?.value
+
+      if (status?.kind === "draft") return status.review?.kind ?? "same"
+    },
     setState,
     send: (event: Event) => setState((value) => transition(value, event)),
   }

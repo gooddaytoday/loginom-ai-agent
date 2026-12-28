@@ -20,12 +20,14 @@ import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "
 import { holdRoute, SERVER, seed, sessionHref } from "../utils/app"
 import {
   comparedAgain,
+  connectedCopy,
   copyAutosaved,
   copyPrepared,
   finalMessageID,
   finalPartID,
   packageChangesState,
   packageSaved,
+  savedSince,
   setupCopyTurns,
   setupPackageChanges,
 } from "../utils/loginom-package-changes"
@@ -1427,27 +1429,6 @@ for (const width of [1440, 390]) {
   })
 }
 
-/** A connected window: `status` asked with its generation also tells what the files of the copy say now. */
-function connectedCopy(review: () => JsonValue | undefined) {
-  const connection = loginomSettingsFixture()
-  const Asked = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ revision: Schema.String, generation: Schema.optionalKey(Schema.Number) }) }))
-  const revisions: string[] = []
-
-  const onRpc: NonNullable<Parameters<typeof setupPackageChanges>[1]>["onRpc"] = (request) => {
-    if (request.rpcID !== "loginom.package-copy" || request.method !== "status") return connection.onRpc?.(request)
-    const { revision, generation } = Asked(request.body).input
-    revisions.push(revision)
-    const found = generation === undefined ? undefined : review()
-
-    return found && { output: { kind: "draft", review: found } }
-  }
-
-  return { onRpc, revisions }
-}
-
-/** The copy saved once more: other files, so another revision than the one of the card. */
-const savedSince = () => ({ kind: "changed", value: comparedAgain({ viewOnly: true }).output.value })
-
 const earlierBelow = /Ниже показано прежнее сравнение/
 
 test("nothing is called earlier once the card has compared the saved copy itself", async ({ page }) => {
@@ -1466,6 +1447,16 @@ test("nothing is called earlier once the card has compared the saved copy itself
   expect(new Set(revisions)).toEqual(new Set([revision]))
 })
 
+test("a save that changed nothing leaves the comparison before it the present one", async ({ page }) => {
+  const { onRpc, revisions } = connectedCopy(() => undefined)
+  const { card } = await setupPackageChanges(page, { newTimeline: true, review: "changes", laterSave: { loginomCopyReviewDeferred: true }, onRpc })
+
+  await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+  expect(revisions.length).toBeGreaterThan(1)
+  await expect(page.getByText(earlierBelow)).toHaveCount(0)
+  await expect(page.getByText(/Не могу показать «было → стало»/)).toHaveCount(0)
+})
+
 test("the unsaved changes of a copy stay named over a card that compared its file itself", async ({ page }) => {
   const { onRpc } = connectedCopy(savedSince)
   const { card } = await setupPackageChanges(page, { newTimeline: true, review: "changes", laterSave: { loginomCopyReviewSkipped: "copy_unsaved" }, onRpc })
@@ -1476,25 +1467,26 @@ test("the unsaved changes of a copy stay named over a card that compared its fil
   await expect(page.getByRole("button", { name: again })).toBeEnabled()
 })
 
-test("a changed original is named once, whatever the card finds out itself", async ({ page }) => {
-  const { onRpc, revisions } = connectedCopy(() => ({ kind: "unavailable" }))
-  const { card } = await setupPackageChanges(page, { newTimeline: true, review: "changes", laterSave: { loginomCopyReviewSkipped: "original_changed" }, onRpc })
+for (const files of ["the same", "unavailable"])
+  test(`a changed original is named once, whatever the card finds out itself: files ${files}`, async ({ page }) => {
+    const { onRpc, revisions } = connectedCopy(() => files === "unavailable" ? { kind: files } : undefined)
+    const { card } = await setupPackageChanges(page, { newTimeline: true, review: "changes", laterSave: { loginomCopyReviewSkipped: "original_changed" }, onRpc })
 
-  await expect(card.getByRole("note")).toBeVisible()
-  await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
-  expect(revisions.length).toBeGreaterThan(1)
-  await expect(page.getByText(earlierBelow)).toHaveCount(1)
-  await expect(page.getByText(/исходный пакет изменился/i)).toHaveCount(1)
-  await expect(card.getByText(/Не удалось проверить сохранённую копию/)).toHaveCount(0)
-  await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeDisabled()
+    await expect(card.getByRole("note")).toBeVisible()
+    await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+    expect(revisions.length).toBeGreaterThan(1)
+    await expect(page.getByText(earlierBelow)).toHaveCount(1)
+    await expect(page.getByText(/исходный пакет изменился/i)).toHaveCount(1)
+    await expect(card.getByText(/Не удалось проверить сохранённую копию/)).toHaveCount(0)
+    await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeDisabled()
 
-  // The line stays in the conversation, and the diagram has the same button.
-  await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
-  await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
-  await expect(card.getByRole("note")).toHaveText("Исходный пакет изменился после создания копии, поэтому заменить его отсюда нельзя.")
-  await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
-  await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeDisabled()
-})
+    // The line stays in the conversation, and the diagram has the same button.
+    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+    await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+    await expect(card.getByRole("note")).toHaveText("Исходный пакет изменился после создания копии, поэтому заменить его отсюда нельзя.")
+    await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+    await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeDisabled()
+  })
 
 for (const [found, words] of [
   ["cannot be compared", "Действие не выполнено: не удалось сверить копию с исходным пакетом. Возможно, исходный пакет изменился: проверьте его в Loginom."],
@@ -1626,15 +1618,16 @@ test("files that the runtime has not compared yet can only be looked at, until t
 })
 
 test("a copy saved again after its comparison keeps its actions when it is compared again", async ({ page }) => {
-  const asked: unknown[] = []
-  const connection = loginomSettingsFixture()
+  // The card could not read the files by itself, and the service then could.
+  let files: ReturnType<typeof savedSince> | { kind: "unavailable" } = { kind: "unavailable" }
+  const { onRpc, revisions } = connectedCopy(() => files)
 
   const { card, calls, revision, filesSince, sessionID } = await setupPackageChanges(page, {
-    newTimeline: true, review: "changes", laterSave: { loginomCopyReviewDeferred: true }, compare: () => comparedAgain({ savedSince: true }),
-    onRpc(request) {
-      if (request.rpcID === "loginom.package-copy" && request.method === "status") asked.push(request.body)
+    newTimeline: true, review: "changes", laterSave: { loginomCopyReviewDeferred: true }, onRpc,
+    compare() {
+      files = savedSince()
 
-      return connection.onRpc?.(request)
+      return comparedAgain({ savedSince: true })
     },
   })
 
@@ -1648,7 +1641,7 @@ test("a copy saved again after its comparison keeps its actions when it is compa
   await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
   await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
   await expect(save).toBeEnabled()
-  expect(JSON.stringify(asked)).not.toContain(filesSince)
+  expect(new Set(revisions)).toEqual(new Set([revision]))
   await save.click()
   await expect(card.getByRole("status")).toHaveAttribute("title", "/analyst/Продажи — v2.lgp")
   expect(calls.at(-1)).toEqual({ method: "save-version", input: { sessionID, revision, fingerprint: filesSince } })

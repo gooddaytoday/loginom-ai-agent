@@ -8,7 +8,7 @@ import { type PackageFixRecord, packageFixMarker, packageFixReportTool } from ".
 import { SchemaPair } from "../../../gui-plugins/src/loginom-gui/package-schema/contract"
 import { MockRpcError } from "./mock-api"
 import type { MockServerConfig } from "./mock-server"
-import { loginomProductPlugin } from "./loginom-settings"
+import { loginomProductPlugin, loginomSettingsFixture } from "./loginom-settings"
 import {
   assistantID,
   assistantMessage,
@@ -116,6 +116,30 @@ export function comparedAgain(
     ...(!notes.viewOnly && { review: revision }), ...notes,
   } }
 }
+
+/**
+ * A connected window: `status` asked with its generation also tells what the files of the copy say now. Without a review
+ * they are the very files that the card compared.
+ */
+export function connectedCopy(review: () => JsonValue | undefined) {
+  const connection = loginomSettingsFixture()
+  const Asked = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ revision: Schema.String, generation: Schema.optionalKey(Schema.Number) }) }))
+  const revisions: string[] = []
+
+  const onRpc: MockServerConfig["onRpc"] = (request) => {
+    if (request.rpcID !== "loginom.package-copy" || request.method !== "status") return connection.onRpc?.(request)
+    const { revision, generation } = Asked(request.body).input
+    revisions.push(revision)
+    const found = generation === undefined ? undefined : review()
+
+    return found === undefined ? undefined : { output: { kind: "draft", review: found } }
+  }
+
+  return { onRpc, revisions }
+}
+
+/** The copy saved once more: other files, so another revision than the one of the card. */
+export const savedSince = () => ({ kind: "changed", value: comparedAgain({ viewOnly: true }).output.value })
 
 type CopyOutcome = {
   kind: string; action?: string; path?: string; name?: string; backupPath?: string

@@ -21,6 +21,11 @@ test("a reason speaks for itself, and says so of a card that is earlier than the
 test("a card that compared the files itself leaves nothing to say but the unsaved changes", () => {
   expect(copyLine("deferred", undefined, "changed")).toEqual([])
   expect(copyLine("copy_unsaved", undefined, "changed")).toEqual(["unsavedLeft"])
+  expect(copyLine("original_changed", undefined, "changed")).toEqual([])
+  expect(copyLine("deferred", undefined, "same")).toEqual([])
+  expect(copyLine("copy_unsaved", undefined, "same")).toEqual(["unsavedLeft"])
+  // The copy is the same, and the original that it was compared with is not.
+  expect(copyLine("original_changed", undefined, "same")).toEqual(["notCompared", "earlierBelow"])
 })
 
 test("a comparison asked for again has the last word, except on what is not in the files", () => {
