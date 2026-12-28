@@ -60,7 +60,7 @@ export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof defini
         ...value, revision: review, v: 1, sessionID: session.id, turnID: step.messageID,
         // Until the unsaved changes are saved too, the runtime refuses every action.
         again: { seen: state.seen, ...((viewOnly || unsaved) && { viewOnly: true }) },
-        ...(review !== value.revision && { fresh: value }), ...(originalChanged && { originalChanged }),
+        ...(review !== value.revision && { fresh: value }), ...(originalChanged && { original: "changed" as const }),
       } satisfies PackageChanges,
     }
   }

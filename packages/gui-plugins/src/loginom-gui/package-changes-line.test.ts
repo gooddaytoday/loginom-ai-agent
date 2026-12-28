@@ -26,6 +26,8 @@ test("a card that compared the files itself leaves nothing to say but the unsave
   expect(copyLine("copy_unsaved", undefined, "same")).toEqual(["unsavedLeft"])
   // The copy is the same, and the original that it was compared with is not.
   expect(copyLine("original_changed", undefined, "same")).toEqual(["notCompared", "earlierBelow"])
+  expect(copyLine("original_missing", undefined, "same")).toEqual(["notCompared", "earlierBelow"])
+  expect(copyLine("original_missing")).toEqual(["original_missing"])
 })
 
 test("a comparison asked for again has the last word, except on what is not in the files", () => {

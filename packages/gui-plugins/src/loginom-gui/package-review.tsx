@@ -574,7 +574,7 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
 
   const compared = createMemo(() => props.changes?.review && shownChanges(props.changes.review))
   // Against an original that changed since: some of the differences are its own, and equal nodes prove nothing of a fix.
-  const otherOriginal = () => !!compared()?.again && !!compared()?.originalChanged
+  const otherOriginal = () => !!compared()?.again && !!compared()?.original
 
   const rows = createMemo(() => {
     const review = compared()

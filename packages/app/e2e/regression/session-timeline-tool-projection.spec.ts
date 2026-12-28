@@ -1411,10 +1411,11 @@ for (const width of [1440, 390]) {
     await expect(reason).toBeVisible()
     const publish = card.getByRole("button", { name: "Сохранить новой версией" })
     const replace = card.getByRole("button", { name: "Заменить исходный…" })
-    await expect(publish).toBeEnabled()
-    // What cannot be done and why is told once, beside the button.
-    await expect(card.getByRole("note")).toHaveText("Исходный пакет изменился после создания копии, поэтому заменить его отсюда нельзя.")
+    // What cannot be done and why is told once, beside the buttons: the runtime refuses all three.
+    await expect(card.getByRole("note")).toHaveText(otherOriginal.original_changed)
+    await expect(publish).toBeDisabled()
     await expect(replace).toBeDisabled()
+    await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeDisabled()
     await expect(page.getByText(/исходный пакет изменился/i)).toHaveCount(1)
     const [above, below] = [await reason.boundingBox(), await card.boundingBox()]
     expect(above!.y + above!.height).toBeLessThanOrEqual(below!.y)
@@ -1429,6 +1430,12 @@ for (const width of [1440, 390]) {
     await expect(publish).toBeHidden()
     await expect(replace).toBeHidden()
   })
+}
+
+/** Why nothing can be done with a copy of another original, and what the agent still can: the runtime allows that alone. */
+const otherOriginal = {
+  original_changed: "Исходный пакет изменился после создания копии, поэтому сохранить, заменить исходный или отменить изменения отсюда нельзя. Попросите агента сохранить копию под новым именем.",
+  original_missing: "Исходного пакета больше нет на прежнем месте, поэтому сохранить, заменить исходный или отменить изменения отсюда нельзя. Попросите агента сохранить копию под новым именем.",
 }
 
 const earlierBelow = /Ниже показано прежнее сравнение/
@@ -1469,26 +1476,44 @@ test("the unsaved changes of a copy stay named over a card that compared its fil
   await expect(page.getByRole("button", { name: again })).toBeEnabled()
 })
 
-for (const files of ["the same", "unavailable"])
-  test(`a changed original is named once, whatever the card finds out itself: files ${files}`, async ({ page }) => {
-    const { onRpc, revisions } = connectedCopy(() => files === "unavailable" ? { kind: files } : undefined)
-    const { card } = await setupPackageChanges(page, { newTimeline: true, review: "changes", laterSave: { loginomCopyReviewSkipped: "original_changed" }, onRpc })
+for (const reason of ["original_changed", "original_missing"] as const)
+  for (const files of ["the same", "unavailable"])
+    test(`an original that is another one is told once, and takes the actions away: ${reason}, files ${files}`, async ({ page }) => {
+      const { onRpc, revisions } = connectedCopy(() => files === "unavailable" ? { kind: files } : undefined)
+      const { card } = await setupPackageChanges(page, { newTimeline: true, review: "changes", laterSave: { loginomCopyReviewSkipped: reason }, onRpc })
 
-    await expect(card.getByRole("note")).toBeVisible()
-    await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
-    expect(revisions.length).toBeGreaterThan(1)
-    await expect(page.getByText(earlierBelow)).toHaveCount(1)
-    await expect(page.getByText(/исходный пакет изменился/i)).toHaveCount(1)
-    await expect(card.getByText(/Не удалось проверить сохранённую копию/)).toHaveCount(0)
-    await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeDisabled()
+      const offers = async () => {
+        await expect(card.getByRole("note")).toHaveText(otherOriginal[reason])
 
-    // The line stays in the conversation, and the diagram has the same button.
-    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
-    await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
-    await expect(card.getByRole("note")).toHaveText("Исходный пакет изменился после создания копии, поэтому заменить его отсюда нельзя.")
-    await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
-    await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeDisabled()
+        for (const name of ["Сохранить новой версией", "Заменить исходный…", "Отменить изменения"])
+          await expect(card.getByRole("button", { name })).toBeDisabled()
+      }
+
+      await expect.poll(() => revisions.length).toBeGreaterThan(1)
+      await offers()
+      await expect(page.getByText(earlierBelow)).toHaveCount(1)
+      await expect(page.getByText(/исходн(ый пакет изменился|ого пакета больше нет)/i)).toHaveCount(1)
+      await expect(card.getByText(/Не удалось проверить сохранённую копию/)).toHaveCount(0)
+      await expect(page.getByRole("button", { name: again })).toBeEnabled()
+
+      // The line stays in the conversation, and the diagram has the same buttons.
+      await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+      await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+      await offers()
+    })
+
+test("a version saved before the original changed can still be taken back", async ({ page }) => {
+  const state = packageChangesState()
+  state.outcome = { kind: "saved", path: "/analyst/Продажи — v2.lgp", name: "Продажи — v2.lgp", fingerprint: "a".repeat(64), recordID: "1".padStart(64, "0") }
+
+  const { card } = await setupPackageChanges(page, {
+    newTimeline: true, state, review: "changes", laterSave: { loginomCopyReviewSkipped: "original_changed" },
   })
+
+  await expect(card.getByRole("note")).toHaveText("Исходный пакет уже не тот, с которого сделана копия, поэтому заменить его отсюда нельзя.")
+  await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeDisabled()
+  await expect(card.getByRole("button", { name: "Отменить сохранение" })).toBeEnabled()
+})
 
 test("no actions of the earlier card come back while the copy is compared once more", async ({ page }) => {
   const second = Promise.withResolvers<void>()
@@ -1598,7 +1623,7 @@ for (const width of [1440, 390]) {
     await page.getByRole("button", { name: again }).click()
 
     const warning = page.getByRole("status").filter({ hasText:
-      "Среди отличий есть и правки, сделанные в исходном пакете после создания копии. Это сравнение только для просмотра: сохранить, заменить исходный или отменить изменения отсюда нельзя." })
+      "Среди отличий есть и правки, сделанные в исходном пакете после создания копии. Это сравнение только для просмотра: сохранить, заменить исходный или отменить изменения отсюда нельзя. Попросите агента сохранить копию под новым именем." })
 
     await expect(warning).toBeVisible()
     // The card before it is about files that are no longer there.

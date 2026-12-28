@@ -361,7 +361,18 @@ export function PackageChangesCard(props: {
 
   const display = createMemo(() => shownChanges(latest()))
   // A review of the saved copy starts from the original of the card: it is back.
-  const originalChanged = () => !!card().originalChanged && files()?.kind !== "changed"
+  const otherOriginal = () => files()?.kind === "changed" ? undefined : card().original
+
+  /** Every action of a draft is bound to that original. A saved version can still be taken back, but not replace it. */
+  const originalIssue = () => {
+    const original = otherOriginal()
+
+    if (!original) return
+
+    if (outcome().kind === "saved") return "changes.originalGone"
+
+    if (outcome().kind === "draft") return original === "missing" ? "changes.originalMissing" : "changes.originalChanged"
+  }
 
   const rows = createMemo(() => nodeRows(display(), ctx.t, ctx.locale.locale()))
   const counts = createMemo(() => display().summary ?? nodeCounts(rows()))
@@ -460,7 +471,7 @@ export function PackageChangesCard(props: {
     // The dialog restores focus to its opener, which must stay enabled.
     if (value.kind === "confirming") return action !== value.action
 
-    if (action === "replace" && originalChanged() && outcome().kind !== "pendingReplace") return true
+    if (originalIssue() && (outcome().kind === "draft" || action === "replace")) return true
 
     return !session() || editing() || !ready() || journal() !== "fresh" || failure() === "stale" ||
       (outcome().kind === "draft" && !!originalConnection() && checkedDraft()?.kind !== "draft") ||
@@ -834,7 +845,7 @@ export function PackageChangesCard(props: {
         </Button>
       </Show>
       <Show when={!props.actionsOnly && outcome().kind !== "discarded"}>
-        <Show when={!originalChanged() && files()?.kind !== "same" && files()}>
+        <Show when={!otherOriginal() && files()?.kind !== "same" && files()}>
           {(found) => <p role="status" class="text-text-weak">{ctx.t(
             found().kind === "changed" ? "changes.verificationStale" : "changes.reviewUnavailable",
           )}</p>}
@@ -862,11 +873,11 @@ export function PackageChangesCard(props: {
         {(issue) => <p role="alert" class="text-text-danger-base">{ctx.t(issue())}</p>}
       </Show>
       {/* D42: Save waits for the draft check; say so instead of leaving a silently disabled button. */}
-      <Show when={!editing() && outcome().kind === "draft" && !!draftOwner() && !checkedDraft()}>
+      <Show when={!editing() && outcome().kind === "draft" && !!draftOwner() && !checkedDraft() && !originalIssue()}>
         <p class="text-text-weak">{ctx.t("changes.draftChecking")}</p>
       </Show>
-      <Show when={!editing() && originalChanged() && (outcome().kind === "draft" || outcome().kind === "saved")}>
-        <p role="note" class="text-v2-state-fg-warning wrap-anywhere">{ctx.t("changes.originalChanged")}</p>
+      <Show when={!editing() && originalIssue()}>
+        {(issue) => <p role="note" class="text-v2-state-fg-warning wrap-anywhere">{ctx.t(issue())}</p>}
       </Show>
       {/* The agent changed these and could not show the result: the person decides on the copy knowing it. */}
       <Show when={!editing() && outcome().kind === "draft" && unchecked().length > 0}>

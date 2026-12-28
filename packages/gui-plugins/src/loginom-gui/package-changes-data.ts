@@ -28,15 +28,15 @@ export type PackageChanges = typeof metadata.Type.loginomPackageChanges & {
   again?: ComparedAgain
   /** What the files say now, after a later Save. The journal still knows the card by the revision above. */
   fresh?: typeof PackageReview.Type
-  /** The original is no longer the package that the copy was made from, so the copy cannot replace it from here. */
-  originalChanged?: true
+  /** What became of the original since the copy was made from it. The runtime then refuses every action of the draft. */
+  original?: "changed" | "missing"
 }
 
 /** The comparison to show: of the files as they are now, as far as the page knows them. */
 export function shownChanges({ fresh, ...changes }: PackageChanges): PackageChanges {
-  const { v, sessionID, turnID, again, originalChanged } = changes
+  const { v, sessionID, turnID, again, original } = changes
 
-  return fresh ? { ...fresh, v, sessionID, turnID, again, originalChanged } : changes
+  return fresh ? { ...fresh, v, sessionID, turnID, again, original } : changes
 }
 
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
@@ -52,7 +52,7 @@ export function latestChanges(
   wanted: (review: PackageChanges) => boolean = () => true,
 ) {
   let deferred = false
-  let originalChanged = false
+  let original: PackageChanges["original"]
 
   for (const message of messages.toReversed()) {
     for (const part of message.content.toReversed()) {
@@ -63,7 +63,7 @@ export function latestChanges(
           (review.edits.length || review.summary) && wanted(review)) {
         return {
           key: JSON.stringify([session.key, session.directory, message.id, part.id, review.revision]),
-          review: originalChanged ? { ...review, originalChanged: true as const } : review,
+          review: original ? { ...review, original } : review,
           deferred,
         }
       }
@@ -74,7 +74,9 @@ export function latestChanges(
 
       if (part.state.metadata?.loginomCopyReviewDeferred === true || skipped !== undefined) deferred = true
 
-      if (skipped === "original_changed") originalChanged = true
+      if (skipped === "original_changed") original ??= "changed"
+
+      if (skipped === "original_missing") original ??= "missing"
     }
   }
 

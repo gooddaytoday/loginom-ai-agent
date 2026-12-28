@@ -67,8 +67,8 @@ export function copyLine(
 
   const why = answer?.kind === "compared" && answer.found.kind === "skipped" ? answer.found.reason : reason
 
-  // The card tells this reason beside the button that it takes away. Other files of the copy mean that the original is back.
-  if (below && below !== "changed" && why === "original_changed") return ["notCompared", "earlierBelow"]
+  // The card tells these reasons beside the buttons that they take away. Other files of the copy mean that the original is back.
+  if (below && below !== "changed" && (why === "original_changed" || why === "original_missing")) return ["notCompared", "earlierBelow"]
 
   if (below === "changed" || below === "same") return why === "copy_unsaved" ? ["unsavedLeft"] : []
 

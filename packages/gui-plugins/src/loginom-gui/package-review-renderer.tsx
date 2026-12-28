@@ -168,7 +168,7 @@ export function setupPackageReview(
 
           if (changes.review && files?.kind === "changed")
             return { ...changes, copyPath, told, review: { ...changes.review, fresh: files.value }, deferred: false }
-          const same = files?.kind === "same" && !changes.review?.originalChanged
+          const same = files?.kind === "same" && !changes.review?.original
 
           return { ...changes, copyPath, told, deferred: changes.deferred && !same }
         },

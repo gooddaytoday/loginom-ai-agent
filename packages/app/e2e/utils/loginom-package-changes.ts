@@ -77,6 +77,7 @@ function publishedReview(scenario: Case) {
         sessionID?: string
         turnID?: string
         comparison?: JsonValue
+        edits: JsonValue[]
         schemas?: { scope: string; before: JsonValue; after: JsonValue }
         schemaPair?: { revision: string; before: JsonValue; after: JsonValue }
       }
