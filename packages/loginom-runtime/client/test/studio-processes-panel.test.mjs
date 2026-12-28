@@ -76,14 +76,14 @@ function mounted(f, tid = 'ConsoleForm') {
   return {panel, form, left, right, root, store, addRecord, flattened};
 }
 
-function showProcessErrorToast(f, message = 'Ошибка JavaScript') {
-  const toast = f.addElement(f.document.body, 'div', {tid: 'toast',
+function showProcessErrorToast(f, {tid = 'toast', contentTid = tid, label = 'Process 1', message = 'Ошибка JavaScript'} = {}) {
+  const toast = f.addElement(f.document.body, 'div', {tid,
     className: 'x-window bg-notify-msg-color-error', ext: {$className: 'Ext.window.Toast', modal: false}});
   toast.rect = {x: 700, y: 30, width: 250, height: 90};
-  f.addElement(toast, 'div', {tid: 'toast;p.h;p.t', text: 'Ошибка'});
-  const body = f.addElement(toast, 'div', {tid: 'toast;cnt;cnt', className: 'bg-notify-msg-body'});
-  f.addElement(body, 'div', {className: 'bg-notify-msg-text', text: 'Process 1'});
-  f.addElement(body, 'div', {tid: 'toast;cnt;cnt;MessagesView', text: message});
+  f.addElement(toast, 'div', {tid: contentTid + ';p.h;p.t', text: 'Ошибка'});
+  const body = f.addElement(toast, 'div', {tid: contentTid + ';cnt;cnt', className: 'bg-notify-msg-body'});
+  f.addElement(body, 'div', {className: 'bg-notify-msg-text', text: label});
+  f.addElement(body, 'div', {tid: contentTid + ';cnt;cnt;MessagesView', text: message});
   return toast;
 }
 
@@ -104,10 +104,10 @@ test('reads both locked views and keeps collapsed child data with blank progress
   assert.equal(child.rendered, false);
 });
 
-test('shows the panel with an error toast visible, then verifies pin and unpin', async () => {
+test('shows the panel with a numbered error toast visible, then verifies pin and unpin', async () => {
   const f = fixture();
   const toolbar = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnProgress'});
-  const toast = showProcessErrorToast(f);
+  const toast = showProcessErrorToast(f, {tid: 'toast-1'});
   let current;
   const setPanel = tid => {
     current?.panel.remove();
@@ -314,7 +314,7 @@ test('copies exactly the cleaned technical details only on explicit request', as
     ProgressBarCls: 'bg-progress-ptpsError', ExceptionInfo: {Message: message, ExceptionClass: 'TestError'}});
   const errorCell = group.cell(group.normal, 'ErrorDetails', 260,
     {text: message, className: 'bg-progress-grid-cell-errordetail'});
-  showProcessErrorToast(f, message);
+  showProcessErrorToast(f, {message});
   let box, details, ok;
   f.page.mouse = {click(x, y) {
     const hit = f.document.elementFromPoint(x, y);
@@ -443,7 +443,7 @@ test('scrolls only the normal half and reports the positions of both header grou
   assert.equal(leftX, 0);
 });
 
-test('history restores the same failed group while the native error toast remains visible', async () => {
+test('history restores the same failed group while a numbered error toast remains visible', async () => {
   const f = fixture();
   const tree = mounted(f);
   const group = tree.addRecord('1', {Status: 5, CanDeleteProcess: true, ProgressBarCls: 'bg-progress-ptpsError',
@@ -489,7 +489,7 @@ test('history restores the same failed group while the native error toast remain
   assert.equal(hidden.output.command.show_completed, false);
   assert.equal(hidden.output.tree.rows[0].rendered, false);
   assert.equal(hidden.output.tree.rows[0].deleted, false);
-  const toast = showProcessErrorToast(f);
+  const toast = showProcessErrorToast(f, {tid: 'toast-1'});
   const restored = await f.run('set_history', {show_completed: true});
   assert.equal(restored.status, 'SUCCEEDED', JSON.stringify(restored.error));
   assert.equal(restored.output.command.show_completed, true);
@@ -498,12 +498,15 @@ test('history restores the same failed group while the native error toast remain
   assert.equal(toast.isConnected, true);
 });
 
-test('reads and closes the selected error from its menu while the native error toast remains visible', async () => {
+test('reads and closes the selected error from its menu alongside two separate error toasts', async () => {
   const f = fixture();
   const tree = mounted(f);
   const message = 'Ошибка JavaScript';
   const group = tree.addRecord('1', {Status: 5, ErrorDetails: message});
-  const toast = showProcessErrorToast(f);
+  const toast = showProcessErrorToast(f, {tid: 'toast-1', contentTid: 'toast', message});
+  const otherToast = showProcessErrorToast(f, {label: 'Process 2', message: 'Другая ошибка'});
+  otherToast.rect = {x: 700, y: 130, width: 250, height: 90};
+  f.addElement(otherToast, 'button', {tid: 'toast;cnt;cnt;cnt;b'});
   let menu, item, box, details, ok;
   f.page.mouse = {click(x, y, options) {
     const hit = f.document.elementFromPoint(x, y);
@@ -535,12 +538,17 @@ test('reads and closes the selected error from its menu while the native error t
   const target = before.output.tree.rows[0].target;
   const result = await f.run('error', {target, via: 'menu', details: true});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(before.output.diagnostics.toasts, [
+    {title: 'Ошибка', label: 'Process 1', message, can_navigate: false},
+    {title: 'Ошибка', label: 'Process 2', message: 'Другая ошибка', can_navigate: true},
+  ]);
   assert.deepEqual(result.output.command.target, target);
   assert.equal(result.output.command.message, message);
   assert.match(result.output.command.copy_text, /TestError/);
   assert.equal(result.output.command.dialog_closed, true);
   assert.equal(box.isConnected, false);
   assert.equal(toast.isConnected, true);
+  assert.equal(otherToast.isConnected, true);
 });
 
 test('history and diagnostics keep blocking other overlays and targets covered by the error toast', async () => {
@@ -552,7 +560,7 @@ test('history and diagnostics keep blocking other overlays and targets covered b
   const remove = failed.cell(failed.normal, 'ActionDelete', 230, {className: 'bg-icon-delete'});
   const snapshot = await f.run('inspect');
   const [failedTarget, runningTarget] = snapshot.output.tree.rows.map(row => row.target);
-  const toast = showProcessErrorToast(f);
+  const toast = showProcessErrorToast(f, {tid: 'toast-1'});
   let gestures = 0;
   f.page.mouse = {click() { gestures++; }};
   f.page.keyboard = {press() { gestures++; }};

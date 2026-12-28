@@ -23,12 +23,22 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   const tid = panel?.getAttribute('data-tid') ?? null;
   const menu = one(exact('mnContextMenu'));
   const toggle = () => one(exact('MF;cntMain;tlbMainToolbar;btnProgress'));
-  const isErrorToast = el => {
-    if (!el.matches('[data-tid="toast"].bg-notify-msg-color-error')
-      || el.matches('.x-message-box,.bg-dialog,[aria-modal="true"],[role="alertdialog"]')) return false;
+  const toastComponent = el => {
+    if (!/^toast(?:-\d+)?$/.test(el.getAttribute('data-tid') ?? '')) return null;
     const component = native(el);
-    return component?.$className === 'Ext.window.Toast' && component.modal === false
-      && text(inside(el, 'toast;p.h;p.t')) === 'Ошибка';
+    return component?.$className === 'Ext.window.Toast' ? component : null;
+  };
+  const toastPart = (el, suffix) => {
+    const rootTid = el.getAttribute('data-tid');
+    const parts = exact(rootTid + ';' + suffix, el);
+    // Studio can keep the unnumbered prefix inside a numbered toast.
+    if (rootTid !== 'toast') parts.push(...exact('toast;' + suffix, el));
+    return one(parts, 'toast;' + suffix);
+  };
+  const isErrorToast = el => {
+    if (!el.matches('.bg-notify-msg-color-error')
+      || el.matches('.x-message-box,.bg-dialog,[aria-modal="true"],[role="alertdialog"]')) return false;
+    return toastComponent(el)?.modal === false && text(toastPart(el, 'p.h;p.t')) === 'Ошибка';
   };
   const dialogs = classifyOverlays({prep}).dialogs;
   const companions = dialogs.filter(el => /(?:^|;)(?:PublishedPackagesAddForm|WizrdMCF)$/.test(el.getAttribute('data-tid') ?? ''));
@@ -93,7 +103,8 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
       branch_loading: allRows.some(({row}) => row.loading || (!row.leaf && row.loaded !== true)),
       rows: allRows.slice(offset, offset + pageSize).map(entry => entry.row)}};
   };
-  const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main, terminal, closedBranch, isErrorToast};
+  const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main,
+    terminal, closedBranch, toastComponent, toastPart, isErrorToast};
   if (step === 'scroll') {
     need(tree && !classifyOverlays({prep}).hasBlockingOverlay && Number.isFinite(tree.scroll.right_x)
       && Number.isFinite(tree.scroll.left_x) && Number.isFinite(tree.scroll.right_max_x)

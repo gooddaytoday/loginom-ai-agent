@@ -1,13 +1,14 @@
 export function processesDiagnostics(ui, task, scope, step, data) {
   const {need, one, all, exact, inside, native, text, hitPoint, classifyOverlays, isInfoToast} = ui;
-  const {tree, entry, same, menu, allRows, clean, prep, main, isErrorToast} = scope;
+  const {tree, entry, same, menu, allRows, clean, prep, main, toastComponent, toastPart, isErrorToast} = scope;
   const {action, target, via} = task.parameters;
-  const toast = all('[data-tid="toast"]').filter(el => native(el)?.$className === 'Ext.window.Toast');
-  const toasts = toast.slice(0, 4).map(el => ({
-    title: clean(text(inside(el, 'toast;p.h;p.t')), 80),
+  const toastWindows = all('.x-window[data-tid],[data-tid="toast"]').filter(toastComponent);
+  const toastMessage = el => toastPart(el, 'cnt;cnt;MessagesView') ?? toastPart(el, 'cnt;cnt;cmp');
+  const toasts = toastWindows.slice(0, 4).map(el => ({
+    title: clean(text(toastPart(el, 'p.h;p.t')), 80),
     label: clean(text(one(all('.bg-notify-msg-text', el))), 160),
-    message: clean(text(inside(el, 'toast;cnt;cnt;MessagesView') ?? inside(el, 'toast;cnt;cnt;cmp')), 400),
-    can_navigate: Boolean(inside(el, 'toast;cnt;cnt;cnt;b')),
+    message: clean(text(toastMessage(el)), 400),
+    can_navigate: Boolean(toastPart(el, 'cnt;cnt;cnt;b')),
   }));
   const detail = (el, tid) => inside(el, tid);
   const overlay = classifyOverlays({prep});
@@ -47,9 +48,9 @@ export function processesDiagnostics(ui, task, scope, step, data) {
       return {outcome: 'node_selected', target, node_id: clean(matches[0].FGuid, 160),
         tab_tid: clean(tab.getAttribute('data-tid'), 160)};
     }
-    const unavailable = toast.some(el => isInfoToast(el) && !saved.toasts.includes(el)
-      && text(inside(el, 'toast;p.h;p.t')) === 'Информация'
-      && text(inside(el, 'toast;cnt;cnt;MessagesView') ?? inside(el, 'toast;cnt;cnt;cmp') ?? inside(el, 'toast;cnt'))
+    const unavailable = toastWindows.some(el => isInfoToast(el) && !saved.toasts.includes(el)
+      && text(toastPart(el, 'p.h;p.t')) === 'Информация'
+      && text(toastMessage(el) ?? toastPart(el, 'cnt'))
         === 'Указанный узел не найден. Переход невозможен.');
     if (unavailable && card === saved.card && JSON.stringify(selection?.map(cell => cell.id) ?? []) === saved.selection) {
       return {outcome: 'node_unavailable', target};
@@ -116,7 +117,7 @@ export function processesDiagnostics(ui, task, scope, step, data) {
           'Process navigation target changed');
       } else {
         prep.processesPanelNavigation = {operation: task.operationId, modelNode, record: entry.record,
-          card, toasts: toast, selection: JSON.stringify(selection?.map(cell => cell.id) ?? [])};
+        card, toasts: toastWindows, selection: JSON.stringify(selection?.map(cell => cell.id) ?? [])};
       }
     }
     return {target: entry.row.target, grids: tree.grids.map(grid => grid.id), point: hitPoint(control)};
