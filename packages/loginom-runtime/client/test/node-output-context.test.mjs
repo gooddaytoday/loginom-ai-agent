@@ -46,6 +46,27 @@ test('a redrawn variable output is found by the one drawing that keeps its label
   assert.deepEqual((r.variable_ports??[]).map(p=>[p.index,p.tid,p.active]),drawings===1?[[0,label,true]]:[]);
  }
 });
+// Hunt run 09a, 27.12.2026: after a press at the right edge the data output of the source was drawn anew without its name, and the
+// next step was told that output 0 is not confirmed. The named drawing stands at the same place beside the body of the node.
+test('a redrawn data output is found by the named drawing at its place beside the node',async()=>{
+ for(const place of ['its own','another port','two drawings']){
+  const f=fixture(),bare={getAttribute:()=>null,getBoundingClientRect:()=>({x:0,y:0,width:0,height:0})},at=(box,shift=0)=>({x:box.x-40,y:box.y-25+shift,width:box.width,height:box.height});
+  const body={x:100,y:100,width:100,height:60},box={x:220,y:110,width:6,height:9},named=f.port;named.getBoundingClientRect=()=>box;
+  const drawn=[named,...(place==='two drawings'?[{getAttribute:k=>k==='data-tid'?f.base.tid+';Output_Data-8':null,getBoundingClientRect:()=>box}]:[])];
+  f.states.set(f.node.FCell,{shape:{node:{getAttribute:()=>f.base.tid,getBoundingClientRect:()=>body}},...at(body)});
+  f.states.set(f.nativePort.FCell,{shape:{node:bare},...at(box,place==='another port'?22:0)});
+  Object.assign(f.d.FmxGraph.container,{contains:e=>e===bare||drawn.includes(e),querySelectorAll:()=>drawn});
+  const r=await readOutputContext(f.page,f.binding,f.readNode);
+  assert.equal(r.verified,true,JSON.stringify(r));
+  assert.deepEqual(r.ports.map(p=>[p.index,p.tid,p.port_guid,p.active]),place==='its own'?[[0,f.base.tid+';Output_Data-7',portGuid,true]]:[],place);
+ }
+});
+test('graph outputs name the port that is selected in the scheme',async()=>{
+ for(const [selected,expected] of [['port',portGuid],['node',null],['nothing',null]]){
+  const f=fixture();f.d.FmxGraph.getSelectionCells=()=>selected==='port'?[f.nativePort.FCell]:selected==='node'?[f.node.FCell]:[];
+  assert.equal((await readOutputContext(f.page,f.binding,f.readNode)).selected_port_guid,expected);
+ }
+});
 test('view descriptors bind the active table to a native port panel, not its title',async()=>{
  const f=fixture('views'),r=await readOutputContext(f.page,f.binding,f.readNode);assert.equal(r.verified,true);
  assert.deepEqual(r.tables.map(t=>[t.port_guid,t.view_guid,t.active]),[[portGuid,viewGuid,true]]);

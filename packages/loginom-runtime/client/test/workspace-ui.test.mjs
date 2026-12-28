@@ -2522,6 +2522,42 @@ test('wizard step clicks once and verifies only the requested stage in the same 
   }
 });
 
+// Hunt run 09a, 27.12.2026: after the last long measure Loginom showed its whole text in a hint, and the hint lay over the middle
+// of «Далее». The observation proved another point of the button, so the button counted as free, and the step kept trying the middle.
+for(const covered of ['middle','late','whole'])test('a wizard step presses its button at the observed visible point under a hint: '+covered,async()=>{
+  const page=new Page(),c=wizardStepFixture(page);Object.assign(page.context,{innerWidth:1000,innerHeight:800});
+  c.button.box={x:600,y:300,width:120,height:140};
+  const hint=page.add('div',null,'Методы агрегации для Средняя цена товара по всем складам за месяц:Сумма',{x:300,y:covered==='whole'?300:350,width:420,height:covered==='whole'?140:30});
+  const snapshot=await page.observe(),button=snapshot.ui.elements.find(e=>e.wizard_step);
+  if(covered==='whole')assert.equal(button.interaction.state,'point_not_observed');
+  else assert.deepEqual(clone(button.interaction),{state:'point_observed',point:{x:660,y:335}});
+  if(covered==='late')page.beforeHandleGeometry=element=>{if(element===c.button)Object.assign(hint.box,{y:300,height:140});};
+  page.waitForTimeout=async ms=>{page.clock.advance(ms);};
+  const click=page.mouse.click;page.mouse.click=async(...args)=>{await click(...args);c.advance();};
+  const result=covered==='whole'?null:await page.act({verb:'wizard_step',ref:button.ref,expected_stage:'input_mapping'},snapshot);
+  if(covered==='middle'){
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.deepEqual(page.clickedPoints,[{x:660,y:335,clickCount:1}]);
+  }else{
+    if(result){assert.equal(result.status,'NOT_APPLIED');assert.equal(result.error.code,'UI_REFERENCE_OBSCURED');assert.equal(result.effect_possible,false);}
+    assert.deepEqual(page.clickedPoints,[]);
+  }
+});
+
+test('beside its middle a control is pressed only on itself, never on another control inside it',async()=>{
+  for(const inner of ['icon','own text']) {
+    const page=new Page(),c=wizardStepFixture(page);Object.assign(page.context,{innerWidth:1000,innerHeight:800});
+    const row=page.add('div',c.base+';btnRow','Выручка',{x:300,y:300,width:200,height:40},c.form);
+    page.add(inner==='icon'?'img':'span',null,'',{x:330,y:300,width:40,height:40},row);
+    page.add('div',null,'',{x:371,y:300,width:200,height:40});
+    const snapshot=await page.observe(),element=snapshot.ui.elements.find(e=>e.tid===row.attrs['data-tid']);
+    assert.deepEqual(clone(element.interaction),{state:'point_observed',point:{x:350,y:320}});
+    const result=await page.act({verb:'click',ref:element.ref},snapshot);
+    assert.equal(result.status,inner==='icon'?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result.error));
+    assert.deepEqual(page.clickedPoints,inner==='icon'?[]:[{x:350,y:320,clickCount:1}]);
+  }
+});
+
 test('supported transforms accept only owned conditional destinations after one click',async()=>{
  for(const marker of [';CalcDataWizard;btnAddExpr',';GroupDataWizard;grdUsedFields;tbl',';SortingWizard;SortingColumnCollection;grdSorting;tbl',';ReplaceColumnsWizard;grdDataList;tbl',';ReformColumnsWizard;grdTargetColumns;tbl'])for(const destination of ['done','output_mapping','input_mapping']) {
   const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+marker;
@@ -6729,6 +6765,29 @@ test('a graph caption with a credential word hides nothing of its exact native n
   for(const part of [';Label;Label',';Input_Data-0'])
    assert.equal(result.output.ui.elements.some(e=>e.tid===tid+part),visible,caption+':'+fault+part);
   assert.deepEqual(page.events,[]);
+ }
+});
+
+// Hunt run 09a, 27.12.2026: a press on the output of a node at the right edge made Loginom draw the diagram anew, and the name of
+// the port stayed with another drawing. The step waited 15 s for the port to accept a press, the next one refused the source.
+for(const place of ['its own','the next port','two drawings','the drawing of another port'])test('a port redrawn without its name keeps its gestures by its place beside the node: '+place,async()=>{
+ const f=scriptGraphFixture('Sum','bg-vendor-icon-calcdata'),{page}=f,at=(box,shift=0)=>({x:box.x-40,y:box.y-25+shift,width:box.width,height:box.height});
+ const blank=page.add('g',null,'',{x:0,y:0,width:15,height:20},f.body.parentElement);
+ f.states.set(f.node.FCell,{shape:{node:f.body},...at(f.body.box)});
+ f.states.set(f.port.FCell,{shape:{node:blank},...at(f.output.box,place==='the next port'?22:0)});
+ if(place==='two drawings')page.add('g',f.tid+';Output_Data-1','',f.output.box,f.body.parentElement);
+ // The fixture adds a native port for every drawing with a port name: only the first one is a port of the node.
+ f.node.FPorts[1].FCollection.splice(1);
+ if(place==='the drawing of another port'){
+  const own=f.port,hidden={parent:f.node,FCell:{parent:f.node.FCell},data:{},FType:1,FSubType:1,FGuid:'port-hidden'};
+  f.node.FPorts[1].FCollection.push(hidden);f.states.set(hidden.FCell,f.states.get(own.FCell));f.states.set(own.FCell,{shape:{node:f.output},...at(f.output.box)});
+ }
+ const s=await page.observe(),port=s.ui.elements.find(e=>e.tid===f.tid+';Output_Data-0');
+ if(['its own','the drawing of another port'].includes(place)){
+  assert.equal(port.signature.native_graph.status,'non_script');
+  assert.ok(['click','press'].every(verb=>port.allowed_actions.includes(verb)),JSON.stringify(port));
+ }else{
+  assert.equal(port.signature.native_graph.status,'unconfirmed');assert.deepEqual(clone(port.allowed_actions),[]);
  }
 });
 

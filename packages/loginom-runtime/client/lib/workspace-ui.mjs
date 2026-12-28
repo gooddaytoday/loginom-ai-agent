@@ -1051,7 +1051,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const ports=collections.flat();
           const boundaryRole=value(diagram,'FIsSubmodel')===true&&(value(diagram,'GenericInputNode')===node?'input':value(diagram,'GenericOutputNode')===node?'output':null);
           if(boundaryRole&&icon==='bg-vendor-icon-nullvendor'&&data&&ports.every(p=>value(p,'parent')===node&&value(value(p,'FCell'),'parent')===cell&&value(p,'FType')===(boundaryRole==='input'?1:0)))nativeBoundaryRoles.set(guid,boundaryRole);
-          const portCells=new Map(),portGuids=new Map();
+          let portDrawings;const portCells=new Map(),portGuids=new Map();
           for(const p of ports){charge();const c=value(p,'FCell'),g=value(p,'FGuid');portCells.set(c,(portCells.get(c)??0)+1);portGuids.set(g,(portGuids.get(g)??0)+1);}
           for(const port of ports){
             charge();const portCell=value(port,'FCell'),portGuid=value(port,'FGuid'),type=value(port,'FType'),subtype=value(port,'FSubType');
@@ -1061,7 +1061,21 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
             if(value(port,'parent')!==node||!portCell||typeof portCell!=='object'||value(portCell,'parent')!==cell
               ||portCells.get(portCell)!==1||typeof portGuid!=='string'||!portGuid||portGuid.length>128||portGuids.get(portGuid)!==1
               ||![0,1].includes(type)||!Number.isInteger(subtype)||subtype<1||subtype>9)continue;
-            const element=value(value(getState.call(view,portCell),'shape'),'node'),portTid=getTid(element);
+            const drawn=getState.call(view,portCell);
+            let element=value(value(drawn,'shape'),'node');
+            if(element&&!getTid(element)){
+              // Loginom draws a port anew and leaves its name with another drawing. That one stands where the port does beside the
+              // body of its node: the same distance on the page and in the diagram, give or take the rounding.
+              const body=boxOf(shape),centre=(b,at,size)=>value(b,at)+value(b,size)/2;
+              if(!portDrawings){
+                const taken=new Set(ports.map(p=>value(value(getState.call(view,value(p,'FCell')),'shape'),'node')));
+                portDrawings=nativeGraphElements.filter(e=>{charge();return /;(?:Input|Output)_[^;]+$/.test(getTid(e))&&getTid(e).startsWith(tid+';')&&unique(e)&&visible(e)&&!taken.has(e);});
+              }
+              const named=portDrawings.filter(e=>getTid(e).startsWith(tid+';'+(type===0?'Input_':'Output_'))
+                &&[['x','width'],['y','height']].every(([at,size])=>Math.abs(centre(boxOf(e),at,size)-centre(body,at,size)-centre(drawn,at,size)+centre(rendered,at,size))<=2));
+              element=named.length===1?named[0]:null;
+            }
+            const portTid=getTid(element);
             if(!portTid?.startsWith(tid+';'+(type===0?'Input_':'Output_')))continue;
             const portData=value(port,'data');retain(element,[...identity,port,portCell,...(portData&&typeof portData==='object'?[portData]:[])],icon);
             const suffix=portTid.slice(tid.length+1),variable=/^(Input|Output)_Var-(\d+)$/.exec(suffix),control=suffix==='Input_ControlVar';
@@ -4887,7 +4901,9 @@ function readRenderedInputMapping(observation) {
     const point = (formatCell || current.process_row || current.output_column || current.reform_column || current.import_definition_cell || current.storage_entry || current.viewer_card || current.wizard_open || current.wizard_field || current.kind==='port'&&current.scope==='graph' || current.graph_node?.part==='visualizers' || current.graph_node?.part==='body'&&verb==='click') && current.interaction?.state==='point_observed'
       ? current.interaction.point : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     if (!isGraphLink && viewport && (point.x < 0 || point.y < 0 || point.x >= viewport.width || point.y >= viewport.height)) fail('UI_REFERENCE_OFFSCREEN', 'Observed control is outside the viewport');
-    const hit = await handle.evaluate((element, { point, viewport, isGraphLink, formatCell }) => {
+    // A hint over the middle hides it for as long as the pointer rests, and the control still has the free point that was observed.
+    const beside = !isGraphLink && verb!=='drag' && current.interaction?.state==='point_observed' ? current.interaction.point : null;
+    const hit = await handle.evaluate((element, { point, beside, viewport, isGraphLink, formatCell }) => {
       let checked = 0;
       const ownsPoint = candidate => {
         if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y) || candidate.x < 0 || candidate.y < 0
@@ -4897,6 +4913,11 @@ function readRenderedInputMapping(observation) {
         return (target === element || element.contains(target)) && !(formatCell && target?.closest?.('img.x-grid-checkcolumn'));
       };
       if (ownsPoint(point)) return { point, source: 'box_center', candidates_checked: checked };
+      if (beside && ownsPoint(beside)) {
+        // Beside its middle a cell can hold a control of its own; a button is one control all over.
+        const inner = document.elementFromPoint(beside.x, beside.y).closest('[data-tid],a,button,input,img');
+        if (element.matches('a,button') || !inner || inner === element || !element.contains(inner)) return { point: beside, source: 'observed_point', candidates_checked: checked };
+      }
       if (!isGraphLink) return null;
       // A bent SVG link can have empty space at its rectangle center. Sample
       // only its actual geometry, transformed into the current viewport. These
@@ -4918,7 +4939,7 @@ function readRenderedInputMapping(observation) {
         } catch { /* Detached or malformed SVG geometry is never a click target. */ }
       }
       return null;
-    }, { point, viewport, isGraphLink, formatCell });
+    }, { point, beside, viewport, isGraphLink, formatCell });
     if (!hit) {
       if(!effectPossible&&task.snapshot?.wizard?.status==='observed') {
         const waits=trace.filter(e=>e.event==='ui_mask_wait_started').length;

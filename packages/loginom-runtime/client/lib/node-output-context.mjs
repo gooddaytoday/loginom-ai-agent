@@ -123,6 +123,17 @@ export async function readOutputContext(page,binding,readNode=readPreparedNodeCo
             const label=context.tid+';Output_Var-'+(Number.isInteger(p.FPortIndex)?p.FPortIndex:list.FCollection.filter(o=>o.FSubType===3).indexOf(p)),drawings=inGraph(label);
             if(drawings.length===1){el=drawings[0];tid=label;}
           }
+          // A data output has no number to look for. Its named drawing stands where the port does beside the body of the node: the same
+          // distance on the page and in the diagram, give or take the rounding.
+          if(el&&tid===null&&p.FType===1&&p.FSubType===1){
+            const state=cell=>graph.view.getState(cell),shape=cell=>state(cell)?.shape?.node,centre=(b,at,size)=>b[at]+b[size]/2;
+            const own=state(p.FCell),body=state(owner.FCell),bodyBox=body?.shape?.node?.getBoundingClientRect(),taken=owner.FPorts.flatMap(l=>l.FCollection??[]).map(o=>shape(o.FCell));
+            const named=!bodyBox?[]:[...graph.container.querySelectorAll('[data-tid]')].filter(e=>{
+              const name=e.getAttribute('data-tid'),box=e.getBoundingClientRect();
+              return name.startsWith(context.tid+';')&&/^Output_Data-\d{1,2}$/.test(name.slice(context.tid.length+1))&&!taken.includes(e)
+                &&[['x','width'],['y','height']].every(([at,size])=>Math.abs(centre(box,at,size)-centre(bodyBox,at,size)-centre(own,at,size)+centre(body,at,size))<=2);});
+            if(named.length===1){el=named[0];tid=el.getAttribute('data-tid');}
+          }
           const variable=tid?.startsWith(context.tid+';')&&/^Output_Var-(\d+)$/.exec(tid.slice(context.tid.length+1));
           if(variable){
             if(!guid(p.FGuid)||p.parent!==node[0]||p.FCell.parent!==node[0].FCell||p.FType!==1||p.FSubType!==3
@@ -169,7 +180,8 @@ export async function readOutputContext(page,binding,readNode=readPreparedNodeCo
       variablePorts.sort((a,b)=>a.native_index-b.native_index);variablePorts.forEach((p,index)=>p.index=index);
       if(new Set(variablePorts.map(p=>p.native_index)).size!==variablePorts.length||new Set(variablePorts.map(p=>p.port_guid)).size!==variablePorts.length)return fail('duplicate_variable_ports');
       const selected=d.FmxGraph.getSelectionCells();
-      return {verified:true,surface:'graph',...(variablePorts.length?{variable_ports:variablePorts}:{}),node_selected:selected.length===1 && selected[0]===node[0].FCell,
+      const selectedPort=selected.length===1?owner.FPorts.flatMap(l=>l.FCollection).find(p=>p.FCell===selected[0]):null;
+      return {verified:true,surface:'graph',selected_port_guid:selectedPort?.FGuid??null,...(variablePorts.length?{variable_ports:variablePorts}:{}),node_selected:selected.length===1 && selected[0]===node[0].FCell,
         ports:ports.map((p,index)=>({...p,index})),execution_freshness_verified:false};
     }
     if(context.surface!=='views')return fail('unsupported_surface');

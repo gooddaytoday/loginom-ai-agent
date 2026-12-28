@@ -1,6 +1,6 @@
 import {showMissingValuesMappingTable} from './missing-values-output.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
-import {selectPreparedGraphNode,showCutSource} from './node-graph-selection.mjs';
+import {selectPreparedGraphNode,selectSourcePort,showCutSource} from './node-graph-selection.mjs';
 import {readCalculatorOutputMapping} from './calculator-output-source.mjs';
 import {managedJavascriptPreviewAdmission} from './javascript-output-preview.mjs';
 import {makeJavascriptManagedSelectionReadCode,dispatchManagedJavascriptBody} from './javascript-managed-selection.mjs';
@@ -227,8 +227,7 @@ export async function preflightGroupingSource(options,ctx,config){
  if(!admission){
   const portControl=s=>s.ui.elements.filter(e=>e.tid===port.tid&&e.allowed_actions.includes('click'));
   need(portControl(s).length===1,'Upstream port is not interactable');
-  await channel.perform({condition:'select upstream output for schema preview',initialObservation:s,ready:s=>graph(s)&&portControl(s).length===1,identity:()=>({node:input.source,port_guid:port.port_guid}),resolve:s=>({verb:'click',ref:portControl(s)[0].ref})});
-  s=await channel.observe({condition:'selected upstream output preview command',ready:s=>graph(s)&&s.ui.elements.some(e=>e.tid===port.tid&&e.allowed_actions.includes('press'))});
+  s=await selectSourcePort(channel,s,port,input.source);
   preview=await openNodeSchemaPreview(options,ctx,config,channel,binding,port,s);
  }
 

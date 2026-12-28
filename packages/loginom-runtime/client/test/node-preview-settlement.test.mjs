@@ -56,7 +56,8 @@ function fixture(fault='none',{join=false}={}){
   if(code.includes('"receipt_read":true'))return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
    operation_id:operation.id,phase:'observed',effect_possible:false,cleanup_complete:true,error:null,trace:[],
    output:{state:fault==='running'?'running':'completed',receipt:receipts.get(operation.lastReceipt.id)}};
-  if(code.includes('async function readOutputContext'))return {verified:true,ports:[port],node_context:owner};
+  if(code.includes('async function readOutputContext'))return {verified:true,ports:[port],node_context:owner,
+   ...(fault.startsWith('unselected')?{selected_port_guid:clicks>=(fault==='unselected_once'?2:Infinity)?port.port_guid:null}:{})};
   if(code.includes('async function readNodePreviewSchema')){
    previewReads++;
    if(fault==='read_error')throw Error('Preview transport failed');
@@ -93,7 +94,7 @@ function fixture(fault='none',{join=false}={}){
    if(fault==='click_ambiguous')Object.assign(r,{status:'AMBIGUOUS',phase:'applying',error:{code:'UI_DEADLINE_EXCEEDED',message:'Observed UI action deadline exceeded'}});
    receipts.set(r.operation_id,structuredClone(r));return r;
   }
-  if(task.action.key==='F3'&&(fault.startsWith('away')||fault.startsWith('click_')||fault==='lost_after_click')){preview=true;receipts.set(r.operation_id,structuredClone(r));return r;}
+  if(task.action.key==='F3'&&(fault.startsWith('away')||fault.startsWith('unselected')||fault.startsWith('click_')||fault==='lost_after_click')){preview=true;receipts.set(r.operation_id,structuredClone(r));return r;}
   if(task.action.key==='F3'&&fault.startsWith('hint')&&hintFrom===Infinity)hintFrom=time;
   if(task.action.key==='F3'&&fault.startsWith('hint')&&hinted()){
    const error=fault!=='hint_at_once'&&!moved?{code:'UI_EPOCH_CHANGED',message:'The document changed since this observation'}
@@ -170,6 +171,21 @@ test('D68c production release refuses unproved Sort preview: '+fault,async()=>{
  f.beginRelease();
  const result=await runtime.recover('group',{strategy:'abandon_operation',recoveryOperationId:'release'});
  assert.notEqual(result.status,'SUCCEEDED');assert.equal(f.actions.filter(a=>a.key==='F3').length,1);
+});
+// Hunt run 09a, 27.12.2026: the press on the port moved the scheme under the pointer, nothing was selected, and F3 opened a window
+// that asks to choose a node. The check stopped there and kept the operation.
+for(const source of ['sorting','grouping'])for(const fault of ['unselected_once','unselected_always'])test('a source port is selected before its preview is opened: '+source+' '+fault,async()=>{
+ const f=fixture(fault);f.operation.deadline=60000;
+ if(source==='grouping')f.operation.parameters.parameters={group_by:[{kind:'input_field',name:'SKU'}],measures:[]};
+ const run=()=>source==='sorting'?f.preflight():preflightGroupingSource(f.options,{deadline:60000},f.config);
+ const count=verb=>f.actions.filter(a=>a.verb===verb&&a.ref==='ui-port').length;
+ if(fault==='unselected_once'){
+  assert.equal((await run()).verified,true);assert.deepEqual([count('click'),count('press')],[2,1]);
+ }else{
+  await assert.rejects(run(),error=>{assert.match(error.message,/could not be selected/);
+   assert.deepEqual(error.nodePhaseRefusal,{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true});return true;});
+  assert.deepEqual([count('click'),count('press')],[3,0]);
+ }
 });
 test('D68c late completed F3 settles read-only at 50 s within the original 60 s deadline',async()=>{
  const f=fixture('late_settle');const proof=await f.preflight();assert.equal(proof.verified,true);

@@ -2,7 +2,7 @@ import {managedJavascriptPreviewAdmission} from './javascript-output-preview.mjs
 import {makeJavascriptManagedSelectionReadCode,dispatchManagedJavascriptBody} from './javascript-managed-selection.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
 import {openNodeSchemaPreview,closeNodeSchemaPreview} from './grouping-preflight.mjs';
-import {showCutSource} from './node-graph-selection.mjs';
+import {selectSourcePort,showCutSource} from './node-graph-selection.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {resolveSortingParameters} from './sorting-parameters.mjs';
@@ -99,8 +99,7 @@ export async function preflightTabularSource(options,ctx,config,{required,resolv
    const error=Error('Upstream port is not interactable. No node or link was created; verify the source output and use a NEW operation_id.');
    error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
   }
-  await channel.perform({condition:'select upstream output for schema preview',initialObservation:s,ready:s=>graph(s)&&portControl(s).length===1,identity:()=>({node:input.source,port_guid:port.port_guid}),resolve:s=>({verb:'click',ref:portControl(s)[0].ref})});
-  s=await channel.observe({condition:'selected upstream output preview command',ready:s=>graph(s)&&s.ui.elements.some(e=>e.tid===port.tid&&e.allowed_actions.includes('press'))});
+  s=await selectSourcePort(channel,s,port,input.source);
   preview=await openNodeSchemaPreview(options,ctx,config,channel,binding,port,s);
  }
 

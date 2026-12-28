@@ -94,3 +94,20 @@ export async function selectPreparedGraphNode(channel, initialObservation, condi
   }
   return {...selection,receipt};
 }
+
+// Select the output of a source before F3. A press can move the scheme under the pointer: once a node is deleted, Loginom corrects
+// the canvas only with the next change of the selection. Then no port is selected and F3 would open a window that asks to choose a
+// node. The scheme stands still after that, so select again; a selection changes nothing else.
+export async function selectSourcePort(channel,state,port,node) {
+  const graph=s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent';
+  const controls=(s,verb)=>s.ui.elements.filter(e=>e.tid===port.tid&&e.allowed_actions.includes(verb));
+  for(let attempt=0;attempt<3;attempt++) {
+    await channel.perform({condition:'select upstream output for schema preview',initialObservation:state,ready:s=>graph(s)&&controls(s,'click').length===1,
+      identity:()=>({node,port_guid:port.port_guid}),resolve:s=>({verb:'click',ref:controls(s,'click')[0].ref})});
+    state=await channel.observe({condition:'selected upstream output preview command',readOutputs:true,
+      ready:s=>graph(s)&&s.node_outputs?.verified===true&&controls(s,'press').length>0});
+    if([undefined,port.port_guid].includes(state.node_outputs.selected_port_guid))return state;
+  }
+  const error=Error('The upstream output could not be selected in the scheme, so its fields were not read. No node or link was created; retry with a NEW operation_id.');
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+}
