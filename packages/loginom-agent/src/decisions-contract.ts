@@ -42,6 +42,10 @@ export type DataFact = { id: string; text: string }
 const longestLine = 200
 const mostShown = 3
 const mostTotals = 5
+/** The value of a total that the answer no longer has. */
+const gone = "нет"
+/** The earlier totals that a new report has to give again. */
+export const standingTotals = (totals: Totals) => totals.filter((total) => total.value !== gone)
 const decode = Schema.decodeUnknownOption(DecisionsRecord)
 
 /** The record of an accepted report, or nothing. */
@@ -77,11 +81,12 @@ export function validateDecisions(
   if (report.question && (!/^[^?]+\?$/.test(report.question.trim()) || report.question.length > longestLine))
     return `question: one question of at most ${longestLine} characters, or none.`
   const names = report.totals.map((total) => total.name)
-  if (names.length > mostTotals || new Set(names).size < names.length)
-    return `totals: the main numbers of the answer, each once, at most ${mostTotals}.`
-  const lost = earlier.filter((total) => !names.includes(total.name))
+  const fresh = names.filter((name) => !earlier.some((total) => total.name === name))
+  if (fresh.length > mostTotals || new Set(names).size < names.length)
+    return `totals: the main numbers of the answer, each once, at most ${mostTotals} new ones.`
+  const lost = standingTotals(earlier).filter((total) => !names.includes(total.name))
   if (lost.length)
-    return `totals has no ${lost.map((total) => `«${total.name}» (it was ${total.value})`).join(", ")}: give the value now under the same name, or «нет» if it is no longer counted.`
+    return `totals has no ${lost.map((total) => `«${total.name}» (it was ${total.value})`).join(", ")}: give the value now under the same name, or «${gone}» if it is no longer counted.`
   if (changedTotals(earlier, report.totals).length && !report.conclusion)
     return "conclusion is missing: a total has changed since the earlier report. Say in one phrase what that means for the person's conclusions."
 }

@@ -71,6 +71,15 @@ describe("what a report has to say", () => {
     expect(validateDecisions(report({ totals: earlier }), [], earlier)).toBeUndefined()
   })
 
+  test("a total that is no longer counted is given up once, and the earlier ones leave room for five new", () => {
+    const earlier = [
+      { name: "Потери, руб.", value: "нет" },
+      { name: "Выпущено, шт.", value: "908 530" },
+    ]
+    const fresh = ["а", "б", "в", "г", "д"].map((name) => ({ name, value: "1" }))
+    expect(validateDecisions(report({ totals: [...fresh, earlier[1]!] }), [], earlier)).toBeUndefined()
+  })
+
   test("at most five totals, each named once", () => {
     const totals = ["а", "б", "в", "г", "д", "е"].map((name) => ({ name, value: "1" }))
     expect(validateDecisions(report({ totals }), [])).toContain("totals")

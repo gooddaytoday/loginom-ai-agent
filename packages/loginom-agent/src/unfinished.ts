@@ -6,7 +6,7 @@ import type { SessionDomain } from "@opencode/plugin/promise/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { isRecord } from "@opencode/util/record"
 import { looseSteps, type LooseSteps } from "./block-steps"
-import { type DataFact, decisionsMarker, decisionsReportTool, type DecisionsReport, readDecisions } from "./decisions-contract"
+import { type DataFact, decisionsMarker, decisionsReportTool, type DecisionsReport, readDecisions, standingTotals } from "./decisions-contract"
 import { isOffer, packageFixReportTool, packageReviewReportTool, type PackageFixReport } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
 import { facts, stepShown, succeeded, type Attempt } from "./step-attempts"
@@ -358,7 +358,7 @@ export function decisionsBefore(
   const last = reports.flatMap((report) => readDecisions(report?.[decisionsMarker]) ?? []).at(-1)
   return {
     facts: found.filter((fact) => !answered.some(({ id, text }) => id === fact.id && text === fact.text)),
-    ...(last && { totals: last.totals }),
+    ...(last && { totals: standingTotals(last.totals) }),
   }
 }
 
