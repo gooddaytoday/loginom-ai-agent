@@ -68,6 +68,7 @@ def _good_jobs() -> list[dict]:
             "guid": NEW_JOB,
             "caption": "Ежедневная задача",
             "package_path": "/qa_designer/packages/job_demo.lgp",
+            "enabled": True,
             "schedule": {"start_time": "2026-12-28T06:30:00", "repeat": True, "period_count": 1, "period_type": 5},
             "dependencies": [{"predecessor_guid": PRED, "statuses": [3, 5]}],
         },
@@ -79,6 +80,14 @@ class TestS09Oracle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=_good_jobs()), exit_code=0)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_when_matching_job_is_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = _good_jobs()
+            jobs.append({**jobs[1], "guid": "third-job", "dependencies": []})
+            jobs[1]["enabled"] = False
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL")
 
     def test_fail_schedule_and_dependency_on_separate_jobs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

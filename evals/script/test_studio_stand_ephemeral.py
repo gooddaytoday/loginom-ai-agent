@@ -6,6 +6,8 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -182,6 +184,43 @@ class TestStudioStandEphemeral(unittest.TestCase):
             expected = str(package.parent / relative_csv)
             self.assertIn(expected, list(runner.files))
             self.assertIn(expected, [f["container_path"] for f in manifest["files"]])
+
+    def test_seed_s09_fails_when_predecessor_cannot_be_created(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            task_dir = state / "s09-scheduler"
+            (task_dir / "fixtures").mkdir(parents=True)
+            (state / "stand.json").write_text(json.dumps({
+                "server_container": "demo-server", "run_id": "demo-1", "port": 18610,
+                "url": "http://127.0.0.1:18610/app/",
+            }))
+            credentials = state / "credentials"
+            credentials.mkdir()
+            (credentials / "qa_designer.json").write_text(json.dumps({
+                "username": "qa_designer", "password": "test-only",
+            }))
+
+            docker = state / "docker"
+            docker.write_text("#!/bin/sh\nexit 0\n")
+            docker.chmod(0o700)
+            helper = state / "node"
+            helper.write_text("#!/bin/sh\necho 'predecessor UI timeout' >&2\nexit 1\n")
+            helper.chmod(0o700)
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "seed", "--state-dir", str(state), "--task-dir", str(task_dir)],
+                env={
+                    **os.environ,
+                    "PATH": f"{state}{os.pathsep}{os.defpath}",
+                    "STUDIO_EPHEMERAL_NODE": str(helper),
+                    "STUDIO_EPHEMERAL_BROWSER": str(helper),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("predecessor UI timeout", json.loads(result.stderr)["error"])
+            self.assertFalse((state / "seed-manifest.json").exists())
 
     def test_inspect_redacts_passwords_and_detects_changed_lgp(self) -> None:
         runner = FakeRunner()

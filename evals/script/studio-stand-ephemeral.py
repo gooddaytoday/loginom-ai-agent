@@ -1101,22 +1101,19 @@ def cmd_seed(
 
     if task_id == "s09-scheduler":
         creds = json.loads((state_dir / "credentials" / f"{user}.json").read_text(encoding="utf-8"))
-        try:
-            pred = _run_node_helper(runner, SEED_SCHEDULER_JS, {
-                "url": meta["url"],
-                "credentials": {"username": creds["username"], "password": creds["password"]},
-                "caption": "Предшественник",
-                "packagePath": f"/{user}/packages/job_demo.lgp",
-            })
-            manifest["scheduler_predecessor"] = {
-                "user_name": pred.get("user_name"),
-                "guid": pred.get("guid"),
-                "caption": pred.get("caption"),
-                "package_path": pred.get("package_path"),
-            }
-            manifest["initial_scheduler_sessions"] = int(pred.get("initial_scheduler_sessions") or 0)
-        except StandError as exc:
-            manifest["scheduler_predecessor_error"] = str(exc)[:500]
+        pred = _run_node_helper(runner, SEED_SCHEDULER_JS, {
+            "url": meta["url"],
+            "credentials": {"username": creds["username"], "password": creds["password"]},
+            "caption": "Предшественник",
+            "packagePath": f"/{user}/packages/job_demo.lgp",
+        })
+        manifest["scheduler_predecessor"] = {
+            "user_name": pred.get("user_name"),
+            "guid": pred.get("guid"),
+            "caption": pred.get("caption"),
+            "package_path": pred.get("package_path"),
+        }
+        manifest["initial_scheduler_sessions"] = int(pred.get("initial_scheduler_sessions") or 0)
 
     _write_private_json(state_dir / "seed-manifest.json", manifest)
     return {"action": "seed", "task_id": task_id, "file_count": len(expected_records), "shared_dir": use_shared}
