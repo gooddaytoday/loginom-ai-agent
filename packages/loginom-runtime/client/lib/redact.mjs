@@ -79,8 +79,9 @@ export function createTextRedactor(known = new Set()) {
         }
       }
       if (urlText) {
-        const end = quotedUrlEnd(urlText, value[part.index - 1] === "'");
-        result += redactUrl(urlText.slice(0, end));
+        const singleQuoted = value[part.index - 1] === "'";
+        const end = quotedUrlEnd(urlText, singleQuoted);
+        result += redactUrl(urlText.slice(0, end), singleQuoted && end === urlText.length);
         // Resume at the quote so trailing assignments go through the diagnostic scanner.
         diagnosticParts.lastIndex = part.index + end;
       } else {
@@ -95,9 +96,18 @@ export function createTextRedactor(known = new Set()) {
     const userinfoEnd = /^https?:\/\/[^/?#]*@/i.exec(urlText)?.[0].length ?? 0;
     const suffix = urlText.slice(userinfoEnd);
     if (singleQuoted) {
+      const lastQuote = suffix.lastIndexOf("'");
       // OData key expressions can contain quoted literals followed by commas or parentheses.
       for (const part of suffix.matchAll(/\((?:[^()'/?#]|'[^()'/?#]*')*\)|(')(?=[;,.)\]}]|$)/g)) {
-        if (part[1]) return userinfoEnd + part.index;
+        if (!part[1]) continue;
+        const afterQuote = part.index + 1;
+        if (part.index === lastQuote && /^[;,.)\]}]*$/.test(suffix.slice(afterQuote))) return userinfoEnd + part.index;
+        if (suffix[afterQuote] !== ';' && suffix[afterQuote] !== ',') continue;
+        // Check each gap between apostrophes at most once. A field beyond the
+        // next apostrophe cannot end the URL at this one.
+        const nextQuote = suffix.indexOf("'", afterQuote);
+        const tail = suffix.slice(afterQuote, nextQuote < 0 ? suffix.length : nextQuote);
+        if (diagnosticField.test(tail)) return userinfoEnd + part.index;
       }
       return urlText.length;
     }
@@ -109,7 +119,7 @@ export function createTextRedactor(known = new Set()) {
   // URLSearchParams uses form encoding, including spaces as "+" and escaped "! ' ( ) ~".
   const formEscapes = {'%20': '+', '!': '%21', "'": '%27', '(': '%28', ')': '%29', '~': '%7E'};
   const formEncode = value => encodeURIComponent(value).replace(/%20|[!'()~]/g, match => formEscapes[match]);
-  function redactUrl(urlText) {
+  function redactUrl(urlText, preserveApostrophes) {
     try {
       const url = new URL(urlText);
       for (const part of url.pathname.split('/')) {
@@ -133,7 +143,11 @@ export function createTextRedactor(known = new Set()) {
         if (fragment.split(/[^\w-]+/).some(sensitiveUrlParameter)
           || /\b(?:Bearer|Basic)(?:\s|%20)+[^\s,;&}#]+/i.test(fragment)) url.hash = marker;
       }
-      return url.href;
+      const href = url.href;
+      // Keep adjacent prose punctuation when URL parsing only encoded its apostrophe.
+      if (preserveApostrophes && href !== urlText &&
+          href === urlText.replace(/\?[^#]*/, query => query.replaceAll("'", '%27'))) return urlText;
+      return href;
     } catch { return '[URL omitted: invalid]'; }
   }
   return {text, secretField};

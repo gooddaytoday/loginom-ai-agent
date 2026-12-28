@@ -126,7 +126,7 @@ test('large queries redact in linear time and preserve every non-sensitive param
   const base = 'https://example.invalid/view?';
   text(base + 'page=1&token=FIXTURE');
   const times = [5000, 10000].map(count => {
-    const query = Array.from({length: count}, (_, index) => 'p' + index + '=value').join('&');
+    const query = Array.from({length: count - 1}, (_, index) => 'p' + index + '=value').join('&');
     const input = base + query + '&token=FIXTURE';
     const expected = base + query + '&token=%5Bredacted%5D';
     const samples = Array.from({length: 3}, () => {
@@ -140,7 +140,7 @@ test('large queries redact in linear time and preserve every non-sensitive param
     t.diagnostic(count + ' query parameters: ' + median.toFixed(2) + ' ms');
     return median;
   });
-  assert.ok(times.every(time => time < 200) && times[1] < 3 * times[0] + 10);
+  assert.ok(times.every(time => time < 50) && times[1] < 3 * times[0] + 10);
 });
 
 test('query redaction uses form encoding without a global URLSearchParams', () => {
@@ -210,6 +210,26 @@ for (const [name, input, expected] of quotedUrlDiagnostics) {
     assert.equal(createRedactor().redact({detail: input}).detail, expected);
   });
 }
+
+test('repeated apostrophes and semicolons in a quoted URL stay fast', t => {
+  const {text} = createTextRedactor();
+  const base = "'https://example.invalid/view";
+  text(base + "';".repeat(1000) + "'");
+  const times = [5000, 10000].map(count => {
+    const input = base + "';".repeat(count) + "'";
+    const samples = Array.from({length: 3}, () => {
+      const start = performance.now();
+      const cleaned = text(input);
+      const elapsed = performance.now() - start;
+      assert.equal(cleaned, input);
+      return elapsed;
+    });
+    const median = samples.sort((a, b) => a - b)[1];
+    t.diagnostic(count + ' apostrophe-semicolon pairs: ' + median.toFixed(2) + ' ms');
+    return median;
+  });
+  assert.ok(times.every(time => time < 50) && times[1] < 3 * times[0] + 10);
+});
 
 test('REST diagnostics preserve trailing credential fields for redaction', () => {
   const {text} = createTextRedactor();
