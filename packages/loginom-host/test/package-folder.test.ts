@@ -9,8 +9,12 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
-for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
-  failure === "browse"
+for (const failure of ["turns", "busy", "browse", "retire", "unsized", "none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
+  failure === "turns"
+    ? "searches of two conversations and a folder of the picker wait for each other instead of ending one another"
+    : failure === "busy"
+    ? "a search whose turn does not come in time says so, and a person can still cancel it while it waits"
+    : failure === "browse"
     ? "folders opened one after another share one sign-in, which gives way to other work"
     : failure === "retire"
     ? "a sign-in that has served folders for long enough is replaced between two of them"
@@ -21,7 +25,7 @@ for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready
     : failure === "scan-logout"
       ? "unconfirmed logout after a cancelled scan blocks another login and fails Host shutdown"
       : failure === "scan"
-      ? "picker waits for a cancelled reference scan to exit and removes its profile"
+      ? "a reference scan gives its turn to the picker and starts again after it"
       : `picker removes the profile after worker exit, preserving the ${failure} failure for that read`,
   async () => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
@@ -57,6 +61,8 @@ for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready
       import { runInNewContext } from "node:vm";
       import { readStoredPackage } from ${JSON.stringify(new URL("../../loginom-runtime/src/package-folder.mjs", import.meta.url).href)};
       const failure = ${JSON.stringify(failure)};
+      // Loginom answers a folder a moment later, so a second request arrives while the first is being read.
+      const slow = failure === "turns" ? 150 : 0;
       let started, folder, label, startMessage;
       process.on("message", async message => {
         const reply = result => process.send({ id: message.id, result });
@@ -106,13 +112,13 @@ for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready
           if (packagePath === "/fixture/Copy.lgp" || packagePath === "/common/Archive.lgp")
             return reply({ ...started, packageBytes: readFileSync(${JSON.stringify(savedFixture)}, "base64") });
           if (folder === "/user" && failure !== "ready") { startMessage = message; return }
-          return reply({ ...started, listings: [{ folder, entries: [], slow: false }], skippedFolders: [], truncated: false });
+          return setTimeout(reply, slow, { ...started, listings: [{ folder, entries: [], slow: false }], skippedFolders: [], truncated: false });
         }
         if (message.operation === "packageList") {
           appendFileSync(join(process.cwd(), "reads"), "list " + message.input + "\\n");
           if (message.input.endsWith("/denied"))
             return process.send({ id: message.id, error: "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED" });
-          return reply({ folder: message.input, slow: false, entries: [
+          return setTimeout(reply, slow, { folder: message.input, slow: false, entries: [
             { kind: "folder", name: "Archive", path: message.input + "/Archive" },
             { kind: "package", name: "Sales.lgp", path: message.input + "/Sales.lgp", sizeBytes: 4, modifiedAt: "2026-02-03T14:30:00.000Z" },
           ] });
@@ -148,7 +154,7 @@ for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready
       password: "",
     })
     await store.activate(1)
-    const host = await createLoginomHost({ root, resources, codec, environment: {}, preflightHeadless: false, folderReader: { rest: 400, life: failure === "retire" ? 700 : 5000 } })
+    const host = await createLoginomHost({ root, resources, codec, environment: {}, preflightHeadless: false, folderReader: { rest: 400, life: failure === "retire" ? 700 : 5000 }, ...(failure === "busy" && { folderTurn: 300 }) })
     try {
       await waitForKnowledge(host)
       if (failure === "unsized") {
@@ -158,6 +164,45 @@ for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready
           workflows: [{ nodes: expect.arrayContaining([expect.objectContaining({ label: "Filter" })]) }],
         })
         expect(await host.storedPackageVariables(unsized)).toBeNull()
+        return
+      }
+      // Hunt v12 (27.12.2026): two conversations looked for their packages in the same second, one ended the other twice, and
+      // its agent asked the person for the full path.
+      if (failure === "turns") {
+        const search = (folder: string, query: string) => host.readPackageFolders({ folder, generation: 1, query })
+        const found = await Promise.all([
+          search("/common/first", "отчёт"),
+          search("/common/second", "продажи"),
+          search("/common/second", "продажи"),
+          host.readPackageFolders({ folder: "/common/picker", generation: 1 }),
+          search("/common/last", "план"),
+        ])
+        expect(found.map(({ listings }) => listings.map(({ folder }) => folder))).toEqual(
+          [["/common/first"], ["/common/second"], ["/common/second"], ["/common/picker"], ["/common/last"]])
+        const events = (await readFile(trace, "utf8")).trimEnd().split("\n")
+        expect(events).toEqual([
+          "start /common/first", "close /common/first",
+          "start /common/second", "close /common/second",
+          "start /common/second", "close /common/second",
+          "start scan", "list /common/picker", "close scan",
+          "start /common/last", "close /common/last",
+        ])
+        return
+      }
+      if (failure === "busy") {
+        const running = new AbortController()
+        const first = host.readPackageFolders({ folder: "/user", generation: 1, query: "" }, running.signal).catch((error: unknown) => error)
+        const person = new AbortController()
+        const waiting = host.readPackageFolders({ folder: "/common", generation: 1, query: "" }, person.signal).catch((error: unknown) => error)
+        person.abort(Error("stopped by the person"))
+        expect(await waiting).toMatchObject({ message: "stopped by the person" })
+        await expect(host.readPackageFolders({ folder: "/common", generation: 1, query: "" })).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_BUSY")
+        await expect(host.readPackageFolders({ folder: "/common", generation: 1 })).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_BUSY")
+        // Neither of them ended the reading that was running.
+        expect(await readFile(trace, "utf8")).toBe("start /user\n")
+        running.abort(Error("stopped by the person"))
+        await first
+        expect((await host.readPackageFolders({ folder: "/common", generation: 1, query: "" })).listings).toHaveLength(1)
         return
       }
       if (failure === "retire") {
@@ -231,8 +276,9 @@ for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready
         await Bun.write(join(root, "runtime", "package-copies", scope, chat, "package-copy.json"),
           JSON.stringify({ copy: { original: "/fixture/original.lgp", path: "/fixture/copy.lgp" } }))
       }
-      const first = scan ? host.readPackageReferences({ sessionID, generation: 1, sourcePath: "/fixture/copy.lgp" })
-        : host.readPackageFolders({ folder: "/user", generation: 1, query: "" })
+      const stop = new AbortController()
+      const first = scan ? host.readPackageReferences({ sessionID, generation: 1, sourcePath: "/fixture/copy.lgp" }, stop.signal)
+        : host.readPackageFolders({ folder: "/user", generation: 1, query: "" }, stop.signal)
       const cancelled = first.catch((error: unknown) => error)
       const admitted = scan ? "start scan\nread /fixture/original.lgp\n" : "start /user\n"
       for (let attempt = 0; attempt < 100; attempt++) {
@@ -244,7 +290,7 @@ for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready
       if (failure === "scan-logout") {
         await expect(host.readPackageFolders({ folder: "/common", generation: 1, query: "" }))
           .rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
-        expect(await cancelled).toMatchObject({ message: "LOGINOM_PACKAGE_FOLDER_CANCELLED" })
+        expect(await cancelled).toMatchObject({ message: "LOGINOM_RUNTIME_CLEANUP_FAILED" })
         await expect(host.readPackageFolders({ folder: "/common/later", generation: 1, query: "" }))
           .rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
         expect(await readFile(trace, "utf8")).toBe(admitted + "close scan\n")
@@ -255,18 +301,23 @@ for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready
         expect(await cancelled).toMatchObject({ message: "LOGINOM_RUNTIME_CLEANUP_FAILED" })
         expect(await readdir(chats)).toEqual([])
       }
-      const skipped = host.readPackageFolders({ folder: "/common/intermediate", generation: 1, query: "" })
-      const skippedCancelled = skipped.catch((error: unknown) => error)
-      expect(await host.readPackageFolders({ folder: "/common", generation: 1, query: "" })).toEqual({
+      const byPerson = Error("stopped by the person")
+      const waiter = new AbortController()
+      const skippedCancelled = host.readPackageFolders({ folder: "/common/intermediate", generation: 1, query: "" }, waiter.signal)
+        .catch((error: unknown) => error)
+      const next = host.readPackageFolders({ folder: "/common", generation: 1, query: "" })
+      waiter.abort(byPerson)
+      stop.abort(byPerson)
+      expect(await next).toEqual({
         listings: [{ folder: "/common", entries: [], slow: false }],
         skippedFolders: [],
         truncated: false,
       })
       expect(await cancelled).toMatchObject({
-        message: failure === "none" || scan ? "LOGINOM_PACKAGE_FOLDER_CANCELLED"
+        message: failure === "none" || scan ? byPerson.message
           : failure === "logout" ? "LOGINOM_LOGOUT_UNCONFIRMED" : "LOGINOM_RUNTIME_CLEANUP_FAILED",
       })
-      expect(await skippedCancelled).toMatchObject({ message: "LOGINOM_PACKAGE_FOLDER_CANCELLED" })
+      expect(await skippedCancelled).toMatchObject({ message: byPerson.message })
       expect(await readFile(trace, "utf8")).toBe(admitted + `close ${scan ? "scan" : "/user"}\nstart /common\nclose /common\n`)
       expect((await readdir(state)).filter(name => name.startsWith("login-failure-")).sort()).toEqual(diagnostics.slice(2))
       const closes = (await readdir(state)).filter(name => name.startsWith("runtime-close-"))
@@ -292,6 +343,21 @@ for (const failure of ["browse", "retire", "unsized", "none", "starting", "ready
       expect(await readdir(chats)).toEqual([])
       expect(await readdir(join(root, "runtime", "generations", "1", "chats"))).toEqual(["conversation"])
       expect(await conversation.request("inspect")).toEqual({ protocol: 1, generation: 1 })
+      if (scan) {
+        const before = await readFile(trace, "utf8")
+        const again = new AbortController()
+        const scanning = host.readPackageReferences({ sessionID, generation: 1, sourcePath: "/fixture/copy.lgp" }, again.signal)
+          .catch((error: unknown) => error)
+        const events = async () => (await readFile(trace, "utf8")).slice(before.length)
+        for (let attempt = 0; attempt < 100 && await events() !== admitted; attempt++) await Bun.sleep(20)
+        const folders = await Promise.all(["/common/one", "/common/two"].map((folder) => host.readPackageFolders({ folder, generation: 1, query: "" })))
+        expect(folders.flatMap(({ listings }) => listings.map(({ folder }) => folder))).toEqual(["/common/one", "/common/two"])
+        const gaveWay = admitted + "close scan\nstart /common/one\nclose /common/one\nstart /common/two\nclose /common/two\n"
+        for (let attempt = 0; attempt < 100 && await events() !== gaveWay + admitted; attempt++) await Bun.sleep(20)
+        expect(await events()).toBe(gaveWay + admitted)
+        again.abort(byPerson)
+        expect(await scanning).toMatchObject({ message: byPerson.message })
+      }
       if (failure === "none") {
         const input = { generation: 1, name: "Copy.lgp", content: "ZGVtbw==" }
         const read = host.readPackageFolders({ folder: "/common/before", generation: 1, query: "" })

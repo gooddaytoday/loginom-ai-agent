@@ -1027,6 +1027,7 @@ export default {
   "packages.connecting": "Выполняется подключение к Loginom. Повторите попытку позже.",
   "packages.connectionFailed": "Не удалось подключиться к Loginom. Откройте настройки подключения.",
   "packages.readCancelled": "Чтение папки отменено.",
+  "packages.readBusy": "Папки Loginom всё ещё читает другой разговор. Откройте папку ещё раз через минуту.",
   "packages.readUnavailable": "Не удалось прочитать папку Loginom. Проверьте подключение и права доступа.",
   "packages.listFailed": "Не удалось загрузить список из Loginom.",
   "packages.sessionLimit": "Сейчас заняты все сессии Loginom вашей организации.",

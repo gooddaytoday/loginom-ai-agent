@@ -65,6 +65,7 @@ const codes = new Set([
   "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE",
   "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED",
   "LOGINOM_PACKAGE_FOLDER_CANCELLED",
+  "LOGINOM_PACKAGE_FOLDER_BUSY",
   "LOGINOM_PACKAGE_NOT_FOUND",
   "LOGINOM_PACKAGE_PATH_OUTSIDE",
   "LOGINOM_PACKAGE_ACCESS_DENIED",
@@ -193,7 +194,8 @@ const scenarioReasons: Record<string, string> = {
   LOGINOM_INPUT_IDENTITY_CONFLICT: "Для этого сообщения уже принят другой набор файлов. Зарегистрируйте нужный файл заново через loginom_file_admit.",
   LOGINOM_PACKAGE_FOLDER_INVALID: "Путь к папке начинается с /user (личная папка человека, даже если в Loginom она названа его логином) или с /common (общая папка). Исправьте путь и повторите вызов.",
   LOGINOM_PACKAGE_FOLDER_UNAVAILABLE: "Папку не удалось прочитать: её нет, к ней нет доступа или сервер не ответил. Сверьте путь папки и повторите вызов один раз; если отказ тот же, скажите об этом человеку.",
-  LOGINOM_PACKAGE_FOLDER_CANCELLED: "Чтение папок прервал другой запрос к ним, например второй поиск. Повторите вызов один раз, отдельно от других.",
+  LOGINOM_PACKAGE_FOLDER_CANCELLED: "Чтение папок остановлено: его отменили, приложение закрывается или меняется подключение к Loginom. Повторите вызов, только если поиск ещё нужен.",
+  LOGINOM_PACKAGE_FOLDER_BUSY: "Папки Loginom читаются по одному запросу за раз, и всё это время их читал другой разговор или само приложение. Приложение само ждало очереди до конца отведённого времени, сразу повторять вызов незачем. Продолжите другую часть работы, а если без пакета нельзя, спросите у человека его полный путь.",
   LOGINOM_PACKAGE_NOT_FOUND:
     "По этому пути пакета нет, или у пользователя Loginom нет доступа к его папке. Сверьте путь с сообщением человека; если он точный, найдите пакет по имени через loginom_package_find. Нет и там — назовите обе причины и спросите верный.",
   LOGINOM_PACKAGE_PATH_OUTSIDE:

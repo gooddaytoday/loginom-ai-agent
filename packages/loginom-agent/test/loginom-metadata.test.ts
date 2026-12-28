@@ -205,6 +205,8 @@ test.each([
   // Loginom says "no such file" about a package in a folder this account may not see, too.
   ["LOGINOM_PACKAGE_NOT_FOUND", /пакета нет.*нет доступа/, /спросите/],
   ["LOGINOM_PACKAGE_ACCESS_DENIED", /нет доступа к этому пакету/, /попросите человека/i],
+  // The application has already waited for its turn, so the model is not told to call again.
+  ["LOGINOM_PACKAGE_FOLDER_BUSY", /читал другой разговор или само приложение.*само ждало очереди/, /повторять вызов незачем.*полный путь/],
   ["LOGINOM_PACKAGE_INSPECT_FAILED", /не смог открыть или прочитать пакет/, /повторите проверку один раз/i],
   ["LOGINOM_PACKAGE_INSPECT_TIMEOUT", /не успел/, /повторите проверку один раз/i],
   ["LOGINOM_CALL_UNCERTAIN", /могло выполниться/, /не повторяйте его/i],

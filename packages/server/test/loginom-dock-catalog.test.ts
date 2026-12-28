@@ -1154,7 +1154,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               read.push(input)
               if (folder === "/ivanov") throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
               if (folder === "/common/closed") throw Error("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
-              if (folder === "/common/busy") throw Error("LOGINOM_PACKAGE_FOLDER_CANCELLED")
+              if (folder === "/common/busy") throw Error("LOGINOM_PACKAGE_FOLDER_BUSY")
               const name = "Продажи по магазинам.lgp"
               const entry = { kind: "package", name, path: `${folder}/${name}`, modifiedAt: "2026-12-20T09:00:00.000Z", sizeBytes: 7 }
               return { listings: [{ folder, entries: [entry], slow: false }], skippedFolders: [], truncated: false }
@@ -1189,7 +1189,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(failed).toEqual([
           expect.stringMatching(/^LOGINOM_PACKAGE_FOLDER_INVALID: .*\/user/),
           expect.stringMatching(/^LOGINOM_PACKAGE_FOLDER_UNAVAILABLE: .*Папку не удалось прочитать/),
-          expect.stringMatching(/^LOGINOM_PACKAGE_FOLDER_CANCELLED: .*Повторите/),
+          expect.stringMatching(/^LOGINOM_PACKAGE_FOLDER_BUSY: .*само ждало очереди/),
           expect.stringMatching(/^LOGINOM_CONFIG_REQUIRED: .*loginom_connection_required/),
         ])
         expect(read).toHaveLength(4)

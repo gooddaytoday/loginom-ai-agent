@@ -33,6 +33,7 @@ function readError(cause: unknown, pinned: boolean, text: Record<keyof typeof ru
   if (isCode(cause, "LOGINOM_LOGOUT_UNCONFIRMED") || isCode(cause, "LOGINOM_RUNTIME_CLEANUP_FAILED"))
     return ["unavailable", text.cleanupFailed] as const
   if (isCode(cause, "LOGINOM_PACKAGE_FOLDER_CANCELLED")) return ["cancelled", text.cancelled] as const
+  if (isCode(cause, "LOGINOM_PACKAGE_FOLDER_BUSY")) return ["busy", text.busy] as const
   return ["unavailable", text.unavailable] as const
 }
 

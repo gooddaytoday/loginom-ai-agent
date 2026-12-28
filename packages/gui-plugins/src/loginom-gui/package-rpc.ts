@@ -17,6 +17,7 @@ const readErrorKeys = {
   connecting: "packages.connecting",
   connection_failed: "packages.connectionFailed",
   cancelled: "packages.readCancelled",
+  busy: "packages.readBusy",
   connection_changed: "changed",
   unavailable: "packages.readUnavailable",
 } satisfies Record<Rpc.ErrorName<typeof Definition.methods.list>, string>

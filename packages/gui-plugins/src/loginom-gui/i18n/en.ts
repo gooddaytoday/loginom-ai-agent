@@ -1047,6 +1047,7 @@ export default {
   "packages.connecting": "Connecting to Loginom. Try again later.",
   "packages.connectionFailed": "Could not connect to Loginom. Open the connection settings.",
   "packages.readCancelled": "Reading the folder was cancelled.",
+  "packages.readBusy": "Another conversation is still reading Loginom folders. Open the folder again in a minute.",
   "packages.readUnavailable": "Could not read the Loginom folder. Check the connection and access permissions.",
   "packages.listFailed": "Could not load this list from Loginom.",
   "packages.sessionLimit": "All Loginom sessions in your organization are in use.",

@@ -9,6 +9,7 @@ const errors = {
   connecting: Schema.toStandardSchemaV1(Schema.Undefined),
   connection_failed: Schema.toStandardSchemaV1(Schema.Undefined),
   cancelled: Schema.toStandardSchemaV1(Schema.Undefined),
+  busy: Schema.toStandardSchemaV1(Schema.Undefined),
   connection_changed: Schema.toStandardSchemaV1(Schema.Undefined),
   unavailable: Schema.toStandardSchemaV1(Schema.Undefined),
 }

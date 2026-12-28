@@ -13,6 +13,7 @@ export const packageList = {
   connectionFailed: "Could not connect to Loginom. Open the connection settings.",
   cleanupFailed: "Could not finish reading the Loginom folder. Try again.",
   cancelled: "Reading the folder was cancelled.",
+  busy: "Another conversation is still reading Loginom folders. Open the folder again in a minute.",
   connectionChanged: "The connection changed. Reload it before trying again.",
   unavailable: "Could not read the Loginom folder. Check the connection and access permissions.",
   searchExpired: "The search ended or the connection changed. Start a new search.",

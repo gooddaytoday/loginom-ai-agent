@@ -136,6 +136,8 @@ export function hostFailureTitle(copy: Copy, error?: string) {
     case "LOGINOM_PACKAGE_NOT_FOUND":
     case "LOGINOM_PACKAGE_ACCESS_DENIED":
       return copy.t("failure.host.package")
+    case "LOGINOM_PACKAGE_FOLDER_BUSY":
+      return copy.t("failure.host.busy")
     case "LOGINOM_PACKAGE_INSPECT_FAILED":
     case "LOGINOM_PACKAGE_INSPECT_TIMEOUT":
       return copy.t("failure.host.inspect")

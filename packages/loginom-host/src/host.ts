@@ -44,6 +44,10 @@ import type { WindowIdentity } from "./window-identity"
 
 // The Runtime cannot confirm its log out later than 120 s after its start, and an open session holds a Loginom seat.
 const folderReaderTimes = { rest: 20_000, life: 90_000 }
+// A folder request may take three minutes on its way to the Host. Its browser needs its share to sign out, and the
+// reading itself at least half a minute, so the turn has to come within the rest of the time.
+const folderReadTime = 180_000 - shortLoginShutdownTimeout - 5_000
+const folderTurnTime = folderReadTime - 30_000
 
 const PreparedCopy = Schema.Struct({
   original: PackagePath,
@@ -287,6 +291,8 @@ export async function createLoginomHost(options: {
   onConnectionApplication?: Loginom.ConnectionApplicationListener
   // How long the package list keeps its signed-in browser after the last folder, and at most.
   folderReader?: { rest: number; life: number }
+  // How long a request to read folders waits for its turn.
+  folderTurn?: number
   // How often a window that has to leave is asked whether its package is safe now.
   retireInterval?: number
 }) {
@@ -542,8 +548,13 @@ export async function createLoginomHost(options: {
     const packageServer = purpose === "packageScan" || purpose === "packageBrowse"
     const packageStorage = packageFolder !== undefined || packageServer
     // The package list is only a convenience: it gives its Loginom session back before anything else asks for one.
-    if (!packageStorage && folderReader)
-      await Promise.race([closeFolderReader(), setTimeout(3000, undefined, { ref: false })])
+    if (!packageStorage && folderReader) {
+      // A folder being read takes a fraction of a second; a sign-in that has only begun gives up its place.
+      const reader = folderReader
+      retireFolderReader()
+      await Promise.race([reader.closed, setTimeout(3000, undefined, { ref: false })])
+      reader.stop()
+    }
     const startupDeadline = deadline ?? Date.now() + (packageView ? packageViewStartupTimeout : validation ? 210_000 : 120_000)
     if (signal?.aborted) throw RuntimeStartupError.cancelledBeforeSpawn(signal)
     const timeout = AbortSignal.timeout(Math.max(1, startupDeadline - Date.now()))
@@ -890,29 +901,40 @@ export async function createLoginomHost(options: {
     }
   }
   const packageState = join(root, "package-list")
-  let packageRead: AbortController | undefined
+  const folderTurn = options.folderTurn ?? folderTurnTime
   let packageTail: Promise<unknown> | undefined
   let packageScanCleanupFailed = false
   const packageOperations = new Set<AbortController>()
+  // The scan of references reads every package and can take a minute. It gives its turn to any other folder reading and
+  // starts again after it.
+  let scanning: AbortController | undefined
+  let folderReads = 0
+  const giveWay = "LOGINOM_PACKAGE_SCAN_GAVE_WAY"
+  type StorageTurn = {
+    kind: "folders" | "scan" | "package"
+    /** When the turn has to come at the latest. */
+    until?: number
+  }
 
+  // One browser at a time serves the folders and packages of Loginom outside the conversations' own windows. Requests of
+  // different conversations and of the application itself wait for their turn and never end one another.
   function enqueuePackageStorage<Result>(
-    read: boolean,
+    turn: StorageTurn,
     work: (signal: AbortSignal) => Promise<Result>,
     signal?: AbortSignal,
-    deadline?: number,
   ) {
     signal?.throwIfAborted()
-    void closeFolderReader()
+    retireFolderReader()
     const controller = new AbortController()
-    if (read) {
-      packageRead?.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
-      packageRead = controller
+    if (turn.kind === "folders") {
+      folderReads++
+      scanning?.abort(Error(giveWay))
     }
     const operation = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
     const previous = packageTail
-    const queued = previous && deadline !== undefined ? Promise.withResolvers<never>() : undefined
-    const admission = queued && deadline !== undefined ? AbortSignal.timeout(Math.max(1, deadline - Date.now())) : undefined
-    const expire = () => controller.abort(Error("LOGINOM_PACKAGE_INSPECT_TIMEOUT"))
+    const queued = previous && turn.until !== undefined ? Promise.withResolvers<never>() : undefined
+    const admission = queued && turn.until !== undefined ? AbortSignal.timeout(Math.max(1, turn.until - Date.now())) : undefined
+    const expire = () => controller.abort(Error("LOGINOM_PACKAGE_FOLDER_BUSY"))
     const cancel = () => queued?.reject(operation.reason)
     if (queued) operation.addEventListener("abort", cancel, { once: true })
     admission?.addEventListener("abort", expire, { once: true })
@@ -922,6 +944,10 @@ export async function createLoginomHost(options: {
       if (queued) operation.removeEventListener("abort", cancel)
       operation.throwIfAborted()
       if (packageScanCleanupFailed) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
+      if (turn.kind === "scan") {
+        if (folderReads) throw Error(giveWay)
+        scanning = controller
+      }
       const ready = await work(operation)
       operation.throwIfAborted()
       return ready
@@ -930,7 +956,8 @@ export async function createLoginomHost(options: {
     packageOperations.add(controller)
     const settled = pending.finally(() => {
       packageOperations.delete(controller)
-      if (packageRead === controller) packageRead = undefined
+      if (turn.kind === "folders") folderReads--
+      if (scanning === controller) scanning = undefined
       if (packageTail === pending) packageTail = undefined
     })
     // A cancelled waiter releases its caller while later requests still wait for the current runtime.
@@ -1005,6 +1032,14 @@ export async function createLoginomHost(options: {
     stop(): void
   }
   let folderReader: FolderReader | undefined
+  // The folders already being read are finished first.
+  function retireFolderReader() {
+    const reader = folderReader
+    if (!reader) return
+    folderReader = undefined
+    reader.retired = true
+    if (!reader.active) reader.stop()
+  }
   function closeFolderReader() {
     const reader = folderReader
     folderReader = undefined
@@ -1014,10 +1049,11 @@ export async function createLoginomHost(options: {
   // Signing in takes seconds and a folder a fraction of one, so one signed-in browser serves the folders a person opens
   // one after another. It keeps the package worker slot, so every other package operation closes it and waits for it.
   function openFolderReader(generation: number) {
+    const asked = Date.now()
     const runtime = Promise.withResolvers<Runtime>()
     void runtime.promise.catch(() => undefined)
     const controller = new AbortController()
-    const closed = enqueuePackageStorage(true, (signal) => {
+    const closed = enqueuePackageStorage({ kind: "folders", until: asked + folderTurn }, (signal) => {
       const life = globalThis.setTimeout(() => {
         if (folderReader === reader) folderReader = undefined
         reader.retired = true
@@ -1029,7 +1065,7 @@ export async function createLoginomHost(options: {
         signal.addEventListener("abort", () => stopped.resolve(), { once: true })
         runtime.resolve(opened)
         await Promise.race([stopped.promise, opened.exited])
-      }).finally(() => globalThis.clearTimeout(life))
+      }, asked + folderReadTime).finally(() => globalThis.clearTimeout(life))
     }, controller.signal).then(() => undefined, (error: unknown) => runtime.reject(error)).finally(() => {
       globalThis.clearTimeout(reader.rest)
       if (folderReader === reader) folderReader = undefined
@@ -1085,12 +1121,15 @@ export async function createLoginomHost(options: {
       : "path" in input
         ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path, ...options }
         : { packageFolder: "/user", packageUpload: input }
+    const asked = Date.now()
     // Inspection shares the IPC budget with queued admission, browser cleanup, and reply delivery.
-    const deadline = options?.packageInspect ? Date.now() + packageInspectTimeout - shortLoginShutdownTimeout - 5_000 : undefined
-    return enqueuePackageStorage("folder" in input, (operation) => {
+    const deadline = options?.packageInspect ? asked + packageInspectTimeout - shortLoginShutdownTimeout - 5_000
+      : "folder" in input ? asked + folderReadTime : undefined
+    const until = options?.packageInspect ? deadline : "folder" in input ? asked + folderTurn : undefined
+    return enqueuePackageStorage({ kind: "folder" in input ? "folders" : "package", until }, (operation) => {
       if (deadline !== undefined && Date.now() >= deadline) throw Error("LOGINOM_PACKAGE_INSPECT_TIMEOUT")
       return withPackageRuntime(input.generation, purpose, operation, async ({ ready }) => ready, deadline)
-    }, signal, deadline)
+    }, signal)
   }
   async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal, packageDownload?: true) {
     if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
@@ -1565,7 +1604,8 @@ export async function createLoginomHost(options: {
       if (!current) return referencesNotChecked("unavailable")
       const target = await readReferenceTarget(runtimeStateDir, input, current.connection, signal)
       if (!target) return referencesNotChecked("no_copy")
-      return enqueuePackageStorage(true, (reading) => scanPackageReferences(
+      const asked = Date.now()
+      const scan = () => enqueuePackageStorage({ kind: "scan", until: asked + folderTurn }, (reading) => scanPackageReferences(
         { ...target, homeFolder: `/${current.connection.username}` },
         (work, stop, deadline) => withPackageRuntime(input.generation, "packageScan", stop, async (runtime) => {
           const request = async (operation: "packageList" | "packageRead", path: string) => {
@@ -1592,7 +1632,16 @@ export async function createLoginomHost(options: {
           })
         }, deadline + shortLoginShutdownTimeout),
         reading,
+        Math.min(60_000, asked + folderReadTime - Date.now()),
       ), signal)
+      while (true) {
+        const result = await scan().catch((error: unknown) => {
+          if (!(error instanceof Error && error.message === giveWay)) throw error
+          signal?.throwIfAborted()
+          if (Date.now() - asked >= folderTurn) throw Error("LOGINOM_PACKAGE_FOLDER_BUSY", { cause: error })
+        })
+        if (result) return result
+      }
     },
     async readPackageFolders(input: ReadFolder, signal?: AbortSignal) {
       signal?.throwIfAborted()
