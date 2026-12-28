@@ -162,7 +162,8 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
     const { source, target, output, input } = entry.link
     // The submodel's own row tells a link that Loginom rerouted.
     const told = (end: string) => !moved?.isGone(end) && (!moved?.whole(entry.link) || !!moved.of(end))
-    const from = told(source) ? row(source, entry.sourceLabel) : undefined
+    // A source outside the scenario has no name in the comparison and is no step of its own.
+    const from = entry.sourceLabel && told(source) ? row(source, entry.sourceLabel) : undefined
     const to = told(target) ? row(target, entry.targetLabel) : undefined
     from?.links.push({
       kind: entry.kind, direction: "output", port: output, portName: entry.sourcePortName,
@@ -289,7 +290,7 @@ function linkFallback(links: LinkChange[], t: TranslateFacts) {
   const facts: FactRow[] = []
 
   const peer = (link: LinkChange) => t(link.direction === "input" ? "facts.from" : "facts.to", {
-    nodes: peerLabel(link.peer || t("facts.node"), t, link.peerPortName),
+    nodes: peerLabel(link.peer, t, link.peerPortName),
   })
 
   for (const links of inputs.values()) {

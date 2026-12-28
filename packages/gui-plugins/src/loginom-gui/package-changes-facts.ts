@@ -11,7 +11,7 @@ type Endpoint = Snapshot["links"][number]["source"]
 
 export type TranslateFacts = (key: keyof typeof en, params?: Record<string, string>) => string
 
-type Fact = { label: string; value: string; identity?: string; withPorts?: string }
+type Fact = { label: string; value: string; identity?: string; withPorts?: string; replaced?: string }
 
 type Facts = Map<string, Fact>
 
@@ -134,7 +134,9 @@ export function portLabel(direction: Direction, t: TranslateFacts, name?: string
     : t(direction === "input" ? "facts.input" : "facts.output")
 }
 
+/** The comparison names every node of the scenario, so an empty name is a source outside of it. */
 export function peerLabel(value: string, t: TranslateFacts, portName?: string) {
+  if (!value) return t("facts.outside")
   const label = uploadName(value)
 
   return portName ? t("facts.connectedPort", { name: label, port: portName }) : t("facts.quoted", { name: label })
@@ -150,10 +152,14 @@ function portFact(direction: Direction, peers: readonly Peer[], t: TranslateFact
         .join(", "),
     })
 
+  const value = ordered.length ? peersText(false) : t("facts.disconnected")
+  const withPorts = ordered.some(({ portName }) => portName) ? peersText(true) : undefined
+
   return {
     label: portLabel(direction, t, name),
-    value: ordered.length ? peersText(false) : t("facts.disconnected"),
-    withPorts: ordered.some(({ portName }) => portName) ? peersText(true) : undefined,
+    value,
+    withPorts,
+    replaced: t("facts.anotherLink", { peers: withPorts ?? value }),
     identity: JSON.stringify(ordered.map(({ node, port }) => [node, port])),
   }
 }
@@ -183,7 +189,7 @@ function snapshot(graph: Snapshot, t: TranslateFacts, locale: string) {
     const peer = {
       node: other.node_guid,
       port: other.port_guid,
-      label: endpoint?.label || t("facts.node"),
+      label: endpoint?.label ?? "",
       portName: endpoint?.ports.find(({ guid, direction: side }) => guid === other.port_guid && side !== direction)
         ?.name,
     }
@@ -235,7 +241,8 @@ export function compareFacts(before?: Facts, after?: Facts): FactRow[] {
     const renamed = left && right && left.label !== right.label
     const rerouted = left && right && left.value === right.value && left.identity !== right.identity
     const beforeValue = rerouted ? (left.withPorts ?? left.value) : left?.value
-    const afterValue = rerouted ? (right.withPorts ?? right.value) : right?.value
+    const named = rerouted ? (right.withPorts ?? right.value) : right?.value
+    const afterValue = rerouted && named === beforeValue ? (right.replaced ?? named) : named
 
     return [
       {

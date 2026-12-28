@@ -75,7 +75,9 @@ export async function reviewGraphs(packages: readonly Uint8Array[]) {
       return [guid, { ...node, guid }]
     }))
     const links = new Map(graph.links.map(({ owner, link }) => {
-      const source_node_guid = key(link.source_node_guid, owner)
+      const source = key(link.source_node_guid, owner)
+      // A service link may start outside the workflow, at a module connection or at a node of another package: no owner holds it.
+      const source_node_guid = link.service && !nodes.has(source) ? link.source_node_guid : source
       const target_node_guid = key(link.target_node_guid, owner)
       return [
         JSON.stringify([source_node_guid, link.source_port_guid, target_node_guid, link.target_port_guid]),
@@ -84,7 +86,7 @@ export async function reviewGraphs(packages: readonly Uint8Array[]) {
     }))
 
     if (nodes.size !== graph.nodes.length || links.size !== graph.links.length ||
-        [...links.values()].some((link) => !nodes.has(link.source_node_guid) || !nodes.has(link.target_node_guid)))
+        [...links.values()].some((link) => !nodes.has(link.target_node_guid) || (!link.service && !nodes.has(link.source_node_guid))))
       throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
     return { nodes, links }
   })

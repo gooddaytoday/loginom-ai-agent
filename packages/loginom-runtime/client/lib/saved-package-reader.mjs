@@ -87,6 +87,7 @@ export function readSavedWorkflow(root, depth=Infinity) {
       source_port_guid:source?.getAttribute('PortGuid')??'',
       target_node_guid:target?.getAttribute('NodeGuid')??'',
       target_port_guid:target?.getAttribute('PortGuid')??'',
+      service:item.parentNode.localName==='ServiceLinks',
     }];
   });
   return {root,nodes,links};

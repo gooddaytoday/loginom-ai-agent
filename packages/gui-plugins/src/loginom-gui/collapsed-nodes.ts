@@ -1,4 +1,8 @@
 import type { Endpoint, Graph, Node, SchemaPair, Workflow } from "./package-schema/contract"
+import { boundaryGuids } from "./package-schema/graph"
+
+// The boundary nodes and the scenario variables: Loginom gives them the same GUID in every workflow.
+const serviceGuids = [...boundaryGuids, "6620f9de-e585-39c7-88a9-35255088ebb7"]
 
 type Link = Pick<Graph["links"][number], "source" | "target">
 
@@ -71,8 +75,11 @@ function sideOf(workflows: readonly Workflow[], nodes: ReturnType<typeof nodesOf
         return JSON.stringify([shared ? `${node_guid}@${holder}` : node_guid, port_guid])
       }
 
-      // The boundary nodes and the variables of a submodel are not among its nodes.
-      return joints.has(joint) ? joint : JSON.stringify([`${node_guid}@${holder}`, port_guid])
+      if (joints.has(joint)) return joint
+      // The service nodes of a submodel are not among its nodes. Any other end is outside the scenario, so no workflow holds it.
+      const outside = node_guid && !serviceGuids.includes(node_guid)
+
+      return JSON.stringify([outside ? node_guid : `${node_guid}@${holder}`, port_guid])
     }
 
     return workflow.links.map((link) => ({ link, holder, from: point(link.source), to: point(link.target) }))
