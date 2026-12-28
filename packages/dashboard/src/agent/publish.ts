@@ -6,8 +6,8 @@ import { LookupResponse } from "../contract/snapshot.ts"
 import { Option, Schema } from "effect"
 import { parsePublication, PublicationVersion, PublicationWrite } from "../contract/publication.ts"
 import { buildSources, outputText, sourceFiles } from "../builder/build.ts"
-import { NO_SAMPLE } from "./draft.ts"
-import { readDashboardDraftId, readDashboardSnapshot, removePublishedSample, updatePublicationBase, withSnapshot, type ControlBinding } from "./folder.ts"
+import { NO_SAMPLE, revokeDashboardDraft } from "./draft.ts"
+import { isSampleMissing, readDashboardDraftId, readDashboardSnapshot, removePublishedSample, updatePublicationBase, withSnapshot, type ControlBinding } from "./folder.ts"
 import type { DashboardResources } from "./resources.ts"
 
 export { outputText } from "../builder/build.ts"
@@ -101,7 +101,24 @@ export async function finishPublish(input: Pick<Prepared, "publication" | "contr
           if (own.status === "failed") return { status: "failed" as const, version, text: "Сборка на стенде не удалась.\n" + own.error + baseWarning }
           if (own.status === "ready" && own.buildHash) {
             let cleanup = ""
-            try { removePublishedSample(input.work, input.control.snapshotId) } catch { cleanup = " Не удалось удалить локальный образец." }
+            let revokedOnDisk = false
+            try {
+              const cleaned = removePublishedSample(input.work, input.control.snapshotId)
+              revokedOnDisk = cleaned.removed || cleaned.persisted
+              if (!cleaned.removed) cleanup = " Не удалось удалить локальный образец."
+            } catch {
+              cleanup = " Не удалось удалить локальный образец."
+              revokedOnDisk = isSampleMissing(input.work)
+            } finally {
+              await revokeDashboardDraft(input.control.key, input.control.snapshotId)
+            }
+            if (!revokedOnDisk) {
+              return {
+                status: "failed" as const,
+                version,
+                text: "Dashboard опубликован на стенде, но не удалось удалить локальный образец и сохранить отметку об отзыве снимка. Удалите локальную папку черновика вручную." + baseWarning,
+              }
+            }
             return { status: "published" as const, version,
               text: "Dashboard опубликован. В Studio с автообновлением новая версия появится в открытом окне. Если окно закрыто или используется прежняя оболочка, откройте Dashboard на узле." +
                 (decoded.value.currentVersion?.name !== version.name ? " На стенде уже активна более новая версия." : "") + baseWarning + cleanup,

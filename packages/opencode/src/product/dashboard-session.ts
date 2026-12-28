@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs"
 import { dirname, join, parse, relative, resolve, sep } from "node:path"
 import { DASHBOARD_SESSION_MARKER, dashboardSessionMarker, isDashboardWorkDirectory } from "@loginom-ai-agent/product/dashboard-root"
-import { readDashboardDraftId } from "@loginom-ai-agent/dashboard/agent/folder"
+import { isDashboardSampleRevoked, readDashboardDraftId, readDashboardSnapshotId } from "@loginom-ai-agent/dashboard/agent/folder"
 import { Global } from "@opencode-ai/core/global"
 import type { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import type { TaskScope } from "@/session/task-scope"
@@ -16,7 +16,30 @@ export function isDashboardWork(directory: string) {
   return isDashboardWorkDirectory(directory, dashboardRoot())
 }
 
-export function dashboardPathError(directory: string, target: string, write = false, required = false) {
+export type SampleAccess = { snapshotId?: string; revoked: boolean }
+
+export function captureSampleAccess(directory: string): SampleAccess | undefined {
+  if (!isDashboardWork(directory)) return
+  let work: string
+  try {
+    work = realpathSync(directory)
+  } catch {
+    return { revoked: true }
+  }
+  const snapshotId = readDashboardSnapshotId(work)
+  return { snapshotId, revoked: !snapshotId || isDashboardSampleRevoked(work, snapshotId) }
+}
+
+function isSampleAccessDenied(work: string, sample?: SampleAccess) {
+  if (isDashboardSampleRevoked(work)) return true
+  if (!sample) return false
+  if (sample.revoked || !sample.snapshotId) return true
+  const current = readDashboardSnapshotId(work)
+  if (!current || current !== sample.snapshotId) return true
+  return isDashboardSampleRevoked(work, sample.snapshotId)
+}
+
+export function dashboardPathError(directory: string, target: string, write = false, required = false, sample?: SampleAccess) {
   if (!isDashboardWork(directory)) {
     if (required) throw Error("LOGINOM_SCOPE_DENIED")
     return
@@ -41,6 +64,29 @@ export function dashboardPathError(directory: string, target: string, write = fa
     return "Сессия dashboard: путь ведёт в недоступную ссылку"
   const real = join(realpathSync(existing), relative(existing, normalized))
   if (real !== allowed && !real.startsWith(allowed + sep)) return denied
+  if (!write && isDashboardSamplePath(work, real) && isSampleAccessDenied(work, sample))
+    return "Сессия dashboard: образец данных отозван после публикации"
+}
+
+function isDashboardSamplePath(work: string, real: string) {
+  const rel = relative(work, real)
+  if (!rel || rel.startsWith("..") || rel === ".") return false
+  const first = rel.split(/[\\/]/)[0] ?? ""
+  return (process.platform === "win32" || process.platform === "darwin" ? first.toLowerCase() : first) === "sample.json"
+}
+
+export function grepExcludes(directory: string, cwd: string, sample?: SampleAccess) {
+  if (!isDashboardWork(directory)) return
+  let work: string
+  let target: string
+  try {
+    work = realpathSync(directory)
+    target = realpathSync(cwd)
+  } catch {
+    return
+  }
+  if (target !== work) return
+  if (isSampleAccessDenied(work, sample)) return ["/sample.json", "/sample.json/**"]
 }
 
 export const baseProfile = (directory: string): TaskScope.Profile =>

@@ -2,12 +2,15 @@ import { createHash } from "node:crypto"
 import assert from "node:assert/strict"
 import { once } from "node:events"
 import { spawn } from "node:child_process"
+import fsSync from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { createInterface } from "node:readline"
+import { open } from "#sqlite"
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import test from "node:test"
-import { folderName, prepareDashboard, readDashboardBinding, readDashboardSnapshot, removeDashboard } from "../../src/agent/folder.ts"
+import { folderName, isDashboardSampleRevoked, prepareDashboard, readDashboardBinding, readDashboardSnapshot, removeDashboard, removePublishedSample } from "../../src/agent/folder.ts"
 import { bindingKey } from "../../src/contract/snapshot.ts"
 import { dashboardServer } from "../../src/web/server.ts"
 
@@ -536,4 +539,245 @@ test("a filesystem failure after detaching the folder leaves the binding usable 
   removeDashboard(target.directory, app.dashboards, await readDashboardBinding(target.directory, app.dashboards))
   await assert.rejects(stat(target.directory), { code: "ENOENT" })
   assert.deepEqual((await readDashboardBinding(neighbour.directory, app.dashboards)).binding, neighbourBinding)
+})
+
+test("partial removeDashboard rollback preserves revocation marker for leftover sample", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async t => {
+  const app = await fixture(t)
+  const target = await prepareDashboard(await app.create())
+  const captured = await readDashboardBinding(target.directory, app.dashboards)
+  const samplePath = join(target.directory, "sample.json")
+  const sample = await readFile(samplePath)
+  await rm(samplePath)
+  await mkdir(samplePath)
+  await writeFile(join(samplePath, "preserved"), sample)
+  removePublishedSample(target.directory, captured.snapshotId)
+  const revokedPath = join(target.directory, "../control/revoked", captured.snapshotId.toLowerCase() + ".json")
+  assert.deepEqual(JSON.parse(await readFile(revokedPath, "utf8")), { snapshotId: captured.snapshotId })
+  const blocked = "control/draft"
+  const path = join(target.directory, "..", blocked)
+  await mkdir(path)
+  await writeFile(join(path, "index.html"), "preview")
+  await chmod(path, 0o500)
+  try {
+    assert.throws(() => removeDashboard(target.directory, app.dashboards, captured), { code: "EACCES" })
+    assert.deepEqual(JSON.parse(await readFile(revokedPath, "utf8")), { snapshotId: captured.snapshotId })
+    assert.equal(readDashboardSnapshot(target.directory), undefined)
+  } finally {
+    for (const name of await readdir(app.dashboards)) {
+      if (name.startsWith(".delete-") || target.directory === join(app.dashboards, name, "work"))
+        await chmod(join(app.dashboards, name, blocked), 0o700)
+    }
+  }
+})
+
+test("deleting a revoked dashboard with unwritable control restores the detached folder", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async t => {
+  const app = await fixture(t)
+  const target = await prepareDashboard(await app.create())
+  const captured = await readDashboardBinding(target.directory, app.dashboards)
+  const samplePath = join(target.directory, "sample.json")
+  const sample = await readFile(samplePath)
+  await rm(samplePath)
+  await mkdir(samplePath)
+  await writeFile(join(samplePath, "preserved"), sample)
+  removePublishedSample(target.directory, captured.snapshotId)
+  const controlDir = join(target.directory, "../control")
+  const restore = async () => {
+    for (const name of await readdir(app.dashboards).catch(() => [])) {
+      if (name.startsWith(".delete-") || target.directory === join(app.dashboards, name, "work"))
+        await chmod(join(app.dashboards, name, "control"), 0o700).catch(() => undefined)
+    }
+  }
+  t.after(restore)
+  await chmod(controlDir, 0o500)
+  try {
+    assert.throws(() => removeDashboard(target.directory, app.dashboards, captured), { code: "EACCES" })
+    assert.ok((await stat(target.directory)).isDirectory())
+    assert.equal((await readdir(app.dashboards)).some(name => name.startsWith(".delete-")), false)
+    assert.deepEqual(await readDashboardBinding(target.directory, app.dashboards), captured)
+    assert.equal(readDashboardSnapshot(target.directory), undefined)
+  } finally {
+    await restore()
+  }
+  removeDashboard(target.directory, app.dashboards, await readDashboardBinding(target.directory, app.dashboards))
+  await assert.rejects(stat(target.directory), { code: "ENOENT" })
+})
+
+test("Bun removeDashboard failure on a live draft releases sqlite lock immediately for retry", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+  timeout: 15_000,
+}, async t => {
+  const app = await fixture(t)
+  const target = await prepareDashboard(await app.create())
+  const folderUrl = new URL("../../src/agent/folder.ts", import.meta.url).href
+  const script = `
+import assert from "node:assert/strict";
+import { chmod, mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { readDashboardBinding, removeDashboard } from ${JSON.stringify(folderUrl)};
+const work = ${JSON.stringify(target.directory)};
+const dashboards = ${JSON.stringify(app.dashboards)};
+const captured = await readDashboardBinding(work, dashboards);
+const blocked = "control/draft";
+const path = join(work, "..", blocked);
+await mkdir(path);
+await writeFile(join(path, "index.html"), "preview");
+await chmod(path, 0o500);
+const start = Date.now();
+try {
+  assert.throws(() => removeDashboard(work, dashboards, captured), { code: "EACCES" });
+  assert.deepEqual(await readDashboardBinding(work, dashboards), captured);
+  assert.ok((await stat(work)).isDirectory());
+} finally {
+  for (const name of await readdir(dashboards).catch(() => [])) {
+    if (name.startsWith(".delete-") || work === join(dashboards, name, "work"))
+      await chmod(join(dashboards, name, blocked), 0o700).catch(() => undefined);
+  }
+}
+removeDashboard(work, dashboards, await readDashboardBinding(work, dashboards));
+await assert.rejects(stat(work), { code: "ENOENT" });
+const elapsed = Date.now() - start;
+assert.ok(elapsed < 4000, "retry waited on sqlite lock: " + elapsed + "ms");
+console.log("BUN_RETRY_OK:" + elapsed);
+`
+  const child = spawn("bun", ["--eval", script], { stdio: ["ignore", "pipe", "pipe"] })
+  let stdout = ""
+  let stderr = ""
+  child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk })
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk })
+  const [code] = await once(child, "close")
+  assert.equal(code, 0, stderr + stdout)
+  assert.match(stdout.trim(), /^BUN_RETRY_OK:\d+$/)
+})
+
+test("removePublishedSample persists revocation marker without unlinking under SQLITE_BUSY", {
+  timeout: 20_000,
+}, async t => {
+  for (const blockUnlink of [false, true]) {
+    const app = await fixture(t)
+    const target = await prepareDashboard(await app.create())
+    const captured = await readDashboardBinding(target.directory, app.dashboards)
+    const samplePath = join(target.directory, "sample.json")
+    const revokedPath = join(target.directory, "../control/revoked", captured.snapshotId.toLowerCase() + ".json")
+    if (blockUnlink) {
+      const sample = await readFile(samplePath)
+      await rm(samplePath)
+      await mkdir(samplePath)
+      await writeFile(join(samplePath, "preserved"), sample)
+    }
+    const folder = dirname(target.directory)
+    const lockDb = join(dirname(folder), "." + basename(folder) + ".snapshot.sqlite")
+    const lock = open(lockDb)
+    lock.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE")
+    let cleaned
+    try {
+      cleaned = removePublishedSample(target.directory, captured.snapshotId)
+    } finally {
+      try { lock.exec("ROLLBACK") } catch {}
+      lock.close()
+    }
+    assert.deepEqual(cleaned, { removed: false, persisted: true })
+    assert.deepEqual(JSON.parse(await readFile(revokedPath, "utf8")), { snapshotId: captured.snapshotId })
+    if (blockUnlink) assert.ok((await stat(samplePath)).isDirectory())
+    else assert.ok((await stat(samplePath)).isFile())
+    assert.equal(readDashboardSnapshot(target.directory), undefined)
+
+    if (!blockUnlink) {
+      assert.deepEqual(removePublishedSample(target.directory, captured.snapshotId), { removed: true, persisted: true })
+      await assert.rejects(stat(samplePath), { code: "ENOENT" })
+      await prepareDashboard(await app.create())
+      assert.ok(readDashboardSnapshot(target.directory))
+    }
+  }
+})
+
+test("removeDashboard restores detached folder even when recreating work fails during rollback", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async t => {
+  const app = await fixture(t)
+  const target = await prepareDashboard(await app.create())
+  const captured = await readDashboardBinding(target.directory, app.dashboards)
+  const blocked = "control/draft"
+  const path = join(target.directory, "..", blocked)
+  await mkdir(path)
+  await writeFile(join(path, "index.html"), "preview")
+  const originalMkdir = fsSync.mkdirSync
+  fsSync.mkdirSync = (dir, ...rest) => {
+    if (typeof dir === "string" && basename(dir) === "work" && basename(dirname(dir)).startsWith(".delete-"))
+      throw Object.assign(Error("synthetic EACCES"), { code: "EACCES" })
+    return originalMkdir(dir, ...rest)
+  }
+  syncBuiltinESMExports()
+  const restore = async () => {
+    fsSync.mkdirSync = originalMkdir
+    syncBuiltinESMExports()
+    for (const name of await readdir(app.dashboards).catch(() => [])) {
+      if (name.startsWith(".delete-") || target.directory === join(app.dashboards, name, "work"))
+        await chmod(join(app.dashboards, name, blocked), 0o700).catch(() => undefined)
+    }
+  }
+  t.after(restore)
+  await chmod(path, 0o500)
+  try {
+    assert.throws(() => removeDashboard(target.directory, app.dashboards, captured), { code: "EACCES" })
+    assert.equal((await readdir(app.dashboards)).some(name => name.startsWith(".delete-")), false)
+    assert.ok((await stat(dirname(target.directory))).isDirectory())
+  } finally {
+    await restore()
+  }
+})
+
+test("delayed stale SQLITE_BUSY revocation write cannot overwrite a newer snapshot revocation", {
+  timeout: 20_000,
+}, async t => {
+  const app = await fixture(t)
+  const first = await prepareDashboard(await app.create())
+  const s1 = await readDashboardBinding(first.directory, app.dashboards)
+  const folder = dirname(first.directory)
+  const lockDb = join(dirname(folder), "." + basename(folder) + ".snapshot.sqlite")
+  const originalRename = fsSync.renameSync
+  let deferred
+  fsSync.renameSync = (from, to, ...rest) => {
+    if (!deferred && typeof from === "string" && from.includes("revoked") && from.endsWith(".tmp")) {
+      deferred = { from, to }
+      return
+    }
+    return originalRename(from, to, ...rest)
+  }
+  syncBuiltinESMExports()
+  t.after(() => {
+    fsSync.renameSync = originalRename
+    syncBuiltinESMExports()
+  })
+
+  const lock = open(lockDb)
+  lock.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE")
+  try {
+    removePublishedSample(first.directory, s1.snapshotId)
+  } finally {
+    try { lock.exec("ROLLBACK") } catch {}
+    lock.close()
+  }
+  assert.ok(deferred, "expected deferred S1 revocation rename")
+
+  await prepareDashboard(await app.create())
+  const s2 = await readDashboardBinding(first.directory, app.dashboards)
+  assert.notEqual(s2.snapshotId, s1.snapshotId)
+  const samplePath = join(first.directory, "sample.json")
+  const sample = await readFile(samplePath)
+  await rm(samplePath)
+  await mkdir(samplePath)
+  await writeFile(join(samplePath, "preserved"), sample)
+  assert.deepEqual(removePublishedSample(first.directory, s2.snapshotId), { removed: false, persisted: true })
+  assert.equal(readDashboardSnapshot(first.directory), undefined)
+
+  // Replay the delayed S1 marker rename after S2 has already been revoked.
+  originalRename(deferred.from, deferred.to)
+  assert.equal(readDashboardSnapshot(first.directory), undefined)
+  assert.equal(isDashboardSampleRevoked(first.directory), true)
+  assert.equal(isDashboardSampleRevoked(first.directory, s1.snapshotId), true)
+  assert.equal(isDashboardSampleRevoked(first.directory, s2.snapshotId), true)
 })

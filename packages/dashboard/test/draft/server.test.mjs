@@ -98,6 +98,34 @@ test("revoking one draft removes its page, sample, hash and build while its neig
   }
 })
 
+test("snapshot-scoped revoke preserves a newer snapshot and revokes matching or untagged entries", async t => {
+  const { server, entry } = await fixture(t)
+  const url = server.publish({ ...entry, snapshotId: "snap-1" })
+  const route = new URL(url).pathname.split("/")[1]
+  const routes = [
+    [server.pageOrigin, key => `/${key}/`],
+    [server.pageOrigin, key => `/${key}/data`],
+    [server.pageOrigin, key => `/${key}/hash`],
+    [server.appOrigin, key => `/apps/${key}/${hash}/`],
+  ]
+  server.revoke(entry.key, "snap-2")
+  for (const [origin, path] of routes) assert.equal((await send(origin, path(route))).status, 200)
+  server.revoke(entry.key, "snap-1")
+  for (const [origin, path] of routes) assert.equal((await send(origin, path(route))).status, 404)
+  assert.equal(server.publish({ ...entry, snapshotId: "snap-1" }), undefined)
+  for (const [origin, path] of routes) assert.equal((await send(origin, path(route))).status, 404)
+
+  server.revoke(entry.key, "snap-pre-revoked")
+  assert.equal(server.publish({ ...entry, snapshotId: "snap-pre-revoked" }), undefined)
+
+  const freshRoute = new URL(server.publish({ ...entry, snapshotId: "snap-3" })).pathname.split("/")[1]
+  for (const [origin, path] of routes) assert.equal((await send(origin, path(freshRoute))).status, 200)
+
+  const untaggedRoute = new URL(server.publish(entry)).pathname.split("/")[1]
+  server.revoke(entry.key, "snap-1")
+  for (const [origin, path] of routes) assert.equal((await send(origin, path(untaggedRoute))).status, 404)
+})
+
 for (const revoke of [false, true]) test(revoke
   ? "assets already read before revocation cannot be served"
   : "an active draft can be re-published while its asset is being read", async t => {

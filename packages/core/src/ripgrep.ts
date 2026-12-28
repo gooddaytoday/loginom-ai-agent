@@ -18,6 +18,7 @@ import { RipgrepBinary } from "./ripgrep/binary"
 const ERROR_BYTES = 8 * 1024
 const MAX_RECORD_BYTES = 64 * 1024
 const MAX_SUBMATCHES = 100
+const EXCLUDE_FLAG = process.platform === "win32" || process.platform === "darwin" ? "--iglob" : "--glob"
 
 const RawMatch = Schema.Struct({
   type: Schema.Literal("match"),
@@ -72,6 +73,7 @@ export interface GrepInput {
   readonly pattern: string
   readonly file?: string
   readonly include?: string
+  readonly exclude?: readonly string[]
   readonly limit: number
   readonly signal?: AbortSignal
 }
@@ -225,6 +227,7 @@ const layer = Layer.effect(
             "--no-messages",
             ...(input.include ? [`--glob=${input.include}`] : []),
             "--glob=!**/.git/**",
+            ...(input.exclude?.map((glob) => `${EXCLUDE_FLAG}=!${glob}`) ?? []),
             "--",
             input.pattern,
             input.file ?? ".",

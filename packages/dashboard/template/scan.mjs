@@ -11,9 +11,11 @@ const src = resolve("src")
 const errors = []
 const styles = []
 for (const entry of readdirSync(src, { recursive: true, withFileTypes: true })) {
+  if (!entry.isFile()) continue
   const file = join(entry.parentPath, entry.name)
-  if (entry.isFile() && entry.name.endsWith(".css")) styles.push({ file, code: readFileSync(file, "utf8") })
-  if (!entry.isFile() || !/\.tsx?$/.test(entry.name)) continue
+  const lower = entry.name.toLowerCase()
+  if (lower.endsWith(".css")) styles.push({ file, code: readFileSync(file, "utf8") })
+  if (!/\.tsx?$/.test(lower)) continue
   const code = readFileSync(file, "utf8")
   const info = ts.preProcessFile(code, true, true)
   for (const reference of info.referencedFiles) {

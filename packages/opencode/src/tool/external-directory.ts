@@ -17,13 +17,12 @@ type Options = {
   write?: boolean
 }
 
-export const assertExternalDirectoryEffect = Effect.fn("Tool.assertExternalDirectory")(function* (
+export const assertDashboardPathEffect = Effect.fn("Tool.assertDashboardPath")(function* (
   ctx: Tool.Context,
   target?: string,
-  options?: Options,
+  options?: { write?: boolean; sample?: DashboardSession.SampleAccess },
 ) {
-  if (!target) return false
-
+  if (!target) return
   const ins = yield* InstanceState.context
   if (ctx.dashboardWork && DashboardSession.draftMarker(ctx.dashboardWork.directory) !== (ctx.dashboardWork.draftId ?? true))
     throw Error("LOGINOM_SCOPE_DENIED")
@@ -32,6 +31,7 @@ export const assertExternalDirectoryEffect = Effect.fn("Tool.assertExternalDirec
     path.isAbsolute(target) ? target : `${ins.directory}${path.sep}${target}`,
     options?.write,
     ctx.dashboardWork !== undefined,
+    options?.sample,
   )
   if (denied)
     return yield* Effect.die(
@@ -39,6 +39,17 @@ export const assertExternalDirectoryEffect = Effect.fn("Tool.assertExternalDirec
         ruleset: [{ permission: "dashboard_path", pattern: denied, action: "deny" }],
       }),
     )
+})
+
+export const assertExternalDirectoryEffect = Effect.fn("Tool.assertExternalDirectory")(function* (
+  ctx: Tool.Context,
+  target?: string,
+  options?: Options,
+) {
+  if (!target) return false
+
+  const ins = yield* InstanceState.context
+  yield* assertDashboardPathEffect(ctx, target, { write: options?.write })
   if (ctx.dashboardWork || options?.bypass || DashboardSession.isDashboardWork(ins.directory)) return false
   const full = process.platform === "win32" ? FSUtil.normalizePath(target) : target
   if (containsPath(full, ins)) return false
