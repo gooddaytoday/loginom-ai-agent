@@ -321,7 +321,8 @@ test("the outcome of a finding has the agent's words for what was and what is, w
 test("the numbers go from the package as it was to the copy as it is now, over all rounds", () => {
   const total = (name: string, before: string, after: string) => ({ name, before, after, beforeBy: "first", afterBy: "last" })
 
-  const round = (id: string, numbers: Parameters<typeof numbered>[1]) => [sent(id), numbered(`${id}_told`, numbers, done)]
+  const round = (id: string, numbers: Parameters<typeof numbered>[1], item: Parameters<typeof numbered>[2] = done) =>
+    [sent(id), numbered(`${id}_told`, numbers, item)]
 
   const told = (...messages: Parameters<typeof reviewRounds>[0]) => {
     const { totals, totalsMissing } = reviewOutcome(reviewRounds([said("msg_review"), ...messages], "msg_review"))
@@ -336,8 +337,13 @@ test("the numbers go from the package as it was to the copy as it is now, over a
   const second = round("fix_2", { totals: [total("Выручка", "200", "300"), total("Скидки", "5", "6")] })
   expect(told(...first, ...second).totals).toEqual([total("Выручка", "100", "300"), total("Скидки", "5", "6")])
 
-  // Names alone, a round without a report and a record of an earlier version leave the numbers as they were.
-  expect(told(...first, ...round("fix_2", {}), sent("fix_3"), said("again")).totals).toHaveLength(2)
+  // Names alone, a change that failed and a round without a report leave the numbers as they were.
+  const named = { findingId: "tidy-scheme", status: "fixed" as const, text: "2 узла получили названия", checkedBy: "op" }
+  const failed = { findingId: "input", status: "failed" as const, text: "Loginom отказал" }
+  expect(told(...first, ...round("fix_2", {}, named), ...round("fix_3", {}, failed), sent("fix_4"), said("again")).totals).toHaveLength(2)
+
+  // A change whose report has no numbers, or was taken without the wrong ones, makes the earlier «after» old.
+  expect(told(...first, ...round("fix_2", {}))).toEqual({ totals: undefined, totalsMissing: undefined })
 
   // After a change that nobody calculated the earlier «after» is not true any more.
   const unread = { totalsMissing: "Сервис не ответил" }

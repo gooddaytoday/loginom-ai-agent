@@ -1,4 +1,5 @@
 import {
+  changedFindings,
   groupBlocksFindingId,
   isOffer,
   offerFindingIds,
@@ -547,8 +548,8 @@ export type ReviewOutcome = {
   unchecked: number
   total: number
   /**
-   * The main numbers of the result, as the package gave them and as the copy does now. The latest round that says anything
-   * of numbers counts: it names them, or it says in `totalsMissing` why nobody calculated them after its changes.
+   * The main numbers of the result, as the package gave them and as the copy does now. The latest round that changed the
+   * copy counts: it names them, or it says in `totalsMissing` why nobody calculated them, or it has neither.
    */
   totals?: PackageFixRecord["totals"]
   totalsMissing?: string
@@ -573,7 +574,11 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
 
   const all = [...items.values()]
   const findings = all.filter((entry) => !isOffer(entry.item.findingId))
-  const numbered = rounds.flatMap(({ record }) => (record?.totals || record?.totalsMissing ? [record] : []))
+
+  // A round that changed something counts without numbers too: those of an earlier one are old after it.
+  const numbered = rounds.flatMap(({ record }) =>
+    record && (record.totals || record.totalsMissing || changedFindings(record.items).length) ? [record] : [])
+
   const { totals, totalsMissing } = numbered.at(-1) ?? {}
 
   /** The first round that had this number read it before anything was changed. */

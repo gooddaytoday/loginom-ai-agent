@@ -85,6 +85,7 @@ import {
   validateFixReport,
   inspectedDefaults,
   validateReviewFindings,
+  withoutWrongDetails,
   wrongFindings,
 } from "./package-review-contract"
 import { registerPackageSchema } from "./package-schema"
@@ -130,7 +131,7 @@ export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
-  calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, stepsBeforeDecisions,
+  calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, detailsSettled, stepsBeforeDecisions,
   decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
   fixNotBegun, fixNote, fixRecords, fixStartReminder, fixStartSource, numbersRead, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
@@ -946,22 +947,28 @@ export default (
             throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${packageFixReportTool} is not available in this task` })
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
           const read = numbersRead(await storedMessages(call.sessionID), messages, plan.packagePath)
-          const wrong = validateFixReport(report, plan, (operationId) => stepShown(messages, operationId), read)
+          const settled = detailsSettled(messages)
+          const taken = settled ? withoutWrongDetails(report, read) : report
+          const wrong = validateFixReport(taken, plan, (operationId) => stepShown(messages, operationId), settled ? undefined : read)
           // Told together: after the work on what is still open one more report is enough.
           const open = wrongFindings(report, plan)
             ? undefined
             : openReport(messages, report, reviewedNodes(await ctx.session.context({ sessionID: call.sessionID })))
           if (open || wrong) throw new Tool.Error({ message: [open, wrong].filter(Boolean).join("\n") })
           return {
-            content: "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer.",
+            content:
+              "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer." +
+              (settled && validateFixReport(report, plan, () => true, read)
+                ? " What was still wrong in its words and numbers is left out, so the card does not show it."
+                : ""),
             metadata: {
               [packageFixMarker]: {
                 version: 1,
                 reviewTurnID: plan.reviewTurnID,
                 packagePath: plan.packagePath,
-                items: report.items,
-                ...(report.totals?.length && { totals: report.totals }),
-                ...(report.totalsMissing?.trim() && { totalsMissing: report.totalsMissing }),
+                items: taken.items,
+                ...(taken.totals?.length && { totals: taken.totals }),
+                ...(taken.totalsMissing?.trim() && { totalsMissing: taken.totalsMissing }),
               } satisfies PackageFixRecord,
             },
           }

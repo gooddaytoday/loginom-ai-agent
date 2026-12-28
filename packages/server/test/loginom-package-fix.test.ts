@@ -412,6 +412,35 @@ describe("the report of a fix", () => {
   )
 
   it.live(
+    "is taken without its words and numbers when they stay wrong, and never with a fix that no step showed",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const same = (checkedBy: string) => ({ ...fixed(checkedBy), after: words.before })
+        const start = [skill(), refusedName, read("base"), change("edit"), read("check")]
+        const wrong = numbered(totals("check", "base"), same("check"), failed)
+        const session = yield* app.create()
+        yield* app.prompt(session, [...start, wrong, wrong, wrong, { text: "Готово." }], plan)
+        const refused = { status: "error", error: { message: expect.stringMatching(/say the same: period[^]*not before the first change/) } }
+        const calls = yield* app.calls(session, tool)
+        expect(calls).toMatchObject([refused, refused, { status: "completed", content: [{ text: expect.stringContaining("is left out") }] }])
+        const { before: _before, after: _after, ...plain } = fixed("check")
+        // What came of each finding stays, and nothing unproved goes with it.
+        expect(calls.at(-1)).toHaveProperty("metadata.loginomPackageFix", {
+          version: 1, reviewTurnID: "msg_review", packagePath: "/user/Заказы.lgp", items: [plain, failed],
+        })
+
+        const again = yield* app.create()
+        const unproved = numbered(totals("check", "base"), same("never"), failed)
+        yield* app.prompt(again, [...start, ...Array.from({ length: 6 }, () => unproved), { text: "Готово." }], plan)
+        const left = yield* app.calls(again, tool)
+        expect(left).toHaveLength(6)
+        for (const call of left) expect(call).toMatchObject({ status: "error", error: { message: expect.stringContaining('"fixed" needs checkedBy') } })
+      }),
+    timeout,
+  )
+
+  it.live(
     "keeps the words and the numbers of the original for a further round, whose copy no longer has them",
     () =>
       Effect.gen(function* () {
@@ -633,6 +662,10 @@ describe("a fix that ends", () => {
     ["silently is reminded again while its report is refused", [refusedName, apply("a"), { text: "Готово." },
       ...[1, 2, 3].flatMap(() => [
         report({ findingId: "period", status: "unchecked", text: "Итог не прочитан", ...words }, failed), { text: "Готово." }])],
+      { applied: 1, reminders: [asked, asked, asked], reported: ["error", "error", "completed"] }],
+    // The same when only its words stay wrong: the last reminder still brings the card its result.
+    ["silently is reminded until its report is taken without the wrong words", [refusedName, apply("a"), { text: "Готово." },
+      ...[1, 2, 3].flatMap(() => [report({ ...fixed("a"), after: words.before }, failed), { text: "Готово." }])],
       { applied: 1, reminders: [asked, asked, asked], reported: ["error", "error", "completed"] }],
     ["with its report leaves open steps", [todos("in_progress", "pending"), refusedName, apply("a"), report(fixed("a"), failed),
       { text: "Готово." }, apply("never")], { applied: 1, reminders: [] }],

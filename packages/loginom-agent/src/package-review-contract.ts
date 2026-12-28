@@ -176,33 +176,57 @@ export type NumbersRead = (operationId: string) => { original: boolean; current:
 
 /**
  * Everything wrong with a report at once, so that one repair is enough. `shown` tells whether a step of this turn with that
- * operation_id succeeded, `read` where in the fix a step stands.
+ * operation_id succeeded, `read` where in the fix a step stands; without it the words and the numbers are not judged.
  */
 export function validateFixReport(
   report: PackageFixReport,
   plan: PackageReviewPlan,
   shown: (operationId: string) => boolean,
-  read: NumbersRead,
+  read?: NumbersRead,
 ): string | undefined {
   const astray = wrongFindings(report, plan)
   if (astray) return astray
+  const details = read ? wrongDetails(report, read) : []
+  const faults = [
+    ...report.items.flatMap((item) =>
+      item.status === "fixed" && (!item.checkedBy || !shown(item.checkedBy))
+        ? [`Finding ${item.findingId}: "fixed" needs checkedBy, the operation_id of a successful step of this turn that showed the result. If no step showed it, the status is "unchecked".`]
+        : [],
+    ),
+    ...(details.length ? [detailsRefusal + details.join(" ")] : []),
+  ]
+  if (faults.length) return [...faults, "Repair all of this and send the whole report again."].join(" ")
+}
+
+/** The words and the numbers begin so in a refusal. The card can do without them, and not without what came of a finding. */
+export const detailsRefusal = "The words and the numbers of the card: "
+
+function wrongDetails(report: PackageFixReport, read: NumbersRead) {
   const untold = untoldChanges(report.items)
   const uncounted = wrongTotals(report, read)
-  const faults = [
-    ...report.items.flatMap((item) => [
-      ...(item.text.length > longestFixText
-        ? [`Finding ${item.findingId}: text is one phrase of at most ${longestFixText} characters.`]
-        : []),
-      ...(item.status === "fixed" && (!item.checkedBy || !shown(item.checkedBy))
-        ? [`Finding ${item.findingId}: "fixed" needs checkedBy, the operation_id of a successful step of this turn that showed the result. If no step showed it, the status is "unchecked".`]
-        : []),
-    ]),
+  return [
+    ...report.items.flatMap((item) =>
+      item.text.length > longestFixText ? [`Finding ${item.findingId}: text is one phrase of at most ${longestFixText} characters.`] : [],
+    ),
     ...(untold.length
       ? [`before and after tell a person what the original package did and what the copy does now, such as «за прошлый месяц» and «за весь год»: two different phrases of at most ${longestFixWords} characters. ${untold.join("; ")}.`]
       : []),
     ...(uncounted.length ? [`${uncounted.join("; ")}.`] : []),
   ]
-  if (faults.length) return [...faults, "Repair all of this and send the whole report again."].join(" ")
+}
+
+/** The report without the words and the numbers that are wrong. One wrong number takes all: the rest could say «не изменились» over it. */
+export function withoutWrongDetails({ totals, totalsMissing, ...report }: PackageFixReport, read: NumbersRead): PackageFixReport {
+  const numbers = [{ ...(totals && { totals }) }, { ...(totalsMissing && { totalsMissing }) }]
+  return {
+    ...report,
+    items: report.items.map((item) => {
+      const { before: _before, after: _after, ...bare } = item
+      const told = untoldChanges([item]).length ? bare : item
+      return told.text.length > longestFixText ? { ...told, text: `${told.text.slice(0, longestFixText - 1)}…` } : told
+    }),
+    ...numbers.find((one) => !wrongTotals({ ...report, ...one }, read).length),
+  }
 }
 
 const refusedRead = "or, when Loginom refuses that, give totalsMissing instead of totals"

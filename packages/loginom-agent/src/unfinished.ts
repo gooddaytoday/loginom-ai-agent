@@ -8,7 +8,7 @@ import { isRecord } from "@opencode/util/record"
 import { looseSteps, type LooseSteps } from "./block-steps"
 import { type DataFact, decisionsMarker, decisionsReportTool, type DecisionsReport, readDecisions, standingTotals } from "./decisions-contract"
 import {
-  changedFindings, isOffer, type NumbersRead, packageFixMarker, packageFixReportTool, packageReviewReportTool, readPackageFixRecord, samePackage,
+  changedFindings, detailsRefusal, isOffer, type NumbersRead, packageFixMarker, packageFixReportTool, packageReviewReportTool, readPackageFixRecord, samePackage,
   type PackageFixRecord, type PackageFixReport, type PackageReviewPlan,
 } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
@@ -57,6 +57,14 @@ const acceptedDecisions = (call: Call) => call.name === decisionsReportTool && c
 const openRefusal = "Not finished yet: "
 /** How often a report comes back while nothing in it moves. Then it is taken: the card must not stay without a result. */
 const idleRefusals = 2
+/**
+ * Whether the turn was told so often what is wrong with the words and the numbers of its report. Then it is taken without
+ * them: a model that repeats the mistake would go round in it, or stop and leave the card without what came of the findings.
+ */
+export const detailsSettled = (messages: Messages) =>
+  callsOf(messages).filter(
+    ({ name, state }) => name === packageFixReportTool && state.status === "error" && state.error.message.includes(detailsRefusal),
+  ).length >= idleRefusals
 /** How often a turn is reminded of a report that was refused after the last reminder. */
 const mostReminders = 3
 

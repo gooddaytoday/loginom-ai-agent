@@ -20,6 +20,7 @@ import {
   totalChanged,
   validateFixReport,
   validateReviewFindings,
+  withoutWrongDetails,
 } from "../src/package-review-contract"
 import { planningCall } from "../src/planning"
 import { stepShown } from "../src/step-attempts"
@@ -433,6 +434,20 @@ describe("package review report and plan", () => {
       expect(refused).toContain("not before the first change")
       expect(refused).toContain("not after the last change")
       expect(refused?.match(/send the whole report again/g)).toHaveLength(1)
+    })
+
+    test("are left out with the wrong words when the report is taken without them, and the results stay", () => {
+      const read = (id: string) => steps[id]
+      const taken = (numbers: object, ...items: (typeof PackageFixItem.Type)[]) => withoutWrongDetails({ version: 1, items, ...numbers }, read)
+      const { before: _before, after: _after, ...plain } = period
+      const good = { version: 1 as const, items: [period, waved, names], totals: [revenue] }
+      expect(withoutWrongDetails(good, read)).toEqual(good)
+      expect(taken(missing, { ...period, after: " " })).toEqual({ version: 1, items: [plain], ...missing })
+      // One wrong number casts doubt on what the others say together: «не изменились» would hide it.
+      expect(taken({ totals: [revenue, { ...revenue, name: "Долг", afterBy: "first" }] }, period)).toEqual({ version: 1, items: [period] })
+      expect(taken({ totals: [revenue], ...missing }, period)).toEqual({ version: 1, items: [period], totals: [revenue] })
+      expect(taken({ totals: [{ ...revenue, beforeBy: "last" }], ...missing }, period)).toEqual({ version: 1, items: [period], ...missing })
+      expect(taken({}, { ...plain, text: "я".repeat(300) }).items[0]?.text).toBe(`${"я".repeat(239)}…`)
     })
 
     test("are compared by the application, and a space between the digits is no change", () => {
