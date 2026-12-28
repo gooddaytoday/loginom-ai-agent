@@ -2443,6 +2443,52 @@ test('palette inspect resolves native connection GUIDs for same-name rows before
   assert.equal(menu.style.display, 'none');
 });
 
+test('PAL-149 distinguishes the package folder in an empty Connections tree from module and unknown menus', async t => {
+  for (const [label,opensMenu,status] of [
+    ['Package1',false,'SUCCEEDED'],
+    ['Текущий модуль',true,'SUCCEEDED'],
+    ['Текущий модуль',false,'AMBIGUOUS'],
+    ['Other',false,'AMBIGUOUS'],
+  ]) {
+    await t.test(label + (opensMenu?' with menu':' without menu'),async()=>{
+      const {run,base,pkg,document,sections,addElement,components,handlers,expireBrowserDeadline} = palettePanelFixture();
+      pkg.DisplayName = 'Package1';
+      await run('palette_panel',{action:'select_section',section:'connections'});
+      const {root,tree} = sections.connections;
+      const folder = text => ({data:{text,leaf:false},childNodes:[]});
+      const group = folder(label);
+      root.childNodes = label==='Текущий модуль' ? [group,folder('Package1')] : [folder('Текущий модуль'),group];
+      const row = addElement(tree,'tr');
+      const drawing = addElement(row,'span',{
+        tid:base+';pnlConnections;headercontainer;text_Root>'+label.replaceAll(' ','_')+';TreeText',
+      });
+      row.rect = drawing.rect = {x:30,y:320,width:140,height:24};
+      const treeCmp = components.get(tree.id);
+      let selected = [], rightClicks = 0;
+      treeCmp.getSelection = () => selected;
+      treeCmp.getView = () => ({getRecord:node => node===row?group:null});
+      handlers.set(drawing,({button} = {}) => {
+        selected = [group];
+        if (button!=='right') return;
+        rightClicks++;
+        if (opensMenu) {
+          const menu = addElement(document.body,'div',{tid:'mn-1',className:'x-menu',
+            ext:{hide:()=>menu.remove(),ownerCmp:{el:{dom:tree}}}});
+          addElement(menu,'span',{tid:'mn-1;mniGoToConnections',ext:{}});
+        } else if (status==='AMBIGUOUS') expireBrowserDeadline();
+      });
+      const result = await run('palette_item',{action:'inspect_commands',section:'connections',path:[label]});
+      assert.equal(result.status,status,JSON.stringify(result));
+      assert.equal(rightClicks,1);
+      if (status==='SUCCEEDED') {
+        assert.deepEqual(result.output.commands.filter(command=>command.state==='available'),
+          opensMenu?[{id:'mniGoToConnections',state:'available'}]:[]);
+        if (!opensMenu) assert.deepEqual(result.output.commands,[]);
+      }
+    });
+  }
+});
+
 test('PAL-25 reads the native search mode independently of the retained filter text and rows', async () => {
   const {run, base, document, sections, addElement, handlers} = palettePanelFixture();
   const standard = sections.standard;

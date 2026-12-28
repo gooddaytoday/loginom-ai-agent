@@ -63,12 +63,21 @@ async function runPaletteItem(page, task, runtime, poll, _evaluate, surface, rec
       }, {label: 'the exact selected palette row'});
     }
     await page.mouse.click(source.point.x, source.point.y, {button: 'right'});
-    const menu = await poll(page, task.deadline, () => read('menu', source.graph), {label: 'the owned palette row menu'});
+    let quietSince;
+    const menu = await poll(page, task.deadline, async () => {
+      const current = await read('menu', source);
+      if (!current || current.tid !== null) {
+        quietSince = undefined;
+        return current;
+      }
+      quietSince ??= Date.now();
+      return Date.now() - quietSince >= 400 ? current : null;
+    }, {label: 'the owned palette row menu'});
     let added = null;
     if (action === 'add' && menu.add) {
       await page.mouse.click(menu.add.x, menu.add.y);
       added = await poll(page, task.deadline, () => read('added', source.graph), {label: 'one new node from the selected component'});
-    } else {
+    } else if (menu.tid !== null) {
       await poll(page, task.deadline, () => read('close', menu.tid), {label: 'closing the owned palette row menu'});
       await poll(page, task.deadline, () => read('row'), {label: 'the palette after closing the menu'});
       if (action === 'add') {
@@ -147,19 +156,33 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
   const record = match.record;
   const selection = nativeTree.getSelection?.() ?? nativeTree.getSelectionModel?.().getSelection?.();
   const selected = selection?.length === 1 && selection[0] === record;
+  const rowText = () => rt.one(rt.all('[data-tid]', tree).filter(element => element.getAttribute('data-tid').endsWith(';TreeText') &&
+    rowRecord(view, element) === record), 'visible palette row');
+  const emptyPackageFolder = text => {
+    if (action !== 'inspect_commands' || section !== 'connections' || path.length !== 1 || match.row.leaf
+      || path[0] === 'Текущий модуль' || items.length !== 2 ||
+      rt.native(currentSurface.control('txtConnectionFilterField'))?.getValue?.() !== '') return false;
+    const {pkg,prefix} = rt.requireSession({writable:false});
+    return pkg.DisplayName === path[0] &&
+      text?.getAttribute('data-tid') === prefix + ';ModelForm;pnlConnections;headercontainer;text_Root>' + path[0] + ';TreeText' &&
+      items.some(({row}) => !row.leaf && row.path.length === 1 && row.path[0] === 'Текущий модуль');
+  };
   if (phase === 'row') {
     if (action === 'add') rt.need(match.row.leaf, 'Choose a component leaf before inserting');
-    const text = rt.one(rt.all('[data-tid]', tree).filter(element => element.getAttribute('data-tid').endsWith(';TreeText') &&
-      rowRecord(view, element) === record), 'visible palette row');
+    const text = rowText();
     const cell = text?.closest('td') ?? text;
     return {
       point: rt.hitPoint(text) ?? rt.hitPoint(cell), guid: match.row.guid, selected,
+      emptyPackage: emptyPackageFolder(text),
       graph: action === 'add' ? inventory(rt, state.model) : null,
     };
   }
 
   const menu = rt.one(currentSurface.overlays.menus, 'palette row menu');
-  if (!menu) return phase === 'close' ? true : null;
+  if (!menu) {
+    if (phase === 'close') return true;
+    return baseline.emptyPackage && selected && emptyPackageFolder(rowText()) ? {tid:null,commands:[]} : null;
+  }
   rt.need(selected, 'The menu no longer belongs to the selected palette row');
   const tid = menu.getAttribute('data-tid');
   rt.need((section === 'standard' ? tid === 'mnComponentsContextMenu' : /^mn(?:-\d+)?$/.test(tid))
@@ -174,7 +197,7 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
     cmp.hide();
     return true;
   }
-  if (action === 'add') rt.need(JSON.stringify(inventory(rt, state.model)) === JSON.stringify(baseline),
+  if (action === 'add') rt.need(JSON.stringify(inventory(rt, state.model)) === JSON.stringify(baseline.graph),
     'The scenario graph changed before inserting');
   const available = defined.map(({id, element}) => ({
     id, state: rt.native(element) ? commandState(element, rt.native(element)) : 'unavailable',
