@@ -703,15 +703,17 @@ describe("the decisions behind a calculation", () => {
         yield* Effect.promise(() => Bun.write(path.join(app.project, "acts.csv"), ["Номер акта;Цена", ...rows, ""].join("\n")))
         const fact = "acts:Цена:empty"
         const data = [{ fact, text: "Акты без цены в потери не вошли", effect: "result" }]
+        const question = "Считать акты без цены по средней цене?"
         const profile = { tool: "loginom_file_profile", input: { path: path.join(app.project, "acts.csv") } }
-        yield* app.prompt(session, [work, profile, rule("sum"), save("first"), decide(), decide({ data }), answer])
+        yield* app.prompt(session, [work, profile, rule("sum"), save("first"), decide(), decide({ data }), decide({ data, question }), answer])
         yield* app.prompt(session, [rule("fix"), save("second"), decide(), rule("fix-2"), decide({ data }), answer])
         const read = replies((yield* app.requests(session)).at(-1)!)
         expect(read.map((reply) => reply.includes(name))).toEqual([true, true])
         expect(read.map((reply) => reply.includes(fact))).toEqual([true, false])
         expect(yield* app.calls(session, name)).toMatchObject([
           { status: "error", error: { message: expect.stringContaining(`data has no item for: ${fact}`) } },
-          { status: "completed", metadata: { loginomDecisions: { data } } },
+          { status: "error", error: { message: expect.stringContaining("question is missing") } },
+          { status: "completed", metadata: { loginomDecisions: { data, question } } },
           { status: "completed", metadata: { loginomDecisions: { data: [] } } },
           // The user has read about it already, so it takes no line from what is new.
           { status: "completed", metadata: { loginomDecisions: { data: [{ ...data[0], effect: "none" }] } } },

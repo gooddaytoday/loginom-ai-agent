@@ -6,7 +6,9 @@ import { Option, Schema } from "effect"
 export const decisionsReportTool = "loginom_decisions_report"
 export const decisionsMarker = "loginomDecisions"
 
-const Effect = Schema.Literals(["result", "detail"])
+// result: another choice would change a number or a conclusion. told: the user has settled it, so it is no decision of the
+// agent's; without this word the agent lists the user's own correction first.
+const Effect = Schema.Literals(["result", "detail", "told"])
 
 export const DecisionsReport = Schema.Struct({
   version: Schema.Literal(1),
@@ -14,11 +16,11 @@ export const DecisionsReport = Schema.Struct({
   request: Schema.Array(
     Schema.Struct({ text: Schema.NonEmptyString, status: Schema.Literals(["done", "not_done", "unchecked"]) }),
   ),
-  // The rules chosen for the person, the weightiest first. result: another choice would change a number or a conclusion.
+  // The rules chosen for the person, the weightiest first.
   decisions: Schema.Array(Schema.Struct({ text: Schema.NonEmptyString, effect: Effect })),
   // One item for each fact that the application found in the files.
   data: Schema.Array(
-    Schema.Struct({ fact: Schema.NonEmptyString, text: Schema.NonEmptyString, effect: Schema.Literals(["result", "none"]) }),
+    Schema.Struct({ fact: Schema.NonEmptyString, text: Schema.NonEmptyString, effect: Schema.Literals(["result", "none", "told"]) }),
   ),
   // The main numbers of the answer, as it writes them. A later report names the same ones, so that the application can tell
   // what changed: by then the model may have lost the earlier answer.
@@ -78,6 +80,9 @@ export function validateDecisions(
     const long = report[part].findIndex((item) => item.text.length > longestLine)
     if (long >= 0) return `${part} ${long + 1}: one phrase of at most ${longestLine} characters.`
   }
+  const chosen = report.data.filter((item) => item.effect === "result")
+  if (chosen.length && !report.question)
+    return `question is missing: you chose how to treat ${chosen.map((item) => item.fact).join(", ")}, and that moves the result. Ask the one question whose answer would move it most. A treatment that the user has named has effect told.`
   if (report.question && (!/^[^?]+\?$/.test(report.question.trim()) || report.question.length > longestLine))
     return `question: one question of at most ${longestLine} characters, or none.`
   const names = report.totals.map((total) => total.name)
@@ -99,7 +104,7 @@ export function decisionLines(report: DecisionsReport) {
     ...report.decisions.filter(heavy),
     ...report.data.filter(heavy),
   ]
-  const light = [...report.decisions, ...report.data].filter((item) => !heavy(item))
+  const light = [...report.decisions, ...report.data].filter((item) => !heavy(item) && item.effect !== "told")
   const texts = (items: readonly { text: string }[]) => [...new Set(items.map((item) => item.text))]
   const first = texts(lines)
   return {

@@ -37,6 +37,19 @@ describe("what a report has to say", () => {
     expect(refusal).not.toContain(facts[0]!.id)
   })
 
+  test("an oddity that moves the result by the agent's own choice needs a question", () => {
+    const data = [
+      { fact: facts[0]!.id, text: "Акты без решения комиссии браком не считал", effect: "result" as const },
+      { fact: facts[1]!.id, text: "Действует последний по дате акт", effect: "told" as const },
+    ]
+    expect(validateDecisions(report({ data }), facts)).toContain("question is missing")
+    expect(validateDecisions(report({ data, question: "Считать такие акты браком?" }), facts)).toBeUndefined()
+    // What the user has settled, or what moves nothing, is no reason to ask.
+    const settled = data.map((item) => ({ ...item, effect: "told" as const }))
+    expect(validateDecisions(report({ data: settled }), facts)).toBeUndefined()
+    expect(validateDecisions(report({ data: [settled[0]!, { ...data[1]!, effect: "none" }] }), facts)).toBeUndefined()
+  })
+
   test("a fact that the application did not name is refused", () => {
     expect(validateDecisions(report({ data: [{ fact: "acts:Цех:empty", text: "Пусто", effect: "none" }] }), facts.slice(0, 0))).toContain(
       "acts:Цех:empty",
@@ -138,6 +151,20 @@ describe("the three lines under the answer", () => {
 
   test("details alone stay behind the button, met conditions are not listed", () => {
     expect(decisionLines(report({ decisions: [{ text: "Округлил", effect: "detail" }] }))).toEqual({ shown: [], rest: ["Округлил"] })
+  })
+
+  test("what the user settled takes no line at all", () => {
+    expect(
+      decisionLines(
+        report({
+          decisions: [
+            { text: "Списания отнёс к кварталу выпуска партии", effect: "told" },
+            { text: "Акты без решения комиссии браком не считал", effect: "result" },
+          ],
+          data: [{ fact: "a", text: "Действует последний по дате акт", effect: "told" }],
+        }),
+      ),
+    ).toEqual({ shown: ["Акты без решения комиссии браком не считал"], rest: [] })
   })
 
   test("the same line twice is shown once", () => {
