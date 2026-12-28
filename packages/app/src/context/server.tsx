@@ -4,13 +4,12 @@ import { type Accessor, batch, createEffect, createMemo } from "solid-js"
 import { createStore, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import { Persist, persisted, removePersisted } from "@/utils/persist"
 import { pathKey } from "@/utils/path-key"
-import { invalidateServerHealthCache } from "@/utils/server-health"
+import { invalidateServerHealthCache, serverRequiresAuth } from "@/utils/server-health"
 import { ServerScope } from "@/utils/server-scope"
 import { type Platform, usePlatform } from "./platform"
 
 type StoredProject = { worktree: string; expanded: boolean }
-type StoredHttpServer = ServerConnection.Http & { sessionAuthOnly?: true }
-type StoredServer = string | (ServerConnection.HttpBase & { requiresAuth?: boolean }) | StoredHttpServer
+type StoredServer = string | (ServerConnection.HttpBase & { requiresAuth?: boolean }) | ServerConnection.Http
 type ServerProjectState = {
   projects: Record<string, StoredProject[]>
   lastProject: Record<string, string>
@@ -374,6 +373,14 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
   }) => {
     const platform = usePlatform()
     const migratedUrls = new Set<string>()
+    const cacheScopesV2 = new Set<string>()
+    Persist.isolateServerCaches(platform, cacheScopesV2)
+
+    function isolateServerCaches(key: ServerConnection.Key) {
+      cacheScopesV2.add(key)
+      cacheScopesV2.add(ServerScope.fromServerKey(key, props.canonicalLocalServer))
+    }
+
     const [store, setStore, _, ready] = persisted(
       {
         ...Persist.global("server", ["server.v3"]),
@@ -386,18 +393,18 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
           )
           if (!isRecord(next) || !Array.isArray(next.list)) return next
           // Keep the marker outside the connection so removing credentials or the server cannot reset it.
-          const scopes = new Set<string>(Array.isArray(next.cacheScopesV2) ? next.cacheScopesV2 : [])
-          for (const entry of next.list) {
-            if (!isRecord(entry) || entry.requiresAuth !== true) continue
-            const url = isRecord(entry.http) ? entry.http.url : entry.url
-            if (typeof url !== "string") continue
-            // Older profiles may already have stripped credentials. Their cache provenance is unknown.
-            if (entry.sessionAuthOnly === true && !migratedUrls.has(url)) continue
-            scopes.add(url)
-            scopes.add(ServerScope.fromServerKey(ServerConnection.Key.make(url), props.canonicalLocalServer))
+          if (Array.isArray(next.cacheScopesV2)) {
+            for (const scope of next.cacheScopesV2) {
+              if (typeof scope === "string") cacheScopesV2.add(scope)
+            }
           }
-          Persist.isolateServerCaches(platform, scopes)
-          return { ...next, cacheScopesV2: [...scopes] }
+          for (const entry of next.list) {
+            if (!isRecord(entry)) continue
+            const http = isRecord(entry.http) ? entry.http : entry
+            if (entry.requiresAuth !== true && !http.username) continue
+            if (typeof http.url === "string") isolateServerCaches(ServerConnection.Key.make(http.url))
+          }
+          return { ...next, cacheScopesV2: [...cacheScopesV2] }
         },
       },
       createStore({
@@ -405,6 +412,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         projects: {} as Record<string, StoredProject[]>,
         lastProject: {} as Record<string, string>,
         recentlyClosed: {} as Record<string, string[]>,
+        cacheScopesV2: [] as string[],
       }),
     )
 
@@ -429,19 +437,18 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       const url_ = normalizeServerUrl(input.http.url)
       if (!url_) return
       const liveConn: ServerConnection.Http = { ...input, authToken: undefined, http: { ...input.http, url: url_ } }
-      const persistedConn: StoredHttpServer = stripServerPassword(liveConn)
-      if (liveConn.http.password) persistedConn.sessionAuthOnly = true
+      const persistedConn = stripServerPassword(liveConn)
       const key = ServerConnection.key(persistedConn)
       const override: SessionCredentials = {}
       if (input.http.username) override.username = input.http.username
       if (input.http.password) override.password = input.http.password
       return batch(() => {
         const existing = store.list.findIndex((x) => url(x) === url_)
-        if (existing !== -1) {
-          setStore("list", existing, reconcile(persistedConn))
-        } else {
-          setStore("list", store.list.length, persistedConn)
-        }
+        // A newly registered URL may have legacy caches from a connection deleted before migration.
+        // Start open connections in the same generation they will use after an auth change.
+        if (existing === -1 || serverRequiresAuth(liveConn)) isolateServerCaches(key)
+        const list = existing === -1 ? [...store.list, persistedConn] : store.list.with(existing, persistedConn)
+        setStore({ list, cacheScopesV2: [...cacheScopesV2] })
         setSessionCredentials(key, reconcile(override))
         invalidateServerHealthCache(url_)
         setState("active", key)

@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test"
+import { base64Encode } from "@opencode-ai/core/util/encode"
 import type { SyncStorage } from "@solid-primitives/storage"
 import { CancelledError, QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { Session, SessionV2Info } from "@opencode-ai/sdk/v2/client"
@@ -1383,6 +1384,92 @@ describe("server sync auth isolation", () => {
     const restarted = await launch(false)
     expect([initial, restarted]).toEqual(Array(2).fill(["", "", "", "", "other branch"]))
   })
+
+  test.each(["re-added", "previously re-added"] as const)(
+    "does not restore legacy caches of a removed authenticated server (%s)",
+    async (scenario) => {
+      const url = ServerConnection.Key.make("https://removed.example.test")
+      const directory = "/repo"
+      const terminalDir = base64Encode(directory)
+      const vcs = Persist.serverWorkspace(ServerScope.local, directory, "vcs", ["vcs.v1"])
+      const terminal = Persist.serverWorkspace(
+        ServerScope.local,
+        terminalDir,
+        "terminal",
+        getLegacyTerminalStorageKeys(terminalDir, "ses_1"),
+      )
+      const stores = new Map<string, SyncStorage>()
+      const storage = (name = "default.dat") => {
+        const existing = stores.get(name)
+        if (existing) return existing
+        const next = makeMemoryStorage()
+        stores.set(name, next)
+        return next
+      }
+      const server = Persist.global("server")
+      const list =
+        scenario === "re-added" ? [] : [{ type: "http", http: { url }, requiresAuth: true, sessionAuthOnly: true }]
+      // The old app deleted the connection record and left the workspace caches behind.
+      storage(server.storage).setItem(server.key, JSON.stringify({ list }))
+      storage(vcs.storage).setItem(vcs.key, '{"value":"old branch"}')
+      storage(terminal.storage).setItem(terminal.key, '{"value":"old title"}')
+
+      const launch = async (run: (app: ReturnType<typeof useServer>, platform: Platform) => Promise<void> | void) => {
+        const platform: Platform = {
+          platform: "desktop",
+          openDirectoryPickerDialog: async () => null,
+          openExternal: () => undefined,
+          restart: async () => undefined,
+          notify: async () => undefined,
+          storage,
+        }
+        using profile = spyOn(await import("@/context/platform"), "usePlatform").mockReturnValue(platform)
+        const started = Promise.withResolvers<ReturnType<typeof useServer>>()
+        const dispose = render(
+          () =>
+            createComponent(ServerProvider, {
+              defaultServer: url,
+              canonicalLocalServer: url,
+              get children() {
+                started.resolve(useServer())
+                return null
+              },
+            }),
+          document.createElement("div"),
+        )
+        try {
+          await run(await started.promise, platform)
+        } finally {
+          dispose()
+        }
+      }
+      if (scenario === "re-added") {
+        await launch((app) => {
+          app.add({ type: "http", http: { url, password: "synthetic-only" } })
+          expect(app.current?.http.password).toBe("synthetic-only")
+        })
+      }
+      await launch(async (app, platform) => {
+        expect(app.current?.http.password).toBeUndefined()
+        app.add({ type: "http", http: { url } })
+        app.projects.open(directory)
+        using vcsReads = spyOn(storage(vcs.storage), "getItem")
+        using terminalReads = spyOn(storage(terminal.storage), "getItem")
+        await createRoot(async (dispose) => {
+          try {
+            const [vcsCache, , vcsReady] = persisted(vcs, createStore({ value: "" }), platform)
+            const [terminalCache, , terminalReady] = persisted(terminal, createStore({ value: "" }), platform)
+            await Promise.all([vcsReady, terminalReady])
+            expect([vcsCache.value, terminalCache.value]).toEqual(["", ""])
+            expect(vcsReads).not.toHaveBeenCalledWith(vcs.key)
+            expect(terminalReads).not.toHaveBeenCalledWith(terminal.key)
+          } finally {
+            dispose()
+          }
+        })
+      })
+    },
+  )
 
   test("isolates migrated password-only servers without username and never falls back to stale tab title on 401/403", async () => {
     const url = ServerConnection.Key.make("https://migrated-pw-only.example.test")
