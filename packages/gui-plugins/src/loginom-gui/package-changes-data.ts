@@ -22,7 +22,8 @@ export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
 
 /**
  * The latest comparison that a confirmed Save left in these messages, with the key that its actions are kept under.
- * `deferred`: a Save after it, or the only one, was not compared.
+ * `deferred`: a Save after it, or the only one, was not compared. A later Save that was compared without a single edit
+ * took back what the comparisons before it tell.
  */
 export function latestChanges(
   session: { readonly id: string; readonly key: string; readonly directory: string },
@@ -45,7 +46,10 @@ export function latestChanges(
         }
       }
 
-      if (part.state.metadata?.loginomCopyReviewDeferred === true) deferred = true
+      if (part.state.metadata?.loginomPackageUnchanged === true) return { deferred }
+
+      if (part.state.metadata?.loginomCopyReviewDeferred === true || part.state.metadata?.loginomCopyReviewSkipped !== undefined)
+        deferred = true
     }
   }
 
