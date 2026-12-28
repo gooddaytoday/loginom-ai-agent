@@ -238,8 +238,8 @@ export async function projectPackageReview(value: unknown, includeEmpty = false)
 /**
  * Loginom repeats the name, label, type and kind of a column in every node below its source, and adds, drops and renames it
  * there too. So the two versions of a node are compared by what it sets itself in the columns that both have. A column that
- * only the copy has counts when the node already uses it, because Loginom adds one unused; not when it has the settings of a
- * column that is gone, because then the source has renamed it.
+ * only the copy has counts when the node already set or used it, because Loginom adds one without a setting; not when it has
+ * the settings of a column that is gone, because then the source has renamed it.
  */
 function columnsChanged(before: ReviewNode["columns"], after: ReviewNode["columns"]) {
   const shared = (own: ReviewNode["columns"], other: ReviewNode["columns"]) =>

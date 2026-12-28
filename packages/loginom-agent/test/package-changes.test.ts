@@ -427,6 +427,7 @@ test.each([
   ["a cross table", "paired-change-dispersion-business", 'AggregationTypes="ctatCount ctatAvg ctatStdDev"', 'AggregationTypes="ctatMax"'],
   ["field parameters", "wilson-conversion-interval-business", 'DataType="dtInteger" ChangedInfo="fpDataType"', 'DataType="dtString" ChangedInfo="fpDataType"'],
   ["missing values", "wilson-conversion-interval-business", 'ActionNull="anZeroValue"', 'ActionNull="anMean"'],
+  ["an output field", "wilson-conversion-interval-business", '<Item Name="trials" DataType="dtFloat" DataKind="dkContinuous" OriginType="iotCustom">', '<Item Name="attempts" DataType="dtFloat" DataKind="dkContinuous" OriginType="iotCustom">'],
 ])("the card says that %s changed when it has no words for the setting", async (_, task, from, to) => {
   const bytes = await Bun.file(new URL(`../../../evals/tasks/analytic-business/${task}/reference.lgp`, import.meta.url)).bytes()
   const copy = await campaignCopy(bytes, (xml) => xml.replace(from, to))

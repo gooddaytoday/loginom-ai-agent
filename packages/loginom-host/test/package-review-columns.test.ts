@@ -32,6 +32,8 @@ async function savedPair(task: string, change: (xml: string) => string) {
 }
 
 const wilson = "analytic-business/wilson-conversion-interval-business"
+const clusters = "analytic-business/three-type-minimum-sse-business"
+const trials = 'Name="trials" DataType="dtFloat" DataKind="dkContinuous" OriginType="iotCustom"'
 
 test.each([
   ["the facts of a cross table", "analytic-business/paired-change-dispersion-business", 'AggregationTypes="ctatCount ctatAvg ctatStdDev"', 'AggregationTypes="ctatMax"'],
@@ -40,6 +42,10 @@ test.each([
   ["what replaces a missing value", wilson, 'ActionNull="anZeroValue"', 'ActionNull="anMean"'],
   ["a function of a date", "analytic/monthly-demand", 'Function="drMonth"', 'Function="drYear"'],
   ["the function of a group", wilson, 'GroupFunctions="gdSum"', 'GroupFunctions="gdMax"'],
+  ["the name of an output field", wilson, trials, trials.replace("trials", "attempts")],
+  ["the label of an output field", wilson, trials, trials.replace(" ", ' DisplayName="Attempts" ')],
+  ["a field left out of the output", clusters,
+    /<Item Name="objects" DataType="dtInteger" DataKind="dkContinuous">[\s\S]*?<\/Extensions>\s*<\/Item>([\s\S]*?<PatternDefs>)/, '$1<Item Guid="left" Name="objects" DataType="dtInteger"/>'],
 ])("a real package tells the node whose column setting was changed: %s", async (_, task, from, to) => {
   const review = await compare(...await savedPair(task, (xml) => xml.replace(from, to)))
   expect(review?.edits).toMatchObject([{ kind: "node_configured" }])
@@ -51,12 +57,16 @@ test("the text that replaces a missing value changes the node and stays out of t
   expect(JSON.stringify(review)).not.toContain("privateText")
 })
 
-test("a real package whose sources alone changed has no changed node below them", async () => {
-  const [before, after] = await savedPair(wilson, (xml) => xml.replace(/<InputSockets>[\s\S]*?<\/InputSockets>/g, (sockets) => sockets
+test.each([wilson, clusters])("a real package whose sources alone changed has no changed node below them: %s", async (task) => {
+  const [before, after] = await savedPair(task, (xml) => xml.replace(/<InputSockets>[\s\S]*?<\/InputSockets>/g, (sockets) => sockets
     .replace(/(<Item Name="[^"]*") (?:DisplayName="[^"]*" )?DataType="\w+" DataKind="\w+"/g, '$1 DisplayName="New label" DataType="dtVariant" DataKind="dkUndefined"')
     // The new column arrives the way every column that nobody configured is saved: without a usage.
     .replace(/<Item Name="[^"]*"(?:(?!UsageType)[^>])*InputColumnInfoName="[^"]*">[\s\S]*?<\/Extensions>\s*<\/Item>/, (item) =>
-      item.replace(/Name="[^"]*"/, 'Name="fresh"').replace(/InputColumnInfoName="[^"]*"/, 'InputColumnInfoName="fresh"') + item)))
+      item.replace(/Name="[^"]*"/, 'Name="fresh"').replace(/InputColumnInfoName="[^"]*"/, 'InputColumnInfoName="fresh"') + item))
+    .replace(/<OutputSockets>[\s\S]*?<\/OutputSockets>/g, (sockets) => sockets
+      .replace(/DataType="\w+" DataKind="\w+"/g, 'DataType="dtVariant" DataKind="dkUndefined"')
+      .replace(/(<Item Name="[^"]*") (?:DisplayName="[^"]*" )?(DataType="\w+" DataKind="\w+">)/g, '$1 DisplayName="New label" $2')
+      .replace(/<Item Name="[^"]*" DisplayName="New label"[\s\S]*?<\/Extensions>\s*<\/Item>/, "")))
   expect((await compare(before, after))?.edits).toEqual([])
 })
 
@@ -69,10 +79,11 @@ type Column = { usage?: string; own?: string; label?: string; type?: string; fro
 const column = (name: string, { usage, own = "", label, type = "dtFloat", from = name }: Column = {}) =>
   `<Item Name="${name}" ${label ? `DisplayName="${label}"` : ""} DataType="${type}" DataKind="dkContinuous" ${usage ? `UsageType="${usage}"` : ""} InputColumnInfoName="${from}">` +
   `<Extensions><Item Guid="cross"><Extension xsi:type="TBGCrossTabColumnDefExtension" ${own}/></Item></Extensions></Item>`
-const crossTable = (columns: string[], statistics = "") => savedPackage(
+const crossTable = (columns: string[], { statistics = "", output = "", engine = "" } = {}) => savedPackage(
   `<WorkFlow><Nodes><Item Guid="cross" DisplayName="Cross table"><Component><InputSockets><Item Name="DataSource"><Socket>` +
   `<DataSource SyncThroughColumns="true"><ColumnDefs>${columns.join("")}</ColumnDefs>${statistics}</DataSource></Socket></Item></InputSockets>` +
-  `<Engine xsi:type="TBGCrossTabEngine"/></Component></Item></Nodes></WorkFlow>`)
+  `<OutputSockets><Item Name="DataSource"><Socket>${output}</Socket></Item></OutputSockets>` +
+  `<Engine xsi:type="TBGCrossTabEngine" ${engine}/></Component></Item></Nodes></WorkFlow>`)
 
 const region = column("region", { usage: "utActive" })
 const month = (order = "") => column("month", { usage: "utGroup", own: order })
@@ -88,7 +99,7 @@ test.each([
   ["a column that is gone, used or not", [region, year(""), amount()]],
   ["a column that kept its settings under a new name", [region, month(), year(), column("total", { usage: "utValue", own: 'AggregationTypes="ctatSum"' }), column("note")]],
 ])("the source of a node changed, not the node: %s", async (_, columns) => {
-  expect((await compare(crossTable(table), crossTable(columns, '<Statistics RowCount="8"/>')))?.edits).toEqual([])
+  expect((await compare(crossTable(table), crossTable(columns, { statistics: '<Statistics RowCount="8"/>' })))?.edits).toEqual([])
 })
 
 test.each([
@@ -99,4 +110,52 @@ test.each([
   ["a new column that the node already uses", [...table, column("fresh", { usage: "utValue", own: 'Order="1" AggregationTypes="ctatAvg"' })]],
 ])("the node itself changed: %s", async (_, columns) => {
   expect((await compare(crossTable(table), crossTable(columns)))?.edits).toEqual([{ kind: "node_configured", guid: "cross", label: "Cross table" }])
+})
+
+test("a cross table that has collected its categories is the same node", async () => {
+  expect((await compare(crossTable(table), crossTable(table, { engine: 'Trained="true"' })))?.edits).toEqual([])
+})
+
+const field = (name: string, { from = name, label = "", own = false, type = "dtFloat" } = {}) =>
+  `<Item Name="${name}" ${label && `DisplayName="${label}"`} DataType="${type}" DataKind="dkContinuous" ${own ? 'OriginType="iotCustom"' : ""}>` +
+  `<Extensions><Item Guid="mapping"><Extension xsi:type="TBGColumnDefMappingExtension"><Mapping Source="${from}"/></Extension></Item></Extensions></Item>`
+const output = (fields: string[], { left = ["note"], sync = "" } = {}) =>
+  `<DataSource ${sync}><ColumnDefs>${fields.join("")}</ColumnDefs><PatternDefs>${left.map((name) => `<Item Guid="${name}" Name="${name}"/>`).join("")}</PatternDefs></DataSource>`
+const sync = 'SyncThroughColumns="true"'
+
+const total = field("total", { from: "amount", label: "Total", own: true })
+const shown = [field("region"), field("year"), total]
+
+test.each([
+  ["nothing", output(shown)],
+  ["a label, a type or a kind", output([field("region", { label: "Region" }), field("year", { type: "dtInteger" }), field("total", { from: "amount", label: "Total", own: true, type: "dtInteger" })])],
+  ["a field that is gone, shown or left out", output([field("year"), total], { left: [] })],
+  ["a new field that the output does not show", output(shown, { left: ["note", "fresh"] })],
+  ["a field that kept its settings under a new name", output([field("region"), field("year"), field("total", { from: "revenue", label: "Total", own: true })])],
+])("the source of an output changed, not the node: %s", async (_, after) => {
+  expect((await compare(crossTable(table, { output: output(shown) }), crossTable(table, { output: after })))?.edits).toEqual([])
+})
+
+test.each([
+  ["another name", output([field("region"), field("year"), field("sum", { from: "amount", label: "Total", own: true })])],
+  ["another label", output([field("region"), field("year"), field("total", { from: "amount", label: "Sum", own: true })])],
+  ["another order", output([field("year"), field("region"), total])],
+  ["a field left out", output([field("region"), total], { left: ["note", "year"] })],
+  ["a field shown again", output([...shown, field("note")], { left: [] })],
+  ["a new field", output([...shown, field("fresh")])],
+  ["all fields as they come", output([total], { sync })],
+])("the output of the node itself changed: %s", async (_, after) => {
+  expect((await compare(crossTable(table, { output: output(shown) }), crossTable(table, { output: after })))?.edits)
+    .toEqual([{ kind: "node_configured", guid: "cross", label: "Cross table" }])
+})
+
+test("the first setting of an output that takes all fields is an edit", async () => {
+  const plain = crossTable(table, { output: output([], { sync, left: [] }) })
+  for (const after of [output([total], { sync, left: [] }), output([], { sync })])
+    expect((await compare(plain, crossTable(table, { output: after })))?.edits).toHaveLength(1)
+})
+
+test("a cross table with sliding categories shows the new ones of its data by itself", async () => {
+  const sliding = (fields: string[]) => crossTable(table, { output: output(fields), engine: 'SlidingUniqueValues="true"' })
+  expect((await compare(sliding(shown), sliding([...shown, field("fresh")])))?.edits).toEqual([])
 })
