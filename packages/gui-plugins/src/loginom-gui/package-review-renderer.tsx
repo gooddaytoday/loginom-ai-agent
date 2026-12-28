@@ -164,12 +164,11 @@ export function setupPackageReview(
           const changes = again ? { ...recorded, ...again, apart: recorded.apartAgain, deferred: false, unchanged: !again.review } : recorded
           const copyPath = changes.copyPath ?? changes.review?.copyPath
           // The copy's card reads its files again by itself, and both cards tell the same.
-          const actions = changes.key ? schema.changeActions(props.session, changes.key) : undefined
-          const fresh = actions?.savedReview()
+          const files = changes.key ? schema.changeActions(props.session, changes.key).files() : undefined
 
-          if (changes.review && fresh?.kind === "changed")
-            return { ...changes, copyPath, told, review: { ...changes.review, fresh: fresh.value }, deferred: false }
-          const same = actions?.draftFiles() === "same" && !changes.review?.originalChanged
+          if (changes.review && files?.kind === "changed")
+            return { ...changes, copyPath, told, review: { ...changes.review, fresh: files.value }, deferred: false }
+          const same = files?.kind === "same" && !changes.review?.originalChanged
 
           return { ...changes, copyPath, told, deferred: changes.deferred && !same }
         },

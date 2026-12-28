@@ -90,7 +90,7 @@ function setup(
       })
 
       const line = createMemo(() => {
-        const below = !again() && recorded().review ? (actions()?.draftFiles() ?? "earlier") : undefined
+        const below = !again() && recorded().review ? (actions()?.files()?.kind ?? "earlier") : undefined
 
         return copyLine(gap()?.reason, answer(), below)
       }, undefined, { equals: (prior, next) => prior.join() === next.join() })
@@ -115,6 +115,7 @@ function setup(
             replacements={replacements}
             connection={connection}
             connectionPending={connectionPending}
+            superseded={!again() && recorded().deferred}
             openStoredSchema={schema.openPackage}
             actions={actions()}
             openSchema={(session, changes, actions, button) => schema.openChanges(session, { key, changes, actions }, button)}

@@ -2,25 +2,33 @@ import type { CopyStatus } from "@loginom-ai-agent/loginom-host/package-copy"
 import { createSignal } from "solid-js"
 import { initial, transition, type Event } from "./package-changes-machine"
 
+type Status = typeof CopyStatus.Type
+
+/** One check, told from another by identity. */
+type Check = { revision: string }
+
 export function createPackageChangeActions() {
   const [state, setState] = createSignal(initial)
-  const [draftStatus, setDraftStatus] = createSignal<{ key: object; value: typeof CopyStatus.Type }>()
+  const [draftStatus, setDraftStatus] = createSignal<{ key: Check; value: Status }>()
+  const [files, setFiles] = createSignal<{ kind: "same" } | NonNullable<Extract<Status, { kind: "draft" }>["review"]>>()
 
   return {
     state,
+    /** The latest check of the draft, by the card and the connection that made it. */
     draftStatus,
-    setDraftStatus,
-    /** What the mounted card has found out about the files of the draft by itself. */
-    savedReview() {
-      const status = draftStatus()?.value
+    /** The files of the copy against the ones that its card compared: a check without a review found the very same. */
+    files,
+    checked(key: Check, value: Status) {
+      setDraftStatus({ key, value })
 
-      if (status?.kind === "draft") return status.review
+      if (value.kind === "draft") setFiles(value.review ?? { kind: "same" })
     },
-    /** The files of the draft against the ones that its card compared: a status without a review found the very same. */
-    draftFiles() {
-      const status = draftStatus()?.value
+    /** The check ends with its card. An action leaves the files as the person saw them; what was not read is not kept. */
+    forget(key: Check, acted: boolean) {
+      if (draftStatus()?.key !== key) return
+      setDraftStatus(undefined)
 
-      if (status?.kind === "draft") return status.review?.kind ?? "same"
+      if (!acted || files()?.kind === "unavailable") setFiles(undefined)
     },
     setState,
     send: (event: Event) => setState((value) => transition(value, event)),

@@ -101,6 +101,8 @@ export function PackageChangesCard(props: {
   openSchema?: (session: MountedSession, changes: ChangesWithSchema, actions: PackageChangeActions, button: HTMLButtonElement) => void
   connection?: PackageViewConnection
   connectionPending?: (serverID: string) => boolean
+  /** The copy was saved after this comparison, so the rows were counted for other files, unless the card finds the same. */
+  superseded?: boolean
   openStoredSchema?: PackageSchemaNavigation["openPackage"]
 }) {
   const ctx = usePlugin<typeof definition>()
@@ -115,7 +117,7 @@ export function PackageChangesCard(props: {
     return uncheckedEdits(data.message.list(props.session.id), card().originalPath, data.get(props.session.id)?.revert?.messageID)
   })
 
-  const { state, send, setState, draftStatus, setDraftStatus } = actions
+  const { state, send, setState, draftStatus, files } = actions
 
   const session = () => {
     if (props.actionsOnly) {
@@ -352,18 +354,24 @@ export function PackageChangesCard(props: {
   }
 
   const latest = () => {
-    const review = savedReview()
+    const found = files()
 
-    return review?.kind === "changed" ? { ...card(), fresh: review.value } : card()
+    return found?.kind === "changed" ? { ...card(), fresh: found.value } : card()
   }
 
   const display = createMemo(() => shownChanges(latest()))
   // A review of the saved copy starts from the original of the card: it is back.
-  const originalChanged = () => !!card().originalChanged && savedReview()?.kind !== "changed"
+  const originalChanged = () => !!card().originalChanged && files()?.kind !== "changed"
 
   const rows = createMemo(() => nodeRows(display(), ctx.t, ctx.locale.locale()))
   const counts = createMemo(() => display().summary ?? nodeCounts(rows()))
-  const comparison = createMemo(() => savedReview() ? undefined : comparisonRows(card().comparison))
+
+  const comparison = createMemo(() => {
+    const found = files()?.kind ?? (props.superseded ? "other" : "same")
+
+    if (found === "same") return comparisonRows(card().comparison)
+  })
+
   const diagram = createMemo(() => props.openSchema && packageChangeDiagram(display()))
 
   const viewPath = () => {
@@ -492,7 +500,7 @@ export function PackageChangesCard(props: {
       signal: controller.signal, location: { directory: current.directory },
     }).then(decodeStatus).catch(() => ({ kind: "unavailable" } as const)).then((status) => {
       if (!controller.signal.aborted && reviewKey() === key && key.kind === "draft")
-        setDraftStatus({ key, value: status })
+        actions.checked(key, status)
 
       return status
     }).finally(() => {
@@ -513,7 +521,7 @@ export function PackageChangesCard(props: {
 
     const stop = watchDraftReview(() => void refreshReview(key))
     onCleanup(() => {
-      setDraftStatus((current) => (current?.key === key ? undefined : current))
+      actions.forget(key, outcome().kind !== "draft")
       stop()
     })
   })
@@ -826,9 +834,9 @@ export function PackageChangesCard(props: {
         </Button>
       </Show>
       <Show when={!props.actionsOnly && outcome().kind !== "discarded"}>
-        <Show when={!originalChanged() && savedReview()}>
-          {(review) => <p role="status" class="text-text-weak">{ctx.t(
-            review().kind === "changed" ? "changes.verificationStale" : "changes.reviewUnavailable",
+        <Show when={!originalChanged() && files()?.kind !== "same" && files()}>
+          {(found) => <p role="status" class="text-text-weak">{ctx.t(
+            found().kind === "changed" ? "changes.verificationStale" : "changes.reviewUnavailable",
           )}</p>}
         </Show>
         <Show when={comparison()}>

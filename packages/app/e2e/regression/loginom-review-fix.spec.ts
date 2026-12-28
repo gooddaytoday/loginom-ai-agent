@@ -14,7 +14,7 @@ import {
   readPackageReviewPlan,
 } from "../../../loginom-agent/src/package-review-contract"
 import { pageMessagesFrom } from "../utils/app"
-import { comparedAgain, connectedCopy, copyPrepared, packageSaved, savedSince, setupPackageChanges } from "../utils/loginom-package-changes"
+import { comparedAgain, connectedCopy, copyPrepared, packageChangesState, packageSaved, savedSince, setupPackageChanges } from "../utils/loginom-package-changes"
 import { savedPackageFixture } from "../utils/loginom-schema"
 import { loginomProductPlugin, loginomSettingsFixture } from "../utils/loginom-settings"
 import type { MockServerConfig } from "../utils/mock-server"
@@ -1045,6 +1045,71 @@ test("a new comparison that finds no edits takes the earlier ones off the review
   await expect(card.getByRole("button", { name: /Что изменилось|Другие изменения/ })).toHaveCount(0)
   await expect(card.getByRole("note")).toHaveCount(0)
   await expect(card.getByRole("button", compareOnSchema)).toHaveCount(0)
+})
+
+test("an action leaves the comparison that it was made with, on both cards", async ({ page }) => {
+  const state = packageChangesState()
+  const { value } = savedSince()
+
+  const { card } = await fixedCopy(page, [source, totals], {
+    newTimeline: true, review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed], state,
+    // The service reads the files of a draft alone.
+    onRpc: connectedCopy(() => state.outcome.kind === "draft" ? { kind: "changed", value: { ...value, edits: value.edits.slice(0, 2) } } : undefined).onRpc,
+  })
+
+  const confirm = page.getByRole("dialog").getByRole("button", { name: /^(Заменить|Вернуть прежнюю версию)$/ })
+
+  const stays = async () => {
+    await expect(card.getByRole("button", { name: "Изменённые узлы (2)" })).toBeVisible()
+    await expect(page.getByText(/сравнение не закончилось|Ниже показано прежнее сравнение/)).toHaveCount(0)
+    // The rows were counted for another pair of files.
+    await expect(card.getByText(/Проверено приложением|120 строк/)).toHaveCount(0)
+    await expect(resultCard(page).getByRole("note")).toHaveCount(0)
+    // Two edits in all, and the comparison before them had four others.
+    await expect(resultCard(page).getByRole("button", { name: /^Другие изменения в копии \([12]\)$/ })).toBeVisible()
+    await expect(resultCard(page).getByRole("button", compareOnSchema)).toBeVisible()
+  }
+
+  await stays()
+
+  for (const [button, status, confirmed] of [
+    ["Сохранить новой версией", /^Сохранено новой версией/, false],
+    ["Отменить сохранение", /^Продажи — правка агента$/, false],
+    ["Заменить исходный…", /^Исходный пакет заменён/, true],
+    ["Вернуть прежнюю версию", /^Прежняя версия восстановлена/, true],
+  ] as const) {
+    await card.getByRole("button", { name: button }).click()
+
+    if (confirmed) await confirm.click()
+    await expect(card.getByText(status)).toBeVisible()
+    await stays()
+  }
+
+  await resultCard(page).getByRole("button", compareOnSchema).click()
+  await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+  await back(page).click()
+  await stays()
+})
+
+test("a saved version whose newer comparison is gone with the page says that the one shown is earlier", async ({ page }) => {
+  const state = packageChangesState()
+  const { value } = savedSince()
+
+  const { card } = await fixedCopy(page, [source, totals], {
+    newTimeline: true, review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed], state,
+    onRpc: connectedCopy(() => state.outcome.kind === "draft" ? { kind: "changed", value } : undefined).onRpc,
+  })
+
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(card.getByText(/^Сохранено новой версией/)).toBeVisible()
+  await expect(page.getByText(/Ниже показано прежнее сравнение/)).toHaveCount(0)
+
+  await page.reload()
+  await expect(card.getByText(/^Сохранено новой версией/)).toBeVisible()
+  await expect(page.getByRole("status").filter({ hasText: "Ниже показано прежнее сравнение." })).toBeVisible()
+  await expect(resultCard(page).getByRole("note")).toHaveText("Настройки ниже показаны по прежнему сравнению.")
+  await expect(card.getByText(/Проверено приложением|120 строк/)).toHaveCount(0)
+  await expect(compareAgain(page)).toBeEnabled()
 })
 
 for (const [told, options] of [
