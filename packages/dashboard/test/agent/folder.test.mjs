@@ -653,7 +653,7 @@ console.log("BUN_RETRY_OK:" + elapsed);
   assert.match(stdout.trim(), /^BUN_RETRY_OK:\d+$/)
 })
 
-test("removePublishedSample persists revocation marker and unlinks sample even under SQLITE_BUSY", {
+test("removePublishedSample persists revocation marker without unlinking under SQLITE_BUSY", {
   timeout: 20_000,
 }, async t => {
   for (const blockUnlink of [false, true]) {
@@ -679,11 +679,18 @@ test("removePublishedSample persists revocation marker and unlinks sample even u
       try { lock.exec("ROLLBACK") } catch {}
       lock.close()
     }
-    assert.deepEqual(cleaned, { removed: !blockUnlink, persisted: true })
+    assert.deepEqual(cleaned, { removed: false, persisted: true })
     assert.deepEqual(JSON.parse(await readFile(revokedPath, "utf8")), { snapshotId: captured.snapshotId })
     if (blockUnlink) assert.ok((await stat(samplePath)).isDirectory())
-    else await assert.rejects(stat(samplePath), { code: "ENOENT" })
+    else assert.ok((await stat(samplePath)).isFile())
     assert.equal(readDashboardSnapshot(target.directory), undefined)
+
+    if (!blockUnlink) {
+      assert.deepEqual(removePublishedSample(target.directory, captured.snapshotId), { removed: true, persisted: true })
+      await assert.rejects(stat(samplePath), { code: "ENOENT" })
+      await prepareDashboard(await app.create())
+      assert.ok(readDashboardSnapshot(target.directory))
+    }
   }
 })
 

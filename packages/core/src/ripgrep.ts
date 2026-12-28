@@ -72,6 +72,7 @@ export interface GrepInput {
   readonly pattern: string
   readonly file?: string
   readonly include?: string
+  readonly exclude?: readonly string[]
   readonly limit: number
   readonly signal?: AbortSignal
 }
@@ -225,6 +226,7 @@ const layer = Layer.effect(
             "--no-messages",
             ...(input.include ? [`--glob=${input.include}`] : []),
             "--glob=!**/.git/**",
+            ...(input.exclude?.map((glob) => `${process.platform === "win32" || process.platform === "darwin" ? "--iglob" : "--glob"}=!${glob}`) ?? []),
             "--",
             input.pattern,
             input.file ?? ".",

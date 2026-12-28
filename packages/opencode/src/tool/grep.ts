@@ -61,15 +61,16 @@ export const GrepTool = Tool.define(
           const search = FSUtil.resolve(requested)
           const info = yield* fs.stat(search).pipe(Effect.catch(() => Effect.succeed(undefined)))
           const cwd = info?.type === "Directory" ? search : path.dirname(search)
+          const dashboardDir = ctx.dashboardWork?.directory ?? ins.directory
           const result = yield* ripgrep.grep({
             cwd,
             pattern: params.pattern,
             include: params.include,
+            exclude: DashboardSession.grepExcludes(dashboardDir, cwd),
             limit: 100,
           })
           if (result.length === 0) return empty
 
-          const dashboardDir = ctx.dashboardWork?.directory ?? ins.directory
           const rows = result
             .map((item) => ({
               path: path.resolve(

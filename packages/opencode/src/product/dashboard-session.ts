@@ -52,6 +52,20 @@ function isDashboardSamplePath(work: string, real: string) {
   return (process.platform === "win32" || process.platform === "darwin" ? first.toLowerCase() : first) === "sample.json"
 }
 
+export function grepExcludes(directory: string, cwd: string) {
+  if (!isDashboardWork(directory)) return
+  let work: string
+  let target: string
+  try {
+    work = realpathSync(directory)
+    target = realpathSync(cwd)
+  } catch {
+    return
+  }
+  if (target !== work || !isDashboardSampleRevoked(work)) return
+  return ["/sample.json", "/sample.json/**"]
+}
+
 export const baseProfile = (directory: string): TaskScope.Profile =>
   isDashboardWork(directory) ? "loginom-dashboard" : "default"
 

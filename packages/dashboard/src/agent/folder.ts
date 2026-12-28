@@ -443,7 +443,7 @@ export function withActiveSnapshot<T>(work: string, expected: Pick<ControlBindin
   })
 }
 
-function revokePublishedSampleInDir(directory: string, control: string, snapshotId: string, db?: SnapshotDatabase): SampleCleanupResult {
+function revokePublishedSampleLocked(directory: string, control: string, snapshotId: string, db: SnapshotDatabase): SampleCleanupResult {
   const decoded = decodeControl(readFileSync(join(control, "binding.json"), "utf8"))
   if (Option.isNone(decoded)) throw Error("DASHBOARD_BINDING_CONFLICT")
   if (decoded.value.snapshotId !== snapshotId) return { removed: true, persisted: true }
@@ -452,14 +452,12 @@ function revokePublishedSampleInDir(directory: string, control: string, snapshot
     writeRevokedSnapshot(control, snapshotId)
     persisted = true
   } catch {}
-  if (!persisted && db) {
+  if (!persisted) {
     try {
       recordRevokedSnapshotInDb(db, snapshotId)
       persisted = true
     } catch {}
   }
-  const latest = decodeControl(readFileSync(join(control, "binding.json"), "utf8"))
-  if (Option.isNone(latest) || latest.value.snapshotId !== snapshotId) return { removed: true, persisted: true }
   const file = join(directory, "sample.json")
   let removed = true
   if (existsSync(file)) {
@@ -472,6 +470,19 @@ function revokePublishedSampleInDir(directory: string, control: string, snapshot
   return { removed, persisted }
 }
 
+function persistRevokedSnapshotUnlocked(directory: string, control: string, snapshotId: string): SampleCleanupResult {
+  const decoded = decodeControl(readFileSync(join(control, "binding.json"), "utf8"))
+  if (Option.isNone(decoded)) throw Error("DASHBOARD_BINDING_CONFLICT")
+  if (decoded.value.snapshotId !== snapshotId) return { removed: true, persisted: true }
+  let persisted = false
+  try {
+    writeRevokedSnapshot(control, snapshotId)
+    persisted = true
+  } catch {}
+  // Destructive unlink must stay under the snapshot lock so a concurrent refresh cannot lose its new sample.
+  return { removed: !existsSync(join(directory, "sample.json")), persisted }
+}
+
 export function removePublishedSample(work: string, snapshotId: string): SampleCleanupResult {
   const directory = realpathSync(work)
   const control = join(dirname(directory), "control")
@@ -479,11 +490,11 @@ export function removePublishedSample(work: string, snapshotId: string): SampleC
   try {
     return withSnapshotDb(directory, (lockedDir, lockedControl, db) => {
       ran = true
-      return revokePublishedSampleInDir(lockedDir, lockedControl, snapshotId, db)
+      return revokePublishedSampleLocked(lockedDir, lockedControl, snapshotId, db)
     })
   } catch (error) {
     if (ran) throw error
-    return revokePublishedSampleInDir(directory, control, snapshotId)
+    return persistRevokedSnapshotUnlocked(directory, control, snapshotId)
   }
 }
 

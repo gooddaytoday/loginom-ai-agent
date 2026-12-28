@@ -530,12 +530,17 @@ it.live("dashboard read and grep block a revoked sample.json until refreshed to 
     const revokedFile = path.join(dirs.root, "control", "revoked-snapshot.json")
     const sampleFile = path.join(dirs.work, "sample.json")
     const sourceFile = path.join(dirs.work, "src", "main.tsx")
+    const srcSampleFile = path.join(dirs.work, "src", "sample.json")
     const peekLink = path.join(dirs.work, "src", "peek.json")
     const activeId = (yield* Effect.promise(() => Bun.file(bindingFile).json())).snapshotId as string
     const nextId = crypto.randomUUID()
     yield* Effect.promise(async () => {
-      await Bun.write(sampleFile, '{"rows":[["REVOKED_SAMPLE_TOKEN"]]}')
-      await Bun.write(sourceFile, "export const value = 'ACTIVE_SOURCE_TOKEN'")
+      await Bun.write(
+        sampleFile,
+        Array.from({ length: 150 }, () => '["REVOKED_SAMPLE_TOKEN","SHARED_LIMIT_TOKEN"]').join("\n"),
+      )
+      await Bun.write(sourceFile, "export const value = 'ACTIVE_SOURCE_TOKEN SHARED_LIMIT_TOKEN'")
+      await Bun.write(srcSampleFile, '{"note":"SHARED_LIMIT_TOKEN"}')
       await symlink("../sample.json", peekLink)
     })
 
@@ -565,6 +570,13 @@ it.live("dashboard read and grep block a revoked sample.json until refreshed to 
 
       const dirGrep = yield* grep.execute({ path: dirs.work, pattern: "REVOKED_SAMPLE_TOKEN" }, context(asks))
       expect(dirGrep.output).toBe("No files found")
+      const sharedGrep = yield* grep.execute({ path: dirs.work, pattern: "SHARED_LIMIT_TOKEN" }, context(asks))
+      expect(sharedGrep.output).toContain(sourceFile)
+      expect(sharedGrep.output).toContain(srcSampleFile)
+      expect(sharedGrep.output).not.toContain("REVOKED_SAMPLE_TOKEN")
+      const jsonGrep = yield* grep.execute({ path: dirs.work, pattern: "SHARED_LIMIT_TOKEN", include: "*.json" }, context(asks))
+      expect(jsonGrep.output).toContain(srcSampleFile)
+      expect(jsonGrep.output).not.toContain("REVOKED_SAMPLE_TOKEN")
       const sourceGrep = yield* grep.execute({ path: dirs.work, pattern: "ACTIVE_SOURCE_TOKEN" }, context(asks))
       expect(sourceGrep.output).toContain("ACTIVE_SOURCE_TOKEN")
       const sourceRead = yield* read.execute({ filePath: "src/main.tsx" }, context(asks))
