@@ -682,6 +682,45 @@ class PrReviewsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("HEAD_CHANGED", err)
 
+    def make_thread_refresh_runner(self, fresh_threads, *, thread_head=HEAD):
+        state = clean_state()
+        state["code_review"].update(has_any_findings=True, has_unresolved_findings=True)
+        resolved = make_thread(is_resolved=True, original_commit=HEAD, last_body="Verified false positive")
+        before, calls = self.make_runner(
+            thread_pages=[([resolved], False, None)],
+            comment_pages=[[codex_comment(state)]],
+        )
+        after, _ = self.make_runner(page_heads=[thread_head], thread_pages=[(fresh_threads, False, None)])
+
+        def runner(*args):
+            if any("/issues/" in call[2] for call in calls):
+                return after(*args)
+            return before(*args)
+
+        return runner
+
+    def test_open_thread_after_codex_state_blocks_inspect_and_gate(self):
+        resolved = make_thread(is_resolved=True, original_commit=HEAD, last_body="Verified false positive")
+        reopened = {**resolved, "isResolved": False}
+        new = make_thread(thread_id="PRRT_new", comment_id=2001, original_commit=HEAD)
+        for threads in ([reopened], [resolved, new]):
+            with self.subTest(thread_id=threads[-1]["id"]):
+                runner = self.make_thread_refresh_runner(threads)
+                report, code = reviews.inspect_pr(42, expected_head=HEAD, runner=runner)
+                self.assertEqual(report["verdict"], "ACTION_REQUIRED")
+                self.assertEqual(code, 3)
+                self.assertEqual(report["reason"], "1 open review thread(s)")
+                self.assertEqual(report["open_thread_count"], 1)
+                self.assertEqual(report["open_threads"][0]["thread_id"], threads[-1]["id"])
+
+                with self.assertRaisesRegex(reviews.ReviewBlocked, "REVIEW_THREADS_OPEN"):
+                    reviews.verify_pr_reviews(42, HEAD, runner=self.make_thread_refresh_runner(threads))
+
+    def test_inspect_rejects_head_change_during_thread_refresh(self):
+        runner = self.make_thread_refresh_runner([], thread_head=OTHER_SHA)
+        with self.assertRaisesRegex(reviews.ReviewBlocked, "HEAD_CHANGED"):
+            reviews.inspect_pr(42, expected_head=HEAD, runner=runner)
+
     def test_inspect_rejects_failed_security_review_on_current_head_only(self):
         for status in ("failed", "error", "cancelled", "timed_out"):
             with self.subTest(head_status=status):

@@ -442,20 +442,34 @@ def inspect_pr(pr, *, expected_head=None, allow_bot_review_skip=False, runner=ru
     if expected_head is not None:
         require_sha(expected_head, "--head")
     pr_info, open_threads = fetch_pr_threads(pr, runner=runner)
-    if expected_head is not None and pr_info["headRefOid"] != expected_head:
+    head_sha = pr_info["headRefOid"]
+    if expected_head is not None and head_sha != expected_head:
         raise ReviewBlocked(
-            f"HEAD_CHANGED: PR #{pr} is at {pr_info['headRefOid']}, expected {expected_head}"
+            f"HEAD_CHANGED: PR #{pr} is at {head_sha}, expected {expected_head}"
         )
     codex_state, codex_comment_id = fetch_codex_state(pr, runner=runner)
-    latest_head = fetch_pr_head(pr, runner=runner)["headRefOid"]
-    if latest_head != pr_info["headRefOid"]:
-        raise ReviewBlocked(
-            f"HEAD_CHANGED: PR #{pr} moved from {pr_info['headRefOid']} to {latest_head} during inspection"
-        )
     verdict, exit_code, reason = evaluate_reviews(
         pr_info, open_threads, codex_state, allow_bot_review_skip=allow_bot_review_skip,
     )
     code_review = codex_state.get("code_review") if isinstance(codex_state, dict) else None
+    if (
+        verdict == "CLEAN"
+        and not allow_bot_review_skip
+        and isinstance(code_review, dict)
+        and code_review.get("has_unresolved_findings") is True
+    ):
+        # Threads can reopen on the same commit while we read the Codex summary.
+        pr_info, open_threads = fetch_pr_threads(pr, runner=runner)
+        if pr_info["headRefOid"] != head_sha:
+            raise ReviewBlocked(
+                f"HEAD_CHANGED: PR #{pr} moved from {head_sha} to {pr_info['headRefOid']} during inspection"
+            )
+        verdict, exit_code, reason = evaluate_reviews(pr_info, open_threads, codex_state)
+    latest_head = fetch_pr_head(pr, runner=runner)["headRefOid"]
+    if latest_head != head_sha:
+        raise ReviewBlocked(
+            f"HEAD_CHANGED: PR #{pr} moved from {head_sha} to {latest_head} during inspection"
+        )
     security_review = codex_state.get("security_review") if isinstance(codex_state, dict) else None
     report = {
         "pr": pr,
