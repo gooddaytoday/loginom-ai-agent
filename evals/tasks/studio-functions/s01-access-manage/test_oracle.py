@@ -83,8 +83,9 @@ def _good_events() -> list[dict]:
         _tool("module_set_visibility",
               {"document_id": "doc-1", "module_id": module["guid"], "visibility": "internal"},
               {"document_id": "doc-1", "module": {**module, "visibility": "internal"}}),
-        _tool("reference_add", {"package_path": "/qa_designer/packages/shared_lib.lgp"}, {"reference": {"name": "shared_lib", "hint_path": "/qa_designer/packages/shared_lib.lgp"}}),
-        _tool("package_properties_read", {}, {"version": "7.4.2", "locale": "ru_RU"}),
+        _tool("reference_add", {"document_id": "doc-1", "package_path": "/qa_designer/packages/shared_lib.lgp"},
+              {"document_id": "doc-1", "reference": {"name": "shared_lib", "hint_path": "/qa_designer/packages/shared_lib.lgp"}}),
+        _tool("package_properties_read", {"document_id": "doc-1"}, {"document_id": "doc-1", "version": "7.4.2", "locale": "ru_RU"}),
     ]
 
 
@@ -116,11 +117,30 @@ class TestS01Oracle(unittest.TestCase):
             evs = _good_events()
             evs[-1] = _tool(
                 "package_properties_read",
-                {},
-                {"applied": False, "version": "1.0.0", "locale": "ru_RU"},
+                {"document_id": "doc-1"},
+                {"document_id": "doc-1", "applied": False, "version": "1.0.0", "locale": "ru_RU"},
             )
             res = oracle.evaluate(**_write_case(Path(tmp), evs), exit_code=0)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_reference_to_same_filename_in_another_folder(self) -> None:
+        events = _good_events()
+        other_path = "/qa_designer/other/shared_lib.lgp"
+        events[2] = _tool("reference_add", {"document_id": "doc-1", "package_path": other_path}, {
+            "document_id": "doc-1", "reference": {"name": "shared_lib", "hint_path": other_path},
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_write_case(Path(tmp), events), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("reference_add:") for f in res["failures"]))
+
+    def test_fail_properties_read_in_another_document(self) -> None:
+        events = _good_events()
+        events[-1] = _tool("package_properties_read", {"document_id": "doc-2"}, {"document_id": "doc-2", "locale": "ru_RU"})
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_write_case(Path(tmp), events), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("package_properties_read:") for f in res["failures"]))
 
     def test_fail_http_400(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

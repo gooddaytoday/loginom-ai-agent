@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import sys
 from pathlib import Path
 
@@ -10,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import oracle_common as oc
 
 TASK_ID = "s01-access-manage"
+PACKAGE_DIR = "/qa_designer/packages"
+TARGET_REFERENCE = PACKAGE_DIR + "/shared_lib.lgp"
 
 
 def _module_identity(payload: dict) -> tuple[str, str, str] | None:
@@ -66,28 +69,35 @@ def evaluate(
         and (identity := _module_identity(out)) is not None
         and out["module"].get("label") == "Выручка"
     }
-    vis_ok, vis_detail = has_action(
-        "module_set_visibility",
-        lambda inp, out: inp.get("visibility") == "internal"
-        and _module_identity(out) in renamed_modules
-        and out["module"].get("visibility") == "internal",
-    )
+    confirmed_docs = {
+        identity[0] for inp, out in successful_actions("module_set_visibility")
+        if inp.get("visibility") == "internal" and (identity := _module_identity(out)) in renamed_modules
+        and out["module"].get("visibility") == "internal"
+    }
+
+    def reference_matches(_inp: dict, out: dict) -> bool:
+        reference = out.get("reference")
+        hint = reference.get("hint_path") if isinstance(reference, dict) else None
+        return (
+            out.get("document_id") in confirmed_docs
+            and isinstance(hint, str)
+            and posixpath.normpath(posixpath.join(PACKAGE_DIR, hint.replace("\\", "/"))) == TARGET_REFERENCE
+        )
+
     ref_ok, ref_detail = has_action(
-        "reference_add",
-        lambda inp, out: "shared_lib.lgp" in str(inp.get("package_path") or inp.get("open_package_name") or "")
-        or "shared_lib.lgp" in str((out.get("reference") or {}).get("hint_path") or "")
-        or "shared_lib" in str((out.get("reference") or {}).get("name") or ""),
+        "reference_add", reference_matches,
     )
     props_ok, props_detail = has_action(
         "package_properties_read",
-        lambda _inp, out: isinstance(out.get("locale"), str) or isinstance(out.get("version"), str),
+        lambda _inp, out: out.get("document_id") in confirmed_docs
+        and (isinstance(out.get("locale"), str) or isinstance(out.get("version"), str)),
     )
 
     checks = [
         oc.make_check("exit_code_zero", exit_code == 0, f"exit_code={exit_code}"),
         oc.make_check("no_provider_errors", not provider_errors, f"provider_errors={provider_errors} http_400={http_400}"),
         oc.make_check("module_rename", bool(renamed_modules), f"confirmed_modules={len(renamed_modules)}"),
-        oc.make_check("module_set_visibility", vis_ok, vis_detail),
+        oc.make_check("module_set_visibility", bool(confirmed_docs), f"confirmed_documents={len(confirmed_docs)}"),
         oc.make_check("reference_add", ref_ok, ref_detail),
         oc.make_check("package_properties_read", props_ok, props_detail),
         oc.make_check("save_count_zero", save_count == 0, f"save_count={save_count}"),

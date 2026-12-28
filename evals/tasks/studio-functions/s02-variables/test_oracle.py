@@ -36,14 +36,17 @@ def _call(tool: str, inp: dict, out: dict) -> dict:
         "part": {
             "type": "tool",
             "tool": tool,
-            "state": {"status": "completed", "input": inp, "output": json.dumps({"status": "SUCCEEDED", "error": None, "output": out}, ensure_ascii=False)},
+            "state": {
+                "status": "completed", "input": {"document_id": "doc-1", **inp},
+                "output": json.dumps({"status": "SUCCEEDED", "error": None, "output": {"document_id": "doc-1", **out}}, ensure_ascii=False),
+            },
         },
     }
 
 
 def _good() -> list[dict]:
     return [
-        _call("loginom_dock_package_variable_list", {}, {"variables": [{"name": "TaxRate"}, {"name": "Region"}]}),
+        _call("loginom_dock_package_variable_list", {}, {"rows": [{"name": "TaxRate"}, {"name": "Region"}]}),
         _call("loginom_dock_package_variable_update", {"name": "TaxRate", "value": 0.22}, {"name": "TaxRate", "value": 0.22}),
         _call(
             "loginom_dock_scenario_variable_read",
@@ -65,6 +68,26 @@ class TestS02Oracle(unittest.TestCase):
             evs[1] = _call("loginom_dock_package_variable_update", {"name": "TaxRate", "value": 0.20}, {"name": "TaxRate", "value": 0.20})
             res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
             self.assertEqual(res["verdict"], "FAIL")
+
+    def test_fail_list_with_expected_names_only_in_descriptions(self) -> None:
+        events = _good()
+        events[0] = _call("loginom_dock_package_variable_list", {}, {
+            "rows": [{"name": "Other", "description": "TaxRate and Region"}],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), events), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("variable_list:") for f in res["failures"]))
+
+    def test_fail_taxrate_update_in_another_document(self) -> None:
+        events = _good()
+        events[1] = _call("loginom_dock_package_variable_update",
+                          {"document_id": "doc-2", "name": "TaxRate", "value": 0.22},
+                          {"document_id": "doc-2", "name": "TaxRate", "value": 0.22})
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), events), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("variable_update_taxrate:") for f in res["failures"]))
 
     def test_fail_false_unsaved_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

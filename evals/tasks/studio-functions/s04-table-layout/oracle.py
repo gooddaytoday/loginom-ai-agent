@@ -24,16 +24,12 @@ def _cell_text(cell: object) -> str:
     return str(cell).strip()
 
 
-def _find_exported_xlsx(archive_dir: Path | None) -> Path | None:
-    if not archive_dir or not archive_dir.is_dir():
-        return None
-    matches = sorted(archive_dir.rglob("*.xlsx"))
-    return matches[0] if matches else None
+def _table_identity(payload: dict) -> tuple[str, ...] | None:
+    identity = tuple(payload.get(key) for key in ("document_id", "workflow_id", "node_id", "output_port", "view_guid"))
+    return identity if all(isinstance(value, str) and value for value in identity) else None
 
 
-def _check_xlsx(xlsx_path: Path | None, csv_path: Path) -> tuple[bool, str]:
-    if xlsx_path is None:
-        return False, "exported xlsx missing in archive"
+def _check_xlsx(xlsx_path: Path, csv_path: Path) -> tuple[bool, str]:
     if not csv_path.is_file():
         return False, f"fixture csv missing: {csv_path.name}"
     expected = oc.load_csv_rows(csv_path, delimiter=",")
@@ -102,18 +98,36 @@ def evaluate(
         for call in oc.find_tool_calls(events, "dock_visualizer_table_detail")
         if oc.receipt_succeeded(call)
     )
-    detail_open = any(
-        result.get("open") and isinstance(result.get("rows"), list) and result["rows"]
-        for result in detail_receipts
-    )
-    xlsx_ok, xlsx_detail = _check_xlsx(_find_exported_xlsx(archive_dir), csv_path)
+    open_details = {
+        identity for result in detail_receipts
+        if result.get("open") is True and isinstance(result.get("rows"), list) and result["rows"]
+        and (identity := _table_identity(result)) is not None
+    }
+    export_hashes = set()
+    for call in oc.find_tool_calls(events, "dock_visualizer_table_layout"):
+        if call["input"].get("action") != "export" or not oc.receipt_succeeded(call):
+            continue
+        result = oc.extract_receipt_payload(call["receipt"])
+        export = result.get("export")
+        if _table_identity(result) in open_details and isinstance(export, dict) and export.get("format") == "xlsx":
+            sha256 = export.get("sha256")
+            if isinstance(sha256, str) and sha256:
+                export_hashes.add(sha256)
+
+    xlsx_ok, xlsx_detail = False, "no archived XLSX matches a verified export from the detailed table"
+    if archive_dir and export_hashes:
+        for xlsx in sorted(archive_dir.rglob("*.xlsx")):
+            if xlsx.is_file() and oc.sha256_file(xlsx) in export_hashes:
+                xlsx_ok, xlsx_detail = _check_xlsx(xlsx, csv_path)
+                if xlsx_ok:
+                    break
 
     checks = [
         oc.make_check("exit_code_zero", exit_code == 0, f"exit_code={exit_code}"),
         oc.make_check("no_provider_errors", not provider_errors, f"provider_errors={provider_errors}"),
         oc.make_check("no_ipc_timeouts", not ipc_timeouts, f"ipc_timeouts={ipc_timeouts}"),
         oc.make_check("no_dock_action_inspect", not hallucinated, f"hallucinated_calls={len(hallucinated)}"),
-        oc.make_check("detail_panel_checked", detail_open, f"open_detail_with_rows={detail_open}"),
+        oc.make_check("detail_panel_checked", bool(export_hashes), f"matched_export_hashes={len(export_hashes)}"),
         oc.make_check("xlsx_matches_oracle", xlsx_ok, xlsx_detail),
         oc.make_check("save_count_zero", save_count == 0, f"save_count={save_count}"),
         oc.make_check("lgp_unchanged", lgp_ok, lgp_detail),

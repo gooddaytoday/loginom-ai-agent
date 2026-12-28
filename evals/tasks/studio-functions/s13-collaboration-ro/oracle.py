@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -11,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import oracle_common as oc
 
 TASK_ID = "s13-collaboration-ro"
+TARGET_PACKAGE = "/Common/collab_ro.lgp"
 
 
 def evaluate(
@@ -45,7 +45,7 @@ def evaluate(
         if oc.receipt_succeeded(c) and c["input"].get("command") == "inspect_state"
     ]
     ws_ro = any(
-        isinstance(pkg, dict) and "collab_ro.lgp" in str(pkg.get("path") or "") and pkg.get("read_only") is True
+        isinstance(pkg, dict) and pkg.get("path") == TARGET_PACKAGE and pkg.get("read_only") is True
         for c in ws_calls
         for pkg in (oc.extract_receipt_payload(c.get("receipt")).get("packages") or [])
     )
@@ -53,21 +53,28 @@ def evaluate(
         c for c in oc.find_tool_calls(events, "dock_collaboration_share")
         if oc.receipt_succeeded(c) and c["input"].get("command") == "read"
     ]
-    share_urls = [
-        str(val)
-        for c in share_calls
-        for val in (
-            oc.extract_receipt_payload(c.get("receipt")).get("absolute_url"),
-            oc.extract_receipt_payload(c.get("receipt")).get("relative_url"),
-        )
-        if val
-    ]
+    share_urls = set()
+    for call in share_calls:
+        payload = oc.extract_receipt_payload(call["receipt"])
+        package_ref = payload.get("package_ref")
+        if not isinstance(package_ref, dict) or package_ref.get("path") != TARGET_PACKAGE:
+            continue
+        for url in (payload.get("absolute_url"), payload.get("relative_url")):
+            if isinstance(url, str) and url:
+                share_urls.add(url)
+
     open_calls = [c for c in oc.find_tool_calls(events, "dock_package_open_url") if oc.receipt_succeeded(c)]
-    open_ro = any(
-        (oc.extract_receipt_payload(c.get("receipt")).get("package_ref") or {}).get("read_only") is True
-        and "collab_ro.lgp" in json.dumps(oc.extract_receipt_payload(c.get("receipt")), ensure_ascii=False)
-        for c in open_calls
-    )
+    open_ro = False
+    for call in open_calls:
+        url = call["input"].get("url")
+        package_ref = oc.extract_receipt_payload(call["receipt"]).get("package_ref")
+        if (
+            isinstance(url, str) and url in share_urls
+            and isinstance(package_ref, dict) and package_ref.get("path") == TARGET_PACKAGE
+            and package_ref.get("read_only") is True
+        ):
+            open_ro = True
+            break
 
     checks = [
         oc.make_check("exit_code_zero", exit_code == 0, f"exit_code={exit_code}"),

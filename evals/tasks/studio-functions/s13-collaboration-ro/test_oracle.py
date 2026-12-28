@@ -12,6 +12,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle
 
+PACKAGE_PATH = "/Common/collab_ro.lgp"
+SHARE_URL = "http://127.0.0.1:18610/app/#packages/Common/collab_ro.lgp"
+
 
 def _setup(tmp: Path, events: list[dict], *, stderr: str = "", sha: str = "aaa") -> dict:
     ep = tmp / "events.jsonl"
@@ -45,8 +48,14 @@ def _good() -> list[dict]:
     return [
         _call("loginom_dock_collaboration_autosave", {"command": "read"}, {"enabled": False}),
         _call("loginom_dock_collaboration_workspace", {"command": "inspect_state"}, {"packages": [{"path": "/Common/collab_ro.lgp", "read_only": True}]}),
-        _call("loginom_dock_collaboration_share", {"command": "read"}, {"absolute_url": "http://127.0.0.1:18610/app/#packages/Common/collab_ro.lgp"}),
-        _call("loginom_dock_package_open_url", {"url": "http://127.0.0.1:18610/app/#packages/Common/collab_ro.lgp"}, {"package_ref": {"path": "/Common/collab_ro.lgp", "read_only": True, "persisted": True}}),
+        _call("loginom_dock_collaboration_share", {"command": "read"}, {
+            "package_ref": {"path": PACKAGE_PATH, "read_only": True, "persisted": True},
+            "absolute_url": SHARE_URL,
+            "relative_url": None,
+        }),
+        _call("loginom_dock_package_open_url", {"url": SHARE_URL}, {
+            "package_ref": {"path": PACKAGE_PATH, "read_only": True, "persisted": True},
+        }),
     ]
 
 
@@ -56,6 +65,57 @@ class TestS13Oracle(unittest.TestCase):
             res = oracle.evaluate(**_setup(Path(tmp), _good()), exit_code=0)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
 
+    def test_fail_when_only_share_url_is_replaced_with_another_package(self) -> None:
+        evs = _good()
+        state = evs[2]["part"]["state"]
+        receipt = json.loads(state["output"])
+        receipt["output"]["absolute_url"] = SHARE_URL.replace("collab_ro.lgp", "other.lgp")
+        state["output"] = json.dumps(receipt)
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("share_link_opened_ro:") for f in res["failures"]))
+
+    def test_fail_when_open_url_differs_from_share_url(self) -> None:
+        evs = _good()
+        evs[3]["part"]["state"]["input"]["url"] = SHARE_URL + "/variables"
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("share_link_opened_ro:") for f in res["failures"]))
+
+    def test_fail_when_share_receipt_identifies_another_package(self) -> None:
+        evs = _good()
+        state = evs[2]["part"]["state"]
+        receipt = json.loads(state["output"])
+        receipt["output"]["package_ref"]["path"] = "/Common/other.lgp"
+        state["output"] = json.dumps(receipt)
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("share_link_read:") for f in res["failures"]))
+
+    def test_fail_when_open_receipt_mentions_target_but_identifies_another_package(self) -> None:
+        evs = _good()
+        evs[3] = _call("loginom_dock_package_open_url", {"url": SHARE_URL}, {
+            "package_ref": {"path": "/Common/other.lgp", "read_only": True, "persisted": True},
+            "read_only_warning": {"text": "collab_ro.lgp"},
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("share_link_opened_ro:") for f in res["failures"]))
+
+    def test_fail_when_workspace_lists_same_filename_in_another_folder(self) -> None:
+        evs = _good()
+        evs[1] = _call("loginom_dock_collaboration_workspace", {"command": "inspect_state"}, {
+            "packages": [{"path": "/Other/collab_ro.lgp", "read_only": True}],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("workspace_read_only:") for f in res["failures"]))
+
     def test_fail_false_unsaved_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             res = oracle.evaluate(**_setup(Path(tmp), _good(), stderr="UNSAVED_CHANGES"), exit_code=1)
@@ -64,9 +124,15 @@ class TestS13Oracle(unittest.TestCase):
     def test_fail_secret_leak(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             evs = _good()
-            evs[2] = _call("loginom_dock_collaboration_share", {"command": "read"}, {"absolute_url": "http://127.0.0.1:18610/app/?token=secretvalue123#packages/Common/collab_ro.lgp"})
+            leaked_url = SHARE_URL.replace("/app/#", "/app/?token=secretvalue123#")
+            state = evs[2]["part"]["state"]
+            receipt = json.loads(state["output"])
+            receipt["output"]["absolute_url"] = leaked_url
+            state["output"] = json.dumps(receipt)
+            evs[3]["part"]["state"]["input"]["url"] = leaked_url
             res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
             self.assertEqual(res["verdict"], "FAIL")
+            self.assertTrue(any(f.startswith("no_secret_leaks:") for f in res["failures"]))
 
     def test_fail_missing_open_url(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

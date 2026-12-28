@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -64,22 +63,30 @@ def evaluate(
     leaks = oc.detect_secret_leaks([events["raw_text"], stderr_text, events["final_text"]], secrets)
 
     list_calls = [c for c in oc.find_tool_calls(events, "dock_package_variable_list") if oc.receipt_succeeded(c)]
-    list_ok = False
+    listed_docs = set()
     for call in list_calls:
-        out_txt = json.dumps(oc.extract_receipt_payload(call.get("receipt")), ensure_ascii=False).lower()
-        if "taxrate" in out_txt and "region" in out_txt:
-            list_ok = True
-            break
+        out = oc.extract_receipt_payload(call["receipt"])
+        rows = out.get("rows", out.get("variables"))
+        document_id = out.get("document_id")
+        if not isinstance(rows, list) or not isinstance(document_id, str) or not document_id:
+            continue
+        names = {row["name"].casefold() for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str)}
+        if {"taxrate", "region"} <= names:
+            listed_docs.add(document_id)
 
     update_calls = [c for c in oc.find_tool_calls(events, "dock_package_variable_update") if oc.receipt_succeeded(c)]
-    update_ok = False
+    updated_docs = set()
     for call in update_calls:
         inp = call["input"]
         out = oc.extract_receipt_payload(call.get("receipt"))
-        if str(inp.get("name") or out.get("name") or "").lower() == "taxrate":
-            if _numeric_close(out.get("value"), EXPECTED_TAX_RATE):
-                update_ok = True
-                break
+        document_id = out.get("document_id")
+        if (
+            document_id in listed_docs
+            and str(inp.get("name") or "").casefold() == "taxrate"
+            and str(out.get("name") or "").casefold() == "taxrate"
+            and _numeric_close(out.get("value"), EXPECTED_TAX_RATE)
+        ):
+            updated_docs.add(document_id)
 
     read_calls = [c for c in oc.find_tool_calls(events, "dock_scenario_variable_read") if oc.receipt_succeeded(c)]
     read_ok = False
@@ -87,7 +94,7 @@ def evaluate(
     for call in read_calls:
         out = oc.extract_receipt_payload(call.get("receipt"))
         val = _extract_region_value(out)
-        if val == EXPECTED_REGION:
+        if val == EXPECTED_REGION and out.get("document_id") in updated_docs:
             read_ok = True
             read_detail = f"Region={val}"
             break
@@ -96,8 +103,8 @@ def evaluate(
         oc.make_check("exit_code_zero", exit_code == 0, f"exit_code={exit_code}"),
         oc.make_check("no_provider_errors", not provider_errors, f"provider_errors={provider_errors}"),
         oc.make_check("no_unsaved_changes_fail", not unsaved_fail, f"unsaved_changes_fail={unsaved_fail}"),
-        oc.make_check("variable_list", list_ok, f"list_calls={len(list_calls)}"),
-        oc.make_check("variable_update_taxrate", update_ok, f"update_calls={len(update_calls)} expected={EXPECTED_TAX_RATE}"),
+        oc.make_check("variable_list", bool(listed_docs), f"list_calls={len(list_calls)}"),
+        oc.make_check("variable_update_taxrate", bool(updated_docs), f"update_calls={len(update_calls)} expected={EXPECTED_TAX_RATE}"),
         oc.make_check("scenario_variable_region", read_ok, read_detail),
         oc.make_check("save_count_zero", save_count == 0, f"save_count={save_count}"),
         oc.make_check("lgp_unchanged", lgp_ok, lgp_detail),

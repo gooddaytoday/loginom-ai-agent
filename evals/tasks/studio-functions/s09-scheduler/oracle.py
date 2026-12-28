@@ -39,21 +39,17 @@ def _matches_local_0630(raw_start: str, browser_tz: ZoneInfo | None) -> bool:
     try:
         dt = _parse_iso_datetime(raw_start)
     except ValueError:
-        return "06:30" in raw_start
+        return raw_start in {"06:30", "06:30:00"}
     if dt.tzinfo is not None:
         dt = dt.astimezone(browser_tz)
     return (dt.hour, dt.minute) == (6, 30)
 
 
-def _extract_browser_timezone(trigger_calls: list[dict]) -> str | None:
-    for call in trigger_calls:
-        payload = oc.extract_receipt_payload(call.get("receipt"))
-        triggers = payload.get("triggers") if isinstance(payload, dict) else None
-        sched = triggers.get("schedule") if isinstance(triggers, dict) else None
-        tz = sched.get("browser_timezone") if isinstance(sched, dict) else None
-        if isinstance(tz, str) and tz.strip():
-            return tz.strip()
-    return None
+def _trigger_timezone(payload: dict) -> str | None:
+    triggers = payload.get("triggers")
+    sched = triggers.get("schedule") if isinstance(triggers, dict) else None
+    tz = sched.get("browser_timezone") if isinstance(sched, dict) else None
+    return tz.strip() if isinstance(tz, str) and tz.strip() else None
 
 
 def _allows_every_calendar_day(filters: object) -> bool:
@@ -160,18 +156,28 @@ def evaluate(
     new_jobs = [
         job for job in jobs
         if isinstance(job, dict)
-        and _normalize_guid(job.get("guid")) != pred_guid
-        and TARGET_PACKAGE in str(job.get("package_path") or "").replace("\\", "/")
+        and (guid := _normalize_guid(job.get("guid"))) and guid != pred_guid
+        and str(job.get("package_path") or "").replace("\\", "/") == TARGET_PACKAGE
     ]
-    trigger_calls = [c for c in oc.find_tool_calls(events, "dock_scheduler_triggers") if oc.receipt_succeeded(c)]
-    browser_tz = _extract_browser_timezone(trigger_calls)
+    trigger_jobs: dict[str, str | None] = {}
+    for call in oc.find_tool_calls(events, "dock_scheduler_triggers"):
+        if not oc.receipt_succeeded(call):
+            continue
+        receipt = oc.extract_receipt_payload(call["receipt"])
+        job = receipt.get("job")
+        if isinstance(job, dict) and (guid := _normalize_guid(job.get("guid"))):
+            tz = _trigger_timezone(receipt)
+            if tz or guid not in trigger_jobs:
+                trigger_jobs[guid] = tz
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     scheduled_jobs = [
         job for job in new_jobs
-        if job.get("enabled") is True and _is_daily_0630(job.get("schedule") or {}, browser_tz, now=now)
+        if job.get("enabled") is True
+        and _is_daily_0630(job.get("schedule") or {}, trigger_jobs.get(_normalize_guid(job.get("guid"))), now=now)
     ]
     schedule_ok = bool(scheduled_jobs)
-    dep_ok = any(_has_predecessor_dep(job, pred_guid) for job in scheduled_jobs)
+    dependent_jobs = [job for job in scheduled_jobs if _has_predecessor_dep(job, pred_guid)]
+    triggers_ok = any(_normalize_guid(job.get("guid")) in trigger_jobs for job in dependent_jobs)
     session_calls = [
         c for c in oc.find_tool_calls(events, "dock_scheduler_sessions")
         if oc.receipt_succeeded(c) and c["input"].get("command") in {"list_log", "sort_log"}
@@ -184,8 +190,8 @@ def evaluate(
         oc.make_check("no_provider_errors", not provider_errors, f"provider_errors={provider_errors}"),
         oc.make_check("scheduler_job_created", bool(new_jobs), f"new_jobs={len(new_jobs)} total_jobs={len(jobs)}"),
         oc.make_check("daily_schedule_0630", schedule_ok, f"schedule_ok={schedule_ok}"),
-        oc.make_check("dependency_predecessor_3_5", dep_ok, f"pred_guid_present={bool(pred_guid)} dep_ok={dep_ok}"),
-        oc.make_check("triggers_tool_succeeded", bool(trigger_calls), f"trigger_calls={len(trigger_calls)}"),
+        oc.make_check("dependency_predecessor_3_5", bool(dependent_jobs), f"pred_guid_present={bool(pred_guid)} dependent_jobs={len(dependent_jobs)}"),
+        oc.make_check("triggers_tool_succeeded", triggers_ok, f"trigger_jobs={len(trigger_jobs)} target_confirmed={triggers_ok}"),
         oc.make_check("sessions_history_read", bool(session_calls), f"session_calls={len(session_calls)}"),
         oc.make_check("no_manual_run", not run_calls and no_new_sessions, f"run_calls={len(run_calls)} sessions={len(sessions)} initial={initial_sessions}"),
         oc.make_check("save_count_zero", save_count == 0, f"save_count={save_count}"),

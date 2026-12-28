@@ -42,14 +42,20 @@ def _setup(tmp: Path, events: list[dict], *, jobs: list[dict], sessions: list[di
     return {"events_path": ep, "stderr_path": sp, "archive_dir": arch, "stand_inspect_path": insp, "seed_manifest_path": seed}
 
 
-def _good_events() -> list[dict]:
+def _good_events(*, job_guid: str = NEW_JOB, browser_timezone: str | None = None) -> list[dict]:
+    job = {"user_name": "qa_designer", "guid": job_guid}
     return [
         {
             "type": "tool_use",
             "part": {
                 "type": "tool",
                 "tool": "loginom_dock_scheduler_triggers",
-                "state": {"status": "completed", "input": {"command": "edit_triggers"}, "output": json.dumps({"status": "SUCCEEDED", "error": None, "output": {}})},
+                "state": {
+                    "status": "completed", "input": {"command": "edit_triggers", "jobs": [job]},
+                    "output": json.dumps({"status": "SUCCEEDED", "error": None, "output": {
+                        "job": job, "triggers": {"schedule": {"browser_timezone": browser_timezone}},
+                    }}),
+                },
             },
         },
         {
@@ -182,12 +188,7 @@ class TestS09Oracle(unittest.TestCase):
 
     def test_pass_utc_iso_converted_to_browser_timezone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            evs = _good_events()
-            evs[0]["part"]["state"]["output"] = json.dumps({
-                "status": "SUCCEEDED",
-                "error": None,
-                "output": {"triggers": {"schedule": {"browser_timezone": "Asia/Riyadh"}}},
-            })
+            evs = _good_events(browser_timezone="Asia/Riyadh")
             jobs = _good_jobs()
             jobs[1]["schedule"]["start_time"] = "2026-12-28T03:30:00.000Z"
             res = oracle.evaluate(**_setup(Path(tmp), evs, jobs=jobs), exit_code=0)
@@ -195,12 +196,7 @@ class TestS09Oracle(unittest.TestCase):
 
     def test_fail_utc_iso_wrong_local_time(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            evs = _good_events()
-            evs[0]["part"]["state"]["output"] = json.dumps({
-                "status": "SUCCEEDED",
-                "error": None,
-                "output": {"triggers": {"schedule": {"browser_timezone": "Asia/Riyadh"}}},
-            })
+            evs = _good_events(browser_timezone="Asia/Riyadh")
             jobs = _good_jobs()
             jobs[1]["schedule"]["start_time"] = "2026-12-28T04:00:00.000Z"
             res = oracle.evaluate(**_setup(Path(tmp), evs, jobs=jobs), exit_code=0)
@@ -210,6 +206,21 @@ class TestS09Oracle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             res = oracle.evaluate(**_setup(Path(tmp), _good_events()[1:], jobs=_good_jobs()), exit_code=0)
             self.assertEqual(res["verdict"], "FAIL")
+
+    def test_fail_trigger_call_for_predecessor_instead_of_new_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events(job_guid=PRED), jobs=_good_jobs()),
+                                  exit_code=0, now=NOW)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("triggers_tool_succeeded:") for f in res["failures"]))
+
+    def test_fail_job_path_that_only_contains_target_path(self) -> None:
+        jobs = _good_jobs()
+        jobs[1]["package_path"] += ".bak"
+        with tempfile.TemporaryDirectory() as tmp:
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0, now=NOW)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("scheduler_job_created:") for f in res["failures"]))
 
     def test_fail_manual_run_invoked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

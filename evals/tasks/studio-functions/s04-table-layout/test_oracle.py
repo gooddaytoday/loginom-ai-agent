@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -81,9 +82,11 @@ def _write_xlsx(path: Path, rows: list[list[object]]) -> None:
         )
 
 
-def _setup(tmp: Path, events: list[dict], xlsx_rows: list[list[object]] | None) -> tuple[dict, Path]:
+def _setup(
+    tmp: Path, events: list[dict], xlsx_rows: list[list[object]] | None, *, export_view: str = "view-1",
+    export_hash: str | None = None,
+) -> tuple[dict, Path]:
     ep = tmp / "events.jsonl"
-    ep.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events), encoding="utf-8")
     sp = tmp / "stderr.txt"
     sp.write_text("", encoding="utf-8")
     arch = tmp / "archive"
@@ -94,7 +97,10 @@ def _setup(tmp: Path, events: list[dict], xlsx_rows: list[list[object]] | None) 
     if xlsx_rows is not None:
         export_dir = arch / "artifacts" / "table-exports"
         export_dir.mkdir(parents=True)
-        _write_xlsx(export_dir / "table.xlsx", xlsx_rows)
+        xlsx = export_dir / "table.xlsx"
+        _write_xlsx(xlsx, xlsx_rows)
+        events = [*events, _export_event(export_view, export_hash or hashlib.sha256(xlsx.read_bytes()).hexdigest())]
+    ep.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events), encoding="utf-8")
     csv_path = tmp / "sales.csv"
     csv_path.write_text("OrderId,Region,Category,Amount\n1,A,X,10.5\n2,B,Y,99.0\n3,C,Z,42.25\n", encoding="utf-8")
     seed = tmp / "seed.json"
@@ -104,7 +110,28 @@ def _setup(tmp: Path, events: list[dict], xlsx_rows: list[list[object]] | None) 
     return {"events_path": ep, "stderr_path": sp, "archive_dir": arch, "stand_inspect_path": insp, "seed_manifest_path": seed}, csv_path
 
 
+TABLE = {"document_id": "doc-1", "workflow_id": "wf-1", "node_id": "node-1", "output_port": "Output_Data-0"}
+
+
+def _export_event(view_guid: str, sha256: str) -> dict:
+    identity = {**TABLE, "view_guid": view_guid}
+    return {
+        "type": "tool_use",
+        "part": {
+            "type": "tool", "tool": "loginom_dock_visualizer_table_layout",
+            "state": {
+                "status": "completed",
+                "input": {**identity, "action": "export", "export": {"format": "xlsx"}},
+                "output": json.dumps({"status": "SUCCEEDED", "error": None, "output": {
+                    **identity, "package_saved": False, "export": {"format": "xlsx", "sha256": sha256},
+                }}),
+            },
+        },
+    }
+
+
 def _detail_event(*, opened: bool = True, with_rows: bool = True) -> dict:
+    identity = {**TABLE, "view_guid": "view-1"}
     return {
         "type": "tool_use",
         "part": {
@@ -112,11 +139,12 @@ def _detail_event(*, opened: bool = True, with_rows: bool = True) -> dict:
             "tool": "loginom_dock_visualizer_table_detail",
             "state": {
                 "status": "completed",
-                "input": {"action": "read"},
+                "input": {**identity, "action": "read"},
                 "output": json.dumps({
                     "status": "SUCCEEDED",
                     "error": None,
                     "output": {
+                        **identity,
                         "open": opened,
                         "rows": [{"kind": "field", "name": "Amount", "display_value": "99"}] if with_rows else [],
                         "package_saved": False,
@@ -143,6 +171,22 @@ class TestS04Oracle(unittest.TestCase):
                 res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
                 self.assertEqual(res["verdict"], "FAIL")
                 self.assertTrue(any(failure.startswith("detail_panel_checked:") for failure in res["failures"]))
+
+    def test_fail_detail_from_a_different_table(self) -> None:
+        rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
+        with tempfile.TemporaryDirectory() as tmp:
+            kwargs, csv_path = _setup(Path(tmp), [_detail_event()], rows, export_view="view-2")
+            res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("detail_panel_checked:") for f in res["failures"]))
+
+    def test_fail_xlsx_that_does_not_match_export_receipt(self) -> None:
+        rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
+        with tempfile.TemporaryDirectory() as tmp:
+            kwargs, csv_path = _setup(Path(tmp), [_detail_event()], rows, export_hash="0" * 64)
+            res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
+            self.assertEqual(res["verdict"], "FAIL", res["failures"])
+            self.assertTrue(any(f.startswith("xlsx_matches_oracle:") for f in res["failures"]))
 
     def test_fail_incomplete_or_mismatched_rows(self) -> None:
         for rows in (

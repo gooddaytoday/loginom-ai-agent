@@ -58,6 +58,12 @@ def _write_minimal_xlsx(path: Path, rows: list[list[object]]) -> None:
 
 
 class TestOracleCommon(unittest.TestCase):
+    def test_receipt_requires_explicit_success(self) -> None:
+        for receipt in (None, {}, {"output": {"ok": True}}, {"status": "FAILED"}):
+            with self.subTest(receipt=receipt):
+                self.assertFalse(oc.receipt_succeeded({"status": "completed", "receipt": receipt}))
+        self.assertTrue(oc.receipt_succeeded({"status": "completed", "receipt": {"status": "SUCCEEDED", "error": None}}))
+
     def test_parse_events_and_save_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             events_path = Path(tmp) / "events.jsonl"

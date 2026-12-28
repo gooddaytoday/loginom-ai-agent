@@ -148,12 +148,13 @@ def extract_receipt_payload(receipt: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def receipt_succeeded(call: dict[str, Any]) -> bool:
-    if call.get("status") != "completed":
-        return False
     receipt = call.get("receipt")
-    if isinstance(receipt, dict) and receipt.get("status") is not None:
-        return receipt.get("status") == "SUCCEEDED" and receipt.get("error") in (None, "")
-    return True
+    return (
+        call.get("status") == "completed"
+        and isinstance(receipt, dict)
+        and receipt.get("status") == "SUCCEEDED"
+        and receipt.get("error") in (None, "")
+    )
 
 
 def find_tool_calls(events: dict[str, Any], *short_names: str) -> list[dict[str, Any]]:
