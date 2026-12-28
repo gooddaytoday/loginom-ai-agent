@@ -178,18 +178,21 @@ test('mutates_package accurately separates read-only and writable Studio operati
     'dock_package_variable_list',
     'dock_scenario_variable_read',
     'dock_connection_selection',
-    'dock_visualizer_table_wizard_preview',
     'dock_storage_copy',
   ]) {
     assert.equal(findStudioOp(toolName).mutates_package, false, toolName);
   }
+  assert.equal(findStudioOp('dock_visualizer_table_wizard_preview').mutates_package, true);
   assert.equal(findStudioOp('dock_visualizer_regression_report').mutates_package, true);
   for (const mode of ['create', 'update', 'delete']) {
     assert.notEqual(findStudioOp(`dock_package_variable_${mode}`).mutates_package, false, mode);
   }
 });
 
-test('dock_canvas_nodes_view does not mark a saved package dirty on bridge shutdown', async t => {
+for (const [title, wizardPreview] of [
+  ['dock_canvas_nodes_view does not mark a saved package dirty on bridge shutdown', false],
+  ['bridge shutdown discards a wizard preview deactivation after a confirmed Save', true],
+]) test(title, async t => {
   const path = '/test/packages/canvas.lgp';
   const ui = modulePage({depth: 2});
   const {metadata, origin} = ui;
@@ -207,11 +210,11 @@ test('dock_canvas_nodes_view does not mark a saved package dirty on bridge shutd
       directories: {packages: '/test/packages', inputs: '/test/inputs', exports: '/test/exports'},
     },
   });
-  const directory = await mkdtemp(join(tmpdir(), 'studio-canvas-view-cleanup-'));
+  const directory = await mkdtemp(join(tmpdir(), 'studio-op-cleanup-'));
   t.after(() => rm(directory, {recursive: true, force: true}));
   const resources = await createBundledSkillFixture(t);
   const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json', import.meta.url), 'utf8'));
-  const browser = new Server({name: 'canvas-view-fixture', version: '1'}, {capabilities: {tools: {}}});
+  const browser = new Server({name: 'studio-op-fixture', version: '1'}, {capabilities: {tools: {}}});
   browser.setRequestHandler(ListToolsRequestSchema, async () => ({tools: [
     {name: 'browser_run_code_unsafe', inputSchema: {type: 'object'}},
   ]}));
@@ -222,11 +225,13 @@ test('dock_canvas_nodes_view does not mark a saved package dirty on bridge shutd
     if (code.includes('function closeOwnedPackage')) {
       const options = JSON.parse(code.match(/\)\(page,(\{[^\n]+\}),\d+\)$/)[1]);
       discardPolicy = options.cliDiscard;
+      const discarded = discardPolicy === 'unsaved_mutations';
       value = {
         version: 1, session_id: options.sessionId, document_id: options.documentId,
-        account: options.account, package_path: options.packagePath, status: 'BLOCKED', reason: 'UNSAVED_CHANGES',
-        package_closed: false, logged_out: false, unsaved_changes_discarded: false,
-        unsaved_mutations_discarded: false, packages_before: 1, packages_after: 1,
+        account: options.account, package_path: options.packagePath,
+        status: discarded ? 'SUCCEEDED' : 'BLOCKED', reason: discarded ? null : 'UNSAVED_CHANGES',
+        package_closed: discarded, logged_out: discarded, unsaved_changes_discarded: discarded,
+        unsaved_mutations_discarded: discarded, packages_before: 1, packages_after: discarded ? 0 : 1,
       };
     } else if (code.includes('"operation_id":"own-save"')) {
       const preparing = code.includes('"mode":"prepare"');
@@ -238,6 +243,21 @@ test('dock_canvas_nodes_view does not mark a saved package dirty on bridge shutd
           package_ref: {kind: 'package', path, active_identity: path}, reopened: false,
           workflow_preserved: true, save_completed: true, persisted_content_verified: false,
         }}),
+      };
+    } else if (code.includes('"key":"visualizer.table.wizard_preview"')) {
+      assert.ok(code.includes('"allow_deactivate":true'));
+      value = {
+        action_key: 'visualizer.table.wizard_preview', action_revision: '1', operation_id: 'wizard-preview',
+        status: 'SUCCEEDED', phase: 'verified', effect_possible: true, cleanup_complete: true,
+        error: null, trace: [],
+        output: {
+          document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id, node_id: 'node-1',
+          wizard_opened_by_tool: true, wizard_open: false, preview_open: false,
+          returned_to_scenario: true, package_saved: false,
+          row_cap: 100, row_count: 0, row_cap_reached: false, rows_truncated: false,
+          columns_total: 0, columns_truncated: false, columns: [], rows: [],
+          capabilities: {sort: false, filter: false, format: false, search: false, column_visibility: true, column_pin: true},
+        },
       };
     } else if (code.includes('"key":"canvas.nodes.view"')) {
       value = {
@@ -258,7 +278,7 @@ test('dock_canvas_nodes_view does not mark a saved package dirty on bridge shutd
     return {content: [{type: 'text', text: JSON.stringify(value)}]};
   });
   const [browserTransport, browserServer] = InMemoryTransport.createLinkedPair();
-  const client = new Client({name: 'canvas-view-agent', version: '1'});
+  const client = new Client({name: 'studio-op-agent', version: '1'});
   let bridge;
   try {
     await browser.connect(browserServer);
@@ -278,15 +298,28 @@ test('dock_canvas_nodes_view does not mark a saved package dirty on bridge shutd
       parameters: {path, conflict_policy: 'replace'},
     }});
     assert.equal(JSON.parse(save.content[0].text).status, 'SUCCEEDED', JSON.stringify(save));
-    const view = await client.callTool({name: 'dock_canvas_nodes_view', arguments: {
-      operation_id: 'view-toggle', document_id: state.document_id,
-      workflow_id: state.workflow_ref.workflow_id, action: 'table',
-    }});
-    assert.equal(view.structuredContent?.status, 'SUCCEEDED', JSON.stringify(view));
+    const identity = {document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id};
+    const result = await client.callTool(wizardPreview ? {
+      name: 'dock_visualizer_table_wizard_preview',
+      arguments: {...identity, operation_id: 'wizard-preview', action: 'read', node_id: 'node-1', allow_deactivate: true},
+    } : {
+      name: 'dock_canvas_nodes_view',
+      arguments: {...identity, operation_id: 'view-toggle', action: 'table'},
+    });
+    assert.equal(result.structuredContent?.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.structuredContent.effect_possible, true);
     assert.equal(bridge.hasUnsettledWork(), false);
     const {package_cleanup: cleanup} = await bridge.close();
     assert.equal(cleanup.save_operation_id, 'own-save');
-    assert.equal(discardPolicy, 'require_clean');
+    if (wizardPreview) {
+      assert.equal(cleanup.status, 'SUCCEEDED', JSON.stringify({discardPolicy, cleanup}));
+      assert.equal(cleanup.package_closed, true);
+      assert.equal(cleanup.logged_out, true);
+      assert.equal(cleanup.unsaved_mutations_discarded, true);
+      assert.equal(discardPolicy, 'unsaved_mutations');
+    } else {
+      assert.equal(discardPolicy, 'require_clean');
+    }
   } finally {
     await client.close();
     await bridge?.close();
