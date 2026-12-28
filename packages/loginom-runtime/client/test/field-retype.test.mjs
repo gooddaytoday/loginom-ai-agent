@@ -108,6 +108,11 @@ test('a field that goes on through nodes that only pass it is followed to the no
   const {warnings}=await fixture({below:pass(type,o)}).run();
   assert.equal(warnings.length,1,type);assert.match(warnings[0],/PaidAsOf.*«G».*previous type/);
  }
+ // In a copy just opened the calculator between them has not run: it gives only the fields it makes and those in its formulas (live 2026-12-28).
+ const waiting=source=>[['Мимо','transform.calculator',{Num:['string'],Paid:['integer','active']},{expressions:['Доля']}],[...group,{under:'Мимо',source}]];
+ assert.match(await fixture({below:waiting({'Доля':'real',Paid:'integer'})}).refused(),/PaidAsOf \(integer → real\).*«G»/);
+ // One that has run and does not give the field has left it out: that is not certain.
+ assert.equal((await fixture({below:waiting({'Доля':'real',Paid:'integer',Num:'string'})}).run()).warnings.length,1);
  // What a grouping gives is its own field, whatever its name.
  await silent(fixture({below:pass('transform.group_data')}));
 });

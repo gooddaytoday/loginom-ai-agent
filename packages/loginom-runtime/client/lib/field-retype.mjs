@@ -57,18 +57,22 @@ export async function refuseRetypedFields({operation,execute,now=Date.now},ctx){
 
  function findUsers(index,field){
   const found=new Map(),seen=new Set();
-  const walk=(source,certain)=>{
+  // made: the fields that the calculators on the way make or take into a formula. One that has not run yet gives only these,
+  // and that says nothing about the others.
+  const walk=(source,certain,made=[])=>{
    for(const [i,edge] of edges.entries()){
     if(edge.source!==source||seen.has(i+':'+certain))continue;seen.add(i+':'+certain);
     const input=Array.isArray(inputs)?inputs[i]:null;
+    const waiting=input?.given?.every(name=>made.includes(name));
     // A column of the new type fits already; one whose source has another type now was lost before this request.
     const lost=input?.columns.filter(c=>c.field===index&&c.type!==field.type&&(c.role>2||edge.elsewhere)
-     &&(c.present===undefined||c.present===null||c.present===c.type))??[];
+     &&(!c.present||c.present===c.type))??[];
     if(!input||lost.length){
-     const sure=certain&&!field.uncertain&&lost.some(c=>c.role>2&&c.present!==null);
+     const sure=certain&&!field.uncertain&&lost.some(c=>c.role>2&&(c.present!==null||waiting));
      if(!found.get(edge.target)?.certain)found.set(edge.target,{certain:sure,label:node(edge.target)?.label,column:lost[0]});
     }else walk(edge.target,certain&&passes.includes(node(edge.target)?.type)
-     &&(!edge.calculator||input.expressions?.every(name=>!field.names.some(n=>n.toLowerCase()===name.toLowerCase()))===true));
+     &&(!edge.calculator||input.expressions?.every(name=>!field.names.some(n=>n.toLowerCase()===name.toLowerCase()))===true),
+     [...made,...input.expressions??[],...input.taken??[]]);
    }
   };
   walk(start,true);
@@ -131,7 +135,10 @@ export async function readInputColumns({edges,fields,budgetMs}){
     const columns=await rows(await own(()=>source.get_ColumnDefs()),async item=>{
      const name=await item.get_Name(),label=fields.some(f=>f.label!==undefined)?await item.get_DisplayName():undefined;
      const field=[f=>f.names[0]===name,f=>f.names.includes(name),f=>f.label!==undefined&&f.label===label].map(same=>fields.findIndex(same)).find(i=>i>=0);
-     return field!==undefined&&{field,name,type:await item.get_DataType(),role:await item.get_UsageType()};
+     if(field===undefined&&!edge.calculator)return;
+     const role=await item.get_UsageType();
+     if(edge.calculator&&role>2)(result.taken??=[]).push(name);
+     return field!==undefined&&{field,name,type:await item.get_DataType(),role};
     });
     if(columns.some(c=>c.type!==fields[c.field].type&&(c.role>2||edge.elsewhere))){
      const present=await (async()=>{
@@ -139,7 +146,10 @@ export async function readInputColumns({edges,fields,budgetMs}){
       return rows(await own(()=>input.get_ColumnDefs()),async item=>({name:await item.get_Name(),type:await item.get_DataType()}));
      })().catch(()=>undefined);
      // A source that has not run yet can show no columns at all: that says nothing about the present type.
-     if(present?.length)for(const c of columns)c.present=present.find(p=>p.name===c.name)?.type??null;
+     if(present?.length){
+      for(const c of columns)c.present=present.find(p=>p.name===c.name)?.type??null;
+      (result.given??=[]).push(...present.map(p=>p.name));
+     }
     }
     result.columns.push(...columns);
    }
