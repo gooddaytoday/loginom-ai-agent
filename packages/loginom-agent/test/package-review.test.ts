@@ -520,6 +520,8 @@ describe("package review and workflow refactor skills", () => {
     expect(skill.indexOf(packageFixReportTool)).toBeGreaterThan(skill.indexOf("package.save_checkpoint"))
     for (const word of ["findingId", "checkedBy", "before", "after", "totals", "beforeBy", "afterBy", "totalsMissing", ...PackageFixStatus.literals]) expect(skill).toContain(`\`${word}\``)
     expect(skill).toMatch(/продолжает прежнее исправление[^\n]*в той же копии/)
+    // The card shows the main numbers. A request from the chat has no card, so there the table is the only place for them.
+    expect(skill).toMatch(/таблица «Было» и «Стало»[^\n]*больше, чем вошло в `totals`[^\n]*`loginom_package_fix_report` нет/)
     expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(40_000)
   })
 

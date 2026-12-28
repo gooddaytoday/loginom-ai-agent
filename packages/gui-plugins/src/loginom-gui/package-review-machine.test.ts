@@ -249,10 +249,12 @@ test("the fix works on a copy, keeps the original to the analyst and states how 
   expect(result.prompt).toContain("«Исправил N из 2, ваш пакет не тронут»")
   expect(result.prompt).toContain("Итог по каждому findingId сдай через loginom_package_fix_report")
   expect(result.prompt).toContain(`1. ${error.title}\n   findingId: input`)
-  expect(result.prompt).toContain("таблицу «Было» и «Стало» по строкам отчёта")
+  // The card shows the main numbers itself; the answer's table is for a report that has more of them.
+  expect(result.prompt).toContain("карточка покажет их до и после, в чате не повторяй")
+  expect(result.prompt).toContain("Таблицу «Было» и «Стало» по строкам отчёта дай сразу после этой строки, только если изменившихся строк больше, чем вошло в totals.")
   expect(result.prompt).toContain("Результат отчёта прочитай на копии до первой правки и после последней")
   // One run for the numbers of the package may be needed; what the agent must not do is count them itself.
-  expect(result.prompt).toContain("Сам ничего не складывай: только прочитанные значения, их же передай в totals отчёта.")
+  expect(result.prompt).toContain("Сам ничего не складывай: только прочитанные значения, их же передай в totals отчёта")
   expect(result.prompt).not.toContain(readability.title)
 })
 
