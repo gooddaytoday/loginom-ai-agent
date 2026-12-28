@@ -2,7 +2,7 @@ import {ensureJoinOutputComplete} from './join-output-sync.mjs';
 import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureOutputAutosync,configureRequestedOutputAutosync,requireAppliedOutputMapping} from './port-mapping-procedure.mjs';
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
-import {resolveJoinKeys,joinOutputFields} from './join-parameters.mjs';
+import {resolveJoinKeys,joinOutputFields,requireJoinOutputLayout} from './join-parameters.mjs';
 import {openDerivedOutput} from './derived-output-page.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 export const effectiveJoinInput=(mapping,native)=>{
@@ -46,7 +46,7 @@ export async function configureJoinInputs(channel,mappings,ctx,request,finishWiz
    const fields=joinOutputFields({input_fields:bound,...request.parameters,mode:request.mode});
    need(new Set(fields.map(f=>f.name.toLowerCase())).size===fields.length,'Join output source names conflict; rename an input field explicitly');
    const output=request.mappings.find(m=>m.direction==='output');
-   if(output?.fields)need(output.fields.length===fields.length&&output.fields.every(f=>fields.some(s=>s.name===f.source.name)),'Join output mapping is incomplete');
+   requireJoinOutputLayout(output,fields);
   }
  }catch(e){if(!newNode)await closePreparedWizard(channel);throw e;}
  const results=[];
@@ -86,7 +86,7 @@ export async function configureJoinOutput(channel,configuration,parameters,mappi
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
  const sources=joinOutputFields(configuration),requested={direction:'output',port:0,...mapping},changes=[];
  const opened=await openDerivedOutput(channel,'join output inventory',m=>m.source_fields.length===sources.length);let s=opened.state;changes.push(...opened.changes);
- s=await ensureJoinOutputComplete(channel,s);
+ s=await ensureJoinOutputComplete(channel,s,requested);
  resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
  if(requested.fields||requested.changes){
   changes.push(await configureOutputFields(channel,requested,sources));

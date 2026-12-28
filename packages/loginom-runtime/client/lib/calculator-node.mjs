@@ -328,10 +328,13 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       requireValue(!empty||s.node_mapping.target_fields.length>0,'Input materialization: the input still has no fields after the run');
      }
      const requested=mappings[0]??{direction:'input',port:0},sources=s.node_mapping.source_fields.map(f=>({...f,used:true}));
-     const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping),changes=[];
+     let resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);const changes=[];
      await implementation?.validateInput?.(operation.nodeApply.request.parameters,resolved,s.node_mapping,
        {channel,record:onRecord,operationId:operation.id,request:operation.nodeApply.request});
-     if(requested.fields||requested.changes)changes.push(await configureOutputFields(channel,requested,sources));
+     if(requested.fields||requested.changes){
+      const edited=await configureOutputFields(channel,requested,sources);changes.push(edited);
+      if(edited.edits?.some(e=>e.added))resolved=resolveConfiguredOutputMapping(requested,sources,edited.definition);
+     }
      if(resolved.fields)changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));
      if(requested.autosync!==undefined)changes.push(await configureOutputAutosync(channel,requested.autosync));
      s=await channel.observe({condition:'configured incoming port readback',readMappings:true,ready});

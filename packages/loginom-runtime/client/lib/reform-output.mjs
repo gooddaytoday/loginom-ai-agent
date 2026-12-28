@@ -1,6 +1,7 @@
 import {openDerivedOutput} from './derived-output-page.mjs';
 import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureRequestedOutputAutosync} from './port-mapping-procedure.mjs';
 import {verifyCalculatorInlineSync} from './calculator-inline-mapping.mjs';
+import {sourcesWithoutOutput} from './output-column-add.mjs';
 const need=(v,m)=>{if(!v)throw Error('Reform output: '+m);};
 // Sync propagates a changed source label only when the output label still
 // inherited the old value. Custom output labels and every other property keep
@@ -33,6 +34,8 @@ export async function configureReformOutput(channel,configuration,parameters,map
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
  const opened=await openDerivedOutput(channel,'reform output inventory',m=>m.source_fields.length===configuration.fields.filter(f=>!f.excluded).length);let s=opened.state;
  const sources=reformOutputSources(configuration,s.node_mapping),requested={direction:'output',port:0,...mapping},changes=[...opened.changes];
+ const named=requested.fields?[]:sourcesWithoutOutput(s.node_mapping).filter(f=>!requested.changes?.some(c=>c.source?.name===f.name)&&parameters?.changes?.some(c=>c.excluded!==true&&(c.name??c.field?.name)===f.name));
+ if(named.length)requested.changes=[...requested.changes??[],...named.map(f=>({source:{kind:'configured_field',name:f.name},excluded:false}))];
  resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
  if(requested.fields||requested.changes){
   changes.push(await configureOutputFields(channel,requested,sources));

@@ -2,6 +2,7 @@ import {readOutputDefinitionPages,observeOutputDefinitionPage,observeOutputDefin
 import {expandOutputChanges} from './output-mapping-changes.mjs';
 import {ensureMappingTableView} from './mapping-table-view.mjs';
 import {validateNodeUiAction} from './workspace-ui.mjs';
+import {createColumns,sourcesWithoutOutput} from './output-column-add.mjs';
 
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const nativeMappingReady=s=>s.wizard?.status==='observed'&&['output_mapping','input_mapping'].includes(s.wizard.stage)
@@ -160,6 +161,8 @@ export function resolveConfiguredOutputMapping(mapping,configured,native) {
     &&new Set(sources.map(s=>s.name)).size===used.length
     &&sources.every(s=>{const c=used.find(c=>c.name===s.name);return c&&c.label===s.label&&c.type===s.type;}),
   'Configured source differs from the native mapping schema');
+  // A field that came to the source later has no column. It gets one when the mapping names it; otherwise the node stays as it is.
+  const bare=new Set(sourcesWithoutOutput(native).map(s=>s.name)),column=source=>({record_id:null,name:source.name,label:source.label,type:source.type,required:false,excluded:false,inherited:false,source});
   if(mapping.changes!==undefined){
     const baseline=targets.map(current=>{
       const identity=current.source??current.exclusion_source;
@@ -167,18 +170,21 @@ export function resolveConfiguredOutputMapping(mapping,configured,native) {
       requireValue(source,'Native output change source is missing');
       return {source:{kind:'configured_field',name:source.name},name:current.name,label:current.label,excluded:current.excluded===true};
     });
+    baseline.push(...sources.filter(s=>bare.has(s.name)&&mapping.changes.some(c=>c.source?.name===s.name)).map(s=>({source:{kind:'configured_field',name:s.name},name:s.name,label:s.label,excluded:false})));
     mapping=expandOutputChanges(mapping,baseline);
   }
-  const fields=mapping.fields;
-  if(fields===undefined)return {autosync:mapping.autosync??native.autosync,fields:null};
-  requireValue(Array.isArray(fields)&&fields.length===used.length,'Mapping must account for every configured source field');
+  if(mapping.fields===undefined)return {autosync:mapping.autosync??native.autosync,fields:null};
+  requireValue(Array.isArray(mapping.fields)&&mapping.fields.length<=used.length,'Mapping must account for every configured source field once');
+  const forgotten=sources.filter(s=>!bare.has(s.name)&&!mapping.fields.some(f=>f.source?.name===s.name)).map(s=>s.name);
+  requireValue(!forgotten.length,'Mapping must account for every configured source field, these are missing: '+forgotten.slice(0,20).join(', '));
+  const fields=mapping.fields.filter(f=>!(f.excluded===true&&bare.has(f.source?.name)));
   const seen=new Set(),names=new Set();
   const resolved=fields.map(field=>{
     requireValue(field.source?.kind==='configured_field'&&!seen.has(field.source.name),'Unique configured field references required');
     const source=sources.find(s=>s.name===field.source.name);requireValue(source,'Mapping source field does not exist');seen.add(source.name);
     const matches=targets.filter(t=>{const s=t.source??t.exclusion_source;return s?.record_id===source.record_id&&s.field_id===source.field_id;});
-    requireValue(matches.length===1,'One native output per configured source is required');
-    const current=matches[0],name=field.name??(field.excluded&&current.excluded!==true?source.name:current.name),label=field.label??(field.excluded&&current.excluded!==true?(native.mapping_wizard==='DerivedDataSourceOutputSocketWizard'?source.name:source.label):current.label);
+    requireValue(matches.length===1||bare.has(source.name),'One native output per configured source is required: '+source.name);
+    const current=matches[0]??column(source),name=field.name??(field.excluded&&current.excluded!==true?source.name:current.name),label=field.label??(field.excluded&&current.excluded!==true?(native.mapping_wizard==='DerivedDataSourceOutputSocketWizard'?source.name:source.label):current.label);
     if(field.excluded===true&&(source.required!==false||current.required!==false)) {
       const required=value=>typeof value==='boolean'?String(value):'unverified';
       const error=new Error(`Required or unverified output fields cannot be excluded (source.required=${required(source.required)}, target.required=${required(current.required)})`);
@@ -191,7 +197,7 @@ export function resolveConfiguredOutputMapping(mapping,configured,native) {
       requireValue(name===source.name&&label===source.name,'Excluded fields use their source name as name and label');
     }
     requireValue(current.excluded!==true||field.excluded===true,'Restoring an excluded source requires a separate verified inclusion operation');
-    requireValue(typeof current.data_kind==='string'&&current.data_kind.length>0,'Native output data kind required');
+    requireValue(current.record_id===null||typeof current.data_kind==='string'&&current.data_kind.length>0,'Native output data kind required');
     requireValue(!names.has(name),'Duplicate requested output name');names.add(name);
     return {source:{...source},current:{...current},name,label,type:current.type,data_kind:current.data_kind,excluded:field.excluded===true};
   });
@@ -202,7 +208,7 @@ export function resolveConfiguredOutputMapping(mapping,configured,native) {
 // Final readback of an edited layout: a step may not report success while a requested name, label or exclusion is absent.
 export function requireAppliedOutputMapping(mapping,configured,native) {
   for(const f of resolveConfiguredOutputMapping(mapping,configured,native).fields??[])
-    if(f.name!==f.current.name||f.label!==f.current.label||f.excluded!==(f.current.excluded===true))
+    if(f.current.record_id===null||f.name!==f.current.name||f.label!==f.current.label||f.excluded!==(f.current.excluded===true))
       throw Error('Requested output field was not applied: '+f.source.name);
 }
 
@@ -385,12 +391,17 @@ export function planOutputFieldEdits(fields) {
 }
 
 export async function configureOutputFields(channel,mapping,configured) {
-  const before=await channel.observe({condition:'complete native mapping before field edits',readMappings:true,ready:nativeMappingReady});
-  const resolved=resolveConfiguredOutputMapping(mapping,configured,before.node_mapping);
+  let before=await channel.observe({condition:'complete native mapping before field edits',readMappings:true,ready:nativeMappingReady});
+  let resolved=resolveConfiguredOutputMapping(mapping,configured,before.node_mapping);
+  const added=(resolved.fields??[]).filter(f=>f.current.record_id===null).map(f=>f.source);
+  if(added.length){
+    before=(await createColumns(channel,before,added)).state;
+    resolved=resolveConfiguredOutputMapping(mapping,configured,before.node_mapping);
+  }
   if(resolved.fields===null)return {verified:true,effect_possible:false,cleanup_complete:true,edits:[],settings_applied:false};
   // An existing exclusion is preserved as native state; only a new exclusion
   // requires the separately verified exclusion gesture.
-  const exclusions=resolved.fields.filter(f=>f.excluded&&f.current.excluded!==true),edits=[];
+  const exclusions=resolved.fields.filter(f=>f.excluded&&f.current.excluded!==true),edits=added.map(f=>({source_record_id:f.record_id,added:true,name:f.name,verified:true,effect_possible:true}));
   if(exclusions.length&&before.node_mapping.mapping_wizard!=='DerivedDataSourceOutputSocketWizard')throw Error('Verified separate output wizard required for exclusions');
   // Validate the complete post-exclusion namespace before any mutation. Native
   // exclusion replaces the output record and sets both name and label to the source name.

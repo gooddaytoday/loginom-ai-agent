@@ -195,7 +195,7 @@ export function readMappingBrowser(request) {
   if(sources.some(s=>s.data.ConnectedRecord!=null&&(!targets.includes(s.data.ConnectedRecord)
     ||s.data.ConnectedRecord.data.ConnectedRecord!==s)))return fail('mapping_reverse_record');
   const linkModes=exact(base+'rbLinks');
-  const links=grouped&&linkModes.length===1&&linkModes[0].classList.contains('x-form-cb-checked');
+  const links=(grouped||input)&&linkModes.length===1&&linkModes[0].classList.contains('x-form-cb-checked');
   let sourceSelection;
   if(links){
     const radio=globalThis.Ext?.getCmp?.(linkModes[0].id),table=exact(base+'rbTable');

@@ -1,3 +1,4 @@
+import {columnlessNotices} from '../lib/mapping-coverage.mjs';
 import {releaseGraph} from '../lib/node-pending-release.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -1260,6 +1261,16 @@ test('the reply names an excluded column that lost its source: '+name,async()=>{
  const f=fixture(),map=f.drivers.mapPorts;f.drivers.mapPorts=async(...args)=>({...await map(...args),...value});
  const r=await f.run();assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));
  if(said)assert.match(r.warnings.join(' '),said);else assert.deepEqual(r.warnings,[]);
+});
+// Run 12f: the new column was on no output, and the replies did not say so.
+test('the reply names a source field without a column and gives the mapping that adds it',()=>{
+ const f={name:'New',label:'Новое',type:'real'},saved=n=>Array.from({length:n},(_,i)=>({name:'Own'+i,source_name:'F'+i})),configured=name=>({source:{kind:'configured_field',name}});
+ const input=n=>({port:1,autosync:false,fields:saved(n),sources_without_column:[f]}),ready=t=>JSON.parse(t.slice(t.indexOf('mappings:')+9,t.lastIndexOf('. The other columns')));
+ const notices=columnlessNotices({input_mappings:[{port:0,autosync:true,fields:[]},input(2)],output_mapping:{port:0,autosync:false,fields:[],sources_without_column:[f,...Array(9).fill({name:'X',label:'x',type:'real'})]}});
+ assert.equal(notices.length,2);assert.match(notices[0],/^Input 1 has no column for New \(«Новое»\): /);assert.match(notices[1],/^Output 0 has no column for New .* and 2 more source fields: /);
+ assert.deepEqual(notices.map(ready),[[{direction:'input',port:1,fields:['F0','F1','New'].map(configured)}],[{direction:'output',port:0,changes:[{...configured('New'),excluded:false}]}]]);
+ assert.match(columnlessNotices({input_mapping:input(21)})[0],/with an input mapping whose fields list every field/);
+ assert.deepEqual(columnlessNotices({output_mapping:{port:0,fields:[]}}),[]);assert.deepEqual(columnlessNotices(undefined),[]);
 });
 // Run 03c: a read of variables that was refused before its first gesture opened nothing, so only its reason is left.
 for(const [name,receipt] of [['refused before the first gesture',{}],['opened its preview',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false}],['another step',{action_key:'node.variables.user_values.internal'}]])

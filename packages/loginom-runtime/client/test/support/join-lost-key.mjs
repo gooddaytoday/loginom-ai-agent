@@ -11,7 +11,8 @@ const node={document_id:'doc',workflow_id:'wf',node_id:'join'};
 // Loginom 7.4.2 as observed live: a column that a saved key uses stays in the input after its source is gone; while it is there, the
 // node wizard opens on «Настройка входных столбцов». Once no saved key uses it, automatic synchronization drops it when the port opens.
 function fixture({keys=[['Invoice','Invoice'],['Currency','PaymentCurrency']],columns=['Invoice','PaymentCurrency','PaidRub'],upstream=['Invoice','PaidRub'],
- autosync=true,page=()=>{},lostNext=false,mappings=[],again=false,requested=[{left:'Invoice',right:'Invoice'}]}={}){
+ autosync=true,page=()=>{},lostNext=false,mappings=[],again=false,requested=[{left:'Invoice',right:'Invoice'}],
+ parameters={keys:requested,case_sensitive:true,include_joined_keys:false}}={}){
  const inputs=[{columns:['Invoice','Currency','Amount'],upstream:['Invoice','Currency','Amount']},{columns,upstream}],log=[];
  let view={surface:'graph'},draft;
  const lost=input=>input.columns.filter(name=>!input.upstream.includes(name));
@@ -66,12 +67,13 @@ function fixture({keys=[['Invoice','Invoice'],['Currency','PaymentCurrency']],co
   },
  };
  const request={document_id:'doc',workflow_ref:{workflow_id:'wf'},target:{kind:'existing',type:'transform.join_data',ref:node},mode:'left',finish:'execute',mappings,
-  inputs:again?[]:[{source:{...node,node_id:'paid'},output:0,input:1,replace_existing:true}],read:{ports:[0],sample_rows:5},parameters:{keys:requested,case_sensitive:true,include_joined_keys:false}};
+  inputs:again?[]:[{source:{...node,node_id:'paid'},output:0,input:1,replace_existing:true}],read:{ports:[0],sample_rows:5},parameters:structuredClone(parameters)};
  const operation={id:'op',parameters:request,nodeApply:{request,node,phases:[]}};
  loginom={channel,open(){log.push('open settings');draft=keys;view={surface:'wizard',stage:inputs.some(i=>lost(i).length)?'input_mapping':'join',opened:'main'};}};
  const drivers=createJoinNodeSupport({}).nodeApplyDriverFactory({operation,now:()=>1,onRecord:async e=>e,receiptOptions:()=>({})});
  const ctx=phase=>({receipt_id:'op:'+phase,node,document_id:'doc',workflow_ref:{workflow_id:'wf'},deadline:1e6});
- return {log,saved:()=>keys,inputs:()=>drivers.mapPorts(mappings,ctx('input_mapping')),settings:()=>drivers.openWizard(ctx('open'))};
+ return {log,saved:()=>keys,inputs:()=>drivers.mapPorts(mappings,ctx('input_mapping')),settings:()=>drivers.openWizard(ctx('open')),
+  preflight:()=>drivers.beforeTarget(ctx('target')),configure:()=>drivers.configureCalculator(ctx('configure'),parameters),sent:()=>operation.nodeApply.request.parameters};
 }
 
 const columns=inputs=>inputs.ports.map(p=>p.native_mapping.target_fields.map(c=>[c.name,c.source?.name]));
@@ -116,4 +118,27 @@ test('a Join input-columns page of another owner, port or kind gets no Next',asy
 test('a lost reply to that Next is never replayed',async()=>{
  const f=fixture({lostNext:true});await assert.rejects(f.inputs(),/Lost Next reply/);
  assert.equal(f.log.filter(e=>e==='Next from input_mapping').length,1);assert.equal(f.log.at(-1),'Next from input_mapping');
+});
+
+// Run 12f: a column is led through an existing Join, and the request names only what changes.
+const both={keys:[['Invoice','Invoice'],['Currency','PaymentCurrency']],upstream:['Invoice','PaymentCurrency','PaidRub'],again:true};
+const saved={keys:[{left:'Invoice',right:'Invoice'},{left:'Currency',right:'PaymentCurrency'}],case_sensitive:true,include_joined_keys:false};
+const paid=[{direction:'input',port:1,fields:['Invoice','PaymentCurrency','PaidRub'].map(name=>({source:{kind:'configured_field',name}}))}];
+for(const parameters of [{},{case_sensitive:true},{keys:saved.keys}])test('an existing Join keeps the settings that a request leaves out: '+JSON.stringify(Object.keys(parameters)),async()=>{
+ const f=fixture({...both,parameters,mappings:paid});await f.preflight();
+ assert.deepEqual(f.sent(),saved);assert.deepEqual(f.log.splice(0),['open settings','close','open input 0','close','open input 1','close']);
+ await f.inputs();await f.settings();const done=await f.configure();
+ assert.deepEqual(done.changes,[]);assert.deepEqual(done.keys,saved.keys);assert.deepEqual(f.saved(),both.keys);
+});
+test('a request that changes no input and no setting does not open the settings for them',async()=>{
+ const f=fixture({...both,parameters:{}});await f.preflight();assert.deepEqual(f.log,[]);assert.deepEqual(f.sent(),{});
+});
+test('a saved key that the change would lose is refused with the settings to send back',async()=>{
+ const f=fixture({...both,parameters:{},mappings:[{direction:'input',port:1,fields:paid[0].fields.map(x=>x.source.name==='PaymentCurrency'?{...x,name:'Other'}:x)}]});
+ await assert.rejects(f.preflight(),e=>/input 1 has no single field "PaymentCurrency"/.test(e.message)&&e.message.includes('parameters:'+JSON.stringify(saved)));
+ assert.equal(f.log.some(e=>e.startsWith('Done')),false);
+});
+test('a saved Join without keys is not turned into a mode that needs them',async()=>{
+ const f=fixture({...both,keys:[],parameters:{},mappings:paid});await assert.rejects(f.preflight(),/mode left needs parameters\.keys/);
+ assert.equal(f.log.some(e=>e.startsWith('Done')),false);
 });

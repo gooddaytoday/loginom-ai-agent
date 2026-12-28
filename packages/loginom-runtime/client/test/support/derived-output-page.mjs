@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 
 // The output page of a node whose columns come from its source, as Loginom 7.4.2 showed it live on 2026-12-27: Delete removes one
 // column and switches synchronisation off, «Синхронизировать» adds the missing ones, and an excluded column that lost its source stays.
-export function derivedOutputPage({sources,active,excluded=[],form='DerivedDataSourceOutputSocketWizard',fetched=true,autosync=false,follows=true,extra={},view='table',spoil=()=>{}}={}){
- const node={verified:true,document_id:'doc',workflow_id:'wf',node_id:'n',surface:'wizard',output_port:{port:0}};
+export function derivedOutputPage({sources,active,excluded=[],form='DerivedDataSourceOutputSocketWizard',fetched=true,autosync=false,follows=true,extra={},view='table',spoil=()=>{},gives=m=>m,port=0}={}){
+ const node={verified:true,document_id:'doc',workflow_id:'wf',node_id:'n',surface:'wizard',output_port:{port}};
  // A source is a name, or a whole field where the node checks labels and types.
  const known=new Map(sources.map(x=>typeof x==='string'?[x,{name:x,label:'Метка '+x,type:'real'}]:[x.name,x]));
  const all=[...known.values()].map(({name,label,type},index)=>({record_id:'s:'+name,field_id:String(index),index,name,label,type,required:false}));
- let listed=fetched?all:[],rows=[...active.map(name=>({name,excluded:false})),...excluded.map(name=>({name,excluded:true}))],selected=null,revision=0,stage='output_mapping';
+ let listed=fetched?all:[],rows=[...active.map(name=>({name,excluded:false})),...excluded.map(name=>({name,excluded:true}))],selected=null,picked=[],revision=0,stage='output_mapping';
  const gestures=[];
  const mapping=()=>{
   const groups=new Map(),target_fields=rows.map(({name,excluded},index)=>{
@@ -16,14 +16,15 @@ export function derivedOutputPage({sources,active,excluded=[],form='DerivedDataS
     exclusion_source:excluded?source:null,data_kind:excluded?'Неопределенное':'Непрерывный',source:excluded?null:source};});
   const absent=listed.length?target_fields.filter(f=>f.excluded&&!f.exclusion_source).map(f=>f.name):[];
   const value={verified:!absent.length,inventory_complete:true,source_identity_verified:listed.length>0&&!absent.length,node_context:node,autosync,mapping_wizard:form,
-   source_fields:listed,target_fields,...extra,...(absent.length?{reason:'mapping_excluded_source_absent',absent_excluded_sources:absent}:{})};
+   source_fields:listed,target_fields,...(view==='links'?{source_selection:{verified:true,record_ids:picked}}:{}),...extra,...(absent.length?{reason:'mapping_excluded_source_absent',absent_excluded_sources:absent}:{})};
   spoil(value,revision);return value;};
  const el=(key,extra={})=>({tid:'root;'+form+';'+key,ref:'ref-'+key,allowed_actions:['click'],...extra});
  const radio=(key,checked)=>el(key+';DisplayEl',{check_state:{checked},signature:{check_state:{kind:'radio',source:'loginom_ext',checked}}});
  const state=(offset=0)=>{
   const m=mapping(),total=m.target_fields.length,fields=m.target_fields.slice(offset,offset+8).map(f=>({status:'observed',index:f.index,name:f.name,label:f.label,name_ref:'cell-'+f.name,selected:selected===f.name}));
   return structuredClone({wizard:{status:'observed',stage,root_tid:'root',root_ref:'rr',output_columns:{fields,auto_sync:{status:'observed',value:m.autosync,ref:'ref-btnAutoSyncThroughColumns'},page:{status:'complete_definition_page',offset,limit:8,returned:fields.length,next_offset:offset+fields.length===total?null:offset+fields.length,schema_id:'schema',total_columns:total}}},
-   prepared_node_context:node,node_mapping:m,ui:{elements:[radio('rbLinks',view==='links'),radio('rbTable',view==='table'),...(view==='links'?[el('btnGetSourceColumns',{visible:true,enabled:true})]:[]),el('btnSyncThroughColumns'),el('btnAutoSyncThroughColumns'),{tid:'root;btnNext',ref:'ref-next',allowed_actions:['wizard_step']},
+   prepared_node_context:node,node_mapping:m,ui:{elements:[radio('rbLinks',view==='links'),radio('rbTable',view==='table'),...(view==='links'?[el('btnGetSourceColumns',{visible:true,enabled:true}),el('btnCreateMapping'),
+     ...listed.map(s=>el('colSourceName_'+s.name,{ref:'source-'+s.name,date_time_cell:{role:'output_source',record_id:s.record_id,field_key:s.name}}))]:[]),el('btnSyncThroughColumns'),el('btnAutoSyncThroughColumns'),{tid:'root;btnNext',ref:'ref-next',allowed_actions:['wizard_step']},
     ...fields.map(f=>({ref:f.name_ref,allowed_actions:['click','press']}))]}});};
  const channel={
   // A page that never comes is the readiness timeout of the real channel.
@@ -38,6 +39,9 @@ export function derivedOutputPage({sources,active,excluded=[],form='DerivedDataS
    else if(a.key==='Delete'){assert.equal(a.ref,'cell-'+selected);rows=rows.filter(r=>r.name!==selected);selected=null;autosync=false;}
    else if(a.ref==='ref-btnAutoSyncThroughColumns')autosync=!autosync;
    else if(a.ref.startsWith('cell-'))selected=a.ref.slice(5);
+   else if(a.ref.startsWith('source-'))picked=['s:'+a.ref.slice(7)];
+   else if(a.ref==='ref-btnCreateMapping'){const add=picked.map(id=>({name:id.slice(2),excluded:false}));
+    rows=gives([...rows.filter(r=>!r.excluded),...add,...rows.filter(r=>r.excluded)]);}
    else if(a.ref==='ref-btnSyncThroughColumns'){const add=listed.filter(x=>!rows.some(r=>r.name===x.name)).map(x=>({name:x.name,excluded:false}));
     rows=[...rows.filter(r=>!r.excluded),...add,...rows.filter(r=>r.excluded)];}
    else if(a.ref==='ref-next')stage=a.expected_stage;

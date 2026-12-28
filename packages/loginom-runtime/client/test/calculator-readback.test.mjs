@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {calculatorConfigurationReadback} from '../lib/calculator-readback.mjs';
 import {nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
+import {assertNoticesAddOneColumn} from './support/column-notice.mjs';
 function fixture(){
  const node={document_id:'d',workflow_id:'w',node_id:'n'},owner={verified:true,...node};
  const expression={index:0,name:'Result',label:'Same',type:'real',formula:'A * 2',replace:false,intermediate:false,cached:false,description:'kept'};
@@ -70,16 +71,17 @@ test('Calculator readback names the source fields without a column when autosync
 });
 
 test('a calculator behind a changed source describes excluded and missing columns on both ports, and the result schema takes it',()=>{
- const f=fixture(),phase=name=>f.phases.find(p=>p.phase===name).value,field=(name,record_id)=>({record_id,name,label:name+' label',type:'real'});
- const input=phase('input_mapping').native_mapping,output=phase('output_mapping').native_mapping,target=(source,index)=>({...source,record_id:'t'+source.record_id,index,source,excluded:false,data_kind:'Непрерывный'});
+ const f=fixture(),phase=name=>f.phases.find(p=>p.phase===name).value,field=(name,record_id)=>({record_id,name,label:name+' label',type:'real',required:false});
+ const input=phase('input_mapping').native_mapping,output=phase('output_mapping').native_mapping,target=(source,index)=>({...source,record_id:'t'+source.record_id,index,source,excluded:false,inherited:false,data_kind:'Непрерывный'});
  input.source_fields=['Kept','Off','Late','Unused'].map((name,i)=>field(name,'i'+i));input.target_fields=input.source_fields.slice(0,3).map(target);
  phase('configure').configuration.input_fields=input.target_fields;
  output.source_fields=[output.source_fields[0],...['Kept','Off','Late'].map((name,i)=>field(name,'o'+i))];
- output.target_fields.push(target(output.source_fields[1],1),{...target(output.source_fields[2],2),source:null,exclusion_source:output.source_fields[2],excluded:true});
+ output.target_fields.push(target(output.source_fields[1],1),{...target(output.source_fields[2],2),label:'Off',source:null,exclusion_source:output.source_fields[2],excluded:true});
  const r=calculatorConfigurationReadback(f);
  assert.deepEqual(r.output_mapping.fields.map(c=>[c.source_name,c.excluded]),[['Result',false],['Kept',false],['Off',true]]);
  assert.deepEqual(r.output_mapping.sources_without_column,[{name:'Late',label:'Late label',type:'real'}]);
  assert.deepEqual(r.input_mapping.sources_without_column,[{name:'Unused',label:'Unused label',type:'real'}]);
+ assertNoticesAddOneColumn(r,[input,output],['Unused','Late']);
  const check=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema)({operation_id:'op',status:'SUCCEEDED',effect_possible:true,phases:[],node:f.node,
   execution:{status:'not_requested',execution_id:null},output:{status:'not_refreshed',evidence_ref:null,ports:[]},configuration:{status:'applied',readback:r},package_saved:false,cleanup_complete:true,warnings:[]});
  assert.equal(check.valid,true,check.errorMessage);

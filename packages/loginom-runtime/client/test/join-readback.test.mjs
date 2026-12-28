@@ -3,6 +3,7 @@ import {joinConfigurationReadback} from '../lib/join-readback.mjs';
 import {nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 const validate=new AjvJsonSchemaValidator().getValidator(nodeApplyResultSchema);
+import {assertNoticesAddOneColumn} from './support/column-notice.mjs';
 function fixture(mode='left'){
  const node={document_id:'document',workflow_id:'workflow',node_id:'join'},owner={...node,verified:true};
  const input_fields=[['Key','Left'],['Id','Right']].map(ns=>ns.map((name,i)=>({name,label:name,type:'string',record_id:name,field_id:String(i),index:i})));
@@ -60,4 +61,11 @@ test('Join readback names the source fields without a column when autosync is of
   if(autosync)assert.throws(()=>joinConfigurationReadback(f));
   else assert.deepEqual(joinConfigurationReadback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
  }
+});
+test('the notices of a Join give mappings that add one column to its input and to its output',()=>{
+ const f=fixture(),input=f.phases[0].value.ports[1].native_mapping,output=f.phases[3].value.native_mapping;
+ input.source_fields=[...input.source_fields,{...input.source_fields[1],name:'Late',label:'Поздний',record_id:'Late',field_id:'2',index:2}];
+ // A renamed column keeps its name although the mapping lists the source.
+ output.target_fields[1]={...output.target_fields[1],name:'Renamed',label:'Другое'};output.target_fields.pop();
+ assertNoticesAddOneColumn(joinConfigurationReadback(f),[input,output],['Late','Right']);
 });

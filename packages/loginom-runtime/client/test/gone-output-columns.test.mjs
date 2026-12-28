@@ -23,6 +23,7 @@ import {validateSortingInlineSources} from '../lib/sorting-inline-mapping.mjs';
 import {validateUnionInlineSources} from '../lib/union-node.mjs';
 import {validateJoinInlineSources} from '../lib/join-node.mjs';
 import {validateEnrichInlineSources} from '../lib/enrich-node.mjs';
+import {configureOutputFields,reorderOutputFields,resolveConfiguredOutputMapping} from '../lib/port-mapping-procedure.mjs';
 
 // Finding 96. Loginom keeps an excluded column in the output list after its source went away above the node. Every node below shows its
 // output on the same page, and its driver waited there until the timeout. The configurations are those of an unchanged run.
@@ -72,6 +73,54 @@ for(const kind of Object.keys(kinds)){
   await assert.rejects(partial.run());assert.deepEqual(partial.deleted(),[]);
  });
 }
+
+// Finding 114. Two fields came to the source later and have no column: automatic synchronisation is off. The mapping names one of them.
+const source=name=>({kind:'configured_field',name});
+// These drivers give every new field of their sources a column by themselves, the first five unless a full layout names the columns.
+const joined=['join','union','union of columns','enrich','ungroup'],generated=['collapse','smoothing'];
+// The Calculator does these steps in its own file; the Filter and Missing Values use the Sorting, the Filter for both outputs.
+kinds.calculator=[async (channel,configuration,parameters,mapping)=>{
+ const {state,changes}=await openCalculatorOutput(channel,[id,amount]),result=m=>({native_mapping:m,changes,effect_possible:changes.length>0});
+ if(!mapping.fields&&!mapping.changes)return result(state.node_mapping);
+ const {definition}=await configureOutputFields(channel,mapping,[id,amount].map(f=>({...f,used:true})));changes.push({});
+ await reorderOutputFields(channel,resolveConfiguredOutputMapping(mapping,[id,amount].map(f=>({...f,used:true})),definition).fields.map(f=>f.current.record_id));
+ return result((await channel.observe({condition:'calculator output',ready:s=>s.node_mapping.verified})).node_mapping);},...kinds.calculator.slice(1)];
+kinds['second output of a filter']=[(channel,c,p,mapping,request)=>configureSortingOutput(channel,c,p,{...mapping,port:1},request),{input_fields:[id,amount]},[id,amount],undefined,undefined,{port:1}];
+for(const kind of Object.keys(kinds)){
+ const late=[...kinds[kind][2]].map(f=>f.name),bare=late.splice(late.length>2?-2:-1),[named]=bare.slice(-1),kept=late;
+ const open=mapping=>{const f=page(kind,{active:kept,excluded:[],...kinds[kind][5]});return {...f,run:()=>kinds[kind][0](f.channel,kinds[kind][1],{},{direction:'output',port:0,...mapping},{target:{kind:'existing'}})};};
+ for(const [form,mapping] of [['changes',{changes:[{source:source(named),excluded:false}]}],['fields',{fields:[...kept,...generated.includes(kind)?bare:[named]].map(n=>({source:source(n)}))}]]){
+ const all=generated.includes(kind)||form==='changes'&&joined.includes(kind);
+ test(kind+': a new source field named in the '+form+' of the mapping gets its column, and only it',async()=>{
+  const f=open(mapping),r=await f.run();
+  assert.deepEqual(names(r.native_mapping),[...kept,...all?bare:[named]]);assert.equal(r.native_mapping.autosync,false);assert.equal(r.effect_possible,true);
+  assert.deepEqual(f.deleted(),[]);if(!all)assert.deepEqual(f.gestures.filter(g=>g.includes('source-')||g.includes('Mapping')||g.includes('Sync')),['click source-'+named,'click ref-btnCreateMapping']);
+ });}
+ if(![...joined,...generated].includes(kind))test(kind+': a new source field that is not named stays without a column',async()=>{
+  const f=open({}),r=await f.run();assert.deepEqual(names(r.native_mapping),kept);assert.deepEqual(f.gestures.filter(g=>g.includes('Sync')||g.includes('CreateMapping')||g.includes('Delete')),[]);
+ });
+}
+const three={...reform,fields:[id,amount,region].map((f,i)=>({...f,field_id:String(i),excluded:false}))};
+test('a column is added only when nothing else on the page changes',async()=>{
+ for(const [name,gives,wanted] of [['a lost column',rows=>rows.slice(1),/retained output definition changed/],['a foreign column',rows=>[...rows,{name:'Foreign',excluded:false}],/retained output definition changed/]]){
+  const f=derivedOutputPage({sources:[id,amount,region],active:['Id','Amount'],gives});
+  await assert.rejects(configureReformOutput(f.channel,three,{},{changes:[{source:source('Region'),excluded:false}]}),wanted,name);
+ }
+ // An excluded field is on the page already: to bring it back is another change.
+ const excluded=derivedOutputPage({sources:[id,amount,region],active:['Id','Amount'],excluded:['Region']});
+ await assert.rejects(configureReformOutput(excluded.channel,three,{},{changes:[{source:source('Region'),excluded:false}]}),/Restoring an excluded source/);
+ // A full layout still has to name every column there is.
+ const short=derivedOutputPage({sources:[id,amount,region],active:['Id','Amount']});
+ await assert.rejects(configureReformOutput(short.channel,three,{},{fields:[{source:source('Region')}]}),/every configured source field.*Id, Amount/);
+ // A field without a column may be named as excluded: nothing is to be done for it.
+ const left=derivedOutputPage({sources:[id,amount,region],active:['Id','Amount']}),r=await configureReformOutput(left.channel,three,{},{fields:[{source:source('Id')},{source:source('Amount')},{source:source('Region'),excluded:true}]});
+ assert.deepEqual(names(r.native_mapping),['Id','Amount']);assert.deepEqual(left.gestures.filter(g=>g.includes('Mapping')),[]);
+});
+test('the settings of a reform that name the new field give it its column',async()=>{
+ const f=derivedOutputPage({sources:[id,amount,region],active:['Id','Amount']});
+ const r=await configureReformOutput(f.channel,three,{changes:[{field:{kind:'input_field',name:'Region'},excluded:false}]},{});
+ assert.deepEqual(names(r.native_mapping),['Id','Amount','Region']);assert.equal(r.native_mapping.autosync,false);
+});
 
 // Once the settings of a node change, Loginom shows its output list on a page inside the wizard, before the port has one. Live
 // 2026-12-27: a Union waited there. The settings name every source of that page.

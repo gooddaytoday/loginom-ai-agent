@@ -54,8 +54,9 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     control:(s,key,verb)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';'+key&&e.allowed_actions.includes(verb));if(es.length!==1)throw Error('control '+key);return es[0];},
     createNodeProcedure:()=>channel,calculatorParametersSchema:{},calculatorConfigurationReadback:()=>{},validateCalculatorParameters:()=>{},
     inputMappingGraph:g=>g,inputMappingOrigin:()=>'origin',inputMappingState:()=>({}),sameInputRecovery:()=>true,journalCopy,
-    resolveConfiguredOutputMapping,configureOutputFields:async(c,requested)=>{if(!edits)throw Error('no field edits expected');calls.push('edit');return {fields:requested.fields.length};},
-    reorderOutputFields:async()=>{if(!edits)throw Error('no reorder expected');return {};},
+    resolveConfiguredOutputMapping,configureOutputFields:async(c,requested)=>{if(!edits)throw Error('no field edits expected');calls.push('edit');
+      if(edits==='adds'){initial=complete;return {edits:[{added:true}],definition:complete};}return {fields:requested.fields.length};},
+    reorderOutputFields:async(c,ids)=>{if(!edits)throw Error('no reorder expected');if(edits==='adds')calls.push(ids);return {};},
     configureOutputAutosync:async(c,value)=>{calls.push('autosync:'+value);return {autosync:value};},
     readOutputDefinitionPages:async(c,{expectedCount})=>{const fields=state().node_mapping.target_fields;
       assert.equal(fields.length,expectedCount);return {fields:fields.map(({name,label,type,data_kind})=>({name,label,type,data_kind})),total_columns:fields.length};},
@@ -220,6 +221,14 @@ test('a requested input column edit on a complete input starts no run',async()=>
   const f=fixture({materialized:true,mappings:rename,edits:true});
   await f.run();
   assert.deepEqual(f.calls,['openInputPort','edit','finish_wizard']);
+});
+
+// Finding 114: the new field has no record until its column is made, so the order takes the records after the edit.
+test('a named new input field is put in its place with the column that the edit made',async()=>{
+  const names=['e','a','b','c','d','key'],f=fixture({edits:'adds',initial:{...complete,target_fields:complete.target_fields.filter(t=>t.name!=='e')},
+    mappings:[{direction:'input',port:0,fields:names.map(name=>({source:{kind:'configured_field',name}}))}]});
+  await f.run();
+  assert.deepEqual(f.calls,['openInputPort','edit',names.map(n=>'t-'+n),'finish_wizard']);
 });
 
 test('a reopened Python input without fields is run before a requested input edit too',async()=>{

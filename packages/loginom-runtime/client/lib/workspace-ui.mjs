@@ -3481,7 +3481,8 @@ function readRenderedInputMapping(observation) {
       }
     }
     // Expose only native-bound source cells for exact manual output creation.
-    if(!discoverRoots&&wizard.stage==='output_mapping')for(const form of ['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard']){
+    if(!discoverRoots&&['output_mapping','input_mapping'].includes(wizard.stage))for(const form of wizard.stage==='input_mapping'?['TuneDataSourceMappingWizard']
+      :['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard']){
       const base=wizard.root_tid+';'+form+';',modes=tids.get(base+'rbLinks')??[],grids=tids.get(base+'grdSourceColumns;tbl')??[];
       if(modes.length!==1||!modes[0].classList.contains('x-form-cb-checked')||grids.length!==1)continue;
       const grid=grids[0],view=globalThis.Ext?.getCmp?.(grid.id),store=view?.getStore?.(),records=store?.getData?.()?.items;

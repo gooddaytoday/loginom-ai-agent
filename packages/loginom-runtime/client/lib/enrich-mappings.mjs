@@ -63,7 +63,7 @@ export async function configureEnrichOutput(channel,configuration,parameters,map
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
  const sources=enrichOutputFields(configuration),requested={direction:'output',port:0,...mapping},changes=[];
  const opened=await openDerivedOutput(channel,'enrich output inventory',m=>m.source_fields.length===sources.length);let s=opened.state;changes.push(...opened.changes);
- s=await ensureJoinOutputComplete(channel,s);
+ s=await ensureJoinOutputComplete(channel,s,requested);
  resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
  if(requested.fields){
   changes.push(await configureOutputFields(channel,requested,sources));

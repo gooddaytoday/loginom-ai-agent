@@ -10,6 +10,7 @@ import {verifiedJavascriptExistingSchemaRefusal} from './javascript-existing-sch
 import {verifiedJavascriptWizardRefusal} from './javascript-wizard-recovery.mjs';
 import {verifiedJavascriptSourcePolicyRefusal,verifiedJavascriptEffectsSourceRefusal,JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT} from './javascript-source-policy-refusal.mjs';
 import {plainPageError} from './page-error.mjs';
+import {columnlessNotices} from './mapping-coverage.mjs';
 import {releaseGraph} from './node-pending-release.mjs';
 import {NODE_ADD_ONLY_MODE, NODE_CONTRACT_REVISION, nodeFieldNamePattern, validateNodeTargetRequest} from './node-contracts.mjs';
 import {NODE_READ_MODE,nodeReadHandler,isUnchangedTextImportExecution,isUnchangedTransformExecution,captionOnlyRename} from './node-read-contract.mjs';
@@ -766,6 +767,7 @@ export async function applyNode({request, operation, handlers, drivers, record, 
         result.configuration.readback=handler.configurationReadback({node:state.node,phases:state.phases,operation_id:operation.id});
         const bindings=state.phases.find(p=>p.phase==='node_finish')?.value?.bindings;
         if(['row_filter','grouping','sorting'].includes(result.configuration.readback.kind)&&bindings)result.configuration.bindings=structuredClone(bindings);
+        result.warnings.push(...columnlessNotices(result.configuration.readback));
       }catch(error){
         // Projection uses only accepted receipts. Its failure cannot make the
         // completed UI phases uncertain or strand a quiet node without a phase.

@@ -734,8 +734,8 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
         }
         if(mappings.length) {
           const mapping=one(mappings,'One import output mapping required');
-          const resolved=resolveConfiguredOutputMapping(mapping,outputFields,native);
-          changes.push(await configureOutputFields(channel,mapping,outputFields));
+          const edited=await configureOutputFields(channel,mapping,outputFields);changes.push(edited);
+          const resolved=resolveConfiguredOutputMapping(mapping,outputFields,edited.definition??native);
           if(resolved.fields)changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));
           await configureRequestedOutputAutosync(channel,mapping,changes);
           native=(await channel.observe({condition:'requested import native output mapping',readMappings:true,ready:nativeReady})).node_mapping;

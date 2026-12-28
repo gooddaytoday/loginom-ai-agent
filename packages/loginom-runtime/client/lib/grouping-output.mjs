@@ -1,5 +1,6 @@
 import {openDerivedOutput} from './derived-output-page.mjs';
 import {expandOutputChanges} from './output-mapping-changes.mjs';
+import {createColumns,namedFields,sourcesWithoutOutput} from './output-column-add.mjs';
 import {GROUPING_FUNCTIONS,supportedGroupingMeasure} from './grouping-parameters.mjs';
 import {configureOutputFields,reorderOutputFields,configureRequestedOutputAutosync,excludeOutputField} from './port-mapping-procedure.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
@@ -33,9 +34,11 @@ export function resolveGroupingOutput(configuration,parameters,native,mapping={}
  need(native?.verified===true&&native.inventory_complete===true&&native.mapping_wizard==='DerivedDataSourceOutputSocketWizard'
   &&native.source_identity_verified===true,'Complete native grouping output required');
  const expected=groupingOutputDefinitions(configuration),actual=native.target_fields;
- need(native.source_fields.length===expected.length&&actual.length===expected.length&&actual.every(f=>f.inherited===false),'Grouping output inventory differs');
- const preserved=parameters.group_by===undefined;
- const resolved=resolveGeneratedGroupingSources(configuration,native).map(e=>{
+ need(native.source_fields.length===expected.length&&actual.length<=expected.length&&actual.every(f=>f.inherited===false),'Grouping output inventory differs');
+ const linked=actual.map(f=>(f.source??f.exclusion_source)?.record_id);
+ need(linked.every(Boolean)&&new Set(linked).size===linked.length,'Generated grouping output identity differs');
+ const preserved=parameters.group_by===undefined,bare=new Set(sourcesWithoutOutput(native).map(s=>s.record_id));
+ const resolved=resolveGeneratedGroupingSources(configuration,native).filter(e=>!bare.has(e.source.record_id)).map(e=>{
   const source=e.source,matches=actual.filter(f=>(f.source??f.exclusion_source)?.record_id===source.record_id&&f.type===e.type);
   need(matches.length===1,'Generated grouping output identity differs: '+e.name);const current=matches[0];
   const desired=!preserved&&e.function?parameters.measures.find(m=>m.field.name===e.field&&m.function===e.function):null;
@@ -44,7 +47,7 @@ export function resolveGroupingOutput(configuration,parameters,native,mapping={}
  });
  if((preserved||parameters.measures.length===0)&&mapping.fields===undefined&&mapping.changes===undefined)return {fields:null};
  let ordered=preserved?actual.map(f=>resolved.find(r=>r.current.record_id===f.record_id)):
-  [...configuration.keys.map(f=>resolved.find(r=>r.field===f.name&&!r.function)),...parameters.measures.map(m=>resolved.find(r=>r.field===m.field.name&&r.function===m.function))];
+  [...configuration.keys.map(f=>resolved.find(r=>r.field===f.name&&!r.function)),...parameters.measures.map(m=>resolved.find(r=>r.field===m.field.name&&r.function===m.function))].filter(Boolean);
  mapping=expandOutputChanges(mapping,ordered.map(r=>({source:{kind:'configured_field',name:r.name},name:r.name,label:r.label,excluded:r.excluded})));
  if(mapping.fields){
   need(mapping.fields.length===ordered.length,'Grouping output mapping must account for every configured field');
@@ -62,7 +65,10 @@ export function resolveGroupingOutput(configuration,parameters,native,mapping={}
 }
 export async function configureGroupingOutput(channel,configuration,parameters,mapping={}){
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
- const {state:initial,changes}=await openDerivedOutput(channel,'grouping output inventory',m=>m.source_fields.length===groupingOutputDefinitions(configuration).length);
+ const {state:opened,changes}=await openDerivedOutput(channel,'grouping output inventory',m=>m.source_fields.length===groupingOutputDefinitions(configuration).length);
+ const late=sourcesWithoutOutput(opened.node_mapping),named=namedFields(mapping);
+ const wanted=resolveGeneratedGroupingSources(configuration,opened.node_mapping).filter(e=>late.some(s=>s.record_id===e.source.record_id)&&(named.includes(e.name)||named.includes(e.source.name))).map(e=>e.source);
+ const {state:initial,receipts}=await createColumns(channel,opened,wanted);changes.push(...receipts);
  const planned=resolveGroupingOutput(configuration,parameters,initial.node_mapping,mapping);
  // The requested measure names and labels are part of the output layout.
  const namedMeasures=parameters.measures?.some(measure=>measure.name!==undefined||measure.label!==undefined);

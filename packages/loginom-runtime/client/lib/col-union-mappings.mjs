@@ -59,7 +59,7 @@ export async function configureColUnionOutput(channel,configuration,parameters,m
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
  const requested={direction:'output',port:0,...mapping},changes=[];
  const opened=await openDerivedOutput(channel,'col-union output inventory',m=>m.source_fields.length===configuration.input_fields.flat().length);let s=opened.state;changes.push(...opened.changes);
- s=await ensureJoinOutputComplete(channel,s);
+ s=await ensureJoinOutputComplete(channel,s,requested);
  const sources=validateColUnionOutput(configuration,s.node_mapping);
  resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
  if(requested.fields||requested.changes){
