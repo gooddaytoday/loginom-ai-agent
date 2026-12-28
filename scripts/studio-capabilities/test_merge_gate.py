@@ -40,6 +40,7 @@ EXPORT_PATHS_WITHOUT_CONTRACT = (
     CLIENT_LIB + "node-exports-odbc.mjs",
 )
 DEFAULT_CODEX = object()
+OMIT_KEY = object()
 
 
 def review_thread(
@@ -1424,10 +1425,50 @@ class MergeGateTest(unittest.TestCase):
                             worker_overrides=None, reviewer_overrides=None, same_file=False,
                             copy_bytes=False, worker_runs=None, reviewer_runs=None,
                             worker_multi=None, reviewer_multi=None, evidence_overrides=None,
-                            relative_paths=False, scenario="dw-case-1"):
+                            relative_paths=False, scenario="dw-case-1",
+                            per_run_dirs=False, write_requests=False,
+                            worker_request_overrides=None, reviewer_request_overrides=None):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
+
+        def write_request(report_path, role, report_runs, idx, request_overrides):
+            if not write_requests:
+                return
+            req = {
+                "command": "start",
+                "head": sha,
+                "scenarios": ",".join(row["scenario"] for row in report_runs if isinstance(row.get("scenario"), str)),
+                "pair": "/remote/qa-runner/pair",
+                "build": "/remote/qa-runner/build",
+                "prepare_only": False,
+                "cases": None,
+                "cold": True,
+                "viewport": "1280x800",
+                "case_root": None,
+                "host_load_max": 10.0,
+                "spacing": 60.0,
+                "role": role,
+                "model": "openai/gpt-6.1-terra",
+                "variant": "high",
+                "build_sha256": build_sha256,
+                "expected_url": None,
+                "batch_budget_seconds": 5100,
+                "model_timeout": None,
+                "out": f"/remote/qa-runner/runs/{role}-{idx + 1}",
+            }
+            override = None
+            if isinstance(request_overrides, list):
+                override = request_overrides[idx] if idx < len(request_overrides) else None
+            elif isinstance(request_overrides, dict):
+                override = request_overrides
+            if override:
+                for key, value in override.items():
+                    if value is OMIT_KEY:
+                        req.pop(key, None)
+                    else:
+                        req[key] = value
+            (report_path.parent / "request.json").write_text(json.dumps(req), encoding="utf-8")
 
         def make_run(scenario="dw-case-1", status="PASS", overrides=None):
             run = {
@@ -1482,13 +1523,23 @@ class MergeGateTest(unittest.TestCase):
                 report.update(overrides)
             return report
 
-        def write_role(role, account, default_runs, multi, overrides):
+        def report_file_path(role, idx=None):
+            if per_run_dirs:
+                folder = root / (f"{role}-attempt-{idx + 1}" if idx is not None else f"{role}-run")
+                folder.mkdir(parents=True, exist_ok=True)
+                return folder / "results.json"
+            if idx is not None:
+                return root / f"{role}-attempt-{idx + 1}.json"
+            return root / f"{role}-results.json"
+
+        def write_role(role, account, default_runs, multi, overrides, request_overrides):
             base_ts = 1700000000.0 if role == "worker" else 1700001000.0
             if multi is not None:
                 paths = []
                 for idx, item in enumerate(multi):
-                    p = root / f"{role}-attempt-{idx + 1}.json"
+                    p = report_file_path(role, idx)
                     p.write_text(json.dumps(make_report(role, account, item, started=base_ts + idx * 10.0, overrides=overrides)), encoding="utf-8")
+                    write_request(p, role, item, idx, request_overrides)
                     paths.append(p)
                 return paths
             runs = default_runs if default_runs is not None else [make_run(scenario) for _ in range(3)]
@@ -1498,15 +1549,19 @@ class MergeGateTest(unittest.TestCase):
             if has_dup and not (evidence_overrides or {}).get("keep_single_file"):
                 paths = []
                 for idx, item in enumerate(runs):
-                    p = root / f"{role}-attempt-{idx + 1}.json"
+                    p = report_file_path(role, idx)
                     p.write_text(json.dumps(make_report(role, account, [item], started=base_ts + idx * 10.0, overrides=overrides)), encoding="utf-8")
+                    write_request(p, role, [item], idx, request_overrides)
                     paths.append(p)
                 return paths
-            p = root / f"{role}-results.json"
+            p = report_file_path(role)
             p.write_text(json.dumps(make_report(role, account, runs, started=base_ts, overrides=overrides)), encoding="utf-8")
+            write_request(p, role, runs, 0, request_overrides)
             return [p]
 
-        worker_paths = write_role("worker", "worker-acc", worker_runs, worker_multi, worker_overrides)
+        worker_paths = write_role(
+            "worker", "worker-acc", worker_runs, worker_multi, worker_overrides, worker_request_overrides,
+        )
         if (evidence_overrides or {}).get("duplicate_within_role"):
             c2 = root / "worker-copy-2.json"
             c3 = root / "worker-copy-3.json"
@@ -1520,11 +1575,13 @@ class MergeGateTest(unittest.TestCase):
             rev_p.write_bytes(worker_paths[0].read_bytes())
             reviewer_paths = [rev_p]
         else:
-            reviewer_paths = write_role("reviewer", "reviewer-acc", reviewer_runs, reviewer_multi, reviewer_overrides)
+            reviewer_paths = write_role(
+                "reviewer", "reviewer-acc", reviewer_runs, reviewer_multi, reviewer_overrides, reviewer_request_overrides,
+            )
 
         def encode(paths):
             if relative_paths:
-                return [p.name for p in paths]
+                return [str(p.relative_to(root)) for p in paths]
             return [str(p) for p in paths]
 
         evidence = {
@@ -1712,6 +1769,8 @@ class MergeGateTest(unittest.TestCase):
                     scenario=scenario_name,
                     worker_runs=[dict(row) for _ in range(3)],
                     reviewer_runs=[dict(row) for _ in range(3)],
+                    per_run_dirs=True,
+                    write_requests=True,
                 )
                 command, calls = self.services(new_files=import_files, explicit_cases=[scenario_name])
                 code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
@@ -1753,6 +1812,8 @@ class MergeGateTest(unittest.TestCase):
                 worker_multi=[[dict(row) for row in attempt_rows] for _ in range(3)],
                 reviewer_multi=[[dict(row) for row in attempt_rows] for _ in range(3)],
                 evidence_overrides={"required_scenarios": ["s1", "linreg-short", "throw1"]},
+                per_run_dirs=True,
+                write_requests=True,
             )
             command, calls = self.services(
                 new_files=[CLIENT_LIB + "executor.mjs"],
@@ -1764,6 +1825,85 @@ class MergeGateTest(unittest.TestCase):
                 "--node-evidence-file", str(ev),
                 "--merge",
             )
+            self.assertEqual(code, 0, message)
+            self.assertTrue(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        neg_pair = [
+            {
+                "scenario": "linreg-short",
+                "status": "PASS",
+                "model": gate.NODE_MODEL_ID,
+                "save": "PASS",
+                "cold": "— (expected execution error)",
+                "csv": "— (expected execution error)",
+                "cleanup": "main PASS",
+            },
+            {
+                "scenario": "throw1",
+                "status": "PASS",
+                "model": gate.NODE_MODEL_ID,
+                "save": "PASS",
+                "cold": "— (expected execution error)",
+                "csv": "— (expected execution error)",
+                "cleanup": "main PASS",
+            },
+        ]
+
+        with self.subTest(case="explicit_linreg_short_and_throw1_with_clean_per_run_requests"):
+            ev = self.write_node_evidence(
+                SHA,
+                worker_multi=[[dict(row) for row in neg_pair] for _ in range(3)],
+                reviewer_multi=[[dict(row) for row in neg_pair] for _ in range(3)],
+                evidence_overrides={"required_scenarios": ["linreg-short", "throw1"]},
+                per_run_dirs=True,
+                write_requests=True,
+                relative_paths=True,
+            )
+            command, calls = self.services(
+                new_files=import_files,
+                explicit_cases=["linreg-short", "throw1"],
+            )
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 0, message)
+            self.assertTrue(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="short_hex_head_and_null_build_sha256_in_request_json"):
+            ev = self.write_node_evidence(
+                SHA,
+                worker_multi=[[dict(row) for row in neg_pair] for _ in range(3)],
+                reviewer_multi=[[dict(row) for row in neg_pair] for _ in range(3)],
+                evidence_overrides={"required_scenarios": ["linreg-short", "throw1"]},
+                per_run_dirs=True,
+                write_requests=True,
+                worker_request_overrides={"head": SHA[:7], "build_sha256": None},
+                reviewer_request_overrides={"head": SHA[:10], "build_sha256": None},
+            )
+            command, calls = self.services(
+                new_files=import_files,
+                explicit_cases=["linreg-short", "throw1"],
+            )
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 0, message)
+            self.assertTrue(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="two_of_three_pass_with_transient_fail_and_clean_requests"):
+            linreg_pass = dict(neg_pair[0])
+            linreg_fail = {
+                "scenario": "linreg-short",
+                "status": "FAIL",
+                "model": gate.NODE_MODEL_ID,
+                "failure_class": "UI_TIMEOUT",
+            }
+            ev = self.write_node_evidence(
+                SHA,
+                scenario="linreg-short",
+                worker_runs=[dict(linreg_pass), dict(linreg_pass), dict(linreg_fail)],
+                reviewer_runs=[dict(linreg_pass) for _ in range(3)],
+                per_run_dirs=True,
+                write_requests=True,
+            )
+            command, calls = self.services(new_files=import_files, explicit_cases=["linreg-short"])
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
             self.assertEqual(code, 0, message)
             self.assertTrue(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
@@ -1784,7 +1924,9 @@ class MergeGateTest(unittest.TestCase):
             return row
 
         def assert_rejected(label, row, *, files=import_files, explicit_cases=None,
-                            external_write=False, evidence_overrides=None):
+                            external_write=False, evidence_overrides=None,
+                            per_run_dirs=True, write_requests=True,
+                            worker_request_overrides=None, reviewer_request_overrides=None):
             scenario = row["scenario"]
             cases = [scenario] if explicit_cases is None else explicit_cases
             overrides = dict(evidence_overrides or {})
@@ -1797,6 +1939,10 @@ class MergeGateTest(unittest.TestCase):
                     worker_runs=[dict(row) for _ in range(3)],
                     reviewer_runs=[dict(row) for _ in range(3)],
                     evidence_overrides=overrides,
+                    per_run_dirs=per_run_dirs,
+                    write_requests=write_requests,
+                    worker_request_overrides=worker_request_overrides,
+                    reviewer_request_overrides=reviewer_request_overrides,
                 )
                 command, calls = self.services(new_files=files, explicit_cases=cases)
                 code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
@@ -1875,6 +2021,198 @@ class MergeGateTest(unittest.TestCase):
             external_write=True,
             evidence_overrides={"external_write_scenarios": ["linreg-short"]},
         )
+
+        # (a) Non-cold negative exceptions require explicit_cases from required-checks.py.
+        assert_rejected(
+            "empty_explicit_cases_imports_database_rejects_non_cold_linreg_short",
+            neg_row("linreg-short"),
+            files=[CLIENT_LIB + "imports-database-node.mjs"],
+            explicit_cases=[],
+        )
+
+        with self.subTest(case="non_matching_explicit_cases_rejects_extra_non_cold_linreg_short"):
+            mixed_rows = [
+                {
+                    "scenario": "s1",
+                    "status": "PASS",
+                    "model": gate.NODE_MODEL_ID,
+                    "save": "PASS",
+                    "cold": "PASS",
+                    "cleanup": "both PASS",
+                },
+                neg_row("linreg-short"),
+            ]
+            ev = self.write_node_evidence(
+                SHA,
+                worker_multi=[[dict(row) for row in mixed_rows] for _ in range(3)],
+                reviewer_multi=[[dict(row) for row in mixed_rows] for _ in range(3)],
+                evidence_overrides={"required_scenarios": ["s1", "linreg-short"]},
+                per_run_dirs=True,
+                write_requests=True,
+            )
+            command, calls = self.services(new_files=import_files, explicit_cases=["s1"])
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message, message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="missing_obligations_direct_call_rejects_non_cold_linreg_short"):
+            ev = self.write_node_evidence(
+                SHA,
+                scenario="linreg-short",
+                worker_runs=[neg_row("linreg-short") for _ in range(3)],
+                reviewer_runs=[neg_row("linreg-short") for _ in range(3)],
+                per_run_dirs=True,
+                write_requests=True,
+            )
+            with self.assertRaisesRegex(RuntimeError, "NODE_QA_REQUIRED"):
+                gate.verify_node_evidence(
+                    ev, SHA, {CLIENT_LIB + "imports-database-node.mjs"}, obligations=None,
+                )
+
+        # (b) Every non-cold negative PASS run requires a validated, unshared sibling request.json.
+        assert_rejected("missing_request_json", neg_row("linreg-short"), write_requests=False)
+
+        with self.subTest(case="single_reviewer_attempt_missing_request_json"):
+            ev = self.write_node_evidence(
+                SHA,
+                scenario="linreg-short",
+                worker_runs=[neg_row("linreg-short") for _ in range(3)],
+                reviewer_runs=[neg_row("linreg-short") for _ in range(3)],
+                per_run_dirs=True,
+                write_requests=True,
+            )
+            (ev.parent / "reviewer-attempt-3" / "request.json").unlink()
+            command, calls = self.services(new_files=import_files, explicit_cases=["linreg-short"])
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message, message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        for label, raw_content in (
+            ("invalid_request_json_syntax", "{not-json"),
+            ("non_object_request_json", "[]"),
+        ):
+            with self.subTest(case=label):
+                ev = self.write_node_evidence(
+                    SHA,
+                    scenario="linreg-short",
+                    worker_runs=[neg_row("linreg-short") for _ in range(3)],
+                    reviewer_runs=[neg_row("linreg-short") for _ in range(3)],
+                    per_run_dirs=True,
+                    write_requests=True,
+                )
+                (ev.parent / "worker-attempt-1" / "request.json").write_text(raw_content, encoding="utf-8")
+                command, calls = self.services(new_files=import_files, explicit_cases=["linreg-short"])
+                code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+                self.assertEqual(code, 1, f"{label}: {message}")
+                self.assertIn("NODE_QA_REQUIRED", message, f"{label}: {message}")
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        for label, override in (
+            ("request_cases_override", {"cases": "/tmp/operator"}),
+            ("request_cases_empty_string", {"cases": ""}),
+            ("request_missing_cases_key", {"cases": OMIT_KEY}),
+            ("request_case_root_override", {"case_root": "/tmp/root"}),
+            ("request_case_root_empty_string", {"case_root": ""}),
+            ("request_missing_case_root_key", {"case_root": OMIT_KEY}),
+            ("request_wrong_command", {"command": "wait"}),
+            ("request_cold_false", {"cold": False}),
+            ("request_cold_int_one", {"cold": 1}),
+            ("request_prepare_only_true", {"prepare_only": True}),
+            ("request_prepare_only_int_zero", {"prepare_only": 0}),
+            ("request_wrong_build_sha256", {"build_sha256": "2" * 64}),
+            ("request_empty_build_sha256", {"build_sha256": ""}),
+        ):
+            assert_rejected(label, neg_row("linreg-short"), worker_request_overrides=override)
+
+        assert_rejected(
+            "request_wrong_role_worker",
+            neg_row("linreg-short"),
+            worker_request_overrides={"role": "reviewer"},
+        )
+        assert_rejected(
+            "request_wrong_role_reviewer",
+            neg_row("linreg-short"),
+            reviewer_request_overrides={"role": "worker"},
+        )
+
+        for bad_head in (
+            "b" * 40, "bbbbbbb", "merge-gate-noncold", "HEAD",
+            SHA[:6], SHA + "a", SHA[:10].upper(), "", None,
+        ):
+            assert_rejected(
+                f"request_bad_head_{bad_head!r}",
+                neg_row("linreg-short"),
+                worker_request_overrides={"head": bad_head},
+            )
+
+        for bad_scenarios in ("", "   ", None, ["linreg-short"], "s1", "linreg-short,"):
+            assert_rejected(
+                f"request_bad_scenarios_{bad_scenarios!r}",
+                neg_row("linreg-short"),
+                worker_request_overrides={"scenarios": bad_scenarios},
+            )
+
+        with self.subTest(case="shared_dir_two_worker_reports_one_request_json"):
+            ev = self.write_node_evidence(
+                SHA,
+                scenario="linreg-short",
+                worker_runs=[neg_row("linreg-short") for _ in range(3)],
+                reviewer_runs=[neg_row("linreg-short") for _ in range(3)],
+                per_run_dirs=True,
+                write_requests=True,
+            )
+            evidence = json.loads(ev.read_text(encoding="utf-8"))
+            shared_path = ev.parent / "worker-attempt-1" / "results-2.json"
+            old_path = Path(evidence["worker_results"][1])
+            shared_path.write_bytes(old_path.read_bytes())
+            evidence["worker_results"][1] = str(shared_path)
+            ev.write_text(json.dumps(evidence), encoding="utf-8")
+            command, calls = self.services(new_files=import_files, explicit_cases=["linreg-short"])
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message, message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="shared_dir_worker_and_reviewer_reports_one_request_json"):
+            ev = self.write_node_evidence(
+                SHA,
+                scenario="linreg-short",
+                worker_runs=[neg_row("linreg-short") for _ in range(3)],
+                reviewer_runs=[neg_row("linreg-short") for _ in range(3)],
+                per_run_dirs=True,
+                write_requests=True,
+            )
+            evidence = json.loads(ev.read_text(encoding="utf-8"))
+            shared_path = ev.parent / "worker-attempt-1" / "reviewer-results-1.json"
+            old_path = Path(evidence["reviewer_results"][0])
+            shared_path.write_bytes(old_path.read_bytes())
+            evidence["reviewer_results"][0] = str(shared_path)
+            ev.write_text(json.dumps(evidence), encoding="utf-8")
+            command, calls = self.services(new_files=import_files, explicit_cases=["linreg-short"])
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message, message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="shared_symlinked_request_json_across_two_dirs"):
+            ev = self.write_node_evidence(
+                SHA,
+                scenario="linreg-short",
+                worker_runs=[neg_row("linreg-short") for _ in range(3)],
+                reviewer_runs=[neg_row("linreg-short") for _ in range(3)],
+                per_run_dirs=True,
+                write_requests=True,
+            )
+            req2 = ev.parent / "worker-attempt-2" / "request.json"
+            req2.unlink()
+            req2.symlink_to(ev.parent / "worker-attempt-1" / "request.json")
+            command, calls = self.services(new_files=import_files, explicit_cases=["linreg-short"])
+            code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+            self.assertEqual(code, 1, message)
+            self.assertIn("NODE_QA_REQUIRED", message, message)
+            self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
     def test_non_cold_negative_scenarios_match_run_check_and_required_checks(self):
         run_check_path = gate.ROOT / "scripts/node-acceptance/run-check.py"
