@@ -13,7 +13,7 @@ import {observeImportBindingInventory} from './import-bindings.mjs';
 import {observeFilterBindingInventory} from './filter-bindings.mjs';
 import {inspectSavedExcelNamed} from './imports-excel-named.mjs';
 import {inspectSavedExcelAuto} from './imports-excel-auto.mjs';
-import {inspectColdConditionBranches} from './control-condition.mjs';
+import {inspectColdConditionBranches,verifyColdConditionGraph,observeColdConditionSavedSettings,verifyColdConditionReadBinding} from './control-condition.mjs';
 import {observeTreeConversionSavedSettings} from './tree-conversion.mjs';
 import {excelColdExpected,verifyExcelColdSettings,verifyExcelColdBindings} from './exports-excel-cold.mjs'
 import {execFileSync} from 'node:child_process'
@@ -348,6 +348,11 @@ page = context.pages()[0]
    if(!Array.isArray(graph.links)||!graph.links.some(link=>link.target===targetNodes[0].ref.node_id))throw Error('COLD_EXTERNAL_EXPORT_LINK_MISSING');
   }
 
+  let conditionGraph=null;
+  if(expected.condition_audit||expectedOutputs.some(o=>o.output_node_type==='control.condition')){
+   conditionGraph=verifyColdConditionGraph(graph,expected.condition_audit??{});
+   await record({phase:'cold_condition_graph_verified',...conditionGraph,settings_applied:false});
+  }
   const reads=expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
    ||Boolean(variableInventory&&state.variableInventory&&state.variableInventory.outputs.length===variableInventory.outputs.length&&state.variableInventory.outputs.length>0)
    ||(typeof externalEffects!=='undefined'&&externalEffects!==null))
@@ -364,6 +369,11 @@ page = context.pages()[0]
    if(nodes.length!==1)throw Error('SORTING_MODES_ONE_SAVED_NODE');
    const settings=await observeSortingSaved({load,channel:channelFor(nodes[0].ref,'sorting-saved'),mode:expected.sorting_mode});
    await record({phase:'sorting_saved_settings',node:nodes[0].ref,...settings});
+  }
+  if(expected.condition_audit&&conditionGraph){
+   state.conditionSavedSettings=await observeColdConditionSavedSettings({load,channel:channelFor(conditionGraph.node,'condition-saved'),execute,
+    binding:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node:conditionGraph.node},expected:expected.condition_audit});
+   await record({phase:'cold_condition_saved_settings',node:conditionGraph.node,...state.conditionSavedSettings});
   }
   if(expected.col_union_settings){
    const nodes=graph.nodes.filter(n=>n.type==='transform.col_union_data');
@@ -497,11 +507,13 @@ page = context.pages()[0]
   if (execution.status !== "completed" || !execution.verified || !execution.owner_verified)
     throw Error("COLD_EXECUTION_NOT_VERIFIED")
   ownedExecutions.push(execution);
+  let conditionBranchActivity=null;
   if(target.type==='control.condition'){
    // Only the branch whose port is read may have executed; its data alone does not prove blocking.
    if(ports.length!==1)throw Error('CONDITION_COLD_PORTS');
-   const branch_activity=await inspectColdConditionBranches(channel,ports[0].port);
-   await record({phase:'cold_condition_branch_activity',node,execution_id:execution.execution_id,read_port:ports[0].port,branch_activity});
+   conditionBranchActivity=await inspectColdConditionBranches(channel,ports[0].port,{
+    node,load,execute,binding:{document_id:prepared.document_id,workflow_ref:prepared.workflow_ref,node},
+   });
   }
   const samplingMappings=new Map();
   if(sampling)for(const {port} of ports){
@@ -538,7 +550,7 @@ page = context.pages()[0]
    await record({phase:'cold_tree_read_verified',node,execution,output:read.output});
    continue;
   }
-  let data;
+  let data,openedPortGuid=null;
   if(target.type==='preprocessing.coarse_classes'){
    const read=await readColdNativeOutput(channel,{type:target.type,port:outputPort,execution});
    if(!read.verified||!read.cleanup_complete||read.output?.sample_complete!==true)throw Error('COLD_COARSE_CLASSES_TABLE_INCOMPLETE');
@@ -582,6 +594,7 @@ page = context.pages()[0]
       receipt_id:id,receipt_signature:signature,operation_id:id}),wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{
       receipt_namespace:session,receipt_id:r.id,receipt_signature:r.signature,operation_id:r.id})})
    :openColdOutputViews(channel,args,{node,operation,readReceipt,record})})
+  openedPortGuid = opened.port_guid ?? null
   const precision = await configureTablePrecision(channel, opened.table)
   const readSettings = await prepareTableRead(channel, opened.table, {openFilter:args=>openColdTableFilter(channel,args,{node,operation,readReceipt,record})})
   const raw = await readTableOutputPages(channel, opened.table, {
@@ -612,7 +625,20 @@ page = context.pages()[0]
     continue;
    }
   }
+  let conditionActivityProof=null;
+  if(target.type==='control.condition'){
+   conditionActivityProof=verifyColdConditionReadBinding({
+    branch_activity:conditionBranchActivity,
+    read_port:outputPort,
+    opened_port_guid:openedPortGuid??data?.port_guid,
+    execution_id:execution.execution_id,
+    read_execution_id:data?.execution_id,
+   });
+   state.conditionBranchActivity={node,...conditionActivityProof};
+   await record({phase:'cold_condition_branch_activity',node,...conditionActivityProof,read_verified:true});
+  }
   actual.push({node,type:target.type,label:target.label,output_port:outputPort,execution,data,cold_read_ceiling:coldReadCeiling,
+   ...(conditionActivityProof?{port_guid:conditionActivityProof.port_guid,branch_activity:conditionActivityProof.branch_activity}:{}),
    ...(sampling?{sampling_mapping:samplingMappings.get(outputPort)}:{}),
    ...(content_candidate?{content_candidate:true}:{})});
   // Preserve independently read values before correspondence can refuse. A
@@ -696,8 +722,8 @@ page = context.pages()[0]
     phase: "independent_cold_reopen_readback",
     path: saved.path,
     ...(state.exportObservation?{export_observation:state.exportObservation}:{}),
-    ...(multiple||matched.length===0?{outputs:matched.map(a=>({node:a.node,execution:a.execution,output:{ports:[{...a.data,port:a.output_port}]}})),correspondence}
-      :{node:matched[0].node,execution:matched[0].execution,output:{ports:[{...matched[0].data,port:matched[0].output_port}]}}),
+    ...(multiple||matched.length===0?{outputs:matched.map(a=>({node:a.node,execution:a.execution,output:{ports:[{...a.data,port:a.output_port,...(a.port_guid?{port_guid:a.port_guid}:{})}]}})),correspondence}
+      :{node:matched[0].node,execution:matched[0].execution,output:{ports:[{...matched[0].data,port:matched[0].output_port,...(matched[0].port_guid?{port_guid:matched[0].port_guid}:{})}]}}),
     settingsReapplied: false,
     ...(state.externalWriteAudit?{external_write_audit:state.externalWriteAudit}:{}),
     ...(graph.loop_for?{loop_for:graph.loop_for}:{}),
@@ -706,6 +732,8 @@ page = context.pages()[0]
     ...(state.variableInventory?{variable_inventory:state.variableInventory}:{}),
     ...(state.bindingInventory?{binding_inventory:state.bindingInventory}:{}),
     ...(state.treeOutputs?{tree_outputs:state.treeOutputs}:{}),
+    ...(state.conditionBranchActivity?{condition_branch_activity:state.conditionBranchActivity}:{}),
+    ...(state.conditionSavedSettings?{condition_saved_settings:state.conditionSavedSettings}:{}),
     ...(samplingResult?{sampling_invariants:samplingResult.evidence}:{}),
     cleanup: {
       package_closed: cleanup.package_closed === true,

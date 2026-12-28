@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Quiet, detached live acceptance runner. Python 3 standard library only."""
 import argparse
+import copy
 import csv
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -2304,6 +2305,95 @@ def records(path):
         except ValueError: continue
 
 
+def strict_jsonl_records(path, error_code):
+    items = []
+    for n, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except ValueError:
+            raise AssertionError(error_code) from None
+        if not isinstance(value, dict):
+            raise AssertionError(error_code)
+        items.append((n, value))
+    return items
+
+
+def load_condition_events(profile):
+    logs = sorted(profile.rglob('execution-events.jsonl'))
+    assert logs, 'CONDITION_JOURNAL_MISSING'
+    if len(logs) == 1:
+        return [event for _, event in strict_jsonl_records(logs[0], 'CONDITION_JOURNAL_CORRUPT')]
+    entries = []
+    for log_index, log in enumerate(logs):
+        for line_no, event in strict_jsonl_records(log, 'CONDITION_JOURNAL_CORRUPT'):
+            recorded_at = event.get('recorded_at')
+            assert isinstance(recorded_at, str) and recorded_at, 'CONDITION_JOURNAL_TIMESTAMP_MISSING'
+            entries.append((recorded_at, log_index, line_no, event))
+    entries.sort(key=lambda item: item[:3])
+    return [item[3] for item in entries]
+
+
+def condition_cold_expected(expected, proof):
+    cold_expected = copy.deepcopy(expected)
+    cold_expected['condition_audit'] = dict(
+        node_id=proof['node']['node_id'],
+        import_node_id=proof['import_node']['node_id'],
+        variables_node_id=proof['variables_node']['node_id'],
+        branch_name='Detailed',
+        variable_name='Mode',
+        condition_value=1,
+        read_port=1,
+    )
+    cold_expected['variable_inventory'] = dict(
+        outputs=[dict(
+            node=dict(type='variables.user'),
+            port=4,
+            ordered=False,
+            variables=copy.deepcopy(proof['final_variables']),
+        )],
+        links=[dict(
+            source=dict(type='variables.user'),
+            output=4,
+            target=dict(type='control.condition'),
+            input=0,
+            kind='variables',
+        )],
+    )
+    return cold_expected
+
+
+def verify_condition_cold_result(cold):
+    activity = cold.get('condition_branch_activity')
+    assert isinstance(activity, dict), 'CONDITION_COLD_ACTIVITY_MISSING'
+    saved_settings = cold.get('condition_saved_settings')
+    assert isinstance(saved_settings, dict) and saved_settings.get('settings_applied') is False and saved_settings.get('debug_mode') is False, 'CONDITION_COLD_SAVED_SETTINGS_MISSING'
+    if 'outputs' in cold:
+        outputs = cold.get('outputs')
+        assert isinstance(outputs, list) and len(outputs) == 1 and isinstance(outputs[0], dict), 'CONDITION_COLD_OUTPUTS_MISMATCH'
+        entry = outputs[0]
+    else:
+        entry = cold
+    node = entry.get('node')
+    execution = entry.get('execution')
+    exec_id = execution.get('execution_id') if isinstance(execution, dict) else None
+    output = entry.get('output')
+    ports_list = output.get('ports') if isinstance(output, dict) else None
+    assert isinstance(node, dict) and activity.get('node') == node, 'CONDITION_COLD_NODE_MISMATCH'
+    assert isinstance(exec_id, str) and exec_id and activity.get('execution_id') == exec_id, 'CONDITION_COLD_EXECUTION_MISMATCH'
+    assert activity.get('read_port') == 1, 'CONDITION_COLD_READ_PORT'
+    assert isinstance(ports_list, list) and len(ports_list) == 1 and isinstance(ports_list[0], dict) and ports_list[0].get('port') == 1, 'CONDITION_COLD_PORT_MISMATCH'
+    if 'execution_id' in ports_list[0]:
+        assert ports_list[0].get('execution_id') == exec_id, 'CONDITION_COLD_EXECUTION_MISMATCH'
+    port_guid = activity.get('port_guid')
+    assert isinstance(port_guid, str) and port_guid, 'CONDITION_COLD_PORT_GUID'
+    assert ports_list[0].get('port_guid') == port_guid, 'CONDITION_COLD_PORT_GUID'
+    branches = activity.get('branch_activity')
+    assert isinstance(branches, list) and len(branches) == 2 and [(b.get('port'), b.get('executed')) for b in branches] == [(0, False), (1, True)], 'CONDITION_COLD_BRANCH_ACTIVITY'
+    assert branches[1].get('port_guid') == port_guid, 'CONDITION_COLD_PORT_GUID'
+
+
 def fs_effect_execution_evidence(journals):
     """Count native completed JS processes, including downstream activation.
 
@@ -3339,12 +3429,6 @@ class Runner:
             write(folder / 'excel-named-events.json', evidence)
             self.phase('excel-named-oracle', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/imports-excel-named.mjs',
                 src / spec['excel_named_initial'], folder / 'expected.json', folder / 'excel-named-events.json'], folder, timeout=60)
-        if spec.get('condition_initial'):
-            evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
-            evidence.sort(key=lambda event: event.get('recorded_at', ''))
-            write(folder / 'condition-events.json', evidence)
-            self.phase('condition-branches-oracle', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/control-condition.mjs',
-                src / spec['condition_initial'], folder / 'expected.json', folder / 'condition-events.json'], folder, timeout=60)
         if spec.get('variables_real_date'):
             evidence = [event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)]
             evidence.sort(key=lambda event: event.get('recorded_at', ''))
@@ -3386,6 +3470,34 @@ class Runner:
             return session, expected, None, None
         assert any(save_confirmed(spec, o, package) for _, o in replies), 'SAVE_NOT_CONFIRMED'
         self.current['save'] = 'PASS'
+        if spec.get('condition_initial'):
+            evidence = load_condition_events(profile)
+            write(folder / 'condition-events.json', evidence)
+            condition_replies = []
+            for line, reply in replies:
+                output = reply.get('output')
+                output_dict = output if isinstance(output, dict) else {}
+                package_ref = output_dict.get('package_ref')
+                condition_replies.append(dict(
+                    line=line,
+                    operation_id=reply.get('operation_id'),
+                    action_key=reply.get('action_key'),
+                    status=reply.get('status'),
+                    state=reply.get('state'),
+                    effect_possible=reply.get('effect_possible'),
+                    save_confirmed=save_confirmed(spec, reply, package),
+                    package_path=(package_ref.get('path')
+                                  if isinstance(package_ref, dict)
+                                  else output_dict.get('path')),
+                ))
+            write(folder / 'condition-context.json', dict(
+                destinations=destinations,
+                package_path=package,
+                require_save=True,
+                model_replies=condition_replies,
+            ))
+            self.phase('condition-branches-oracle', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/control-condition.mjs',
+                src / spec['condition_initial'], folder / 'expected.json', folder / 'condition-events.json', folder / 'condition-context.json'], folder, timeout=60)
         if refusal:
             allowed = {n['type'] for n in expected['nodes']}
             for _, event in events:
@@ -4149,6 +4261,9 @@ class Runner:
                         if spec.get('cold_expected_name') or spec.get('grouping_mode') == 'concat':
                             cold_expected = stage / 'expected-cold.json'
                             write(cold_expected, bind_source_dir(expected_for(spec, r['package'], cold=True), self.source_dir(spec, login)))
+                        if spec.get('condition_initial'):
+                            cold_expected = stage / 'expected-cold.json'
+                            write(cold_expected, condition_cold_expected(expected, read(stage / 'condition-branches-oracle.stdout')))
                         if spec.get('variable_audit') == 'variables-union-inputs':
                             proof = read(stage / 'variable-oracle.stdout')
                             cold_expected = stage / 'expected-cold.json'
@@ -4177,6 +4292,8 @@ class Runner:
                             r['cold_exports_executed'] = cold['external_write_audit'].get('cold_exports_executed')
                         assert cold['status'] == 'PASS' and cold.get('settingsReapplied') is False, 'COLD_FAILED'
                         assert all(cold['cleanup'].get(k) is True for k in ['package_closed', 'logged_out']), 'COLD_CLEANUP_UNCONFIRMED'
+                        if spec.get('condition_initial'):
+                            verify_condition_cold_result(cold)
                         if spec.get('variable_audit') == 'variables-union-inputs':
                             self.phase('cold-inputs-audit', [build / 'resources/loginom/bin/node', spec['oracle'], 'cold', stage / 'variable-oracle.stdout', folder / 'cold/result.json'], folder, timeout=60)
                         if spec.get('loop_for'):
