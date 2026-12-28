@@ -1285,6 +1285,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               "writeVerdict" in result && result.writeVerdict === "applied")
               run.recoveryWrite = write.id
           }
+          // Loginom ended the session of this window and its step is closed: the next call opens a new one.
+          if ("workspaceLost" in result && result.workspaceLost === true) {
+            service.markRuntimeStale(run.chat)
+            await service.retireRuntime(run.chat)
+          }
           const graphAfter = !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined
           const graphBefore = observedBefore ?? (reopensWorkflow && !opensSavedPackage ? graphAfter : undefined)
           const pendingEdits = graph.settle(graphBefore, graphAfter, {

@@ -13,7 +13,8 @@ function fixture({where,fault,late}){
  const adapter={observe:async()=>structuredClone(graph),verifyWorkflow:async()=>({...ok(),status:'SUCCEEDED',document_id:'doc',workflow_ref:workflow}),
   activateWorkflow:async()=>ok(),preflight:async()=>{},positionMatches:()=>true,reconcile:async()=>ok(),
   mutate:async effect=>{graph.nodes.push({ref:node,type:'imports.text',label:'Target',position:effect.parameters.position,inputs:[],outputs:[0],locked:false});return {status:'SUCCEEDED',cleanup_complete:true};}};
- const runtime=createActionRuntime({...pin(),lastLoginomReply:()=>state.down?Date.UTC(2026,11,28,0,44):Date.now(),
+ const runtime=createActionRuntime({...pin(),provenLoss:async()=>state.gone===true,
+  closeLostWorkspace:async({operationId})=>{assert.equal(state.closed,undefined);state.closed=operationId;return reopen;},lastLoginomReply:()=>state.down?Date.UTC(2026,11,28,0,44):Date.now(),
   execute:async(code,options)=>{
    if(code.includes("method:'HEAD'")){if(state.gone)throw refused('LOGINOM_IDENTITY_CHANGED');state.noticed?.();return answer({reachable:!state.down});}
    if(code.includes('capability_run')){state.collected++;assert.ok(code.includes(state.runId));if(late===undefined)throw Error('MCP error -32001: Request timed out');return answer({value:late});}
@@ -50,7 +51,7 @@ test('a step that met the outage says so in its own code and names the way on',a
  assert.equal(seen.output.connection.status,'lost');assert.deepEqual(seen.output.next_steps.map(s=>s.tool),['dock_operation_recover']);
 });
 for(const [fault,code,sentence] of [['back','LOGINOM_CONNECTION_LOST',/^Связь с Loginom пропадала с \d\d:\d\d до \d\d:\d\d, шаг прервался/],
- ['gone','LOGINOM_SESSION_LOST',/^Связь с Loginom вернулась, но прежний сеанс не восстановился: изменения .* потеряны/]])test('a step broken off by an outage that is over says so: '+fault,async t=>{
+ ['gone','LOGINOM_SESSION_LOST',/^Loginom закрыл прежний сеанс этого окна: изменения .* потеряны/]])test('a step broken off by an outage that is over says so: '+fault,async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.UTC(2026,11,28,1)});const f=fixture({where:'read',fault}),turns=async until=>{for(let i=0;i<300&&!until();i++)await new Promise(setImmediate);};
  f.runtime.startNodeApply(f.request);await turns(()=>f.state.noticed);t.mock.timers.tick(10000);
  await turns(()=>f.runtime.nodeApplyStatus('apply').state==='settled');
@@ -80,8 +81,17 @@ for(const [name,id,released] of [['its own receipt','apply:n2',1],['a foreign re
  const f=fixture({where:'wizard',late:{status:'SUCCEEDED',operation_id:id,action_key:'ui.act',cleanup_complete:true,effect_possible:true}});await f.stop();f.state.down=false;
  await f.recover('release').catch(()=>{});assert.equal(f.state.released,released);assert.equal(f.state.calls.length,1);
 });
-test('a window that lost the session says that the unsaved changes are gone',async()=>{
+const reopen={tool:'dock_prepare',arguments:{intent:'open_package',package_path:'/user/Продажи.lgp'},instruction:'open it'};
+test('a step whose workspace is gone is closed, and the way on is the last saved file',async()=>{
  const f=fixture({where:'read'});await f.stop();f.state.gone=true;
- const seen=await f.runtime.inspect({operationId:'apply'});assert.equal(seen.output.connection.status,'session_lost');assert.match(seen.output.connection.message,/потеряны/);
- await assert.rejects(f.recover('release'),/^Error: Связь с Loginom вернулась, но прежний сеанс не восстановился: изменения после последнего сохранения пакета потеряны/);
+ const seen=await f.runtime.inspect({operationId:'apply'});assert.equal(seen.output.connection.status,'session_lost');assert.match(seen.output.connection.message,/изменения .* потеряны/);
+ assert.deepEqual(seen.output.next_steps.map(step=>step.tool),['dock_operation_recover']);assert.equal(f.runtime.hasUnsettledWork(),true);assert.equal(f.state.closed,undefined);
+ const result=await f.recover('release');assert.deepEqual([result.status,result.output.resolution,result.next_step],['SUCCEEDED','workspace_lost',reopen]);
+ assert.equal(result.output.original_outcome.error.code,'LOGINOM_SESSION_LOST');assert.equal(result.output.original_outcome.effect_possible,false);
+ assert.deepEqual([f.state.closed,f.state.released,f.state.calls.length,f.runtime.hasUnsettledWork()],['apply',0,1,false]);
+ assert.deepEqual(await f.recover('release'),result,'a repeated call gets the same answer');assert.equal(f.state.closed,'apply');
+});
+test('a session that is not proved lost closes nothing',async()=>{
+ const f=fixture({where:'read'});await f.stop();f.state.down=false;await assert.rejects(f.recover('release'),/last browser call is unconfirmed/);
+ assert.equal(f.state.closed,undefined);assert.equal(f.runtime.hasUnsettledWork(),true);
 });

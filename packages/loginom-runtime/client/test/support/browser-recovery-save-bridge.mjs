@@ -24,7 +24,7 @@ const path='/test-2/packages/result.lgp';
 const reopenedWorkflow={tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2',prefix:'MF;TF-2',
   workflow_id:'own-workflow',navigation_path:[{tid:'MF;TF-2',label:'Workflow'}]};
 const f={stateReads:0,modified:false,saveCalls:0,reopened:false,cleanupCalls:0,cleanups:[]};
-let reopenSavedPackage;
+let reopenSavedPackage,runtimeOptions;
 class ExternalClient {
   constructor(identity){this.browser=identity.name==='loginom-dock-browser';}
   async connect(t){this.transport=t;}
@@ -34,6 +34,7 @@ class ExternalClient {
     if(!this.browser)return {content:[{type:'text',text:f.catalog.files.get(request.arguments.uris[0])}]};
     if(f.copyBlock)f.copyBlock.browserCalls++;
     const code=request.arguments.code;
+    if(code.includes('other_sign_in'))return {content:[{type:'text',text:'### Result\n'+JSON.stringify({lost:f.sessionLost??null,alive:f.signedInAgain===true})+'\n### Ran Playwright code\n'}]};
     let value=packageSwitchAnswer(code,{modified:f.switchModified===true});
     if(value){(f.switches??=[]).push([value.reason,value.closed]);}
     else if(code.includes('"recoveryAccount":"test-2"')){
@@ -116,7 +117,7 @@ mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExport
   }}});
 mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports:{...executor,createActionRuntime:options=>{
   if(f.recoveryPage)return executor.createActionRuntime(options);
-  reopenSavedPackage=options.reopenNodePackage;
+  reopenSavedPackage=options.reopenNodePackage;runtimeOptions=options;
   return {
     tools:[...executor.executorTools,...nodeApiTools],describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     nodeFeedFacts:()=>undefined,stoppedOperation:()=>undefined,
@@ -322,6 +323,56 @@ test('a package that opens as modified '+(closes?'closes':'stays open')+' for a 
     const refused=await prepare({package_path:next,operation_id:'another'});
     assert.equal(refused.code,'PREVIOUS_PACKAGE_UNSAVED',JSON.stringify(refused));
     assert.deepEqual(closed,[[renamed,true]]);
+  }finally{await client.close();await bridge.close();}
+});
+
+// Finding 103: Loginom ended the session of the window, so its unsaved scheme and every reference to it are gone.
+for(const [label,{file='/test-2/packages/Отчёт.lgp',touched=false,save,window='replaced',says,alive}] of [
+  ['a saved package',{says:/^This is the last saved file of this work\. All earlier document_id/}],
+  ['a draft that was never saved',{file:null,says:/^This work was never saved, so its draft is gone/}],
+  ['a save under way',{save:'/test-2/packages/Новый.lgp',says:/^The save to this file was under way .* read its scheme first.* If the file does not exist, open \/test-2\/packages\/Отчёт\.lgp\./}],
+  ['a window the person works in',{touched:true,window:'kept',says:/^The user may be working in the Loginom window, so it stays open/}],
+  ['a window the person signed in to again',{alive:true,window:'kept',says:/^This is the last saved file/}],
+  ['a window nobody can answer for',{touched:null,window:'kept',says:/^The user may be working in the Loginom window/}],
+])test('a lost session names the file to open: '+label,async t=>{
+  f.lost=save!==undefined;f.sessionLost=undefined;let person=touched;
+  const directory=await mkdtemp(join(tmpdir(),'lost-session-'));
+  t.after(async()=>{delete f.sessionLost;delete f.signedInAgain;f.lost=false;await rm(directory,{recursive:true,force:true});});
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
+    storageDirectories:{inputs:'/test-2/inputs',packages:'/test-2/packages',exports:'/test-2/exports'}},session,
+    {browserTransport:new ExternalTransport(),personTouched:async()=>person});
+  const client=new AgentClient({name:'lost-session',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const call=async(name,args)=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
+    const open=operation_id=>call('dock_prepare',file?{intent:'open_package',package_path:file,operation_id}:{intent:'new_draft',operation_id});
+    const opened=await open('open-it');assert.equal(opened.prepared,true,JSON.stringify(opened));
+    if(save)await call('dock_action_run',{action_key:'package.save_checkpoint',parameters:{path:save,conflict_policy:'fail'},operation_id:'cut-save'});
+    assert.equal(await runtimeOptions.provenLoss(),false);assert.equal(bridge.workspaceLost(),false);
+    f.sessionLost=alive?'signed_in_again':'signed_out';f.signedInAgain=alive;
+    let next;
+    // Without an operation of its own the loss is met by the next preparation, which opens nothing in the dead window.
+    if(label==='a saved package'){
+      const refused=await open('open-again');assert.deepEqual([refused.code,refused.prepared,refused.effect_possible],['LOGINOM_SESSION_LOST',false,false]);next=refused.next_step;
+    }else{assert.equal(await runtimeOptions.provenLoss(),true);next=await runtimeOptions.closeLostWorkspace({operationId:save&&'cut-save',since:Date.now()});}
+    assert.deepEqual([next.tool,next.arguments],['dock_prepare',save||file?{intent:'open_package',package_path:save??file}:{intent:'new_draft'}]);
+    assert.match(next.instruction,says);assert.match(next.instruction,/tell the user which file you opened/);
+    assert.equal(bridge.workspaceLost(),window==='replaced');
+    if(alive){
+      // The live session stays, and the work goes on in the same window.
+      const again=await open('go-on');assert.equal(again.prepared,true,JSON.stringify(again));assert.equal(bridge.workspaceLost(),false);return;
+    }
+    if(window==='kept'){
+      // The person has finished: the same file is named, and now the window can go.
+      person=false;const again=await open('later');assert.deepEqual([again.code,again.next_step.arguments],['LOGINOM_SESSION_LOST',next.arguments]);
+      assert.match(again.next_step.instruction,/^This is the last saved file/);assert.equal(bridge.workspaceLost(),true);
+    }
+    const {document_id,workflow_ref}=opened.workspace;
+    const old=await call('dock_workspace_observe',{scope:'graph'});assert.notEqual(old.status,'SUCCEEDED',JSON.stringify(old));
+    assert.equal(session.metadata.workspacePreparation,undefined);assert.ok(document_id&&workflow_ref);
   }finally{await client.close();await bridge.close();}
 });
 

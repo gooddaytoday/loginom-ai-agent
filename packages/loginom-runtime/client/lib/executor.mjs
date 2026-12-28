@@ -2832,7 +2832,7 @@ export function parseCapabilityResult(response,{redactor}={}) {
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, retainedWorkspace, personTouched, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
-  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation, nodeOutputRedactor, nodeOutputPages, lastLoginomReply }) {
+  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation, nodeOutputRedactor, nodeOutputPages, lastLoginomReply, provenLoss, closeLostWorkspace }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const downloadDirectory=cacheDirectory&&browserDownloadsPath(dirname(cacheDirectory));
   let nextNodeOutputRead=0;
@@ -2866,7 +2866,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     for(const diagnostic of diagnostics)try{await onRecord(diagnostic);}catch{}
     return result;
   };
-  const connection=createConnectionWatch({execute,lastReply:lastLoginomReply,now});
+  const connection=createConnectionWatch({execute,lastReply:lastLoginomReply,provenLoss,now});
   // An operation that stopped because Loginom could not be reached says exactly that, and what to do.
   const withConnectionLoss=async(result,operationId,known)=>{
     if(result?.status==='SUCCEEDED')return result;
@@ -2875,12 +2875,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // After an outage the window may answer without the original session, as its sign-in page does: ask the guard.
     if(state==='here'&&outage)state=await connection.look({force:true});
     const said=(code,message)=>({...result,error:{code,message,cause:{code:result.error?.code??null,message:String(result.error?.message??'').slice(0,300)}}});
-    if(state==='gone'&&(outage||connection.since()!==null))return said('LOGINOM_SESSION_LOST',sessionLostText);
+    const recover=instruction=>({tool:'dock_operation_recover',arguments:{operation_id:operationId,strategy:'abandon_operation'},required_fields:['recovery_operation_id'],instruction});
+    const open=result.status==='AMBIGUOUS'||!!(result.pending_phase??result.output?.pending_phase);
+    if(state==='gone')return {...said('LOGINOM_SESSION_LOST',sessionLostText),next_step:!open?{tool:'dock_prepare',instruction:'It names the saved package to open.'}
+      :recover('The scheme that was not saved no longer exists. dock_operation_recover with a NEW recovery_operation_id closes this step and names the saved package to open.')};
     if(state!=='lost')return outage?said('LOGINOM_CONNECTION_LOST',connectionBackText(outage)):result;
-    const pending=result.pending_phase??result.output?.pending_phase;
     return {...said('LOGINOM_CONNECTION_LOST',connectionLostText(connection.since())),
-      next_step:result.status==='AMBIGUOUS'||pending?{tool:'dock_operation_recover',arguments:{operation_id:operationId,strategy:'abandon_operation'},required_fields:['recovery_operation_id'],
-        instruction:'Tell the user the sentence of this error. Do not start other work in Loginom. dock_operation_recover with a NEW recovery_operation_id waits up to a minute for the connection, restores the session and releases this step from what the scheme shows; repeat it later while the connection is away. Then read the scheme before you go on.'}
+      next_step:open?recover('Tell the user the sentence of this error. Do not start other work in Loginom. dock_operation_recover with a NEW recovery_operation_id waits up to a minute for the connection, restores the session and releases this step from what the scheme shows; repeat it later while the connection is away. Then read the scheme before you go on.')
         :{tool:'dock_workspace_observe',instruction:'Tell the user the sentence of this error. Nothing of this request was applied. Try dock_workspace_observe in a minute; when it answers from Loginom again, repeat the request with a NEW operation_id.'}};
   };
   let pending = null;
@@ -3486,9 +3487,25 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     try{
       const state=await connection.restored({waitMs,signal});
       if(state!=='lost')await settleLostCalls(operation,signal);
-      operation.sessionLost=state==='gone'&&connection.since()!==null;
       return state;
     }finally{running=false;}
+  };
+  // The workspace of this operation no longer exists: nothing is left to prove, and nothing that a repeat could damage.
+  const closeLost=async(operation,{strategy,recoveryOperationId,signature})=>{
+    const next_step=await closeLostWorkspace({operationId:operation.id,since:operation.startedAt??0}),path=next_step.arguments.package_path;
+    const message=sessionLostText+(path?' Работа продолжится с файла '+path+'.':'');
+    const outcome={...structuredClone(operation.outcome),operation_id:operation.id,status:'FAILED',phase:'workspace_lost',effect_possible:isSaveAction(operation.action.action_key),
+      cleanup_complete:true,error:{code:'LOGINOM_SESSION_LOST',message},next_step};
+    await remember(operation,'operation_abandoned',outcome);
+    Object.assign(operation,{outcome,transportUncertain:false,cleanupConfirmed:true,lostCalls:undefined});
+    if(operation.nodeApply)Object.assign(operation.nodeApply,{pending:null,cleanup_complete:true});
+    settlePending(operation);if(nodeJobs.has(operation.id))nodeJobs.settle(operation.id,outcome);observations.clear();
+    const returned={status:'SUCCEEDED',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'resolved',effect_possible:false,
+      error:null,trace:[],recovery_operation_id:recoveryOperationId,message,next_step,
+      output:{resolution:'workspace_lost',goal_verified:false,original_outcome:structuredClone(outcome)}};
+    await remember({...operation,id:recoveryOperationId,parameters:{original_operation_id:operation.id,strategy}},'recovery_completed',returned);
+    auxiliary.set(recoveryOperationId,{signature,outcome:structuredClone(returned)});
+    return returned;
   };
   const reloadLoss='Unsaved changes made before reloading were lost.';
   const reloadObserved=operation=>operation.reloadObserved===true||Number.isFinite(operation.reloadProgress?.timeOrigin);
@@ -3946,6 +3963,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(running||nodeJobs.busy)throw new Error('Another Dock action is still running');
     if(lastLoginomReply){
       const state=await restoreConnection(operation,signal,60000);
+      if(state==='gone'&&closeLostWorkspace&&!canReleaseAfterReload(operation))return closeLost(operation,{strategy,recoveryOperationId,signature});
       if(state==='lost')return withConnectionLoss({status:'AMBIGUOUS',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'release_refused',
         effect_possible:true,trace:[],recovery_operation_id:recoveryOperationId,output:{original_operation_pending:true},error:{code:'NODE_RELEASE_REFUSED',message:'No connection to Loginom'}},operation.id,state);
     }
@@ -3959,7 +3977,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const releaseAvailable=nodeReleaseStep(operation);
     if(!releaseAvailable){
       if(!await inspectChangedNodeDocument(operation,signal))
-        throw new Error((operation.sessionLost?sessionLostText+' ':'')+'Release proof unavailable: inspect the operation; its last browser call is unconfirmed or its stopped phase has no node release verifier');
+        throw new Error('Release proof unavailable: inspect the operation; its last browser call is unconfirmed or its stopped phase has no node release verifier');
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     }
     running=true;
@@ -4004,7 +4022,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         if(operation.retainedDraftChanged)throw Error(editedDraftAdvice);
         // The original operation keeps its gate. A blocker the user can clear is
         // named explicitly instead of leaving an empty recovery list.
-        const message=((operation.sessionLost?sessionLostText+' ':'')+String(error?.message??error)).slice(0,1000);
+        const message=String(error?.message??error).slice(0,1000);
         const reloaded=error?.code==='LOGINOM_IDENTITY_CHANGED'||signal?.aborted&&operation.reloadProgress;
         const diagnostic=operationFailureDiagnostic(error);
         const waitingForLoginom=!reloaded&&filterReconnectPending(operation)&&diagnostic.code==='LOGINOM_DISCONNECTED'
@@ -4429,13 +4447,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if (operationId && !operation) throw new Error('Operation is not known in this session');
     if (!operation || pending !== operation) return view(operation);
-    if(operation.nodeApply&&(connection.since()!==null||operation.lostCalls?.length)&&!running&&!leased&&!nodeJobs.busy){
-      const state=await restoreConnection(operation,signal);
-      if(state==='lost'){
+    if(!running&&!leased&&!nodeJobs.busy){
+      let state=!canReleaseAfterReload(operation)&&await provenLoss?.()?'gone':'here';
+      if(state==='here'&&operation.nodeApply&&(connection.since()!==null||operation.lostCalls?.length))state=await restoreConnection(operation,signal);
+      if(state==='lost'||state==='gone'){
         const seen=view(operation),{error,next_step}=await withConnectionLoss({status:'AMBIGUOUS'},operation.id,state);
-        return {...seen,output:{...seen.output,recovery_options:['abandon_operation'],next_steps:[next_step],connection:{status:'lost',message:error.message}}};
+        return {...seen,output:{...seen.output,recovery_options:['abandon_operation'],next_steps:[next_step],connection:{status:state==='gone'?'session_lost':'lost',message:error.message}}};
       }
-      if(operation.sessionLost){const seen=view(operation);return {...seen,output:{...seen.output,connection:{status:'session_lost',message:sessionLostText}}};}
     }
     if(!observeOnly&&!running&&!leased&&!nodeJobs.busy)await closeClientErrorBetween(operation,'inspect',signal);
     if (isSaveAction(operation.action.action_key)) {
@@ -5147,7 +5165,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const operation = operations.get(operationId);
       if (!operation || pending !== operation) throw new Error('Recovery requires the pending operation of this session');
       if(operation.action.capability==='node.target.internal')throw new Error('Use the enclosing node procedure to resume this internal phase');
-      if(!running&&!leased&&!nodeJobs.busy)await closeClientErrorBetween(operation,'release',signal);
+      if(!running&&!leased&&!nodeJobs.busy){
+        // A filter that a reload stopped has its own way back to the verified saved graph.
+        if(!canReleaseAfterReload(operation)&&await provenLoss?.())return closeLost(operation,{strategy,recoveryOperationId,signature});
+        await closeClientErrorBetween(operation,'release',signal);
+      }
       if(operation.action.capability==='node.apply')return releaseApply(operation,{strategy,recoveryOperationId,signature,signal});
       if(operation.action.capability==='artifact.upload')throw new Error(operation.cleanupConfirmed!==false
         ?'Upload requires server transfer verification before recovery or abandonment'

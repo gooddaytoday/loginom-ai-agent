@@ -68,7 +68,7 @@ async function build(options: {
     generation: 1,
     scope: async () => undefined,
     tools: async () => ({
-      tools: ["dock_prepare", "dock_node_apply", "dock_node_wait", "dock_action_run"].map((name) => ({ name, inputSchema: { type: "object" } })),
+      tools: ["dock_prepare", "dock_node_apply", "dock_node_wait", "dock_action_run", "dock_operation_recover"].map((name) => ({ name, inputSchema: { type: "object" } })),
     }),
     planReadExports: async () => [],
     call: async (name: string, args: Json, ...rest: unknown[]) => {
@@ -497,6 +497,20 @@ test("a step that stops and a refused release name the last save and what came a
   expect(await stopped(app, release)).toMatch(new RegExp(
     `^Последнее сохранение: /lab/Итог\\.lgp, ${time}\\. После него подтверждённых изменений нет\\. ${next}$`,
   ))
+})
+
+test("a step closed because its session is over names the file to open and what is missing in it", async () => {
+  const closed = { status: "SUCCEEDED", action_key: "operation.recover", phase: "resolved", output: { resolution: "workspace_lost" } }
+  const app = await build()
+  await app.open("new_draft")
+  await app.nodes("n1")
+  expect(told(await app.execute("dock_operation_recover", { operation_id: "gone", reply: closed }))).toBe(
+    "Этот сценарий ещё ни разу не сохранён. Изменено узлов: 1, без остановленного шага; они не сохранены. Сеанс закрыт, этих изменений больше нет: скажи об этом пользователю и сделай их заново.",
+  )
+  await app.nodes("n2", "n3", "n4")
+  expect(told(await app.execute("dock_operation_recover", { operation_id: "gone", reply: closed }))).toMatch(
+    /^Последнее сохранение: \/lab\/Опоздания перевозчиков черновик\.lgp, .*, автоматически\. После него изменено узлов: 1, без остановленного шага; они не сохранены\. Сеанс закрыт, этих изменений больше нет: открой файл и сделай заново только то, чего в нём не хватает\. Скажи пользователю, какой файл открыт/,
+  )
 })
 
 test("a lost connection names the last save too, a refusal before the start does not", async () => {

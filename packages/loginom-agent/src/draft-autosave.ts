@@ -76,20 +76,22 @@ const heldNote = ({ path }: Draft) =>
   "незаконченное поверх результата не сохраняй."
 
 /** What of the work is safe, for a step that Loginom did not finish: the model cannot know it and says that nothing is saved. */
-function stoppedNote({ saved, nodes, kind, path }: Draft) {
+function stoppedNote({ saved, nodes, kind, path }: Draft, lost = false) {
   if (saved === null || !saved && !nodes.size) return
   if (!saved)
     return (
       (path === undefined ? "Этот сценарий ещё ни разу не сохранён. "
         : kind === "copy" ? `С открытия рабочей копии ${path} она ни разу не сохранена. ` : `С открытия пакета ${path} он ни разу не сохранён. `) +
       `Изменено узлов: ${nodes.size}, без остановленного шага; они не сохранены. ` +
-      "Если продолжить не удастся, скажи пользователю прямо, что пропадёт."
+      (lost ? "Сеанс закрыт, этих изменений больше нет: скажи об этом пользователю и сделай их заново."
+        : "Если продолжить не удастся, скажи пользователю прямо, что пропадёт.")
     )
   const at = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" }).format(saved.at)
   return (
     `Последнее сохранение: ${saved.path}, ${at}${saved.own ? ", автоматически" : ""}. После него ` +
     (nodes.size ? `изменено узлов: ${nodes.size}, без остановленного шага; они не сохранены. ` : "подтверждённых изменений нет. ") +
-    "Если продолжить не удастся, скажи пользователю прямо, что сохранено и что нет. Новый разговор может продолжить с этого файла."
+    (lost ? "Сеанс закрыт, этих изменений больше нет: открой файл и сделай заново только то, чего в нём не хватает. Скажи пользователю, какой файл открыт и что пришлось повторить."
+    : "Если продолжить не удастся, скажи пользователю прямо, что сохранено и что нет. Новый разговор может продолжить с этого файла.")
   )
 }
 
@@ -161,6 +163,7 @@ export function draftAutosave(options: {
   const follow = async (name: string, args: Record<string, unknown>, reply: typeof DockReply.Type | undefined, call: ToolContext, send: Send) => {
     const result = reply ? receipt(reply) : {}
     const draft = drafts.get(call.sessionID)
+    if (draft && (result.code === "LOGINOM_SESSION_LOST" || record(result.output).resolution === "workspace_lost")) return stoppedNote(draft, true)
     if (name === "dock_prepare") {
       const workspace = record(result.workspace)
       if (result.prepared !== true) return

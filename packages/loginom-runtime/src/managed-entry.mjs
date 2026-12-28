@@ -1191,6 +1191,7 @@ async function handle(message) {
           recoveryPending,
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           activeWork: state.bridge.hasActiveWork(),
+          ...(state.bridge.workspaceLost?.() ? { workspaceLost: true } : {}),
           ...(graphAfter ? { graphAfter } : {}),
           ...(writeVerdict ? { writeVerdict } : {}),
           ...(reportOwner ? { writeOwner: state.owner.attempt } : {}),

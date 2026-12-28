@@ -23,6 +23,7 @@ import { actionDescribeTool, pinActionCatalog, assertCatalogTarget, validateActi
 import { createActionRuntime, parseCapabilityResult, saveResultForDiagnostics } from './executor.mjs';
 import { runBrowserCapability } from './browser-unload-dialog.mjs';
 import { withCodeLibrary } from './browser-code-library.mjs';
+import { sessionLossCode, sessionLostText } from './connection-recovery.mjs';
 import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
 import {mutateGraph,readGraph} from './node-target-browser.mjs';
@@ -226,6 +227,40 @@ export async function createBridge(config, session, { browserTransport: managedB
       arguments: { code: makeRecoveryPageProbeCode(binding) } }, undefined, { timeout: 15000, signal });
     return parseRecoveryPageProbe(response, binding);
   };
+  // The session that this window was prepared in is gone for good, and its unsaved scheme with it.
+  let workspaceLost = null;
+  const provenLoss = async () => {
+    const binding = session.metadata.storageBinding;
+    if (!workspaceLost && !binding) return false;
+    const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: { code: sessionLossCode(binding ?? {}) } },
+      undefined, { timeout: 20000 }).catch(() => null);
+    const [, reason, alive] = /^### Result\n\{"lost":(?:"([a-z_]+)"|null),"alive":(true|false)\}/.exec(response?.content?.[0]?.text ?? '') ?? [];
+    if (workspaceLost) workspaceLost.alive = alive === 'true';
+    if (workspaceLost || !reason) return !!workspaceLost;
+    workspaceLost = { reason, alive: alive === 'true' };
+    await recordExecution({ phase: 'workspace_lost', reason });
+    return true;
+  };
+  // No reference of the lost scheme is valid any more. The Host replaces the window, unless a person may be at work in it.
+  const closeLostWorkspace = async ({ operationId, since }) => {
+    if (!workspaceLost.next) {
+      const state = session.metadata.workspacePreparation?.state, save = saveAdmissions.get(operationId);
+      const saved = lastSavedPackage?.document_id === state?.document_id ? lastSavedPackage?.path
+        : state?.package_ref?.persisted === true ? state.package_ref.path : undefined;
+      const path = save?.path ?? saved;
+      workspaceLost.next = { arguments: path ? { intent: 'open_package', package_path: path } : { intent: 'new_draft' }, instruction:
+        (save ? 'The save to this file was under way when the session ended. Open the file and read its scheme first: if the last changes are there, the save was written; do not repeat it. '
+          + (saved && saved !== path ? 'If the file does not exist, open ' + saved + '. ' : '')
+          : path ? 'This is the last saved file of this work. ' : 'This work was never saved, so its draft is gone: build it again. ')
+        + 'All earlier document_id, workflow_id and node_id are invalid. Repeat only what the opened scheme lacks, and tell the user which file you opened and what had to be repeated.' };
+      await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
+        code: 'async page=>page.evaluate(()=>{globalThis.__loginomDockPreparationV1=undefined;})' } }, undefined, { timeout: 5000 }).catch(() => {});
+      Object.assign(session.metadata, { workspaceReady: false, workspacePreparation: undefined, storageBinding: undefined, workflowRef: null });
+    }
+    workspaceLost.replace = !workspaceLost.alive && await personTouched?.(since) === false;
+    return { tool: 'dock_prepare', ...workspaceLost.next, instruction: (workspaceLost.replace || workspaceLost.alive ? ''
+      : 'The user may be working in the Loginom window, so it stays open: ask them to finish there and to close it, or to sign in again there. Then make this call. ') + workspaceLost.next.instruction };
+  };
   const reopenNodePackage = async ({ documentId, signal, deadline, reload = {}, saveWorkspace }) => {
     const previous=session.metadata.workspacePreparation?.state, binding=session.metadata.storageBinding;
     if(previous?.status!=='READY'||previous.document_id!==documentId||binding?.document_id!==documentId
@@ -335,6 +370,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
         artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
         browserRecovery: config.browserRecovery === true && userProfile,nodeOutputRedactor,nodeOutputPages,personTouched,lastLoginomReply,
+        ...(userProfile && { provenLoss, closeLostWorkspace }),
         ...(userProfile&&managedBrowserTransport&&config.loginomUrl?{retainedWorkspace:{
           origin:new URL(config.loginomUrl).origin,pathname:new URL(config.loginomUrl).pathname,
           sessionId:session.metadata.sessionId,expectedBuild:pinned.compatibility?.loginom_build}}:{}),
@@ -887,9 +923,16 @@ export async function createBridge(config, session, { browserTransport: managedB
           let workspace = null;
           if (actionRuntime) {
             const preparation = await dockGate(request.params.name, async () => {
-              const previous = session.metadata.workspacePreparation;
               const blocked = stepRetry?.blockedOperation();
               const requestedPreparation = preparationRequest;
+              if (userProfile && !blocked && !actionRuntime.hasUnsettledWork() && await provenLoss()) {
+                const next_step = await closeLostWorkspace({since:Date.now()-600000});
+                if (!workspaceLost.alive) return {refusal:{isError:true,content:[{type:'text',text:JSON.stringify({status:'NOT_APPLIED',effect_possible:false,
+                  cleanup_complete:true,prepared:false,code:'LOGINOM_SESSION_LOST',message:sessionLostText,next_step})}]}};
+                // Somebody has signed in again in this window: the work goes on in it.
+                workspaceLost = null;
+              }
+              const previous = session.metadata.workspacePreparation;
               const copyForEdit = args.copy_for_edit === true;
               const readOnly = isReadCall({name:'dock_prepare', arguments:args, packageArtifact:privatePackage});
               const held = blocked && JSON.parse(session.metadata.workspacePreparation?.identity ?? 'null');
@@ -2295,6 +2338,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       },
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
+      workspaceLost: () => workspaceLost?.replace === true,
       hasReadCleanupPending: () => !!savedFileRead || interruptedOpen,
       hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline, closeOuterBrowser, inputLocked = false}={}) {
       shutdownStarted = true;
