@@ -3,6 +3,8 @@ import { Option, Schema } from "effect"
 import {
   CopyAccessDenied,
   CopyBusy,
+  CopyCompareRequest,
+  CopyComparison,
   CopySaveCheckRequest,
   CopyEmpty,
   CopyReplacement,
@@ -29,6 +31,7 @@ export const packageCopy = {
   id: "loginom.package-copy",
   methods: {
     status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
+    compare: { input: json(CopyCompareRequest), output: json(CopyComparison) },
     "check-save": { input: json(CopySaveCheckRequest), output: json(CopySaveCheck) },
     "save-version": { input: json(Schema.Struct(reviewed)), output: json(ReviewedCopyVersion) },
     open: { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyRestore) },
@@ -52,6 +55,8 @@ export const decodeSaveCheck = Schema.decodeUnknownSync(CopySaveCheck)
 
 export const decodeStatus = Schema.decodeUnknownSync(CopyStatus)
 
+export const decodeComparison = Schema.decodeUnknownSync(CopyComparison)
+
 export const decodeReplaced = Schema.decodeUnknownSync(CopyReplacement)
 
 export const decodeRestored = Schema.decodeUnknownSync(CopyRestore)
@@ -61,6 +66,7 @@ export const decodeEmpty = Schema.decodeUnknownSync(CopyEmpty, { onExcessPropert
 const RpcError = Schema.Struct({ type: Schema.String, data: Schema.optionalKey(Schema.Unknown) })
 
 const decodeAccessDenied = Schema.decodeUnknownOption(CopyAccessDenied)
+
 const decodeBusy = Schema.decodeUnknownOption(CopyBusy)
 
 export const decodeRpcError = Schema.decodeUnknownOption(RpcError)
@@ -69,8 +75,10 @@ export function rpcFailure(failure: typeof RpcError.Type | undefined, action?: A
   switch (failure?.type) {
     case "package_busy": {
       const busy = Option.getOrUndefined(decodeBusy(failure.data))
+
       return busy?.kind !== "other_conversation" && busy?.next_step === "close_original_and_retry" ? "originalBusy" : "busy"
     }
+
     case "path_exists":
       return "exists"
     case "access_denied":

@@ -19,6 +19,7 @@ import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json
 import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "json" }
 import { holdRoute, SERVER, seed, sessionHref } from "../utils/app"
 import {
+  comparedAgain,
   copyAutosaved,
   copyPrepared,
   finalMessageID,
@@ -1253,10 +1254,11 @@ const copyGaps = {
     copy_not_open: "Не могу показать «было → стало»: после сохранения копия не была открыта у агента. Откройте её в Loginom и проверьте правки.",
     too_large: "Не могу показать «было → стало»: файл больше 2 МБ. Откройте копию в Loginom и проверьте правки.",
     busy: "Не могу показать «было → стало»: копия была занята другим действием. Откройте её в Loginom и проверьте правки.",
-    closed: "Не могу показать «было → стало»: изменения уже отменили или копией заменили исходный пакет.",
+    closed: "Не могу показать «было → стало»: с этой копией работа закончена. Её отменили, ею заменили исходный пакет или агент перешёл к новой копии.",
+    other_connection: "Не могу показать «было → стало»: копия создана под другим пользователем Loginom. Подключитесь под ним и сравните ещё раз.",
     unreadable: "Не могу показать «было → стало»: сравнить копию с исходным пакетом не получилось. Откройте её в Loginom и проверьте правки.",
     failed: "Не могу показать «было → стало»: сравнить копию с исходным пакетом не получилось. Откройте её в Loginom и проверьте правки.",
-    deferred: "Не могу показать «было → стало»: сравнение не закончилось. Попросите агента сравнить копию ещё раз.",
+    deferred: "Не могу показать «было → стало»: сравнение не закончилось. Сравните ещё раз.",
     unchanged: "Узлы, связи и настройки сценария те же, что в исходном пакете. Подключения не сравниваются.",
     unrecorded: "Сравнения нет, причина не записана. Откройте копию в Loginom и проверьте правки.",
   },
@@ -1268,10 +1270,11 @@ const copyGaps = {
     copy_not_open: "Can't show before → after: the agent did not have the copy open after saving it. Open it in Loginom and check the edits.",
     too_large: "Can't show before → after: the file is larger than 2 MB. Open the copy in Loginom and check the edits.",
     busy: "Can't show before → after: the copy was busy with another action. Open it in Loginom and check the edits.",
-    closed: "Can't show before → after: the changes were already discarded, or the copy has replaced the original package.",
+    closed: "Can't show before → after: the work on this copy is over. It was discarded, it replaced the original package, or the agent moved on to a new copy.",
+    other_connection: "Can't show before → after: the copy was made under another Loginom user. Connect as that user and compare again.",
     unreadable: "Can't show before → after: the copy could not be compared with the original package. Open it in Loginom and check the edits.",
     failed: "Can't show before → after: the copy could not be compared with the original package. Open it in Loginom and check the edits.",
-    deferred: "Can't show before → after: the comparison did not finish. Ask the agent to compare the copy again.",
+    deferred: "Can't show before → after: the comparison did not finish. Compare again.",
     unchanged: "The scenario has the same nodes, links and settings as the original package. Connections are not compared.",
     unrecorded: "There is no comparison, and the reason was not recorded. Open the copy in Loginom and check the edits.",
   },
@@ -1318,6 +1321,9 @@ for (const locale of ["ru", "en"] as const) {
             buttons.some((box) => box.width > 0 && box.right > left && box.left < right && box.bottom > top && box.top < bottom)
         }).length
       })).toBe(0)
+      // Comparing again cannot help with the other reasons, and equal files need no second look.
+      await expect(page.getByRole("button", { name: locale === "ru" ? "Сравнить ещё раз" : "Compare again" }))
+        .toHaveCount(lines.length - ["too_large", "closed", "unchanged"].length)
 
       for (const [reason, text] of lines) {
         const prompt = await page.getByText(`Правка ${reason}`, { exact: true }).boundingBox()
@@ -1411,6 +1417,162 @@ test("a later save that made the copy the same as the package takes the card awa
 
   await expect(page.getByRole("status").filter({ hasText: gapLine })).toHaveText([copyGaps.ru.unchanged])
   await expect(card).toHaveCount(0)
+})
+
+const again = "Сравнить ещё раз"
+
+const comparing = "Сравниваю копию с исходным пакетом. Это может занять несколько минут."
+
+for (const width of [1440, 390]) {
+  test(`comparing a copy again puts its working card in place of the reason at ${width}px`, async ({ page }, testInfo) => {
+    const answer = Promise.withResolvers<void>()
+
+    const { card, calls, copy, revision, sessionID } = await setupPackageChanges(page, {
+      width, newTimeline: true, lostSave: { loginomCopyReviewSkipped: "unreadable" }, onRpc: loginomSettingsFixture().onRpc,
+      async compare() {
+        await answer.promise
+
+        return comparedAgain()
+      },
+    })
+
+    const line = page.getByRole("status").filter({ hasText: gapLine })
+    const button = page.getByRole("button", { name: again })
+    await expect(line).toHaveText([copyGaps.ru.unreadable])
+    await expect(button).toBeEnabled()
+    await page.screenshot({ path: testInfo.outputPath(`again-reason-${width}.png`), animations: "disabled" })
+
+    await button.dblclick()
+    await expect(page.getByRole("status").filter({ hasText: comparing })).toBeVisible()
+    await expect(button).toBeDisabled()
+    await expect(line).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`again-comparing-${width}.png`), animations: "disabled" })
+    answer.resolve()
+
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    await expect(save).toBeEnabled()
+    await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeEnabled()
+    await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeEnabled()
+    await expect(button).toHaveCount(0)
+    await expect(page.getByText(comparing)).toHaveCount(0)
+    expect(calls).toEqual([{ method: "compare", input: { sessionID, copyPath: copy } }])
+    await page.screenshot({ path: testInfo.outputPath(`again-card-${width}.png`), animations: "disabled" })
+
+    await save.click()
+    await expect(card.getByText(/^Сохранено новой версией/)).toBeVisible()
+    expect(calls.at(-1)).toEqual({ method: "save-version", input: { sessionID, revision } })
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`a comparison with a changed original can only be looked at, at ${width}px`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, {
+      // The journal of the fixture calls every copy a draft: the card must not go by it.
+      width, newTimeline: true, review: "changes", laterSave: { loginomCopyReviewSkipped: "original_changed" },
+      onRpc: loginomSettingsFixture().onRpc, compare: () => comparedAgain({ viewOnly: true, originalChanged: true }),
+    })
+
+    await page.getByRole("button", { name: again }).click()
+
+    const warning = page.getByRole("status").filter({ hasText:
+      "Исходный пакет изменился после создания копии, поэтому среди отличий есть и чужие правки. Заменить исходный пакет отсюда нельзя." })
+
+    await expect(warning).toBeVisible()
+    // The card before it is about files that are no longer there.
+    await expect(card).toHaveCount(1)
+    await expect(card).toHaveAttribute("aria-busy", "false")
+    const actions = page.getByRole("button", { name: /^(Сохранить новой версией|Заменить исходный…|Отменить изменения)$/ })
+    await expect(actions).toHaveCount(0)
+    await card.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`again-view-only-${width}.png`), animations: "disabled" })
+
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+    await expect(card.getByRole("list", { name: "Изменённые узлы" }).getByRole("listitem").first()).toBeVisible()
+    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+    await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Посмотреть в Loginom" })).toBeVisible()
+    await expect(actions).toHaveCount(0)
+
+    // The comparison outlives the diagram, though nothing of it is in the conversation.
+    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await expect(warning).toBeVisible()
+    await expect(card).toBeVisible()
+    await expect(actions).toHaveCount(0)
+  })
+}
+
+test("an old conversation gets the card of its copy, and what else a new comparison says", async ({ page }) => {
+  const answers = [
+    { output: { kind: "skipped", reason: "other_connection" } },
+    { output: { kind: "unchanged" } },
+  ]
+
+  const { card, calls, revision, sessionID } = await setupPackageChanges(page, {
+    newTimeline: true, lostSave: {}, followed: true, onRpc: loginomSettingsFixture().onRpc,
+    compare: () => answers.shift() ?? comparedAgain(),
+  })
+
+  const line = page.getByRole("status").filter({ hasText: gapLine })
+  const button = page.getByRole("button", { name: again })
+  await expect(line).toHaveText([copyGaps.ru.unrecorded])
+  await button.click()
+  await expect(line).toHaveText([copyGaps.ru.other_connection])
+  await button.click()
+  await expect(line).toHaveText([copyGaps.ru.unchanged])
+  await expect(button).toHaveCount(0)
+
+  // The conversation keeps none of it: opened anew, it offers the comparison again.
+  await page.reload()
+  await expect(line).toHaveText([copyGaps.ru.unrecorded])
+  await button.click()
+  const save = card.getByRole("button", { name: "Сохранить новой версией" })
+  await expect(save).toBeEnabled()
+  await expect(line).toHaveCount(0)
+
+  // The turn is not the last one, but nothing was said since the files were compared.
+  await save.click()
+  await expect(card.getByText(/^Сохранено новой версией/)).toBeVisible()
+  expect(calls.at(-1)).toEqual({ method: "save-version", input: { sessionID, revision } })
+})
+
+test("a comparison that failed on the way can be asked for again, and leaving the conversation gives it up", async ({ page }) => {
+  const { card, calls, sessionID } = await setupPackageChanges(page, {
+    newTimeline: true, lostSave: { loginomCopyReviewDeferred: true }, onRpc: loginomSettingsFixture().onRpc,
+    compare: () => calls.length > 1 ? comparedAgain() : new Promise(() => {}),
+  })
+
+  await page.route(/\/loginom\.package-copy\/compare/, (route) => route.abort("connectionreset"), { times: 1 })
+  const button = page.getByRole("button", { name: again })
+  await button.click()
+  await expect(page.getByRole("status").filter({ hasText: "Не удалось узнать, чем закончилось сравнение. Проверьте связь и сравните ещё раз." }))
+    .toBeVisible()
+  await expect(button).toBeEnabled()
+
+  const given = page.waitForEvent("requestfailed", (request) => request.url().includes("/loginom.package-copy/compare"))
+  await button.click()
+  await expect.poll(() => calls.length).toBe(1)
+  await page.getByRole("button", { name: "Каталог", exact: true }).click()
+  await given
+  await page.goBack()
+  await expect(page.getByRole("status").filter({ hasText: gapLine })).toHaveText([copyGaps.ru.deferred])
+  await button.click()
+  const save = card.getByRole("button", { name: "Сохранить новой версией" })
+  await expect(save).toBeEnabled()
+
+  // Another window asked the agent for more: what was compared may no longer be the copy.
+  const newer = userMessage([userText("Улучши пакет ещё.", { id: "prt_newer" })], { id: "msg_newer" })
+  await page.route((url) => url.pathname === `/api/session/${sessionID}/message`, (route) =>
+    route.fulfill({ json: { data: [newer], cursor: {} } }))
+  await save.click()
+  await expect(card.getByRole("alert")).toHaveText("Карточка больше не соответствует текущему пакету. Пакет не изменён.")
+  expect(calls.map(({ method }) => method)).toEqual(["compare", "compare"])
+})
+
+test("without a connection to Loginom a copy cannot be compared again", async ({ page }) => {
+  await setupPackageChanges(page, { newTimeline: true, lostSave: { loginomCopyReviewSkipped: "busy" } })
+
+  await expect(page.getByRole("status").filter({ hasText: gapLine })).toHaveText([copyGaps.ru.busy])
+  await expect(page.getByRole("button", { name: again })).toBeDisabled()
 })
 
 test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {

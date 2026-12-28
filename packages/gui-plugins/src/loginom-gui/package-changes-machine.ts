@@ -6,6 +6,7 @@ export type Outcome =
   | { kind: "discarded" }
   | { kind: "stale" }
   | { kind: "unavailable" }
+  | { kind: "viewOnly" }
   | { kind: "pendingDiscard"; recorded: boolean }
   | { kind: "pendingSave"; fingerprint?: string }
   | { kind: "pendingUndo"; path: string; recordID: string }

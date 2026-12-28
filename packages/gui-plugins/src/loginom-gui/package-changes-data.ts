@@ -16,7 +16,15 @@ const metadata = Schema.Struct({
   }),
 })
 
-export type PackageChanges = typeof metadata.Type.loginomPackageChanges
+/** A comparison that the person asked for again. The page alone has it: nothing of it is in the conversation. */
+export type ComparedAgain = {
+  /** The last answer of the conversation at that moment: the actions of the card need it to be the last one still. */
+  seen: string
+  /** The runtime has not reviewed these files and refuses every action by their revision. */
+  viewOnly?: true
+}
+
+export type PackageChanges = typeof metadata.Type.loginomPackageChanges & { again?: ComparedAgain }
 
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
 
@@ -35,7 +43,7 @@ export function latestChanges(
   for (const message of messages.toReversed()) {
     for (const part of message.content.toReversed()) {
       if (part.type !== "tool" || part.state.status !== "completed") continue
-      const review = Option.getOrUndefined(decodePackageChanges(part.state.metadata))?.loginomPackageChanges
+      const review: PackageChanges | undefined = Option.getOrUndefined(decodePackageChanges(part.state.metadata))?.loginomPackageChanges
 
       if (review?.sessionID === session.id && review.turnID === message.id &&
           (review.edits.length || review.summary) && wanted(review)) {

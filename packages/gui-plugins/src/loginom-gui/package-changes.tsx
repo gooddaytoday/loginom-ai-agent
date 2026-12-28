@@ -28,7 +28,8 @@ import {
 } from "./package-changes-rpc"
 import { uncheckedEdits } from "./package-review-machine"
 
-async function latestReview(client: MountedSession["server"]["client"], sessionID: string, signal: AbortSignal) {
+/** The answer with the newest comparison of the last turn, or the `known` one where the page compared the files itself. */
+async function latestReview(client: MountedSession["server"]["client"], sessionID: string, known: string, signal: AbortSignal) {
   let cursor: string | undefined
   let interrupted: boolean | undefined
   let aborted: boolean | undefined
@@ -58,7 +59,7 @@ async function latestReview(client: MountedSession["server"]["client"], sessionI
         part.type === "tool" && part.state.status === "completed" && Boolean(part.state.metadata?.loginomPackageChanges),
       )
 
-      if (hasReview) return message.time.completed === undefined ? undefined : message.id
+      if (hasReview || message.id === known) return message.time.completed === undefined ? undefined : message.id
 
       // Older history can have an aborted assistant reply without a terminal marker.
       aborted ??= message.error?.type === "aborted" || message.error?.type === "MessageAbortedError"
@@ -70,10 +71,13 @@ async function latestReview(client: MountedSession["server"]["client"], sessionI
 
 async function readCopyOutcome(
   session: MountedSession,
-  { copyPath, revision }: Pick<PackageChanges, "copyPath" | "revision">,
+  { copyPath, revision, again }: Pick<PackageChanges, "copyPath" | "revision" | "again">,
   signal: AbortSignal,
   client = session.server.client,
-) {
+): Promise<Outcome> {
+  // The journal cannot tell: a record without a review of its own calls any revision a draft.
+  if (again?.viewOnly) return { kind: "viewOnly" }
+
   const reply = await client.rpc(packageCopy).status({ sessionID: session.id, copyPath, revision }, {
     signal, location: { directory: session.directory },
   })
@@ -350,9 +354,9 @@ export function PackageChangesCard(props: {
 
   const display = () => {
     const review = savedReview()
-    const { v, sessionID, turnID } = card()
+    const { v, sessionID, turnID, again } = card()
 
-    return review?.kind === "changed" ? { ...review.value, v, sessionID, turnID } : card()
+    return review?.kind === "changed" ? { ...review.value, v, sessionID, turnID, again } : card()
   }
 
   const rows = createMemo(() => nodeRows(display(), ctx.t, ctx.locale.locale()))
@@ -363,7 +367,7 @@ export function PackageChangesCard(props: {
   const viewPath = () => {
     const value = outcome()
 
-    if (value.kind === "draft") return card().copyPath
+    if (value.kind === "draft" || value.kind === "viewOnly") return card().copyPath
 
     if (value.kind === "saved" || value.kind === "replaced" || value.kind === "restored" || value.kind === "recovered") return value.path
   }
@@ -388,7 +392,7 @@ export function PackageChangesCard(props: {
 
     return {
       disabled: !session(),
-      primary: outcome().kind !== "draft",
+      primary: outcome().kind !== "draft" && outcome().kind !== "viewOnly",
       open(button: HTMLButtonElement) {
         if (!connection()) void openPackage(path, button)
       },
@@ -592,6 +596,8 @@ export function PackageChangesCard(props: {
       const sessionID = current.id
       const revision = card().revision
 
+      const known = card().again?.seen ?? card().turnID
+
       const mutatesCopy = action === "save" || (action === "replace" && actionState.outcome.kind === "draft") ||
         (action === "discard" && !(actionState.outcome.kind === "pendingDiscard" && actionState.outcome.recorded))
 
@@ -601,7 +607,7 @@ export function PackageChangesCard(props: {
         return
       }
 
-      const latest = mutatesCopy ? await latestReview(client, sessionID, controller.signal) : undefined
+      const latest = mutatesCopy ? await latestReview(client, sessionID, known, controller.signal) : undefined
 
       const active = state()
 
@@ -616,7 +622,7 @@ export function PackageChangesCard(props: {
       if (
         session()?.visit !== current.visit ||
         current.server.client !== client ||
-        (mutatesCopy && latest !== card().turnID)
+        (mutatesCopy && latest !== known)
       ) {
         send({ kind: "failure", failure: "stale" })
 
@@ -728,6 +734,7 @@ export function PackageChangesCard(props: {
 
     switch (value.kind) {
       case "draft":
+      case "viewOnly":
         return copyLabel(card().copyPath)
       case "saved":
         return ctx.t("changes.saved", { name: copyLabel(value.name) })
@@ -760,7 +767,7 @@ export function PackageChangesCard(props: {
   const statusPath = () => {
     const value = outcome()
 
-    if (value.kind === "draft") return card().copyPath
+    if (value.kind === "draft" || value.kind === "viewOnly") return card().copyPath
 
     if (value.kind === "saved") return value.path
 
@@ -784,7 +791,7 @@ export function PackageChangesCard(props: {
       <Show when={!props.actionsOnly}>
         <header class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <strong class="min-w-0 break-all text-text-strong">{saved()?.name ?? card().packageName}</strong>
-          <Show when={outcome().kind === "draft"}>
+          <Show when={outcome().kind === "draft" || outcome().kind === "viewOnly"}>
             <span class="rounded-md bg-surface-raised-base px-2 py-0.5 text-12-regular text-text-weak">
               {ctx.t("changes.copy")}
             </span>

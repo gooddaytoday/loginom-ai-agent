@@ -1,17 +1,20 @@
 import { TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import { createLatest, type Plugin } from "@opencode/plugin/gui"
+import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
+import { preserveFocusOnUnmount } from "@opencode/ui/focus"
 import { createMemo, createSignal, lazy, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import { repeatsCopy } from "./conversation-skill-repeat"
 import { latestChanges, type PackageChanges } from "./package-changes-data"
-import { copyGap, namesOutcome, silentCopy, type CopyGap } from "./package-changes-gap"
+import { createCopyComparisons } from "./package-changes-again"
+import { copyGap, namesOutcome, silentCopy, type GapReason } from "./package-changes-gap"
 import type { ReplacementRequests } from "./package-changes-replacements"
 import type { PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import { messagePages } from "./step-failure/retry-origin"
 
-const gapText = {
+const lineText = {
   unchanged: "changes.unchanged",
   deferred: "changes.reviewDeferred",
   unrecorded: "changes.reviewUnrecorded",
@@ -23,9 +26,19 @@ const gapText = {
   too_large: "changes.skipped.tooLarge",
   busy: "changes.skipped.busy",
   closed: "changes.skipped.closed",
+  other_connection: "changes.skipped.otherConnection",
   unreadable: "changes.skipped.failed",
   failed: "changes.skipped.failed",
-} as const satisfies Record<CopyGap | "unrecorded", string>
+  comparing: "changes.again.comparing",
+  unanswered: "changes.again.unanswered",
+  foreignEdits: "changes.again.foreignEdits",
+  viewOnly: "changes.again.viewOnly",
+} as const satisfies Record<GapReason | "unrecorded" | "comparing" | "unanswered" | "foreignEdits" | "viewOnly", string>
+
+type Line = keyof typeof lineText
+
+// Equal files need no second look, a large file stays large, and a finished copy is compared with nothing.
+const final: readonly Line[] = ["unchanged", "too_large", "closed", "foreignEdits", "viewOnly"]
 
 const Card = lazy(async () => {
   const { PackageChangesCard } = await import("./package-changes")
@@ -40,24 +53,18 @@ function setup(
   connection: PackageViewConnection,
   connectionPending: (serverID: string) => boolean,
 ) {
+  const comparisons = createCopyComparisons(ctx)
+
   ctx.add(TurnResultRenderer, {
     render(props) {
-      const changes = createMemo(() => latestChanges(props.session, props.messages))
       const data = () => props.session.server.data.session
       const history = () => data().message.list(props.session.id)
-
-      // A repeat saved its own copy and asks nothing: one line, the whole card a press away.
-      const repeat = createMemo(() => {
-        const review = changes().review
-
-        return !!review && repeatsCopy(props.promptID, history(), props.messages, review)
-      })
 
       const silent = createMemo(() => silentCopy(history(), props.messages))
 
       // An outcome from before the loaded messages means that the card there still stands.
       const older = createLatest(
-        () => (data().message.more(props.session.id) ? silent() : undefined),
+        () => (data().message.more(props.session.id) ? silent()?.copyPath : undefined),
         async (copy, lifetime) => {
           const { id, server } = props.session
           const loaded = new Set(history().map((message) => message.id))
@@ -70,11 +77,79 @@ function setup(
         },
       )
 
-      const gap = createMemo((): CopyGap | "unrecorded" | undefined => {
-        const copy = silent()
+      const gap = createMemo(() => {
+        const save = silent()
 
         return copyGap(props.messages) ??
-          (copy && (!data().message.more(props.session.id) || older.latest === copy) ? "unrecorded" : undefined)
+          (save && (!data().message.more(props.session.id) || older.latest === save.copyPath)
+            ? { reason: "unrecorded" as const, ...save }
+            : undefined)
+      }, undefined, {
+        // The conversation is read again with every message: the same word about the same Save is no news for the card.
+        equals: (prior, next) => prior?.partID === next?.partID && prior?.messageID === next?.messageID &&
+          prior?.reason === next?.reason && prior?.copyPath === next?.copyPath,
+      })
+
+      // The comparison asked for again belongs to that Save: a newer one has its own word.
+      const gapKey = () => {
+        const { messageID, partID } = gap() ?? {}
+
+        return messageID && JSON.stringify([props.session.key, props.session.directory, messageID, partID, "again"])
+      }
+
+      const again = createMemo(() => {
+        const key = gapKey()
+
+        return key ? comparisons.state(key) : undefined
+      })
+
+      const line = createMemo((): Line | undefined => {
+        const state = again()
+
+        if (state?.kind === "comparing") return "comparing"
+
+        if (state?.kind === "failed") return "unanswered"
+
+        if (state?.kind !== "compared") return gap()?.reason
+        const { answer } = state
+
+        if (answer.kind === "skipped") return answer.reason
+
+        if (answer.kind === "unchanged") return "unchanged"
+
+        if (answer.originalChanged) return "foreignEdits"
+
+        return answer.viewOnly ? "viewOnly" : undefined
+      })
+
+      const recorded = createMemo(() => latestChanges(props.session, props.messages))
+
+      const changes = createMemo(() => {
+        const state = again()
+        const messageID = gap()?.messageID
+
+        if (state?.kind !== "compared" || state.answer.kind === "skipped" || !messageID) return recorded()
+
+        // The card from before is about files that are no longer there.
+        if (state.answer.kind === "unchanged") return { key: undefined, review: undefined }
+        const { value, viewOnly } = state.answer
+
+        return {
+          key: JSON.stringify([gapKey(), value.revision]),
+          review: {
+            ...value, v: 1, sessionID: props.session.id, turnID: messageID, again: { seen: state.seen, ...(viewOnly && { viewOnly }) },
+          } satisfies PackageChanges,
+        }
+      })
+
+      const compareDisabled = () =>
+        line() === "comparing" || !connection(props.session.server.id) || data().status(props.session.id) === "running"
+
+      // A repeat saved its own copy and asks nothing: one line, the whole card a press away.
+      const repeat = createMemo(() => {
+        const review = changes().review
+
+        return !!review && !review.again && repeatsCopy(props.promptID, history(), props.messages, review)
       })
 
       const [opened, setOpened] = createSignal(false)
@@ -96,15 +171,32 @@ function setup(
 
       return (
         <>
-          <Show when={gap()}>
-            {(reason) => (
+          <Show when={line()}>
+            {(text) => (
               // The new timeline hangs the answer's copy actions 28 px below it: without a section before it, the line starts
-              // under them. A button that compares again goes beside the reason, outside of the status text.
-              <div class="mt-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 [[data-timeline=next]_&]:mt-7 [[data-timeline=next]_section+&]:mt-3">
+              // under them.
+              <div class="mt-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 [[data-timeline=next]_&]:mt-7 [[data-timeline=next]_section+&]:mt-3">
                 <p role="status" class="min-w-0 break-words text-13-regular text-text-weak">
-                  {ctx.t(gapText[reason()])}
-                  {changes().review && ` ${ctx.t("changes.earlierBelow")}`}
+                  {ctx.t(lineText[text()])}
+                  {changes().review && !changes().review?.again && text() !== "comparing" && ` ${ctx.t("changes.earlierBelow")}`}
                 </p>
+                <Show when={!final.includes(text()) && gap()?.copyPath}>
+                  {(copyPath) => (
+                    <div ref={preserveFocusOnUnmount}>
+                      <Button
+                        size="small"
+                        disabled={compareDisabled()}
+                        onClick={() => {
+                          const key = gapKey()
+
+                          if (key && !compareDisabled()) void comparisons.compare(props.session, key, copyPath())
+                        }}
+                      >
+                        {ctx.t("changes.again.compare")}
+                      </Button>
+                    </div>
+                  )}
+                </Show>
               </div>
             )}
           </Show>

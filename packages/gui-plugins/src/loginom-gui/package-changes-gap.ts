@@ -7,34 +7,40 @@ import { decodeFacts, savedPackagePath } from "./step-phrase"
 
 type Metadata = NonNullable<SessionMessageToolStateCompleted["metadata"]>
 
-/** Why the latest Save of the copy has no card of its own. `unchanged`: it was compared, and the scenario is the same. */
-export type CopyGap = typeof CopyReviewSkip.Type | "deferred" | "unchanged"
+/** Why a Save of the copy has no card of its own. `unchanged`: it was compared, and the scenario is the same. */
+export type GapReason = typeof CopyReviewSkip.Type | "deferred" | "unchanged"
+
+/** The step that says it, and the copy as far as its receipt names one. */
+export type CopyGap = { reason: GapReason; copyPath?: string; messageID: string; partID: string }
 
 const decodeSkip = Schema.decodeUnknownOption(CopyReviewSkip)
 
 /** What the last of these steps that tells how a Save compared says. Nothing for changes: they have their card. */
 export function copyGap(turn: readonly SessionMessageInfo[]): CopyGap | undefined {
   const last = steps(turn).findLast(({ metadata }) => outcome(metadata))
-  const said = last && outcome(last.metadata)
+  const reason = last && outcome(last.metadata)
 
-  return said === "changes" ? undefined : said
+  if (!reason || reason === "changes") return
+
+  return { reason, copyPath: receiptPath(last.metadata), messageID: last.messageID, partID: last.partID }
 }
 
 /**
- * The copy that this turn saved without a word about its comparison, as versions before the reasons did. A later version is
- * silent about a copy that already has its card: after an undone Save that card still stands. So a copy with any outcome
- * before is not named, nor is a package that no `dock_prepare` in this history calls a copy.
+ * The Save of a copy that this turn made without a word about its comparison, as versions before the reasons did. A later
+ * version is silent about a copy that already has its card: after an undone Save that card still stands. So a copy with any
+ * outcome before is not named, nor is a package that no `dock_prepare` in this history calls a copy.
  */
 export function silentCopy(history: readonly SessionMessageInfo[], turn: readonly SessionMessageInfo[]) {
-  const copy = steps(turn).flatMap((step) => savedPath(step) ?? []).at(-1)
+  const save = steps(turn).findLast(savedPath)
+  const copyPath = save && savedPath(save)
 
-  if (!copy || copyGap(turn)) return
+  if (!copyPath || copyGap(turn)) return
   const known = history.slice(0, history.findIndex((message) => message.id === turn.at(-1)?.id) + 1)
 
-  if (namesOutcome(known, copy)) return
+  if (namesOutcome(known, copyPath)) return
 
-  return steps(known).some(({ metadata }) => Option.getOrUndefined(readCopy(metadata.loginom))?.agentCopy?.path === copy)
-    ? copy
+  return steps(known).some(({ metadata }) => Option.getOrUndefined(readCopy(metadata.loginom))?.agentCopy?.path === copyPath)
+    ? { copyPath, messageID: save.messageID, partID: save.partID }
     : undefined
 }
 
@@ -54,13 +60,13 @@ function steps(messages: readonly SessionMessageInfo[]) {
       ? []
       : message.content.flatMap((part) =>
           part.type === "tool" && part.state.status === "completed"
-            ? [{ name: part.name, metadata: part.state.metadata ?? {} }]
+            ? [{ messageID: message.id, partID: part.id, name: part.name, metadata: part.state.metadata ?? {} }]
             : [],
         ),
   )
 }
 
-function outcome(metadata: Metadata): CopyGap | "changes" | undefined {
+function outcome(metadata: Metadata): GapReason | "changes" | undefined {
   if (metadata.loginomPackageChanges) return "changes"
 
   if (metadata.loginomPackageUnchanged === true) return "unchanged"

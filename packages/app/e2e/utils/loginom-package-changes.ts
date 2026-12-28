@@ -70,6 +70,10 @@ function publishedReview(scenario: Case) {
   type Publication = {
     metadata: {
       loginomPackageChanges?: {
+        v?: number
+        sessionID?: string
+        turnID?: string
+        comparison?: JsonValue
         schemas?: { scope: string; before: JsonValue; after: JsonValue }
         schemaPair?: { revision: string; before: JsonValue; after: JsonValue }
       }
@@ -91,6 +95,20 @@ function publishedReview(scenario: Case) {
   return { ...changes, edits: [], schemas: { ...changes.schemas, after: changes.schemas.before } }
 }
 
+/** What the service answers when it compares the saved files again: nothing in it names the conversation or a run. */
+export function comparedAgain(notes: { viewOnly?: true; originalChanged?: true } = {}) {
+  const review = publishedReview("changes")
+
+  if (!review?.schemaPair) throw Error("Expected a comparison with its diagrams")
+  const { v, sessionID, turnID, comparison, ...value } = review
+  // The journal does not know the revision of files that the runtime has not reviewed.
+  const known = notes.viewOnly ? "7".repeat(64) : revision
+
+  return { output: {
+    kind: "changed", value: { ...value, revision: known, schemaPair: { ...review.schemaPair, revision: known } }, ...notes,
+  } }
+}
+
 type CopyOutcome = {
   kind: string; action?: string; path?: string; name?: string; backupPath?: string
   fingerprint?: string; sourcePath?: string; recordID?: string
@@ -102,7 +120,7 @@ export function packageChangesState() {
   return { outcome, publications: 0 }
 }
 
-type JsonRecord = Record<string, JsonValue>
+type JsonRecord = Record<string, JsonValue | undefined>
 
 /** The step that made the agent's copy, or opened it again. */
 export const copyPrepared = (id: string, path = copy) => toolPart(
@@ -206,6 +224,12 @@ export async function setupPackageChanges(
     // The same with a usual word: the comparison did not finish, or found no edit.
     reviewDeferred?: boolean
     reviewUnchanged?: boolean
+    // The turn has this save alone, with no comparison.
+    lostSave?: JsonRecord
+    // One more finished turn after it.
+    followed?: boolean
+    // The files compared again at the person's request.
+    compare?: () => ReturnType<NonNullable<MockServerConfig["onRpc"]>>
     // The agent's result per finding, handed in after the save.
     fixed?: PackageFixRecord["items"]
     // What the turn answers instead of a plain request: a review and, last, the plan of the fix sent from it.
@@ -322,7 +346,7 @@ export async function setupPackageChanges(
   const messages = [
     ...(options.reviewed?.messages ?? [userMessage([userText("Внеси улучшения в сценарий продаж.")])]),
     assistantMessage([
-      ...(options.prepared || options.notCompared === "prepared" ? [copyPrepared("copy")] : []),
+      ...(options.prepared || options.lostSave || options.notCompared === "prepared" ? [copyPrepared("copy")] : []),
       toolPart(
         "prt_loginom_package_changes",
         "loginom_dock_action_run",
@@ -330,7 +354,7 @@ export async function setupPackageChanges(
         { action_key: "package.save_checkpoint", parameters: { path: copy } },
         {
           output: "",
-          metadata: {
+          metadata: options.lostSave ? { loginom: savedReceipt("prior-save"), ...options.lostSave } : {
             ...(review && !options.notCompared && { loginomPackageChanges: review }),
             ...(laterSave && { loginom: savedReceipt("prior-save") }),
           },
@@ -351,6 +375,12 @@ export async function setupPackageChanges(
       id: finalMessageID,
       created: 1700000003000,
     }),
+    ...(options.followed ? [
+      userMessage([userText("Спасибо, что ещё стоит проверить?", { id: "prt_loginom_after" })], { id: "msg_loginom_after", created: 1700000005000 }),
+      assistantMessage([textPart("prt_loginom_after_text", "Проверьте выгрузку.", "msg_loginom_after_answer")], {
+        id: "msg_loginom_after_answer", parentID: "msg_loginom_after", created: 1700000006000,
+      }),
+    ] : []),
     ...(options.stale || options.stopped || options.running ? [
       userMessage([userText("Улучши пакет ещё.", { id: "prt_loginom_continue" })], {
         id: continuationID, created: 1700000005000,
@@ -407,6 +437,8 @@ export async function setupPackageChanges(
       }
 
       calls.push({ method, input })
+
+      if (method === "compare") return options.compare?.()
       const { outcome } = state
 
       // Old clients used a path alone. Keep that behavior here so the two-tab regression reaches the stale write.
