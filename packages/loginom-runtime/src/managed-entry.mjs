@@ -514,6 +514,7 @@ async function handle(message) {
           keptResults: () => toolInvocation.getStore()?.keptResults,
         },
         browserSecrets: knownSecrets,
+        lastLoginomReply: () => state.lastLoginomReplyAt,
         nodeOutputPages: () => authenticated.context.pages(),
         // A window without a screen has no person in front of it.
         personTouched: since => input.headless === true ? false : state.windowGuard?.touchedSince(since),
