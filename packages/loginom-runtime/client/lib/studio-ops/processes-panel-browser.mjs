@@ -1,5 +1,5 @@
 export function processesPanelSurface(ui, task, readTree, redactor, commands, diagnostics, step, data) {
-  const {need, one, exact, inside, hitPoint, classifyOverlays, visible} = ui;
+  const {need, one, exact, inside, native, text, hitPoint, classifyOverlays, visible} = ui;
   const prep = globalThis.__loginomDockPreparationV1;
   const prepared = prep?.receipts?.get(task.sourceOperation);
   const owner = prepared?.stepSession;
@@ -23,6 +23,13 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   const tid = panel?.getAttribute('data-tid') ?? null;
   const menu = one(exact('mnContextMenu'));
   const toggle = () => one(exact('MF;cntMain;tlbMainToolbar;btnProgress'));
+  const isErrorToast = el => {
+    if (!el.matches('[data-tid="toast"].bg-notify-msg-color-error')
+      || el.matches('.x-message-box,.bg-dialog,[aria-modal="true"],[role="alertdialog"]')) return false;
+    const component = native(el);
+    return component?.$className === 'Ext.window.Toast' && component.modal === false
+      && text(inside(el, 'toast;p.h;p.t')) === 'Ошибка';
+  };
   const dialogs = classifyOverlays({prep}).dialogs;
   const companions = dialogs.filter(el => /(?:^|;)(?:PublishedPackagesAddForm|WizrdMCF)$/.test(el.getAttribute('data-tid') ?? ''));
   const allowedDialog = companions.length === 1 ? companions[0] : null;
@@ -38,7 +45,8 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     const expected = controls[action];
     const point = expected === 'toggle' ? hitPoint(toggle()) : hitPoint(inside(panel, tid + ';' + expected));
     const blockers = classifyOverlays({prep, expectedModal: allowedDialog, ownedWizard: allowedDialog});
-    const blocked = blockers.foreignDialogs.length || blockers.blockingMasks.length
+    const blocked = blockers.foreignDialogs.some(el => action !== 'show' || !isErrorToast(el))
+      || blockers.blockingMasks.length
       || blockers.menus.some(element => element !== menu || !['hide', 'close'].includes(action));
     return {tid, companionTid, point: blocked ? null : point};
   }
@@ -74,7 +82,7 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
       branch_loading: allRows.some(({row}) => row.loading || (!row.leaf && row.loaded !== true)),
       rows: allRows.slice(offset, offset + pageSize).map(entry => entry.row)}};
   };
-  const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main, terminal, closedBranch};
+  const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main, terminal, closedBranch, isErrorToast};
   if (step === 'scroll') {
     need(tree && !classifyOverlays({prep}).hasBlockingOverlay && Number.isFinite(tree.scroll.right_x)
       && Number.isFinite(tree.scroll.left_x) && Number.isFinite(tree.scroll.right_max_x)

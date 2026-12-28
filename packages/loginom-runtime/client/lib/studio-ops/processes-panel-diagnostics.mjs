@@ -1,6 +1,6 @@
 export function processesDiagnostics(ui, task, scope, step, data) {
   const {need, one, all, exact, inside, native, text, hitPoint, classifyOverlays, isInfoToast} = ui;
-  const {tree, entry, same, menu, allRows, clean, prep, main} = scope;
+  const {tree, entry, same, menu, allRows, clean, prep, main, isErrorToast} = scope;
   const {action, target, via} = task.parameters;
   const toast = all('[data-tid="toast"]').filter(el => native(el)?.$className === 'Ext.window.Toast');
   const toasts = toast.slice(0, 4).map(el => ({
@@ -11,7 +11,7 @@ export function processesDiagnostics(ui, task, scope, step, data) {
   }));
   const detail = (el, tid) => inside(el, tid);
   const overlay = classifyOverlays({prep});
-  const dialogs = overlay.dialogs.filter(el => !toast.includes(el));
+  const dialogs = overlay.dialogs.filter(el => !isErrorToast(el));
   const box = dialogs.length === 1 && dialogs[0];
   const title = text(detail(box, 'msgbox;p.h;p.t'));
   const boxMessage = detail(box, 'msgbox;cnt;cnt;MessagesView')
@@ -19,7 +19,7 @@ export function processesDiagnostics(ui, task, scope, step, data) {
   const errorBox = box && native(box)?.$className === 'Ext.window.MessageBox' && title === 'Ошибка' ? box : null;
   const ready = (allowedBox = null, allowedMenu = null) => {
     const blockers = classifyOverlays({prep, expectedModal: allowedBox});
-    return blockers.foreignDialogs.every(el => toast.includes(el))
+    return blockers.foreignDialogs.every(isErrorToast)
       && blockers.menus.every(el => el === allowedMenu) && blockers.blockingMasks.length === 0;
   };
   if (step === 'diagnostics') {

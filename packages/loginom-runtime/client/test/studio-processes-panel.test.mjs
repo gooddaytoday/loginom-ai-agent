@@ -76,6 +76,17 @@ function mounted(f, tid = 'ConsoleForm') {
   return {panel, form, left, right, root, store, addRecord, flattened};
 }
 
+function showProcessErrorToast(f) {
+  const toast = f.addElement(f.document.body, 'div', {tid: 'toast',
+    className: 'x-window bg-notify-msg-color-error', ext: {$className: 'Ext.window.Toast', modal: false}});
+  toast.rect = {x: 700, y: 30, width: 250, height: 90};
+  f.addElement(toast, 'div', {tid: 'toast;p.h;p.t', text: 'Ошибка'});
+  const body = f.addElement(toast, 'div', {tid: 'toast;cnt;cnt', className: 'bg-notify-msg-body'});
+  f.addElement(body, 'div', {className: 'bg-notify-msg-text', text: 'Process 1'});
+  f.addElement(body, 'div', {tid: 'toast;cnt;cnt;MessagesView', text: 'Ошибка JavaScript'});
+  return toast;
+}
+
 test('reads both locked views and keeps collapsed child data with blank progress distinct from zero', async () => {
   const f = fixture();
   const tree = mounted(f);
@@ -93,9 +104,10 @@ test('reads both locked views and keeps collapsed child data with blank progress
   assert.equal(child.rendered, false);
 });
 
-test('shows, pins and unpins the panel by verifying the current namespace after every click', async () => {
+test('shows the panel with an error toast visible, then verifies pin and unpin', async () => {
   const f = fixture();
   const toolbar = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnProgress'});
+  const toast = showProcessErrorToast(f);
   let current;
   const setPanel = tid => {
     current?.panel.remove();
@@ -115,6 +127,10 @@ test('shows, pins and unpins the panel by verifying the current namespace after 
     const result = await f.run(action);
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
     assert.equal(result.output.panel.tid, tid);
+    if (action === 'show') {
+      assert.equal(toast.isConnected, true);
+      toast.remove();
+    }
   }
 });
 
@@ -403,10 +419,11 @@ test('scrolls only the normal half and reports the positions of both header grou
   assert.equal(leftX, 0);
 });
 
-test('history hide and show restore the same group without marking it deleted', async () => {
+test('history restores the same failed group while the native error toast remains visible', async () => {
   const f = fixture();
   const tree = mounted(f);
-  const group = tree.addRecord('1', {Status: 3, CanDeleteProcess: true, ProgressBarCls: 'bg-progress-ptpsCompleted'});
+  const group = tree.addRecord('1', {Status: 5, CanDeleteProcess: true, ProgressBarCls: 'bg-progress-ptpsError',
+    ErrorDetails: 'Ошибка JavaScript'});
   let show = true;
   let menu, item;
   const closeMenu = () => { menu.remove(); menu = null; };
@@ -448,11 +465,107 @@ test('history hide and show restore the same group without marking it deleted', 
   assert.equal(hidden.output.command.show_completed, false);
   assert.equal(hidden.output.tree.rows[0].rendered, false);
   assert.equal(hidden.output.tree.rows[0].deleted, false);
+  const toast = showProcessErrorToast(f);
   const restored = await f.run('set_history', {show_completed: true});
   assert.equal(restored.status, 'SUCCEEDED', JSON.stringify(restored.error));
   assert.equal(restored.output.command.show_completed, true);
   assert.equal(restored.output.tree.rows[0].rendered, true);
   assert.deepEqual(restored.output.tree.rows[0].target, target);
+  assert.equal(toast.isConnected, true);
+});
+
+test('reads and closes the selected error from its menu while the native error toast remains visible', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  const message = 'Ошибка JavaScript';
+  const group = tree.addRecord('1', {Status: 5, ErrorDetails: message});
+  const toast = showProcessErrorToast(f);
+  let menu, item, box, details, ok;
+  f.page.mouse = {click(x, y, options) {
+    const hit = f.document.elementFromPoint(x, y);
+    if (options?.button === 'right') {
+      assert.equal(hit.closest('table'), group.locked);
+      group.locked.classList.add('x-grid-item-selected');
+      group.normal.classList.add('x-grid-item-selected');
+      menu = f.addElement(f.document.body, 'div', {tid: 'mnContextMenu', className: 'x-menu'});
+      item = f.addElement(menu, 'button', {tid: 'mnContextMenu;mniShowErrorDetails'});
+      item.rect = {x: 150, y: 30, width: 200, height: 28};
+    } else if (hit === item) {
+      menu.remove();
+      box = f.showErrorDialog(message);
+      f.addElement(box, 'div', {tid: 'msgbox;p.h;p.t', text: 'Ошибка'});
+      details = f.addElement(box, 'button', {tid: 'DetailPanel;btnDetais'});
+      ok = f.addElement(box, 'button', {tid: 'msgbox;tlb;ok', text: 'OK'});
+      details.rect = {x: 100, y: 200, width: 100, height: 25};
+      ok.rect = {x: 240, y: 200, width: 80, height: 25};
+    } else if (hit === details) {
+      details.classList.add('x-btn-pressed');
+      f.addElement(box, 'div', {tid: 'DetailPanel;cmpDetailText', className: 'bg-errdetail-text',
+        text: '01.01.2026, 10:00:00,000\nTestError'});
+    } else {
+      assert.equal(hit, ok);
+      box.remove();
+    }
+  }};
+  const before = await f.run('inspect');
+  const target = before.output.tree.rows[0].target;
+  const result = await f.run('error', {target, via: 'menu', details: true});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.command.target, target);
+  assert.equal(result.output.command.message, message);
+  assert.match(result.output.command.copy_text, /TestError/);
+  assert.equal(result.output.command.dialog_closed, true);
+  assert.equal(box.isConnected, false);
+  assert.equal(toast.isConnected, true);
+});
+
+test('history and diagnostics keep blocking other overlays and targets covered by the error toast', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  const failed = tree.addRecord('1', {Status: 5, ErrorDetails: 'Ошибка JavaScript', CanDeleteProcess: true});
+  const running = tree.addRecord('2', {CanCancelProcess: true});
+  const stop = running.cell(running.normal, 'ActionStop', 220, {className: 'bg-icon-stop'});
+  const remove = failed.cell(failed.normal, 'ActionDelete', 230, {className: 'bg-icon-delete'});
+  const snapshot = await f.run('inspect');
+  const [failedTarget, runningTarget] = snapshot.output.tree.rows.map(row => row.target);
+  const toast = showProcessErrorToast(f);
+  let gestures = 0;
+  f.page.mouse = {click() { gestures++; }};
+  f.page.keyboard = {press() { gestures++; }};
+  const expectBlocked = async (action, params) => {
+    const result = await f.run(action, params);
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(gestures, 0);
+  };
+  const expectMenuBlocked = async () => {
+    await expectBlocked('set_history', {show_completed: true});
+    await expectBlocked('error', {target: failedTarget, via: 'menu'});
+  };
+  for (const showOverlay of [
+    () => f.showErrorDialog('Посторонняя ошибка'),
+    () => f.addElement(f.document.body, 'div', {className: 'x-window', attrs: {role: 'dialog'}}),
+    () => f.addElement(f.document.body, 'div', {className: 'x-mask-msg', text: 'Подождите'}),
+  ]) {
+    const overlay = showOverlay();
+    await expectMenuBlocked();
+    assert.equal(overlay.isConnected, true);
+    overlay.remove();
+  }
+  const component = f.components.get(toast.id);
+  component.modal = true;
+  await expectMenuBlocked();
+  component.modal = false;
+  const originalRect = toast.rect;
+  toast.rect = failed.locked.rect;
+  await expectMenuBlocked();
+  toast.rect = originalRect;
+
+  assert.equal(f.document.elementFromPoint(stop.rect.x + 5, stop.rect.y + 5), stop);
+  assert.equal(f.document.elementFromPoint(remove.rect.x + 5, remove.rect.y + 5), remove);
+  await expectBlocked('cancel', {target: runningTarget});
+  await expectBlocked('cancel', {target: runningTarget, via: 'menu'});
+  await expectBlocked('delete', {target: failedTarget});
+  assert.equal(toast.isConnected, true);
 });
 
 test('binds independently renumbered view paths to the same native record index', async () => {

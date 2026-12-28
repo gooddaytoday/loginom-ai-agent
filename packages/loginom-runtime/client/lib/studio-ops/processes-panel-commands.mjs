@@ -1,6 +1,6 @@
 export function processesCommands(ui, task, scope, step, data) {
   const {need, one, all, exact, inside, text, native, hitPoint, classifyOverlays} = ui;
-  const {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, terminal, closedBranch} = scope;
+  const {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, terminal, closedBranch, isErrorToast} = scope;
   const {action, target, side = 'left', via, answer, show_completed} = task.parameters;
   const item = name => inside(menu, 'mnContextMenu;mni' + name);
   const items = ['Cancel', 'CancelAllProcesses', 'Delete', 'ClearTerminatedProcesses',
@@ -13,9 +13,11 @@ export function processesCommands(ui, task, scope, step, data) {
   };
   const enabled = el => Boolean(el && !el.disabled && native(el)?.disabled !== true
     && !el.closest('.x-menu-item-disabled,.x-item-disabled,[aria-disabled="true"]'));
+  const allowsErrorToast = action === 'set_history' || action === 'error' && via === 'menu';
   const ready = (expectedMenu = null, expectedModal = null) => {
     const overlays = classifyOverlays({prep, expectedModal});
-    return !overlays.foreignDialogs.length && !overlays.blockingMasks.length
+    return overlays.foreignDialogs.every(el => allowsErrorToast && isErrorToast(el))
+      && !overlays.blockingMasks.length
       && overlays.menus.every(el => el === expectedMenu);
   };
   const binding = value => value.row.target;
