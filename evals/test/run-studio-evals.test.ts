@@ -341,7 +341,12 @@ test.each([
           await Bun.write(path.join(attempt, "worker-result.json"), '{"error":"worker failed"}')
           process.exit(2)
         }
-        if (update === "archive-error") await Bun.write(path.join(attempt, "work", "artifacts", "result.txt"), "result")
+        if (update === "rotated" || update === "archive-error") {
+          for (const suffix of ["", "-wal", "-shm"]) {
+            await Bun.write(path.join(data, "loginom-ai-agent.db" + suffix), "db" + suffix)
+          }
+          await Bun.write(path.join(attempt, "work", "artifacts", "result.txt"), "result")
+        }
       }
       await Bun.write(path.join(attempt, "worker-result.json"), '{"exit_code":0}')
     `)
@@ -369,8 +374,24 @@ test.each([
       },
     })
 
-    expect(await execAttempt(task!.id)).toMatchObject({ verdict, teardown_ok: true })
-    expect(await lstat(attemptDirs[0]!).catch(() => undefined)).toBeUndefined()
+    const summary = await execAttempt(task!.id)
+    expect(summary).toMatchObject({ verdict, teardown_ok: true })
+    const attemptDir = attemptDirs[0]!
+    if (update === "archive-error") {
+      expect(summary.error).toContain(`Directory retained for recovery: ${attemptDir}`)
+      for (const suffix of ["", "-wal", "-shm"]) {
+        expect(await Bun.file(path.join(attemptDir, "cli-profile", "data", "loginom-ai-agent.db" + suffix)).text()).toBe("db" + suffix)
+      }
+      expect(await Bun.file(path.join(attemptDir, "work", "artifacts", "result.txt")).text()).toBe("result")
+    } else {
+      expect(await lstat(attemptDir).catch(() => undefined)).toBeUndefined()
+    }
+    if (update === "rotated") {
+      for (const suffix of ["", "-wal", "-shm"]) {
+        expect(await Bun.file(path.join(archiveDir, "loginom-ai-agent.db" + suffix)).text()).toBe("db" + suffix)
+      }
+      expect(await Bun.file(path.join(archiveDir, "artifacts", "result.txt")).text()).toBe("result")
+    }
     expect(await execAttempt(task!.id + "-next")).toMatchObject({ verdict: "PASS", teardown_ok: true })
     expect(await Bun.file(seen).text()).toBe(auth(retained))
     expect(await Bun.file(target).text()).toBe(auth("external"))
@@ -388,6 +409,45 @@ test.each([
     await rm(root, { recursive: true, force: true })
   }
 }, 12000)
+
+test.skipIf(process.getuid?.() === 0)("runTaskLifecycle reports a removal error after a passing oracle", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-removal-"))
+  let attemptDir: string | undefined
+  try {
+    const [task] = await loadTasks(path.resolve(import.meta.dir, "../tasks/studio-functions"), ["s04-table-layout"])
+    const authFile = path.join(root, "auth.json")
+    await Bun.write(authFile, "{}")
+    const summary = await runTaskLifecycle({
+      task: task!,
+      runId: "removal-test",
+      options: parseArgs(["--cli-bin", "/usr/bin/true", "--auth-file", authFile, "--out-dir", root]),
+      exec: async (cmd, opts) => {
+        if (cmd[0] !== "python3") {
+          attemptDir = opts.env!.STUDIO_EVAL_ATTEMPT_DIR!
+          await Bun.write(path.join(attemptDir, "worker-result.json"), '{"exit_code":0}')
+          await chmod(attemptDir, 0o500)
+        }
+        if (cmd[1]!.endsWith("/oracle.py")) {
+          await Bun.write(cmd[cmd.indexOf("--output") + 1]!, '{"verdict":"PASS"}')
+        }
+        return { exitCode: 0, stdout: "", stderr: "" }
+      },
+    })
+    expect(summary).toMatchObject({
+      verdict: "ERROR",
+      exit_code: 1,
+      teardown_ok: true,
+      error: `Could not remove attempt directory: ${attemptDir}`,
+    })
+    expect(await Bun.file(summary.oracle_report_path!).json()).toEqual({ verdict: "PASS" })
+  } finally {
+    if (attemptDir) {
+      await chmod(attemptDir, 0o700)
+      await rm(attemptDir, { recursive: true, force: true })
+    }
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test.skipIf(process.platform !== "linux" || !Bun.which("bwrap")).each([
   { exit: 7, browser: "unknown", error: "Headless setup failed (exit=7)" },

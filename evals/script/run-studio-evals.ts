@@ -428,6 +428,7 @@ export async function runTaskLifecycle(input: {
   let attemptCleanupConfirmed = true
   let attemptDir: string | undefined
   let authPreserved = true
+  let archiveConfirmed = false
   let attemptRemovalFailed = false
   const secretsCheckPath = path.join(standState, "secrets-check.json")
   let summary: TaskSummary
@@ -505,13 +506,17 @@ export async function runTaskLifecycle(input: {
     } catch {
       throw new Error(`Could not preserve OAuth state; attempt directory retained for recovery: ${attemptDir}`)
     }
-    await archiveProfileDatabaseAndArtifacts(
-      path.join(attemptDir, "cli-profile"), path.join(attemptDir, "work"), archiveDir, attemptDir, secretValues,
-    )
+    try {
+      await archiveProfileDatabaseAndArtifacts(
+        path.join(attemptDir, "cli-profile"), path.join(attemptDir, "work"), archiveDir, attemptDir, secretValues,
+      )
+      archiveConfirmed = true
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`Could not archive attempt. Directory retained for recovery: ${attemptDir}. ${message}`)
+    }
     const receipt = await Bun.file(path.join(attemptDir, "worker-result.json")).json().catch(() => undefined) as
       { exit_code?: number; error?: string } | undefined
-    await rm(attemptDir, { recursive: true })
-    attemptDir = undefined
     input.signal?.throwIfAborted()
     if (!receipt || receipt.exit_code !== cliRes.exitCode) {
       throw new Error(receipt?.error ?? `Attempt did not complete (wrapper exit=${cliRes.exitCode})`)
@@ -579,7 +584,7 @@ export async function runTaskLifecycle(input: {
     }
   } finally {
     await rm(secretsCheckPath, { force: true }).catch(() => undefined)
-    if (attemptDir && attemptCleanupConfirmed && authPreserved) {
+    if (attemptDir && attemptCleanupConfirmed && authPreserved && archiveConfirmed) {
       attemptRemovalFailed = await rm(attemptDir, { recursive: true, force: true }).then(() => false, () => true)
     }
     if (standStarted && attemptCleanupConfirmed) {
@@ -590,7 +595,12 @@ export async function runTaskLifecycle(input: {
       teardownOk = down.exitCode === 0 && !down.cleanupUnconfirmed
     }
   }
-  if (attemptRemovalFailed) summary.error += `; could not remove attempt directory: ${attemptDir}`
+  if (attemptRemovalFailed) {
+    const message = `Could not remove attempt directory: ${attemptDir}`
+    summary.verdict = "ERROR"
+    summary.exit_code = 1
+    summary.error = summary.error ? `${summary.error}; ${message}` : message
+  }
   summary.teardown_ok = teardownOk
   return summary
 }
