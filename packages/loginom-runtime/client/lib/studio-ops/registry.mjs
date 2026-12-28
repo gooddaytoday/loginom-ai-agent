@@ -68,6 +68,7 @@ import {storageFilesCreateDirectoryOp} from './storage-files.mjs';
 import {storageFilesCopyToOp} from './storage-files-copy.mjs';
 import {previewPanelOp} from './preview-panel.mjs';
 import {scenarioExecutionOp} from './scenario-execution.mjs';
+import {processesPanelOp} from './processes-panel.mjs';
 import {visualizerTableOp} from './visualizer-table.mjs';
 import {visualizerTableLayoutOp} from './visualizer-table-layout.mjs';
 import {visualizerTableManageOp} from './visualizer-table-manage.mjs';
@@ -155,6 +156,7 @@ export const STUDIO_OPS = Object.freeze([
   storageFilesCopyToOp,
   previewPanelOp,
   scenarioExecutionOp,
+  processesPanelOp,
   connectionManageOp,
   connectionUiOp,
   connectionSelectionOp,

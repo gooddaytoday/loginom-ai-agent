@@ -1,0 +1,117 @@
+export function processesPanelSurface(ui, task, readTree, redactor, commands, diagnostics, step, data) {
+  const {need, one, exact, inside, hitPoint, classifyOverlays, visible} = ui;
+  const prep = globalThis.__loginomDockPreparationV1;
+  const prepared = prep?.receipts?.get(task.sourceOperation);
+  const owner = prepared?.stepSession;
+  const app = globalThis.bg?.app;
+  const main = app?.Application?.FInstance?.FMainForm;
+  const conn = main?.FMapTree?.FServerConnection;
+
+  // The console belongs to the login session. The active card can be Files or Start.
+  need(Date.now() < task.deadline && prep?.document === document && prep.id === task.documentId
+    && location.origin === task.origin && location.pathname === task.pathname && app?.Version === task.build
+    && prepared?.phase === 'verified' && prepared.workflowId === task.workflowRef.workflow_id
+    && JSON.parse(prepared.request ?? '{}').session === task.sessionId
+    && !prep.stepActivation && !prep.connectionGuard?.get(task.sessionId)?.pending
+    && ![...prep.receipts.values()].some(entry => entry.restore?.pending || entry.restore?.replaced)
+    && conn?.Connected === true && conn.Session && main.FReconnecting !== true
+    && conn.UserName === task.account && owner?.account === task.account
+    && owner.connection === conn && owner.nativeSession === conn.Session
+    && owner.remote === conn.FRemoteSession && owner.local === conn.FSession, 'Studio session unavailable');
+  const panel = one([...exact('ConsoleForm'), ...exact('MF;ConsoleForm')]
+    .filter(el => !el.classList.contains('x-hidden-offsets')), 'visible Processes panel');
+  const tid = panel?.getAttribute('data-tid') ?? null;
+  const menu = one(exact('mnContextMenu'));
+  const toggle = () => one(exact('MF;cntMain;tlbMainToolbar;btnProgress'));
+  const dialogs = classifyOverlays({prep}).dialogs;
+  const companions = dialogs.filter(el => /(?:^|;)(?:PublishedPackagesAddForm|WizrdMCF)$/.test(el.getAttribute('data-tid') ?? ''));
+  const allowedDialog = companions.length === 1 ? companions[0] : null;
+  const companionTid = allowedDialog?.getAttribute('data-tid') ?? null;
+  const packageField = companionTid?.endsWith('PublishedPackagesAddForm') ? one([
+    ...exact('PublishedPackagesAddForm;cbxPackage', allowedDialog),
+    ...exact(companionTid + ';cbxPackage', allowedDialog),
+  ].filter((el, index, list) => list.indexOf(el) === index)) : null;
+  const packageFieldFocused = Boolean(packageField?.contains(document.activeElement));
+  if (step === 'placement') {
+    const {action} = task.parameters;
+    const controls = {show: 'toggle', hide: 'toggle', close: 'btnClose', pin: 'btnUnpin', unpin: 'btnPin'};
+    const expected = controls[action];
+    const point = expected === 'toggle' ? hitPoint(toggle()) : hitPoint(inside(panel, tid + ';' + expected));
+    const blockers = classifyOverlays({prep, expectedModal: allowedDialog, ownedWizard: allowedDialog});
+    const blocked = blockers.foreignDialogs.length || blockers.blockingMasks.length
+      || blockers.menus.some(element => element !== menu || !['hide', 'close'].includes(action));
+    return {tid, companionTid, point: blocked ? null : point};
+  }
+  const sanitize = redactor().text;
+  const clean = (value, limit) => sanitize(value, true)
+    .replace(/(^|[\s"'(])(?:file:\/\/|\\\\|[A-Za-z]:[\/\\]|\/(?=[^\s/]))[^\r\n"')]+/g, '$1[redacted-path]')
+    .slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
+  const tree = panel && readTree(ui, panel, tid + ';ProgressForm;', clean);
+  const {action, target, side = 'left'} = task.parameters;
+  const entry = target && tree?.rows.get(target.process_id);
+  const same = entry && Object.keys(entry.row.target).every(key => target[key] === entry.row.target[key]);
+  const allRows = tree ? [...tree.rows.values()] : [];
+  const output = () => {
+    const index = entry ? allRows.indexOf(entry) : 0;
+    const pageSize = 6;
+    const offset = task.parameters.offset ?? Math.floor(Math.max(index, 0) / pageSize) * pageSize;
+    return {panel: {visible: Boolean(panel), tid, docked: tid === 'MF;ConsoleForm',
+    focused: Boolean(panel?.contains(document.activeElement)), menu_open: Boolean(menu),
+    tree_ready: Boolean(tree), companion_tid: companionTid,
+    package_field_focused: packageFieldFocused,
+    processes_tab_visible: Boolean(inside(panel, tid + ';tabProgressConfig') || inside(panel, tid + ';tabProgress')),
+    error_tab_visible: Boolean(inside(panel, tid + ';tabErrorConfig')),
+    toolbar_visible: Boolean(toggle()), focus_tid: visible(document.activeElement)
+      ? clean(document.activeElement.getAttribute('data-tid') ?? '', 240) : null,
+    active_tab_tid: clean(main.Items?.Workspace?.getActiveTab?.()?.tab?.el?.dom?.getAttribute('data-tid') ?? '', 160),
+    login_form: Boolean(one(exact('LoginForm'))), locked: Boolean(one(exact('LockForm')))},
+    tree: tree && {store_count: tree.count, loaded_count: tree.rows.size, root_record_id: tree.rootId, columns: tree.columns, scroll: tree.scroll,
+      offset, next_offset: offset + pageSize < tree.rows.size ? offset + pageSize : null,
+      branch_loading: allRows.some(({row}) => row.loading || (!row.leaf && row.loaded !== true)),
+      rows: allRows.slice(offset, offset + pageSize).map(entry => entry.row)}};
+  };
+  const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main};
+  if (step === 'scroll') {
+    need(tree && !classifyOverlays({prep}).hasBlockingOverlay && Number.isFinite(tree.scroll.right_x)
+      && Number.isFinite(tree.scroll.left_x) && Number.isFinite(tree.scroll.right_max_x)
+      && typeof tree.scroller?.scrollTo === 'function', 'Processes horizontal scroll unavailable');
+    const proof = {tid, grids: tree.grids.map(grid => grid.id), ...tree.scroll};
+    if (!data) return proof;
+    if (JSON.stringify(data) !== JSON.stringify(proof)) return false;
+    tree.scroller.scrollTo(Math.min(task.parameters.scroll_x, proof.right_max_x), null, false);
+    return true;
+  }
+  if (step === 'snapshot') return {...output(), diagnostics: diagnostics(ui, task, scope, 'diagnostics')};
+  if (['diagnostic', 'diagnostic_open', 'diagnostic_closed', 'error_source', 'node_result', 'clear_navigation'].includes(step)) {
+    return diagnostics(ui, task, scope, step, data);
+  }
+  if (step !== 'row' && step !== 'row_result') {
+    return commands(ui, task, scope, step, data);
+  }
+  need(same && entry.row.rendered && !entry.row.deleted, 'Target process is unavailable or changed');
+  const descendants = allRows.filter(({row}) => row.target.process_id.startsWith(target.process_id + '.'));
+  const overlay = classifyOverlays({prep});
+  need(!overlay.hasBlockingOverlay, 'Another Studio dialog or menu is open');
+  if (action === 'cancel') {
+    const branch = [entry, ...descendants];
+    const verified = entry.row.state === 'cancelled' && branch.every(({row}) =>
+      ['completed', 'cancelled', 'failed', 'parent_cancelled', 'parent_failed'].includes(row.state)
+      && !row.loading && (row.loaded === true || row.leaf));
+    if (step === 'row_result') return {verified, output: verified ? output() : null};
+    const canCancel = entry.row.can_cancel && target.start_time && target.run_start_time
+      && ['running', 'not_responding'].includes(entry.row.state);
+    return {tid, target: entry.row.target, point: canCancel ? hitPoint(entry.stop) : null,
+      grids: tree.grids.map(grid => grid.id)};
+  }
+  const expectedExpansion = action === 'expand';
+  const verified = action === 'select' ? entry.row.selected : entry.row.expanded === expectedExpansion
+    && entry.locked.classList.contains('x-grid-tree-node-expanded') === expectedExpansion
+    && (expectedExpansion
+      ? entry.row.loaded === true && !entry.row.loading && (!descendants.length
+        || descendants.some(({row}) => row.parent_id === target.process_id && row.rendered))
+      : descendants.every(({row}) => !row.rendered_left && !row.rendered_right));
+  if (step === 'row_result') return {verified, output: verified ? output() : null};
+  const elm = action === 'select' ? (side === 'left' ? entry.number : entry.percentCell) : entry.expander;
+  return {tid, target: entry.row.target, verified, point: hitPoint(elm),
+    grids: tree.grids.map(grid => grid.id)};
+}

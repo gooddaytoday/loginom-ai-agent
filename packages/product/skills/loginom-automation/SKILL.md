@@ -131,6 +131,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Port variables | [Copy variables with a conflict policy in isolated CLI](references/studio/variables-copy.md) |
 | Quick Preview | [Read active table, record form, variable, and tree outputs](references/studio/scenario-preview.md) |
 | Quick Preview Panel | [Inspect and control placement, focus, tabs, and canvas targets](references/studio/preview-panel.md) |
+| Processes | [Inspect the process tree, history, commands, and diagnostics](references/studio/processes-panel.md) |
 | ML visualizer cards | [Manage Component cards and report placements](references/studio/visualizer-ml-manage.md) |
 | Duplicates and Coarse Classes | [Inspect duplicate rows and coarse class intervals](references/studio/visualizer-duplicates-coarse.md) |
 | Cluster Profiles | [Inspect the matrix, comparison, and detail panels](references/studio/visualizer-cluster-profiles.md) |
