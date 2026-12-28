@@ -837,6 +837,38 @@ test("a lost sample reply allows Save and the next step after replacing an empty
   }
 }, 30_000)
 
+// Finding 108: the process of a window ran out of memory. The next one opened the saved file and said nothing.
+test("a window whose process died is reported by the first prepare after it, once", async () => {
+  const { node, directory, work } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, true)
+  const task = SessionV1.MessageID.make("msg_died")
+  const prepare = { intent: "open_package", package_path: "/user/Sales.lgp" }
+  try {
+    await waitForKnowledge(host)
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true }))
+    const session = Session.ID.make("ses_died")
+    const bind = async () => {
+      const adapter = await LoginomHost.acquire(session)
+      if (!adapter) throw Error("Adapter unavailable")
+      await adapter.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
+      return adapter
+    }
+    const first = await bind()
+    expect(await first.call("dock_prepare", prepare, task)).not.toHaveProperty("_meta.loginomWindowRestarted")
+    const runtime = await host.runtime(1, chatId(session))
+    Bun.spawnSync(["pkill", "-KILL", "-f", join(directory, "runtime/src/managed-entry.mjs")])
+    await runtime.exited
+    await first.release()
+    // Also when the person's next message starts a new turn.
+    const next = await bind()
+    expect(await next.call("dock_prepare", prepare, task)).toHaveProperty("_meta.loginomWindowRestarted", true)
+    expect(await next.call("dock_prepare", prepare, task)).not.toHaveProperty("_meta.loginomWindowRestarted")
+    await next.release()
+  } finally {
+    await close()
+  }
+}, 30_000)
+
 test.each(["late cleanup before acquire", "clean open package", "dirty package", "unknown package state", "pathless draft"])(
   "sample cleanup protects the original window with %s",
   async (scenario) => {

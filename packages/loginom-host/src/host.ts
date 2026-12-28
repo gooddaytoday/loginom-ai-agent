@@ -328,7 +328,8 @@ export async function createLoginomHost(options: {
   // Chats whose window is stale only because a step in it is unresolved: it is fit again once that step settles.
   const unresolvedStep = new Set<string>()
   const sampleCleanupPending = new WeakSet<Promise<Runtime>>()
-  const readCleanupRestarts = new Set<string>()
+  // Conversations whose window was replaced without their own request: the first prepare in the new one says so.
+  const windowRestarts = new Set<string>()
   const windowListeners = new Set<() => void>()
   const panelListeners = new Set<(sessionID: SessionID, action: WindowPanelAction) => void>()
   const windows = { closing: false }
@@ -474,6 +475,8 @@ export async function createLoginomHost(options: {
         if (options.closeSavedPackageOnShutdown === true && !closingRuntimes.has(ready)) shutdown.failed = true
         if (generation.children.get(chat) !== tracked) return
         lost.add(chat)
+        // It died by itself, and what the scheme had after its last save died with it.
+        if (!closingRuntimes.has(ready)) windowRestarts.add(chat)
         generation.children.delete(chat)
         if (conversations.get(tracked) && windowSnapshots.has(tracked) && !stale.has(chat))
           void activeWindowsChanged(generation.connection.generation)
@@ -2049,7 +2052,7 @@ export async function createLoginomHost(options: {
       }
     },
     markRuntimeStale(chat: string, cause: "uncertain" | "read-cleanup" | "unresolved-step" = "uncertain") {
-      if (cause === "read-cleanup") readCleanupRestarts.add(chat)
+      if (cause === "read-cleanup") windowRestarts.add(chat)
       if (cause !== "unresolved-step") unresolvedStep.delete(chat)
       if (stale.has(chat)) return
       if (cause === "unresolved-step") unresolvedStep.add(chat)
@@ -2082,7 +2085,7 @@ export async function createLoginomHost(options: {
             continue
           }
           // Keep input locked through close so a package cannot be opened after the empty-window check.
-          readCleanupRestarts.add(chat)
+          windowRestarts.add(chat)
         }
         generation.children.delete(chat)
         if (!staleRuntime && conversations.get(child) && windowSnapshots.has(child))
@@ -2101,8 +2104,8 @@ export async function createLoginomHost(options: {
       restarts.delete(chat)
       lost.delete(chat)
     },
-    takeReadCleanupRestart(chat: string) {
-      return !stale.has(chat) && readCleanupRestarts.delete(chat)
+    takeWindowRestart(chat: string) {
+      return !stale.has(chat) && windowRestarts.delete(chat)
     },
     async interruptAll() {
       for (const controller of dashboardOperations.keys()) controller.abort(new Error("DASHBOARD_CANCELLED"))

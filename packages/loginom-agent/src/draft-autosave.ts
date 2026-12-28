@@ -75,6 +75,8 @@ const heldNote = ({ path }: Draft) =>
   "Новые изменения не защищены, пока ты не откроешь рабочую копию или сам не сохранишь пакет; " +
   "незаконченное поверх результата не сохраняй."
 
+const time = (at: Date) => new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" }).format(at)
+
 /** What of the work is safe, for a step that Loginom did not finish: the model cannot know it and says that nothing is saved. */
 function stoppedNote({ saved, nodes, kind, path }: Draft, lost = false) {
   if (saved === null || !saved && !nodes.size) return
@@ -86,12 +88,26 @@ function stoppedNote({ saved, nodes, kind, path }: Draft, lost = false) {
       (lost ? "Сеанс закрыт, этих изменений больше нет: скажи об этом пользователю и сделай их заново."
         : "Если продолжить не удастся, скажи пользователю прямо, что пропадёт.")
     )
-  const at = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" }).format(saved.at)
   return (
-    `Последнее сохранение: ${saved.path}, ${at}${saved.own ? ", автоматически" : ""}. После него ` +
+    `Последнее сохранение: ${saved.path}, ${time(saved.at)}${saved.own ? ", автоматически" : ""}. После него ` +
     (nodes.size ? `изменено узлов: ${nodes.size}, без остановленного шага; они не сохранены. ` : "подтверждённых изменений нет. ") +
     (lost ? "Сеанс закрыт, этих изменений больше нет: открой файл и сделай заново только то, чего в нём не хватает. Скажи пользователю, какой файл открыт и что пришлось повторить."
     : "Если продолжить не удастся, скажи пользователю прямо, что сохранено и что нет. Новый разговор может продолжить с этого файла.")
+  )
+}
+
+/** What a new window opened instead of the one that is gone, and what of the work is no longer there. */
+function restartedNote({ saved, nodes, path: before }: Draft, path?: string) {
+  const known = saved?.path ?? before
+  const at = saved ? `, сохранён ${time(saved.at)}` : saved === null ? ", последнее сохранение не подтверждено: сверь его схему" : ""
+  return (
+    "Прежнее окно Loginom закрылось само, без сохранения. " +
+    (known === undefined
+      ? nodes.size ? `Прежний сценарий ни разу не был сохранён, его узлов больше нет: ${nodes.size}. ` : "Прежний сценарий ни разу не был сохранён. "
+      : (known === path ? `Открыт файл ${known}${at}. ` : `Прежняя работа в файле ${known}${at}. `) +
+        (nodes.size ? `Изменённых после ${saved ? "этого" : "открытия"} узлов: ${nodes.size}, их в файле нет. `
+          : `Подтверждённых изменений после ${saved ? "этого" : "открытия"} не было. `)) +
+    "Прежние ссылки на схему и operation_id недействительны. Скажи об этом пользователю одной фразой и сделай заново только то, чего не хватает."
   )
 }
 
@@ -185,6 +201,8 @@ export function draftAutosave(options: {
         kind: copy ? "copy" : path === undefined ? "draft" : same?.kind ?? "package",
         off: !folder || read_only === true || !own,
       })
+      // The Host marks the first prepare after a window that died; until the line above this draft still knew the lost work.
+      if (draft && reply?._meta?.loginomWindowRestarted === true) return restartedNote(draft, path)
       return
     }
     if (!draft) return

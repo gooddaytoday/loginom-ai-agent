@@ -38,7 +38,7 @@ async function build(options: {
   const calls: { name: string; args: Json; kept?: string[] }[] = []
   /** The saves the agent asked for itself, by the message of the person they answer. */
   const own: { turn: string; path: string; done: boolean }[] = []
-  const state = { turn: "msg_1", document: "doc-1", package: { path: null, persisted: false, read_only: false } as Json, copy: undefined as Json | undefined, asked: 0 }
+  const state = { turn: "msg_1", document: "doc-1", package: { path: null, persisted: false, read_only: false } as Json, copy: undefined as Json | undefined, asked: 0, restarted: false }
   const answer = (name: string, args: Json, kept?: string[]): Reply => {
     if (name === "dock_prepare")
       return {
@@ -79,7 +79,10 @@ async function build(options: {
       if (name === "dock_action_run" && !args.operation_id.startsWith("autosave:"))
         own.push({ turn: state.turn, path: args.parameters.path, done: !(body instanceof Error) && body.status === "SUCCEEDED" })
       if (body instanceof Error) throw body
-      return { content: [{ type: "text", text: JSON.stringify(body) }], isError: ["FAILED", "AMBIGUOUS"].includes(body.status) }
+      return {
+        content: [{ type: "text", text: JSON.stringify(body) }], isError: ["FAILED", "AMBIGUOUS"].includes(body.status),
+        ...(name === "dock_prepare" && state.restarted && { _meta: { loginomWindowRestarted: true } }),
+      }
     },
   } as unknown as Lease
   const captured: { transform?: Parameters<Input["plugin"]["tool"]["transform"]>[0] } = {}
@@ -148,9 +151,16 @@ async function build(options: {
     state.copy = { path: copy, originalPath: "/lab/Отчёт.lgp" }
     await open("open_package", { package_path: "/lab/Отчёт.lgp", copy_for_edit: true })
   }
+  /** The process of the window died: the next prepare opens the saved file in a new one. */
+  const restart = async (path: string | null) => {
+    Object.assign(state, { restarted: true, document: "doc-2", package: { path, persisted: path !== null, read_only: false } })
+    const said = await open(path === null ? "new_draft" : "open_package", path === null ? {} : { package_path: path })
+    state.restarted = false
+    return said
+  }
   /** The person writes the next message. */
   const message = () => { state.turn = `msg_${Number(state.turn.slice(4)) + 1}` }
-  return { execute, nodes, open, openCopy, saveResult, message, saves, calls, state }
+  return { execute, nodes, open, openCopy, restart, saveResult, message, saves, calls, state }
 }
 
 const copy = "/lab/Отчёт — правка агента.lgp"
@@ -555,4 +565,38 @@ test("a result saved as a separate file leaves the working copy under the autosa
   expect(told(await app.saveResult(result, "fail"))).toBe("")
   await app.nodes(..."ghijkl")
   expect(app.saves().map(({ path }) => path)).toEqual([copy, result, copy])
+})
+
+// Finding 108, 27.12.2026: the process of the window died, a new one opened the last saved file, and neither the agent nor the
+// person was told that a step made after that save was gone.
+test("after a death of the window's process the first prepare names the file, its time and what is no longer there", async () => {
+  const app = await build(), path = "/lab/Опоздания перевозчиков черновик.lgp"
+  await app.open("new_draft")
+  await app.nodes("n1", "n2", "n3", "n4", "n5")
+  const said = await app.restart(path)
+  expect(said).toStartWith("Окно Loginom перезапущено\n\n")
+  expect(said.split("\n\n").at(-1)).toMatch(
+    /^Прежнее окно Loginom закрылось само, без сохранения\. Открыт файл \/lab\/Опоздания перевозчиков черновик\.lgp, сохранён \d\d\.\d\d\.\d{4}, \d\d:\d\d\. Изменённых после этого узлов: 2, их в файле нет\. Прежние ссылки на схему и operation_id недействительны\. Скажи об этом пользователю одной фразой и сделай заново только то, чего не хватает\.$/,
+  )
+  // Once: the next opening is an ordinary one.
+  expect(await app.open("open_package", { package_path: path })).not.toContain("закрылось само")
+  const [next] = await app.nodes("m1")
+  expect(next).not.toContain("закрылось само")
+})
+
+test("a restarted window without lost changes says so, and work that was never saved is named as lost", async () => {
+  const kept = await build(), path = "/lab/Опоздания перевозчиков черновик.lgp"
+  await kept.open("new_draft")
+  await kept.nodes("n1", "n2", "n3")
+  expect(await kept.restart(path)).toMatch(/Подтверждённых изменений после этого не было\./)
+
+  const unsaved = await build()
+  await unsaved.open("new_draft")
+  await unsaved.nodes("n1", "n2")
+  expect(await unsaved.restart(null)).toMatch(/Прежний сценарий ни разу не был сохранён, его узлов больше нет: 2\./)
+
+  const other = await build()
+  await other.open("new_draft")
+  await other.nodes("n1", "n2", "n3", "n4")
+  expect(await other.restart("/lab/Другой.lgp")).toMatch(/Прежняя работа в файле \/lab\/Опоздания перевозчиков черновик\.lgp, сохранён .*узлов: 1, их в файле нет\./)
 })

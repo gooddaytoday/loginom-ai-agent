@@ -1320,7 +1320,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (input.name === prepareTool.name && "prepared" in result && result.prepared === true &&
             !result.recoveryPending && Schema.is(DockReply)(body) &&
-            loginomResultState(body) === "completed" && service.takeReadCleanupRestart(run.chat))
+            loginomResultState(body) === "completed" && service.takeWindowRestart(run.chat))
             body = { ...body, _meta: { ...body._meta, loginomWindowRestarted: true } }
           const manualEdits =
             pendingEdits && Schema.is(DockReply)(body) && loginomResultState(body) !== "failed" &&
