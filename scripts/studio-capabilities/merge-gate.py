@@ -124,6 +124,22 @@ def external_write_scenario_for_path(path):
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 NODE_MODEL_ID = "openai/gpt-6.1-terra/high"
+NON_COLD_EXECUTION_ERROR = ("— (expected execution error)", "— (expected execution error)")
+NON_COLD_REFUSAL = ("— (expected refusal)", "— (expected refusal)")
+NON_COLD_LGD_CORRUPT = ("— (negative case)", "— (checksum refusal)")
+NON_COLD_NEGATIVE_SCENARIOS = {
+    "acf-empty": NON_COLD_EXECUTION_ERROR,
+    "acf-null": NON_COLD_EXECUTION_ERROR,
+    "excel-export-xls": NON_COLD_REFUSAL,
+    "lgd-corrupt": NON_COLD_LGD_CORRUPT,
+    "linreg-short": NON_COLD_EXECUTION_ERROR,
+    "throw1": NON_COLD_EXECUTION_ERROR,
+    "tree-parent-cycle": NON_COLD_EXECUTION_ERROR,
+    "tree-parent-orphan": NON_COLD_EXECUTION_ERROR,
+    "ungroup-seasonal-empty-support": NON_COLD_REFUSAL,
+    "ungroup-seasonal-empty-totals": NON_COLD_REFUSAL,
+    "variables-union-type-refusal": NON_COLD_REFUSAL,
+}
 QA_KEYS = ("CLI_BUILD", "QA_CONTOUR_A", "QA_CONTOUR_B", "LGP_UNCHANGED")
 TYPECHECK_JOBS = ("typecheck", "generated-fork")
 PR_CHECKS = {
@@ -726,7 +742,19 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
                     raise RuntimeError(f"NODE_QA_FAILED: PASS row cannot carry failure_class in {expected_role} run")
                 if row.get("save") != "PASS":
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run requires save=PASS")
-                if row.get("cold") != "PASS" or row.get("cleanup") != "both PASS":
+                expected_non_cold = None if scenario_is_external else NON_COLD_NEGATIVE_SCENARIOS.get(scenario)
+                if expected_non_cold is not None:
+                    expected_cold, expected_csv = expected_non_cold
+                    if (
+                        row.get("cold") != expected_cold
+                        or row.get("csv") != expected_csv
+                        or row.get("cleanup") != "main PASS"
+                    ):
+                        raise RuntimeError(
+                            f"NODE_QA_REQUIRED: {expected_role} non-cold negative PASS run for {scenario} "
+                            f"requires cold={expected_cold!r}, csv={expected_csv!r}, and cleanup='main PASS'"
+                        )
+                elif row.get("cold") != "PASS" or row.get("cleanup") != "both PASS":
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run requires cold PASS and both PASS cleanup")
                 if scenario_is_external:
                     cold_exports = row.get("cold_exports_executed")

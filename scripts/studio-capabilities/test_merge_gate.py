@@ -1694,6 +1694,256 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(select([studio_path])[2], ["s1"])
         self.assertFalse(gate.is_external_write_path(CLIENT_LIB + "warehouse/archive-export.mjs"))
 
+    def test_node_evidence_accepts_verified_non_cold_negative_scenarios(self):
+        import_files = [CLIENT_LIB + "imports-warehouse-node.mjs"]
+        for scenario_name, (expected_cold, expected_csv) in sorted(gate.NON_COLD_NEGATIVE_SCENARIOS.items()):
+            with self.subTest(scenario=scenario_name):
+                row = {
+                    "scenario": scenario_name,
+                    "status": "PASS",
+                    "model": gate.NODE_MODEL_ID,
+                    "save": "PASS",
+                    "cold": expected_cold,
+                    "csv": expected_csv,
+                    "cleanup": "main PASS",
+                }
+                ev = self.write_node_evidence(
+                    SHA,
+                    scenario=scenario_name,
+                    worker_runs=[dict(row) for _ in range(3)],
+                    reviewer_runs=[dict(row) for _ in range(3)],
+                )
+                command, calls = self.services(new_files=import_files, explicit_cases=[scenario_name])
+                code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+                self.assertEqual(code, 0, f"{scenario_name}: {message}")
+                self.assertTrue(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        with self.subTest(case="mixed_executor_bundle_with_s1_linreg_short_throw1"):
+            qa_ev = self.write_qa_evidence(SHA)
+            attempt_rows = [
+                {
+                    "scenario": "s1",
+                    "status": "PASS",
+                    "model": gate.NODE_MODEL_ID,
+                    "save": "PASS",
+                    "cold": "PASS",
+                    "cleanup": "both PASS",
+                },
+                {
+                    "scenario": "linreg-short",
+                    "status": "PASS",
+                    "model": gate.NODE_MODEL_ID,
+                    "save": "PASS",
+                    "cold": "— (expected execution error)",
+                    "csv": "— (expected execution error)",
+                    "cleanup": "main PASS",
+                },
+                {
+                    "scenario": "throw1",
+                    "status": "PASS",
+                    "model": gate.NODE_MODEL_ID,
+                    "save": "PASS",
+                    "cold": "— (expected execution error)",
+                    "csv": "— (expected execution error)",
+                    "cleanup": "main PASS",
+                },
+            ]
+            ev = self.write_node_evidence(
+                SHA,
+                worker_multi=[[dict(row) for row in attempt_rows] for _ in range(3)],
+                reviewer_multi=[[dict(row) for row in attempt_rows] for _ in range(3)],
+                evidence_overrides={"required_scenarios": ["s1", "linreg-short", "throw1"]},
+            )
+            command, calls = self.services(
+                new_files=[CLIENT_LIB + "executor.mjs"],
+                explicit_cases=["s1", "linreg-short", "throw1"],
+            )
+            code, message = self.check_pr(
+                command,
+                "--qa-evidence-file", str(qa_ev),
+                "--node-evidence-file", str(ev),
+                "--merge",
+            )
+            self.assertEqual(code, 0, message)
+            self.assertTrue(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+    def test_node_evidence_rejects_invalid_or_spoofed_non_cold_negative_runs(self):
+        import_files = [CLIENT_LIB + "imports-warehouse-node.mjs"]
+
+        def neg_row(scenario, **extra):
+            row = {
+                "scenario": scenario,
+                "status": "PASS",
+                "model": gate.NODE_MODEL_ID,
+                "save": "PASS",
+                "cold": "— (expected execution error)",
+                "csv": "— (expected execution error)",
+                "cleanup": "main PASS",
+            }
+            row.update(extra)
+            return row
+
+        def assert_rejected(label, row, *, files=import_files, explicit_cases=None,
+                            external_write=False, evidence_overrides=None):
+            scenario = row["scenario"]
+            cases = [scenario] if explicit_cases is None else explicit_cases
+            overrides = dict(evidence_overrides or {})
+            overrides.setdefault("required_scenarios", [scenario])
+            with self.subTest(case=label):
+                ev = self.write_node_evidence(
+                    SHA,
+                    scenario=scenario,
+                    external_write=external_write,
+                    worker_runs=[dict(row) for _ in range(3)],
+                    reviewer_runs=[dict(row) for _ in range(3)],
+                    evidence_overrides=overrides,
+                )
+                command, calls = self.services(new_files=files, explicit_cases=cases)
+                code, message = self.check_pr(command, "--node-evidence-file", str(ev), "--merge")
+                self.assertEqual(code, 1, f"{label}: {message}")
+                self.assertIn("NODE_QA_REQUIRED", message, f"{label}: {message}")
+                self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
+
+        for scenario in ("s1", "s3", "s5", "n18", "n19", "n20", "unknown-negative-case", "Linreg-Short"):
+            assert_rejected(f"non_negative_{scenario}", neg_row(scenario))
+
+        for label, cold, csv in (
+            ("s1_refusal_markers", "— (expected refusal)", "— (expected refusal)"),
+            ("s1_lgd_corrupt_markers", "— (negative case)", "— (checksum refusal)"),
+            ("s1_rejection_markers", "— (expected rejection)", "— (expected rejection)"),
+        ):
+            assert_rejected(label, neg_row("s1", cold=cold, csv=csv))
+
+        for bad_cold in (
+            "PASS", "— (expected refusal)", "— (negative case)",
+            "— (expected rejection)", "—", "", None,
+        ):
+            assert_rejected(f"linreg_short_bad_cold_{bad_cold!r}", neg_row("linreg-short", cold=bad_cold))
+
+        for bad_csv in (
+            "PASS", "— (expected refusal)", "— (checksum refusal)",
+            "— (expected rejection)", "—", "", None,
+        ):
+            assert_rejected(f"linreg_short_bad_csv_{bad_csv!r}", neg_row("linreg-short", csv=bad_csv))
+
+        missing_csv = neg_row("linreg-short")
+        del missing_csv["csv"]
+        assert_rejected("linreg_short_missing_csv", missing_csv)
+
+        for bad_save in ("—", "0", "FAIL", None):
+            assert_rejected(f"linreg_short_bad_save_{bad_save!r}", neg_row("linreg-short", save=bad_save))
+
+        for bad_cleanup in ("both PASS", "main PASS (reopened binding)", "—", "FAIL", "", None):
+            assert_rejected(f"linreg_short_bad_cleanup_{bad_cleanup!r}", neg_row("linreg-short", cleanup=bad_cleanup))
+
+        assert_rejected(
+            "linreg_short_spoofed_cold_pass",
+            neg_row("linreg-short", cold="PASS", csv="PASS", cleanup="both PASS"),
+        )
+        assert_rejected(
+            "lgd_corrupt_swapped_markers",
+            neg_row("lgd-corrupt", cold="— (checksum refusal)", csv="— (negative case)"),
+        )
+        assert_rejected(
+            "lgd_corrupt_wrong_category",
+            neg_row("lgd-corrupt", cold="— (expected execution error)", csv="— (expected execution error)"),
+        )
+        assert_rejected(
+            "excel_export_xls_wrong_category",
+            neg_row("excel-export-xls", cold="— (expected execution error)", csv="— (expected execution error)"),
+        )
+        assert_rejected(
+            "exports_warehouse_never_skips_cold",
+            neg_row(
+                "exports-warehouse",
+                external_write_audit="PASS",
+                cold_exports_executed=0,
+                external_audit_source="automated",
+            ),
+            files=[WAREHOUSE_EXPORT],
+            explicit_cases=["exports-warehouse"],
+            external_write=True,
+        )
+        assert_rejected(
+            "forced_external_linreg_short_never_skips_cold",
+            neg_row(
+                "linreg-short",
+                external_write_audit="PASS",
+                cold_exports_executed=0,
+                external_audit_source="automated",
+            ),
+            external_write=True,
+            evidence_overrides={"external_write_scenarios": ["linreg-short"]},
+        )
+
+    def test_non_cold_negative_scenarios_match_run_check_and_required_checks(self):
+        run_check_path = gate.ROOT / "scripts/node-acceptance/run-check.py"
+        run_check = run_path(str(run_check_path))
+        required_checks = run_path(str(gate.ROOT / "scripts/node-acceptance/required-checks.py"))
+        self.assertTrue(gate.NON_COLD_NEGATIVE_SCENARIOS)
+        self.assertTrue(set(gate.NON_COLD_NEGATIVE_SCENARIOS).isdisjoint(gate.EXTERNAL_WRITE_SCENARIOS))
+
+        run_check_source = run_check_path.read_text(encoding="utf-8")
+        for snippet in (
+            "csv='— (expected refusal)', cold='— (expected refusal)'",
+            "csv='— (checksum refusal)', cold='— (negative case)'",
+            "csv='— (expected execution error)', cold='— (expected execution error)'",
+        ):
+            self.assertIn(snippet, run_check_source)
+
+        for name, expected_pair in sorted(gate.NON_COLD_NEGATIVE_SCENARIOS.items()):
+            with self.subTest(forward=name):
+                spec = run_check["scenario"](name)
+                self.assertFalse(spec.get("upload_only"))
+                self.assertFalse(spec.get("reopened_cleanup"))
+                expected = run_check["expected_for"](spec, "/test/package.lgp")
+                if expected.get("refusal"):
+                    actual_pair = ("— (expected refusal)", "— (expected refusal)")
+                elif spec.get("lgd") == "corrupt":
+                    actual_pair = ("— (negative case)", "— (checksum refusal)")
+                elif expected.get("execution_error"):
+                    actual_pair = ("— (expected execution error)", "— (expected execution error)")
+                elif expected.get("rejection"):
+                    actual_pair = ("— (expected rejection)", "— (expected rejection)")
+                else:
+                    actual_pair = None
+                self.assertEqual(actual_pair, expected_pair, name)
+
+        executor_cases = set(required_checks["select_with_explicit"]([CLIENT_LIB + "executor.mjs"])[2])
+        self.assertTrue({"linreg-short", "throw1"} <= executor_cases)
+        self.assertTrue({"linreg-short", "throw1"} <= set(gate.NON_COLD_NEGATIVE_SCENARIOS))
+
+        rule_scenarios = sorted({
+            name for _, _, scenarios in required_checks["RULES"] for name in scenarios
+        })
+        for name in rule_scenarios:
+            with self.subTest(reverse=name):
+                spec = run_check["scenario"](name)
+                derived = None
+                if spec.get("lgd") == "corrupt":
+                    derived = ("— (negative case)", "— (checksum refusal)")
+                elif spec.get("excel_xls_refusal"):
+                    derived = ("— (expected refusal)", "— (expected refusal)")
+                elif spec.get("autocorrelation_edge") in ("empty", "null"):
+                    derived = ("— (expected execution error)", "— (expected execution error)")
+                else:
+                    candidate = (
+                        spec["source"] / spec["expected_name"]
+                        if spec.get("expected_name")
+                        else spec["source"] / "expected.json"
+                    )
+                    if candidate.is_file():
+                        data = json.loads(candidate.read_text(encoding="utf-8"))
+                        if isinstance(data, dict):
+                            if data.get("refusal"):
+                                derived = ("— (expected refusal)", "— (expected refusal)")
+                            elif data.get("execution_error"):
+                                derived = ("— (expected execution error)", "— (expected execution error)")
+                            elif data.get("rejection"):
+                                derived = ("— (expected rejection)", "— (expected rejection)")
+                if derived is not None:
+                    self.assertEqual(gate.NON_COLD_NEGATIVE_SCENARIOS.get(name), derived, name)
+
     def test_external_write_paths_without_contract_fail_closed(self):
         qa_ev = self.write_qa_evidence(SHA)
         warehouse_ev = self.write_node_evidence(external_write=True, scenario="exports-warehouse")
