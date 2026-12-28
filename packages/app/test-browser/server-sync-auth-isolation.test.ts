@@ -13,8 +13,14 @@ import { ServerConnection } from "@/context/server"
 import type { ServerSDK } from "@/context/server-sdk"
 import { createServerSyncContext } from "@/context/server-sync"
 import { createHomeSessionQueries } from "@/pages/home/home-session-queries"
+import { createTabInfoStore } from "@/context/tab-info"
+import { tabKey, type SessionTab, type TabInfo } from "@/context/tabs"
+import { createSessionTabLoader } from "@/components/titlebar-tab-strip"
+import { serverCredentialFingerprint } from "@/utils/server-health"
 import { createServerQuery } from "@/utils/server-query"
 import { ServerScope } from "@/utils/server-scope"
+import { createStore } from "solid-js/store"
+import type { Session } from "@opencode-ai/sdk/v2/client"
 
 function makeMemoryStorage() {
   const map = new Map<string, string>()
@@ -928,5 +934,348 @@ describe("server sync auth isolation", () => {
 
     disposeOwner()
     expect(disposed.sort()).toEqual(["https://one.example.test", "https://two.example.test"])
+  })
+
+  test("keeps authenticated tab info in memory, clears on credential change, and purges stale persisted entries", () => {
+    const authServer = ServerConnection.Key.make("https://auth-tab-info.example.test")
+    const openServer = ServerConnection.Key.make("https://open-tab-info.example.test")
+    const authTab: SessionTab = { type: "session", server: authServer, sessionId: "ses_secret" }
+    const authKey = tabKey(authTab)
+    const openTab: SessionTab = { type: "session", server: openServer, sessionId: "ses_open" }
+    const openKey = tabKey(openTab)
+
+    const [persistedInfo, setPersistedInfo] = createStore<Record<string, TabInfo>>({
+      [authKey]: { title: "Stale Persisted A", directory: "/stale-a" },
+      [openKey]: { title: "Open Persisted", directory: "/open" },
+    })
+    const [ready, setReady] = createSignal(false)
+    const [servers, setServers] = createSignal<ServerConnection.Any[]>([
+      {
+        type: "http",
+        http: { url: authServer, username: "user-a", password: "synthetic-password-A" },
+      },
+      {
+        type: "http",
+        http: { url: openServer },
+      },
+    ])
+    const authChanges: ServerConnection.Key[] = []
+
+    const { dispose, store } = createRoot((d) => ({
+      dispose: d,
+      store: createTabInfoStore({
+        servers,
+        persistedInfo: [persistedInfo, setPersistedInfo, ready],
+        keyForTab: tabKey,
+        onServerAuthChanged: (key) => authChanges.push(key),
+      }),
+    }))
+
+    try {
+      expect(store.info[authKey]).toBeUndefined()
+      expect(store.info[openKey]).toEqual({ title: "Open Persisted", directory: "/open" })
+
+      setReady(true)
+      expect(persistedInfo[authKey]).toBeUndefined()
+      expect(persistedInfo[openKey]).toEqual({ title: "Open Persisted", directory: "/open" })
+
+      store.remember(authTab, { title: "Secret A", directory: "/secret-a" })
+      expect(store.info[authKey]).toEqual({ title: "Secret A", directory: "/secret-a" })
+      expect(persistedInfo[authKey]).toBeUndefined()
+
+      setServers([
+        {
+          type: "http",
+          http: { url: authServer, username: "user-b", password: "synthetic-password-B" },
+        },
+        {
+          type: "http",
+          http: { url: openServer },
+        },
+      ])
+      expect(store.info[authKey]).toBeUndefined()
+      expect(authChanges).toEqual([authServer])
+      expect(store.info[openKey]).toEqual({ title: "Open Persisted", directory: "/open" })
+
+      setServers([
+        {
+          type: "http",
+          http: { url: authServer, username: "user-b", password: "synthetic-password-B" },
+        },
+        {
+          type: "http",
+          http: { url: openServer, username: "open-user", password: "synthetic-password-C" },
+        },
+      ])
+      expect(store.info[openKey]).toBeUndefined()
+      expect(persistedInfo[openKey]).toBeUndefined()
+      expect(authChanges).toEqual([authServer, openServer])
+
+      store.remember(authTab, { title: "Secret B", directory: "/secret-b" })
+      expect(store.info[authKey]).toEqual({ title: "Secret B", directory: "/secret-b" })
+    } finally {
+      dispose()
+    }
+    expect(store.info[authKey]).toBeUndefined()
+  })
+
+  test("isolates tab titles and drops stale resolved sessions when credentials change A -> B", async () => {
+    const serverKey = ServerConnection.Key.make("https://tabs.example.test")
+    const tab: SessionTab = { type: "session", server: serverKey, sessionId: "ses_1" }
+    const key = tabKey(tab)
+    const connA: ServerConnection.Http = {
+      type: "http",
+      http: { url: "https://tabs.example.test", username: "user-a", password: "synthetic-password-A" },
+    }
+    const connB: ServerConnection.Http = {
+      type: "http",
+      http: { url: "https://tabs.example.test", username: "user-b", password: "synthetic-password-B" },
+    }
+    const sessionA = { id: "ses_1", title: "Secret Session A", directory: "/secret-a" } as Session
+
+    const makeCtx = (label: "a" | "b") => ({
+      sync: {
+        session: {
+          peek: () => (label === "a" ? sessionA : undefined),
+          resolve: async () => {
+            if (label === "a") return sessionA
+            throw new Error("403 Forbidden")
+          },
+        },
+      },
+    })
+    const ctxA = makeCtx("a")
+    const ctxB = makeCtx("b")
+
+    const [servers, setServers] = createSignal<ServerConnection.Any[]>([connA])
+    const [activeCtx, setActiveCtx] = createSignal<ReturnType<typeof makeCtx> | undefined>(ctxA)
+    const [persistedInfo, setPersistedInfo] = createStore<Record<string, TabInfo>>({})
+    const [ready] = createSignal(true)
+
+    let dispose = () => {}
+    try {
+      let tabInfo!: ReturnType<typeof createTabInfoStore>
+      let loader!: ReturnType<typeof createSessionTabLoader>
+
+      createRoot((d) => {
+        dispose = d
+        tabInfo = createTabInfoStore({
+          servers,
+          persistedInfo: [persistedInfo, setPersistedInfo, ready],
+        })
+        loader = createSessionTabLoader({
+          serverCtx: activeCtx as unknown as Parameters<typeof createSessionTabLoader>[0]["serverCtx"],
+          sessionId: () => tab.sessionId,
+        })
+      })
+
+      await waitFor(() => loader.session()?.title === "Secret Session A")
+      tabInfo.remember(tab, sessionA)
+      expect(tabInfo.info[key]?.title).toBe("Secret Session A")
+      expect(persistedInfo[key]).toBeUndefined()
+
+      // Switch A -> B where B receives 403 Forbidden on session.resolve.
+      setServers([connB])
+      setActiveCtx(ctxB)
+
+      expect(tabInfo.info[key]).toBeUndefined()
+      expect(loader.session()).toBeUndefined()
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(loader.session()).toBeUndefined()
+      expect(loader.missingSession()).toBe(true)
+      expect(tabInfo.info[key]).toBeUndefined()
+    } finally {
+      dispose()
+    }
+  })
+
+  test("isolates authenticated vcs cache in memory and ignores late vcs.get() after dispose", async () => {
+    const key = ServerConnection.Key.make("https://vcs.example.test")
+    const scope = ServerScope.fromServerKey(key)
+    const connA: ServerConnection.Http = {
+      type: "http",
+      http: { url: key, username: "user-a", password: "synthetic-password-A" },
+    }
+    const connB: ServerConnection.Http = {
+      type: "http",
+      http: { url: key, username: "user-b", password: "synthetic-password-B" },
+    }
+    const map = new Map<string, string>()
+    const storage: SyncStorage = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => void map.set(k, v),
+      removeItem: (k) => void map.delete(k),
+      clear: () => map.clear(),
+      key: (i) => Array.from(map.keys())[i] ?? null,
+      get length() {
+        return map.size
+      },
+    }
+    const platform: Platform = {
+      platform: "desktop",
+      openDirectoryPickerDialog: async () => null,
+      openExternal: () => undefined,
+      restart: async () => undefined,
+      notify: async () => undefined,
+      storage: () => storage,
+    }
+    const translate = ((input: string) => input) as Parameters<typeof createServerSyncContext>[2] extends {
+      translate?: infer T
+    }
+      ? NonNullable<T>
+      : never
+
+    let resolveLateVcs!: (value: { data: { branch: string; default_branch: string } }) => void
+    const sdkA = makeFakeServerSdk("a", scope, connA)
+    const rawSdkA = sdkA.serverSDK as unknown as {
+      client: { vcs: { get: () => Promise<{ data: { branch: string; default_branch: string } }> } }
+    }
+    rawSdkA.client.vcs.get = () =>
+      new Promise((resolve) => {
+        resolveLateVcs = resolve
+      })
+
+    const sdkB = makeFakeServerSdk("b", scope, connB)
+    const rawSdkB = sdkB.serverSDK as unknown as {
+      client: { vcs: { get: () => Promise<{ data: { branch: string; default_branch: string } }> } }
+    }
+    rawSdkB.client.vcs.get = async () => ({ data: { branch: "branch-b", default_branch: "main" } })
+
+    expect(serverCredentialFingerprint(connA.http)).not.toBe("")
+
+    let childA!: ReturnType<ReturnType<typeof createServerSyncContext>["child"]>[0]
+    let disposeA = () => {}
+    createRoot((d) => {
+      disposeA = d
+      const qc = createServerQueryClient()
+      const syncA = createServerSyncContext(sdkA.serverSDK, qc, { platform, translate })
+      childA = syncA.child("/repo", { bootstrap: true })[0]
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    disposeA()
+
+    // Late vcs.get() from A resolves after disposeA().
+    resolveLateVcs({ data: { branch: "secret-branch-a", default_branch: "main" } })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+
+    expect(childA.vcs?.branch).toBeUndefined()
+    expect(Array.from(map.entries()).filter(([k]) => k.includes("vcs"))).toEqual([])
+    expect(Array.from(map.values()).join("\n")).not.toContain("secret-branch-a")
+
+    let childB!: ReturnType<ReturnType<typeof createServerSyncContext>["child"]>[0]
+    let disposeB = () => {}
+    createRoot((d) => {
+      disposeB = d
+      const qc = createServerQueryClient()
+      const syncB = createServerSyncContext(sdkB.serverSDK, qc, { platform, translate })
+      childB = syncB.child("/repo", { bootstrap: true })[0]
+    })
+    try {
+      expect(childB.vcs?.branch).toBeUndefined()
+      await waitFor(() => childB.vcs?.branch === "branch-b")
+      expect(Array.from(map.values()).join("\n")).not.toContain("branch-b")
+    } finally {
+      disposeB()
+    }
+  })
+
+  test("guards waitForPaint bootstrap, post-dispose loadSessions, and late 401 rejections without toasts", async () => {
+    const key = ServerConnection.Key.make("https://post-dispose.example.test")
+    const scope = ServerScope.fromServerKey(key)
+    const connA: ServerConnection.Http = {
+      type: "http",
+      http: { url: key, username: "user-a", password: "synthetic-password-A" },
+    }
+    const storage = makeMemoryStorage()
+    const platform: Platform = {
+      platform: "desktop",
+      openDirectoryPickerDialog: async () => null,
+      openExternal: () => undefined,
+      restart: async () => undefined,
+      notify: async () => undefined,
+      storage: () => storage,
+    }
+    const translate = ((input: string) => input) as Parameters<typeof createServerSyncContext>[2] extends {
+      translate?: infer T
+    }
+      ? NonNullable<T>
+      : never
+
+    let listCallsAfterDispose = 0
+    let disposed = false
+    const sdkA = makeFakeServerSdk("a", scope, connA)
+    const rawSdkA = sdkA.serverSDK as unknown as {
+      client: { session: { list: () => Promise<{ data: [] }> } }
+    }
+    rawSdkA.client.session.list = async () => {
+      if (disposed) listCallsAfterDispose += 1
+      return { data: [] }
+    }
+
+    const unhandled: unknown[] = []
+    const onUnhandled = (event: PromiseRejectionEvent) => unhandled.push(event.reason)
+    const onNodeUnhandled = (reason: unknown) => unhandled.push(reason)
+    const errors: unknown[][] = []
+    const originalConsoleError = console.error
+    console.error = (...args: unknown[]) => errors.push(args)
+    window.addEventListener("unhandledrejection", onUnhandled)
+    process.on("unhandledRejection", onNodeUnhandled)
+
+    try {
+      let syncA!: ReturnType<typeof createServerSyncContext>
+      let disposeA = () => {}
+      createRoot((d) => {
+        disposeA = d
+        const qc = createServerQueryClient()
+        syncA = createServerSyncContext(sdkA.serverSDK, qc, { platform, translate })
+        syncA.child("/repo", { bootstrap: true })
+      })
+
+      // Dispose immediately before waitForPaint() fires.
+      disposed = true
+      disposeA()
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(listCallsAfterDispose).toBe(0)
+
+      // Calling loadSessions after dispose must be a no-op.
+      await syncA.project.loadSessions("/repo")
+      expect(listCallsAfterDispose).toBe(0)
+
+      // Late non-CancelledError rejection from an in-flight loadSessions must not toast or log after dispose.
+      let rejectSessions!: (reason: Error) => void
+      const sdkLate = makeFakeServerSdk("a", scope, connA)
+      const rawSdkLate = sdkLate.serverSDK as unknown as {
+        client: { session: { list: () => Promise<{ data: [] }> } }
+      }
+      rawSdkLate.client.session.list = () =>
+        new Promise((_resolve, reject) => {
+          rejectSessions = reject
+        })
+
+      let syncLate!: ReturnType<typeof createServerSyncContext>
+      let disposeLate = () => {}
+      createRoot((d) => {
+        disposeLate = d
+        const qc = createServerQueryClient()
+        syncLate = createServerSyncContext(sdkLate.serverSDK, qc, { platform, translate })
+        void syncLate.project.loadSessions("/repo")
+      })
+
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      disposeLate()
+      rejectSessions(new Error("401 Unauthorized"))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+
+      expect(unhandled).toEqual([])
+      expect(errors.filter((args) => args.some((arg) => String(arg).includes("Failed to load sessions")))).toEqual([])
+      expect(document.body.textContent ?? "").not.toContain("toast.session.listFailed.title")
+      expect(document.body.textContent ?? "").not.toContain("toast.project.reloadFailed.title")
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandled)
+      process.off("unhandledRejection", onNodeUnhandled)
+      console.error = originalConsoleError
+    }
   })
 })

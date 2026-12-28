@@ -23,6 +23,7 @@ import type { ServerScope } from "@/utils/server-scope"
 export function createChildStoreManager(input: {
   owner: Owner
   scope: ServerScope
+  authKey?: string
   persist: typeof persisted
   isBooting: (directory: string) => boolean
   isLoadingSessions: (directory: string) => boolean
@@ -166,12 +167,17 @@ export function createChildStoreManager(input: {
     const key = directoryKey(directory)
     if (!key) console.error("No directory provided")
     if (!children[key]) {
-      const vcs = runWithOwner(input.owner, () =>
-        input.persist(
-          Persist.serverWorkspace(input.scope, directory, "vcs", ["vcs.v1"]),
-          createStore({ value: undefined as VcsInfo | undefined }),
-        ),
-      )
+      const vcs = input.authKey
+        ? runWithOwner(input.owner, () => {
+            const [store, setStore] = createStore({ value: undefined as VcsInfo | undefined })
+            return [store, setStore, null, Object.assign(() => true, { promise: undefined })] as const
+          })
+        : runWithOwner(input.owner, () =>
+            input.persist(
+              Persist.serverWorkspace(input.scope, directory, "vcs", ["vcs.v1"]),
+              createStore({ value: undefined as VcsInfo | undefined }),
+            ),
+          )
       if (!vcs) throw new Error(input.translate("error.childStore.persistedCacheCreateFailed"))
       const vcsStore = vcs[0]
       vcsCache.set(key, { store: vcsStore, setStore: vcs[1], ready: vcs[3] })

@@ -53,6 +53,7 @@ import { useGlobal } from "./global"
 import type { Platform } from "./platform"
 import { ServerConnection, useServer } from "./server"
 import { retry } from "@opencode-ai/core/util/retry"
+import { serverCredentialFingerprint } from "@/utils/server-health"
 import type { ServerScope } from "@/utils/server-scope"
 import { createHomeSessionIndexCache } from "./global-sync/home-session-index"
 import { persisted } from "@/utils/persist"
@@ -386,32 +387,41 @@ export function createServerSyncContextInner(
   const queue = createRefreshQueue({
     paused,
     key: directoryKey,
-    bootstrap: () =>
-      queryClient
+    bootstrap: () => {
+      if (disposed) return Promise.resolve()
+      return queryClient
         .fetchQuery({ queryKey: [serverSDK.scope, "bootstrap"] })
         .then(() => undefined)
         .catch((err) => {
-          if (isCancelledError(err)) return undefined
+          if (disposed || isCancelledError(err)) return undefined
           throw err
-        }),
+        })
+    },
     bootstrapInstance,
   })
 
   const children = createChildStoreManager({
     owner,
     scope: serverSDK.scope,
+    authKey: serverCredentialFingerprint(serverSDK.server.http),
     persist,
     queryClient,
     isBooting: (directory) => booting.has(directory),
     isLoadingSessions: (directory) => sessionLoads.has(directory),
     onBootstrap: (directory) => {
+      if (disposed) return
       void bootstrapInstance(directory)
     },
     onMcp: (directory, setStore) => {
+      if (disposed) return
+      const key = directoryKey(directory)
       void loadCommands(directory, serverSDK.api.command, sdkFor(directory), serverSDK.protocol)
-        .then((commands) => setStore("command", commands))
+        .then((commands) => {
+          if (disposed || children.children[key]?.[1] !== setStore) return
+          setStore("command", commands)
+        })
         .catch((err) => {
-          if (isCancelledError(err)) return
+          if (disposed || isCancelledError(err)) return
           showToast({
             variant: "error",
             title: translate("toast.project.reloadFailed.title", { project: getFilename(directory) }),
@@ -434,6 +444,7 @@ export function createServerSyncContextInner(
   })
 
   async function loadSessions(directory: string, options?: { limit?: number }) {
+    if (disposed) return
     const key = directoryKey(directory)
     const pending = sessionLoads.get(key)
     if (pending) {
@@ -443,7 +454,8 @@ export function createServerSyncContextInner(
     }
 
     children.pin(key)
-    const [store, setStore] = children.child(directory, { bootstrap: false })
+    const child = children.child(directory, { bootstrap: false })
+    const [store, setStore] = child
     const meta = sessionMeta.get(key)
     const retainedLimit = Math.max(store.limit, options?.limit ?? 0, meta?.limit ?? 0)
     if (meta && meta.limit >= retainedLimit) {
@@ -462,14 +474,17 @@ export function createServerSyncContextInner(
     const promise = queryClient
       .fetchQuery({
         ...queryOptionsApi.sessions(key),
-        queryFn: () =>
-          serverSDK.protocol
-            .then((protocol) =>
-              protocol === "v1"
+        queryFn: () => {
+          if (disposed || children.children[key] !== child) return Promise.resolve(null)
+          return serverSDK.protocol
+            .then((protocol) => {
+              if (disposed || children.children[key] !== child) return undefined
+              return protocol === "v1"
                 ? loadRootSessionsV1({ client: sdkFor(directory), directory, limit })
-                : loadRootSessions({ api: serverSDK.api.session, directory, limit }),
-            )
+                : loadRootSessions({ api: serverSDK.api.session, directory, limit })
+            })
             .then((x) => {
+              if (!x || disposed || children.children[key] !== child) return
               const nonArchived = (x.data ?? [])
                 .filter((s) => !!s?.id)
                 .filter((s) => !s.time?.archived)
@@ -495,7 +510,7 @@ export function createServerSyncContextInner(
               sessionMeta.set(key, { limit })
             })
             .catch((err) => {
-              if (isCancelledError(err)) return
+              if (disposed || isCancelledError(err)) return
               console.error("Failed to load sessions", err)
               const project = getFilename(directory)
               showToast({
@@ -504,11 +519,12 @@ export function createServerSyncContextInner(
                 description: formatServerError(err, translate),
               })
             })
-            .then(() => null),
+            .then(() => null)
+        },
       })
       .then(() => {})
       .catch((err) => {
-        if (isCancelledError(err)) return
+        if (disposed || isCancelledError(err)) return
         throw err
       })
 
@@ -516,13 +532,14 @@ export function createServerSyncContextInner(
     void promise
       .finally(() => {
         sessionLoads.delete(key)
-        children.unpin(key)
+        if (!disposed) children.unpin(key)
       })
       .catch(() => {})
     return promise
   }
 
   async function bootstrapInstance(directory: string) {
+    if (disposed) return
     const key = directoryKey(directory)
     if (!key) return
     const pending = booting.get(key)
@@ -556,10 +573,11 @@ export function createServerSyncContextInner(
           queryClient,
           session,
           protocol: serverSDK.protocol,
+          isDisposed: () => disposed || children.children[key] !== child,
         })
       })
       .catch((err) => {
-        if (isCancelledError(err)) return
+        if (disposed || isCancelledError(err)) return
         throw err
       })
 
@@ -567,7 +585,7 @@ export function createServerSyncContextInner(
     void promise
       .finally(() => {
         booting.delete(key)
-        children.unpin(key)
+        if (!disposed) children.unpin(key)
       })
       .catch(() => {})
     return promise
@@ -591,6 +609,7 @@ export function createServerSyncContextInner(
   }
 
   const unsub = serverSDK.event.listen((e) => {
+    if (disposed) return
     const directory = e.name
     const key = directoryKey(directory)
     const event = e.details
@@ -702,12 +721,14 @@ export function createServerSyncContextInner(
         eventFrame = undefined
         eventTimer = setTimeout(() => {
           eventTimer = undefined
+          if (disposed) return
           void serverSDK.event.start()
         }, 0)
       })
     } else {
       eventTimer = setTimeout(() => {
         eventTimer = undefined
+        if (disposed) return
         void serverSDK.event.start()
       }, 0)
     }

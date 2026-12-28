@@ -318,4 +318,55 @@ describe("createChildStoreManager", () => {
       dispose()
     }
   })
+
+  test("does not persist vcs when authKey is set, while keeping vcs persistence unauthenticated", () => {
+    const authTargets: string[] = []
+    const unauthTargets: string[] = []
+    const recordingPersist = (targets: string[]): typeof persist => {
+      return (target, store) => {
+        if (typeof target !== "string") targets.push(target.key)
+        return persist(target, store)
+      }
+    }
+
+    const dispose = createOwner((owner) => {
+      const authManager = createChildStoreManager({
+        owner,
+        scope: ServerScope.local,
+        authKey: "fp-a",
+        persist: recordingPersist(authTargets),
+        isBooting: () => false,
+        isLoadingSessions: () => false,
+        onBootstrap() {},
+        onMcp() {},
+        onDispose() {},
+        translate: (key) => key,
+        queryOptions: queryOptionsApi,
+        global: { provider },
+      })
+      authManager.child("/repo", { bootstrap: false })
+
+      const unauthManager = createChildStoreManager({
+        owner,
+        scope: ServerScope.local,
+        persist: recordingPersist(unauthTargets),
+        isBooting: () => false,
+        isLoadingSessions: () => false,
+        onBootstrap() {},
+        onMcp() {},
+        onDispose() {},
+        translate: (key) => key,
+        queryOptions: queryOptionsApi,
+        global: { provider },
+      })
+      unauthManager.child("/repo", { bootstrap: false })
+    })
+
+    try {
+      expect(authTargets.some((key) => key.includes("vcs"))).toBe(false)
+      expect(unauthTargets.some((key) => key.includes("vcs"))).toBe(true)
+    } finally {
+      dispose()
+    }
+  })
 })

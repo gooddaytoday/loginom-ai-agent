@@ -70,6 +70,31 @@ function SessionTabSlot(props: {
   )
 }
 
+export function createSessionTabLoader(input: {
+  serverCtx: () => Pick<ServerCtx, "sync"> | undefined
+  sessionId: () => string
+}) {
+  const cachedSession = createMemo(() => input.serverCtx()?.sync.session.peek(input.sessionId()))
+  const [loadedSession] = createResource(
+    () => {
+      const ctx = input.serverCtx()
+      return ctx ? { id: input.sessionId(), ctx } : null
+    },
+    async ({ id, ctx }) => ({
+      ctx,
+      session: await ctx.sync.session.resolve(id).catch(() => undefined),
+    }),
+  )
+  const resolvedSession = createMemo(() => {
+    const current = loadedSession()
+    if (!current || current.ctx !== input.serverCtx()) return undefined
+    return current.session
+  })
+  const session = createMemo(() => cachedSession() ?? resolvedSession())
+  const missingSession = createMemo(() => !!input.serverCtx() && !loadedSession.loading && !session())
+  return { session, missingSession }
+}
+
 function SessionTabEntry(props: {
   tab: SessionTab
   id: string
@@ -84,19 +109,13 @@ function SessionTabEntry(props: {
   const tabs = useTabs()
   const language = useLanguage()
   const sdk = createMemo(() => props.serverCtx()?.sdk ?? null)
-  const cachedSession = createMemo(() => props.serverCtx()?.sync.session.peek(props.tab.sessionId))
   const persisted = createMemo(() => tabs.info[props.id])
-  const [loadedSession] = createResource(
-    () => {
-      const ctx = props.serverCtx()
-      return ctx ? { id: props.tab.sessionId, ctx } : null
-    },
-    ({ id, ctx }) => ctx.sync.session.resolve(id).catch(() => undefined),
-  )
-  const session = createMemo(() => cachedSession() ?? loadedSession())
-  const missingSession = createMemo(() => !!props.serverCtx() && !loadedSession.loading && !session())
+  const { session, missingSession } = createSessionTabLoader({
+    serverCtx: props.serverCtx,
+    sessionId: () => props.tab.sessionId,
+  })
   const visible = createMemo(() => !!session() || missingSession() || !!persisted()?.title)
-  let prefetched = false
+  let prefetchedCtx: ServerCtx | undefined
 
   const rename = async (title: string) => {
     const value = session()
@@ -122,8 +141,8 @@ function SessionTabEntry(props: {
   createEffect(() => {
     const ctx = props.serverCtx()
     const value = session()
-    if (!ctx || !value || prefetched) return
-    prefetched = true
+    if (!ctx || !value || prefetchedCtx === ctx) return
+    prefetchedCtx = ctx
     createRoot((dispose) => {
       try {
         void ctx.sync
