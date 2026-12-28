@@ -649,6 +649,10 @@ try {
             const el = findEl(id);
             return (el && globalThis.Ext?.getCmp?.(el.id)) || globalThis.Ext?.getCmp?.(body.id)?.down?.('#' + id) || null;
           };
+          const readScheduleDate = (name) => {
+            const value = findCmp(name)?.getValue?.();
+            return value && typeof value.toISOString === 'function' ? value.toISOString() : value;
+          };
           const pressed = (name) => {
             const cmp = findCmp('btn' + name);
             return cmp?.getPressed?.() ?? cmp?.pressed;
@@ -665,10 +669,11 @@ try {
           };
           await clickTab('tabTriggers');
           await clickTab('tabSchedule');
-          const startVal = findCmp('edtStartTime')?.getValue?.();
-          const startStr = startVal && typeof startVal.toISOString === 'function' ? startVal.toISOString() : (startVal ?? null);
           const sched = {
-            start_time: startStr,
+            start_time: readScheduleDate('edtStartTime') ?? null,
+            // An unreadable field is omitted. A cleared field returns null.
+            end_time: readScheduleDate('edtEndTime'),
+            browser_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             repeat: Boolean(findCmp('chkRepeat')?.getValue?.()),
             period_count: Number(findCmp('edtPeriodCount')?.getValue?.()) || 0,
             period_type: Number(findCmp('cbbPeriodType')?.getValue?.()) || 0,

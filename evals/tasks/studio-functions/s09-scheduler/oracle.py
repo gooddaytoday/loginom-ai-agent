@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import sys
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import oracle_common as oc
@@ -20,22 +20,28 @@ def _normalize_guid(val: object) -> str:
     return str(val or "").strip().strip("{}").lower()
 
 
-def _matches_local_0630(raw_start: str, tz_name: str | None) -> bool:
+def _browser_timezone(name: object) -> ZoneInfo | None:
+    if isinstance(name, str) and name.strip():
+        try:
+            return ZoneInfo(name.strip())
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
+    return None
+
+
+def _parse_iso_datetime(value: str) -> datetime:
+    return datetime.fromisoformat(f"{value[:-1]}+00:00" if value.endswith("Z") else value)
+
+
+def _matches_local_0630(raw_start: str, browser_tz: ZoneInfo | None) -> bool:
     if not raw_start:
         return False
-    normalized = f"{raw_start[:-1]}+00:00" if raw_start.endswith("Z") else raw_start
     try:
-        dt = datetime.fromisoformat(normalized)
+        dt = _parse_iso_datetime(raw_start)
     except ValueError:
         return "06:30" in raw_start
     if dt.tzinfo is not None:
-        target_tz = None
-        if isinstance(tz_name, str) and tz_name.strip():
-            try:
-                target_tz = ZoneInfo(tz_name.strip())
-            except Exception:
-                target_tz = None
-        dt = dt.astimezone(target_tz) if target_tz is not None else dt.astimezone()
+        dt = dt.astimezone(browser_tz)
     return (dt.hour, dt.minute) == (6, 30)
 
 
@@ -67,12 +73,27 @@ def _allows_every_calendar_day(filters: object) -> bool:
     )
 
 
-def _is_daily_0630(schedule: dict, fallback_tz: str | None = None) -> bool:
+def _is_daily_0630(schedule: dict, fallback_tz: str | None = None, *, now: datetime) -> bool:
     if not isinstance(schedule, dict):
         return False
+    browser_tz = _browser_timezone(schedule.get("browser_timezone") or fallback_tz)
+    if "end_time" not in schedule and "edtEndTime" not in schedule:
+        return False
+    end = schedule.get("end_time", schedule.get("edtEndTime"))
+    if end is not None:
+        if not isinstance(end, str):
+            return False
+        try:
+            end_time = _parse_iso_datetime(end)
+        except ValueError:
+            return False
+        if end_time.tzinfo is None:
+            end_time = end_time.replace(tzinfo=browser_tz)
+        if end_time.astimezone(timezone.utc) <= now:
+            return False
+
     start = str(schedule.get("start_time") or schedule.get("edtStartTime") or "")
-    tz_name = schedule.get("browser_timezone") or fallback_tz
-    has_time = _matches_local_0630(start, tz_name if isinstance(tz_name, str) else None)
+    has_time = _matches_local_0630(start, browser_tz)
     repeat = schedule.get("repeat")
     if repeat is None:
         repeat = schedule.get("chkRepeat")
@@ -115,6 +136,7 @@ def evaluate(
     seed_manifest_path: Path | None,
     exit_code: int,
     secrets_file: Path | None = None,
+    now: datetime | None = None,
 ) -> dict:
     events = oc.parse_events_file(events_path)
     stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path and stderr_path.is_file() else ""
@@ -143,9 +165,10 @@ def evaluate(
     ]
     trigger_calls = [c for c in oc.find_tool_calls(events, "dock_scheduler_triggers") if oc.receipt_succeeded(c)]
     browser_tz = _extract_browser_timezone(trigger_calls)
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     scheduled_jobs = [
         job for job in new_jobs
-        if job.get("enabled") is True and _is_daily_0630(job.get("schedule") or {}, browser_tz)
+        if job.get("enabled") is True and _is_daily_0630(job.get("schedule") or {}, browser_tz, now=now)
     ]
     schedule_ok = bool(scheduled_jobs)
     dep_ok = any(_has_predecessor_dep(job, pred_guid) for job in scheduled_jobs)

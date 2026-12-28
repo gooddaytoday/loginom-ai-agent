@@ -27,23 +27,16 @@ def _numeric_close(val: object, expected: float, tol: float = 1e-6) -> bool:
 
 
 def _extract_region_value(output: dict) -> str | None:
-    text = json.dumps(output, ensure_ascii=False)
-    for key in ("variables", "items", "rows", "values"):
-        seq = output.get(key)
-        if isinstance(seq, list):
-            for row in seq:
-                if isinstance(row, dict) and str(row.get("name") or "").lower() == "region":
-                    cell = row.get("cell")
-                    if isinstance(cell, dict) and "value" in cell:
-                        val = cell.get("value")
-                    else:
-                        val = row.get("value")
-                    if isinstance(val, dict) and "value" in val:
-                        val = val["value"]
-                    if val is not None:
-                        return str(val)
-    if EXPECTED_REGION in text:
-        return EXPECTED_REGION
+    variables = output.get("variables")
+    if not isinstance(variables, list):
+        return None
+    for row in variables:
+        if not isinstance(row, dict) or str(row.get("name") or "").lower() != "region":
+            continue
+        cell = row.get("cell")
+        if isinstance(cell, dict) and cell.get("is_null") is False:
+            value = cell.get("value")
+            return value if isinstance(value, str) else None
     return None
 
 

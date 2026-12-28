@@ -246,6 +246,9 @@ class TestStudioStandEphemeral(unittest.TestCase):
             self.assertTrue(parsed["users"][0]["has_password"])
             self.assertEqual(parsed["seed_comparison"]["changed_files"], ["/workdir/UserStorage/qa_designer/packages/a.lgp"])
 
+    def test_scheduler_snapshot_reads_job_editor_end_time(self) -> None:
+        self.assertIn("end_time: readScheduleDate('edtEndTime')", MOD.INSPECT_SCHEDULER_JS)
+
     def test_inspect_exits_nonzero_when_required_evidence_is_unavailable(self) -> None:
         cases = [
             ("s09-scheduler", "exit 0", "echo 'scheduler UI timeout test-only' >&2; exit 1", True, "scheduler UI timeout"),

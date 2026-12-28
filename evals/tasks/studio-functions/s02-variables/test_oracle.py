@@ -74,9 +74,26 @@ class TestS02Oracle(unittest.TestCase):
     def test_fail_wrong_region_value(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             evs = _good()
-            evs[2] = _call("loginom_dock_scenario_variable_read", {"port": 0, "names": ["Region"]}, {"variables": [{"name": "Region", "value": "Юг"}]})
+            state = evs[2]["part"]["state"]
+            receipt = json.loads(state["output"])
+            receipt["output"]["variables"][0]["cell"]["value"] = "Юг"
+            state["output"] = json.dumps(receipt, ensure_ascii=False)
             res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
             self.assertEqual(res["verdict"], "FAIL")
+
+    def test_fail_when_other_variable_has_expected_region_value(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            evs = _good()
+            evs[2] = _call(
+                "loginom_dock_scenario_variable_read",
+                {"port": 0, "names": ["OtherRegion"]},
+                {"variables": [{"name": "OtherRegion", "source_port": 3, "cell": {
+                    "type": "string", "is_null": False, "value": "Север", "precision": "exact",
+                }}]},
+            )
+            res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL")
+            self.assertTrue(any(f.startswith("scenario_variable_region:") for f in res["failures"]))
 
 
 if __name__ == "__main__":

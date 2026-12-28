@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import sqlite3
 import tempfile
@@ -14,6 +15,7 @@ import oracle
 
 PRED = "11111111-1111-1111-1111-111111111111"
 NEW_JOB = "22222222-2222-2222-2222-222222222222"
+NOW = datetime(2020, 2, 1, 4, tzinfo=timezone.utc)
 
 
 def _setup(tmp: Path, events: list[dict], *, jobs: list[dict], sessions: list[dict] | None = None) -> dict:
@@ -70,7 +72,8 @@ def _good_jobs() -> list[dict]:
             "package_path": "/qa_designer/packages/job_demo.lgp",
             "enabled": True,
             "schedule": {
-                "start_time": "2026-12-28T06:30:00", "repeat": True, "period_count": 1, "period_type": 5,
+                "start_time": "2020-01-01T06:30:00", "end_time": None,
+                "repeat": True, "period_count": 1, "period_type": 5,
                 "filters": {"days_of_week": [], "days_of_month": [], "last_day_of_month": False, "months": []},
             },
             "dependencies": [{"predecessor_guid": PRED, "statuses": [3, 5]}],
@@ -81,8 +84,36 @@ def _good_jobs() -> list[dict]:
 class TestS09Oracle(unittest.TestCase):
     def test_pass_case(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=_good_jobs()), exit_code=0)
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=_good_jobs()), exit_code=0, now=NOW)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_when_daily_schedule_has_expired(self) -> None:
+        for end_time in ("2020-02-01T06:30:00", "2020-02-01T04:00:00Z"):
+            with self.subTest(end_time=end_time), tempfile.TemporaryDirectory() as tmp:
+                jobs = _good_jobs()
+                jobs[1]["schedule"].update({"end_time": end_time, "browser_timezone": "Asia/Riyadh"})
+                res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0, now=NOW)
+                self.assertEqual(res["verdict"], "FAIL")
+                self.assertTrue(any(f.startswith("daily_schedule_0630:") for f in res["failures"]))
+
+    def test_pass_when_daily_schedule_ends_in_the_future(self) -> None:
+        for end_time in ("2020-02-02T06:30:00", "2020-02-02T03:30:00.000Z"):
+            with self.subTest(end_time=end_time), tempfile.TemporaryDirectory() as tmp:
+                jobs = _good_jobs()
+                jobs[1]["schedule"].update({"end_time": end_time, "browser_timezone": "Asia/Riyadh"})
+                res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0, now=NOW)
+                self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_when_end_time_is_missing_or_invalid(self) -> None:
+        for schedule_end in ({}, {"end_time": "invalid"}, {"edtEndTime": "2020-02-01T03:30:00.000Z"}):
+            with self.subTest(schedule_end=schedule_end), tempfile.TemporaryDirectory() as tmp:
+                jobs = _good_jobs()
+                schedule = jobs[1]["schedule"]
+                del schedule["end_time"]
+                schedule.update(schedule_end)
+                res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0, now=NOW)
+                self.assertEqual(res["verdict"], "FAIL")
+                self.assertTrue(any(f.startswith("daily_schedule_0630:") for f in res["failures"]))
 
     def test_fail_when_only_active_sessions_are_read(self) -> None:
         for command in ("list_active", "sort_active"):
