@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { decisionLines, readDecisions, validateDecisions, type DecisionsReport } from "../src/decisions-contract"
+import { changedTotals, decisionLines, readDecisions, validateDecisions, type DecisionsReport } from "../src/decisions-contract"
 
 const report = (change: Partial<DecisionsReport> = {}): DecisionsReport => ({
   version: 1,
   request: [{ text: "Потери по участкам за третий квартал", status: "done" }],
   decisions: [{ text: "Акты без решения комиссии браком не считал: 212 актов", effect: "result" }],
   data: [],
+  totals: [],
   ...change,
 })
 const facts = [
@@ -55,14 +56,43 @@ describe("what a report has to say", () => {
     expect(validateDecisions(report({ decisions: [{ text: "а".repeat(201), effect: "detail" }] }), [])).toContain("decisions 1")
   })
 
-  test("a changed result says what it was, what it is and what follows", () => {
-    const changes = [{ name: "Потери, руб.", before: "4 351 855,15", after: "4 683 099,30" }]
-    expect(validateDecisions(report(), [], { earlier: true })).toContain("changes")
-    expect(validateDecisions(report({ changes }), [], { earlier: true })).toContain("conclusion")
+  test("a later report names the same totals, and a change needs its conclusion", () => {
+    const earlier = [
+      { name: "Потери, руб.", value: "4 351 855,15" },
+      { name: "Участков выше нормы", value: "0" },
+    ]
+    const totals = [
+      { name: "Потери, руб.", value: "4 683 099,30" },
+      { name: "Участков выше нормы", value: "2" },
+    ]
+    expect(validateDecisions(report({ totals: totals.slice(0, 1) }), [], earlier)).toContain("Участков выше нормы")
+    expect(validateDecisions(report({ totals }), [], earlier)).toContain("conclusion")
+    expect(validateDecisions(report({ totals, conclusion: "Сварка и цинкование теперь выше нормы" }), [], earlier)).toBeUndefined()
+    expect(validateDecisions(report({ totals: earlier }), [], earlier)).toBeUndefined()
+  })
+
+  test("at most five totals, each named once", () => {
+    const totals = ["а", "б", "в", "г", "д", "е"].map((name) => ({ name, value: "1" }))
+    expect(validateDecisions(report({ totals }), [])).toContain("totals")
+    expect(validateDecisions(report({ totals: [totals[0]!, totals[0]!] }), [])).toContain("totals")
+  })
+})
+
+describe("what changed since the earlier report", () => {
+  test("the application compares the totals itself, spaces aside", () => {
     expect(
-      validateDecisions(report({ changes, conclusion: "Сварка и цинкование теперь выше нормы" }), [], { earlier: true }),
-    ).toBeUndefined()
-    expect(validateDecisions(report({ changes: [], conclusion: "Числа прежние" }), [], { earlier: true })).toBeUndefined()
+      changedTotals(
+        [
+          { name: "Потери, руб.", value: "4 351 855,15" },
+          { name: "Выпущено, шт.", value: "908\u00a0530" },
+        ],
+        [
+          { name: "Выпущено, шт.", value: "908 530" },
+          { name: "Потери, руб.", value: "4 683 099,30" },
+          { name: "Брак, %", value: "2,01" },
+        ],
+      ),
+    ).toEqual([{ name: "Потери, руб.", before: "4 351 855,15", after: "4 683 099,30" }])
   })
 })
 
@@ -111,4 +141,6 @@ test("a record of another version is not read, one with a field of a later versi
   expect(readDecisions({ ...report(), version: 2 })).toBeUndefined()
   expect(readDecisions({ ...report(), later: true })?.decisions).toHaveLength(1)
   expect(readDecisions(undefined)).toBeUndefined()
+  const changes = [{ name: "Потери, руб.", before: "1", after: "2" }]
+  expect(readDecisions({ ...report(), changes })?.changes).toEqual(changes)
 })

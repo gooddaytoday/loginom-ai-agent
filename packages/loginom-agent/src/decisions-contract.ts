@@ -20,29 +20,47 @@ export const DecisionsReport = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({ fact: Schema.NonEmptyString, text: Schema.NonEmptyString, effect: Schema.Literals(["result", "none"]) }),
   ),
+  // The main numbers of the answer, as it writes them. A later report names the same ones, so that the application can tell
+  // what changed: by then the model may have lost the earlier answer.
+  totals: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, value: Schema.NonEmptyString })),
   question: Schema.optionalKey(Schema.NonEmptyString),
-  // After a change of an earlier result.
-  changes: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, before: Schema.NonEmptyString, after: Schema.NonEmptyString })),
-  ),
+  // What a change of these numbers means for the person.
   conclusion: Schema.optionalKey(Schema.NonEmptyString),
 })
 export type DecisionsReport = typeof DecisionsReport.Type
+type Totals = DecisionsReport["totals"]
+
+/** An accepted report as the conversation keeps it. */
+export const DecisionsRecord = Schema.Struct({
+  ...DecisionsReport.fields,
+  changes: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, before: Schema.String, after: Schema.String }))),
+})
+export type DecisionsRecord = typeof DecisionsRecord.Type
 
 export type DataFact = { id: string; text: string }
 
 const longestLine = 200
 const mostShown = 3
-const decode = Schema.decodeUnknownOption(DecisionsReport)
+const mostTotals = 5
+const decode = Schema.decodeUnknownOption(DecisionsRecord)
 
 /** The record of an accepted report, or nothing. */
 export const readDecisions = (input: unknown) => Option.getOrUndefined(decode(input))
 
-/** `facts`: what the application found in the files of the conversation; `earlier`: it has given a result before. */
+/** The totals whose value is another one now. */
+export function changedTotals(before: Totals, after: Totals) {
+  const plain = (value: string) => value.replace(/\s/g, "")
+  return before.flatMap(({ name, value }) => {
+    const now = after.find((total) => total.name === name)
+    return now && plain(now.value) !== plain(value) ? [{ name, before: value, after: now.value }] : []
+  })
+}
+
+/** `facts`: what the application found in the files of the conversation; `earlier`: the totals of the report before. */
 export function validateDecisions(
   report: DecisionsReport,
   facts: readonly DataFact[],
-  { earlier = false }: { earlier?: boolean } = {},
+  earlier: Totals = [],
 ): string | undefined {
   if (!report.request.length) return "request is empty: list the conditions of the person's request, each with its status."
   const told = report.data.map((item) => item.fact)
@@ -58,10 +76,14 @@ export function validateDecisions(
   }
   if (report.question && (!/^[^?]+\?$/.test(report.question.trim()) || report.question.length > longestLine))
     return `question: one question of at most ${longestLine} characters, or none.`
-  if (earlier && !report.changes)
-    return "changes is missing: this conversation has given a result before. Name each total that changed, before and after; an empty list if none did."
-  if (earlier && !report.conclusion)
-    return "conclusion is missing: say in one phrase what the change means for the person's conclusions."
+  const names = report.totals.map((total) => total.name)
+  if (names.length > mostTotals || new Set(names).size < names.length)
+    return `totals: the main numbers of the answer, each once, at most ${mostTotals}.`
+  const lost = earlier.filter((total) => !names.includes(total.name))
+  if (lost.length)
+    return `totals has no ${lost.map((total) => `«${total.name}» (it was ${total.value})`).join(", ")}: give the value now under the same name, or «нет» if it is no longer counted.`
+  if (changedTotals(earlier, report.totals).length && !report.conclusion)
+    return "conclusion is missing: a total has changed since the earlier report. Say in one phrase what that means for the person's conclusions."
 }
 
 /** The lines a person sees at once, and those behind the button. */
