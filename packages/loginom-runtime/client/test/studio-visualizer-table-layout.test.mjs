@@ -20,6 +20,9 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
   const op=operation();
   assert.ok(op);
   assert.deepEqual(op.tool.inputSchema.properties.action.enum,['read','columns','format','export']);
+  const descriptionBytes=Buffer.byteLength(op.tool.description);
+  assert.ok(descriptionBytes>500 && descriptionBytes<=3026,`description ${descriptionBytes} B`);
+  assert.ok(Buffer.byteLength(JSON.stringify(op.tool.inputSchema))<=4096);
   const {parameters}=op.prepare({...identity,action:'read'},createStudioFixture().workspaceContext);
   assert.equal(parameters.return_to_scenario,true);
 });
