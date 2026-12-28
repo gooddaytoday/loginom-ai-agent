@@ -89,7 +89,7 @@ test('PI-40/109 waits for all 62 children after expand reports success', async (
 });
 
 test('PI-81/82/84 waits for the selected table row and refuses a completed wrong selection', async () => {
-  const {run, node, base, canvas, form, components, addElement, page, document, tree, root, expire} = inspectorFixture();
+  const {run, node, base, canvas, form, components, addElement, page, document, panel, tree, root, expire} = inspectorFixture();
   const flow = form.querySelectorAll('[data-tid="' + base + ';btnWorkFlow"]')[0];
   components.get(flow.id).pressed = false;
   canvas.style.display = 'none';
@@ -98,11 +98,26 @@ test('PI-81/82/84 waits for the selected table row and refuses a completed wrong
   const list = addElement(form, 'div', {tid, ext:{}});
   const row = addElement(list, 'div', {className:'x-grid-item-selected'});
   const record = {};
+  const stub = addElement(panel, 'div', {tid:base + ';PropertyInspector;cntStubView', ext:{}});
+  addElement(stub, 'div', {
+    tid:base + ';PropertyInspector;lblStubView', ext:{}, text:'Выделите узел, чтобы посмотреть его свойства',
+  });
+  stub.style.display = 'none';
   let selected = [record];
   const selectionModel = {
     getSelection:() => selected,
-    select:records => { selected = records; row.classList.add('x-grid-item-selected'); },
-    deselectAll:() => { selected = []; row.classList.remove('x-grid-item-selected'); },
+    select:records => {
+      selected = records;
+      row.classList.add('x-grid-item-selected');
+      stub.style.display = 'none';
+      tree.style.display = '';
+    },
+    deselectAll:() => {
+      selected = [];
+      row.classList.remove('x-grid-item-selected');
+      tree.style.display = 'none';
+      stub.style.display = '';
+    },
   };
   let loading = true;
   const tableStore = {isLoading:() => loading, getRange:() => [record], getCount:() => 1};
@@ -210,8 +225,124 @@ test('PI-115 delivers only display scalars and omits unmasked credential values'
   assert.deepEqual(result.output.rows.slice(1).map(row => row.value), [null, '\u00a0', null]);
 });
 
-test('PI-81 selects a unique table node among unrelated duplicate titles', async () => {
-  const {run, node, model, base, canvas, form, components, addElement} = inspectorFixture();
+test('PI-52/109 expands and collapses all 62 field descriptions with bounded readback', async () => {
+  const {run, root, setRecords} = inspectorFixture();
+  const visible = record => [record, ...(record.isExpanded?.() ? record.childNodes.flatMap(visible) : [])];
+  const sync = () => setRecords(visible(root));
+  const branch = (parentNode, text, open = false) => {
+    const record = {
+      data:{text, expandable:true}, parentNode, childNodes:[], isExpanded:() => open,
+      expand:() => { open = true; sync(); }, collapse:() => { open = false; sync(); },
+    };
+    return record;
+  };
+  root.isExpanded = () => true;
+  const ports = branch(root, 'Выходные порты', true);
+  const outputs = branch(ports, 'Выходной набор данных');
+  root.childNodes = [ports];
+  ports.childNodes = [outputs];
+  const fields = Array.from({length:62}, (_, index) => {
+    const field = branch(outputs, 'Поле ' + (index + 1));
+    const description = branch(field, 'Описание');
+    field.childNodes = [description];
+    description.childNodes = Array.from({length:6}, (_, i) => ({
+      parentNode:description, data:{leaf:true, text:'Параметр ' + (i + 1)},
+    }));
+    return field;
+  });
+  const act = (action, path) => run('inspector', {action, node_id:'calc', ...(path && {branch:path})});
+  const outputPath = ['Выходные порты', 'Выходной набор данных'];
+  outputs.childNodes = fields.slice(0, 2);
+  sync();
+  assert.equal((await act('expand', outputPath)).output.rows.filter(row => row.depth === 3).length, 2);
+  outputs.childNodes = fields;
+  sync();
+  assert.equal((await act('read')).output.rows.filter(row => row.depth === 3).length, 62);
+  for (const field of fields.slice(0, 2)) {
+    const result = await act('expand_all', [...outputPath, field.data.text]);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(field.childNodes[0].childNodes.length, 6);
+  }
+  assert.equal((await act('read')).output.rows.filter(row => row.depth === 5).length, 12);
+
+  const expanded = await act('expand_all');
+  assert.equal(expanded.status, 'SUCCEEDED', expanded.error?.message);
+  assert.equal(expanded.output.rows.length, 200);
+  assert.equal(expanded.output.rows_total, 499);
+  assert.equal(expanded.output.rows_truncated, true);
+  assert.equal(visible(root).length, 499);
+  assert.equal((await act('read')).status, 'NOT_APPLIED');
+
+  const collapsed = await act('collapse_all');
+  assert.equal(collapsed.status, 'SUCCEEDED', collapsed.error?.message);
+  assert.equal(collapsed.output.rows_truncated, false);
+  assert.equal(collapsed.output.rows_total, 2);
+  assert.deepEqual(visible(root), [root, ports]);
+  assert.equal([ports, outputs, ...fields, ...fields.flatMap(field => field.childNodes)].some(row => row.isExpanded()), false);
+});
+
+test('PI-37/81 selects either duplicate by native identity and refuses a conflicting row binding', async () => {
+  const {run, node, model, base, canvas, form, components, addElement, root, page, expire} = inspectorFixture();
+  const flow = form.querySelectorAll('[data-tid="' + base + ';btnWorkFlow"]')[0];
+  components.get(flow.id).pressed = false;
+  canvas.style.display = 'none';
+  addElement(form, 'button', {tid:base + ';btnTable', ext:{pressed:true}});
+  const tid = base + ';cntTile;ListView';
+  const list = addElement(form, 'div', {tid, ext:{}});
+  const duplicate = {...node, FGuid:'calc-b', data:{}, FCell:{}};
+  model.FDiagram.FNodes.FCollection = [node, duplicate];
+  const entries = [duplicate, node].map(target => {
+    const row = addElement(list, 'div');
+    const label = target.FLabel.FRawValue;
+    addElement(row, 'td', {tid:tid + ';headercontainer;title_' + label, text:label});
+    const record = {getId:() => target.FGuid, get:key => ({id:target.FGuid, Data:target.data})[key]};
+    return [record, row];
+  });
+  const records = entries.map(([record]) => record);
+  let selected = [];
+  let pending = false;
+  let dispatches = 0;
+  Object.assign(components.get(list.id), {
+    getStore:() => ({isLoading:() => false, getRange:() => records, getCount:() => records.length}),
+    getSelectionModel:() => ({
+      getSelection:() => selected,
+      select:chosen => {
+        dispatches++;
+        selected = chosen;
+        pending = true;
+        for (const [record, row] of entries)
+          row.classList[chosen.includes(record) ? 'add' : 'remove']('x-grid-item-selected');
+      },
+      deselectAll:() => assert.fail('Unexpected deselection'),
+    }),
+    getView:() => ({
+      getNode:record => entries.find(entry => entry[0] === record)?.[1],
+      getRecord:row => entries.find(entry => entry[1] === row)?.[0],
+    }),
+  });
+  page.waitForTimeout = async () => {
+    if (!pending) return expire();
+    pending = false;
+    model.FPropertyInspector.FModelNode = selected[0].get('Data');
+    root.data.DisplayValue = node.FLabel.FRawValue;
+  };
+  const select = id => run('inspector_ui', {action:'select_table_nodes', node_ids:[id]});
+  for (const [id, record] of [['calc-b', records[0]], ['calc', records[1]]]) {
+    const result = await select(id);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.deepEqual(result.output.selected_node_ids, [id]);
+    assert.equal(result.output.tree_ready, true);
+    assert.equal(selected[0], record);
+    assert.equal((await run('inspector', {action:'read', node_id:id})).status, 'SUCCEEDED');
+  }
+  records[0].get = key => ({id:'calc-b', Data:node.data})[key];
+  assert.equal((await select('calc-b')).status, 'NOT_APPLIED');
+  assert.equal(dispatches, 2);
+  assert.equal(selected[0], records[1]);
+});
+
+test('PI-81 clears an ambiguous selection or replaces it with a unique row and confirms the panel', async () => {
+  const {run, node, model, base, canvas, form, components, addElement, panel, tree, page, expire} = inspectorFixture();
   const flow = form.querySelectorAll('[data-tid="' + base + ';btnWorkFlow"]')[0];
   components.get(flow.id).pressed = false;
   canvas.style.display = 'none';
@@ -227,29 +358,139 @@ test('PI-81 selects a unique table node among unrelated duplicate titles', async
     addElement(row, 'td', {tid:tid + ';headercontainer;title_' + label, text:label});
     return row;
   });
-  let selected = [];
+  const stub = addElement(panel, 'div', {tid:base + ';PropertyInspector;cntStubView', ext:{}});
+  addElement(stub, 'div', {
+    tid:base + ';PropertyInspector;lblStubView', ext:{}, text:'Выделите узел, чтобы посмотреть его свойства',
+  });
+  let selected;
   let selections = 0;
+  const select = chosen => {
+    selected = chosen;
+    rows.forEach((row, i) => row.classList[chosen.includes(records[i]) ? 'add' : 'remove']('x-grid-item-selected'));
+  };
+  const showTree = show => {
+    tree.style.display = show ? '' : 'none';
+    stub.style.display = show ? 'none' : '';
+  };
+  let polls = 0;
+  page.waitForTimeout = async () => {
+    if (++polls === 1) {
+      showTree(selected.length === 1);
+      model.FPropertyInspector.FModelNode = selected.length ? node.data : null;
+    } else expire();
+  };
   Object.assign(components.get(list.id), {
     getStore:() => ({isLoading:() => false, getRange:() => records, getCount:() => records.length}),
     getSelectionModel:() => ({
       getSelection:() => selected,
       select:chosen => {
         selections++;
-        selected = chosen;
-        rows.forEach((row, i) => row.classList[chosen.includes(records[i]) ? 'add' : 'remove']('x-grid-item-selected'));
+        select(chosen);
       },
-      deselectAll:() => assert.fail('Unexpected deselection'),
+      deselectAll:() => select([]),
     }),
     getView:() => ({getNode:record => rows[records.indexOf(record)], getRecord:row => records[rows.indexOf(row)]}),
   });
+  select([records[1]]);
+  showTree(true);
+  model.FPropertyInspector.FModelNode = {};
+  const cleared = await run('inspector_ui', {action:'select_table_nodes', node_ids:[]});
+  assert.equal(cleared.status, 'SUCCEEDED', cleared.error?.message);
+  assert.deepEqual(cleared.output.selected_node_ids, []);
+  assert.equal(cleared.output.card, 'prompt');
+  assert.equal(cleared.output.node_id, null);
+  assert.equal(polls, 1);
+
+  select([records[1]]);
+  polls = 0;
   const result = await run('inspector_ui', {action:'select_table_nodes', node_ids:['calc']});
-  assert.equal(result.status, 'SUCCEEDED');
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
   assert.deepEqual(result.output.selected_node_ids, ['calc']);
+  assert.equal(result.output.node_id, 'calc');
+  assert.equal(result.output.tree_ready, true);
+  assert.equal(polls, 1);
   const ambiguous = await run('inspector_ui', {action:'select_table_nodes', node_ids:['dup-a']});
   assert.equal(ambiguous.status, 'NOT_APPLIED');
   assert.equal(selected.length, 1);
   assert.equal(selected[0], records[0]);
   assert.equal(selections, 1);
+});
+
+test('PI-56 inspect reports the native selected-cell count and observes the reset on a new node', async () => {
+  const {run, node, model, selection, root, components, tree} = inspectorFixture();
+  let count = 4;
+  components.get(tree.id).getSelectionModel = () => ({
+    getSelected:() => count ? {getCount:() => count} : null,
+  });
+  const inspect = () => run('inspector_ui', {action:'inspect'});
+  const before = await inspect();
+  assert.equal(before.output.tree_ready, true);
+  assert.equal(before.output.selected_cells, 4);
+
+  const next = {...node, FGuid:'calc-b', FCell:{}, data:{}};
+  model.FDiagram.FNodes.FCollection.push(next);
+  selection[0] = next.FCell;
+  const stale = await inspect();
+  assert.equal(stale.output.tree_ready, false);
+  assert.equal(stale.output.selected_cells, null);
+
+  model.FPropertyInspector.FModelNode = next.data;
+  root.data.DisplayValue = next.FLabel.FRawValue;
+  count = 0;
+  const after = await inspect();
+  assert.equal(after.output.node_id, next.FGuid);
+  assert.equal(after.output.tree_ready, true);
+  assert.equal(after.output.selected_cells, 0);
+});
+
+test('PI-53 arrows move the focused inspector cell one row or column at a time', async () => {
+  const {run, document, page, tree, root, components, addElement, setRecords} = inspectorFixture();
+  root.getId = () => 'root';
+  const child = {parentNode:root, data:{text:'Поле', leaf:true}, getId:() => 'child'};
+  const records = [root, child];
+  setRecords(records);
+  const columns = tree.querySelectorAll('div').map((header, i) => {
+    header.id = 'column-' + i;
+    const column = {id:header.id, el:{dom:header}};
+    components.set(header.id, column);
+    return column;
+  });
+  const rows = records.map(() => addElement(tree, 'div'));
+  const cells = rows.map(row => columns.map(column =>
+    addElement(row, 'td', {className:'x-grid-cell x-grid-cell-' + column.id})));
+  let row = 0;
+  let col = 0;
+  let presses = 0;
+  const focus = () => {
+    cells.flat().forEach(cell => cell.classList.remove('x-grid-cell-selected'));
+    document.activeElement = cells[row][col];
+    document.activeElement.classList.add('x-grid-cell-selected');
+  };
+  focus();
+  components.get(tree.id).getView = () => ({
+    getNode:record => rows[records.indexOf(record)],
+    getRecord:element => records[rows.indexOf(element)],
+    getNavigationModel:() => ({getPosition:() => ({record:records[row], column:columns[col]})}),
+  });
+  components.get(tree.id).getSelectionModel = () => ({getSelected:() => ({getCount:() => 1})});
+  page.keyboard = {press:async key => {
+    presses++;
+    assert.equal(document.activeElement, cells[row][col]);
+    row += Number(key === 'ArrowDown') - Number(key === 'ArrowUp');
+    col += Number(key === 'ArrowRight') - Number(key === 'ArrowLeft');
+    focus();
+  }};
+  const navigate = direction => run('inspector_ui', {action:'navigate', node_id:'calc', direction});
+  for (const [direction, expectedRow, expectedCol] of [['right', 0, 1], ['down', 1, 1], ['left', 1, 0], ['up', 0, 0]]) {
+    const result = await navigate(direction);
+    assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+    assert.equal(result.output.selected_cells, 1);
+    assert.equal(document.activeElement, cells[expectedRow][expectedCol]);
+  }
+  assert.equal((await navigate('left')).status, 'NOT_APPLIED');
+  document.activeElement = document.body;
+  assert.equal((await navigate('right')).status, 'NOT_APPLIED');
+  assert.equal(presses, 4);
 });
 
 test('PI-57/59 copies the owned focused cell through Studio, without reading the clipboard', async () => {
@@ -354,6 +595,49 @@ test('PI-50 opens and dismisses the owned inspector menu for the requested value
   assert.equal(result.output.menu_expand, true);
   assert.equal(result.output.menu_collapse, true);
   assert.equal(menu.isConnected, false);
+});
+
+test('PI-45 drags the property header boundary while keeping the tree and panel width', async () => {
+  const {run, tree, panel, components, document, globals, page} = inspectorFixture();
+  tree.rect = panel.rect = {x:400, y:0, width:400, height:500};
+  const [property, value] = tree.querySelectorAll('div');
+  property.rect = {x:400, y:0, width:266, height:24};
+  value.rect = {x:666, y:0, width:132, height:24};
+  for (const header of [property, value]) {
+    header.id = header === property ? 'property-column' : 'value-column';
+    components.set(header.id, {id:header.id, el:{dom:header}, getWidth:() => header.rect.width});
+  }
+  document.elementFromPoint = x => x >= value.rect.x ? value : property;
+  const style = globals.getComputedStyle;
+  let x;
+  globals.getComputedStyle = element => ({
+    ...style(element),
+    cursor:element === property && x >= value.rect.x - 2 ? 'col-resize' : 'auto',
+  });
+  let drags = 0;
+  let start;
+  page.mouse = {
+    move:async position => { x = position; },
+    down:async () => {
+      assert.equal(globals.getComputedStyle(document.elementFromPoint(x)).cursor, 'col-resize');
+      start = x;
+    },
+    up:async () => {
+      drags++;
+      property.rect.width += x - start;
+      value.rect.x += x - start;
+      value.rect.width -= x - start;
+    },
+  };
+  const resize = () => run('inspector_ui', {action:'resize_column', node_id:'calc', width_px:212});
+  const result = await resize();
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.width_px, 400);
+  assert.equal(result.output.column_width_px, 212);
+  assert.equal(value.rect.width, 186);
+  assert.equal(tree.rect.width, 400);
+  assert.equal((await resize()).status, 'SUCCEEDED');
+  assert.equal(drags, 1);
 });
 
 test('PI-45 reads the owned overflow tooltip without trimming its display text', async () => {

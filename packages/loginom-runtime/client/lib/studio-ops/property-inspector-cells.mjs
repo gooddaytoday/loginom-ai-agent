@@ -1,4 +1,5 @@
-export function inspectorCells(rt, state, {tree, element}, {root, records}, {action, cell, end_cell, menu_command}, display, redactor) {
+export function inspectorCells(rt, state, {tree, element}, {root, records}, parameters, display, redactor) {
+  const {action, cell, end_cell, menu_command, direction} = parameters;
   const keys = ['property', 'value'];
   const headers = ['text', 'DisplayValue'].map(key => rt.native(state.control('PropertyInspector;trpInspector;headercontainer;' + key)));
   const resolve = address => {
@@ -10,8 +11,6 @@ export function inspectorCells(rt, state, {tree, element}, {root, records}, {act
     }
     return [records.indexOf(target), keys.indexOf(address.column)];
   };
-  const [firstRow, firstColumn] = resolve(cell);
-  const [lastRow, lastColumn] = resolve(end_cell ?? cell);
   const render = tree.getView?.();
   const targetCell = (i, j) => {
     const record = records[i];
@@ -23,6 +22,25 @@ export function inspectorCells(rt, state, {tree, element}, {root, records}, {act
       (id && cell.classList.contains('x-grid-cell-' + id)) ||
       (itemId && cell.classList.contains('x-grid-cell-' + itemId))), 'rendered inspector cell');
   };
+  if (action === 'navigate') {
+    const position = render?.getNavigationModel?.()?.getPosition?.();
+    const rowIndex = records.indexOf(position?.record);
+    const columnIndex = headers.indexOf(position?.column ?? null);
+    const active = rowIndex >= 0 && columnIndex >= 0 && headers[columnIndex] && targetCell(rowIndex, columnIndex);
+    if (!active?.contains(document.activeElement)) return {};
+    const marker = (row, column) => {
+      const id = records[row]?.getId?.();
+      return (typeof id === 'string' || Number.isSafeInteger(id)) && headers[column] ? {id, row, column} : null;
+    };
+    const nextRow = rowIndex + Number(direction === 'down') - Number(direction === 'up');
+    const nextColumn = columnIndex + Number(direction === 'right') - Number(direction === 'left');
+    return {
+      position:marker(rowIndex, columnIndex), destination:marker(nextRow, nextColumn),
+      selected:active.classList.contains('x-grid-cell-selected'),
+    };
+  }
+  const [firstRow, firstColumn] = resolve(cell);
+  const [lastRow, lastColumn] = resolve(end_cell ?? cell);
   const clean = redactor();
   const expected = new Set();
   for (let i = Math.min(firstRow, lastRow); i <= Math.max(firstRow, lastRow); i++) {

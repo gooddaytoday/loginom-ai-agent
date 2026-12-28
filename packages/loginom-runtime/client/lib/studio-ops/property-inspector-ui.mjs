@@ -14,20 +14,24 @@ const cellAddress = studioObjectSchema({
 
 export const propertyInspectorUiOp = canvasOperation({
   name:'inspector_ui',
-  actions:['inspect', 'resize', 'toggle_from_menu', 'select_table_nodes', 'select', 'copy', 'sort', 'menu', 'tooltip'], writable:false,
+  actions:['inspect', 'resize', 'resize_column', 'toggle_from_menu', 'select_table_nodes', 'select', 'navigate',
+    'copy', 'sort', 'menu', 'tooltip'],
+  writable:false,
   description:'Operate the inspector panel, its columns, rendered cells and context menu. See references/studio/canvas-nodes-inspector.md.',
   inputs:{
     node_id:STUDIO_ID_SCHEMA, cell:cellAddress, end_cell:cellAddress, column, width_px:{type:'integer', minimum:1, maximum:4096},
+    direction:{enum:['up', 'down', 'left', 'right']},
     menu_command:{enum:['expand', 'collapse']}, node_ids:canvasNodeIds,
   },
-  prepare({action, node_id, node_ids, cell, end_cell, column, width_px, menu_command}) {
+  prepare({action, node_id, node_ids, cell, end_cell, column, width_px, menu_command, direction}) {
     const tableAction = action === 'select_table_nodes';
     const panelAction = action === 'inspect' || action === 'resize' || action === 'toggle_from_menu' || tableAction;
     const rangeAction = action === 'select' || action === 'copy';
     const cellAction = rangeAction || action === 'menu' || action === 'tooltip';
     if ((panelAction ? node_id : !node_id) || (cellAction !== Boolean(cell)) || (end_cell && !rangeAction) ||
-      ((action === 'sort') !== Boolean(column)) || ((action === 'resize') !== Boolean(width_px)) ||
-      (menu_command && action !== 'menu') || tableAction !== Boolean(node_ids))
+      ((action === 'sort') !== Boolean(column)) || ((action === 'resize' || action === 'resize_column') !== Boolean(width_px)) ||
+      (menu_command && action !== 'menu') || tableAction !== Boolean(node_ids) ||
+      ((action === 'navigate') !== Boolean(direction)))
       throw Error('Supply only the inspector arguments for the requested action');
   },
   output:{
@@ -37,9 +41,10 @@ export const propertyInspectorUiOp = canvasOperation({
     toggle_pressed:{type:['boolean', 'null']},
     toggle_available:{type:'boolean'},
     width_px:{type:['integer', 'null'], minimum:0},
+    column_width_px:{type:['integer', 'null'], minimum:0},
     tree_ready:{type:'boolean'},
     tree_read_only:{type:['boolean', 'null']},
-    selected_cells:{type:'integer', minimum:0},
+    selected_cells:{type:['integer', 'null'], minimum:0},
     copy_dispatched:{type:'boolean'},
     sort:{enum:['none', 'asc', 'desc', null]},
     menu_expand:{type:['boolean', 'null']},
@@ -50,16 +55,16 @@ export const propertyInspectorUiOp = canvasOperation({
   runner:runInspectorUi,
   extras:[
     inspectorUi, inspectorPanel, inspectorRecords, inspectorSelectedNode, inspectorTableNodes,
-    inspectorCells, inspectorDisplay, createTextRedactor, backgroundPoint,
+    inspectorCells, inspectorDisplay, createTextRedactor, backgroundPoint, inspectorColumnGrip,
   ],
 });
 
 async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, receipt,
-  inspect, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor, background) {
-  const {action, document_id, workflow_id, column, width_px, menu_command, node_ids} = task.parameters;
+  inspect, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor, background, columnGrip) {
+  const {action, document_id, workflow_id, column, width_px, menu_command, node_ids, direction} = task.parameters;
   const read = (step, menuId) => page.evaluate(
     `(${inspect})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, menuId})},${surface},
-      ${panelFor},${recordsFor},${nodeFor},${tableNodes},${cellsFor},${display},${redactor},${background})`,
+      ${panelFor},${recordsFor},${nodeFor},${tableNodes},${cellsFor},${display},${redactor},${background},${columnGrip})`,
   );
   let effect = false;
   const drag = async (start, end) => {
@@ -75,23 +80,26 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
     const initial = await poll(page, task.deadline, () => read(), {label:'the active property inspector'});
     const success = (state, output = {}) => receipt(task, {
       actionKey:task.key, status:'SUCCEEDED', effectPossible:effect,
-      output:{document_id, workflow_id, ...state.panel, selected_node_ids:[], selected_cells:0, copy_dispatched:false, sort:null,
+      output:{document_id, workflow_id, ...state.panel, column_width_px:null, selected_node_ids:[], selected_cells:0,
+        copy_dispatched:false, sort:null,
         menu_expand:null, menu_collapse:null, overflow:null, tooltip:null, ...output},
     });
-    if (action === 'inspect') return success(initial, {sort:initial.sort});
+    if (action === 'inspect') return success(initial, {sort:initial.sort, selected_cells:initial.selectedCells});
     if (action === 'select_table_nodes') {
       const expected = [...node_ids].sort();
       const matches = state => state?.ids && JSON.stringify(state.ids) === JSON.stringify(expected);
-      if (matches(initial)) return success(initial, {selected_node_ids:expected});
-      effect = true;
-      if (!await read('select_rows')) {
-        effect = false;
-        throw Error('The active scenario table changed before selection');
+      if (matches(initial) && initial.panelSettled) return success(initial, {selected_node_ids:expected});
+      if (!matches(initial)) {
+        effect = true;
+        if (!await read('select_rows')) {
+          effect = false;
+          throw Error('The active scenario table changed before selection');
+        }
       }
       const result = await poll(page, task.deadline, async () => {
         const next = await read();
-        return matches(next) ? next : null;
-      }, {label:'the requested scenario table selection'});
+        return matches(next) && next.panelSettled ? next : null;
+      }, {label:'the requested scenario table selection and inspector panel'});
       return success(result, {selected_node_ids:expected});
     }
     if (action === 'toggle_from_menu') {
@@ -143,6 +151,27 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
       }, {label:'the resized property inspector'});
       return success(result);
     }
+    if (action === 'resize_column') {
+      const {layout, drag:gesture} = initial;
+      if (Math.round(layout.property) === width_px) return success(initial, {column_width_px:width_px});
+      if (!gesture) throw Error('The property column boundary is unavailable');
+      await page.mouse.move(gesture.start.x, gesture.start.y);
+      const hovered = await read();
+      if (!hovered?.resizeCursor || JSON.stringify(hovered.drag) !== JSON.stringify(gesture) ||
+        JSON.stringify(hovered.layout) !== JSON.stringify(layout))
+        throw Error('The property column resize cursor is unavailable');
+      effect = true;
+      await drag(gesture.start, gesture.end);
+      const result = await poll(page, task.deadline, async () => {
+        const next = await read();
+        const resized = next?.layout;
+        if (!resized || resized.panel !== layout.panel || resized.tree !== layout.tree ||
+          Math.sign(resized.value - layout.value) !== Math.sign(layout.property - width_px) ||
+          Math.abs(resized.property - width_px) > 1 || resized.property === layout.property) return null;
+        return next;
+      }, {label:'the resized column with the same inspector width'});
+      return success(result, {column_width_px:Math.round(result.layout.property)});
+    }
     if (action === 'sort') {
       if (!initial.point || column === 'value' && initial.order.some(id => id == null))
         throw Error('The requested inspector column cannot be verified');
@@ -178,6 +207,18 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
       }, {label:'the requested inspector cell tooltip'});
       return success(result, {tooltip:result.tooltip, overflow:result.overflow});
     }
+    if (action === 'navigate') {
+      if (!initial.position || !initial.destination) throw Error('There is no confirmed adjacent cell from the current inspector focus');
+      const key = {up:'ArrowUp', down:'ArrowDown', left:'ArrowLeft', right:'ArrowRight'}[direction];
+      effect = true;
+      await page.keyboard.press(key);
+      const result = await poll(page, task.deadline, async () => {
+        const next = await read();
+        return next?.selected && next.selectedCells === 1 &&
+          JSON.stringify(next.position) === JSON.stringify(initial.destination) ? next : null;
+      }, {label:'the exact focused inspector cell after the arrow key'});
+      return success(result, {selected_cells:1});
+    }
     const {start, end, size} = initial;
     const confirmRange = async () => {
       const state = await read();
@@ -210,13 +251,23 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
   }
 }
 
-function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor, background) {
+function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor,
+  background, columnGrip) {
   const state = surface(rt, task, {allowMenus:step === 'menu' || step === 'dismiss' || step === 'verify_toggle' && Boolean(menuId)});
   if (!state) return null;
   const {action, node_id, node_ids, column, width_px} = task.parameters;
   const panel = panelFor(rt, state);
   if (!panel && action !== 'inspect') return null;
-  const node = nodeFor(rt, state, tableNodes);
+  const tableAction = action === 'select_table_nodes';
+  let selected;
+  if (tableAction) {
+    rt.need(state.view === 'table', 'Switch to the active scenario table first');
+    selected = tableNodes(rt, state, {ids:node_ids, apply:step === 'select_rows'});
+    if (step === 'select_rows' || !selected) return selected;
+  }
+  const node = tableAction
+    ? selected.nodes?.length === 1 ? selected.nodes[0] : null
+    : nodeFor(rt, state, tableNodes);
   const ready = panel && node && recordsFor(panel, node);
   const prefix = 'PropertyInspector;trpInspector;headercontainer;';
   const property = state.control(prefix + 'text');
@@ -234,11 +285,24 @@ function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, no
     tree_read_only:ready && editing !== undefined ? editing === null : null,
     toggle_pressed:typeof pressed === 'boolean' ? pressed : null, toggle_available:Boolean(rt.native(toggle) && rt.hitPoint(toggle)),
   };
-  if (action === 'inspect') return {panel:info, sort};
-  if (action === 'select_table_nodes') {
-    rt.need(state.view === 'table', 'Switch to the active scenario table first');
-    const selected = tableNodes(rt, state, {ids:node_ids, apply:step === 'select_rows'});
-    return step === 'select_rows' ? selected : selected && {panel:info, ...selected};
+  let selectedCells = null;
+  if (action === 'inspect' || action === 'navigate') {
+    if (ready) {
+      const selection = panel.tree.getSelectionModel?.();
+      if (typeof selection?.getSelected === 'function') {
+        const selected = selection.getSelected();
+        const count = selected == null ? 0 : selected.getCount?.();
+        if (Number.isSafeInteger(count) && count >= 0) selectedCells = count;
+      }
+    } else if (['closed', 'locked', 'prompt'].includes(info.card)) selectedCells = 0;
+    if (action === 'inspect') return {panel:info, sort, selectedCells};
+  }
+  if (tableAction) {
+    const panelSettled = info.card === 'closed' || (node
+      ? info.tree_ready || info.card === 'locked' &&
+        (node.FLocked === true || node.FRunning === true || node.data && panel.owner.FModelNode === node.data)
+      : info.card === 'prompt');
+    return {panel:info, ids:selected.ids, panelSettled};
   }
   if (action === 'toggle_from_menu') {
     if (state.view !== 'graph' || typeof pressed !== 'boolean' || toggle.classList.contains('x-btn-pressed') !== pressed)
@@ -272,6 +336,10 @@ function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, no
   rt.need(node?.FGuid === node_id, 'The requested node is not the sole selected node');
   rt.need(panel.open, 'Open the property inspector in the active form first');
   if (!ready) return null;
+  if (action === 'resize_column') {
+    const layout = columnGrip(rt, panel.element, right ?? panel.owner.FView.el.dom, property, value, width_px);
+    return layout && {panel:info, ...layout};
+  }
   if (action === 'sort') {
     const header = column === 'property' ? property : value;
     rt.need(property && value && !(asc && desc) && !(value.classList.contains('x-column-header-sort-ASC') ||
@@ -295,7 +363,28 @@ function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, no
     }));
     return {menu:{expand:Boolean(items.expand), collapse:Boolean(items.collapse), point:items[task.parameters.menu_command]}};
   }
-  return {panel:info, ...cells};
+  return {panel:info, selectedCells, ...cells};
+}
+
+function inspectorColumnGrip(rt, tree, panel, property, value, width) {
+  const treeBounds = tree.getBoundingClientRect();
+  if (!property || !value || !tree.contains(property) || !tree.contains(value)) return null;
+  const propertyBounds = property.getBoundingClientRect();
+  const valueBounds = value.getBoundingClientRect();
+  for (const [header, bounds] of [[property, propertyBounds], [value, valueBounds]]) {
+    const nativeWidth = rt.native(header)?.getWidth?.();
+    if (!Number.isFinite(nativeWidth) || bounds.width <= 0 || Math.abs(nativeWidth - bounds.width) > 1 / 64) return null;
+  }
+  const layout = {
+    panel:panel.getBoundingClientRect().width, tree:treeBounds.width,
+    property:propertyBounds.width, value:valueBounds.width,
+  };
+  const start = {x:propertyBounds.x + propertyBounds.width - 1, y:propertyBounds.y + propertyBounds.height / 2};
+  const end = {x:start.x + width - layout.property, y:start.y};
+  const hit = document.elementFromPoint(start.x, start.y);
+  const drag = hit && property.contains(hit) && end.x > treeBounds.x &&
+    end.x < Math.min(treeBounds.x + treeBounds.width, globalThis.innerWidth ?? Infinity) ? {start, end} : null;
+  return {layout, drag, resizeCursor:Boolean(drag && globalThis.getComputedStyle?.(hit)?.cursor === 'col-resize')};
 }
 
 function backgroundPoint({view, canvas, graph}) {

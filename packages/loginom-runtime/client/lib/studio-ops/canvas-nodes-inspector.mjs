@@ -19,6 +19,8 @@ export const canvasNodesInspectorOp = canvasOperation({
   output:{
     node_id:STUDIO_ID_SCHEMA,
     columns:{type:'array', minItems:2, maxItems:2, items:{type:'string'}},
+    rows_total:{type:'integer', minimum:1},
+    rows_truncated:{type:'boolean'},
     rows:{type:'array', minItems:1, maxItems:200, items:studioObjectSchema({
       property:{type:'string'}, value:{type:['string', 'null']}, depth:{type:'integer', minimum:0},
       data_kind:{type:['integer', 'null']}, data_type:{type:['integer', 'null']},
@@ -54,9 +56,9 @@ async function runInspector(page, task, runtime, poll, _evaluate, surface, recei
       }
       properties = await poll(page, task.deadline, () => read({verify:next}), {label:'the changed inspector branch'});
     }
-    const {columns, rows} = properties;
+    const {columns, rows, rows_total} = properties;
     return receipt(task, {actionKey:task.key, status:'SUCCEEDED', effectPossible:effect,
-      output:{document_id, workflow_id, node_id, columns, rows}});
+      output:{document_id, workflow_id, node_id, columns, rows, rows_total, rows_truncated:rows.length < rows_total}});
   } catch (error) {
     return receipt(task, {
       actionKey:task.key, status:effect ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible:effect, cleanupComplete:!effect,
@@ -82,10 +84,22 @@ function readInspector(rt, {task, apply, verify}, surface, panelState, recordsFo
 
   const prefix = 'PropertyInspector;trpInspector;headercontainer;';
   const columns = ['text', 'DisplayValue'].map(name => rt.text(control(prefix + name)));
-  rt.need(columns.every(Boolean) && records.length <= 200, 'The property tree is incomplete or too large');
+  const rowLimit = 200;
+  const treeLimit = 2000;
+  rt.need(columns.every(Boolean) && records.length <= (task.parameters.action === 'read' ? rowLimit : treeLimit),
+    'The property tree is incomplete or too large');
+
+  const plan = branchFor(rt, task.parameters, {root, records}, verify, treeLimit);
+  if (!plan) return null;
+  if (apply) {
+    if (!plan.next || JSON.stringify(plan.next) !== JSON.stringify(apply)) return false;
+    plan.record[apply.method](false);
+    return true;
+  }
+  if (plan.next) return {next:plan.next};
 
   const clean = redactor();
-  const rows = records.map(record => {
+  const rows = records.slice(0, rowLimit).map(record => {
     let parent = record;
     let depth = 0;
     while (parent && parent !== root && depth < records.length) {
@@ -101,14 +115,7 @@ function readInspector(rt, {task, apply, verify}, surface, panelState, recordsFo
       } : {}),
     };
   });
-  const plan = branchFor(rt, task.parameters, {root, records}, verify);
-  if (!plan) return null;
-  if (apply) {
-    if (!plan.next || JSON.stringify(plan.next) !== JSON.stringify(apply)) return false;
-    plan.record[apply.method](false);
-    return true;
-  }
-  return {columns, rows, next:plan.next};
+  return {columns, rows, rows_total:records.length};
 }
 
 export function inspectorDisplay(record, clean) {
@@ -134,7 +141,7 @@ export function inspectorSelectedNode(rt, state, tableNodes) {
   return selected.length === 1 ? selected[0] : undefined;
 }
 
-function inspectorBranch(rt, {action, branch}, {root, records}, verify) {
+function inspectorBranch(rt, {action, branch}, {root, records}, verify, treeLimit) {
   if (action === 'read') return {next:null};
   const deep = action.endsWith('_all');
   const method = action.startsWith('expand') ? 'expand' : 'collapse';
@@ -146,7 +153,7 @@ function inspectorBranch(rt, {action, branch}, {root, records}, verify) {
         rt.need(child.parentNode === record, 'The cached branch structure is unavailable');
         known.add(child);
       }
-      rt.need(known.size <= 200, 'The cached branch structure exceeds the inspector limit');
+      rt.need(known.size <= treeLimit, 'The cached branch structure exceeds the inspector limit');
     }
   }
   const candidates = [...known];
@@ -205,28 +212,49 @@ export function inspectorTableNodes(rt, {list, model}, request) {
     const row = render?.getNode?.(record);
     return rt.visible(row) && list.contains(row) && render.getRecord?.(row) === record ? row : null;
   };
-  const hasLabel = (row, label) => row && typeof label === 'string' &&
-    rt.one(rt.exact(prefix + label, row), 'scenario row title')?.textContent === label;
+  const hasLabel = (row, label) => {
+    if (typeof label !== 'string') return false;
+    const titles = rt.exact(prefix + label, row);
+    return titles.length === 1 && titles[0].textContent === label;
+  };
+  const bind = (record, row) => {
+    const id = record.getId?.();
+    const fieldId = record.get?.('id');
+    const data = record.get?.('Data');
+    if (id == null && fieldId == null && data == null) {
+      const candidates = nodes.filter(node => hasLabel(row, node.FLabel?.FRawValue));
+      return {candidates, node:candidates.length === 1 ? candidates[0] : null};
+    }
+    const candidates = nodes.filter(node => node.FGuid === id || node.FGuid === fieldId ||
+      data != null && node.data === data);
+    const [target] = candidates;
+    const agrees = candidates.length === 1 && id != null && id === fieldId && id === target.FGuid &&
+      data != null && data === target.data;
+    return {candidates, node:agrees ? target : null};
+  };
   const matches = selected.map(record => {
     const row = records.includes(record) && renderedRow(record);
     if (!row?.classList?.contains('x-grid-item-selected')) return null;
-    const matches = nodes.filter(node => hasLabel(row, node.FLabel?.FRawValue));
-    return request && matches.length > 1 ? null : rt.one(matches, 'selected scenario row');
+    return bind(record, row).node;
   });
-  const current = matches.every(Boolean) && new Set(matches).size === matches.length ? matches : null;
+  const visibleCount = rt.all('.x-grid-item-selected', list).length;
+  const current = visibleCount === selected.length && matches.every(Boolean) && new Set(matches).size === matches.length
+    ? matches : null;
   if (!request) return current;
 
-  const rendered = request.ids.length ? records.map(record => [record, renderedRow(record)]) : [];
+  const rendered = request.ids.length ? records.flatMap(record => {
+    const row = renderedRow(record);
+    return row ? [{record, ...bind(record, row)}] : [];
+  }) : [];
   const chosen = request.ids.map(id => {
     const target = rt.one(nodes.filter(node => node.FGuid === id), 'requested scenario node');
-    const label = target?.FLabel?.FRawValue;
-    rt.need(typeof label === 'string' && nodes.filter(node => node.FLabel?.FRawValue === label).length === 1,
-      'The requested scenario node has no unique table title');
-    return rt.one(rendered.filter(([, row]) => hasLabel(row, label)), 'requested scenario row')?.[0];
+    const entry = rt.one(rendered.filter(entry => entry.candidates.includes(target)), 'requested scenario row');
+    rt.need(target && entry?.node === target, 'The requested scenario row has no confirmed node identity');
+    return entry.record;
   });
   rt.need(chosen.every(Boolean) && typeof selection?.select === 'function' && typeof selection?.deselectAll === 'function',
     'The requested scenario rows cannot be selected in the visible table');
-  if (!request.apply) return {ids:current?.map(node => node.FGuid).sort() ?? null};
+  if (!request.apply) return {nodes:current, ids:current?.map(node => node.FGuid).sort() ?? null};
   if (chosen.length) selection.select(chosen);
   else selection.deselectAll();
   return true;
