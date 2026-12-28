@@ -2,6 +2,8 @@ import { expect, test } from "bun:test"
 import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from "@zip.js/zip.js"
 import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import { dockToolResult } from "../src/dock"
+import { Option } from "effect"
+import { decodePackageChanges, nodeRows } from "../../gui-plugins/src/loginom-gui/package-changes-data"
 import { publishPackagePair, publishReviewFixture, reviewPackageFile } from "./fixture/package-review"
 
 async function packageFile(nodes: string, output?: string) {
@@ -419,6 +421,20 @@ test("reports the label and port when a real service node link is removed", asyn
     targetPortName: "Управляющие переменные",
     soleInputLink: true,
   }])
+})
+
+test.each([
+  ["a cross table", "paired-change-dispersion-business", 'AggregationTypes="ctatCount ctatAvg ctatStdDev"', 'AggregationTypes="ctatMax"'],
+  ["field parameters", "wilson-conversion-interval-business", 'DataType="dtInteger" ChangedInfo="fpDataType"', 'DataType="dtString" ChangedInfo="fpDataType"'],
+  ["missing values", "wilson-conversion-interval-business", 'ActionNull="anZeroValue"', 'ActionNull="anMean"'],
+])("the card says that %s changed when it has no words for the setting", async (_, task, from, to) => {
+  const bytes = await Bun.file(new URL(`../../../evals/tasks/analytic-business/${task}/reference.lgp`, import.meta.url)).bytes()
+  const copy = await campaignCopy(bytes, (xml) => xml.replace(from, to))
+  const reply = await publishPackagePair(Buffer.from(bytes).toString("base64"), copy, "ses_review", "msg_save")
+  const rows = nodeRows(Option.getOrThrow(decodePackageChanges(reply.metadata)).loginomPackageChanges, (key) => key)
+
+  expect(rows).toMatchObject([{ kind: "changed", reasons: [{ kind: "configured" }], settingsUnavailable: true }])
+  expect(rows[0].facts.filter((fact) => !fact.same)).toEqual([])
 })
 
 test("publishes a settings change when only the export variable binding differs", async () => {

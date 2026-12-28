@@ -27,6 +27,7 @@ type ReviewNode = {
   x: number
   y: number
   settings: string
+  columns: Awaited<ReturnType<typeof columnSettings>>
   fileFingerprint?: string
   rawFilterConditions?: ReturnType<typeof readFilterCondition>[]
   facts: ReviewNodeFacts
@@ -37,8 +38,8 @@ async function sha256Hex(value: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
-function attributeValues(element?: XmlElement) {
-  return JSON.stringify(Array.from(element?.attributes ?? [])
+function attributeValues(element?: XmlElement, except?: string) {
+  return JSON.stringify(Array.from(element?.attributes ?? []).filter(({ localName }) => localName !== except)
     .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort())
 }
 
@@ -52,6 +53,28 @@ function settingText(element: XmlElement): string {
     nodeType === 1 || (nodeType === 3 && /^[ \t\r\n]*$/.test(nodeValue ?? "")))
   if (!nested.length || !indentedOnly) return String(element)
   return `<${element.localName}${attributeValues(element)}>${nested.map(settingText).join("")}</${element.localName}>`
+}
+
+/** What a node sets in the columns of its inputs, by the field that each comes from, in the order in which the node uses them. */
+async function columnSettings(component: XmlElement | undefined) {
+  const columns = items(child(component, "InputSockets")).flatMap((socket, input) =>
+    items(child(child(child(socket, "Socket"), "DataSource"), "ColumnDefs")).map((column) => {
+      const name = column.getAttribute("Name") ?? ""
+      const source = column.getAttribute("InputColumnInfoName") || name
+      const usage = column.getAttribute("UsageType") ?? ""
+      const extensions = items(child(column, "Extensions")).flatMap((item) => child(item, "Extension") ?? [])
+      return {
+        key: JSON.stringify([input, source]),
+        usage,
+        order: Number(extensions[0]?.getAttribute("Order") ?? 0),
+        own: JSON.stringify([usage, name === source ? "" : name,
+          extensions.map((extension) => [attributeValues(extension, "Order"), children(extension).map(settingText)])]),
+        // A kind without extensions lists only the columns that its engine names, and not always all of them.
+        used: extensions.length > 0 && usage !== "" && usage !== "utUseless",
+      }
+    }))
+  const ordered = columns.toSorted((a, b) => a.usage.localeCompare(b.usage) || a.order - b.order || a.key.localeCompare(b.key))
+  return new Map(await Promise.all(ordered.map(async ({ key, own, used }) => [key, { own: await sha256Hex(own), used }] as const)))
 }
 
 /** The key of a node whose GUID is repeated in the package: `owner` is the submodel or module that holds the node. */
@@ -123,7 +146,8 @@ function readReviewGraph(bytes: Uint8Array) {
         JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(settingText).sort()) +
         JSON.stringify([facts.grouping_fields, facts.ports]),
       )
-      nodes.push({ owner, node: { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, rawFilterConditions, facts } })
+      const columns = await columnSettings(component)
+      nodes.push({ owner, node: { guid, label: label.slice(0, 160), x, y, settings, columns, fileFingerprint, rawFilterConditions, facts } })
     }
 
     async function visit(graph: SavedWorkflow, owner: string) {

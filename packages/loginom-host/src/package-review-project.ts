@@ -143,7 +143,8 @@ export async function projectPackageReview(value: unknown, includeEmpty = false)
     if (previous.x !== x || previous.y !== y)
       edits.push({ kind: "node_moved", guid, label, from: { x: previous.x, y: previous.y }, to: { x, y } })
 
-    if (previous.settings !== next.settings) edits.push({ kind: "node_configured", guid, label })
+    if (previous.settings !== next.settings || columnsChanged(previous.columns, next.columns))
+      edits.push({ kind: "node_configured", guid, label })
   }
 
   for (const [guid, { label }] of before.nodes)
@@ -232,6 +233,21 @@ export async function projectPackageReview(value: unknown, includeEmpty = false)
       comparison: { original: comparison.original, copy: comparison.copy, ...(outputName && { outputName }) },
     } : {}),
   }
+}
+
+/**
+ * Loginom repeats the name, label, type and kind of a column in every node below its source, and adds, drops and renames it
+ * there too. So the two versions of a node are compared by what it sets itself in the columns that both have. A column that
+ * only the copy has counts when the node already uses it, because Loginom adds one unused; not when it has the settings of a
+ * column that is gone, because then the source has renamed it.
+ */
+function columnsChanged(before: ReviewNode["columns"], after: ReviewNode["columns"]) {
+  const shared = (own: ReviewNode["columns"], other: ReviewNode["columns"]) =>
+    JSON.stringify([...own].flatMap(([key, column]) => (other.has(key) ? [[key, column.own]] : [])))
+  if (shared(before, after) !== shared(after, before)) return true
+
+  const gone = new Set([...before].flatMap(([key, column]) => (after.has(key) ? [] : [column.own])))
+  return [...after].some(([key, column]) => column.used && !before.has(key) && !gone.has(column.own))
 }
 
 function guidKey(guid: string) {
