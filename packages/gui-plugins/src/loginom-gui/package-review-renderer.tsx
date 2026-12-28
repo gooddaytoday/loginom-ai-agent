@@ -161,7 +161,7 @@ export function setupPackageReview(
           const again = save?.card
           // The line of that Save is under this very answer, beside its button.
           const told = props.messages.some((message) => message.id === save?.messageID)
-          const changes = again ? { ...recorded, ...again, deferred: false, unchanged: !again.review } : recorded
+          const changes = again ? { ...recorded, ...again, apart: recorded.apartAgain, deferred: false, unchanged: !again.review } : recorded
           const copyPath = changes.copyPath ?? changes.review?.copyPath
           // The copy's card reads its files again by itself, and both cards tell the same.
           const actions = changes.key ? schema.changeActions(props.session, changes.key) : undefined
@@ -177,7 +177,7 @@ export function setupPackageReview(
         {
           equals: (a, b) =>
             a?.key === b?.key && a?.deferred === b?.deferred && a?.unchanged === b?.unchanged && a?.copyPath === b?.copyPath &&
-            a?.told === b?.told &&
+            a?.told === b?.told && [...(a?.apart ?? [])].join() === [...(b?.apart ?? [])].join() &&
             a?.review?.fresh?.revision === b?.review?.fresh?.revision,
         },
       )

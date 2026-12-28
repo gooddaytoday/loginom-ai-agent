@@ -586,7 +586,7 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
     const review = compared()
     const all = rows()
 
-    return review && all && splitRows(all, review, props.report, props.outcome)
+    return review && all && splitRows(all, { ...review, apart: props.changes?.apart }, props.report, props.outcome)
   })
 
   const others = (count: number) => ctx.t(otherOriginal() ? "packageReview.otherDifferences" : "packageReview.others", { count })
@@ -652,7 +652,7 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
                     fallback={<FindingLine findings={published(id)} title={published(id)[0]?.title ?? entry(id)?.item.title ?? ""} line={result(id)} />}>
                     {(sent) => (
                       <FindingResult finding={published(id)[0]} sent={sent()} result={result(id)}
-                        rows={sameScenario(props.changes) ? [] : split()?.findings.get(id)} older={!!props.changes?.deferred || otherOriginal()} />
+                        rows={sameScenario(props.changes) && !props.changes?.apart.has(id) ? [] : split()?.findings.get(id)} older={!!props.changes?.deferred || otherOriginal()} />
                     )}
                   </Show>
                 </li>

@@ -14,7 +14,7 @@ import {
   readPackageReviewPlan,
 } from "../../../loginom-agent/src/package-review-contract"
 import { pageMessagesFrom } from "../utils/app"
-import { comparedAgain, connectedCopy, packageSaved, savedSince, setupPackageChanges } from "../utils/loginom-package-changes"
+import { comparedAgain, connectedCopy, copyPrepared, packageSaved, savedSince, setupPackageChanges } from "../utils/loginom-package-changes"
 import { savedPackageFixture } from "../utils/loginom-schema"
 import { loginomProductPlugin, loginomSettingsFixture } from "../utils/loginom-settings"
 import type { MockServerConfig } from "../utils/mock-server"
@@ -779,9 +779,11 @@ const comparedID = "msg_0901_review"
 function fixedCopy(
   page: Page,
   findings: PackageReviewReport["findings"],
-  { items, sent = findings.map((finding) => finding.id), ...options }: Omit<NonNullable<Parameters<typeof setupPackageChanges>[1]>, "fixed" | "reviewed"> & {
+  { items, sent = findings.map((finding) => finding.id), earlier, ...options }: Omit<NonNullable<Parameters<typeof setupPackageChanges>[1]>, "fixed" | "reviewed"> & {
     items?: (typeof PackageFixItem.Type)[]
     sent?: string[]
+    /** A round before this one, in a copy of its own. */
+    earlier?: { item: typeof PackageFixItem.Type; copy: string }
   },
 ) {
   const published = { ...report, findings }
@@ -800,6 +802,20 @@ function fixedCopy(
           ],
           { id: comparedID, parentID: "msg_0900_ask", created: 1699999991000 },
         ),
+        ...(earlier ? [
+          {
+            ...userMessage([userText("Внеси выбранные улучшения")], { id: "msg_0902_fix", created: 1699999992000 }),
+            metadata: { [packageReviewPlanMarker]: stored(plan([earlier.item.findingId], published, comparedID)) },
+          },
+          assistantMessage([
+            copyPrepared("earlier", earlier.copy),
+            packageSaved("earlier", { loginomCopyReviewSkipped: "too_large" }, earlier.copy),
+            toolPart("prt_earlier_report", packageFixReportTool, "completed", {}, { output: "ok", metadata: { [packageFixMarker]: stored({
+              version: 1, reviewTurnID: comparedID, packagePath: report.packagePath, items: [earlier.item],
+            }) } }),
+            textPart("prt_earlier_text", "Исправил.", "msg_0903_done"),
+          ], { id: "msg_0903_done", parentID: "msg_0902_fix", created: 1699999993000 }),
+        ] : []),
         {
           ...userMessage([userText("Внеси выбранные улучшения")]),
           metadata: { [packageReviewPlanMarker]: stored(plan(sent, published, comparedID)), displayText: "Внести выбранные улучшения: Продажи.lgp" },
@@ -1030,6 +1046,26 @@ test("a new comparison that finds no edits takes the earlier ones off the review
   await expect(card.getByRole("note")).toHaveCount(0)
   await expect(card.getByRole("button", compareOnSchema)).toHaveCount(0)
 })
+
+for (const [told, options] of [
+  ["compared", { review: "changes", prepared: true }],
+  ["compared without an edit", { review: "changes", prepared: true, reviewUnchanged: true }],
+  ["compared again", { lostSave: { loginomCopyReviewSkipped: "unreadable" }, compare: () => comparedAgain(), onRpc: loginomSettingsFixture().onRpc }],
+] as const)
+  test(`nothing is said of the nodes that were fixed before the original was replaced: the next copy is ${told}`, async ({ page }) => {
+    await fixedCopy(page, [source, totals], {
+      ...options, sent: ["source"], items: [sourceUnchecked],
+      earlier: { item: totalsFixed, copy: "/analyst/Продажи — правка агента.lgp" },
+    })
+
+    const card = resultCard(page)
+
+    if (told === "compared again") await compareAgain(page).click()
+    // The comparison is there, and it is with the package that already has the first fix.
+    await expect(finding(card, "source")).toContainText(told === "compared without an edit" ? noEdits : "Что изменилось в узле «Импорт продаж»")
+    await expect(finding(card, "totals").getByRole("definition")).toHaveText([totalsFixed.before, totalsFixed.after])
+    await expect(finding(card, "totals")).not.toContainText(noEdits)
+  })
 
 test("a save that changed nothing in the copy leaves the settings under the findings the present ones", async ({ page }) => {
   await fixedCopy(page, [source, totals], {
