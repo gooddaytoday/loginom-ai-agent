@@ -723,6 +723,24 @@ describe("the decisions behind a calculation", () => {
   )
 
   it.live(
+    "are no way out of unfinished work: with steps still open the report comes back",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        yield* app.prompt(session, [
+          work, todos("completed", "in_progress", "pending"), rule("sum"), save("draft"), decide(),
+          todos("completed", "completed", "in_progress"), decide(), todos("completed", "completed", "completed"), answer,
+        ])
+        expect(yield* app.calls(session, name)).toMatchObject([
+          { status: "error", error: { message: expect.stringContaining("«Шаг 2», «Шаг 3»") } },
+          { status: "completed", metadata: { loginomDecisions: { version: 1 } } },
+        ])
+      }),
+    timeout,
+  )
+
+  it.live(
     "stay as they were reported when the model reports the same calculation again",
     () =>
       Effect.gen(function* () {

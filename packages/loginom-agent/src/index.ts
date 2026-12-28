@@ -129,7 +129,7 @@ export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
-  calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand,
+  calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, stepsBeforeDecisions,
   decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
   fixNotBegun, fixStartReminder, fixStartSource, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
@@ -963,6 +963,11 @@ export default (
           if (!promptID || !(await reportsDecisions(call.sessionID)))
             throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${decisionsReportTool} is not available in this task` })
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
+          const open = stepsBeforeDecisions(messages)
+          if (open.length)
+            throw new Tool.Error({
+              message: `Not yet: the to-do list still has ${open.map((step) => `«${step}»`).join(", ")}. Do them now, or cancel what cannot be done and say why in the answer. Report once, right before the final answer.`,
+            })
           // After the blocks the model tends to report once more, shorter: the user would lose the first one.
           if (decisionsStand(messages))
             return {

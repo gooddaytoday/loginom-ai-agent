@@ -340,8 +340,13 @@ export function decisionsStand(messages: Messages) {
  * Whether the reply to a save asks for the report. A long build saves its draft on the way too, hours before the answer:
  * the save that the answer follows is the one with nothing else left in the to-do list.
  */
-export const decisionsNoteOwed = (messages: Messages) =>
-  undecided(messages) && listed(callsOf(messages), "pending", "in_progress").length <= 1
+export const decisionsNoteOwed = (messages: Messages) => undecided(messages) && !stepsBeforeDecisions(messages).length
+
+/** The steps still to do before the report: one open step is the answer itself. The model took the report for a way to stop. */
+export function stepsBeforeDecisions(messages: Messages) {
+  const open = listed(callsOf(messages), "pending", "in_progress")
+  return open.length > 1 ? open : []
+}
 
 type Before = { facts: readonly DataFact[]; totals?: DecisionsReport["totals"] }
 
