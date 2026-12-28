@@ -15,8 +15,7 @@ function native(fields){
  };
  const concat={separator:',',wrapper:'',unique:true,sort:false,direction:0};
  const read=()=>{const sparse_roles=[],place=new Map();
-  for(const d of [6,7]){const list=role(d);if(new Set(list.map(r=>r.order)).size!==list.length)return {verified:false,reason:'grouping_order'};
-   if(list.some((r,i)=>r.order!==i))sparse_roles.push(d);list.forEach((r,i)=>place.set(r,i));}
+  for(const d of [6,7]){const list=role(d);if(list.some((r,i)=>r.order!==i))sparse_roles.push(d);list.forEach((r,i)=>place.set(r,i));}
   const input_fields=records.map(r=>({record_id:'r-'+r.name,name:r.name,label:r.name,type:r.name.startsWith('K')?'string':'integer',disposition:r.disposition,order:place.get(r)??-1,functions:r.functions,concat}));
   const of=d=>input_fields.filter(f=>f.disposition===d).sort((a,b)=>a.order-b.order);
   return {verified:true,input_fields,keys:of(6),measures:of(7),...(sparse_roles.length?{sparse_roles}:{}),selected_records:selected?['r-'+selected.name]:[],
@@ -34,9 +33,10 @@ for(const [title,fields] of Object.entries({
  'the first number is gone':[['K1',6,0],['A',7,1],['B',7,2],['C',7,3],['D',0,-1]],
  'the numbers start far':[['K1',6,0],['A',7,4],['B',7,6],['C',7,9],['D',0,-1]],
  'a gap in the middle':[['K1',6,0],['A',7,0],['B',7,2],['C',7,3],['D',0,-1]],
+ 'numbers given twice':[['K1',6,0],['A',7,0],['B',7,0],['C',7,2],['D',0,-1]],
  'the key does not start at zero':[['K1',6,2],['A',7,0],['B',7,1],['C',7,2],['D',0,-1]],
 }))for(const [keys,measures] of [[['K1'],['A','B','C']],[['K1'],['C','A']],[['K1'],['B','D','A','C']]])
- test(`grouping over numbers with a gap is set up as asked: ${title}, ${measures}`,async()=>{
+ test(`grouping over numbers that are not places is set up as asked: ${title}, ${measures}`,async()=>{
   const f=native(fields),r=await configureGrouping(f.channel,wanted(keys,measures));
   assert.deepEqual(f.numbers(6),keys.map((k,i)=>[k,i]));assert.deepEqual(f.numbers(7),measures.map((m,i)=>[m,i]));
   assert.deepEqual(r.configuration.measures.map(m=>m.name),measures);assert.equal(r.configuration.sparse_roles,undefined);
@@ -44,5 +44,7 @@ for(const [title,fields] of Object.entries({
 test('numbers without a gap are not rebuilt, and kept settings are not touched at all',async()=>{
  const dense=native([['K1',6,0],['A',7,0],['B',7,1]]);await configureGrouping(dense.channel,wanted(['K1'],['A','B']));
  assert.ok(!dense.gestures.includes('Delete')&&!dense.gestures.some(g=>g.startsWith('btn')),dense.gestures.join());
- const sparse=native([['K1',6,2],['A',7,0],['B',7,4]]);assert.equal((await configureGrouping(sparse.channel,{})).preservation.unchanged,true);assert.deepEqual(sparse.gestures,[]);
+ for(const fields of [[['K1',6,2],['A',7,0],['B',7,4]],[['K1',6,0],['A',7,0],['B',7,0],['C',7,2],['D',7,3],['E',7,3]]]){
+  const sparse=native(fields);assert.equal((await configureGrouping(sparse.channel,{})).preservation.unchanged,true);assert.deepEqual(sparse.gestures,[]);
+ }
 });

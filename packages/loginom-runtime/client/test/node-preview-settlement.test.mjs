@@ -26,7 +26,7 @@ function fixture(fault='none',{join=false}={}){
   nodeApply:{request,node:null,pending:{phase:'target'}}},records=[],actions=[],receipts=new Map();
  let preview=false,busy=0,time=1000,release=false,previewReads=0;
  // The hint of the port comes up over it after the selecting click and leaves by itself five seconds later.
- let hintFrom=Infinity,moved=false,clicks=0,stopped=false;
+ let hintFrom=Infinity,moved=false,clicks=0,stopped=false,freed=false;
  const hinted=()=>time>=hintFrom&&(fault==='hint_stays'||time<hintFrom+5000);
  // Run 08a: the source at the left of a long scheme whose view stands at its right end.
  let shown=!fault.startsWith('away'),reveals=0;
@@ -39,7 +39,7 @@ function fixture(fault='none',{join=false}={}){
   dom_epoch:{document:'document',revision:1},wizard:{status:'absent'},prepared_node_context:owner,scan:{complete:true},
   nodes:[{bounding_box:{x:100,y:100,width:50,height:50},node_id:'source',node_ref:{node_label:'Source',workflow_ref:workflow},ports:[{tid,ui_ref:'ui-port'}]}],
   ui:{elements:[{ref:'ui-graph',tid:'MF;TF-1;ModelForm;cmpDiagram'},
-   ...(fault.startsWith('away')?[{ref:'ui-body',tid:owner.tid,graph_node:{part:'body'},allowed_actions:['click'],...(shown?{interaction:{state:'point_observed',point:{x:400,y:300}}}:away)}]:[]),
+   ...(fault.startsWith('away')||fault==='unselected_remembered'?[{ref:'ui-body',tid:owner.tid,graph_node:{part:'body'},allowed_actions:['click'],...(shown?{interaction:{state:'point_observed',point:{x:400,y:300}}}:away)}]:[]),
    {ref:'ui-port',tid,kind:'port',allowed_actions:['click','press'],...(shown?{}:away),...(!fault.startsWith('hint')&&fault!=='click_hint'?{}:{interaction:hinted()||fault==='click_hint'&&refusing()
     ?{state:'point_not_observed',point:null,covering:[{tag:'i',tid:null,anchor_tid:null,role:null}]}:{state:'point_observed',point:{x:1485.5,y:808.5}}})},
    ...(preview?[{ref:'ui-preview',tid:root},{ref:'ui-close',tid:root+';p.h;close',allowed_actions:['click'],...(fault.startsWith('twin')?{signature:{dialog_ref:fault==='twin_foreign'?'other':'ui-preview'}}:{})}]:[])],
@@ -57,7 +57,7 @@ function fixture(fault='none',{join=false}={}){
    operation_id:operation.id,phase:'observed',effect_possible:false,cleanup_complete:true,error:null,trace:[],
    output:{state:fault==='running'?'running':'completed',receipt:receipts.get(operation.lastReceipt.id)}};
   if(code.includes('async function readOutputContext'))return {verified:true,ports:[port],node_context:owner,
-   ...(fault.startsWith('unselected')?{selected_port_guid:clicks>=(fault==='unselected_once'?2:Infinity)?port.port_guid:null}:{})};
+   ...(fault.startsWith('unselected')?{selected_port_guid:(fault==='unselected_remembered'?freed==='port':clicks>=(fault==='unselected_once'?2:Infinity))?port.port_guid:null}:{})};
   if(code.includes('async function readNodePreviewSchema')){
    previewReads++;
    if(fault==='read_error')throw Error('Preview transport failed');
@@ -81,6 +81,7 @@ function fixture(fault='none',{join=false}={}){
   if(task.mode==='observe'&&fault==='lost_after_click'&&stopped&&!release)throw new NodeReadinessTimeout('selected upstream output preview command');
   if(task.mode==='observe')return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,output:state()};
   actions.push(task.action);
+  if(task.action.verb==='click'&&task.action.ref==='ui-body')freed='body';else if(task.action.ref==='ui-port'&&freed==='body')freed='port';
   const r={status:'SUCCEEDED',operation_id:task.operation_id,action_key:'ui.act',action_revision:'1',phase:'applied',
    cleanup_complete:true,effect_possible:true,output:state(),trace:[],error:null};
   if(!shown||refusing()&&task.action.ref==='ui-port'&&task.action.verb==='click'){
@@ -174,6 +175,13 @@ test('D68c production release refuses unproved Sort preview: '+fault,async()=>{
 });
 // Hunt run 09a, 27.12.2026: the press on the port moved the scheme under the pointer, nothing was selected, and F3 opened a window
 // that asks to choose a node. The check stopped there and kept the operation.
+// Hunt finding 110: after a refused check Loginom ignored every press on the port that had just been previewed, three requests in a row.
+for(const source of ['sorting','grouping'])test('a port that Loginom does not select again is selected after its node: '+source,async()=>{
+ const f=fixture('unselected_remembered');f.operation.deadline=60000;
+ if(source==='grouping')f.operation.parameters.parameters={group_by:[{kind:'input_field',name:'SKU'}],measures:[]};
+ await(source==='sorting'?f.preflight():preflightGroupingSource(f.options,{deadline:60000},f.config));
+ assert.deepEqual(f.actions.map(a=>[a.verb,a.ref]).slice(0,4),[['click','ui-port'],['click','ui-body'],['click','ui-port'],['press','ui-port']]);
+});
 for(const source of ['sorting','grouping'])for(const fault of ['unselected_once','unselected_always'])test('a source port is selected before its preview is opened: '+source+' '+fault,async()=>{
  const f=fixture(fault);f.operation.deadline=60000;
  if(source==='grouping')f.operation.parameters.parameters={group_by:[{kind:'input_field',name:'SKU'}],measures:[]};

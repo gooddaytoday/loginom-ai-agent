@@ -80,6 +80,8 @@ export function unionOutputFields(c){
 export function validateUnionSchemas(request,schemas){
  const mappings=resolveUnionTables(request.parameters,schemas),fields=unionOutputFields({input_fields:schemas,mappings,prefixes:request.parameters.prefixes});
  const output=request.mappings.find(m=>m.direction==='output');
+ const fixed=(output?.fields??output?.changes??[]).filter(f=>f.excluded===true&&schemas[0].some(s=>s.name===f.source.name)).map(f=>f.source.name);
+ need(!fixed.length,'Loginom keeps every field of the main table (input 0) in the output of a Union, so '+fixed.join(', ')+' cannot be excluded here. Nothing was changed. Leave it out below the Union, with a transform.reform_columns node, or before it');
  // Explicit null destinations remain visible unless explicitly excluded in a
  // complete output mapping. No automatic data-loss policy is invented here.
  if(output?.fields)need(output.fields.length===fields.length&&new Set(output.fields.map(f=>f.source.name)).size===fields.length&&output.fields.every(f=>fields.some(s=>s.name===f.source.name)),'Union output mapping is incomplete');

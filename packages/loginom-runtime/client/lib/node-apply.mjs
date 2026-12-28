@@ -498,7 +498,7 @@ export async function applyNode({request, operation, handlers, drivers, record, 
         if(retypedInput)state.input_retyped_refusal=structuredClone(refusal.proof.retyped);
         if(duplicateInput)state.input_duplicate_refusal=structuredClone(refusal.proof.duplicates);
         if(materializationFailed&&refusal.proof.run_unasked)state.input_run_unasked=true;
-        else if(materializationFailed)state.input_materialization_refusal=String(refusal.proof.execution?.error?.message||'failed').slice(0,300);
+        else if(materializationFailed&&!refusal.proof.gone)state.input_materialization_refusal=String(refusal.proof.execution?.error?.message||'failed').slice(0,300);
       }
       const replacementClosed=refusal?.proof?.closed;
       const regressionRefusal=['datamining.lin_regression','datamining.log_regression','preprocessing.binning','preprocessing.coarse_classes','datamining.clustering','datamining.assn_rules','research.factor_analysis'].includes(request.target.type)&&request.mode==='apply'
@@ -1017,6 +1017,8 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   const result={operation_id:operation.id,status:nothingDone?'NOT_APPLIED':'FAILED',effect_possible:!nothingDone,phases:state.phases.map(({value,...p})=>p),
     node:nodeRemoved?null:state.node,execution,output:state.output,package_saved:false,cleanup_complete:true,
     warnings:[...(proof.cleanup.wizard_closed?['The unsaved wizard draft of this node was cancelled during release.']:[]),
+      ...(/^Порт ".+" не настроен$/.test(failure?.native?.message??'')?['Loginom often says this when a field that the saved settings of the node use is no longer in its input: removed, renamed or of another type. '
+        +'Compare the settings with the fields of the source and send settings over the present fields; an unchanged run then fails again.']:[]),
       ...(!readingOnly&&proof.cleanup.read_view_restored?['The output Table view opened for reading was restored and closed during release.']:[]),
       ...(proof.cleanup.views_returned?[readingOnly?'The node visualizers were left during release.'
         :'The node visualizers opened for reading were left during release; a Table visualizer added by the stopped read may remain on its output port.']:[])],

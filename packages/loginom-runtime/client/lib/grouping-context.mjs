@@ -41,12 +41,13 @@ export function readGroupingBrowser(prefix,readBinding){
  }
  const keys=fields.filter(f=>f.disposition===6).sort((a,b)=>a.order-b.order),measures=fields.filter(f=>f.disposition===7).sort((a,b)=>a.order-b.order);
  if(fields.length>1000||placeholders.some(d=>fields.some(f=>f.disposition===d)))return fail('grouping_placeholder_conflict');
- // Loginom sorts a role by these numbers and may keep them with a gap or from another start. The place in the list is what
- // counts, as long as the numbers differ and the list on the screen stands in the same order.
+ // Loginom sorts a role by these numbers and may keep them with a gap, from another start or, after a change of the input, twice.
+ // The place in the list on the screen is what counts, as long as the numbers do not run back in it.
  const shown=chains[1].getData?.()?.items,sparse_roles=[];
  for(const [role,fs] of [[6,keys],[7,measures]]){
   const listed=Array.isArray(shown)?shown.filter(r=>r?.data?.Disposition===role&&r.data.Name!==undefined).map(r=>String(r.internalId)):[];
-  if(fs.some((f,i)=>i>0&&f.order===fs[i-1].order)||listed.length!==fs.length||fs.some((f,i)=>f.record_id!==listed[i]))
+  if(listed.length===fs.length)fs.sort((a,b)=>listed.indexOf(a.record_id)-listed.indexOf(b.record_id));
+  if(listed.length!==fs.length||fs.some((f,i)=>f.record_id!==listed[i]||i>0&&f.order<fs[i-1].order))
    return fail('grouping_order: keys '+keys.map(f=>f.order)+'; measures '+measures.map(f=>f.order));
   if(fs.some((f,i)=>f.order!==i))sparse_roles.push(role);
  }

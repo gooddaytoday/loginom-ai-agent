@@ -1419,16 +1419,27 @@ test('D46 a failed input materialization of an existing node ends FAILED with th
   assert.equal((await g.run(q)).status,'AMBIGUOUS');
  }
 });
+// Hunt finding 110: the field that the old settings used is gone. The refusal names it, and the route is the same node with new settings.
+test('a Grouping whose field is gone from the input ends FAILED with its own words and the route to the same node',async()=>{
+ const f=fixture(),p=groupingRequest(),message='This Grouping was not changed: its input no longer has «Balance»';p.parameters={};
+ f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});
+ f.drivers.mapPorts=async()=>{throw Object.assign(Error(message),{nodePhaseRefusal:{phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+  verification:'tabular_input_materialization_failed',proof:{verified:true,settings_unchanged:true,cleanup_complete:true,gone:['Balance'],closed:{verified:true,cleanup_complete:true,settings_applied:false,draft_discarded:true}}}});};
+ const r=await f.run(p);assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],['FAILED',true,null]);assert.equal(r.error.message,message);
+ assert.match(r.next_step.instruction,/Correct the indicated settings/);assert.doesNotMatch(r.next_step.instruction,/before reading its input/);
+});
 test('D18 a released grouping execution failure names the explicit input that complete settings require',async()=>{
  const f=fixture(),p=groupingRequest(),message='Loginom сообщил после запуска: Порт "Входной источник данных" не настроен';
  p.inputs=[];p.parameters={};p.target.label='Итоги по регионам';
  f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});
- f.drivers.finish=async()=>{throw Object.assign(Error(message),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_post_launch_error_toast'}}});};
+ f.drivers.finish=async()=>{throw Object.assign(Error(message),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_post_launch_error_toast',message:'Порт "Входной источник данных" не настроен'}}});};
  f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:groupingNode,cleanup:{wizard_closed:false}});
  const r=await f.run(p);assert.equal(r.status,'FAILED');assert.equal(r.error.code,'NODE_EXECUTION_FAILED');
  assert.doesNotMatch(r.next_step.instruction,/inputs:\[\] \(existing links stay\), supplying the complete intended settings/);
  assert.doesNotMatch(r.next_step.instruction,/parameters:\{\} with inputs:\[\]/);
  assert.match(r.next_step.instruction,/and complete group_by and measures with one explicit input zero naming the observed source\/output/);
+ // Loginom's words name the port, not the reason.
+ assert.match(r.warnings.join(' '),/no longer in its input/);
 });
 
 // D24 live P08 №1 (Beta 2, ses_d846f24f1ffeu6HIUxACCPEmxW): header_rows 4 named the Excel columns differently from the

@@ -80,7 +80,8 @@ export async function configureGroupingOutput(channel,configuration,parameters,m
  }
  const final=await channel.observe({condition:'grouping output names and order applied',readMappings:true,ready});
  if(planned.fields){const order=[...planned.fields.filter(f=>!f.excluded),...planned.fields.filter(f=>f.excluded)];
-  need(same(final.node_mapping.target_fields.map(f=>({source:(f.source??f.exclusion_source)?.name,name:f.name,label:f.label,type:f.type,excluded:f.excluded})),
+  // Loginom gives an excluded record the name as its label; the label of its source is the one that was asked for.
+  need(same(final.node_mapping.target_fields.map(f=>({source:(f.source??f.exclusion_source)?.name,name:f.name,label:f.excluded?(f.source??f.exclusion_source)?.label:f.label,type:f.type,excluded:f.excluded})),
    order.map(f=>({source:f.source.name,name:f.name,label:f.label,type:f.current.type,excluded:f.excluded}))),'Grouping output differs after configuration');
  }
  return {verified:true,cleanup_complete:true,effect_possible:changes.length>0,native_mapping:final.node_mapping,changes};

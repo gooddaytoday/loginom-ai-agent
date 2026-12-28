@@ -27,11 +27,18 @@ test('a role keeps the order Loginom shows when its numbers start later or have 
  const keys=fixture();role(keys,['K1',6,1],['K2',6,3],['A',7,0]);const read=JSON.parse(JSON.stringify(keys.read()));
  assert.deepEqual(read.keys.map(k=>[k.name,k.order]),[['K1',0],['K2',1]]);assert.deepEqual(read.sparse_roles,[6]);
 });
-test('equal numbers in a role or an order that differs from the rows on the screen stay a refusal',()=>{
- const equal=fixture();role(equal,['Key',6,0],['A',7,1],['B',7,1]);assert.equal(equal.read().reason,'grouping_order: keys 0; measures 1,1');
+// Run 10a, 2026-12-27: after the input went to another node, Loginom held the measures 0,0,2,3,3 and showed them in one plain order.
+test('a role keeps the order on the screen when Loginom gave one number twice',()=>{
+ const f=fixture();role(f,['Key',6,0],['E',7,3],['B',7,0],['C',7,2],['A',7,0],['D',7,3]);const [key,...m]=f.chains[1].getData().items,by=n=>m.find(r=>r.data.Name===n);
+ f.chains[1].getData=()=>({items:[key,...['A','B','C','D','E'].map(by)]});
+ const r=JSON.parse(JSON.stringify(f.read()));assert.equal(r.verified,true,r.reason);assert.deepEqual(r.sparse_roles,[7]);
+ assert.deepEqual(r.measures.map(x=>[x.name,x.order]),[['A',0],['B',1],['C',2],['D',3],['E',4]]);
+ assert.deepEqual(r.input_fields.map(x=>[x.name,x.order]),[['Key',0],['E',4],['B',1],['C',2],['A',0],['D',3]]);
+});
+test('rows on the screen that run against the numbers, or are not all there, stay a refusal',()=>{
  for(const numbers of [[0,1],[1,3]]){
   const shown=fixture();role(shown,['Key',6,0],['A',7,numbers[0]],['B',7,numbers[1]]);const items=shown.chains[1].getData().items;
-  shown.chains[1].getData=()=>({items:[items[0],items[2],items[1]]});assert.equal(shown.read().reason,'grouping_order: keys 0; measures '+numbers);
+  shown.chains[1].getData=()=>({items:[items[0],items[2],items[1]]});assert.equal(shown.read().reason,'grouping_order: keys 0; measures '+numbers.toReversed());
  }
  const hidden=fixture();role(hidden,['Key',6,0],['A',7,0],['B',7,1]);const items=hidden.chains[1].getData().items;
  hidden.chains[1].getData=()=>({items:items.slice(0,2)});assert.equal(hidden.read().reason,'grouping_order: keys 0; measures 0,1');

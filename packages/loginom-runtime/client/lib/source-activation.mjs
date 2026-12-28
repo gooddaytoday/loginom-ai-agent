@@ -12,6 +12,13 @@ const runsWithoutQuestion=type=>/^(integration|programming)\.|^imports\.database
 function inputSources(graph,request){
  const target=request.target.ref?.node_id,inputs=new Map();
  const set=(kind,input,node_id,output)=>inputs.set(kind+':'+input,{kind,node_id,output});
+ const absent=[...request.inputs??[],...request.variable_inputs??[]].find(i=>!graph.nodes.some(n=>n.ref.node_id===i.source.node_id));
+ if(absent){
+  const instruction='Observe the graph of this scenario and name a node from it; what stands outside a submodel comes in only through the input of the submodel. Then repeat this request with a NEW operation_id.';
+  const error=Error('The source node '+absent.source.node_id+' is not in this scenario. Nothing was changed. '+instruction);
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
+  throw error;
+ }
  for(const e of graph.links??[])if(e.target===target)set('table',e.input,e.source,e.output);
  for(const e of graph.variable_links??[])if(e.target===target)set(e.kind,e.input,e.source,e.output);
  for(const i of request.inputs??[])set('table',i.input,i.source.node_id,i.output);

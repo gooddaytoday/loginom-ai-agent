@@ -287,8 +287,12 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      const empty=request.target.kind==='existing'&&!unconnected
       &&!s.node_mapping.source_fields.length&&!s.node_mapping.target_fields.length
       &&(implementation?.type!=='programming.python'||inputGraph?.links?.filter(l=>l.target===ctx.node.node_id&&l.input===0).length===1);
+     // A source that has run shows all its fields here, so a field that is not among them is gone and the saved settings can only fail.
+     const {source_fields:present,target_fields:used}=s.node_mapping;
+     const gone=implementation?.lostInput&&present.length&&operation.activatedSources?.has(request.inputs.find(i=>i.input===0)?.source.node_id)?used.filter(f=>!f.source&&!present.some(p=>p.name===f.name)).map(f=>f.name):[];
+     const kept=gone.length?implementation.lostInput(request,gone,present):null;
      // A REST whose URL encoder was just replaced lost these columns for good: the saved run would only fail on them.
-     if(request.target.kind==='existing'&&(unconnected>0||empty)&&!operation.restQueryInput){
+     if(request.target.kind==='existing'&&(unconnected>0&&(!gone.length||kept)||empty)&&!operation.restQueryInput){
       const closed=await closePreparedWizard(channel);
       requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
        'Input materialization: the untouched input draft was not discarded');
@@ -296,10 +300,11 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
        const phase='tabular_input_materialization_failed',proof={verified:true,settings_unchanged:true,cleanup_complete:true,closed,...extra};
        const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
        requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input materialization refusal was not durably acknowledged');
-       const error=Error('Input materialization: '+message);
+       const error=Error((extra.gone?'':'Input materialization: ')+message);
        error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof};
        throw error;
       };
+      if(kept)await refuse(kept,{gone});
       if(request.finish==='done'&&(operation.skippedSource||unaskedBefore(await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline),ctx.node.node_id)))
        await refuse('this node has to run once before its input fields can be read, and Loginom would first run what stands before it, which may send data or run a program. '
         +'finish:"done" does not start that, so nothing was changed. Repeat this request with finish:"execute" and a NEW operation_id. The application asks the user about exports itself; REST, SOAP, database and program nodes run without a question.',{run_unasked:true});

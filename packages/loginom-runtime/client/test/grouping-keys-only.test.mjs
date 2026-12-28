@@ -73,3 +73,15 @@ test('Grouping readback names the source fields without a column when autosync i
   else assert.deepEqual(groupingConfigurationReadback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
  }
 });
+
+// Hunt finding 110: the input keeps a field that is gone above until the run after the new settings, which do not use it.
+test('Grouping readback leaves out an input field that is gone and not used, and refuses one that a key still uses',()=>{
+ const lost=used=>{const f=JSON.parse(JSON.stringify(readbackFixture())),input=f.phases[0].value.native_mapping,c=f.phases[1].value.configuration,name=used?'Text':'Old';
+  if(used)Object.assign(input.target_fields[1],{source:null});
+  else{input.target_fields.splice(1,0,{...input.target_fields[0],index:1,record_id:'old',name,label:name,source:null});input.target_fields[2].index=2;c.input_fields.splice(1,0,{name,label:name,type:'integer'});}
+  if(used)input.source_fields.pop();return f;};
+ const result=groupingConfigurationReadback(lost(false));
+ assert.deepEqual(result.input_mapping.fields.map(f=>[f.index,f.name]),[[0,'Key'],[2,'Text']]);
+ assert.doesNotThrow(()=>validateActionParameters(nodeApplyResultSchema.properties.configuration.properties.readback,result));
+ assert.throws(()=>groupingConfigurationReadback(lost(true)),/input source/);
+});

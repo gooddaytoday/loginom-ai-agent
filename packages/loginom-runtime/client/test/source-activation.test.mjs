@@ -36,6 +36,17 @@ test('only the source is run: the edited node may be the broken one',async()=>{
  assert.deepEqual(f.runs,['source']);
 });
 
+// Run 10a: the request named a node of another scenario as the source. Nothing was pressed, yet the step ended without a known outcome.
+for(const [name,request] of [['an edited node',{}],['a new node',{target:{kind:'new',type:'transform.group_data',label:'Итог'}}]])
+test('a source that is not in this scenario is refused at once, before anything is read: '+name,async()=>{
+ const f=fixture({nodes:[node('old'),node('edited')],links:[link('old','edited')],request:{inputs:[{source:ref('elsewhere'),output:0,input:0}],...request}});
+ const drivers=withSourceActivation({beforeTarget:async()=>assert.fail('no read of a node that is not there')},f.options,{...config,...f.runner});
+ await assert.rejects(drivers.beforeTarget({deadline:Date.now()+60000}),error=>{
+  assert.match(error.message,/elsewhere is not in this scenario/);
+  assert.deepEqual([error.nodePhaseRefusal.status,error.nodePhaseRefusal.effect_possible,error.nodePhaseRefusal.cleanup_complete],['NOT_APPLIED',false,true]);return true;});
+ assert.deepEqual(f.runs,[]);
+});
+
 test('a source named by the request replaces the present link',async()=>{
  const f=fixture({nodes:[node('old'),node('new'),node('edited')],links:[link('old','edited')],inactive:['old','new'],
   request:{inputs:[{source:ref('new'),output:0,input:0}]}});

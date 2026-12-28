@@ -98,10 +98,17 @@ export async function selectPreparedGraphNode(channel, initialObservation, condi
 // Select the output of a source before F3. A press can move the scheme under the pointer: once a node is deleted, Loginom corrects
 // the canvas only with the next change of the selection. Then no port is selected and F3 would open a window that asks to choose a
 // node. The scheme stands still after that, so select again; a selection changes nothing else.
+// Loginom also ignores a press on the port whose preview was the last thing opened: its node is selected in between.
 export async function selectSourcePort(channel,state,port,node) {
   const graph=s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent';
   const controls=(s,verb)=>s.ui.elements.filter(e=>e.tid===port.tid&&e.allowed_actions.includes(verb));
+  const body=s=>s.ui.elements.filter(e=>e.tid===s.prepared_node_context.tid&&e.graph_node?.part==='body'&&e.allowed_actions.includes('click')&&e.interaction?.state==='point_observed');
   for(let attempt=0;attempt<3;attempt++) {
+    if(attempt&&body(state).length===1) {
+      await channel.perform({condition:'select the source node before its output',initialObservation:state,ready:s=>graph(s)&&body(s).length===1,
+        identity:()=>node,resolve:s=>({verb:'click',ref:body(s)[0].ref})});
+      state=await channel.observe({condition:'source output after its node was selected',readOutputs:true,ready:s=>graph(s)&&controls(s,'click').length===1});
+    }
     await channel.perform({condition:'select upstream output for schema preview',initialObservation:state,ready:s=>graph(s)&&controls(s,'click').length===1,
       identity:()=>({node,port_guid:port.port_guid}),resolve:s=>({verb:'click',ref:controls(s,'click')[0].ref})});
     state=await channel.observe({condition:'selected upstream output preview command',readOutputs:true,
