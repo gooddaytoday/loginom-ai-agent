@@ -16,7 +16,7 @@ import { terminalFontFamily, useSettings } from "@/context/settings"
 import type { LocalPTY } from "@/context/terminal"
 import { disposeIfDisposable, getHoveredLinkText, setOptionIfSupported } from "@/utils/runtime-adapters"
 import { terminalWriter } from "@/utils/terminal-writer"
-import { terminalWebSocketURL } from "@/utils/terminal-websocket-url"
+import { requiresV1ConnectTicket, terminalWebSocketURL } from "@/utils/terminal-websocket-url"
 
 const TOGGLE_TERMINAL_ID = "terminal.toggle"
 const DEFAULT_TOGGLE_TERMINAL_KEYBIND = "ctrl+`"
@@ -180,7 +180,6 @@ export const Terminal = (props: TerminalProps) => {
   const directory = sdk().directory
   const url = sdk().url
   const auth = connection.http
-  const username = auth?.username ?? "opencode"
   const password = auth?.password ?? ""
   const authToken = connection.type === "http" ? connection.authToken : false
   const sameOrigin = new URL(url, location.href).origin === location.origin
@@ -570,9 +569,19 @@ export const Terminal = (props: TerminalProps) => {
               if (err instanceof Error && err.message.includes("Request is not supported")) return
               throw err
             })
-          if (!result) return
+          if (!result) {
+            if (requiresV1ConnectTicket({ password, sameOrigin, authToken })) {
+              throw new Error(language.t("terminal.connectTicket.statusError", { status: 405 }))
+            }
+            return
+          }
           if (result.response.status === 200 && result.data?.ticket) return result.data.ticket
-          if (result.response.status === 404 || result.response.status === 405) return
+          if (result.response.status === 404 || result.response.status === 405) {
+            if (requiresV1ConnectTicket({ password, sameOrigin, authToken })) {
+              throw new Error(language.t("terminal.connectTicket.statusError", { status: result.response.status }))
+            }
+            return
+          }
           if (result.response.status === 403) throw new Error(language.t("terminal.connectTicket.csrfError"))
           throw new Error(language.t("terminal.connectTicket.statusError", { status: result.response.status }))
         }
@@ -625,10 +634,6 @@ export const Terminal = (props: TerminalProps) => {
             directory,
             cursor: seek,
             ticket,
-            sameOrigin,
-            username,
-            password,
-            authToken,
           }),
         )
         socket.binaryType = "arraybuffer"
