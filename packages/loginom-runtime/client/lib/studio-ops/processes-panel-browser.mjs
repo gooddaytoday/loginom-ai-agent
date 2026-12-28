@@ -51,8 +51,19 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     return {tid, companionTid, point: blocked ? null : point};
   }
   const sanitize = redactor().text;
+  const pathStart = /(?:file:\/\/|\\\\|[A-Za-z]:[/\\]|\/(?=[^\s/]))/.source;
+  // Keep quoting and the diagnostic suffix. Spaces, parentheses and apostrophes can be part of a path.
+  const absolutePath = new RegExp([
+    String.raw`(")${pathStart}[^"\r\n]*"`,
+    String.raw`(')${pathStart}[^"\r\n]*?'(?=[^'"/\\\r\n]*(?::[ \t]|$)|[ \t]+[^'"/\\\r\n]*["']${pathStart})`,
+    String.raw`(^|[\s"'(])${pathStart}(?:(?!:[ \t]|:$)[^"\r\n])*`,
+  ].join('|'), 'gm');
   const clean = (value, limit) => sanitize(value, true)
-    .replace(/(^|[\s"'(])(?:file:\/\/|\\\\|[A-Za-z]:[\/\\]|\/(?=[^\s/]))[^\r\n"')]+/g, '$1[redacted-path]')
+    .replace(absolutePath, (match, doubleQuote, singleQuote, prefix) => {
+      const quote = doubleQuote ?? singleQuote;
+      return quote ? quote + '[redacted-path]' + quote
+        : prefix + '[redacted-path]' + match.slice(match.trimEnd().length);
+    })
     .slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
   const tree = panel && readTree(ui, panel, tid + ';ProgressForm;', clean);
   const {action, target, side = 'left'} = task.parameters;

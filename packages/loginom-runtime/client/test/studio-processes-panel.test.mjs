@@ -76,14 +76,14 @@ function mounted(f, tid = 'ConsoleForm') {
   return {panel, form, left, right, root, store, addRecord, flattened};
 }
 
-function showProcessErrorToast(f) {
+function showProcessErrorToast(f, message = 'Ошибка JavaScript') {
   const toast = f.addElement(f.document.body, 'div', {tid: 'toast',
     className: 'x-window bg-notify-msg-color-error', ext: {$className: 'Ext.window.Toast', modal: false}});
   toast.rect = {x: 700, y: 30, width: 250, height: 90};
   f.addElement(toast, 'div', {tid: 'toast;p.h;p.t', text: 'Ошибка'});
   const body = f.addElement(toast, 'div', {tid: 'toast;cnt;cnt', className: 'bg-notify-msg-body'});
   f.addElement(body, 'div', {className: 'bg-notify-msg-text', text: 'Process 1'});
-  f.addElement(body, 'div', {tid: 'toast;cnt;cnt;MessagesView', text: 'Ошибка JavaScript'});
+  f.addElement(body, 'div', {tid: 'toast;cnt;cnt;MessagesView', text: message});
   return toast;
 }
 
@@ -291,15 +291,35 @@ test('declines the bulk question when a new root starts before the Yes click', a
 test('copies exactly the cleaned technical details only on explicit request', async () => {
   const f = fixture();
   const tree = mounted(f, 'MF;ConsoleForm');
-  const group = tree.addRecord('1', {Status: 5, ErrorDetails: 'Ошибка JavaScript',
-    ProgressBarCls: 'bg-progress-ptpsError', ExceptionInfo: {Message: 'Ошибка JavaScript', ExceptionClass: 'TestError'}});
+  const parts = ["Demo (Owners') Files", 'sample-input.dat'];
+  const drivePath = ['T:', 'Demo Files (draft)', parts[1]].join('\\');
+  const forwardPath = ['T:', ...parts].join('/');
+  const posixPath = ['', 'fixture', ...parts].join('/');
+  const uncPath = ['', '', 'fixture-host', 'share', ...parts].join('\\');
+  const fileUri = 'file://' + ['','T:', ...parts].join('/');
+  const message = 'Failed to open ' + drivePath + ': access denied';
+  const cleanedMessage = 'Failed to open [redacted-path]: access denied';
+  const timestamp = '01.01.2026, 10:00:00,000';
+  const rawDetails = [timestamp, message,
+    `Skipped ${forwardPath}: file unavailable`,
+    `Tried "${posixPath}" and "${uncPath}"`,
+    `Read '${fileUri}': access denied`,
+    'password: artificial-value', 'TestError'].join('\n');
+  const cleanedDetails = [timestamp, cleanedMessage,
+    'Skipped [redacted-path]: file unavailable',
+    'Tried "[redacted-path]" and "[redacted-path]"',
+    "Read '[redacted-path]': access denied",
+    'password: [redacted]', 'TestError'].join('\n');
+  const group = tree.addRecord('1', {Status: 5, ErrorDetails: message,
+    ProgressBarCls: 'bg-progress-ptpsError', ExceptionInfo: {Message: message, ExceptionClass: 'TestError'}});
   const errorCell = group.cell(group.normal, 'ErrorDetails', 260,
-    {text: 'Ошибка JavaScript', className: 'bg-progress-grid-cell-errordetail'});
+    {text: message, className: 'bg-progress-grid-cell-errordetail'});
+  showProcessErrorToast(f, message);
   let box, details, ok;
   f.page.mouse = {click(x, y) {
     const hit = f.document.elementFromPoint(x, y);
     if (hit === errorCell) {
-      box = f.showErrorDialog('Ошибка JavaScript');
+      box = f.showErrorDialog(message);
       f.addElement(box, 'div', {tid: 'msgbox;p.h;p.t', text: 'Ошибка'});
       details = f.addElement(box, 'button', {tid: 'DetailPanel;btnDetais'});
       ok = f.addElement(box, 'button', {tid: 'msgbox;tlb;ok', text: 'OK'});
@@ -308,12 +328,15 @@ test('copies exactly the cleaned technical details only on explicit request', as
     } else if (hit === details) {
       details.classList.add('x-btn-pressed');
       f.addElement(box, 'div', {tid: 'DetailPanel;cmpDetailText', className: 'bg-errdetail-text',
-        text: '01.01.2026, 10:00:00,000\npassword: artificial-value\nTestError'});
+        text: rawDetails});
     } else if (hit === ok) {
       box.remove();
     }
   }};
   const before = await f.run('inspect');
+  assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before.error));
+  assert.equal(before.output.tree.rows[0].error_details, cleanedMessage);
+  assert.equal(before.output.diagnostics.toasts[0].message, cleanedMessage);
   const target = before.output.tree.rows[0].target;
   const events = [];
   let clipboard = 'existing text';
@@ -338,20 +361,21 @@ test('copies exactly the cleaned technical details only on explicit request', as
     },
   };
   const defaultRead = await f.run('error', {target});
+  assert.equal(defaultRead.output.command.message, cleanedMessage);
   assert.equal(defaultRead.output.command.expanded, false);
   assert.equal(defaultRead.output.command.clipboard_written, false);
   const result = await f.run('error', {target, details: true});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.command.clipboard_written, false);
-  assert.match(result.output.command.copy_text, /TestError/);
-  assert.doesNotMatch(result.output.command.copy_text, /artificial-value/);
+  assert.equal(result.output.command.copy_text, cleanedDetails);
   assert.equal(box.isConnected, false);
   assert.deepEqual(events, []);
   const copied = await f.run('error', {target, copy_details: true});
   assert.equal(copied.status, 'SUCCEEDED', JSON.stringify(copied.error));
   assert.equal(copied.output.command.clipboard_written, true);
   assert.equal(copied.output.command.clipboard_status, 'verified');
-  assert.equal(clipboard, result.output.command.copy_text);
+  assert.equal(copied.output.command.copy_text, cleanedDetails);
+  assert.equal(clipboard, cleanedDetails);
   assert.deepEqual(events, ['write', 'read']);
   assert.equal(box.isConnected, false);
 
