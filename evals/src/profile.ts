@@ -18,14 +18,17 @@ const passwordMatches = (view: View, expected?: boolean) => view.hasPassword ===
 const connectionConfigured = (view: View, expected?: boolean) => passwordMatches(view, expected) &&
   (view.hasApiKey === true || view.hasApiKey === undefined && typeof view.hasPassword === "boolean")
 
+// Without this marker the host can reset saved local connections on its next startup.
+const migrationMarker = "loginom/connection/v040-migration.json"
 const retainedProfileFiles = new Set([
   "cli-profile.json", "data/auth.json", "config/loginom-ai-agent.json", "config/loginom-ai-agent.jsonc",
   "config/config.json", "config/.gitignore", "loginom/connection/connection.json", "cache/models.json", "state/model.json",
 ])
 export const connectionGenerations = "loginom/connection/generations"
 export const pendingConnection = "loginom/connection/pending.json"
-export function isTemporaryConnectionCredential(relative: string) {
-  return /^loginom\/connection\/(?:connection|pending)\.json\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/u.test(relative)
+export function isRetainedConnectionFile(relative: string) {
+  return relative === migrationMarker ||
+    /^loginom\/connection\/(?:connection|pending|v040-migration)\.json\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/u.test(relative)
 }
 
 // Retain exact settings files, never whole data/cache/loginom directories.
@@ -37,7 +40,7 @@ export async function profileHistory(profile: string, directory = profile): Prom
       if (!entry.isDirectory() || entry.isSymbolicLink()) throw new EvalFailure("Каталог настроек профиля имеет неверный тип", 2)
       return []
     }
-    if (retainedProfileFiles.has(relative) || isTemporaryConnectionCredential(relative)) {
+    if (retainedProfileFiles.has(relative) || isRetainedConnectionFile(relative)) {
       if (!entry.isFile() || entry.isSymbolicLink()) throw new EvalFailure("Постоянный файл профиля не является обычным файлом", 2)
       return []
     }
@@ -57,16 +60,26 @@ export async function assertProfileClean(profileDir: string) {
     throw new EvalFailure("В доступном профиле осталась история; admission запрещён", 2)
 }
 
+export async function hasUnsettledConnection(profile: string) {
+  const entry = (file: string) => lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined
+    throw error
+  })
+  if (await entry(path.join(profile, pendingConnection))) return true
+  const marker = path.resolve(profile, migrationMarker)
+  const info = await entry(marker)
+  if (!info) return false
+  if (!info.isFile() || await realpath(marker) !== marker) return true
+  const migration = await Bun.file(marker).json().catch(() => undefined)
+  return migration?.state !== "complete"
+}
+
 export async function assertProfileSettled(profile: string) {
   const recovery = await readdir(path.join(profile, "loginom/recovery")).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return []
     throw error
   })
-  const pending = await lstat(path.join(profile, pendingConnection)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return undefined
-    throw error
-  })
-  if (recovery.some((name) => /\.(json|tmp)$/.test(name)) || pending || await writerIdentity(profile) || !await waitProfileIdle(profile, 1_000))
+  if (recovery.some((name) => /\.(json|tmp)$/.test(name)) || await hasUnsettledConnection(profile) || await writerIdentity(profile) || !await waitProfileIdle(profile, 1_000))
     throw new EvalFailure("Профиль имеет незавершённое состояние; перенос/admission запрещён", 2)
 }
 

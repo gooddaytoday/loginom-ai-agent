@@ -198,11 +198,15 @@ test("archiveProfileHistory: explicit slot history root receives evidence while 
   const dir = await mkdtemp(path.join(os.tmpdir(), "evals-slot-history-"))
   const profile = path.join(dir, "profile")
   const history = path.join(dir, "slot-history")
+  const marker = "loginom/connection/v040-migration.json"
   try {
     await mkdir(path.join(profile, "data"), { recursive: true, mode: 0o700 })
     await Bun.write(path.join(profile, "data/loginom-ai-agent.db"), "history-bytes")
     await Bun.write(path.join(profile, "cli-profile.json"), "settings")
+    await Bun.write(path.join(profile, marker), '{"state":"complete"}')
     const archive = await archiveProfileHistory(profile, "slot-a-1", history)
+    expect(await Bun.file(path.join(archive, marker)).exists()).toBe(false)
+    expect(await Bun.file(path.join(profile, marker)).json()).toEqual({ state: "complete" })
     expect(path.dirname(archive)).toBe(history)
     expect(await Bun.file(path.join(archive, "data/loginom-ai-agent.db")).text()).toBe("history-bytes")
     expect(await Bun.file(path.join(profile, "data/loginom-ai-agent.db")).exists()).toBe(false)
@@ -253,16 +257,30 @@ test.each(["loginom/recovery/operation.json", "loginom/connection/pending.json",
   },
 )
 
-test("profileHistory: excludes connection generations and temporary credential files while retaining other evidence", async () => {
+test.each(['{"state":"resetting"}', '{"state":"unknown"}', "invalid"])(
+  "archiveProfileHistory: incomplete migration %s prevents moving history", async (content) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-migration-"))
+    const profile = path.join(dir, "profile")
+    try {
+      await Bun.write(path.join(profile, "data/loginom-ai-agent.db"), "unmoved")
+      await Bun.write(path.join(profile, "loginom/connection/v040-migration.json"), content)
+      await expect(archiveProfileHistory(profile, "blocked")).rejects.toMatchObject({ name: "EvalFailure", exitCode: 2 })
+      expect(await Bun.file(path.join(profile, "data/loginom-ai-agent.db")).text()).toBe("unmoved")
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  },
+)
+
+test("profileHistory: excludes connection generations and temporary store files while retaining other evidence", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-history-secrets-"))
   const profile = path.join(dir, "profile")
   const connectionTmp = "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
   const pendingTmp = "loginom/connection/pending.json.3710123c-512b-43a1-a683-7f3bbd6d71be.tmp"
+  const migrationTmp = "loginom/connection/v040-migration.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
   const generation = "loginom/connection/generations/1.json"
   const evidence = "loginom/connection/recovery-note.json"
   const nonV4Tmp = "loginom/connection/connection.json.3710123c-512b-13a1-a683-7f3bbd6d71bf.tmp"
   try {
-    await Promise.all([connectionTmp, pendingTmp, generation, evidence, nonV4Tmp].map(async (file) => {
+    await Promise.all([connectionTmp, pendingTmp, migrationTmp, generation, evidence, nonV4Tmp].map(async (file) => {
       await mkdir(path.dirname(path.join(profile, file)), { recursive: true, mode: 0o700 })
       await writeFile(path.join(profile, file), "synthetic", { mode: 0o600 })
     }))
@@ -272,6 +290,8 @@ test("profileHistory: excludes connection generations and temporary credential f
 })
 
 test.each([
+  { name: "symlinked migration marker", target: "outside/marker", entry: "loginom/connection/v040-migration.json", kind: "symlink-file" as const, message: "Постоянный файл профиля не является обычным файлом" },
+  { name: "directory migration marker", target: "", entry: "loginom/connection/v040-migration.json", kind: "dir" as const, message: "Постоянный файл профиля не является обычным файлом" },
   { name: "symlinked generations directory", target: "outside", entry: "loginom/connection/generations", kind: "symlink-dir" as const, message: "Каталог настроек профиля имеет неверный тип" },
   { name: "regular file generations entry", target: "", entry: "loginom/connection/generations", kind: "file" as const, message: "Каталог настроек профиля имеет неверный тип" },
   { name: "symlinked connection tmp credential", target: "outside/secret", entry: "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp", kind: "symlink-file" as const, message: "Постоянный файл профиля не является обычным файлом" },

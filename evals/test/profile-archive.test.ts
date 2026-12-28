@@ -19,8 +19,12 @@ async function fixture() {
 
 test("durable archive: DB/WAL/SHM and inputs move under a committed private manifest", async () => {
   const context = await fixture()
+  const marker = "loginom/connection/v040-migration.json"
   try {
+    await Bun.write(path.join(context.profile, marker), '{"state":"complete"}')
     const receipt = await archiveProfileEvidence(context.profile, context.archive, context.journal)
+    expect(await Bun.file(path.join(context.profile, marker)).json()).toEqual({ state: "complete" })
+    expect(await Bun.file(path.join(context.archive, marker)).exists()).toBe(false)
     expect(receipt).toMatchObject({ version: 1, status: "committed", archive: context.archive, journal: context.journal })
     for (const [name, value] of Object.entries(context.files)) {
       expect(await Bun.file(path.join(context.archive, name)).text()).toBe(value)
@@ -238,12 +242,14 @@ test("durable archive: unusual names and symlink objects retain bytes without re
   } finally { await context.close() }
 })
 
-test("durable archive: refuses when loginom/connection/pending.json exists without creating a manifest", async () => {
+test.each([
+  ["loginom/connection/pending.json", '{"secrets":"synthetic"}'],
+  ["loginom/connection/v040-migration.json", '{"state":"resetting"}'],
+])("durable archive: refuses unsettled %s without creating a manifest", async (pending, content) => {
   const context = await fixture()
-  const pending = "loginom/connection/pending.json"
   try {
     await mkdir(path.dirname(path.join(context.profile, pending)), { recursive: true, mode: 0o700 })
-    await Bun.write(path.join(context.profile, pending), '{"secrets":"synthetic"}')
+    await Bun.write(path.join(context.profile, pending), content)
     await expect(archiveProfileEvidence(context.profile, context.archive, context.journal)).rejects.toMatchObject({
       message: "ARCHIVE_CONNECTION_CREDENTIALS", exitCode: 2,
     })
@@ -254,6 +260,8 @@ test("durable archive: refuses when loginom/connection/pending.json exists witho
 })
 
 test.each([
+  "loginom/connection/v040-migration.json",
+  "loginom/connection/v040-migration.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp",
   "loginom/connection/pending.json",
   "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp",
   "loginom/connection/pending.json.3710123c-512b-43a1-a683-7f3bbd6d71be.tmp",
