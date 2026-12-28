@@ -7,32 +7,35 @@ import {
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import type { SessionMessageInfo } from "@opencode/client/promise"
-import { Option } from "effect"
+import { Option, Schema } from "effect"
 import { latestChanges, place, type nodeRows, type PackageChanges } from "./package-changes-data"
 import { kept, samePackage, type ReviewOutcome } from "./package-review-machine"
 import { readCopy } from "./package-schema/marks"
+import { decodeFacts, savedPackagePath } from "./step-phrase"
 
 type Row = ReturnType<typeof nodeRows>[number]
 
 export type ReviewChanges = ReturnType<typeof reviewChanges>
 
+type Review = { turnID: string; report: PackageReviewReport }
+
 /**
  * What the fixes of a review changed in the copy: the latest comparison of the reviewed package in their turns. Every
  * comparison is with the original package, so the one of a further round holds the changes of the rounds before it.
  * `unchanged`: the latest comparison has no edit. It reads the scenario alone: a file with another connection differs too.
- * `copyPath`: the copy that these turns worked on, as far as a receipt names it together with this package.
+ * `copyPath`: the file with the work of these turns, see `fixedCopy`.
  */
 export function reviewChanges(
   session: Parameters<typeof latestChanges>[0],
   messages: readonly SessionMessageInfo[],
-  review: { turnID: string; report: PackageReviewReport },
+  review: Review,
   revertID?: string,
 ) {
+  const history = kept(messages, revertID)
   let fixing = false
 
-  const turns = kept(messages, revertID).flatMap((message) => {
-    if (message.type === "user")
-      fixing = readPackageReviewPlan(message.metadata?.[packageReviewPlanMarker])?.reviewTurnID === review.turnID
+  const turns = history.flatMap((message) => {
+    if (message.type === "user") fixing = !!fixPlan(message, review)
 
     return fixing && message.type === "assistant" ? [message] : []
   })
@@ -45,16 +48,71 @@ export function reviewChanges(
   const found = latestChanges(session, turns.slice(equal + 1), ({ originalPath }) =>
     samePackage(review.report.packagePath, originalPath))
 
-  const copies = turns.flatMap(({ content }) =>
-    content.flatMap((part) => {
-      if (part.type !== "tool" || part.state.status !== "completed") return []
-      const copy = Option.getOrUndefined(readCopy(part.state.metadata?.loginom))?.agentCopy
+  return { ...found, unchanged: equal >= 0 && !found.review, copyPath: fixedCopy(history, review) }
+}
 
-      return copy && samePackage(review.report.packagePath, copy.originalPath) ? [copy.path] : []
-    }),
-  )
+function fixPlan(message: SessionMessageInfo & { type: "user" }, { turnID }: Review) {
+  const plan = readPackageReviewPlan(message.metadata?.[packageReviewPlanMarker])
 
-  return { ...found, unchanged: equal >= 0 && !found.review, copyPath: copies.at(-1) ?? found.review?.copyPath }
+  return plan?.reviewTurnID === turnID ? plan : undefined
+}
+
+const readCompared = Schema.decodeUnknownOption(Schema.Struct({ originalPath: Schema.String, copyPath: Schema.String }))
+
+/**
+ * The file that the last confirmed Save of these fixes wrote, or without a Save the copy that was prepared for them. After
+ * a result that the person has read the work goes on in the next file, and only its Save names that one. A Save is of the
+ * copy when it says how it compared: a copy saved under a name of the person's own, and any other package, says nothing.
+ */
+function fixedCopy(messages: readonly SessionMessageInfo[], review: Review) {
+  const ours = (originalPath: string) => samePackage(review.report.packagePath, originalPath)
+  const counted = new Set<string>()
+  let fixing = false
+  let open: string | undefined
+  let prepared: string | undefined
+  let saved: string | undefined
+
+  for (const message of messages) {
+    if (message.type === "user") fixing = !!fixPlan(message, review)
+
+    if (message.type !== "assistant") continue
+
+    for (const part of message.content) {
+      if (part.type !== "tool" || part.state.status !== "completed") continue
+      const metadata = part.state.metadata ?? {}
+      const made = Option.getOrUndefined(readCopy(metadata.loginom))?.agentCopy
+
+      if (made) {
+        open = ours(made.originalPath) ? made.path : undefined
+
+        if (fixing) prepared = open ?? prepared
+      }
+
+      const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+      const compared = Option.getOrUndefined(readCompared(metadata.loginomPackageChanges))
+
+      const told = metadata.loginomPackageUnchanged === true || metadata.loginomCopyReviewDeferred === true ||
+        metadata.loginomCopyReviewSkipped !== undefined
+
+      // An inspection repeats the receipt of an earlier Save.
+      const written = facts?.kind === "save" && facts.status === "SUCCEEDED" && !counted.has(facts.operationId)
+        ? savedPackagePath(facts)
+        : undefined
+
+      const path = compared
+        ? ours(compared.originalPath) && compared.copyPath
+        : open && (written === open || told) && written
+
+      if (!path) continue
+
+      if (facts) counted.add(facts.operationId)
+      open = path
+
+      if (fixing) saved = path
+    }
+  }
+
+  return saved ?? prepared
 }
 
 /**

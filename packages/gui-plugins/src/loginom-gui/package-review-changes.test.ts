@@ -98,6 +98,8 @@ const sent = (id: string, { turnID = "msg_review", from = report, chosen = [] }:
 
 const review = { turnID: "msg_review", report }
 
+const asked = (id: string) => ({ id, type: "user", time: { created: 1 }, text: "Поправь ещё подпись" }) satisfies SessionMessageInfo
+
 test("the comparison of a fix is found although the review names the account's folder in its own way", () => {
   const found = reviewChanges(session, [sent("msg_fix"), first.message], review)
 
@@ -118,10 +120,9 @@ test("a further fix in the same copy has the latest comparison, and an undone on
 
 test("only a comparison of this package in the turns of this review's fixes counts", () => {
   const other = turn("msg_second", { loginomPackageChanges: { ...second.record, originalPath: "/analyst/Склад.lgp" } })
-  const asked = { id: "msg_ask", type: "user", time: { created: 1 }, text: "Поправь ещё подпись" } satisfies SessionMessageInfo
 
   expect(reviewChanges(session, [sent("msg_fix"), first.message, other], review).review).toEqual(first.changes)
-  expect(reviewChanges(session, [sent("msg_fix"), first.message, asked, second.message], review).review).toEqual(first.changes)
+  expect(reviewChanges(session, [sent("msg_fix"), first.message, asked("msg_ask"), second.message], review).review).toEqual(first.changes)
   expect(reviewChanges(session, [sent("msg_fix", { turnID: "msg_earlier" }), first.message], review).review).toBeUndefined()
   // A conversation that goes on from a copy of this one has cards of its own.
   expect(reviewChanges({ ...session, id: "ses_fork" }, [sent("msg_fix"), first.message], review).review).toBeUndefined()
@@ -132,7 +133,7 @@ test("a comparison is not the latest word when a later save has no edit any more
   const equal = turn("msg_equal", { loginomPackageUnchanged: true })
   const skipped = turn("msg_skipped", { loginomCopyReviewDeferred: true })
 
-  expect(reviewChanges(session, [sent("msg_fix"), first.message, equal], review)).toEqual({ unchanged: true, deferred: false, copyPath: undefined })
+  expect(reviewChanges(session, [sent("msg_fix"), first.message, equal], review)).toMatchObject({ unchanged: true, deferred: false })
   expect(reviewChanges(session, [sent("msg_fix"), equal, first.message], review).review).toEqual(first.changes)
   const later = reviewChanges(session, [sent("msg_fix"), first.message, skipped], review)
   expect([later.review, later.deferred]).toEqual([first.changes, true])
@@ -251,15 +252,56 @@ test("the first lines are cut inside a node, and no line is lost or told twice",
   expect(cutRows(rows.slice(0, 1), 3).more).toEqual([])
 })
 
-test("the copy of these fixes is known from the receipts that name this package as its original", () => {
-  const prepared = (id: string, originalPath: string, path: string) =>
-    turn(id, { loginom: { v: 1, operationId: id, state: "settled", status: "SUCCEEDED", agentCopy: { originalPath, path } } })
+/** `dock_prepare` with its receipt: the copy that is open for work. A copy that is made anew has another revision, also under the same name. */
+const prepared = (id: string, path: string, { originalPath = "/analyst/Продажи.lgp", revision = "a" } = {}) =>
+  turn(id, { loginom: {
+    v: 1, operationId: id, state: "settled", status: "SUCCEEDED", agentCopy: { originalPath, path, revision: revision.repeat(64) },
+  } })
 
-  const copy = prepared("msg_prepare", "/analyst/Продажи.lgp", "/analyst/Копия.lgp")
-  const other = prepared("msg_other", "/analyst/Склад.lgp", "/analyst/Копия склада.lgp")
+/** A confirmed Save. That of a copy also tells how the copy compared, here that it could not be. */
+const kept = (
+  id: string,
+  path: string,
+  { operationId = id, outcome = { loginomCopyReviewSkipped: "busy" } }: { operationId?: string; outcome?: SessionMessageToolStateCompleted["metadata"] } = {},
+) =>
+  turn(id, {
+    loginom: { v: 1, operationId, state: "settled", status: "SUCCEEDED", kind: "save", evidence: [{ kind: "saved", path }] },
+    ...outcome,
+  })
 
-  expect(reviewChanges(session, [sent("msg_fix"), copy, other], review)).toEqual({ unchanged: false, deferred: false, copyPath: "/analyst/Копия.lgp" })
-  expect(reviewChanges(session, [copy, sent("msg_fix"), other], review).copyPath).toBeUndefined()
-  // An old record has no such receipt, and the comparison names the copy itself.
-  expect(reviewChanges(session, [sent("msg_fix"), first.message], review).copyPath).toBe(first.changes.copyPath)
+const copy = "/analyst/Копии агента/Продажи — правка агента.lgp"
+
+const nextCopy = "/analyst/Копии агента/Продажи — правка агента 2.lgp"
+
+test("the copy of the fixes is the file of their last confirmed save, also when the work went on in the next one", () => {
+  const path = (...messages: SessionMessageInfo[]) => reviewChanges(session, messages, review).copyPath
+  const start = [sent("msg_fix"), prepared("msg_prepare", copy), first.message]
+
+  expect(path(...start, sent("msg_again"), prepared("msg_reopen", copy), kept("msg_next", nextCopy))).toBe(nextCopy)
+  // Once more in the same file: its Save needs no other proof.
+  expect(path(...start, sent("msg_again"), kept("msg_next", nextCopy), kept("msg_last", nextCopy, { outcome: {} }))).toBe(nextCopy)
+  // Without a Save there is only the file that was prepared, and the comparison of an old record names its copy itself.
+  expect(path(sent("msg_fix"), prepared("msg_prepare", copy))).toBe(copy)
+  expect(path(sent("msg_fix"), first.message)).toBe(copy)
+  expect(path(...start, turn("msg_equal", { loginomPackageUnchanged: true }))).toBe(copy)
+  // A record of an earlier version has no word about the comparison, and the file is known by its name. A copy that was
+  // made after it and never saved has no work in it.
+  expect(path(sent("msg_fix"), prepared("msg_prepare", copy), kept("msg_save", copy, { outcome: {} }), prepared("msg_anew", nextCopy))).toBe(copy)
+})
+
+test("a file is not taken for the copy because it was saved in the turn of a fix", () => {
+  const path = (...messages: SessionMessageInfo[]) => reviewChanges(session, [sent("msg_fix"), prepared("msg_prepare", copy), ...messages], review).copyPath
+
+  // Another name that the person asked for, or a package of the agent's own: neither is compared with an original.
+  expect(path(first.message, kept("msg_named", "/analyst/Продажи за год.lgp", { outcome: {} }))).toBe(copy)
+  // The copy of another package, and the work on this one after it.
+  const other = prepared("msg_other", "/analyst/Копии агента/Склад — правка агента.lgp", { originalPath: "/analyst/Склад.lgp" })
+  const otherSaved = kept("msg_other_save", "/analyst/Копии агента/Склад — правка агента.lgp")
+  expect(path(other, otherSaved)).toBe(copy)
+  expect(path(other, otherSaved, prepared("msg_back", copy), kept("msg_next", nextCopy))).toBe(nextCopy)
+  // Work that the person asked for in words is not of this review.
+  expect(path(first.message, asked("msg_ask"), kept("msg_next", nextCopy))).toBe(copy)
+  // Outside of the fixes nothing counts, and an inspection only repeats the receipt of an earlier Save.
+  expect(reviewChanges(session, [prepared("msg_prepare", copy), sent("msg_fix"), other], review).copyPath).toBeUndefined()
+  expect(path(kept("msg_save", copy), kept("msg_next", nextCopy), kept("msg_inspect", copy, { operationId: "msg_save" }))).toBe(nextCopy)
 })
