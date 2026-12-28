@@ -910,7 +910,7 @@ export async function applyNode({request, operation, handlers, drivers, record, 
           instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. '
             +'An upstream type change orphaned the saved input field(s) '+state.input_retyped_refusal.map(f=>f.name+' ('+f.type+' -> '+f.source_type+')').join(', ')
             +'. Re-executing upstream nodes, repeating the same input link, input autosync or complete settings cannot rebind them, '
-            +'and restoring the upstream type does not either: Loginom keeps the added field beside the saved one. '
+            +'and restoring the upstream type does not either: Loginom keeps the added field beside the saved one (the node then runs again, but only as it was saved). '
             +'Replace the node: first create a NEW '+request.target.type
             +' with a NEW operation_id from the same upstream output with the complete intended settings and label, then dock_node_delete the old node '
             +JSON.stringify(state.node)+' and reconnect any nodes it fed to the new one.'}
@@ -1020,7 +1020,8 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     node:nodeRemoved?null:state.node,execution,output:state.output,package_saved:false,cleanup_complete:true,
     warnings:[...(proof.cleanup.wizard_closed?['The unsaved wizard draft of this node was cancelled during release.']:[]),
       ...(/^Порт ".+" не настроен$/.test(failure?.native?.message??'')?['Loginom often says this when a field that the saved settings of the node use is no longer in its input: removed, renamed or of another type. '
-        +'Compare the settings with the fields of the source and send settings over the present fields; an unchanged run then fails again.']:[]),
+        +'If its type was changed at a node above, set the previous type there first: this node then runs again as it was saved, while settings sent to it now are refused. '
+        +'Otherwise compare the settings with the fields of the source and send settings over the present fields; an unchanged run then fails again.']:[]),
       ...(!readingOnly&&proof.cleanup.read_view_restored?['The output Table view opened for reading was restored and closed during release.']:[]),
       ...(proof.cleanup.views_returned?[readingOnly?'The node visualizers were left during release.'
         :'The node visualizers opened for reading were left during release; a Table visualizer added by the stopped read may remain on its output port.']:[])],
@@ -1089,7 +1090,7 @@ const goneColumnWarnings=state=>{
   return names.length?['Excluded from the output of this node earlier and now without a source: '+names.join(', ')+'. Dock removed this from the output list, '
     +'where Loginom had kept it; the output table does not change by this.']:[];
 };
-const stepWarnings=state=>[...targetWarnings(state),...goneColumnWarnings(state)];
+const stepWarnings=state=>[...targetWarnings(state),...goneColumnWarnings(state),...(state.below_warnings??[])];
 const removedLinks=target=>target.target?.removed_links?.length
   ?{removed_links:target.target.removed_links.map(link=>Object.fromEntries(['source','output','target','input'].map(f=>[f,link[f]])))}:{};
 

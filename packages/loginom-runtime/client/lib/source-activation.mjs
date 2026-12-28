@@ -4,6 +4,7 @@ import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-executi
 import {sideEffects} from './node-read-exports.mjs';
 import {isOrderLink} from './foreign-links.mjs';
 import {captionOnlyRename} from './node-read-contract.mjs';
+import {refuseRetypedFields} from './field-retype.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 
 const runsWithoutQuestion=type=>/^(integration|programming)\.|^imports\.database$/.test(type);
@@ -187,6 +188,8 @@ export function withSourceActivation(drivers,options,config,{readOnly=false}={})
  // A new union of variables reads both active outputs before it exists.
  if(readOnly||request?.target?.kind!=='existing'&&request?.target?.type!=='variables.column_union'||request.target.type?.startsWith('trees.')||request.finish==='close'||request.remove_inputs?.length||captionOnlyRename(request))return drivers;
  return {...drivers,async beforeTarget(ctx){
+  // Before anything is run: this check only reads the nodes below.
+  if(request.target.kind==='existing')await refuseRetypedFields(options,ctx);
   await refuseSecondRun(options,ctx);
   await activateSources(options,ctx,config);
   return drivers.beforeTarget?await drivers.beforeTarget(ctx):{verified:true,cleanup_complete:true,effect_possible:false};

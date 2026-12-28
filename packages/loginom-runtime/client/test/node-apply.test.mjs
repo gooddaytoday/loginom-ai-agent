@@ -1386,6 +1386,7 @@ test('D47 the retyped route no longer offers restoring the type, and the duplica
  const r=await f.run(p);
  assert.doesNotMatch(r.next_step.instruction,/keep the upstream type/);
  assert.match(r.next_step.instruction,/restoring the upstream type does not either/);
+ assert.match(r.next_step.instruction,/the node then runs again, but only as it was saved/);
  const g=fixture(),q=groupingRequest();q.parameters={};q.inputs=[];
  g.handlers.set(q.target.type,{...g.handlers.get('imports.text'),modes:['aggregate']});
  const duplicates=[{name:'consumption',type:'integer',twin:'COL6',source:'consumption'}];
@@ -1451,6 +1452,8 @@ test('D18 a released grouping execution failure names the explicit input that co
  assert.match(r.next_step.instruction,/and complete group_by and measures with one explicit input zero naming the observed source\/output/);
  // Loginom's words name the port, not the reason.
  assert.match(r.warnings.join(' '),/no longer in its input/);
+ // Proven live: with the previous type above the node runs again as it was saved; settings sent first are refused.
+ assert.match(r.warnings.join(' '),/changed at a node above, set the previous type there first: this node then runs again as it was saved.*Otherwise compare the settings/);
 });
 
 // D24 live P08 №1 (Beta 2, ses_d846f24f1ffeu6HIUxACCPEmxW): header_rows 4 named the Excel columns differently from the

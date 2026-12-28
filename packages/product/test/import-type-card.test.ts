@@ -12,6 +12,13 @@ test("the text import card asks to type a used field before the nodes below, or 
   expect(bytes(card)).toBeLessThanOrEqual(6000)
 })
 
+// Live 2026-12-28: the type of two finished expressions was changed, and every node below that used them stopped for good.
+test("the calculator card keeps the type of a field that nodes below use and asks for a new field instead", async () => {
+  const card = await read("transform.calculator.md")
+  expect(card.replace(/\s+/g, " ")).toContain("Тип готового поля, которое берут узлы ниже, оставь прежним: другой тип дай новому полю и переведи эти узлы на него.")
+  expect(bytes(card)).toBeLessThanOrEqual(6000)
+})
+
 // LAB-2095: a profile had already confirmed types and format, yet the first Apply left them to auto-detection.
 test("a confirmed CSV schema and format go into the first Apply, without the profile's empty source_path", async () => {
   const card = await read("imports.text.md")
