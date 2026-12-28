@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink } from "node:fs/promises"
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { archiveProfileEvidence } from "../src/profile-archive"
 import { superviseProcess } from "../src/process-supervisor"
@@ -256,6 +256,28 @@ test.each([
     expect(await Bun.file(context.journal).exists()).toBe(false)
     expect(await Bun.file(path.join(context.profile, pending)).exists()).toBe(true)
     expect(await Bun.file(path.join(context.profile, "data/loginom-ai-agent.db")).text()).toBe("database")
+  } finally { await context.close() }
+})
+
+test.each([
+  ["empty", ""],
+  ["partial JSON", '{"state":'],
+  ["complete JSON", '{"state":"complete"}'],
+])("durable archive: orphaned migration temp file with %s prevents moving history", async (_kind, content) => {
+  const context = await fixture()
+  const marker = path.join(context.profile, "loginom/connection/v040-migration.json")
+  const temporary = marker + ".3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Bun.write(temporary, content)
+    await expect(archiveProfileEvidence(context.profile, context.archive, context.journal)).rejects.toMatchObject({
+      message: "ARCHIVE_CONNECTION_CREDENTIALS", exitCode: 2,
+    })
+    expect(await Bun.file(context.journal).exists()).toBe(false)
+    expect(await readdir(context.archive)).toEqual([])
+    expect(await Bun.file(temporary).text()).toBe(content)
+    expect(await Bun.file(marker).exists()).toBe(false)
+    for (const [name, value] of Object.entries(context.files))
+      expect(await Bun.file(path.join(context.profile, name)).text()).toBe(value)
   } finally { await context.close() }
 })
 

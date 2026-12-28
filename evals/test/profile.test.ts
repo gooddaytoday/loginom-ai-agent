@@ -270,6 +270,29 @@ test.each(['{"state":"resetting"}', '{"state":"unknown"}', "invalid"])(
   },
 )
 
+test.each([
+  ["empty", ""],
+  ["partial JSON", '{"state":'],
+  ["complete JSON", '{"state":"complete"}'],
+])("archiveProfileHistory: orphaned migration temp file with %s prevents moving history", async (_kind, content) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-migration-"))
+  const profile = path.join(dir, "profile")
+  const database = path.join(profile, "data/loginom-ai-agent.db")
+  const marker = path.join(profile, "loginom/connection/v040-migration.json")
+  const temporary = marker + ".3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Bun.write(database, "unmoved")
+    await Bun.write(temporary, content)
+    await expect(archiveProfileHistory(profile, "blocked")).rejects.toMatchObject({
+      message: "Профиль имеет незавершённое состояние; перенос/admission запрещён", exitCode: 2,
+    })
+    expect(await Bun.file(database).text()).toBe("unmoved")
+    expect(await Bun.file(temporary).text()).toBe(content)
+    expect(await Bun.file(marker).exists()).toBe(false)
+    await expect(stat(profile + ".history")).rejects.toMatchObject({ code: "ENOENT" })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
 test("profileHistory: excludes connection generations and temporary store files while retaining other evidence", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-history-secrets-"))
   const profile = path.join(dir, "profile")
