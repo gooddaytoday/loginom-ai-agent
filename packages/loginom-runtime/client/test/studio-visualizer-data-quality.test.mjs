@@ -115,6 +115,34 @@ test('returns to the scenario after a failed calculation with the static overvie
   assert.equal(ui.calculations(), 1);
 });
 
+test('recovers the original calculation once the owned scenario return settles', async () => {
+  const ui = qualityFixture({startOnGraph: true, stallReturn: true});
+  const operationId = 'quality-original';
+  const result = await ui.run({action: 'calculate', operation_id: operationId, return_to_scenario: true});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal((await ui.runtime.inspect({operationId})).output.state, 'pending');
+  assert.equal(ui.runtime.hasUnsettledWork(), true);
+
+  const recover = async recoveryOperationId => {
+    const observed = await ui.runtime.observe({scope: 'all'});
+    return ui.runtime.recover(operationId, {
+      strategy: 'accept_observed_state', recoveryOperationId, observationId: observed.output.observation_id,
+    });
+  };
+  await assert.rejects(recover('too-early'), /Data Quality evidence unavailable/);
+  ui.finishReturn();
+  ui.socket.Status = 2;
+  await assert.rejects(recover('inactive-output'), /Data Quality source changed/);
+  ui.socket.Status = 3;
+  const recovered = succeeded(await recover('settled-return'));
+  assert.equal(recovered.output.ready, true);
+  assert.equal(recovered.output.returned_to_scenario, true);
+  assert.equal(recovered.cleanup_complete, true);
+  assert.equal(ui.calculations(), 1);
+  assert.equal((await ui.runtime.inspect({operationId})).output.state, 'resolved');
+  assert.equal(ui.runtime.hasUnsettledWork(), false);
+});
+
 for (const extraMask of ['message', 'foreign', 'ready']) {
   test(`keeps the ${extraMask} mask blocking Data Quality actions`, async () => {
     const ui = qualityFixture({ready: extraMask === 'ready', overviewMask: true, extraMask});
@@ -1357,10 +1385,16 @@ function qualityFixture({
   };
   const actionRuntime = createActionRuntime({
     studioWorkspace: workspaceContext.studioWorkspace, pinned: {actions: new Map(), selectors: new Map()},
-    execute: code => runInNewContext(code, {Date: clock})(page),
+    execute: code => code.includes('function workspaceUiCapability(') ? {
+      status: 'SUCCEEDED', action_key: 'workspace.observe', action_revision: '1', operation_id: 'observe',
+      phase: 'observed', effect_possible: false, error: null, trace: [],
+      output: {origin: new URL(workspaceContext.studioWorkspace.loginomUrl).origin,
+        loginom_build: '7.4.2', authenticated: true, workflow_ref: ref, ui: {elements: []}},
+    } : runInNewContext(code, {Date: clock})(page),
   });
   let operation = 0;
   return {text, socket, model, viewGuid, otherGuid, metricClicks, metricScrolls, searchToastBaselines,
+    runtime: actionRuntime, finishReturn: () => show(true),
     calculations: () => calculations, searches: () => searches, indicatorRejects: () => indicatorRejects,
     detailMenuOpens: () => detailMenuOpens,
     detailMenuOpen: () => items.btnPreviewType.getMenu().el.dom.style.display !== 'none',

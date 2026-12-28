@@ -209,6 +209,7 @@ export const visualizerDataQualityOp = {
 async function runQuality(page, task, runtime, poll, evaluate, surface, open, select, receipt, bound, trim, budget) {
   const q = task.parameters;
   let port, view, opened = false, changed = false, created = false, returned = false, stage = 'target';
+  let calculationReceipt, returningCalculation = false;
   const inspect = (step, arg) => {
     stage = step;
     return evaluate(page, task, runtime, surface, {task, step, arg, port, view});
@@ -224,7 +225,11 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
   };
   const graph = async () => {
     opened = true;
-    if (!await inspect('stable_graph')) await mouse(await wait('breadcrumb', null, true));
+    if (!await inspect('stable_graph')) {
+      const point = await wait('breadcrumb', null, true);
+      returningCalculation = Boolean(calculationReceipt);
+      await mouse(point);
+    }
     await wait('stable_graph', null, true);
     returned = true;
   };
@@ -398,11 +403,29 @@ async function runQuality(page, task, runtime, poll, evaluate, surface, open, se
       port_guid: port, view_guid: view, created, returned_to_scenario: q.return_to_scenario,
       ...snapshot, ...(settings ? {settings} : {}), ...(layout ? {view_layout: layout} : {}),
     }), trim, budget);
-    if (q.return_to_scenario) await graph();
-    await wait('remember', success, true);
+    if (q.action === 'calculate' && q.return_to_scenario) {
+      // Capture the ready card before leaving it. Recovery must still prove
+      // the original scenario is back and quiet before returning this result.
+      await wait('remember_calculation', success, true);
+      calculationReceipt = success;
+      await graph();
+    } else {
+      if (q.return_to_scenario) await graph();
+      await wait('remember', success, true);
+    }
     return success;
   } catch {
     const failed = stage;
+    if (calculationReceipt) {
+      try {
+        if (returningCalculation) await wait('stable_graph', null, true);
+        else await graph();
+        return calculationReceipt;
+      } catch {
+        stage = failed;
+        return result('AMBIGUOUS', task.uncertain, {}, false);
+      }
+    }
     let clean = false;
     try {
       if (!returned && view) {

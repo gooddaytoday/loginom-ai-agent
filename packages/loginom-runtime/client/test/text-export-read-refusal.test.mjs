@@ -138,6 +138,12 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
    if(code.startsWith('async page=>page.evaluate(({tid,ref})'))return {viewport:{width:1024,height:633},ancestors:[]};
    if(code.includes('async function browserArtifactDownload')){
     downloads++;if(kind==='download_transport'){failed=true;throw Error('download call unconfirmed');}
+    if(kind==='success'){
+     // The native download toast can still be visible after saveAs. Its
+     // checked settlement needs a deadline within the original read budget.
+     const deadline=Number(code.match(/"deadline_at":(\d+)/)?.[1]);
+     assert.ok(deadline>Date.now()&&deadline<=ctx.deadline,'native download lacks a bounded settlement deadline');
+    }
     if(downloadSucceeded)return {operation_id:'export-op:export-download',action_key:'artifact.download',status:'SUCCEEDED',cleanup_complete:true,
      output:{destination:binding.destination,artifact_id:'artifact',download_completed:true,output_binding:binding,suggested_name:'result.csv'}};
     failed=true;const d=download();if(['ambiguous_download','download_select'].includes(kind)){d.status='AMBIGUOUS';d.effect_possible=true;d.cleanup_complete=false;}

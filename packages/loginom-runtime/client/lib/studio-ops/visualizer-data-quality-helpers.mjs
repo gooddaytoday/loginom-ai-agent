@@ -228,21 +228,30 @@ export async function qualityCardSurface(rt, {task, step, arg, port, view}, oper
     prepare.qualityTarget = next;
     return {port: output.FGuid};
   }
-  if (step === 'remember' || step === 'recover') {
+  if (step === 'remember' || step === 'remember_calculation' || step === 'recover') {
     const proof = prepare.qualityProof;
-    const result = step === 'remember' ? arg : proof?.result;
+    const recovering = step === 'recover';
+    const beforeReturn = step === 'remember_calculation';
+    const result = recovering ? proof?.result : arg;
+    const sameCard = liveCard && current === result?.output?.view_guid;
     need(result && matches && binding.output.FGuid === result.output.port_guid
-      && (result.output.returned_to_scenario ? onGraph : liveCard && current === result.output.view_guid),
+      && (result.output.returned_to_scenario && !beforeReturn ? onGraph : sameCard),
     'Data Quality evidence unavailable');
     if (!clear() && !quietRead()) {
-      need(step === 'remember', 'Data Quality evidence unavailable');
+      need(!recovering, 'Data Quality evidence unavailable');
       return null;
     }
-    if (step === 'recover') {
+    if (beforeReturn && (base.FReadyFlag !== true || base.FCalculating || !result.output.ready || result.output.calculating)) return null;
+    if (recovering) {
       need(proof.id === task.operationId && proof.request === JSON.stringify(q), 'Data Quality receipt changed');
+      if (proof.beforeReturn) {
+        need(graph && model.FDiagram.FNodes.FCollection.includes(binding.node)
+          && binding.node.FPorts.some(list => list.FCollection.includes(binding.output))
+          && await portActive(binding) && requireSession().model === model && clear(), 'Data Quality source changed');
+      }
       return result;
     }
-    prepare.qualityProof = {id: task.operationId, request: JSON.stringify(q), result};
+    prepare.qualityProof = {id: task.operationId, request: JSON.stringify(q), result, beforeReturn};
     return true;
   }
   const {node, output, tid} = binding ?? {};

@@ -448,6 +448,7 @@ async function browserArtifactDownload(page,task,observe,act,reveal,track) {
     // ~30 s after the gesture (LAB-2054). Use its own deadline minus a reserve
     // for save and post-download settlement; never less than the old window.
     const eventTimeout=task.server_source_binding?task.deadline_at-Date.now()
+      :task.output_binding&&Number.isFinite(task.deadline_at)?Math.min(15000,task.deadline_at-Date.now())
       :!task.output_binding&&Number.isFinite(task.deadline_at)?Math.max(15000,task.deadline_at-Date.now()-15000):15000;
     if(eventTimeout<=0)return result(gesture?'AMBIGUOUS':'NOT_APPLIED','LOGINOM_DOWNLOAD_DEADLINE');
     event=page.waitForEvent('download',{timeout:eventTimeout}).then(value=>{
