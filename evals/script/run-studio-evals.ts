@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 import os from "node:os"
 import path from "node:path"
-import { appendFile, chmod, cp, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, writeFile } from "node:fs/promises"
+import { constants } from "node:fs"
+import { appendFile, chmod, cp, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { loadTasks, type Task } from "../src/task"
 import { assertNoDebuggers, sandboxCommand, SandboxFailure } from "../src/sandbox"
 
@@ -223,9 +224,7 @@ export async function archiveProfileDatabaseAndArtifacts(
 }
 
 async function archiveEntries(dir: string) {
-  const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error
-  })
+  const info = await lstatIfPresent(dir)
   return info?.isDirectory() ? readdir(dir, { withFileTypes: true }) : []
 }
 
@@ -291,6 +290,98 @@ async function findNestedArtifactDirs(root: string, depth = 0): Promise<string[]
   return found
 }
 
+function lstatIfPresent(file: string) {
+  return lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error
+  })
+}
+
+async function readAuthFile(file: string) {
+  if (!(await lstatIfPresent(file))?.isFile()) return
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = await handle.stat()
+    if (info.isFile()) return { info, bytes: await handle.readFile() }
+  } finally {
+    await handle.close()
+  }
+}
+
+async function writeAuthFile(file: string, bytes: Uint8Array) {
+  const temporary = path.join(path.dirname(file), `.studio-eval-oauth-${crypto.randomUUID()}`)
+  const handle = await open(temporary, "wx", 0o600)
+  try {
+    try {
+      await handle.writeFile(bytes)
+      await handle.chmod(0o600)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(temporary, file)
+  } finally {
+    await rm(temporary, { force: true })
+  }
+}
+
+function isWithin(file: string, root: string) {
+  const relative = path.relative(root, file)
+  return relative === "" || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative))
+}
+
+async function preserveAttemptAuth(
+  attemptDir: string,
+  options: CliOptions,
+  source: Awaited<ReturnType<typeof readAuthFile>>,
+) {
+  const profileDir = path.join(attemptDir, "cli-profile")
+  const dataDir = path.join(profileDir, "data")
+  for (const dir of [attemptDir, profileDir, dataDir]) {
+    if (!(await lstatIfPresent(dir))?.isDirectory()) return
+  }
+  const refreshed = await readAuthFile(path.join(dataDir, "auth.json"))
+  if (!refreshed || source?.bytes.equals(refreshed.bytes)) return
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(refreshed.bytes))
+  } catch {
+    return
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.keys(parsed).length === 0) return
+
+  const authFile = options.authFile!
+  const installation = path.dirname(path.dirname(await realpath(options.cliBin!)))
+  const outDir = await realpath(options.outDir)
+  const parent = await realpath(path.dirname(authFile)).catch(() => undefined)
+  const privateLocation = (file: string) =>
+    ![attemptDir, outDir, installation, "/usr", "/etc", "/proc", "/dev"].some(root => isWithin(file, root))
+  if (parent) {
+    const target = path.join(parent, path.basename(authFile))
+    if (privateLocation(target)) {
+      const current = await readAuthFile(target).catch(() => undefined)
+      // Avoid replacing a read-only seed or OAuth state published by another process.
+      if (current && (current.info.mode & 0o200) && current.info.uid === process.getuid?.() &&
+        current.info.dev === source?.info.dev && current.info.ino === source.info.ino && current.bytes.equals(source.bytes)) {
+        const saved = await writeAuthFile(target, refreshed.bytes).then(() => true, () => false)
+        if (saved) return
+      }
+    }
+  }
+
+  // The host's /tmp is hidden by the sandbox. Never put this state in results.
+  const fallbackRoot = await realpath(process.platform === "linux" ? "/tmp" : os.tmpdir())
+  if (!privateLocation(fallbackRoot)) throw new Error("No private OAuth state directory")
+  const stateDir = await mkdtemp(path.join(fallbackRoot, "studio-eval-oauth-"))
+  const stateFile = path.join(stateDir, "auth.json")
+  try {
+    await writeAuthFile(stateFile, refreshed.bytes)
+    options.authFile = stateFile
+  } catch (error) {
+    await rm(stateDir, { recursive: true, force: true })
+    throw error
+  }
+}
+
 export async function runTaskLifecycle(input: {
   task: Task
   options: CliOptions
@@ -335,6 +426,9 @@ export async function runTaskLifecycle(input: {
   let teardownOk = false
   let standStarted = false
   let attemptCleanupConfirmed = true
+  let attemptDir: string | undefined
+  let authPreserved = true
+  let attemptRemovalFailed = false
   const secretsCheckPath = path.join(standState, "secrets-check.json")
   let summary: TaskSummary
   try {
@@ -365,7 +459,8 @@ export async function runTaskLifecycle(input: {
     const credsData = await Bun.file(credsPath).json().catch(() => undefined) as { password?: string } | undefined
     const secretValues = typeof credsData?.password === "string" && credsData.password.length > 0 ? [credsData.password] : []
     // The wrapper deletes its own temporary directory before returning.
-    const attemptDir = await realpath(await mkdtemp(path.join(os.tmpdir(), "studio-eval-attempt-")))
+    const authSource = await readAuthFile(input.options.authFile!)
+    attemptDir = await mkdtemp(path.join(await realpath(os.tmpdir()), "studio-eval-attempt-"))
     const timeoutSec = input.options.timeoutSec ?? Math.max(60, Math.ceil((input.task.timeoutMs ?? DEFAULT_TIMEOUT_SEC * 1000) / 1000))
     const attemptEnv = buildAttemptEnv(process.env, {
       STUDIO_EVAL_TASK_ID: input.task.id,
@@ -386,6 +481,8 @@ export async function runTaskLifecycle(input: {
       "STUDIO_EVAL_VARIANT", "STUDIO_EVAL_EVENTS_PATH", "STUDIO_EVAL_STDERR_PATH",
       "STUDIO_EVAL_ATTEMPT_DIR", "STUDIO_EVAL_TIMEOUT_SEC",
     ]
+    input.signal?.throwIfAborted()
+    attemptCleanupConfirmed = false
     const cliRes = await input.exec([
       wrapperScript,
       lockDir,
@@ -401,12 +498,20 @@ export async function runTaskLifecycle(input: {
     if (!attemptCleanupConfirmed) {
       throw new Error("Attempt process cleanup was not confirmed; the stand remains available for recovery")
     }
+    authPreserved = false
+    try {
+      await preserveAttemptAuth(attemptDir, input.options, authSource)
+      authPreserved = true
+    } catch {
+      throw new Error(`Could not preserve OAuth state; attempt directory retained for recovery: ${attemptDir}`)
+    }
     await archiveProfileDatabaseAndArtifacts(
       path.join(attemptDir, "cli-profile"), path.join(attemptDir, "work"), archiveDir, attemptDir, secretValues,
     )
     const receipt = await Bun.file(path.join(attemptDir, "worker-result.json")).json().catch(() => undefined) as
       { exit_code?: number; error?: string } | undefined
     await rm(attemptDir, { recursive: true })
+    attemptDir = undefined
     input.signal?.throwIfAborted()
     if (!receipt || receipt.exit_code !== cliRes.exitCode) {
       throw new Error(receipt?.error ?? `Attempt did not complete (wrapper exit=${cliRes.exitCode})`)
@@ -474,6 +579,9 @@ export async function runTaskLifecycle(input: {
     }
   } finally {
     await rm(secretsCheckPath, { force: true }).catch(() => undefined)
+    if (attemptDir && attemptCleanupConfirmed && authPreserved) {
+      attemptRemovalFailed = await rm(attemptDir, { recursive: true, force: true }).then(() => false, () => true)
+    }
     if (standStarted && attemptCleanupConfirmed) {
       const down = await input.exec([
         "python3", standScript, "teardown",
@@ -482,6 +590,7 @@ export async function runTaskLifecycle(input: {
       teardownOk = down.exitCode === 0 && !down.cleanupUnconfirmed
     }
   }
+  if (attemptRemovalFailed) summary.error += `; could not remove attempt directory: ${attemptDir}`
   summary.teardown_ok = teardownOk
   return summary
 }
@@ -654,7 +763,9 @@ async function runAttemptWorker() {
     await assertNoDebuggers()
     await mkdir(dataDir, { mode: 0o700 })
     await mkdir(configDir, { mode: 0o700 })
-    await writeFile(path.join(dataDir, "auth.json"), await Bun.file(authFile).bytes(), { mode: 0o600, flag: "wx" })
+    const auth = await readAuthFile(authFile)
+    if (!auth) throw new Error("OAuth seed must be a regular file")
+    await writeFile(path.join(dataDir, "auth.json"), auth.bytes, { mode: 0o600, flag: "wx" })
     await Bun.write(path.join(configDir, "loginom-ai-agent.json"), JSON.stringify({ permission: { "loginom_*": "allow" } }, null, 2))
     await Bun.write(setupStdoutPath, "")
     await chmod(setupStdoutPath, 0o600)
@@ -802,6 +913,7 @@ async function main() {
     if (!(await Bun.file(manifestPath).exists())) throw new Error(`Missing cli-manifest.json beside ${options.cliBin}`)
   }
   const summaries: TaskSummary[] = []
+  const originalAuthFile = options.authFile
   const cancellation = new AbortController()
   let signalExitCode: number | undefined
   for (const [signal, code] of [["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]] as const) {
@@ -820,6 +932,9 @@ async function main() {
     if (summary.verdict === "ERROR" || !summary.teardown_ok) break
   }
 
+  if (options.authFile !== originalAuthFile) {
+    process.stdout.write(`Private OAuth state for subsequent runs: ${options.authFile}\n`)
+  }
   const output = {
     timestamp_utc: new Date().toISOString(),
     model: options.model,

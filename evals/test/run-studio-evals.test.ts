@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
-import { chmod, mkdtemp, mkdir, readdir, rm, symlink } from "node:fs/promises"
+import { chmod, lstat, mkdtemp, mkdir, readdir, rm, symlink } from "node:fs/promises"
 import os from "node:os"
 import {
   archiveProfileDatabaseAndArtifacts,
@@ -285,6 +285,106 @@ test("the attempt worker refuses to start even setup when bubblewrap is unavaila
     expect(exit).toBe(2)
     expect(stderr).toContain("bubblewrap")
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}, 12000)
+
+test.each([
+  { update: "rotated", verdict: "PASS", retained: "rotated" },
+  { update: "worker-error", verdict: "ERROR", retained: "rotated" },
+  { update: "archive-error", verdict: "ERROR", retained: "rotated" },
+  { update: "read-only-source", verdict: "PASS", retained: "rotated" },
+  { update: "malformed", verdict: "PASS", retained: "original" },
+  { update: "empty", verdict: "PASS", retained: "original" },
+  { update: "empty-object", verdict: "PASS", retained: "original" },
+  { update: "array", verdict: "PASS", retained: "original" },
+  { update: "symlink", verdict: "PASS", retained: "original" },
+  { update: "data-symlink", verdict: "PASS", retained: "original" },
+])("OAuth state after a cleaned-up attempt with $update", async ({ update, verdict, retained }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-oauth-"))
+  const attemptDirs: string[] = []
+  const authSources = new Set<string>()
+  const authFile = path.join(root, "auth.json")
+  try {
+    const [task] = await loadTasks(path.resolve(import.meta.dir, "../tasks/studio-functions"), ["s04-table-layout"])
+    const worker = path.join(root, "worker.ts")
+    const seen = path.join(root, "seen.json")
+    const target = path.join(root, "external", "auth.json")
+    const auth = (generation: string) => JSON.stringify({ openai: { type: "oauth", access: `access-${generation}`, refresh: `refresh-${generation}` } })
+    await Bun.write(authFile, auth("original"))
+    await chmod(authFile, update === "read-only-source" ? 0o400 : 0o644)
+    await Bun.write(target, auth("external"))
+    await Bun.write(worker, `
+      import path from "node:path"
+      import { symlink } from "node:fs/promises"
+      const attempt = process.env.STUDIO_EVAL_ATTEMPT_DIR
+      const profile = path.join(attempt, "cli-profile")
+      const data = path.join(profile, "data")
+      const auth = path.join(data, "auth.json")
+      const seed = await Bun.file(process.env.STUDIO_EVAL_AUTH_FILE).text()
+      if (process.env.STUDIO_EVAL_TASK_ID.endsWith("-next")) {
+        await Bun.write(${JSON.stringify(seen)}, seed)
+        await Bun.write(auth, seed)
+      } else {
+        const update = ${JSON.stringify(update)}
+        if (update === "symlink") {
+          await Bun.write(path.join(data, "loginom-ai-agent.db"), "db")
+          await symlink(${JSON.stringify(target)}, auth)
+        } else if (update === "data-symlink") {
+          await Bun.write(path.join(profile, "marker"), "")
+          await symlink(${JSON.stringify(path.dirname(target))}, data)
+        } else {
+          const invalid = { malformed: "{", empty: "", "empty-object": "{}", array: '["oauth"]' }
+          await Bun.write(auth, invalid[update] ?? ${JSON.stringify(auth("rotated"))})
+        }
+        if (update === "worker-error") {
+          await Bun.write(path.join(attempt, "worker-result.json"), '{"error":"worker failed"}')
+          process.exit(2)
+        }
+        if (update === "archive-error") await Bun.write(path.join(attempt, "work", "artifacts", "result.txt"), "result")
+      }
+      await Bun.write(path.join(attempt, "worker-result.json"), '{"exit_code":0}')
+    `)
+    const outDir = path.join(root, "out")
+    const options = parseArgs(["--cli-bin", "/usr/bin/true", "--auth-file", authFile, "--out-dir", outDir])
+    const archiveDir = path.join(outDir, task!.id, "archive")
+    const execAttempt = async (id: string) => runTaskLifecycle({
+      task: { ...task!, id },
+      options,
+      runId: "oauth-test",
+      runnerScript: worker,
+      exec: async (cmd, opts) => {
+        if (cmd[0] !== "python3") {
+          attemptDirs.push(opts.env!.STUDIO_EVAL_ATTEMPT_DIR!)
+          authSources.add(opts.env!.STUDIO_EVAL_AUTH_FILE!)
+          return defaultExec(cmd, opts)
+        }
+        if (cmd[2] === "seed" && id === task!.id && update === "archive-error") {
+          await Bun.write(path.join(archiveDir, "artifacts"), "preexisting file")
+        }
+        if (cmd[1]!.endsWith("/oracle.py")) {
+          await Bun.write(cmd[cmd.indexOf("--output") + 1]!, '{"verdict":"PASS"}')
+        }
+        return { exitCode: 0, stdout: "", stderr: "" }
+      },
+    })
+
+    expect(await execAttempt(task!.id)).toMatchObject({ verdict, teardown_ok: true })
+    expect(await lstat(attemptDirs[0]!).catch(() => undefined)).toBeUndefined()
+    expect(await execAttempt(task!.id + "-next")).toMatchObject({ verdict: "PASS", teardown_ok: true })
+    expect(await Bun.file(seen).text()).toBe(auth(retained))
+    expect(await Bun.file(target).text()).toBe(auth("external"))
+    expect(await readdir(archiveDir, { recursive: true })).not.toContain("auth.json")
+    if (retained === "rotated") {
+      const source = [...authSources].at(-1)!
+      expect((await lstat(source)).mode & 0o777).toBe(0o600)
+      expect(path.relative(outDir, source)).toStartWith(".." + path.sep)
+      expect(await Bun.file(authFile).text()).toBe(auth(update === "read-only-source" ? "original" : "rotated"))
+    }
+  } finally {
+    await Promise.all(attemptDirs.map((dir) => rm(dir, { recursive: true, force: true })))
+    await Promise.all([...authSources].filter((file) => file !== authFile)
+      .map((file) => rm(path.dirname(file), { recursive: true, force: true })))
     await rm(root, { recursive: true, force: true })
   }
 }, 12000)
