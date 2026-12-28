@@ -13,8 +13,10 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import struct
 import sys
 import zipfile
+import zlib
 from tempfile import TemporaryDirectory
 
 from lxml import etree
@@ -25,6 +27,10 @@ LABELS = dict(zip(WEIGHTS, ['Структура', 'Заметки', 'Наиме�
 MAX_TOTAL = 128 * 1024 * 1024
 MAX_MEMBER = 32 * 1024 * 1024
 MAX_ENTRIES = 4096
+MAX_RATIO = 500
+RATIO_FLOOR = 1024 * 1024
+READ_CHUNK = 64 * 1024
+ALLOWED_COMPRESS_TYPES = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 XSI = '{http://www.w3.org/2001/XMLSchema-instance}type'
 
 
@@ -51,6 +57,82 @@ def read_source(source):
     return payload
 
 
+def zip_member_payload(payload, item):
+    offset = item.header_offset
+    require(offset >= 0 and offset + 30 <= len(payload), 'Truncated ZIP local header')
+    sig, _, lfh_flags, lfh_method, _, _, _, _, _, name_len, extra_len = struct.unpack_from('<4sHHHHHIIIHH', payload, offset)
+    require(sig == b'PK\x03\x04', 'Invalid ZIP local header')
+    require(not (lfh_flags & 1), 'Encrypted ZIP entry')
+    require(lfh_method == item.compress_type, 'ZIP compression method mismatch')
+    start = offset + 30 + name_len + extra_len
+    end = start + item.compress_size
+    require(end <= len(payload), 'ZIP compressed byte limit exceeded')
+    return memoryview(payload)[start:end]
+
+
+def decompress_deflated(raw, item, total_expanded):
+    ratio_limit = max(RATIO_FLOOR, item.compress_size * MAX_RATIO)
+    decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+    chunks = []
+    member_bytes = 0
+    crc = 0
+    pos = 0
+    raw_len = len(raw)
+
+    def append_out(out):
+        nonlocal member_bytes, crc
+        if not out:
+            return
+        member_bytes += len(out)
+        require(member_bytes <= MAX_MEMBER, 'ZIP member byte limit exceeded')
+        require(total_expanded + member_bytes <= MAX_TOTAL, 'ZIP expanded byte limit exceeded')
+        require(member_bytes <= ratio_limit, 'ZIP compression ratio limit exceeded')
+        require(member_bytes <= item.file_size, 'ZIP member byte count mismatch')
+        crc = zlib.crc32(out, crc)
+        chunks.append(out)
+
+    while not decompressor.eof:
+        data = decompressor.unconsumed_tail
+        if len(data) < READ_CHUNK and pos < raw_len:
+            take = min(READ_CHUNK - len(data), raw_len - pos)
+            data = bytes(data) + bytes(raw[pos:pos + take])
+            pos += take
+        remaining = min(
+            MAX_MEMBER - member_bytes,
+            MAX_TOTAL - total_expanded - member_bytes,
+            ratio_limit - member_bytes,
+            item.file_size - member_bytes,
+        )
+        out = decompressor.decompress(data, min(READ_CHUNK, remaining + 1))
+        append_out(out)
+        if not data and not out and not decompressor.eof and not decompressor.unconsumed_tail:
+            break
+    require(decompressor.eof, 'Truncated ZIP DEFLATE stream')
+    require(not decompressor.unconsumed_tail, 'Unconsumed ZIP DEFLATE data')
+    require(pos == raw_len and not decompressor.unused_data, 'Trailing bytes after ZIP DEFLATE stream')
+    append_out(decompressor.flush())
+    require(member_bytes == item.file_size, 'ZIP member byte count mismatch')
+    require((crc & 0xffffffff) == item.CRC, f'Bad CRC-32 for file {item.filename!r}')
+    return b''.join(chunks), total_expanded + member_bytes
+
+
+def read_zip_member(archive, payload, item, total_expanded):
+    # Keep CPython's header consistency, flag, and overlapped-entry checks.
+    with archive.open(item):
+        pass
+    raw = zip_member_payload(payload, item)
+    if item.compress_type == zipfile.ZIP_STORED:
+        ratio_limit = max(RATIO_FLOOR, item.compress_size * MAX_RATIO)
+        member_bytes = len(raw)
+        require(member_bytes == item.file_size, 'ZIP member byte count mismatch')
+        require(member_bytes <= MAX_MEMBER, 'ZIP member byte limit exceeded')
+        require(total_expanded + member_bytes <= MAX_TOTAL, 'ZIP expanded byte limit exceeded')
+        require(member_bytes <= ratio_limit, 'ZIP compression ratio limit exceeded')
+        require((zlib.crc32(raw) & 0xffffffff) == item.CRC, f'Bad CRC-32 for file {item.filename!r}')
+        return bytes(raw), total_expanded + member_bytes
+    return decompress_deflated(raw, item, total_expanded)
+
+
 def load(source):
     source = safe_path(source)
     require(source.is_file(), 'Source must be a regular package file')
@@ -65,6 +147,7 @@ def load(source):
             require(len(entries) <= MAX_ENTRIES, 'ZIP entry limit exceeded')
             require(sum(i.file_size for i in entries) <= MAX_TOTAL, 'ZIP expanded byte limit exceeded')
             names = set()
+            total_expanded = 0
             for item in entries:
                 name = item.filename
                 parts = PurePosixPath(name).parts
@@ -74,11 +157,13 @@ def load(source):
                 names.add(name.casefold())
                 require(not item.flag_bits & 1, 'Encrypted ZIP entry')
                 require(not stat.S_ISLNK(item.external_attr >> 16), 'ZIP symbolic link')
+                require(item.compress_type in ALLOWED_COMPRESS_TYPES, 'Unsupported ZIP compression method')
+                require(item.compress_size <= len(payload), 'ZIP compressed byte limit exceeded')
                 require(item.file_size <= MAX_MEMBER, 'ZIP member byte limit exceeded')
-                require(item.file_size <= max(1024 * 1024, item.compress_size * 500), 'ZIP compression ratio limit exceeded')
+                require(item.file_size <= max(RATIO_FLOOR, item.compress_size * MAX_RATIO), 'ZIP compression ratio limit exceeded')
                 if item.is_dir() or not name.lower().endswith('.xml'):
                     continue
-                data = archive.read(item)
+                data, total_expanded = read_zip_member(archive, payload, item, total_expanded)
                 parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
                 root = etree.fromstring(data, parser)
                 require(not root.getroottree().docinfo.doctype and not any(isinstance(e, etree._Entity) for e in root.iter()), 'DTD/entities are forbidden')
@@ -90,7 +175,7 @@ def load(source):
                     variable_roots[name] = root
                 elif parts[-1].casefold() in ('info.xml', 'packageinfo.xml', 'references.xml'):
                     metadata_roots[name] = root
-    except (zipfile.BadZipFile, etree.XMLSyntaxError, RuntimeError, OSError, NotImplementedError) as exc:
+    except (zipfile.BadZipFile, etree.XMLSyntaxError, RuntimeError, OSError, NotImplementedError, zlib.error, EOFError) as exc:
         raise ValueError('Cannot safely read package: ' + str(exc)) from exc
     bases = [item.get('BasePath', '').replace('\\', '/').strip('/')
              for item in index.findall('Units/Item')] if index is not None else []
