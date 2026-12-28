@@ -77,7 +77,7 @@ export function stepTargets(messages: readonly SessionMessageInfo[]) {
   return targets
 }
 
-const readCopy = Schema.decodeUnknownOption(Schema.Struct({ agentCopy: LoginomMetadata.fields.agentCopy }))
+export const readCopy = Schema.decodeUnknownOption(Schema.Struct({ agentCopy: LoginomMetadata.fields.agentCopy }))
 
 /** The package on the server that this conversation's receipts last saved, or made as the agent's copy. */
 export function savedPackage(messages: readonly SessionMessageInfo[], revert?: string) {

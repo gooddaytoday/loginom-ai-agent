@@ -13,7 +13,7 @@ import { Collapsible } from "@opencode/ui/collapsible"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, type JSX, type Signal } from "solid-js"
 import type definition from "./index"
-import { nodeRows } from "./package-changes-data"
+import { nodeRows, packageChangeDiagram, type ChangesWithSchema } from "./package-changes-data"
 import { ChangedNode, type ChangedRow } from "./package-changes-rows"
 import { cutRows, sameSettings, splitRows, type ReviewChanges } from "./package-review-changes"
 import {
@@ -82,6 +82,9 @@ export function PackageReviewCard(props: {
   running?: boolean
   /** What the two files say about the fixes, once a fix has ended. */
   changes?: ReviewChanges
+  /** Tells the diagram's button of this place from the others, to give the focus back to it. */
+  openerID?: string
+  openComparison?(changes: ChangesWithSchema, button: HTMLButtonElement): void
   openStoredSchema?: PackageSchemaNavigation["openPackage"]
   draft?: PackageReviewDraft
 }) {
@@ -152,7 +155,26 @@ export function PackageReviewCard(props: {
   let asking: HTMLDivElement | undefined
   let actions: HTMLDivElement | undefined
 
-  const openSchema = () => props.openStoredSchema?.(props.session, props.report.packagePath)
+  // After a fix the news is in the copy: beside its original where the comparison has both diagrams, or else by itself.
+  const schema = createMemo(() => {
+    const changes = props.current === false ? undefined : props.changes
+    const review = changes?.review
+    const schemaDiff = review && packageChangeDiagram(review)
+
+    if (schemaDiff && props.openComparison)
+      return {
+        label: "packageReview.compareSchema" as const,
+        open: (button: HTMLButtonElement) => props.openComparison?.({ ...review, schemaDiff }, button),
+      }
+
+    if (props.openStoredSchema)
+      return {
+        label: changes?.copyPath ? "packageReview.openCopy" as const : "packageReview.openSchema" as const,
+        open: (button: HTMLButtonElement) =>
+          props.openStoredSchema?.(props.session, changes?.copyPath ?? props.report.packagePath, undefined, button),
+      }
+  })
+
   // With nothing else to fix or to answer, one press is enough.
   const atOnce = () => !count() && !question()
 
@@ -223,10 +245,13 @@ export function PackageReviewCard(props: {
         <h3 id={headingID} class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">
           {ctx.t("packageReview.title", { name: props.report.packageName })}
         </h3>
-        <Show when={props.openStoredSchema}>
-          <Button size="small" variant="ghost" icon="branch" class={chipClass} onClick={openSchema}>
-            {ctx.t("packageReview.openSchema")}
-          </Button>
+        <Show when={schema()}>
+          {(target) => (
+            <Button id={props.openerID} size="small" variant="ghost" icon="branch" class={chipClass}
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => target().open(event.currentTarget)}>
+              {ctx.t(target().label)}
+            </Button>
+          )}
         </Show>
       </header>
 

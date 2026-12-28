@@ -1390,6 +1390,8 @@ export default {
   "packageReview.title": "Итог проверки · {{name}}",
   "packageReview.request": "Проверить пакет «{{name}}»",
   "packageReview.openSchema": "Открыть схему",
+  "packageReview.openCopy": "Открыть копию на схеме",
+  "packageReview.compareSchema": "Сравнить на схеме",
   "packageReview.headline.clean": "Замечаний нет",
   "packageReview.headline.errors.one": "Нашёл {{count}} ошибку",
   "packageReview.headline.errors.few": "Нашёл {{count}} ошибки",

@@ -125,14 +125,14 @@ test("only a comparison of this package in the turns of this review's fixes coun
   expect(reviewChanges(session, [sent("msg_fix", { turnID: "msg_earlier" }), first.message], review).review).toBeUndefined()
   // A conversation that goes on from a copy of this one has cards of its own.
   expect(reviewChanges({ ...session, id: "ses_fork" }, [sent("msg_fix"), first.message], review).review).toBeUndefined()
-  expect(reviewChanges(session, [sent("msg_fix"), turn("msg_first", {})], review)).toEqual({ unchanged: false, deferred: false })
+  expect(reviewChanges(session, [sent("msg_fix"), turn("msg_first", {})], review)).toEqual({ unchanged: false, deferred: false, copyPath: undefined })
 })
 
 test("a comparison is not the latest word when a later save has no edit any more or was not compared", () => {
   const equal = turn("msg_equal", { loginomPackageUnchanged: true })
   const skipped = turn("msg_skipped", { loginomCopyReviewDeferred: true })
 
-  expect(reviewChanges(session, [sent("msg_fix"), first.message, equal], review)).toEqual({ unchanged: true, deferred: false })
+  expect(reviewChanges(session, [sent("msg_fix"), first.message, equal], review)).toEqual({ unchanged: true, deferred: false, copyPath: undefined })
   expect(reviewChanges(session, [sent("msg_fix"), equal, first.message], review).review).toEqual(first.changes)
   const later = reviewChanges(session, [sent("msg_fix"), first.message, skipped], review)
   expect([later.review, later.deferred]).toEqual([first.changes, true])
@@ -249,4 +249,17 @@ test("the first lines are cut inside a node, and no line is lost or told twice",
   expect([...lines(shown), ...lines(more)]).toEqual(lines(rows))
   expect(shown.at(-1)?.label).toBe(more[0].label)
   expect(cutRows(rows.slice(0, 1), 3).more).toEqual([])
+})
+
+test("the copy of these fixes is known from the receipts that name this package as its original", () => {
+  const prepared = (id: string, originalPath: string, path: string) =>
+    turn(id, { loginom: { v: 1, operationId: id, state: "settled", status: "SUCCEEDED", agentCopy: { originalPath, path } } })
+
+  const copy = prepared("msg_prepare", "/analyst/Продажи.lgp", "/analyst/Копия.lgp")
+  const other = prepared("msg_other", "/analyst/Склад.lgp", "/analyst/Копия склада.lgp")
+
+  expect(reviewChanges(session, [sent("msg_fix"), copy, other], review)).toEqual({ unchanged: false, deferred: false, copyPath: "/analyst/Копия.lgp" })
+  expect(reviewChanges(session, [copy, sent("msg_fix"), other], review).copyPath).toBeUndefined()
+  // An old record has no such receipt, and the comparison names the copy itself.
+  expect(reviewChanges(session, [sent("msg_fix"), first.message], review).copyPath).toBe(first.changes.copyPath)
 })

@@ -7,8 +7,10 @@ import {
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import type { SessionMessageInfo } from "@opencode/client/promise"
+import { Option } from "effect"
 import { latestChanges, place, type nodeRows, type PackageChanges } from "./package-changes-data"
 import { kept, samePackage, type ReviewOutcome } from "./package-review-machine"
+import { readCopy } from "./package-schema/marks"
 
 type Row = ReturnType<typeof nodeRows>[number]
 
@@ -18,6 +20,7 @@ export type ReviewChanges = ReturnType<typeof reviewChanges>
  * What the fixes of a review changed in the copy: the latest comparison of the reviewed package in their turns. Every
  * comparison is with the original package, so the one of a further round holds the changes of the rounds before it.
  * `unchanged`: the latest comparison has no edit. It reads the scenario alone: a file with another connection differs too.
+ * `copyPath`: the copy that these turns worked on, as far as a receipt names it together with this package.
  */
 export function reviewChanges(
   session: Parameters<typeof latestChanges>[0],
@@ -42,7 +45,16 @@ export function reviewChanges(
   const found = latestChanges(session, turns.slice(equal + 1), ({ originalPath }) =>
     samePackage(review.report.packagePath, originalPath))
 
-  return { ...found, unchanged: equal >= 0 && !found.review }
+  const copies = turns.flatMap(({ content }) =>
+    content.flatMap((part) => {
+      if (part.type !== "tool" || part.state.status !== "completed") return []
+      const copy = Option.getOrUndefined(readCopy(part.state.metadata?.loginom))?.agentCopy
+
+      return copy && samePackage(review.report.packagePath, copy.originalPath) ? [copy.path] : []
+    }),
+  )
+
+  return { ...found, unchanged: equal >= 0 && !found.review, copyPath: copies.at(-1) ?? found.review?.copyPath }
 }
 
 /**

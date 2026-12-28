@@ -132,7 +132,7 @@ export function setupPackageReview(
       }
 
       // The conversation is read again with every message: only another comparison is news for the card.
-      const changes = createMemo<ReviewChanges | undefined>(
+      const reviewed = createMemo<ReviewChanges | undefined>(
         () => {
           const found = review()
 
@@ -140,7 +140,10 @@ export function setupPackageReview(
             return reviewChanges(props.session, history(), { turnID: found.messageID, report: found.report }, reverted())
         },
         undefined,
-        { equals: (a, b) => a?.key === b?.key && a?.deferred === b?.deferred && a?.unchanged === b?.unchanged },
+        {
+          equals: (a, b) =>
+            a?.key === b?.key && a?.deferred === b?.deferred && a?.unchanged === b?.unchanged && a?.copyPath === b?.copyPath,
+        },
       )
 
       const card = createMemo(() => {
@@ -168,7 +171,14 @@ export function setupPackageReview(
                     rounds={rounds()}
                     current={current()}
                     running={running()}
-                    changes={changes()}
+                    changes={reviewed()}
+                    openerID={`loginom-review-schema-${props.promptID}`}
+                    openComparison={(changes, button) => {
+                      const comparison = reviewed()?.key
+
+                      if (comparison)
+                        schema.openChanges(props.session, { key: comparison, changes, actions: schema.changeActions(props.session, comparison) }, button)
+                    }}
                     openStoredSchema={connection(props.session.server.id) ? schema.openPackage : undefined}
                     draft={draftFor(key, props.session.key, found().report, rounds())}
                   />

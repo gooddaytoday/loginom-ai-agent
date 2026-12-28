@@ -1379,6 +1379,8 @@ export default {
   "packageReview.title": "Review results · {{name}}",
   "packageReview.request": "Review package “{{name}}”",
   "packageReview.openSchema": "Open diagram",
+  "packageReview.openCopy": "Open the copy's diagram",
+  "packageReview.compareSchema": "Compare on the diagram",
   "packageReview.headline.clean": "No issues found",
   "packageReview.headline.errors.one": "Found {{count}} error",
   "packageReview.headline.errors.other": "Found {{count}} errors",

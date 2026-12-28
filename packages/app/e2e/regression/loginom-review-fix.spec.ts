@@ -1,4 +1,4 @@
-import type { SessionMessageInfo } from "@opencode/client/promise"
+import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { Schema } from "effect"
 import {
@@ -14,10 +14,15 @@ import {
 } from "../../../loginom-agent/src/package-review-contract"
 import { pageMessagesFrom } from "../utils/app"
 import { setupPackageChanges } from "../utils/loginom-package-changes"
-import { loginomProductPlugin } from "../utils/loginom-settings"
+import { savedPackageFixture } from "../utils/loginom-schema"
+import { loginomProductPlugin, loginomSettingsFixture } from "../utils/loginom-settings"
+import type { MockServerConfig } from "../utils/mock-server"
 import { assistantMessage, sessionID, setupTimeline, textPart, toolPart, userMessage, userText } from "../utils/timeline"
 
 const reviewID = "msg_1001_review"
+
+/** A report or a plan as the conversation keeps it. */
+const stored = (value: PackageReviewReport | PackageReviewPlan): JsonValue => JSON.parse(JSON.stringify(value))
 
 const report: PackageReviewReport = {
   version: 1,
@@ -109,7 +114,7 @@ const reviewOf = (published: PackageReviewReport) => [
   userMessage([userText("Проверь пакет «Продажи»")], { id: "msg_1000_ask", created: 1700000000000 }),
   assistantMessage(
     [
-      toolPart("prt_review", packageReviewReportTool, "completed", {}, { output: "ok", metadata: { [packageReviewMarker]: published } }),
+      toolPart("prt_review", packageReviewReportTool, "completed", {}, { output: "ok", metadata: { [packageReviewMarker]: stored(published) } }),
       textPart("prt_review_text", "Проверил пакет.", reviewID),
     ],
     { id: reviewID, parentID: "msg_1000_ask", created: 1700000001000 },
@@ -118,7 +123,7 @@ const reviewOf = (published: PackageReviewReport) => [
 
 const review = reviewOf(report)
 
-const plan = (ids: string[], reviewed = { ...report, findings: [...report.findings, tidy, gather] }, turnID = reviewID): PackageReviewPlan => ({
+const plan = (ids: string[], reviewed: PackageReviewReport = { ...report, findings: [...report.findings, tidy, gather] }, turnID = reviewID): PackageReviewPlan => ({
   version: 1,
   reviewTurnID: turnID,
   packagePath: report.packagePath,
@@ -138,7 +143,7 @@ const fix = (
 ): SessionMessageInfo[] => [
   {
     ...userMessage([userText("Внеси выбранные улучшения")], { id: "msg_2000_fix", created: 1700000100000 }),
-    metadata: { [packageReviewPlanMarker]: plan(options.sent ?? ["period", "returns", "name"]), displayText: "Внести выбранные улучшения (3): Продажи.lgp" },
+    metadata: { [packageReviewPlanMarker]: stored(plan(options.sent ?? ["period", "returns", "name"])), displayText: "Внести выбранные улучшения (3): Продажи.lgp" },
   },
   assistantMessage(
     [
@@ -165,7 +170,7 @@ const items: (typeof PackageFixItem.Type)[] = [
 
 const sent = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String, metadata: Schema.Record(Schema.String, Schema.Unknown) }))
 
-async function open(page: Page, messages: SessionMessageInfo[], width = 1280) {
+async function open(page: Page, messages: SessionMessageInfo[], width = 1280, onRpc?: MockServerConfig["onRpc"]) {
   const prompts: ReturnType<typeof sent>[] = []
   await setupTimeline(page, {
     sessionMessages: messages,
@@ -175,6 +180,7 @@ async function open(page: Page, messages: SessionMessageInfo[], width = 1280) {
     locale: "ru",
     viewport: { width, height: 900 },
     onPrompt: ({ body }) => void prompts.push(sent(body)),
+    onRpc,
   })
 
   return { prompts, cards: page.locator("[data-loginom-package-review]") }
@@ -697,14 +703,14 @@ function fixedCopy(
         userMessage([userText("Проверь пакет «Продажи»")], { id: "msg_0900_ask", created: 1699999990000 }),
         assistantMessage(
           [
-            toolPart("prt_review", packageReviewReportTool, "completed", {}, { output: "ok", metadata: { [packageReviewMarker]: published } }),
+            toolPart("prt_review", packageReviewReportTool, "completed", {}, { output: "ok", metadata: { [packageReviewMarker]: stored(published) } }),
             textPart("prt_review_text", "Проверил пакет.", comparedID),
           ],
           { id: comparedID, parentID: "msg_0900_ask", created: 1699999991000 },
         ),
         {
           ...userMessage([userText("Внеси выбранные улучшения")]),
-          metadata: { [packageReviewPlanMarker]: plan(sent, published, comparedID), displayText: "Внести выбранные улучшения: Продажи.lgp" },
+          metadata: { [packageReviewPlanMarker]: stored(plan(sent, published, comparedID)), displayText: "Внести выбранные улучшения: Продажи.lgp" },
         },
       ],
     },
@@ -863,3 +869,97 @@ for (const [name, guid, setting, options] of [
     await fits(card)
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
   })
+
+const compareOnSchema = { name: "Сравнить на схеме", exact: true }
+
+const back = (page: Page) => page.getByRole("button", { name: "Вернуться к разговору" })
+
+const copyCard = (page: Page) => page.getByRole("region", { name: "Изменения пакета" })
+
+for (const width of [1280, 390])
+  test(`after a fix the diagram compares the two packages, and the copy's buttons agree with it at ${width}px`, async ({ page }) => {
+    const { calls, revision, sessionID, version } = await fixedCopy(page, [empty, source], {
+      review: "changes", width, items: [emptyFixed, sourceUnchecked],
+    })
+
+    // The comparison is in the conversation, so no connection to Loginom is needed for it.
+    const compare = resultCard(page).getByRole("button", compareOnSchema)
+    await expect(copyCard(page).getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+    await compare.press("Enter")
+    const schema = page.getByRole("main", { name: "Изменения в «Продажи.lgp»", exact: true })
+    const changed = schema.getByRole("region", { name: "Схема пакета с изменениями" })
+    await expect(changed.getByRole("button", { name: "Проверка пустых значений" })).toHaveAccessibleDescription("Новый")
+    await expect(changed.getByRole("button", { name: "Импорт продаж", exact: true })).toHaveAccessibleDescription("Изменён")
+    await schema.getByRole("button", { name: "Сохранить новой версией" }).click()
+    await expect(schema.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toHaveAttribute("title", version)
+    await back(page).click()
+    await expect(compare).toBeFocused()
+    await expect(copyCard(page).getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2")
+    expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
+  })
+
+test("a save that has not ended yet cannot be started again on the diagram", async ({ page }) => {
+  const reply = Promise.withResolvers<void>()
+
+  const { calls, statusReads, version } = await fixedCopy(page, [source], {
+    review: "changes", items: [sourceUnchecked], beforeSaveResponse: () => reply.promise,
+  })
+
+  try {
+    await copyCard(page).getByRole("button", { name: "Сохранить новой версией" }).click()
+    await expect.poll(() => calls.map((call) => call.method)).toEqual(["save-version"])
+    const reads = statusReads()
+    await resultCard(page).getByRole("button", compareOnSchema).click()
+    await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+    // The same waiting state as on the card, although the journal still calls the copy a draft.
+    await expect.poll(statusReads).toBeGreaterThan(reads)
+    await expect(copyCard(page).getByRole("button", { name: "Сохранить новой версией" })).toBeDisabled()
+    await expect(copyCard(page)).toHaveAttribute("aria-busy", "true")
+  } finally {
+    reply.resolve()
+  }
+
+  await expect(copyCard(page).getByRole("status")).toHaveAttribute("title", version)
+  expect(calls).toHaveLength(1)
+})
+
+/** The packages whose stored diagrams the page has asked for, with a connection of the account `analyst`. */
+function storedDiagrams() {
+  const connection = loginomSettingsFixture()
+  const paths: string[] = []
+  const opened = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ path: Schema.String }) }))
+
+  const onRpc: MockServerConfig["onRpc"] = (request) => {
+    if (request.rpcID !== "loginom.package" || request.method !== "storedSchema") return connection.onRpc?.(request)
+    paths.push(opened(request.body).input.path)
+
+    return { output: { snapshot: savedPackageFixture } }
+  }
+
+  return { paths, onRpc }
+}
+
+for (const [told, label, path, options] of [
+  ["that was prepared in the fix", "Открыть копию на схеме", "/user/Копии агента/Продажи — правка агента.lgp", { notCompared: "prepared" }],
+  ["whose comparison has no diagrams", "Открыть копию на схеме", "/user/Копии агента/Продажи — правка агента.lgp",
+    { review: "changes", wrongSchemaRevision: true }],
+  ["that nothing names", "Открыть схему", "/user/Продажи.lgp", { notCompared: "unknown" }],
+] as const)
+  test(`without a pair of diagrams the button opens the right package: a copy ${told}`, async ({ page }) => {
+    const { paths, onRpc } = storedDiagrams()
+    await fixedCopy(page, [source], { ...options, items: [sourceUnchecked], onRpc })
+    const open = resultCard(page).getByRole("button", { name: label, exact: true })
+    await open.press("Enter")
+    await expect(page.getByRole("button", { name: "Фильтр продаж" })).toBeVisible()
+    expect(paths).toEqual([path])
+    await back(page).click()
+    await expect(open).toBeFocused()
+  })
+
+test("before a fix and while it runs the button opens the reviewed package", async ({ page }) => {
+  const { paths, onRpc } = storedDiagrams()
+  const { cards } = await open(page, [...review, ...fix({ completed: false })], 1280, onRpc)
+  await cards.getByRole("button", { name: "Открыть схему", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Фильтр продаж" })).toBeVisible()
+  expect(paths).toEqual(["/user/Продажи.lgp"])
+})
