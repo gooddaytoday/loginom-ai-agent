@@ -72,6 +72,7 @@ const copyReviewSkips = {
   original_missing:'the original file no longer exists',
   copy_missing:'the file of the copy no longer exists',
   unchanged:'both files are identical',
+  too_large:'the original or the copy is larger than 2 MiB',
   busy:'an earlier operation on the copy is not settled',
   closed:'the copy was discarded or has replaced the original',
 };
@@ -1867,17 +1868,19 @@ export async function createBridge(config, session, { browserTransport: managedB
             }
             const retryCopyReview = request.params.name === 'dock_operation_inspect' && admission?.copyReviewRetry &&
               admission.sequence > packageSaveFloor && admission.document_id === session.metadata.workspacePreparation?.state?.document_id;
+            const windowOnSave = session.metadata.workspacePreparation?.state?.package_ref?.path === admission?.path;
             if (presentCopyReview && copies && userProfile && !copyAction && ownedConfirmation &&
                 (newlyConfirmed || retryCopyReview) && (admission.copyDraft || quitSave) &&
                 lastConfirmedSave?.operation_id === confirmedSave.operation_id &&
-                session.metadata.workspacePreparation?.state?.package_ref?.path === admission.path &&
-                outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified') {
+                (windowOnSave
+                  ? outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified'
+                  : newlyConfirmed && admission.copyDraft)) {
               // Reserve time to project and deliver the already confirmed receipt.
               const deadlineAt = Math.min(requestStartedAt + runtimeCallTimeout(request.params.name, request.params.arguments),
                 quitSave?.deadline ?? Infinity) - 5_000;
-              let comparison = {status:'deferred', reason:'deadline'};
+              let comparison = windowOnSave ? {status:'deferred', reason:'deadline'} : {status:'skipped', reason:'copy_not_open'};
               try {
-                if (Date.now() < deadlineAt && !extra.signal.aborted) {
+                if (windowOnSave && Date.now() < deadlineAt && !extra.signal.aborted) {
                   reviewingSaveID = confirmedSave.operation_id;
                   const pending = copies.execute('review', {path:admission.path, deadlineAt}, extra.signal);
                   const review = await awaitDeliveryStep(pending, deadlineAt, Date.now) && await pending;
@@ -1892,7 +1895,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                   }
                 }
               } catch (error) {
-                if (error?.code !== 'deadline') comparison = {status:'deferred', reason:'comparison_failed'};
+                if (error?.code === 'package_too_large') comparison = {status:'skipped', reason:'too_large'};
+                else if (error?.code !== 'deadline') comparison = {status:'deferred', reason:'comparison_failed'};
               } finally { reviewingSaveID = undefined; }
               if (extra.signal.aborted) comparison = {status:'cancelled'};
               // Not awaited: a slow disk must not hold the reply past its deadline. A quit Save also saves packages that are no copy.
@@ -1908,6 +1912,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                     arguments:{action_key:'package.save_checkpoint', parameters:{path:admission.path, conflict_policy:'replace'}},
                     instruction:'Loginom still reports unsaved changes in the copy, so it was not compared with the original. '
                       +'Save it once more with a NEW operation_id. If this repeats, tell the user.'}}
+                  : comparison.reason === 'copy_not_open' ? {next_step:{
+                    ...(workspaceBindingAdvice?.next_step ?? {tool:'dock_prepare', arguments:{intent:'open_package', package_path:admission.path}}),
+                    instruction:'The copy is saved, but this window is not bound to it, so it was not compared with the original. '
+                      +'Open the copy with dock_prepare, then save it with a NEW operation_id: only that new Save compares it.'}}
                   : {instruction:'Save is confirmed, but the copy was not compared with the original: '+copyReviewSkips[comparison.reason]
                     +'. Do not repeat Save; tell the user this reason.'};
                 reply.content.push({type:'text', text:JSON.stringify({kind:'dock_saved_package_comparison', ...comparison, ...advice})});

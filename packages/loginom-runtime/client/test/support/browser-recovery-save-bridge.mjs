@@ -11,6 +11,7 @@ import * as executor from '../../lib/executor.mjs';
 import { nodeApiTools } from '../../lib/node-api.mjs';
 import * as workspace from '../../lib/workspace.mjs';
 import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
+import {PackageCopyError} from '../../lib/package-copy.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {build,linkPage} from './executor-fixture.mjs';
@@ -50,7 +51,7 @@ class ExternalClient {
         phase:'observed',effect_possible:false,error:null,trace:[],output:{package_modified:false}};
     else if(code.includes('"bindOpenOnly":true')){
       const {operationId}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
-      value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
+      value={status:f.bindingLost?'NOT_READY':'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
         document_id:'own-doc',operation_id:operationId,created_draft:false,effect_possible:false,
         workflow_ref:f.boundWorkflow??reopenedWorkflow,
         package_ref:{path:f.copy?.active??path,persisted:true,read_only:false}};
@@ -1133,9 +1134,9 @@ async function withAgentCopy(t, run) {
   const file = join(directory, 'package-copy.json');
   const audit = join(directory, 'execution-events.jsonl');
   const reviews = [];
-  const files = {original: 'original-hash', copy: 'draft-hash', modified: false};
+  const files = {original: 'original-hash', copy: 'draft-hash', modified: false, kept: []};
   const record = change => writeFileSync(file, JSON.stringify({versions: {}, backups: {}, ...change,
-    copy: {original, path: draft, baseline: 'original-hash', ...change?.copy}}));
+    copy: change?.copy === null ? undefined : {original, path: draft, baseline: 'original-hash', ...change?.copy}}));
   f.lost = false;
   f.stateReads = 1;
   f.copy = {opened: [], submitSave() {}};
@@ -1150,6 +1151,9 @@ async function withAgentCopy(t, run) {
       return hash && {hash, data: 'b3JpZ2luYWw='};
     },
     workspace: async () => ({modified: files.modified}),
+    digest: async () => files.copy,
+    names: async () => ['Plan.lgp'],
+    busy: async () => false,
   };
   const session = {directory, metadata:{client:'test', sessionId:'own-session', clientRevision:'a'.repeat(64)}, async save(){},
     artifactStore:{list:()=>[], async releaseUploads(){}}};
@@ -1157,13 +1161,14 @@ async function withAgentCopy(t, run) {
     actionManifestSha256:f.catalog.manifestSha256, mode:'executor-replay', resultProfile:'user-v1', apiKey:'test-only',
     endpoint:'https://dock.invalid/mcp', stateDir:directory, loginomUrl:'http://loginom.invalid/app',
     storageDirectories:{inputs:'/test-2/inputs', packages:'/test-2/packages', exports:'/test-2/exports'}}, session, {
-    browserTransport:new ExternalTransport(), packageCopy:{file, root:'/test-2/packages', storage},
-    presentCopyReview: value => reviews.push(value),
+    browserTransport:new ExternalTransport(), packageCopy:{file, root:'/test-2/packages', storage,
+      keptResults: () => files.kept}, presentCopyReview: value => reviews.push(value),
   });
   const client = new AgentClient({name:'save-review-reason', version:'1'});
   const call = async (name, args, options) => {
     const reply = await client.callTool({name, arguments:args}, undefined, options);
-    return {receipt: JSON.parse(reply.content[0].text), meta: reply._meta ?? {}, notices: comparisonNotices(reply)};
+    return {receipt: JSON.parse(reply.content[0].text), meta: reply._meta ?? {}, notices: comparisonNotices(reply),
+      text: JSON.stringify(reply.content)};
   };
   try {
     const [a,b] = InMemoryTransport.createLinkedPair();
@@ -1171,8 +1176,8 @@ async function withAgentCopy(t, run) {
     await client.connect(a);
     await call('dock_prepare', {intent:'open_package', package_path:draft, operation_id:'prepare-copy'});
     await run({files, record, reviews, original, draft, audit, call, close: () => bridge.close(),
-      save: (operation_id, options) => call('dock_action_run', {action_key:'package.save_checkpoint', operation_id,
-        parameters:{path:draft, conflict_policy:'replace'}}, options)});
+      save: (operation_id, options, parameters = {path:draft, conflict_policy:'replace'}) =>
+        call('dock_action_run', {action_key:'package.save_checkpoint', operation_id, parameters}, options)});
   } finally {
     await client.close();
     await bridge.close();
@@ -1185,6 +1190,7 @@ for (const [reason, arrange] of [
   ['copy_missing', ({files}) => { files.copy = null; }],
   ['copy_unsaved', ({files}) => { files.modified = true; }],
   ['unchanged', ({files}) => { files.copy = 'original-hash'; }],
+  ['too_large', ({files}) => { files.onRead = () => { throw new PackageCopyError('package_too_large'); }; }],
   // These two can only begin while Loginom is saving: before it, the Save itself is refused.
   ['busy', ({record}) => { f.copy.submitSave = () => record({pending: {action: 'save-version', paths: []}}); }],
   ['closed', ({record}) => { f.copy.submitSave = () => record({copy: {discarded: true}}); }],
@@ -1224,6 +1230,47 @@ test('a confirmed Save says why its copy was not compared: control, nothing is i
     assert.equal(reviews.length, 1);
     await close();
     assert.deepEqual((await comparisonRecords(audit)).map(row => row.status), ['delivered']);
+  }));
+
+// The save itself went through; only the window lost its binding to the new file. A new package is saved the same way.
+for (const owned of [true, false])
+test(owned ? 'a confirmed Save says why its copy was not compared: copy_not_open'
+  : 'a new package saved without a bound window is no copy and gets no comparison label', {timeout: 6000}, t => withAgentCopy(t,
+  async ({files, record, reviews, draft, audit, call, close, save}) => {
+    const path = '/test-2/packages/Plan — правка агента.lgp';
+    f.copy.files = new Map([[draft, 'first turn']]);
+    f.copy.content = 'second turn';
+    f.boundWorkflow = {...reopenedWorkflow, navigation_path: ['Server', 'Packages', 'Plan', 'Module', 'Workflow']
+      .map((label, index) => ({tid: 'MF;TF-2;b.s_' + index, label}))};
+    f.receipts = new Map();
+    f.bindingLost = true;
+    t.after(() => { delete f.boundWorkflow; delete f.receipts; delete f.bindingLost; });
+    files.modified = true;
+    f.copy.submitSave = () => { files.modified = false; };
+    if (owned) files.kept.push(draft);
+    else {
+      record({copy: null});
+      assert.equal((await call('dock_prepare', {intent: 'new_draft', operation_id: 'new-package'})).receipt.prepared, true);
+    }
+    const {receipt, meta, text, notices: [notice]} = await save('unbound-save', undefined, {path, conflict_policy: 'fail'});
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+    assert.match(text, /unbound/);
+    assert.equal(meta.loginomCopyReviewSkipped, owned ? 'copy_not_open' : undefined);
+    if (!owned) {
+      assert.equal(notice, undefined);
+      await close();
+      assert.deepEqual(await comparisonRecords(audit), []);
+      return;
+    }
+    assert.equal(notice.reason, 'copy_not_open');
+    assert.match(notice.next_step.instruction, /NEW operation_id/);
+    // The advice leads to the comparison.
+    f.bindingLost = false;
+    assert.equal((await call(notice.next_step.tool, notice.next_step.arguments)).receipt.prepared, true);
+    assert.deepEqual((await save('bound-save', undefined, {path, conflict_policy: 'replace'})).notices, []);
+    assert.deepEqual(reviews.map(review => review.copyPath), [path]);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(({status, reason}) => reason ?? status), ['copy_not_open', 'delivered']);
   }));
 
 test('inspecting a Save compares its copy once Loginom no longer calls it modified', {timeout: 6000}, t => withAgentCopy(t,
