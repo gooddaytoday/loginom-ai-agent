@@ -1870,11 +1870,10 @@ export async function createBridge(config, session, { browserTransport: managedB
               admission.sequence > packageSaveFloor && admission.document_id === session.metadata.workspacePreparation?.state?.document_id;
             const windowOnSave = session.metadata.workspacePreparation?.state?.package_ref?.path === admission?.path;
             if (presentCopyReview && copies && userProfile && !copyAction && ownedConfirmation &&
-                (newlyConfirmed || retryCopyReview) && (admission.copyDraft || quitSave) &&
-                lastConfirmedSave?.operation_id === confirmedSave.operation_id &&
-                (windowOnSave
-                  ? outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified'
-                  : newlyConfirmed && admission.copyDraft)) {
+                (newlyConfirmed || retryCopyReview) && lastConfirmedSave?.operation_id === confirmedSave.operation_id &&
+                // A Save confirmed after a lost reply lacks the events of the save flow. The review of a copy checks its files itself.
+                (admission.copyDraft ? windowOnSave || newlyConfirmed : quitSave && windowOnSave &&
+                  outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified')) {
               // Reserve time to project and deliver the already confirmed receipt.
               const deadlineAt = Math.min(requestStartedAt + runtimeCallTimeout(request.params.name, request.params.arguments),
                 quitSave?.deadline ?? Infinity) - 5_000;
@@ -1915,7 +1914,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   : comparison.reason === 'copy_not_open' ? {next_step:{
                     ...(workspaceBindingAdvice?.next_step ?? {tool:'dock_prepare', arguments:{intent:'open_package', package_path:admission.path}}),
                     instruction:'The copy is saved, but this window is not bound to it, so it was not compared with the original. '
-                      +'Open the copy with dock_prepare, then save it with a NEW operation_id: only that new Save compares it.'}}
+                      +'First open the copy with this dock_prepare. After that, one new Save with a NEW operation_id compares it; it does not repeat the confirmed one.'}}
                   : {instruction:'Save is confirmed, but the copy was not compared with the original: '+copyReviewSkips[comparison.reason]
                     +'. Do not repeat Save; tell the user this reason.'};
                 reply.content.push({type:'text', text:JSON.stringify({kind:'dock_saved_package_comparison', ...comparison, ...advice})});

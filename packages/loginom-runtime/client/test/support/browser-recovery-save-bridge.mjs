@@ -1273,6 +1273,22 @@ test(owned ? 'a confirmed Save says why its copy was not compared: copy_not_open
     assert.deepEqual((await comparisonRecords(audit)).map(({status, reason}) => reason ?? status), ['copy_not_open', 'delivered']);
   }));
 
+// The Save reply was lost. The executor then proves the Save by the unmodified package, without the events of the save flow.
+test('a Save that only its inspection confirmed compares the copy too', {timeout: 6000}, t => withAgentCopy(t,
+  async ({reviews, audit, call, close, save}) => {
+    f.lost = true;
+    assert.equal((await save('lost-reply')).receipt.status, 'AMBIGUOUS');
+    f.lost = false;
+    f.saved = {...f.saved, trace: [{event: 'save_result_observed'},
+      {event: 'save_continuations_observed', continuations: [], reopened: false, native_identity_verified: true},
+      {event: 'postcondition_verified', proof: 'save_receipt_and_unmodified_native_package'}]};
+    const {notices} = await call('dock_operation_inspect', {operation_id: 'lost-reply'});
+    assert.deepEqual(notices, []);
+    assert.equal(reviews.length, 1);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(row => row.status), ['delivered']);
+  }));
+
 test('inspecting a Save compares its copy once Loginom no longer calls it modified', {timeout: 6000}, t => withAgentCopy(t,
   async ({files, reviews, audit, call, close, save}) => {
     files.modified = true;
