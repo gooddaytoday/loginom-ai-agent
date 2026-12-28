@@ -47,7 +47,7 @@ function workspaceFixture(packagePath = '/analyst/demo.lgp') {
   const addTab = (suffix, label, icon, node = null, formName = node ? 'ModelForm' : 'HomePage') => {
     const header = addElement(root, 'div', {tid: barTid + ';tb' + suffix});
     addElement(header, 'span', {className: 'x-tab-inner', text: label});
-    addElement(header, 'span', {className: 'maptree-icon-' + icon});
+    if (icon) addElement(header, 'span', {className: 'maptree-icon-' + icon});
     const prefix = 'MF;TF' + suffix;
     const element = addElement(shell, 'div', {tid: prefix});
     const form = addElement(element, 'div', {tid: prefix + ';' + formName});
@@ -90,6 +90,16 @@ async function invoke(f, command, extra = {}) {
   });
   op.validateReceipt({parameters: request}, result);
   return result;
+}
+
+function workspaceRuntime(f) {
+  const page = {evaluate: async code => structuredClone(await runInNewContext(code, f.globals))};
+  const runtime = createActionRuntime({
+    pinned: {actions: new Map(), selectors: new Map()}, ...f.workspaceContext,
+    execute: code => runInNewContext(code)(page),
+  });
+  const op = findStudioOp('dock_workspace_tabs');
+  return request => runtime.runStudioOp(op, {document_id: 'doc-1', workflow_id: 'wf-1', ...request});
 }
 
 test('workspace tabs lists a fully clipped header and resolves the active package through its card', async () => {
@@ -283,6 +293,121 @@ test('Home opens from an empty strip and reuses the same card on a second invoca
   assert.equal(again.status, 'SUCCEEDED', JSON.stringify(again.error));
   assert.equal(again.output.active_tab_tid, opened.output.active_tab_tid);
   assert.equal(again.output.tabs.length, 1);
+});
+
+function openHomeFromAvatar(f, start) {
+  const avatar = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnAvatar', ext: {}});
+  avatar.click = () => {
+    const menu = f.addElement(f.document.body, 'div', {tid: 'MF;AppMenuForm', className: 'x-window', ext: {}});
+    const control = f.addElement(menu, 'button', {tid: 'MF;AppMenuForm;btnHomePage', text: 'Начало', ext: {}});
+    control.click = () => {
+      menu.remove();
+      start();
+    };
+  };
+}
+
+function addPendingHome(f) {
+  const home = f.addTab('-3', '', null);
+  const icon = f.addElement(home.tab.el.dom, 'span', {className: 'x-tab-icon-el x-tab-icon-el-main-panel icon-tab'});
+  const form = home.Controller.FController.FView.el.dom;
+  form.remove();
+  f.activate(home);
+  return {home, render() {
+    icon.classList.remove('icon-tab');
+    icon.classList.add('maptree-icon-homepage');
+    home.el.dom.appendChild(form);
+  }};
+}
+
+test('Home waits for its new active card to render and select returns to the original scenario', async () => {
+  const f = workspaceFixture();
+  f.addTab('-4', 'Соседний сценарий', 'workflow', f.controller.Node.data.node);
+  f.workspaceContext.getStorageBinding = () => ({
+    document_id: 'doc-1', session_id: f.workspaceContext.studioWorkspace.metadata.sessionId,
+    origin: f.globals.location.origin, loginom_account: 'analyst', loginom_build: '7.4.2',
+    directories: {packages: '/analyst', inputs: '/analyst/input', exports: '/analyst/output'},
+  });
+  const render = [];
+  let clicks = 0;
+  f.globals.setTimeout = resume => {
+    const advance = render.shift();
+    assert.ok(advance, 'Home stopped changing');
+    advance();
+    queueMicrotask(resume);
+  };
+  openHomeFromAvatar(f, () => {
+    clicks++;
+    const pending = addPendingHome(f);
+    let mask;
+    let loaded = false;
+    const source = {isLoaded: () => loaded, getCount: () => 0, getData: () => ({items: []})};
+    const form = pending.home.Controller.FController.FView.el.dom;
+    f.addElement(form, 'div', {tid: 'MF;TF-3;HomePage;grdRecentPackages', ext: {
+      $className: 'Ext.grid.Panel',
+      getStore: () => ({...source, $className: 'Ext.data.ChainedStore', getSource: () => source, getRange: () => []}),
+    }});
+    render.push(() => {
+      pending.render();
+      mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+    }, () => {
+      loaded = true;
+    }, () => mask.remove());
+  });
+  const run = workspaceRuntime(f);
+  const before = await run({command: 'inspect', operation_id: 'before-home'});
+  const opened = await run({command: 'home', operation_id: 'home', observation_id: before.output.observation_id});
+  assert.equal(opened.status, 'SUCCEEDED', JSON.stringify(opened.error));
+  assert.equal(opened.output.blocked, false);
+  assert.deepEqual(opened.output.recent, []);
+  assert.equal(render.length, 0);
+  assert.equal(clicks, 1);
+  const home = await run({command: 'inspect', operation_id: 'observe-home'});
+  assert.equal(home.output.active_tab_tid, barTid + ';tb-3');
+  assert.equal(home.output.tabs.find(tab => tab.active).form_tid, 'MF;TF-3;HomePage');
+  assert.equal(home.output.route_consistent, null);
+  const selected = await run({command: 'select', operation_id: 'select', observation_id: home.output.observation_id,
+    tab_tid: scenarioTid});
+  assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected.error));
+  const after = await run({command: 'inspect', operation_id: 'observe-scenario'});
+  assert.equal(after.output.active_tab_tid, scenarioTid);
+  assert.deepEqual(after.output.tabs.filter(tab => tab.card_tid !== 'MF;TF-3'), before.output.tabs);
+  assert.deepEqual(after.output.packages, before.output.packages);
+});
+
+test('Home refuses another active tab while the expected card is still rendering', async () => {
+  const f = workspaceFixture();
+  const neighbor = f.addTab('-4', 'Соседний сценарий', 'workflow', f.controller.Node.data.node);
+  openHomeFromAvatar(f, () => addPendingHome(f));
+  f.globals.setTimeout = resume => {
+    f.activate(neighbor);
+    queueMicrotask(resume);
+  };
+  const before = await invoke(f, 'inspect');
+  const result = await invoke(f, 'home', {observation_id: before.output.observation_id});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WORKSPACE_TAB_CHANGED');
+  assert.equal(f.workspace.getActiveTab(), neighbor);
+});
+
+test('Home refuses a replacement for the new card even if it has the same TID and form', async () => {
+  const f = workspaceFixture();
+  let pending;
+  let replacement;
+  openHomeFromAvatar(f, () => { pending = addPendingHome(f); });
+  f.globals.setTimeout = resume => {
+    pending.home.tab.el.dom.remove();
+    pending.home.el.dom.remove();
+    f.items.pop();
+    replacement = f.addTab('-3', 'Начало', 'homepage');
+    f.activate(replacement);
+    queueMicrotask(resume);
+  };
+  const before = await invoke(f, 'inspect');
+  const result = await invoke(f, 'home', {observation_id: before.output.observation_id});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WORKSPACE_TAB_CHANGED');
+  assert.equal(f.workspace.getActiveTab(), replacement);
 });
 
 test('About opens the service card through the avatar without replacing the scenario', async () => {
@@ -775,6 +900,28 @@ test('middle-clicking a recent row sends one native middle click and retains Hom
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.active_tab_tid, scenarioTid);
   assert.equal(result.output.tabs.find(tab => tab.card_tid === 'MF;TF').active, false);
+  assert.equal(clicks, 1);
+});
+
+test('actionRuntime keeps an unverified recent Ctrl-open pending after its dialog is dismissed', async () => {
+  const f = recentFixture();
+  const run = workspaceRuntime(f);
+  const before = await run({operation_id: 'before', command: 'inspect'});
+  const request = {operation_id: 'open', command: 'recent_open', modifier: 'ctrl',
+    observation_id: before.output.observation_id, package_path: '/analyst/copy.lgp', row_id: 'recent-1'};
+  let clicks = 0;
+  let dialog;
+  f.rows.get(f.recent[1]).cell.dispatchEvent = event => {
+    assert.equal(event.ctrlKey, true);
+    clicks++;
+    dialog = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box'});
+  };
+  const rejected = await run(request);
+  assert.equal(rejected.status, 'AMBIGUOUS');
+  assert.equal(rejected.cleanup_complete, false);
+  dialog.remove();
+  await assert.rejects(run({operation_id: 'after', command: 'inspect'}), /Resolve the pending Dock operation first/);
+  assert.deepEqual(await run(request), rejected);
   assert.equal(clicks, 1);
 });
 

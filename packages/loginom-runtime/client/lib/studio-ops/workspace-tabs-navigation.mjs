@@ -154,12 +154,24 @@ export async function navigateWorkspaceTabs(ctx) {
     && overlays.menus.every(element => menu.contains(element))
   && sameSnapshot(menuOpen, state.read()), 'WORKSPACE_APP_MENU_BLOCKED');
   ui.control(menu, appMenu + (about ? ';btnAbout' : ';btnHomePage'), about ? 'О программе' : 'Начало').click();
+  let createdHome;
   return wait(next => {
     need(samePackages(before, next) && sameList(before.entries,
       next.entries.filter(entry => before.entries.some(old => old.card === entry.card)), sameEntry),
     'WORKSPACE_TAB_CHANGED');
     const added = next.entries.filter(entry => !before.entries.some(old => old.card === entry.card));
-    need(added.length <= (existing ? 0 : 1) && added.every(serviceTab), 'WORKSPACE_TAB_CHANGED');
+    const [created] = added;
+    need(added.length <= (existing ? 0 : 1) && (!createdHome || (
+      created?.card === createdHome.card && created.tab === createdHome.tab && created.el === createdHome.el
+      && created.output.tab_tid === createdHome.output.tab_tid && (!createdHome.output.active || next.active === created)
+    )), 'WORKSPACE_TAB_CHANGED');
+    if (!about && created) {
+      createdHome = created;
+      // Studio activates the Home card before rendering its icon and form.
+      if (next.active === created && !created.pkg && created.output.icon === null && created.output.form_tid === null
+        && created.el.querySelectorAll('.x-tab-icon-el.icon-tab').length === 1) return false;
+    }
+    need(added.every(serviceTab), 'WORKSPACE_TAB_CHANGED');
     if (!sameEntry(next.active, before.active)) {
       need(serviceTab(next.active) && (existing ? sameEntry(existing, next.active) : next.active === added[0]),
         'WORKSPACE_TAB_CHANGED');
