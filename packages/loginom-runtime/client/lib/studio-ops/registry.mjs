@@ -33,6 +33,7 @@ import {connectionPostgresOp} from './connection-postgres.mjs';
 import {connectionPostgresManageOp} from './connection-postgres-manage.mjs';
 import {connectionWarehouseManageOp} from './connection-warehouse-manage.mjs';
 import {connectionRestWizardOp} from './connection-rest-wizard.mjs';
+import {connectionRestScenarioOp} from './connection-rest-scenario.mjs';
 import {connectionWarehouseOp} from './connection-warehouse.mjs';
 import {connectionSoapOp} from './connection-soap.mjs';
 import {connectionXsdScenarioOp} from './connection-xsd-scenario.mjs';
@@ -169,6 +170,7 @@ export const STUDIO_OPS = Object.freeze([
   visualizerTableDetailOp,
   previewTableOp, previewStructuredOp,
   connectionRestWizardOp,
+  connectionRestScenarioOp,
   connectionWarehouseOp,
   connectionSoapOp,
   connectionXsdScenarioOp,
