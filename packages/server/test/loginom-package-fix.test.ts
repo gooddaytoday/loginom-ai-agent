@@ -693,8 +693,7 @@ describe("the decisions behind a calculation", () => {
     timeout,
   )
 
-  // Waits for `data-facts.ts`: until it is merged nothing counts the oddities of a file, so no fact is asked for.
-  it.live.skip(
+  it.live(
     "answer once for a fact about the data: a later turn is not asked for it, but may say more",
     () =>
       Effect.gen(function* () {

@@ -46,6 +46,7 @@ import { dashboardPageTool } from "./dashboard-page-contract"
 import { dashboardSources } from "./dashboard-sources"
 import { dashboardTools } from "./dashboard-tools"
 import { dataCommandMetadata, dataCommandText, readsDataFile } from "./data-commands"
+import { dataFacts } from "./data-facts"
 import { changedTotals, type DecisionsRecord, DecisionsReport, decisionsMarker, decisionsReportTool, validateDecisions } from "./decisions-contract"
 import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
@@ -146,9 +147,6 @@ export { isModelServerID, modelServerIDFamily } from "@loginom-ai-agent/loginom-
 export { Definition as NetworkConnectionsRpc } from "@loginom-ai-agent/loginom-host/network-connections-rpc"
 export { networkConnections } from "./network-connections"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
-
-// Stands in for `./data-facts` until it is merged.
-const dataFacts = (_: readonly SessionMessage.MediaInfo[]): { id: string; text: string }[] => []
 
 export const instructionsKey = "profile-instructions"
 
