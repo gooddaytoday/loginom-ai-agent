@@ -20,6 +20,7 @@ import {canvasNodesQuickAccessOp} from './canvas-nodes-quick-access.mjs';
 import {canvasNodesLinkLabelOp} from './canvas-nodes-link-label.mjs';
 import {canvasNodesDeleteOp} from './canvas-nodes-delete.mjs';
 import {canvasNodesInspectorOp} from './canvas-nodes-inspector.mjs';
+import {propertyInspectorUiOp} from './property-inspector-ui.mjs';
 import {scenarioClipboardOp} from './scenario-clipboard.mjs';
 import {scenarioLinkRetargetOp} from './scenario-link-retarget.mjs';
 import {connectionCardOp} from './connection-card.mjs';
@@ -115,6 +116,7 @@ export const STUDIO_OPS = Object.freeze([
   canvasNodesSetupOp,
   canvasNodesLabelEditOp,
   canvasNodesInspectorOp,
+  propertyInspectorUiOp,
   canvasNodesDeleteOp,
   canvasNodesLinkLabelOp,
   canvasNodesQuickAccessOp,
