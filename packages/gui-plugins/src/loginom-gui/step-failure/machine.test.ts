@@ -469,3 +469,41 @@ test("a stopped step keeps its card after the turn unless a later step succeeded
     failure: { operationId: "X-import" },
   })
 })
+
+// The reply of a live Save under a taken name: the file stayed as it was, and the agent saved under another name or asked.
+const taken = {
+  status: "NOT_APPLIED", action_key: "package.save_checkpoint", phase: "applying", effect_possible: true,
+  output: { path: "/reports/Сводка.lgp", conflict: true }, error: null, cleanup_complete: true,
+}
+const refusedSave = (step: Record<string, JsonValue>, reply: object = taken, status = "NOT_APPLIED") =>
+  saveError("taken", 1, JSON.stringify(reply) + "\n\nЧерновик сохранён.", {
+    loginom: { v: 1, operationId: "taken", state: "settled", status, step },
+  })
+const savedElsewhere = (): SessionMessageInfo => receipt("elsewhere", 3, "loginom_dock_action_run",
+  { action_key: "package.save_checkpoint", operation_id: "elsewhere" },
+  { operationId: "elsewhere", status: "SUCCEEDED", step: done })
+
+test.each([
+  { receipt: "not applied", step: unapplied.step },
+  { receipt: "unknown, as conversations before this repair keep it", step: { ...unknownWriteStep } },
+])("a save refused because the file exists leaves no card after a turn that succeeded: $receipt", ({ step }) => {
+  const refused = refusedSave(step)
+
+  expect(recovery([refused, savedElsewhere(), idle("succeeded")])).toBeUndefined()
+  expect(recovery([refused, idle("succeeded")])).toBeUndefined()
+
+  // A turn that broke off right after it says that the step was not done, not that nobody knows.
+  const stopped = recovery([refused, idle("failed")])
+  expect(stopped).toMatchObject({ failure: { operationId: "taken", step: { outcome: "not_applied" } } })
+  expect(needsCheck(stopped!.failure, { kind: "idle" })).toBe(false)
+})
+
+// Owner decision: such saves and copies keep their cards, whatever was saved after them.
+test.each([
+  { kept: "a save with an unknown outcome", failure: refusedSave({ ...unknownWriteStep }, { ...taken, status: "AMBIGUOUS" }, "AMBIGUOUS") },
+  { kept: "a save whose window was not released", failure: refusedSave({ ...unknownWriteStep }, { ...taken, cleanup_complete: false }) },
+  { kept: "a save refused for another reason", failure: refusedSave(unapplied.step, { ...taken, output: {} }) },
+  { kept: "a failed copy", failure: copyError("copy", 1) },
+])("$kept keeps its card after a turn that saved elsewhere", ({ failure }) => {
+  expect(recovery([failure, savedElsewhere(), idle("succeeded")])).toMatchObject({ failure: { messageID: failure.id } })
+})

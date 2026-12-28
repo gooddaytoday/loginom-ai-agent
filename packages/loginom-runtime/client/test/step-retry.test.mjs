@@ -103,6 +103,31 @@ test('a clean refusal can be retried straight away and carries the last confirme
   assert.deepEqual(await f.retry.check('refused',signal),{state:'unavailable',retryAvailable:false});
 });
 
+// The reply of a live Save under a taken name: Loginom asked about the overwrite, «Нет» was pressed and the file stayed.
+test('a Save refused because the file exists was not applied and holds nothing',async()=>{
+  const taken={status:'NOT_APPLIED',action_key:'package.save_checkpoint',phase:'applying',effect_possible:true,
+    output:{path:'/reports/Сводка.lgp',conflict:true},error:null,cleanup_complete:true};
+  const f=fixture();
+  assert.deepEqual(await f.finish(save,'taken',taken),
+    {outcome:'not_applied',retryAvailable:true,persistence:'step_unsaved',save:null});
+  assert.equal(f.retry.blockedOperation(),undefined);
+  f.saves.set('elsewhere',{path:'/reports/Сводка 2.lgp'});
+  assert.equal((await f.finish(save,'elsewhere',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true})).outcome,'completed');
+
+  // Without that proof the file may have been written.
+  for(const [id,unproved] of Object.entries({
+    cleanup:{...taken,cleanup_complete:false},
+    answer:{...taken,output:{path:taken.output.path}},
+    lost:{...taken,status:'AMBIGUOUS'},
+    mismatch:{...taken,error:{code:'SAVE_RESULT_MISMATCH'}},
+  })){
+    const other=fixture(),step=await other.finish(save,id,unproved);
+    assert.equal(step.outcome,'check_required',id);
+    assert.equal(step.reason,'unknown_write',id);
+    assert.equal(other.retry.blockedOperation().id,id);
+  }
+});
+
 test('a lost reply later confirmed successful cannot be replayed',async()=>{
   const f=fixture();
   await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});

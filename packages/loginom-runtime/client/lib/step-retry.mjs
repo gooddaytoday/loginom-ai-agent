@@ -192,7 +192,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(current?.error?.code==='NODE_GRAPH_CONFLICT') {
         step.outcome='check_required';
         step.reason='graph_conflict';
-      } else if(step.unapplied||!unsettled()&&!current&&reply?.isError===true){
+      } else if(step.unapplied||step.save&&saveConflict(current)||!unsettled()&&!current&&reply?.isError===true){
         step.outcome='not_applied';
       } else {
         step.outcome='check_required';

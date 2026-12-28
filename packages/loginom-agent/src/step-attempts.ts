@@ -38,6 +38,15 @@ const readInput = Schema.decodeUnknownOption(
     variable_ports: Schema.optional(Schema.Array(Schema.Int)),
   }),
 )
+const existingFile = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      status: Schema.Literal("NOT_APPLIED"),
+      cleanup_complete: Schema.Literal(true),
+      output: Schema.Struct({ conflict: Schema.Literal(true) }),
+    }),
+  ),
+)
 
 export function stepFacts(value: unknown) {
   return Option.getOrUndefined(decode(value))
@@ -286,6 +295,12 @@ function contentAcceptance(tool: StepTool): WriteFailure["contents"] {
       (input.action_key === "package.save_checkpoint" || input.action_key === "package.save_as")) return "save"
 }
 
+/** The file exists and was not to be replaced: Loginom's own reply proves that this Save wrote nothing. */
+function fileExists(tool: StepTool) {
+  // A notice can stand before the reply and a note after it.
+  return replyTexts(tool).some((text) => text.split("\n\n").some((part) => Option.isSome(existingFile(part))))
+}
+
 function writeFailure(attempt: Attempt): WriteFailure | undefined {
   const value = facts(attempt.result)
 
@@ -297,7 +312,10 @@ function writeFailure(attempt: Attempt): WriteFailure | undefined {
     (!isRead(attempt.call) && value.status === "AMBIGUOUS")
   ) {
     const call = attempt.call
-    const contents = contentAcceptance(call)
+    const file = contentAcceptance(call)
+    const refused = file === "save" && fileExists(call)
+    // The refused Save left no file to check, so it is like any other step that changed nothing.
+    const contents = refused ? undefined : file
     // Older copy errors can have only the provider's opaque call ID.
     const id = Option.getOrUndefined(operationId(value.operationId)) ??
       (call === attempt.result ? legacyCopyCheck(call)?.operationId : undefined)
@@ -310,7 +328,10 @@ function writeFailure(attempt: Attempt): WriteFailure | undefined {
       tool: attempt.call.name,
       kind: "write",
       operationId: id,
-      step: value.step,
+      // An older receipt calls the outcome of such a Save unknown.
+      step: refused
+        ? { outcome: "not_applied", retryAvailable: true, persistence: "step_unsaved", save: value.step?.save ?? null }
+        : value.step,
       ...(contents && { contents }),
       // The Host refused a blocked call before it left a write, so only its call ID finds the blocking write.
       ...((contents === "copy" || value.step?.reason === "blocked_write") && { byCall: true }),
@@ -353,10 +374,12 @@ const waits = /"NODE_EXECUTION_RUNNING"|^LOGINOM_(CALL|PACKAGE)_BUSY\b/
 // So many such replies in a row mean that the window will not answer: then they count like any other refusal.
 const mostWaits = 20
 
-function waiting({ result: { state } }: Attempt) {
-  const texts =
-    state.status === "error" ? [state.error.message] : state.status === "completed" ? (state.content ?? []).map((part) => part.text ?? "") : []
-  return texts.some((text) => waits.test(text))
+function replyTexts({ state }: StepTool) {
+  return state.status === "error" ? [state.error.message] : state.status === "completed" ? (state.content ?? []).map((part) => part.text ?? "") : []
+}
+
+function waiting(attempt: Attempt) {
+  return replyTexts(attempt.result).some((text) => waits.test(text))
 }
 
 export function failedRead(attempt: Attempt) {
