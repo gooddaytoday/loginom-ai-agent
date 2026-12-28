@@ -6,6 +6,7 @@ import fs from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { syncBuiltinESMExports } from "node:module"
 import { once } from "node:events"
+import { chmod } from "node:fs/promises"
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
@@ -631,4 +632,242 @@ console.log("BLOCKED_OK");
   const [code] = await once(child, "close")
   assert.equal(code, 0, stderr)
   assert.equal(stdout.trim(), "BLOCKED_OK")
+})
+
+async function runNodeScript(script) {
+  const child = spawn(process.env.LOGINOM_AI_AGENT_TEST_NODE ?? process.execPath, ["--input-type=module", "--eval", script], { stdio: ["ignore", "pipe", "pipe"] })
+  let stdout = ""
+  let stderr = ""
+  child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk })
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk })
+  const [code] = await once(child, "close")
+  return { code, stdout, stderr }
+}
+
+test("revoked snapshot stays blocked in fresh processes when sample.json remains on disk", { timeout: 30_000 }, async t => {
+  const input = await fixture(t)
+  const prepared = await preparePublish(input)
+  assert.equal(prepared.ok, true, prepared.text)
+  t.after(() => revokeDashboardDraft(prepared.control.key))
+  const draft = await startDraft(t, input.work, input.resources)
+  const samplePath = join(input.work, "sample.json")
+  const revokedPath = join(input.work, "../control/revoked-snapshot.json")
+  const page = join(dirname(input.work), "draft.js")
+  const selfcheck = join(dirname(input.work), "selfcheck.mjs")
+  const originalUnlink = fsSync.unlinkSync
+  let failUnlink = true
+  fsSync.unlinkSync = (path, ...rest) => {
+    if (failUnlink && path === samplePath) throw Object.assign(Error("synthetic EACCES"), { code: "EACCES" })
+    return originalUnlink(path, ...rest)
+  }
+  syncBuiltinESMExports()
+  t.after(() => {
+    failUnlink = false
+    fsSync.unlinkSync = originalUnlink
+    syncBuiltinESMExports()
+  })
+
+  await markReady(input, prepared)
+  const result = await finishPublish({ ...input, ...prepared, ...confirmed(prepared), timeoutMs: 1000 })
+  assert.equal(result.status, "published")
+  assert.match(result.text, /Не удалось удалить локальный образец/)
+  assert.ok(await readFile(samplePath))
+  assert.deepEqual(JSON.parse(await readFile(revokedPath, "utf8")), { snapshotId: prepared.control.snapshotId })
+  if (process.platform !== "win32") assert.equal((await stat(revokedPath)).mode & 0o777, 0o600)
+  assert.equal((await requestLoopback(draft.url + "data")).status, 404)
+
+  const draftUrl = new URL("../../src/agent/draft.ts", import.meta.url).href
+  const folderUrl = new URL("../../src/agent/folder.ts", import.meta.url).href
+  const publishUrl = new URL("../../src/agent/publish.ts", import.meta.url).href
+  const blocked = await runNodeScript(`
+import assert from "node:assert/strict";
+import { draftDashboard, NO_SAMPLE } from ${JSON.stringify(draftUrl)};
+import { readDashboardSnapshot } from ${JSON.stringify(folderUrl)};
+import { preparePublish } from ${JSON.stringify(publishUrl)};
+const work = ${JSON.stringify(input.work)};
+const operation = ${JSON.stringify(input.operation)};
+const resources = ${JSON.stringify({ ...input.resources, page, selfcheck })};
+assert.equal(readDashboardSnapshot(work), undefined);
+assert.equal(await draftDashboard({ work, resources }), NO_SAMPLE);
+assert.deepEqual(await preparePublish({ work, operation, resources }), { ok: false, text: NO_SAMPLE });
+console.log("CROSS_PROCESS_BLOCKED");
+`)
+  assert.equal(blocked.code, 0, blocked.stderr + blocked.stdout)
+  assert.equal(blocked.stdout.trim(), "CROSS_PROCESS_BLOCKED")
+
+  failUnlink = false
+  await input.refresh()
+  const refreshed = await runNodeScript(`
+import assert from "node:assert/strict";
+import { draftDashboard } from ${JSON.stringify(draftUrl)};
+const output = await draftDashboard({
+  work: ${JSON.stringify(input.work)},
+  resources: ${JSON.stringify({ ...input.resources, page, selfcheck })},
+});
+const url = output.match(/http:\\/\\/localhost:\\d+\\/[a-f0-9]{64}\\//)?.[0];
+assert.ok(url, output);
+const response = await fetch(url + "data");
+assert.equal(response.status, 200);
+console.log("CROSS_PROCESS_REFRESHED");
+`)
+  assert.equal(refreshed.code, 0, refreshed.stderr + refreshed.stdout)
+  assert.equal(refreshed.stdout.trim(), "CROSS_PROCESS_REFRESHED")
+})
+
+test("corrupt or non-file revocation marker fails closed until refresh", { timeout: 30_000 }, async t => {
+  const input = await fixture(t)
+  const prepared = await preparePublish(input)
+  assert.equal(prepared.ok, true, prepared.text)
+  t.after(() => revokeDashboardDraft(prepared.control.key))
+  const page = join(dirname(input.work), "draft.js")
+  const selfcheck = join(dirname(input.work), "selfcheck.mjs")
+  await writeFile(page, "fixture-draft-script")
+  await writeFile(selfcheck, 'console.log(JSON.stringify({ ok: true, state: "ready", errors: [] }))')
+  const revokedPath = join(input.work, "../control/revoked-snapshot.json")
+  const validUuid = crypto.randomUUID()
+  for (const content of ["{", "{}", JSON.stringify({ snapshotId: "not-a-uuid" }), JSON.stringify({ snapshotId: validUuid, extra: true })]) {
+    await rm(revokedPath, { recursive: true, force: true })
+    await writeFile(revokedPath, content)
+    assert.equal(readDashboardSnapshot(input.work), undefined)
+    assert.equal(await draftDashboard({ work: input.work, resources: { ...input.resources, page, selfcheck } }), NO_SAMPLE)
+  }
+  await rm(revokedPath, { recursive: true, force: true })
+  await mkdir(revokedPath)
+  assert.equal(readDashboardSnapshot(input.work), undefined)
+  assert.equal(await draftDashboard({ work: input.work, resources: { ...input.resources, page, selfcheck } }), NO_SAMPLE)
+
+  await input.refresh()
+  assert.ok(readDashboardSnapshot(input.work))
+  const refreshed = await startDraft(t, input.work, input.resources)
+  assert.equal((await requestLoopback(refreshed.url + "data")).status, 200)
+})
+
+test("publication fails closed when persisting revocation fails", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+  timeout: 30_000,
+}, async t => {
+  const draftUrl = new URL("../../src/agent/draft.ts", import.meta.url).href
+  const folderUrl = new URL("../../src/agent/folder.ts", import.meta.url).href
+
+  await t.test("unwritable control still removes sample.json", async t => {
+    const input = await fixture(t)
+    const prepared = await preparePublish(input)
+    assert.equal(prepared.ok, true, prepared.text)
+    t.after(() => revokeDashboardDraft(prepared.control.key))
+    const controlDir = join(input.work, "../control")
+    t.after(() => chmod(controlDir, 0o700).catch(() => undefined))
+    await markReady(input, prepared)
+    await chmod(controlDir, 0o500)
+    try {
+      const result = await finishPublish({ ...input, ...prepared, ...confirmed(prepared), timeoutMs: 1000 })
+      assert.equal(result.status, "published")
+      await assert.rejects(readFile(join(input.work, "sample.json")), { code: "ENOENT" })
+    } finally {
+      await chmod(controlDir, 0o700)
+    }
+  })
+
+  await t.test("unwritable control and failed sample unlink fall back to sqlite across processes", async t => {
+    const input = await fixture(t)
+    const prepared = await preparePublish(input)
+    assert.equal(prepared.ok, true, prepared.text)
+    t.after(() => revokeDashboardDraft(prepared.control.key))
+    const draft = await startDraft(t, input.work, input.resources)
+    const samplePath = join(input.work, "sample.json")
+    const controlDir = join(input.work, "../control")
+    const page = join(dirname(input.work), "draft.js")
+    const selfcheck = join(dirname(input.work), "selfcheck.mjs")
+    const originalUnlink = fsSync.unlinkSync
+    let failUnlink = true
+    fsSync.unlinkSync = (path, ...rest) => {
+      if (failUnlink && path === samplePath) throw Object.assign(Error("synthetic EACCES"), { code: "EACCES" })
+      return originalUnlink(path, ...rest)
+    }
+    syncBuiltinESMExports()
+    t.after(() => {
+      failUnlink = false
+      fsSync.unlinkSync = originalUnlink
+      syncBuiltinESMExports()
+      return chmod(controlDir, 0o700).catch(() => undefined)
+    })
+
+    await markReady(input, prepared)
+    await chmod(controlDir, 0o500)
+    try {
+      const result = await finishPublish({ ...input, ...prepared, ...confirmed(prepared), timeoutMs: 1000 })
+      assert.equal(result.status, "published")
+      assert.match(result.text, /Не удалось удалить локальный образец/)
+      assert.ok(await readFile(samplePath))
+      assert.equal((await requestLoopback(draft.url + "data")).status, 404)
+
+      const blocked = await runNodeScript(`
+import assert from "node:assert/strict";
+import { draftDashboard, NO_SAMPLE } from ${JSON.stringify(draftUrl)};
+import { readDashboardSnapshot } from ${JSON.stringify(folderUrl)};
+assert.equal(readDashboardSnapshot(${JSON.stringify(input.work)}), undefined);
+assert.equal(await draftDashboard({
+  work: ${JSON.stringify(input.work)},
+  resources: ${JSON.stringify({ ...input.resources, page, selfcheck })},
+}), NO_SAMPLE);
+console.log("SQLITE_FALLBACK_BLOCKED");
+`)
+      assert.equal(blocked.code, 0, blocked.stderr + blocked.stdout)
+      assert.equal(blocked.stdout.trim(), "SQLITE_FALLBACK_BLOCKED")
+    } finally {
+      await chmod(controlDir, 0o700)
+    }
+
+    failUnlink = false
+    await input.refresh()
+    const refreshed = await runNodeScript(`
+import assert from "node:assert/strict";
+import { draftDashboard } from ${JSON.stringify(draftUrl)};
+const output = await draftDashboard({
+  work: ${JSON.stringify(input.work)},
+  resources: ${JSON.stringify({ ...input.resources, page, selfcheck })},
+});
+const url = output.match(/http:\\/\\/localhost:\\d+\\/[a-f0-9]{64}\\//)?.[0];
+assert.ok(url, output);
+const response = await fetch(url + "data");
+assert.equal(response.status, 200);
+console.log("SQLITE_FALLBACK_REFRESHED");
+`)
+    assert.equal(refreshed.code, 0, refreshed.stderr + refreshed.stdout)
+    assert.equal(refreshed.stdout.trim(), "SQLITE_FALLBACK_REFRESHED")
+  })
+
+  await t.test("total persistence and cleanup failure returns failed and revokes in-process draft", async t => {
+    const input = await fixture(t)
+    const prepared = await preparePublish(input)
+    assert.equal(prepared.ok, true, prepared.text)
+    t.after(() => revokeDashboardDraft(prepared.control.key))
+    const draft = await startDraft(t, input.work, input.resources)
+    const folder = dirname(input.work)
+    const dashboardsDir = dirname(folder)
+    const controlDir = join(folder, "control")
+    const lockDb = join(dashboardsDir, "." + basename(folder) + ".snapshot.sqlite")
+    const page = join(folder, "draft.js")
+    const selfcheck = join(folder, "selfcheck.mjs")
+    const restore = async () => {
+      await chmod(dashboardsDir, 0o700).catch(() => undefined)
+      await chmod(lockDb, 0o600).catch(() => undefined)
+      await chmod(controlDir, 0o700).catch(() => undefined)
+      await chmod(input.work, 0o700).catch(() => undefined)
+    }
+    t.after(restore)
+    await markReady(input, prepared)
+    await chmod(controlDir, 0o500)
+    await chmod(input.work, 0o500)
+    await chmod(lockDb, 0o400)
+    await chmod(dashboardsDir, 0o500)
+    try {
+      const result = await finishPublish({ ...input, ...prepared, ...confirmed(prepared), timeoutMs: 1000 })
+      assert.equal(result.status, "failed")
+      assert.match(result.text, /не удалось удалить локальный образец/i)
+      assert.equal((await requestLoopback(draft.url + "data")).status, 404)
+      assert.equal(await draftDashboard({ work: input.work, resources: { ...input.resources, page, selfcheck } }), NO_SAMPLE)
+    } finally {
+      await restore()
+    }
+  })
 })

@@ -7,7 +7,7 @@ import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } fro
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import test from "node:test"
-import { folderName, prepareDashboard, readDashboardBinding, readDashboardSnapshot, removeDashboard } from "../../src/agent/folder.ts"
+import { folderName, prepareDashboard, readDashboardBinding, readDashboardSnapshot, removeDashboard, removePublishedSample } from "../../src/agent/folder.ts"
 import { bindingKey } from "../../src/contract/snapshot.ts"
 import { dashboardServer } from "../../src/web/server.ts"
 
@@ -536,4 +536,35 @@ test("a filesystem failure after detaching the folder leaves the binding usable 
   removeDashboard(target.directory, app.dashboards, await readDashboardBinding(target.directory, app.dashboards))
   await assert.rejects(stat(target.directory), { code: "ENOENT" })
   assert.deepEqual((await readDashboardBinding(neighbour.directory, app.dashboards)).binding, neighbourBinding)
+})
+
+test("partial removeDashboard rollback preserves revocation marker for leftover sample", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async t => {
+  const app = await fixture(t)
+  const target = await prepareDashboard(await app.create())
+  const captured = await readDashboardBinding(target.directory, app.dashboards)
+  const samplePath = join(target.directory, "sample.json")
+  const sample = await readFile(samplePath)
+  await rm(samplePath)
+  await mkdir(samplePath)
+  await writeFile(join(samplePath, "preserved"), sample)
+  removePublishedSample(target.directory, captured.snapshotId)
+  const revokedPath = join(target.directory, "../control/revoked-snapshot.json")
+  assert.deepEqual(JSON.parse(await readFile(revokedPath, "utf8")), { snapshotId: captured.snapshotId })
+  const blocked = "control/draft"
+  const path = join(target.directory, "..", blocked)
+  await mkdir(path)
+  await writeFile(join(path, "index.html"), "preview")
+  await chmod(path, 0o500)
+  try {
+    assert.throws(() => removeDashboard(target.directory, app.dashboards, captured), { code: "EACCES" })
+    assert.deepEqual(JSON.parse(await readFile(revokedPath, "utf8")), { snapshotId: captured.snapshotId })
+    assert.equal(readDashboardSnapshot(target.directory), undefined)
+  } finally {
+    for (const name of await readdir(app.dashboards)) {
+      if (name.startsWith(".delete-") || target.directory === join(app.dashboards, name, "work"))
+        await chmod(join(app.dashboards, name, blocked), 0o700)
+    }
+  }
 })

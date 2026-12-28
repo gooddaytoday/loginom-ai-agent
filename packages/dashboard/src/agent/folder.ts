@@ -21,6 +21,13 @@ const Control = Schema.Struct({
   base: Schema.optional(Schema.NullOr(PublicationVersion)),
 })
 const decodeControl = Schema.decodeUnknownOption(Schema.fromJsonString(Control), { onExcessProperty: "error" })
+const REVOKED_FILE = "revoked-snapshot.json"
+const RevokedSnapshot = Schema.Struct({
+  snapshotId: Schema.String.check(Schema.makeFilter(value => uuid.test(value))),
+})
+const decodeRevokedSnapshot = Schema.decodeUnknownOption(Schema.fromJsonString(RevokedSnapshot), { onExcessProperty: "error" })
+type SnapshotDatabase = ReturnType<typeof open>
+export type SampleCleanupResult = { removed: boolean; persisted: boolean }
 export type ControlBinding = typeof Control.Type
 
 export function folderName(packagePath: string, key: string) {
@@ -122,6 +129,8 @@ export async function prepareDashboard(input: {
         renameSync(join(directory, "snapshot.json.tmp"), join(directory, "snapshot.json"))
         renameSync(file + ".tmp", file)
         renameSync(join(directory, "sample.json.tmp"), join(directory, "sample.json"))
+        const revoked = join(control, REVOKED_FILE)
+        if (lstatSync(revoked, { throwIfNoEntry: false })) rmSync(revoked, { recursive: true, force: true })
         if (staging) renameSync(staging, folder)
         return fresh
       }, folder)
@@ -163,15 +172,79 @@ function copySources(template: string, work: string, control: string, source?: R
 }
 
 // Keep the per-folder lock outside the tree so it remains held across a rename.
-export function withSnapshot<T>(work: string, body: (work: string, control: string) => T, target?: string): T {
+function withSnapshotDb<T>(work: string, body: (work: string, control: string, db: SnapshotDatabase) => T, target?: string): T {
   const directory = realpathSync(work)
   const folder = dirname(directory)
   const db = open(join(dirname(folder), "." + basename(target ?? folder) + ".snapshot.sqlite"))
   try {
     db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE")
-    return body(directory, join(folder, "control"))
+    const result = body(directory, join(folder, "control"), db)
+    db.exec("COMMIT")
+    return result
   } finally {
     db.close()
+  }
+}
+
+export function withSnapshot<T>(work: string, body: (work: string, control: string) => T, target?: string): T {
+  return withSnapshotDb(work, (directory, control) => body(directory, control), target)
+}
+
+function writeRevokedSnapshot(control: string, snapshotId: string) {
+  const tmp = join(control, REVOKED_FILE + ".tmp")
+  try {
+    writeFileSync(tmp, JSON.stringify({ snapshotId }, null, 2) + "\n", { mode: 0o600 })
+    renameSync(tmp, join(control, REVOKED_FILE))
+  } catch (error) {
+    try { rmSync(tmp, { force: true }) } catch {}
+    throw error
+  }
+}
+
+function recordRevokedSnapshotInDb(db: SnapshotDatabase, snapshotId: string) {
+  db.exec("CREATE TABLE IF NOT EXISTS revoked_snapshots (snapshot_id TEXT PRIMARY KEY)")
+  db.prepare("INSERT OR IGNORE INTO revoked_snapshots (snapshot_id) VALUES (?)").run(snapshotId)
+}
+
+function isFileRevoked(control: string, snapshotId: string) {
+  const file = join(control, REVOKED_FILE)
+  const entry = (() => {
+    try {
+      return { ok: true as const, stat: lstatSync(file, { throwIfNoEntry: false }) }
+    } catch {
+      return { ok: false as const }
+    }
+  })()
+  if (!entry.ok) return true
+  if (!entry.stat) return false
+  if (!entry.stat.isFile()) return true
+  try {
+    const decoded = decodeRevokedSnapshot(readFileSync(file, "utf8"))
+    return Option.isNone(decoded) || decoded.value.snapshotId === snapshotId
+  } catch {
+    return true
+  }
+}
+
+function isDbRevoked(db: SnapshotDatabase, snapshotId: string) {
+  try {
+    const table = db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'revoked_snapshots'").get()
+    if (!table) return false
+    return Boolean(db.prepare("SELECT 1 AS found FROM revoked_snapshots WHERE snapshot_id = ?").get(snapshotId))
+  } catch {
+    return true
+  }
+}
+
+function isSnapshotRevoked(control: string, snapshotId: string, db: SnapshotDatabase) {
+  return isFileRevoked(control, snapshotId) || isDbRevoked(db, snapshotId)
+}
+
+export function isSampleMissing(work: string) {
+  try {
+    return lstatSync(join(work, "sample.json"), { throwIfNoEntry: false }) === undefined
+  } catch {
+    return false
   }
 }
 
@@ -221,11 +294,12 @@ function stagePrefix(folder: string) {
 
 export function removeDashboard(work: string, dashboards: string, captured: ControlBinding) {
   assertDashboardDirectory(work, dashboards, realpathSync(work))
-  withSnapshot(work, (directory, control) => {
+  withSnapshotDb(work, (directory, control, db) => {
     const current = ownedBinding(work, dashboards, directory, control)
     if (current.snapshotId !== captured.snapshotId || current.draftId !== captured.draftId ||
         current.origin !== captured.origin || current.key !== captured.key ||
         !sameBinding(current.binding, captured.binding)) throw Error("DASHBOARD_BINDING_CONFLICT")
+    const revoked = isSnapshotRevoked(control, current.snapshotId, db)
     const folder = dirname(directory)
     const prefix = stagePrefix(folder)
     for (const name of readdirSync(dirname(folder))) {
@@ -244,6 +318,7 @@ export function removeDashboard(work: string, dashboards: string, captured: Cont
       mkdirSync(join(detached, "control"), { recursive: true, mode: 0o700 })
       const file = join(detached, "control/binding.json")
       if (!existsSync(file)) writeFileSync(file, JSON.stringify(current), { mode: 0o600, flag: "wx" })
+      if (revoked) writeRevokedSnapshot(join(detached, "control"), current.snapshotId)
       renameSync(detached, folder)
       throw error
     }
@@ -276,20 +351,54 @@ function sameBinding(left: typeof Binding.Type, right: typeof Binding.Type) {
 }
 
 export function readDashboardSnapshot(work: string) {
-  return withSnapshot(work, (directory, control) => {
+  return withSnapshotDb(work, (directory, control, db) => {
     if (!existsSync(join(directory, "sample.json"))) return
+    const decoded = decodeControl(readFileSync(join(control, "binding.json"), "utf8"))
+    if (Option.isNone(decoded)) return
+    if (isSnapshotRevoked(control, decoded.value.snapshotId, db)) return
     const sample = JSON.parse(readFileSync(join(directory, "sample.json"), "utf8")) as typeof Snapshot.Type.sample
     const snapshot = JSON.parse(readFileSync(join(directory, "snapshot.json"), "utf8")) as Pick<typeof Snapshot.Type, "created" | "parameters">
-    const binding = JSON.parse(readFileSync(join(control, "binding.json"), "utf8")) as ControlBinding
-    return { sample, snapshot, control: binding }
+    return { sample, snapshot, control: decoded.value }
   })
 }
 
-export function removePublishedSample(work: string, snapshotId: string) {
-  withSnapshot(work, (directory, control) => {
-    const binding = JSON.parse(readFileSync(join(control, "binding.json"), "utf8")) as ControlBinding
+export function withActiveSnapshot<T>(work: string, expected: Pick<ControlBinding, "snapshotId" | "draftId">, run: () => T): T | undefined {
+  return withSnapshotDb(work, (directory, control, db) => {
+    if (!existsSync(join(directory, "sample.json"))) return
+    const decoded = decodeControl(readFileSync(join(control, "binding.json"), "utf8"))
+    if (Option.isNone(decoded)) return
+    if (decoded.value.snapshotId !== expected.snapshotId || decoded.value.draftId !== expected.draftId) return
+    if (isSnapshotRevoked(control, decoded.value.snapshotId, db)) return
+    return run()
+  })
+}
+
+export function removePublishedSample(work: string, snapshotId: string): SampleCleanupResult {
+  return withSnapshotDb(work, (directory, control, db) => {
+    const decoded = decodeControl(readFileSync(join(control, "binding.json"), "utf8"))
+    if (Option.isNone(decoded)) throw Error("DASHBOARD_BINDING_CONFLICT")
+    if (decoded.value.snapshotId !== snapshotId) return { removed: true, persisted: true }
+    let persisted = false
+    try {
+      writeRevokedSnapshot(control, snapshotId)
+      persisted = true
+    } catch {}
+    if (!persisted) {
+      try {
+        recordRevokedSnapshotInDb(db, snapshotId)
+        persisted = true
+      } catch {}
+    }
     const file = join(directory, "sample.json")
-    if (binding.snapshotId === snapshotId && existsSync(file)) unlinkSync(file)
+    let removed = true
+    if (existsSync(file)) {
+      try {
+        unlinkSync(file)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") removed = false
+      }
+    }
+    return { removed, persisted }
   })
 }
 

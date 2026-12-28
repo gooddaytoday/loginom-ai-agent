@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { buildDashboard } from "./build.ts"
 import { selfCheck } from "./check.ts"
-import { readDashboardSnapshot, withSnapshot, type ControlBinding } from "./folder.ts"
+import { readDashboardSnapshot, withActiveSnapshot } from "./folder.ts"
 import type { DashboardResources } from "./resources.ts"
 import { draftServer } from "../draft/server.ts"
 
@@ -31,11 +31,9 @@ export async function draftDashboard(input: {
   const withCurrentSnapshot = <T>(run: () => T) => {
     if (revokedSnapshots.has(token)) return
     try {
-      return withSnapshot(work, (directory, control) => {
+      return withActiveSnapshot(work, saved.control, () => {
         if (revokedSnapshots.has(token)) return
-        if (!existsSync(join(directory, "sample.json"))) return
-        const binding = JSON.parse(readFileSync(join(control, "binding.json"), "utf8")) as ControlBinding
-        if (binding.snapshotId === saved.control.snapshotId && binding.draftId === saved.control.draftId) return run()
+        return run()
       })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
