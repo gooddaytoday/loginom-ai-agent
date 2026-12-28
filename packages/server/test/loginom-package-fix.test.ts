@@ -713,8 +713,26 @@ describe("the decisions behind a calculation", () => {
           { status: "error", error: { message: expect.stringContaining(`data has no item for: ${fact}`) } },
           { status: "completed", metadata: { loginomDecisions: { data } } },
           { status: "completed", metadata: { loginomDecisions: { data: [] } } },
-          { status: "completed", metadata: { loginomDecisions: { data } } },
+          // The user has read about it already, so it takes no line from what is new.
+          { status: "completed", metadata: { loginomDecisions: { data: [{ ...data[0], effect: "none" }] } } },
         ])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "stay as they were reported when the model reports the same calculation again",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const again = decide({ request: [{ text: "Собрать шаги в блоки", status: "done" }], decisions: [] })
+        yield* app.prompt(session, [work, rule("sum"), save("first"), decide(), save("second"), again, answer])
+        // A change of the calculation makes room for a new report.
+        yield* app.prompt(session, [rule("fix"), save("third"), decide(), rule("fix-2"), decide(), answer])
+        const calls = yield* app.calls(session, name)
+        expect(calls.map((call) => call.status)).toEqual(["completed", "completed", "completed", "completed"])
+        expect(calls.map((call) => JSON.stringify(call).includes('"loginomDecisions"'))).toEqual([true, false, true, true])
       }),
     timeout,
   )

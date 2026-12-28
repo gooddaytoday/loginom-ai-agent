@@ -129,7 +129,7 @@ export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
-  calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed,
+  calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand,
   decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
   fixNotBegun, fixStartReminder, fixStartSource, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
@@ -955,7 +955,7 @@ export default (
       editor.add({
         name: decisionsReportTool,
         description:
-          "Report what you settled for the user in the calculation of this turn: once, after its last change and before the final answer. The user sees it under the answer. request: every condition of the user's request, one by one; done only when a step showed it. decisions: every rule you chose that the user did not name, such as which rows count, what becomes of empty, repeated and unmatched values, the period, units and rounding, the weightiest first; also what you found strange in the data yourself. effect: result when another choice would change a number or a conclusion, otherwise detail. data: one item for each fact the application listed, with its id in fact: how the calculation treats it; effect none when it does not touch the result. question: at most one, the choice that most needs the user's word; the answer does not wait for it. totals: up to five main numbers of the answer, name and value as the answer writes them; a later report gives them under the same names. conclusion: when a total is no longer what an earlier report said, what that means for the user. Every text: one phrase of at most 200 characters in the user's language and the words of their business, with the number of rows or the sum when you know it, without node names and codes.",
+          "Report what you settled for the user in the calculation of this turn: once, after its last change and before the final answer. The user sees it under the answer. request: every condition of the user's request, one by one; done only when a step showed it. decisions: every rule you chose that the user did not name, now or earlier, such as which rows count, what becomes of empty, repeated and unmatched values, the period, units and rounding, the weightiest first; also what you found strange in the data yourself. effect: result when another choice would change a number or a conclusion, otherwise detail. data: one item for each fact the application listed, with its id in fact: how the calculation treats it; effect none when it does not touch the result. question: at most one, the choice that most needs the user's word; the answer does not wait for it. totals: up to five main numbers of the answer, name and value as the answer writes them; a later report gives them under the same names. conclusion: when a total is no longer what an earlier report said, why it changed and what that means for the user; the application shows both numbers itself, so do not repeat them. Every text: one phrase of at most 200 characters in the user's language and the words of their business, with the number of rows or the sum when you know it, without node names and codes.",
         input: DecisionsReport,
         options: { codemode: false },
         execute: async (report, call) => {
@@ -963,12 +963,23 @@ export default (
           if (!promptID || !(await reportsDecisions(call.sessionID)))
             throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${decisionsReportTool} is not available in this task` })
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
+          // After the blocks the model tends to report once more, shorter: the user would lose the first one.
+          if (decisionsStand(messages))
+            return {
+              content:
+                "The user already sees the decisions of this calculation, and nothing in it has changed since. Go on with the answer.",
+            }
           const { found, facts, totals } = await decisionsState(call.sessionID, messages)
           // A fact answered before may be treated another way now: the model is free to say so.
           const answered = found.filter((fact) => facts.includes(fact) || report.data.some((item) => item.fact === fact.id))
           const error = validateDecisions(report, answered, totals)
           if (error) throw new Tool.Error({ message: error })
-          const record: DecisionsRecord = { ...report, ...(totals && { changes: changedTotals(totals, report.totals) }) }
+          const record: DecisionsRecord = {
+            ...report,
+            // What an earlier turn told about the data takes no line from what is new.
+            data: report.data.map((item) => (facts.some((fact) => fact.id === item.fact) ? item : { ...item, effect: "none" })),
+            ...(totals && { changes: changedTotals(totals, report.totals) }),
+          }
           return {
             content: "Decisions accepted: the user sees them under the answer. Do not list them again there; the answer itself stays complete.",
             metadata: { [decisionsMarker]: record, [decisionsFactsMarker]: answered },

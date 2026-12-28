@@ -329,6 +329,13 @@ function undecided(messages: Messages) {
   return last !== undefined && !calls.slice(last.at).some(acceptedDecisions)
 }
 
+/** Whether the turn's report still describes its calculation: nothing in it changed since. */
+export function decisionsStand(messages: Messages) {
+  const calls = callsOf(messages)
+  const at = calls.findLastIndex(acceptedDecisions)
+  return at >= 0 && (changes(calls).at(-1)?.at ?? -1) < at
+}
+
 /**
  * Whether the reply to a save asks for the report. A long build saves its draft on the way too, hours before the answer:
  * the save that the answer follows is the one with nothing else left in the to-do list.
