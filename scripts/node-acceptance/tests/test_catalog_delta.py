@@ -78,7 +78,9 @@ class TreeOnlyTests(unittest.TestCase):
                         (profile / 'config').mkdir()
                         runner.write(folder / 'setup.stdout', dict(browser=dict(state='verified')))
                     if name == 'model':
-                        replies = [dict(status='SUCCEEDED', action_key='package.save_as', output=dict(save_completed=True))]
+                        package = instance.current['package']
+                        replies = [dict(status='SUCCEEDED', action_key='package.save_as', output=dict(
+                            save_completed=True, package_ref=dict(kind='package', path=package, active_identity=package)))]
                         if not missing:
                             replies.append(dict(cleanup_complete=True, node=dict(node_id='tree'),
                                 configuration=dict(readback=dict(kind='json_to_tree')), output=dict(ports=[port])))
@@ -154,9 +156,13 @@ class ExecutionErrorTests(unittest.TestCase):
                 events = [dict(type='tool_use', sessionID='session', part=dict(tool='loginom_browser_snapshot',
                                state=dict(status='completed', input={}, output='Ошибка: '+message)))]
             if fault != 'no save':
+                save_output = dict(save_completed=True)
+                if fault == 'wrong save path':
+                    save_output['package_ref'] = dict(kind='package', path='/test/other.lgp', active_identity='/test/other.lgp')
+                elif fault != 'unbound save':
+                    save_output['package_ref'] = dict(kind='package', path='/test/run.lgp', active_identity='/test/run.lgp')
                 events.append(call('loginom_dock_action_run', dict(action_key='package.save_checkpoint'),
-                                   dict(status='SUCCEEDED', action_key='package.save_checkpoint',
-                                        output=dict(save_completed=True))))
+                                   dict(status='SUCCEEDED', action_key='package.save_checkpoint', output=save_output)))
             if fault == 'export':
                 events.append(call('loginom_dock_node_apply', dict(target=dict(type='exports.text')), {}))
             events.append(dict(type='text', part=dict(text='Ошибка: '+message if fault != 'no answer' else 'Готово')))
@@ -203,6 +209,8 @@ class ExecutionErrorTests(unittest.TestCase):
                             ('export', 'UNEXPECTED_EXPORT'), ('download', 'UNEXPECTED_CSV'),
                             ('modified input', 'UNEXPECTED_CSV'), ('renamed input', 'UNEXPECTED_CSV'),
                             ('no save', 'SAVE_NOT_CONFIRMED'),
+                            ('unbound save', 'SAVE_NOT_CONFIRMED'),
+                            ('wrong save path', 'SAVE_NOT_CONFIRMED'),
                             ('cleanup', 'MAIN_CLEANUP_UNCONFIRMED'), ('no ack', 'RUNTIME_CLOSE_ACK_MISSING')]:
             with self.subTest(fault=fault), self.assertRaisesRegex(AssertionError, code):
                 self.exercise(fault)

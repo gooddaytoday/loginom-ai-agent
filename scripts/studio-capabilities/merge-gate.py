@@ -1492,52 +1492,7 @@ def verify_non_cold_request(
         )
 
 
-def resolve_commit_tree(commit_sha):
-    try:
-        tree = run("git", "rev-parse", "--verify", f"{commit_sha}^{{tree}}").strip()
-    except RuntimeError as error:
-        raise RuntimeError(f"NODE_QA_REQUIRED: cannot resolve tree SHA for {commit_sha}") from error
-    if not SHA.fullmatch(tree):
-        raise RuntimeError(f"NODE_QA_REQUIRED: invalid resolved tree SHA for {commit_sha}")
-    return tree
-
-
-def verify_transient_failure_cleanup(row, expected_role, scenario, failure_class):
-    cleanup = row.get("cleanup")
-    if (
-        row.get("cleanup_complete") is False
-        or row.get("cleanup_confirmed") is False
-        or row.get("dataset_cleanup_error")
-        or cleanup is False
-        or (isinstance(cleanup, str) and "fail" in cleanup.casefold())
-        or (cleanup is not None and not isinstance(cleanup, str))
-    ):
-        raise RuntimeError(
-            f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} has failed cleanup"
-        )
-    failed_phase = row.get("failed_phase")
-    cold_started = failed_phase in ("cold", "gate:cold") or row.get("cold") == "FAIL"
-    pre_session_phase = isinstance(failed_phase, str) and (
-        failed_phase.startswith("gate:") or failed_phase in PRE_SESSION_PHASES
-    )
-    is_pre_session = row.get("session_opened") is False or (
-        (failure_class in PRE_SESSION_FAILURE_CLASSES or pre_session_phase)
-        and row.get("session_opened") is not True
-    )
-    if is_pre_session:
-        if cold_started and cleanup not in MAIN_CONFIRMED_CLEANUP:
-            raise RuntimeError(
-                f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} missing main cleanup confirmation"
-            )
-        return
-    expected_ok = {"both PASS"} if cold_started else MAIN_CONFIRMED_CLEANUP
-    if cleanup not in expected_ok:
-        raise RuntimeError(
-            f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} has unconfirmed post-login cleanup ({cleanup!r})"
-        )
-
-
-def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=None, expected_tree=None):
+def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=None):
     if evidence_file is None:
         raise RuntimeError("NODE_QA_REQUIRED: provide --node-evidence-file")
     evidence = load_json_object(evidence_file, "NODE_QA_REQUIRED")
@@ -1610,10 +1565,7 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
         raise RuntimeError(
             "NODE_QA_REQUIRED: external_write_scenarios missing: " + ", ".join(sorted(missing_ext))
         )
-    if expected_tree is None:
-        expected_tree = resolve_commit_tree(reviewed_sha)
-    elif not isinstance(expected_tree, str) or not SHA.fullmatch(expected_tree):
-        raise RuntimeError(f"NODE_QA_REQUIRED: invalid expected tree SHA for {reviewed_sha}")
+    expected_tree = resolve_commit_tree(reviewed_sha)
     role_hashes = {}
     accounts = {}
     scenarios_by_role = {}
@@ -1760,6 +1712,51 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
         raise RuntimeError("NODE_QA_REQUIRED: worker and reviewer scenario sets must match")
     if not required_set <= set(scenarios_by_role["worker"]):
         raise RuntimeError("NODE_QA_REQUIRED: required_scenarios are missing from reports")
+
+
+def resolve_commit_tree(commit_sha):
+    try:
+        tree = run("git", "rev-parse", "--verify", f"{commit_sha}^{{tree}}").strip()
+    except RuntimeError as error:
+        raise RuntimeError(f"NODE_QA_REQUIRED: cannot resolve tree SHA for {commit_sha}") from error
+    if not SHA.fullmatch(tree):
+        raise RuntimeError(f"NODE_QA_REQUIRED: invalid resolved tree SHA for {commit_sha}")
+    return tree
+
+
+def verify_transient_failure_cleanup(row, expected_role, scenario, failure_class):
+    cleanup = row.get("cleanup")
+    if (
+        row.get("cleanup_complete") is False
+        or row.get("cleanup_confirmed") is False
+        or row.get("dataset_cleanup_error")
+        or cleanup is False
+        or (isinstance(cleanup, str) and "fail" in cleanup.casefold())
+        or (cleanup is not None and not isinstance(cleanup, str))
+    ):
+        raise RuntimeError(
+            f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} has failed cleanup"
+        )
+    failed_phase = row.get("failed_phase")
+    cold_started = failed_phase in ("cold", "gate:cold") or row.get("cold") == "FAIL"
+    pre_session_phase = isinstance(failed_phase, str) and (
+        failed_phase.startswith("gate:") or failed_phase in PRE_SESSION_PHASES
+    )
+    is_pre_session = row.get("session_opened") is False or (
+        (failure_class in PRE_SESSION_FAILURE_CLASSES or pre_session_phase)
+        and row.get("session_opened") is not True
+    )
+    if is_pre_session:
+        if cold_started and cleanup not in MAIN_CONFIRMED_CLEANUP:
+            raise RuntimeError(
+                f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} missing main cleanup confirmation"
+            )
+        return
+    expected_ok = {"both PASS"} if cold_started else MAIN_CONFIRMED_CLEANUP
+    if cleanup not in expected_ok:
+        raise RuntimeError(
+            f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} has unconfirmed post-login cleanup ({cleanup!r})"
+        )
 
 
 def verify_qa_evidence(evidence_file, reviewed_sha):

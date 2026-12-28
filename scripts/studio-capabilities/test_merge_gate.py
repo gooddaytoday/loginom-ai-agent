@@ -2704,10 +2704,8 @@ class MergeGateTest(unittest.TestCase):
                     external_write=True, scenario="exports-warehouse",
                     evidence_overrides={"required_scenarios": required, "external_write_scenarios": external},
                 )
-                with self.assertRaisesRegex(RuntimeError, f"NODE_QA_REQUIRED: {error}"):
-                    gate.verify_node_evidence(
-                        node_ev, SHA, {WAREHOUSE_EXPORT}, obligations=obligations, expected_tree="c" * 40,
-                    )
+                with patch.object(gate, "resolve_commit_tree", return_value="c" * 40), self.assertRaisesRegex(RuntimeError, f"NODE_QA_REQUIRED: {error}"):
+                    gate.verify_node_evidence(node_ev, SHA, {WAREHOUSE_EXPORT}, obligations=obligations)
 
     def test_external_write_audit_validates_ordered_timings_for_each_pass_report(self):
         scenario = "exports-warehouse"
@@ -2720,9 +2718,8 @@ class MergeGateTest(unittest.TestCase):
             phases = report["phase_timings"]
             change(report, phases, {phase["name"]: phase for phase in phases})
             worker_path.write_text(json.dumps(report), encoding="utf-8")
-            gate.verify_node_evidence(
-                node_ev, SHA, {WAREHOUSE_EXPORT}, obligations={"explicit_cases": [scenario]}, expected_tree="c" * 40,
-            )
+            with patch.object(gate, "resolve_commit_tree", return_value="c" * 40):
+                gate.verify_node_evidence(node_ev, SHA, {WAREHOUSE_EXPORT}, obligations={"explicit_cases": [scenario]})
 
         def insert_after_model(phases, by_name, name):
             model = by_name["model"]
@@ -2905,11 +2902,10 @@ class MergeGateTest(unittest.TestCase):
             with TemporaryDirectory() as directory:
                 p = Path(directory) / "node-evidence.json"
                 p.write_text(ev.read_text(encoding="utf-8"), encoding="utf-8")
-                with self.assertRaisesRegex(RuntimeError, "base-branch scenarios"):
+                with patch.object(gate, "resolve_commit_tree", return_value="c" * 40), self.assertRaisesRegex(RuntimeError, "base-branch scenarios"):
                     gate.verify_node_evidence(
                         p, SHA, set(import_files),
                         obligations={"explicit_cases": ["imports-warehouse"]},
-                        expected_tree="c" * 40,
                     )
 
         with self.subTest(case="import_multi_report_three_attempts_passes"):
