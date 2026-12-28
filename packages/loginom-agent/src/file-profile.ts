@@ -3,6 +3,7 @@
 // are 0.4's. OpenCode 2 gives the tool its call context and runs the tool hooks itself.
 import { join } from "node:path"
 import type { Info } from "@opencode/plugin/promise/tool"
+import { dataRecord, type DataTable } from "./data-facts"
 import { loadProfile, profileFile, profilePage, sampleFile, scanFile, type ProfileOptions } from "./file-profile-core"
 import { permissionFailure, type localFiles } from "./local-file"
 
@@ -105,7 +106,7 @@ export function fileTools(
       })
       // Always re-authorize the original path, including both sides of symlinks.
       const authorized = await files.authorize(source, call)
-      const value = await (async () => {
+      const { tables, ...value } = await (async (): Promise<{ tables?: DataTable[]; [key: string]: unknown }> => {
         if (definition.name === "loginom_file_profile") {
           if (args.profile_id) return profilePage(args.profile_id, dir, args.continuation)
           // 0.4 passed the literal path, which the core resolves against the process directory. The service of
@@ -137,7 +138,10 @@ export function fileTools(
       })()
       await authorized.verifyAttachment()
       // A set `truncated` keeps OpenCode from cutting the result: a sample's result is its receipt (`local-file.ts`).
-      return { content: JSON.stringify(value), metadata: { truncated: false } }
+      return {
+        content: JSON.stringify(value),
+        metadata: { truncated: false, ...(tables && dataRecord(authorized.canonicalPath, tables)) },
+      }
     },
   }))
 }

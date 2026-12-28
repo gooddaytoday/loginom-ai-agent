@@ -30,3 +30,14 @@ export function addDay(days: Days | undefined, day: string | undefined) {
   if (!days) return { count: 1, from: day, to: day }
   return { count: days.count + 1, from: day < days.from ? day : days.from, to: day > days.to ? day : days.to }
 }
+
+export type ColumnKind = "date" | "number" | "text"
+type ProfiledColumn = { name: string; type: string; observations: number; nulls: number; days?: Days }
+
+/** What a column of a profile holds, by its values: a day-first date has the type of a text. */
+export function columnKind(column: ProfiledColumn): ColumnKind {
+  if (column.type === "datetime" || (column.days && column.days.count === column.observations - column.nulls)) return "date"
+  return column.type === "integer" || column.type === "real" ? "number" : "text"
+}
+
+export const kinds = (columns: ProfiledColumn[]) => columns.map((column) => ({ name: column.name, kind: columnKind(column) }))

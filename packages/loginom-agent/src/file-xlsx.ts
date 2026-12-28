@@ -14,7 +14,8 @@ import {
   type ProfileSource,
   type Violations,
 } from "./file-profile-core"
-import { addDay, serialDay, textDay, type Days } from "./file-days"
+import type { DataTable } from "./data-facts"
+import { addDay, kinds, serialDay, textDay, type Days } from "./file-days"
 import { Repeats } from "./file-repeats"
 
 const MiB = 1024 * 1024
@@ -72,6 +73,8 @@ type Scan = {
   missing_cached_values: number
   observed_dimension: string
   next_step?: string
+  // For the application, not for the model.
+  tables?: DataTable[]
 }
 type Stored = ProfileSource & {
   format: "xlsx"
@@ -902,10 +905,16 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
     for (const c of p.columns) c.null_fraction = c.nulls / Math.max(1, c.observations)
     await book.check()
     await save(p, dir)
-    return xlsxReply(p)
+    return { ...xlsxReply(p), ...(eof && book.sstComplete && { tables: tables(p, repeats, layout) }) }
   } finally {
     await book.close()
   }
+}
+
+/** What the pass found odd. Rows under a cell merged down cannot be compared. */
+function tables(p: Stored, repeats: Repeats, layout: Layout) {
+  const table = repeats.table(kinds(p.columns), p.sheets.length > 1 ? p.sheet.name : undefined)
+  return [layout.down ? { ...table, odd: table.odd.filter((odd) => odd.kind !== "rows") } : table]
 }
 
 const listed = (part: { total: number; examples: string[] }) =>
@@ -981,7 +990,7 @@ function xlsxReply(p: Stored, cursor = 0) {
     first_rows: cursor === 0 ? p.first_rows : [],
     anomalies: reasons,
     notes: notes.length ? notes : undefined,
-    scan: p.scan ? { ...p.scan, index: undefined, violations: undefined, next_step: undefined } : undefined,
+    scan: p.scan ? { ...p.scan, index: undefined, violations: undefined, next_step: undefined, tables: undefined } : undefined,
     columns: [] as Omit<Column, "nulls">[],
     columns_total: p.columns.length,
     settings: {
@@ -1141,6 +1150,7 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
     p.scan.observed_dimension = dimension(first, Math.max(previous, layout.bottom), Math.max(width, p.columns.length))
     p.scan.status = "exact"
     if (!layout.down) p.scan.notes = repeats.notes()
+    p.scan.tables = tables(p, repeats, layout)
     p.scan.records = p.scan.records_observed
     p.scan.sha256 = hash.digest("hex")
     complete = true

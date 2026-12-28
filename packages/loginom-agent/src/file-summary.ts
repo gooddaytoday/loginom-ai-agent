@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import { extname, isAbsolute, join } from "node:path"
+import { columnKind } from "./file-days"
 import { loadProfile, profileFile } from "./file-profile-core"
 import type { FileSummary } from "./file-summary-contract"
 
@@ -38,12 +39,7 @@ export async function summarizeFile(path: string, root: string, signal?: AbortSi
       return {
         name: column.label,
         dates,
-        kind:
-          column.type === "datetime" || dates
-            ? ("date" as const)
-            : column.type === "integer" || column.type === "real"
-              ? ("number" as const)
-              : ("text" as const),
+        kind: columnKind(column),
       }
     })
     const period = columns.find((column) => column.dates)?.dates

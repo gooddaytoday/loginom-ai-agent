@@ -13,7 +13,9 @@ import {
 } from "../../loginom-runtime/client/lib/file-reference.mjs"
 import { resolveTextImportEncoding } from "../../loginom-runtime/client/lib/text-import-encoding.mjs"
 import type { XlsxOptions } from "./file-xlsx"
-import { addDay, textDay, type Days } from "./file-days"
+import type { DataTable } from "./data-facts"
+import { addDay, kinds, textDay, type Days } from "./file-days"
+import { jsonTables } from "./file-json"
 import { Repeats } from "./file-repeats"
 
 const MiB = 1024 * 1024
@@ -131,6 +133,8 @@ type Stored = ProfileSource & {
     elapsed_ms: number
     index?: string
     next_step?: string
+    // For the application, not for the model.
+    tables?: DataTable[]
   }
 }
 
@@ -723,18 +727,20 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
       if (lead.startsWith("{") || lead.startsWith("[")) {
         const whole = Buffer.alloc(detected.size)
         const { bytesRead: wholeRead } = await magic.read(whole, 0, whole.length, 0)
-        let document = false
+        let document: unknown
         try {
-          JSON.parse(whole.subarray(0, wholeRead).toString("utf8").replace(/^\ufeff/, ""))
-          document = wholeRead === detected.size
+          document = JSON.parse(whole.subarray(0, wholeRead).toString("utf8").replace(/^\ufeff/, ""))
         } catch {}
-        if (document) {
+        // The text starts as an object or a list, so a parsed document is never empty.
+        if (document && wholeRead === detected.size) {
           await verifyProfileFileIdentity({ source, identity: detected, file_id_exact: true })
           await checkHandle(magic, detected)
           return {
             format: "json" as const,
             identity: detected,
             status: "format_detected" as const,
+            // A larger document takes hundreds of megabytes more to look through.
+            tables: detected.size <= MAX_BYTES ? jsonTables(document) : undefined,
             next_step:
               "A whole JSON document has no table profile and no sample, so the large-file sample→full cycle does not apply to it: the original file itself is the check input; do not ask for a separate sample or for permission to skip one. Use loginom_file_admit on the original path, then artifact_deliver; use the delivered .json file as integration.rest_request simulation or read it into a field and parse it with trees.from_json.",
           }
@@ -808,7 +814,7 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
     let offset = 0
     let logical = 0
     let records = 0
-    const repeats = new Repeats("line")
+    const repeats = new Repeats("line", undefined, p.dialect.null_marker)
     while (offset < prefixLimit && performance.now() - started < 4400) {
       options.signal?.throwIfAborted()
       const bytes = offset === 0 ? initial : Buffer.alloc(Math.min(BLOCK, prefixLimit - offset))
@@ -871,7 +877,8 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
     p.quick_records = logical
     p.coverage.observed_records = logical
     // Not an anomaly: the text import card takes the settings of a profile only without anomalies.
-    if (p.coverage.confirmed_bytes === original.size) p.notes = repeats.notes()
+    const whole = p.coverage.confirmed_bytes === original.size
+    if (whole) p.notes = repeats.notes()
     p.coverage.windows.push({ offset: 0, bytes: p.coverage.confirmed_bytes, boundaries_confirmed: true })
     if (offset > p.coverage.confirmed_bytes)
       p.coverage.windows.push({
@@ -905,7 +912,7 @@ export async function profileFile(path: string, dir: string, options: ProfileOpt
     await verifyProfileFileIdentity(p)
     await checkHandle(handle, original)
     await save(p, dir)
-    return reply(p)
+    return { ...reply(p), ...(whole && { tables: [repeats.table(kinds(p.columns))] }) }
   } finally {
     await handle.close()
     await index.close()
@@ -935,7 +942,7 @@ function reply(p: Stored, cursor = 0) {
         },
     notes: p.notes,
     anomalies: p.anomalies,
-    scan: p.scan ? { ...p.scan, index: undefined, violations: undefined, next_step: undefined } : undefined,
+    scan: p.scan ? { ...p.scan, index: undefined, violations: undefined, next_step: undefined, tables: undefined } : undefined,
     columns: [] as Omit<Column, "nulls">[],
     settings: {
       source: {
@@ -1032,7 +1039,7 @@ export async function scanFile(
   await save(p, dir)
   let row = 0
   let complete = false
-  const repeats = new Repeats("line", options.different_rows)
+  const repeats = new Repeats("line", options.different_rows, p.dialect.null_marker)
   const digest = createHash("sha256")
   const parser = new Records(p.encoding.name, p.dialect.delimiter, p.dialect.text_qualifier, p.encoding.bom_bytes)
   let bom = p.encoding.bom_bytes
@@ -1070,6 +1077,7 @@ export async function scanFile(
     if (complete) {
       p.scan.status = "exact"
       p.scan.notes = repeats.notes()
+      p.scan.tables = [repeats.table(kinds(p.columns))]
       p.scan.records = p.scan.records_observed
       p.scan.sha256 = digest.digest("hex")
       p.scan.index = indexPath
