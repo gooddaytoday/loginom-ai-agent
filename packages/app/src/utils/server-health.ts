@@ -59,6 +59,15 @@ export function serverCredentialKey(server: Pick<ServerConnection.HttpBase, "use
   return `${server.username ?? ""}\0${credentialFingerprint(server.password)}`
 }
 
+export function serverCredentialFingerprint(server: Pick<ServerConnection.HttpBase, "username" | "password">) {
+  if (!server.username && !server.password) return ""
+  return credentialFingerprint(`${server.username ?? ""}\0${server.password ?? ""}`)
+}
+
+export function serverIdentityKey(conn: ServerConnection.Any) {
+  return `${ServerConnection.key(conn)}\0${serverCredentialKey(conn.http)}`
+}
+
 export function healthCacheKey(server: ServerConnection.HttpBase) {
   return `${server.url}\0${serverCredentialKey(server)}`
 }

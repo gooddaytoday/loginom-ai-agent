@@ -1,14 +1,59 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
-import { createEffect, createMemo, createRoot, onCleanup } from "solid-js"
+import { createEffect, createMemo, createRoot, getOwner, onCleanup, type Owner } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createServerProjects, RECENTLY_CLOSED_DISPLAY_LIMIT, ServerConnection, useServer } from "./server"
 import { pathKey } from "@/utils/path-key"
-import { serverCredentialKey, useServerHealth } from "@/utils/server-health"
+import { serverCredentialFingerprint, serverCredentialKey, useServerHealth } from "@/utils/server-health"
 import { createServerSdkContext } from "./server-sdk"
 import { createServerSyncContext } from "./server-sync"
-import { getOwner } from "solid-js/web"
+import { clearTerminalAuthState } from "./terminal"
 import { QueryClient } from "@tanstack/solid-query"
 import type { ServerScope } from "@/utils/server-scope"
+
+export function createServerContextRegistry<T>(input: {
+  owner: Owner | null
+  create: (conn: ServerConnection.Any) => T
+}) {
+  const entries = new Map<ServerConnection.Key, { auth: string; dispose: () => void; value: T }>()
+
+  const disposeEntry = (key: ServerConnection.Key) => {
+    const existing = entries.get(key)
+    if (!existing) return
+    entries.delete(key)
+    existing.dispose()
+  }
+
+  const disposeAll = () => {
+    for (const key of Array.from(entries.keys())) {
+      disposeEntry(key)
+    }
+  }
+
+  onCleanup(disposeAll)
+
+  const ensure = (conn: ServerConnection.Any) => {
+    const key = ServerConnection.key(conn)
+    const auth = serverCredentialKey(conn.http)
+    const existing = entries.get(key)
+    if (existing && existing.auth === auth) return existing.value
+    if (existing) disposeEntry(key)
+    const root = createRoot((dispose) => {
+      const value = input.create(conn)
+      return { auth, dispose, value }
+    }, input.owner ?? undefined)
+    entries.set(key, root)
+    return root.value
+  }
+
+  const prune = (list: ServerConnection.Any[]) => {
+    const active = new Set(list.map((conn) => ServerConnection.key(conn)))
+    for (const key of Array.from(entries.keys())) {
+      if (!active.has(key)) disposeEntry(key)
+    }
+  }
+
+  return { ensure, prune, disposeAll, size: () => entries.size }
+}
 
 export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext({
   name: "Global",
@@ -35,44 +80,23 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
       if (store.settings.serverKey !== key) setStore("settings", "serverKey", key)
     })
 
-    const serverCtxs = new Map<
-      ServerConnection.Key,
-      { auth: string; dispose: () => void; serverCtx: ReturnType<typeof createServerCtx> }
-    >()
-
     const owner = getOwner()
-
-    const ensureServerCtx = (conn: ServerConnection.Any) => {
-      const key = ServerConnection.key(conn)
-      const auth = serverCredentialKey(conn.http)
-      const existing = serverCtxs.get(key)
-      if (existing && existing.auth === auth) return existing.serverCtx
-      if (existing) {
-        existing.dispose()
-        serverCtxs.delete(key)
-      }
-      const root = createRoot((dispose) => {
-        const serverCtx = createServerCtx(conn, server.scope(key), server.projects.forServer(key))
-        return { auth, dispose, serverCtx }
-      }, owner as any)
-      serverCtxs.set(key, root)
-      return root.serverCtx
-    }
+    const registry = createServerContextRegistry<ServerCtx>({
+      owner,
+      create: (conn) => {
+        const key = ServerConnection.key(conn)
+        return createServerCtx(conn, server.scope(key), server.projects.forServer(key))
+      },
+    })
 
     createMemo(() => {
       for (const conn of server.list) {
-        ensureServerCtx(conn)
+        registry.ensure(conn)
       }
     })
 
     createEffect(() => {
-      for (const [key] of serverCtxs) {
-        if (!server.list.find((conn) => ServerConnection.key(conn) === key)) {
-          const { dispose } = serverCtxs.get(key)!
-          dispose()
-          serverCtxs.delete(key)
-        }
-      }
+      registry.prune(server.list)
     })
 
     return {
@@ -92,7 +116,7 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
         },
       },
       ensureServerCtx(conn: ServerConnection.Any) {
-        return ensureServerCtx(conn)
+        return registry.ensure(conn)
       },
     }
   },
@@ -110,7 +134,7 @@ export function createServerQueryClient() {
   })
   queryClient.mount()
   onCleanup(() => {
-    void queryClient.cancelQueries()
+    void queryClient.cancelQueries().catch(() => {})
     queryClient.clear()
     queryClient.unmount()
   })
@@ -120,7 +144,7 @@ export function createServerQueryClient() {
 export function evictServerQueries(queryClient: QueryClient, scope: ServerScope, serverKey: ServerConnection.Key) {
   const predicate = (query: { queryKey: readonly unknown[] }) =>
     query.queryKey[0] === scope || (query.queryKey[0] === "home" && query.queryKey[2] === serverKey)
-  void queryClient.cancelQueries({ predicate })
+  void queryClient.cancelQueries({ predicate }).catch(() => {})
   queryClient.removeQueries({ predicate })
 }
 
@@ -129,6 +153,10 @@ function createServerCtx(
   scope: ServerScope,
   projects: ReturnType<typeof createServerProjects>,
 ) {
+  const authFingerprint = serverCredentialFingerprint(conn.http)
+  if (authFingerprint) {
+    onCleanup(() => clearTerminalAuthState(scope, authFingerprint))
+  }
   const queryClient = createServerQueryClient()
   const sdk = createServerSdkContext(conn, scope)
   const sync = createServerSyncContext(sdk, queryClient)

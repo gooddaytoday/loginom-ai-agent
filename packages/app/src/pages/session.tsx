@@ -5,7 +5,8 @@ import { PackageDocsTool } from "@/components/package-docs-tool"
 import { getFilename } from "@opencode-ai/core/util/path"
 
 import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { createQuery, skipToken, useMutation, useQueryClient } from "@tanstack/solid-query"
+import { isCancelledError, skipToken, useMutation } from "@tanstack/solid-query"
+import { createServerQuery } from "@/utils/server-query"
 import {
   batch,
   ErrorBoundary,
@@ -373,7 +374,6 @@ export default function Page() {
   const local = useLocal()
   const file = useFile()
   const sync = useSync()
-  const queryClient = useQueryClient()
   const dialog = useDialog()
   const language = useLanguage()
   const sdk = useSDK()
@@ -698,30 +698,34 @@ export default function Page() {
     () =>
       ["session-vcs", sdk().directory, sync().data.vcs?.branch ?? "", sync().data.vcs?.default_branch ?? ""] as const,
   )
-  const vcsQuery = createQuery(() => {
-    const mode = vcsMode()
-    const enabled = wantsReview() && sync().project?.vcs === "git"
+  const vcsQuery = createServerQuery(
+    () => {
+      const mode = vcsMode()
+      const enabled = wantsReview() && sync().project?.vcs === "git"
 
-    return {
-      queryKey: [...vcsKey(), mode] as const,
-      enabled,
-      queryFn: mode
-        ? () =>
-            sdk()
-              .api.vcs.diff({ location: { directory: sdk().directory }, mode: mode === "git" ? "working" : mode })
-              .then((result) => result.data)
-              .catch((error) => {
-                console.debug("[session-review] failed to load vcs diff", { mode, error })
-                return []
-              })
-        : skipToken,
-    }
-  })
-  const refreshVcs = debounce(() => void queryClient.invalidateQueries({ queryKey: vcsKey() }), 100)
+      return {
+        queryKey: [...vcsKey(), mode] as const,
+        enabled,
+        queryFn: mode
+          ? () =>
+              sdk()
+                .api.vcs.diff({ location: { directory: sdk().directory }, mode: mode === "git" ? "working" : mode })
+                .then((result) => result.data)
+                .catch((error) => {
+                  if (isCancelledError(error)) throw error
+                  console.debug("[session-review] failed to load vcs diff", { mode, error })
+                  return []
+                })
+          : skipToken,
+      }
+    },
+    () => serverSync().queryClient,
+  )
+  const refreshVcs = debounce(() => void serverSync().queryClient.invalidateQueries({ queryKey: vcsKey() }), 100)
   const reviewDiffs = () => {
     if (reviewMode() === "git" || reviewMode() === "branch")
       // avoids suspense
-      return vcsQuery.isFetched ? (vcsQuery.data ?? []) : []
+      return vcsQuery().isFetched ? (vcsQuery().data ?? []) : []
     return turnDiffs()
   }
   const activeReviewFile = () => {
@@ -733,7 +737,7 @@ export default function Page() {
   const reviewCount = () => reviewDiffs().length
   const hasReview = () => reviewCount() > 0
   const reviewReady = () => {
-    if (reviewMode() === "git" || reviewMode() === "branch") return !vcsQuery.isPending
+    if (reviewMode() === "git" || reviewMode() === "branch") return !vcsQuery().isPending
     return true
   }
   const loadReviewDiff = async (file: string, version?: number): Promise<VcsFileDiff | undefined> => {
@@ -749,8 +753,8 @@ export default function Page() {
       return diff
     }
     const request = (scope: string, context?: number) =>
-      queryClient
-        .fetchQuery({
+      serverSync()
+        .queryClient.fetchQuery({
           queryKey: [serverSDK().scope, ...vcsKey(), mode, "directory", scope, context, version] as const,
           staleTime: Number.POSITIVE_INFINITY,
           retry: 2,
@@ -770,6 +774,7 @@ export default function Page() {
         const scoped = valid(await request(directory))
         if (scoped) return scoped
       } catch (error) {
+        if (isCancelledError(error)) return
         console.debug("[session-review] failed to load scoped vcs diff", { mode, file, directory, error })
       }
     }
@@ -777,6 +782,7 @@ export default function Page() {
       const bounded = valid(await request(root, 3))
       if (bounded) return bounded
     } catch (error) {
+      if (isCancelledError(error)) return
       console.debug("[session-review] failed to load bounded vcs diff", { mode, file, root, error })
     }
   }
@@ -1325,7 +1331,7 @@ export default function Page() {
     diffs: reviewDiffs,
     diffsReady: reviewReady,
     get diffVersion() {
-      return vcsQuery.dataUpdatedAt
+      return vcsQuery().dataUpdatedAt
     },
     loadDiff: loadReviewDiff,
     get activeFile() {

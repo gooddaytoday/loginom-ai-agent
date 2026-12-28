@@ -1,6 +1,7 @@
 import { createEffect, createRoot } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { Persist, persisted } from "@/utils/persist"
+import type { Platform } from "@/context/platform"
 import { createScopedCache } from "@/utils/scoped-cache"
 import type { FileViewState, SelectedLineRange } from "./types"
 import type { ServerScope } from "@/utils/server-scope"
@@ -34,7 +35,7 @@ function equalSelectedLines(a: SelectedLineRange | null | undefined, b: Selected
   )
 }
 
-function createViewSession(scope: ServerScope, dir: string, id: string | undefined) {
+function createViewSession(scope: ServerScope, dir: string, id: string | undefined, platform?: Platform) {
   const legacyViewKey = `${dir}/file${id ? "/" + id : ""}.v1`
 
   const [view, setView, _, ready] = persisted(
@@ -44,6 +45,7 @@ function createViewSession(scope: ServerScope, dir: string, id: string | undefin
     }>({
       file: {},
     }),
+    platform,
   )
 
   const meta = { pruned: false }
@@ -120,14 +122,14 @@ function createViewSession(scope: ServerScope, dir: string, id: string | undefin
   }
 }
 
-export function createFileViewCache(scope: ServerScope) {
+export function createFileViewCache(scope: ServerScope, platform?: Platform) {
   const cache = createScopedCache(
     (key) => {
       const split = key.lastIndexOf("\n")
       const dir = split >= 0 ? key.slice(0, split) : key
       const id = split >= 0 ? key.slice(split + 1) : WORKSPACE_KEY
       return createRoot((dispose) => ({
-        value: createViewSession(scope, dir, id === WORKSPACE_KEY ? undefined : id),
+        value: createViewSession(scope, dir, id === WORKSPACE_KEY ? undefined : id, platform),
         dispose,
       }))
     },

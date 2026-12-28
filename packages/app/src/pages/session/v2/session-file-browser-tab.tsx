@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createUniqueId, Show } from "solid-js"
-import { createQuery, keepPreviousData } from "@tanstack/solid-query"
+import { keepPreviousData } from "@tanstack/solid-query"
 import { Icon } from "@opencode-ai/ui/icon"
 import { SessionFilePanelV2, SessionFilePanelV2Empty } from "@opencode-ai/session-ui/v2/session-file-panel-v2"
 import { SessionReviewV2Sidebar } from "@opencode-ai/session-ui/v2/session-review-v2"
@@ -8,11 +8,13 @@ import { useFile } from "@/context/file"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useSDK } from "@/context/sdk"
+import { useServerSync } from "@/context/server-sync"
 import { displayName } from "@/pages/layout/helpers"
 import { useSessionLayout } from "@/pages/session/session-layout"
 import { SessionFileView } from "@/pages/session/file-tabs"
 import { applyFileListKeyDown, SessionFileListV2 } from "@/pages/session/v2/session-file-list-v2"
 import { pathKey } from "@/utils/path-key"
+import { createServerQuery } from "@/utils/server-query"
 
 const emptyFiles: string[] = []
 
@@ -38,24 +40,28 @@ export function SessionFileBrowserTab(props: {
   const language = useLanguage()
   const layout = useLayout()
   const sdk = useSDK()
+  const serverSync = useServerSync()
   const { workspaceKey } = useSessionLayout()
   const resultsID = `session-file-browser-results-${createUniqueId()}`
   const [filter, setFilter] = createSignal("")
   const [explicitHighlight, setExplicitHighlight] = createSignal<string>()
   const sidebarOpened = () => props.placeholder || props.state.sidebarOpened()
   const query = createMemo(() => filter().trim())
-  const search = createQuery(() => {
-    const value = query()
-    return {
-      queryKey: ["session-open-file", workspaceKey(), value] as const,
-      enabled: value.length > 0,
-      queryFn: ({ signal }) => file.searchFiles(value, { limit: 200, signal }),
-      placeholderData: keepPreviousData,
-    }
-  })
+  const search = createServerQuery(
+    () => {
+      const value = query()
+      return {
+        queryKey: ["session-open-file", workspaceKey(), value] as const,
+        enabled: value.length > 0,
+        queryFn: ({ signal }) => file.searchFiles(value, { limit: 200, signal }),
+        placeholderData: keepPreviousData,
+      }
+    },
+    () => serverSync().queryClient,
+  )
   const files = createMemo(() => {
-    if (!query() || search.isPending) return emptyFiles
-    return [...new Set(search.data ?? emptyFiles)]
+    if (!query() || search().isPending) return emptyFiles
+    return [...new Set(search().data ?? emptyFiles)]
   })
   const highlighted = createMemo(() => {
     const values = files()
@@ -64,7 +70,7 @@ export function SessionFileBrowserTab(props: {
     if (explicit && values.includes(explicit)) return explicit
     return values[0]
   })
-  const loading = createMemo(() => query().length > 0 && search.isPending)
+  const loading = createMemo(() => query().length > 0 && search().isPending)
   const project = createMemo(() => {
     const directory = pathKey(sdk().directory)
     return layout.projects

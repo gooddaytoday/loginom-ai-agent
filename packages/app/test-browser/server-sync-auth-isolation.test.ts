@@ -2,15 +2,18 @@ import { describe, expect, test } from "bun:test"
 import type { SyncStorage } from "@solid-primitives/storage"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { Session, SessionV2Info } from "@opencode-ai/sdk/v2/client"
-import { createComponent, createRoot, createSignal } from "solid-js"
+import { createComponent, createRoot, createSignal, getOwner, onCleanup } from "solid-js"
 import { render } from "solid-js/web"
-import { createServerQueryClient, evictServerQueries } from "@/context/global"
+import { createFileController } from "@/context/file"
+import { createServerContextRegistry, createServerQueryClient, evictServerQueries } from "@/context/global"
 import { createHomeSessionIndexCache } from "@/context/global-sync/home-session-index"
 import type { Platform } from "@/context/platform"
+import type { DirectorySDK } from "@/context/sdk"
 import { ServerConnection } from "@/context/server"
 import type { ServerSDK } from "@/context/server-sdk"
 import { createServerSyncContext } from "@/context/server-sync"
 import { createHomeSessionQueries } from "@/pages/home/home-session-queries"
+import { createServerQuery } from "@/utils/server-query"
 import { ServerScope } from "@/utils/server-scope"
 
 function makeMemoryStorage() {
@@ -580,5 +583,350 @@ describe("server sync auth isolation", () => {
       disposeB()
       host.remove()
     }
+  })
+
+  test("isolates session-vcs and session-open-file queries across A -> B with createServerQuery", async () => {
+    const sharedOuterClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          refetchOnReconnect: false,
+          refetchOnMount: false,
+          refetchOnWindowFocus: false,
+        },
+      },
+    })
+    const host = document.createElement("div")
+    document.body.append(host)
+
+    let disposeOuter = () => {}
+    let disposeA = () => {}
+    let disposeB = () => {}
+    try {
+      let queryClientA!: ReturnType<typeof createServerQueryClient>
+      let queryClientB!: ReturnType<typeof createServerQueryClient>
+      createRoot((dispose) => {
+        disposeA = dispose
+        queryClientA = createServerQueryClient()
+      })
+      createRoot((dispose) => {
+        disposeB = dispose
+        queryClientB = createServerQueryClient()
+      })
+
+      const [account, setAccount] = createSignal<"a" | "b">("a")
+      const [activeClient, setActiveClient] = createSignal<QueryClient>(queryClientA)
+
+      let vcsQuery!: ReturnType<typeof createServerQuery<string[]>>
+      let openFileQuery!: ReturnType<typeof createServerQuery<string[]>>
+
+      disposeOuter = render(
+        () =>
+          createComponent(QueryClientProvider, {
+            client: sharedOuterClient,
+            get children() {
+              vcsQuery = createServerQuery(
+                () => {
+                  const who = account()
+                  return {
+                    queryKey: ["session-vcs", "/repo", "main", "main", "git"] as const,
+                    queryFn: async () => [`diff-${who}.ts`],
+                  }
+                },
+                activeClient,
+              )
+              openFileQuery = createServerQuery(
+                () => {
+                  const who = account()
+                  return {
+                    queryKey: ["session-open-file", "workspace", "secret"] as const,
+                    queryFn: async () => [`secret-${who}.ts`],
+                  }
+                },
+                activeClient,
+              )
+              return null
+            },
+          }),
+        host,
+      )
+
+      await waitFor(() => vcsQuery().data?.[0] === "diff-a.ts" && openFileQuery().data?.[0] === "secret-a.ts")
+
+      disposeA()
+      setAccount("b")
+      setActiveClient(queryClientB)
+
+      await waitFor(() => vcsQuery().data?.[0] === "diff-b.ts" && openFileQuery().data?.[0] === "secret-b.ts")
+      expect(vcsQuery().data).toEqual(["diff-b.ts"])
+      expect(openFileQuery().data).toEqual(["secret-b.ts"])
+      expect(sharedOuterClient.getQueryCache().getAll()).toEqual([])
+    } finally {
+      disposeOuter()
+      disposeA()
+      disposeB()
+      host.remove()
+    }
+  })
+
+  test("handles CancelledError cleanly when disposing in-flight bootstrapDirectory and loadSessions", async () => {
+    const key = ServerConnection.Key.make("https://cancel.example.test")
+    const scope = ServerScope.fromServerKey(key)
+    const connA: ServerConnection.Http = {
+      type: "http",
+      http: { url: key, username: "user-a", password: "synthetic-password-A" },
+    }
+    const storage = makeMemoryStorage()
+    const platform: Platform = {
+      platform: "desktop",
+      openDirectoryPickerDialog: async () => null,
+      openExternal: () => undefined,
+      restart: async () => undefined,
+      notify: async () => undefined,
+      storage: () => storage,
+    }
+    const translate = ((input: string) => input) as Parameters<typeof createServerSyncContext>[2] extends {
+      translate?: infer T
+    }
+      ? NonNullable<T>
+      : never
+
+    let resolveProviders!: (value: { data: { all: []; default: Record<string, never>; connected: [] } }) => void
+    let resolveSessions!: (value: { data: [] }) => void
+    const sdkBundle = makeFakeServerSdk("a", scope, connA)
+    const rawSdk = sdkBundle.serverSDK as unknown as {
+      client: {
+        provider: { list: () => Promise<unknown> }
+        session: { list: () => Promise<unknown> }
+      }
+    }
+    rawSdk.client.provider.list = () =>
+      new Promise((resolve) => {
+        resolveProviders = resolve as typeof resolveProviders
+      })
+    rawSdk.client.session.list = () =>
+      new Promise((resolve) => {
+        resolveSessions = resolve as typeof resolveSessions
+      })
+
+    const unhandled: unknown[] = []
+    const onUnhandled = (event: PromiseRejectionEvent) => {
+      unhandled.push(event.reason)
+    }
+    const onNodeUnhandled = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    const errors: unknown[][] = []
+    const originalConsoleError = console.error
+    console.error = (...args: unknown[]) => {
+      errors.push(args)
+    }
+    window.addEventListener("unhandledrejection", onUnhandled)
+    process.on("unhandledRejection", onNodeUnhandled)
+
+    let dispose = () => {}
+    try {
+      let sync!: ReturnType<typeof createServerSyncContext>
+      createRoot((d) => {
+        dispose = d
+        const qc = createServerQueryClient()
+        sync = createServerSyncContext(sdkBundle.serverSDK, qc, { platform, translate })
+        sync.child("/repo", { bootstrap: true })
+      })
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      dispose()
+
+      resolveProviders?.({ data: { all: [], default: {}, connected: [] } })
+      resolveSessions?.({ data: [] })
+      await new Promise((resolve) => setTimeout(resolve, 40))
+
+      const cancelledErrors = errors.filter((args) =>
+        args.some((arg) => String(arg).includes("CancelledError") || String(arg).includes("Failed to")),
+      )
+      expect(unhandled).toEqual([])
+      expect(cancelledErrors).toEqual([])
+      expect(document.body.textContent ?? "").not.toContain("toast.project.reloadFailed.title")
+      expect(document.body.textContent ?? "").not.toContain("toast.session.listFailed.title")
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandled)
+      process.off("unhandledRejection", onNodeUnhandled)
+      console.error = originalConsoleError
+    }
+  })
+
+  test("resets file cache, drops stale reads, and rebinds event listener when sdk changes on the same directory", async () => {
+    const scope = ServerScope.fromServerKey(ServerConnection.Key.make("https://files.example.test"))
+    const makeFileSdk = (label: "a" | "b") => {
+      let listeners = new Set<
+        (event: { details: { type: string; properties: { file: string; event: string } } }) => void
+      >()
+      let unsubscribed = 0
+      const pendingReads = new Map<string, (content: string) => void>()
+      const reads: string[] = []
+      const sdk = {
+        directory: "/repo",
+        client: {
+          file: {
+            list: async () => ({
+              data: [{ name: `${label}.ts`, path: `${label}.ts`, absolute: `/repo/${label}.ts`, type: "file" }],
+            }),
+            read: (input: { path: string }) => {
+              reads.push(`${label}:${input.path}`)
+              return new Promise<{ data: { type: "text"; content: string } }>((resolve) => {
+                pendingReads.set(input.path, (content) => resolve({ data: { type: "text", content } }))
+              })
+            },
+          },
+        },
+        event: {
+          listen(fn: (event: { details: { type: string; properties: { file: string; event: string } } }) => void) {
+            listeners.add(fn)
+            return () => {
+              unsubscribed += 1
+              listeners.delete(fn)
+            }
+          },
+        },
+      }
+      const serverSDK = {
+        scope,
+        api: {
+          file: {
+            find: async () => ({ data: [{ path: `${label}.ts` }] }),
+          },
+        },
+      }
+      return {
+        sdk: sdk as unknown as DirectorySDK,
+        serverSDK: serverSDK as unknown as ServerSDK,
+        reads,
+        pendingReads,
+        get unsubscribed() {
+          return unsubscribed
+        },
+        get listenerCount() {
+          return listeners.size
+        },
+        emitFileEdit(file: string) {
+          for (const fn of listeners) {
+            fn({ details: { type: "file.watcher.updated", properties: { file, event: "change" } } })
+          }
+        },
+      }
+    }
+
+    const sdkA = makeFileSdk("a")
+    const sdkB = makeFileSdk("b")
+    const [sdk, setSdk] = createSignal(sdkA.sdk)
+    const [serverSDK, setServerSDK] = createSignal(sdkA.serverSDK)
+
+    const noopView = {
+      ready: () => true,
+      all: () => [],
+    }
+    const storage = makeMemoryStorage()
+    const platform: Platform = {
+      platform: "desktop",
+      openDirectoryPickerDialog: async () => null,
+      openExternal: () => undefined,
+      restart: async () => undefined,
+      notify: async () => undefined,
+      storage: () => storage,
+    }
+    const language = { t: (key: string) => key }
+    const layout = { tabs: () => noopView }
+
+    let dispose = () => {}
+    try {
+      let file!: ReturnType<typeof createFileController>
+      createRoot((d) => {
+        dispose = d
+        file = createFileController({
+          sdk,
+          serverSDK,
+          params: {},
+          language: language as unknown as Parameters<typeof createFileController>[0]["language"],
+          layout: layout as unknown as Parameters<typeof createFileController>[0]["layout"],
+          platform,
+        })
+      })
+
+      expect(sdkA.listenerCount).toBe(1)
+
+      const loadA = file.load("app.ts")
+      sdkA.pendingReads.get("app.ts")?.("content-A")
+      await loadA
+      expect(file.get("app.ts")?.content?.content).toBe("content-A")
+
+      await file.tree.list("")
+      expect(file.tree.children("").map((node) => node.path)).toEqual(["a.ts"])
+
+      // Start an in-flight read on A that completes only after switching to B.
+      const staleRead = file.load("stale.ts")
+
+      setSdk(sdkB.sdk)
+      setServerSDK(sdkB.serverSDK)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(sdkA.unsubscribed).toBe(1)
+      expect(sdkA.listenerCount).toBe(0)
+      expect(sdkB.listenerCount).toBe(1)
+      expect(file.get("app.ts")).toBeUndefined()
+      expect(file.tree.children("")).toEqual([])
+
+      sdkA.pendingReads.get("stale.ts")?.("stale-content-A")
+      await staleRead
+      expect(file.get("stale.ts")).toBeUndefined()
+
+      await file.tree.list("")
+      expect(file.tree.children("").map((node) => node.path)).toEqual(["b.ts"])
+
+      const loadB = file.load("app.ts")
+      sdkB.pendingReads.get("app.ts")?.("content-B")
+      await loadB
+      expect(file.get("app.ts")?.content?.content).toBe("content-B")
+
+      // Events emitted by A must not reload B; events emitted by B must reload B.
+      sdkA.emitFileEdit("app.ts")
+      expect(sdkB.reads).toEqual(["b:app.ts"])
+      sdkB.emitFileEdit("app.ts")
+      expect(sdkB.reads).toEqual(["b:app.ts", "b:app.ts"])
+      sdkB.pendingReads.get("app.ts")?.("content-B-updated")
+    } finally {
+      dispose()
+    }
+  })
+
+  test("createServerContextRegistry disposes all remaining server roots when its owner unmounts", () => {
+    const connA: ServerConnection.Http = {
+      type: "http",
+      http: { url: "https://one.example.test", username: "a", password: "synthetic-password-A" },
+    }
+    const connB: ServerConnection.Http = {
+      type: "http",
+      http: { url: "https://two.example.test", username: "b", password: "synthetic-password-B" },
+    }
+    const disposed: string[] = []
+
+    let disposeOwner = () => {}
+    createRoot((d) => {
+      disposeOwner = d
+      const owner = getOwner()
+      const registry = createServerContextRegistry({
+        owner,
+        create: (conn) => {
+          const id = ServerConnection.key(conn)
+          onCleanup(() => disposed.push(id))
+          return id
+        },
+      })
+      registry.ensure(connA)
+      registry.ensure(connB)
+      expect(registry.size()).toBe(2)
+      expect(disposed).toEqual([])
+    })
+
+    disposeOwner()
+    expect(disposed.sort()).toEqual(["https://one.example.test", "https://two.example.test"])
   })
 })

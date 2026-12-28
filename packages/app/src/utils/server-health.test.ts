@@ -5,7 +5,9 @@ import {
   createServerHealthChecker,
   healthCacheKey,
   invalidateServerHealthCache,
+  serverCredentialFingerprint,
   serverCredentialKey,
+  serverIdentityKey,
 } from "./server-health"
 
 const server: ServerConnection.HttpBase = {
@@ -199,6 +201,48 @@ describe("healthCacheKey and serverCredentialKey", () => {
     expect(a).not.toBe(empty)
     expect(a).not.toBe(otherUser)
     expect(a).not.toBe(otherUrl)
+  })
+
+  test("serverCredentialFingerprint returns empty string when unauthenticated and hashes user/password without plaintext", () => {
+    expect(serverCredentialFingerprint({})).toBe("")
+    expect(serverCredentialFingerprint({ username: "", password: "" })).toBe("")
+
+    const a = serverCredentialFingerprint({ username: "admin", password: "synthetic-password-A" })
+    const b = serverCredentialFingerprint({ username: "admin", password: "synthetic-password-B" })
+    const otherUser = serverCredentialFingerprint({ username: "other", password: "synthetic-password-A" })
+    const userOnly = serverCredentialFingerprint({ username: "admin" })
+
+    expect(a).not.toBe("")
+    expect(a).not.toContain("admin")
+    expect(a).not.toContain("synthetic-password-A")
+    expect(a).not.toBe(b)
+    expect(a).not.toBe(otherUser)
+    expect(userOnly).not.toBe("")
+    expect(userOnly).not.toBe(a)
+  })
+
+  test("serverIdentityKey changes when credentials change for the same server URL", () => {
+    const keyA = serverIdentityKey({
+      type: "http",
+      http: { url: "https://a.test", username: "admin", password: "synthetic-password-A" },
+    })
+    const keyB = serverIdentityKey({
+      type: "http",
+      http: { url: "https://a.test", username: "admin", password: "synthetic-password-B" },
+    })
+    const keySame = serverIdentityKey({
+      type: "http",
+      http: { url: "https://a.test", username: "admin", password: "synthetic-password-A" },
+    })
+    const keyOtherUrl = serverIdentityKey({
+      type: "http",
+      http: { url: "https://b.test", username: "admin", password: "synthetic-password-A" },
+    })
+
+    expect(keyA).toBe(keySame)
+    expect(keyA).not.toBe(keyB)
+    expect(keyA).not.toBe(keyOtherUrl)
+    expect(keyA).not.toContain("synthetic-password-A")
   })
 })
 

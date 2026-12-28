@@ -5,9 +5,10 @@ import { render } from "solid-js/web"
 import type { Platform } from "@/context/platform"
 import type { DirectorySDK } from "@/context/sdk"
 import { ServerConnection } from "@/context/server"
-import { createWorkspaceTerminalSession } from "@/context/terminal"
+import { clearTerminalAuthState, createWorkspaceTerminalSession } from "@/context/terminal"
 import { terminalIdFromMountKey, terminalMountKey } from "@/pages/session/terminal-mount-key"
 import { Persist } from "@/utils/persist"
+import { serverCredentialFingerprint } from "@/utils/server-health"
 import { ServerScope } from "@/utils/server-scope"
 
 type FakeSocket = {
@@ -211,5 +212,85 @@ describe("terminal SDK rebind", () => {
       dispose()
       host.remove()
     }
+  })
+
+  test("isolates authenticated terminal state in memory per credential fingerprint without persisting scrollback", async () => {
+    const scope = ServerScope.fromServerKey(ServerConnection.Key.make("https://auth-terminal.example.test"))
+    const dir = "/repo"
+    const memory = makeMemoryStorage()
+    const target = Persist.serverWorkspace(scope, dir, "terminal")
+    memory.map.set(
+      target.key,
+      JSON.stringify({
+        active: "pty_unauth",
+        all: [{ id: "pty_unauth", title: "Unauth", titleNumber: 1, buffer: "unauth-scrollback" }],
+      }),
+    )
+
+    const platform: Platform = {
+      platform: "desktop",
+      openDirectoryPickerDialog: async () => null,
+      openExternal: () => undefined,
+      restart: async () => undefined,
+      notify: async () => undefined,
+      storage: () => memory.storage,
+    }
+
+    const authA = serverCredentialFingerprint({ username: "user-a", password: "synthetic-password-A" })
+    const authB = serverCredentialFingerprint({ username: "user-b", password: "synthetic-password-B" })
+    const sdkA = makeFakeSdk("sdk-auth-a", "synthetic-password-A")
+    const sdkB = makeFakeSdk("sdk-auth-b", "synthetic-password-B")
+    const sdkUnauth = makeFakeSdk("sdk-unauth", "")
+
+    const seed = createRoot((dispose) => {
+      const sessionA = createWorkspaceTerminalSession(sdkA.sdk, dir, scope, undefined, platform, authA)
+      expect(sessionA.all()).toEqual([])
+      sessionA.open("pty_a")
+      // Seed PTY directly via clone/new-compatible update after adding via api mock
+      sessionA.new()
+      return { dispose, sessionA }
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    seed.sessionA.update({ id: "pty_new", buffer: "secret-scrollback-A", scrollY: 42 })
+    expect(seed.sessionA.all()[0]?.buffer).toBe("secret-scrollback-A")
+    seed.dispose()
+
+    // Nothing from account A should ever be written to persisted storage.
+    const serialized = Array.from(memory.map.values()).join("\n")
+    expect(serialized).not.toContain("secret-scrollback-A")
+    expect(serialized).not.toContain("pty_new")
+    expect(serialized).toContain("unauth-scrollback")
+
+    // Re-entering account A before auth-state cleanup retains its in-memory session state.
+    createRoot((dispose) => {
+      const sessionA2 = createWorkspaceTerminalSession(sdkA.sdk, dir, scope, undefined, platform, authA)
+      expect(sessionA2.all()[0]?.buffer).toBe("secret-scrollback-A")
+      dispose()
+    })
+
+    // Account B sees a clean empty state, never A or unauth scrollback.
+    createRoot((dispose) => {
+      const sessionB = createWorkspaceTerminalSession(sdkB.sdk, dir, scope, undefined, platform, authB)
+      expect(sessionB.all()).toEqual([])
+      dispose()
+    })
+
+    // Unauthenticated session still sees only its own storage entry, never A.
+    const unauth = createRoot((dispose) => ({
+      dispose,
+      session: createWorkspaceTerminalSession(sdkUnauth.sdk, dir, scope, undefined, platform, ""),
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(unauth.session.all().map((item) => item.buffer)).toEqual(["unauth-scrollback"])
+    unauth.dispose()
+
+    // Clearing auth state for A wipes A's in-memory scrollback.
+    clearTerminalAuthState(scope, authA)
+    createRoot((dispose) => {
+      const sessionA3 = createWorkspaceTerminalSession(sdkA.sdk, dir, scope, undefined, platform, authA)
+      expect(sessionA3.all()).toEqual([])
+      dispose()
+    })
   })
 })

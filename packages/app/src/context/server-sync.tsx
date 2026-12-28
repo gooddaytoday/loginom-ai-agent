@@ -32,7 +32,15 @@ import { trimSessions } from "./global-sync/session-trim"
 import type { ProjectMeta } from "./global-sync/types"
 import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
-import { type QueryClient, queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
+import {
+  isCancelledError,
+  type QueryClient,
+  queryOptions,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/solid-query"
 import type { SolidQueryOptions } from "@tanstack/solid-query"
 import { createRefreshQueue } from "./global-sync/queue"
 import { directoryKey } from "./global-sync/utils"
@@ -378,7 +386,14 @@ export function createServerSyncContextInner(
   const queue = createRefreshQueue({
     paused,
     key: directoryKey,
-    bootstrap: () => queryClient.fetchQuery({ queryKey: [serverSDK.scope, "bootstrap"] }),
+    bootstrap: () =>
+      queryClient
+        .fetchQuery({ queryKey: [serverSDK.scope, "bootstrap"] })
+        .then(() => undefined)
+        .catch((err) => {
+          if (isCancelledError(err)) return undefined
+          throw err
+        }),
     bootstrapInstance,
   })
 
@@ -396,6 +411,7 @@ export function createServerSyncContextInner(
       void loadCommands(directory, serverSDK.api.command, sdkFor(directory), serverSDK.protocol)
         .then((commands) => setStore("command", commands))
         .catch((err) => {
+          if (isCancelledError(err)) return
           showToast({
             variant: "error",
             title: translate("toast.project.reloadFailed.title", { project: getFilename(directory) }),
@@ -422,6 +438,7 @@ export function createServerSyncContextInner(
     const pending = sessionLoads.get(key)
     if (pending) {
       await pending
+      if (disposed) return
       return loadSessions(directory, options)
     }
 
@@ -478,6 +495,7 @@ export function createServerSyncContextInner(
               sessionMeta.set(key, { limit })
             })
             .catch((err) => {
+              if (isCancelledError(err)) return
               console.error("Failed to load sessions", err)
               const project = getFilename(directory)
               showToast({
@@ -489,12 +507,18 @@ export function createServerSyncContextInner(
             .then(() => null),
       })
       .then(() => {})
+      .catch((err) => {
+        if (isCancelledError(err)) return
+        throw err
+      })
 
     sessionLoads.set(key, promise)
-    void promise.finally(() => {
-      sessionLoads.delete(key)
-      children.unpin(key)
-    })
+    void promise
+      .finally(() => {
+        sessionLoads.delete(key)
+        children.unpin(key)
+      })
+      .catch(() => {})
     return promise
   }
 
@@ -505,39 +529,47 @@ export function createServerSyncContextInner(
     if (pending) return pending
 
     children.pin(key)
-    const promise = Promise.resolve().then(async () => {
-      const child = children.ensureChild(directory)
-      const cache = children.vcsCache.get(key)
-      if (!cache) return
-      const sdk = sdkFor(directory)
-      await bootstrapDirectory({
-        directory,
-        scope: serverSDK.scope,
-        mcp: children.mcp(key),
-        global: {
-          config: globalStore.config,
-          path: globalStore.path,
-          project: globalStore.project,
-          provider: globalStore.provider,
-        },
-        sdk,
-        api: serverSDK.api,
-        store: child[0],
-        setStore: child[1],
-        vcsCache: cache,
-        loadSessions,
-        translate,
-        queryClient,
-        session,
-        protocol: serverSDK.protocol,
+    const promise = Promise.resolve()
+      .then(async () => {
+        if (disposed) return
+        const child = children.ensureChild(directory)
+        const cache = children.vcsCache.get(key)
+        if (!cache) return
+        const sdk = sdkFor(directory)
+        await bootstrapDirectory({
+          directory,
+          scope: serverSDK.scope,
+          mcp: children.mcp(key),
+          global: {
+            config: globalStore.config,
+            path: globalStore.path,
+            project: globalStore.project,
+            provider: globalStore.provider,
+          },
+          sdk,
+          api: serverSDK.api,
+          store: child[0],
+          setStore: child[1],
+          vcsCache: cache,
+          loadSessions,
+          translate,
+          queryClient,
+          session,
+          protocol: serverSDK.protocol,
+        })
       })
-    })
+      .catch((err) => {
+        if (isCancelledError(err)) return
+        throw err
+      })
 
     booting.set(key, promise)
-    void promise.finally(() => {
-      booting.delete(key)
-      children.unpin(key)
-    })
+    void promise
+      .finally(() => {
+        booting.delete(key)
+        children.unpin(key)
+      })
+      .catch(() => {})
     return promise
   }
 
@@ -641,11 +673,17 @@ export function createServerSyncContextInner(
       vcsCache: children.vcsCache.get(key),
       loadLsp: () => {
         if (!children.active(key)) return
-        void queryClient.fetchQuery(queryOptionsApi.lsp(key))
+        void queryClient.fetchQuery(queryOptionsApi.lsp(key)).catch((err) => {
+          if (isCancelledError(err)) return
+          console.error("Failed to load LSP status", err)
+        })
       },
       loadReferences: () => {
         if (!children.active(key)) return
-        void queryClient.fetchQuery(queryOptionsApi.references(key))
+        void queryClient.fetchQuery(queryOptionsApi.references(key)).catch((err) => {
+          if (isCancelledError(err)) return
+          console.error("Failed to load references", err)
+        })
       },
     })
   })
@@ -655,9 +693,7 @@ export function createServerSyncContextInner(
     queue.dispose()
   })
   onCleanup(() => {
-    for (const directory of Object.keys(children.children)) {
-      children.disposeDirectory(directoryKey(directory))
-    }
+    children.disposeAll()
   })
 
   onMount(() => {

@@ -101,20 +101,25 @@ export function createChildStoreManager(input: {
     })
   }
 
-  function disposeDirectory(directory: DirectoryKey) {
+  function disposeDirectory(directory: DirectoryKey, options?: { force?: boolean }) {
     const key = directory
-    if (
-      !canDisposeDirectory({
-        directory: key,
-        hasStore: !!children[key],
-        pinned: pinned(key),
-        booting: input.isBooting(key),
-        loadingSessions: input.isLoadingSessions(key),
-      })
-    ) {
+    if (!options?.force) {
+      if (
+        !canDisposeDirectory({
+          directory: key,
+          hasStore: !!children[key],
+          pinned: pinned(key),
+          booting: input.isBooting(key),
+          loadingSessions: input.isLoadingSessions(key),
+        })
+      ) {
+        return false
+      }
+    } else if (!children[key]) {
       return false
     }
 
+    if (options?.force) pins.delete(key)
     vcsCache.delete(key)
     metaCache.delete(key)
     iconCache.delete(key)
@@ -131,6 +136,13 @@ export function createChildStoreManager(input: {
     delete children[key]
     input.onDispose(key)
     return true
+  }
+
+  function disposeAll() {
+    for (const key of Object.keys(children)) {
+      disposeDirectory(directoryKey(key), { force: true })
+    }
+    pins.clear()
   }
 
   function runEviction(skip?: string) {
@@ -409,6 +421,7 @@ export function createChildStoreManager(input: {
     active: (directory: string) => activeDirectories.has(directoryKey(directory)),
     disableMcp,
     disposeDirectory,
+    disposeAll,
     runEviction,
     vcsCache,
     metaCache,

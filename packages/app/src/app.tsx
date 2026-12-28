@@ -62,7 +62,7 @@ import DirectoryLayout, { DirectoryDataProvider } from "@/pages/directory-layout
 import LegacyLayout from "@/pages/layout"
 import NewLayout from "@/pages/layout-new"
 import { ErrorPage } from "./pages/error"
-import { serverCredentialKey, useCheckServerHealth } from "./utils/server-health"
+import { serverCredentialKey, serverIdentityKey, useCheckServerHealth } from "./utils/server-health"
 import type { ServerScope } from "@/utils/server-scope"
 import { legacySessionHref, legacySessionServer, requireServerKey, sessionHref } from "./utils/session-route"
 import { createSessionLineage } from "@/pages/session/session-lineage"
@@ -116,12 +116,16 @@ function TargetServerRoute(props: ParentProps) {
     const key = requireServerKey(params.serverKey)
     return global.servers.list().find((item) => ServerConnection.key(item) === key)
   })
+  const identity = createMemo(() => {
+    const current = conn()
+    return current ? serverIdentityKey(current) : requireServerKey(params.serverKey)
+  })
 
   return (
-    // Owns the server-identity remount. Session changes must NOT remount this
-    // subtree (SessionRouteErrorBoundary resets and createSessionLineage
-    // re-resolves reactively instead); both rely on this key for server changes.
-    <Show when={requireServerKey(params.serverKey)} keyed>
+    // Owns the server-identity remount (including credential changes on the same URL).
+    // Session changes must NOT remount this subtree (SessionRouteErrorBoundary resets
+    // and createSessionLineage re-resolves reactively instead).
+    <Show when={identity()} keyed>
       <ServerSDKProvider server={conn}>
         <ServerSyncProvider server={conn}>{props.children}</ServerSyncProvider>
       </ServerSDKProvider>
@@ -213,9 +217,13 @@ function ResolvedDraftRoute(props: { draft: DraftTab }) {
   const conn = createMemo(() => global.servers.list().find((item) => ServerConnection.key(item) === props.draft.server))
   const directory = () => props.draft.directory
   const serverKey = () => props.draft.server
+  const identity = createMemo(() => {
+    const current = conn()
+    return `${current ? serverIdentityKey(current) : props.draft.server}\0${props.draft.directory}`
+  })
 
   return (
-    <Show when={`${props.draft.server}\0${props.draft.directory}`} keyed>
+    <Show when={identity()} keyed>
       <ServerSDKProvider server={conn}>
         <ServerSyncProvider server={conn}>
           <ModelsProvider directory={directory}>
@@ -552,8 +560,9 @@ function ConnectionError(props: { onRetry?: () => void; onServerSelected?: (key:
 
 function ServerKey(props: ParentProps) {
   const server = useServer()
+  const key = createMemo(() => (server.current ? serverIdentityKey(server.current) : server.key))
   return (
-    <Show when={server.key} keyed>
+    <Show when={key()} keyed>
       {props.children}
     </Show>
   )

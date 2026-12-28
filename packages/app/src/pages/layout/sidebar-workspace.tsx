@@ -317,24 +317,27 @@ export const SortableWorkspace = (props: {
   const queryOptions = useQueryOptions()
   const language = useLanguage()
   const sortable = createSortable(props.directory)
-  const [workspaceStore, setWorkspaceStore] = serverSync().child(props.directory, { bootstrap: false })
+  const workspace = createMemo(() => {
+    const [store, setStore] = serverSync().child(props.directory, { bootstrap: false })
+    return { store, setStore }
+  })
   const [menu, setMenu] = createStore({
     open: false,
     pendingRename: false,
   })
   const slug = createMemo(() => base64Encode(props.directory))
-  const sessions = createMemo(() => sortedRootSessions(workspaceStore, props.sortNow()))
+  const sessions = createMemo(() => sortedRootSessions(workspace().store, props.sortNow()))
   const local = createMemo(() => props.directory === props.project.worktree)
   const active = createMemo(() => pathKey(props.ctx.currentDir()) === pathKey(props.directory))
   const workspaceValue = createMemo(() => {
-    const branch = workspaceStore.vcs?.branch
+    const branch = workspace().store.vcs?.branch
     const name = branch ?? getFilename(props.directory)
     return props.ctx.workspaceName(props.directory, props.project.id, branch) ?? name
   })
   const open = createMemo(() => props.ctx.workspaceExpanded(props.directory, local()))
   const boot = createMemo(() => open() || active())
   const count = createMemo(() => sessions()?.length ?? 0)
-  const hasMore = createMemo(() => workspaceStore.sessionTotal > count())
+  const hasMore = createMemo(() => workspace().store.sessionTotal > count())
   const fetching = createIsFetching(
     () => queryOptions().sessions(pathKey(props.directory)),
     () => serverSync().queryClient,
@@ -344,7 +347,7 @@ export const SortableWorkspace = (props: {
   const touch = createMediaQuery("(hover: none)")
   const showNew = createMemo(() => !loading() && (touch() || count() === 0 || (active() && !params.id)))
   const loadMore = async () => {
-    setWorkspaceStore("limit", (limit) => (limit ?? 0) + 5)
+    workspace().setStore("limit", (limit) => (limit ?? 0) + 5)
     await serverSync().project.loadSessions(props.directory)
   }
 
@@ -356,7 +359,7 @@ export const SortableWorkspace = (props: {
       open={open}
       directory={props.directory}
       language={language}
-      branch={() => workspaceStore.vcs?.branch}
+      branch={() => workspace().store.vcs?.branch}
       workspaceValue={workspaceValue}
       workspaceEditActive={workspaceEditActive}
       InlineEditor={props.ctx.InlineEditor}
