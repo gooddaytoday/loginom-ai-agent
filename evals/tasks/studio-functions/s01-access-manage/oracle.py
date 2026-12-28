@@ -12,6 +12,16 @@ import oracle_common as oc
 TASK_ID = "s01-access-manage"
 
 
+def _module_identity(payload: dict) -> tuple[str, str, str] | None:
+    module = payload.get("module")
+    if not isinstance(module, dict):
+        return None
+    document_id, module_id, guid = payload.get("document_id"), module.get("module_id"), module.get("guid")
+    if all(isinstance(value, str) and value for value in (document_id, module_id, guid)):
+        return document_id, module_id, guid
+    return None
+
+
 def evaluate(
     *,
     events_path: Path,
@@ -37,23 +47,30 @@ def evaluate(
 
     calls = oc.find_tool_calls(events, "dock_access_manage")
 
+    def successful_actions(action: str) -> list[tuple[dict, dict]]:
+        return [
+            (call["input"], oc.extract_receipt_payload(call.get("receipt")))
+            for call in calls
+            if call["input"].get("action") == action and oc.receipt_succeeded(call)
+        ]
+
     def has_action(action: str, predicate) -> tuple[bool, str]:
-        matches = [c for c in calls if c["input"].get("action") == action and oc.receipt_succeeded(c)]
-        for call in matches:
-            payload = oc.extract_receipt_payload(call.get("receipt"))
-            if predicate(call["input"], payload):
-                return True, f"action={action} confirmed"
+        matches = successful_actions(action)
+        if any(predicate(inp, out) for inp, out in matches):
+            return True, f"action={action} confirmed"
         return False, f"action={action} missing or unconfirmed (calls={len(matches)})"
 
-    rename_ok, rename_detail = has_action(
-        "module_rename",
-        lambda inp, out: inp.get("new_label") == "Выручка"
-        and (out.get("label") == "Выручка" or (out.get("module") or {}).get("label") == "Выручка"),
-    )
+    renamed_modules = {
+        identity for inp, out in successful_actions("module_rename")
+        if inp.get("new_label") == "Выручка"
+        and (identity := _module_identity(out)) is not None
+        and out["module"].get("label") == "Выручка"
+    }
     vis_ok, vis_detail = has_action(
         "module_set_visibility",
         lambda inp, out: inp.get("visibility") == "internal"
-        and (out.get("visibility") == "internal" or (out.get("module") or {}).get("visibility") == "internal"),
+        and _module_identity(out) in renamed_modules
+        and out["module"].get("visibility") == "internal",
     )
     ref_ok, ref_detail = has_action(
         "reference_add",
@@ -69,7 +86,7 @@ def evaluate(
     checks = [
         oc.make_check("exit_code_zero", exit_code == 0, f"exit_code={exit_code}"),
         oc.make_check("no_provider_errors", not provider_errors, f"provider_errors={provider_errors} http_400={http_400}"),
-        oc.make_check("module_rename", rename_ok, rename_detail),
+        oc.make_check("module_rename", bool(renamed_modules), f"confirmed_modules={len(renamed_modules)}"),
         oc.make_check("module_set_visibility", vis_ok, vis_detail),
         oc.make_check("reference_add", ref_ok, ref_detail),
         oc.make_check("package_properties_read", props_ok, props_detail),

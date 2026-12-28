@@ -151,7 +151,7 @@ def evaluate(
     dep_ok = any(_has_predecessor_dep(job, pred_guid) for job in scheduled_jobs)
     session_calls = [
         c for c in oc.find_tool_calls(events, "dock_scheduler_sessions")
-        if oc.receipt_succeeded(c) and c["input"].get("command") in {"list_log", "list_active", "sort_log", "sort_active"}
+        if oc.receipt_succeeded(c) and c["input"].get("command") in {"list_log", "sort_log"}
     ]
     run_calls = oc.find_tool_calls(events, "dock_scheduler_run")
     no_new_sessions = len(sessions) <= initial_sessions

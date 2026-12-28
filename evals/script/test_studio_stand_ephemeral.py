@@ -163,7 +163,7 @@ class TestStudioStandEphemeral(unittest.TestCase):
                             if member.isfile():
                                 self.files[f"/workdir/{member.name}"] = tar.extractfile(member).read()
                     return ""
-                if args[:2] == ["docker", "exec"] and "find /workdir/UserStorage" in args[-1]:
+                if args[:2] == ["docker", "exec"] and args[3:5] == ["find", "/workdir/UserStorage"]:
                     return "\n".join(f"{p}\t{hashlib.sha256(data).hexdigest()}\t{len(data)}" for p, data in self.files.items())
                 return super().run(args, **kwargs)
 
@@ -245,6 +245,49 @@ class TestStudioStandEphemeral(unittest.TestCase):
             self.assertEqual(parsed["users"][0]["name"], "qa_designer")
             self.assertTrue(parsed["users"][0]["has_password"])
             self.assertEqual(parsed["seed_comparison"]["changed_files"], ["/workdir/UserStorage/qa_designer/packages/a.lgp"])
+
+    def test_inspect_exits_nonzero_when_required_evidence_is_unavailable(self) -> None:
+        cases = [
+            ("s09-scheduler", "exit 0", "echo 'scheduler UI timeout test-only' >&2; exit 1", True, "scheduler UI timeout"),
+            ("s09-scheduler", "exit 0", """echo '{"available": false}'""", True, "scheduler snapshot"),
+            ("s09-scheduler", "exit 0", "exit 0", False, "credentials missing"),
+            ("s01-access-manage", "echo 'container unavailable' >&2; exit 1", "exit 0", False, "container unavailable"),
+        ]
+        for task_id, docker_body, node_body, has_credentials, error in cases:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp)
+                (state / "stand.json").write_text(json.dumps({
+                    "server_container": "demo-server", "run_id": "demo-1", "port": 18610,
+                    "url": "http://127.0.0.1:18610/app/",
+                }))
+                (state / "seed-manifest.json").write_text(json.dumps({"task_id": task_id}))
+                if has_credentials:
+                    (state / "credentials").mkdir()
+                    (state / "credentials" / "qa_designer.json").write_text(json.dumps({
+                        "username": "qa_designer", "password": "test-only",
+                    }))
+                for name, body in (("docker", docker_body), ("node", node_body)):
+                    executable = state / name
+                    executable.write_text(f"#!/bin/sh\n{body}\n")
+                    executable.chmod(0o700)
+
+                out = state / "inspect.json"
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT_PATH), "inspect", "--state-dir", str(state), "--output", str(out)],
+                    env={
+                        **os.environ,
+                        "PATH": f"{state}{os.pathsep}{os.defpath}",
+                        "STUDIO_EPHEMERAL_NODE": str(state / "node"),
+                        "STUDIO_EPHEMERAL_BROWSER": str(state / "node"),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(error, json.loads(result.stderr)["error"])
+                self.assertNotIn("test-only", result.stderr)
+                self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

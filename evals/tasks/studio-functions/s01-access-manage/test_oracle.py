@@ -75,9 +75,14 @@ def _tool(action: str, inp: dict, out: dict) -> dict:
 
 
 def _good_events() -> list[dict]:
+    module = {"module_id": "Unit1", "guid": "11111111-1111-1111-1111-111111111111", "label": "Выручка"}
     return [
-        _tool("module_rename", {"new_label": "Выручка"}, {"label": "Выручка"}),
-        _tool("module_set_visibility", {"visibility": "internal"}, {"visibility": "internal"}),
+        _tool("module_rename",
+              {"document_id": "doc-1", "module_label": "Scenario", "new_label": "Выручка"},
+              {"document_id": "doc-1", "module": {**module, "visibility": "public"}}),
+        _tool("module_set_visibility",
+              {"document_id": "doc-1", "module_id": module["guid"], "visibility": "internal"},
+              {"document_id": "doc-1", "module": {**module, "visibility": "internal"}}),
         _tool("reference_add", {"package_path": "/qa_designer/packages/shared_lib.lgp"}, {"reference": {"name": "shared_lib", "hint_path": "/qa_designer/packages/shared_lib.lgp"}}),
         _tool("package_properties_read", {}, {"version": "7.4.2", "locale": "ru_RU"}),
     ]
@@ -88,6 +93,23 @@ class TestS01Oracle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             res = oracle.evaluate(**_write_case(Path(tmp), _good_events()), exit_code=0)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_visibility_on_a_different_module_or_document(self) -> None:
+        for document_id, module_id, guid in (
+            ("doc-1", "Unit2", "22222222-2222-2222-2222-222222222222"),
+            ("doc-2", "Unit1", "11111111-1111-1111-1111-111111111111"),
+            ("doc-1", "Unit1", "22222222-2222-2222-2222-222222222222"),
+        ):
+            with self.subTest(document_id=document_id, module_id=module_id, guid=guid), tempfile.TemporaryDirectory() as tmp:
+                evs = _good_events()
+                evs[1] = _tool("module_set_visibility",
+                               {"document_id": document_id, "module_id": guid, "visibility": "internal"},
+                               {"document_id": document_id, "module": {
+                                   "module_id": module_id, "guid": guid, "label": "Выручка", "visibility": "internal",
+                               }})
+                res = oracle.evaluate(**_write_case(Path(tmp), evs), exit_code=0)
+                self.assertEqual(res["verdict"], "FAIL")
+                self.assertTrue(any(failure.startswith("module_set_visibility:") for failure in res["failures"]))
 
     def test_pass_readonly_properties_applied_false(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

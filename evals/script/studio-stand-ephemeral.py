@@ -997,14 +997,14 @@ def cmd_up(
 def _collect_storage_hashes(runner: SystemRunner, server_name: str) -> dict[str, dict]:
     out = runner.run(
         [
-            "docker", "exec", server_name, "sh", "-c",
-            "find /workdir/UserStorage -type f 2>/dev/null | sort | while IFS= read -r f; do "
-            'h=$(sha256sum "$f" | cut -d" " -f1); s=$(stat -c%s "$f"); printf "%s\\t%s\\t%s\\n" "$f" "$h" "$s"; done',
+            "docker", "exec", server_name, "find", "/workdir/UserStorage", "-type", "f", "-exec", "sh", "-c",
+            'for f do h=$(sha256sum < "$f") || exit 1; s=$(stat -c%s "$f") || exit 1; '
+            'printf "%s\\t%s\\t%s\\n" "$f" "${h%% *}" "$s"; done',
+            "sh", "{}", "+",
         ],
-        check=False,
     )
     files: dict[str, dict] = {}
-    for line in out.splitlines():
+    for line in sorted(out.splitlines()):
         parts = line.split("\t")
         if len(parts) == 3 and re.fullmatch(r"[0-9a-f]{64}", parts[1]) and parts[2].isdigit():
             files[parts[0]] = {"sha256": parts[1], "size_bytes": int(parts[2])}
@@ -1170,15 +1170,25 @@ def cmd_inspect(
     scheduler: dict = {"available": False, "jobs": [], "sessions": []}
     if include_scheduler and (force_scheduler or seed_task_id == "s09-scheduler"):
         cred_path = state_dir / "credentials" / "qa_designer.json"
-        if cred_path.is_file():
-            creds = json.loads(cred_path.read_text(encoding="utf-8"))
-            try:
-                scheduler = _run_node_helper(runner, INSPECT_SCHEDULER_JS, {
-                    "url": meta["url"],
-                    "credentials": {"username": creds["username"], "password": creds["password"]},
-                })
-            except StandError as exc:
-                scheduler = {"available": False, "error": str(exc)[:240], "jobs": [], "sessions": []}
+        if not cred_path.is_file():
+            raise StandError("scheduler inspection credentials missing")
+        creds = json.loads(cred_path.read_text(encoding="utf-8"))
+        password = creds["password"]
+        try:
+            scheduler = _run_node_helper(runner, INSPECT_SCHEDULER_JS, {
+                "url": meta["url"],
+                "credentials": {"username": creds["username"], "password": password},
+            })
+        except StandError as exc:
+            detail = str(exc).replace(password, "[REDACTED]") if password else str(exc)
+            raise StandError(f"scheduler inspection failed: {detail}") from exc
+        if (
+            not isinstance(scheduler, dict)
+            or scheduler.get("available") is not True
+            or not isinstance(scheduler.get("jobs"), list)
+            or not isinstance(scheduler.get("sessions"), list)
+        ):
+            raise StandError("scheduler inspection did not produce an available scheduler snapshot")
 
     snapshot = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),

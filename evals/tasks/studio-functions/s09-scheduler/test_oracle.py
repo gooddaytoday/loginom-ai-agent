@@ -84,6 +84,22 @@ class TestS09Oracle(unittest.TestCase):
             res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=_good_jobs()), exit_code=0)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
 
+    def test_fail_when_only_active_sessions_are_read(self) -> None:
+        for command in ("list_active", "sort_active"):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                evs = _good_events()
+                evs[1]["part"]["state"]["input"]["command"] = command
+                res = oracle.evaluate(**_setup(Path(tmp), evs, jobs=_good_jobs()), exit_code=0)
+                self.assertEqual(res["verdict"], "FAIL")
+                self.assertTrue(any(failure.startswith("sessions_history_read:") for failure in res["failures"]))
+
+    def test_pass_when_history_is_read_by_sorting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            evs = _good_events()
+            evs[1]["part"]["state"]["input"]["command"] = "sort_log"
+            res = oracle.evaluate(**_setup(Path(tmp), evs, jobs=_good_jobs()), exit_code=0)
+            self.assertEqual(res["verdict"], "PASS", res["failures"])
+
     def test_pass_when_all_calendar_days_are_selected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             jobs = _good_jobs()
