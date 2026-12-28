@@ -2180,33 +2180,37 @@ test('E8012 rejects stale DisplayValue, missing DisplayValue, and foreign owner 
   }
 });
 
-test('PAL-04 restores the same palette width after toggling the active panel', async () => {
-  const {run, base, form, addElement, control, handlers, components, page, globals} = fixture({readOnly:true});
-  page.evaluate = async expression => structuredClone(await runInNewContext(expression, globals));
-  const toggle = control('btnShowVendors', {pressed:true});
-  const panel = addElement(form, 'div', {tid:base + ';pnlVendorsAccordeon', ext:{}});
+test('PAL-04 hides and restores the active palette width and filter using its toolbar button', async () => {
+  const {run, clicks, toggle, panel, sections, handlers} = palettePanelFixture({pressed:false, readOnly:true});
   panel.rect.width = 318;
+  sections.standard.field.setValue('Дата и время');
   handlers.set(toggle, () => {
-    const button = components.get(toggle.id);
-    button.pressed = !button.pressed;
-    panel.style.display = button.pressed ? '' : 'none';
+    const hide = panel.style.visibility !== 'hidden';
+    panel.style.visibility = hide ? 'hidden' : 'visible';
+    panel.rect.width = hide ? 1 : 318;
   });
 
   const hidden = await run('palette_panel', {action:'hide'});
   assert.equal(hidden.status, 'SUCCEEDED', JSON.stringify(hidden));
   assert.equal(hidden.output.visible, false);
+  assert.equal(hidden.output.width, 0);
+  assert.equal(hidden.output.section, null);
 
   const shown = await run('palette_panel', {action:'show'});
   assert.equal(shown.status, 'SUCCEEDED', JSON.stringify(shown));
+  assert.equal(shown.output.visible, true);
   assert.equal(shown.output.width, 318);
+  assert.equal(shown.output.section, 'standard');
+  assert.equal(shown.output.query, 'Дата и время');
   assert.equal(shown.output.package_saved, false);
+  assert.deepEqual(clicks, Array(2).fill(toggle.getAttribute('data-tid')));
 });
 
-function palettePanelFixture() {
-  const studio = fixture();
+function palettePanelFixture({pressed = true, readOnly} = {}) {
+  const studio = fixture({readOnly});
   const {base, form, addElement, control, handlers, components} = studio;
   studio.page.evaluate = async expression => structuredClone(await runInNewContext(expression, studio.globals));
-  control('btnShowVendors', {pressed:true});
+  const toggle = control('btnShowVendors', {pressed});
   const panel = addElement(form, 'div', {tid:base + ';pnlVendorsAccordeon', ext:{}});
   const sections = Object.fromEntries([
     ['standard', 'pnlVendors', 'txtVendorFilterField'],
@@ -2218,33 +2222,77 @@ function palettePanelFixture() {
     const cmp = components.get(section.id);
     const header = addElement(section, 'div', {tid:base + ';' + treeName + 'Container;p.h'});
     header.rect = {x:30, y:160 + index * 36, width:140, height:28};
+    const body = addElement(section, 'div');
+    body.rect.height = collapsed ? 0 : 120;
+    body.style.visibility = collapsed ? 'hidden' : 'visible';
+    cmp.body = {dom:body};
     const root = {childNodes:[]};
     const store = {getRoot:() => root, isLoading:() => false};
-    const tree = addElement(section, 'div', {tid:base + ';' + treeName, ext:{getStore:() => store}});
-    tree.style.display = collapsed ? 'none' : '';
+    const tree = addElement(body, 'div', {tid:base + ';' + treeName, ext:{getStore:() => store}});
+    tree.style.visibility = collapsed ? 'hidden' : 'visible';
     const field = {value:'', getValue() { return this.value; }, setValue(value) { this.value = value; }};
     const wrapper = addElement(tree, 'div', {tid:base + ';' + fieldName, ext:field});
     const input = addElement(wrapper, 'input');
-    return [name, {cmp, header, tree, root, store, field:components.get(wrapper.id), wrapper, input}];
+    return [name, {cmp, header, body, tree, root, store, field:components.get(wrapper.id), wrapper, input}];
   }));
   for (const [name, section] of Object.entries(sections)) {
     handlers.set(section.header, () => {
       for (const [otherName, other] of Object.entries(sections)) {
-        other.cmp.collapsed = name !== otherName;
-        other.tree.style.display = other.cmp.collapsed ? 'none' : '';
+        other.cmp.collapsed = name === otherName ? false : 'top';
+        other.body.rect.height = other.cmp.collapsed ? 0 : 120;
+        other.body.style.visibility = other.cmp.collapsed ? 'hidden' : 'visible';
+        other.tree.style.visibility = other.cmp.collapsed ? 'hidden' : 'visible';
       }
     });
   }
-  return {...studio, sections};
+  return {...studio, sections, panel, toggle};
 }
 
-test('PAL-10 opens the addressed palette section and checks which tree is visible', async () => {
-  const {run, clicks, sections} = palettePanelFixture();
-  const result = await run('palette_panel', {action:'select_section', section:'connections'});
+test('PAL-01 confirms the open standard section without clicking when the palette button is unpressed', async () => {
+  const {run, clicks} = palettePanelFixture({pressed:false});
+  const result = await run('palette_panel', {action:'select_section', section:'standard'});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
-  assert.equal(result.output.section, 'connections');
-  assert.equal(sections.standard.cmp.collapsed, true);
-  assert.deepEqual(clicks, [sections.connections.header.getAttribute('data-tid')]);
+  assert.equal(result.output.visible, true);
+  assert.equal(result.output.section, 'standard');
+  assert.deepEqual(clicks, []);
+});
+
+test('PAL-10 opens the addressed palette section and checks which tree is visible', async () => {
+  const {run, clicks, sections, panel} = palettePanelFixture({pressed:false});
+  const sequence = ['derived', 'connections', 'standard'];
+  for (const section of sequence) {
+    const result = await run('palette_panel', {action:'select_section', section}, 'palette-' + section);
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.output.section, section);
+    assert.equal(result.output.width, panel.rect.width);
+    assert.deepEqual(Object.keys(sections).filter(name => sections[name].cmp.collapsed === false), [section]);
+  }
+  assert.deepEqual(clicks, sequence.map(section => sections[section].header.getAttribute('data-tid')));
+});
+
+test('PAL-06/10 refuses to act while two palette bodies are visible', async () => {
+  const {run, clicks, sections, page, expireBrowserDeadline} = palettePanelFixture({pressed:false});
+  sections.derived.body.rect.height = 100;
+  sections.derived.body.style.visibility = 'visible';
+  page.waitForTimeout = expireBrowserDeadline;
+
+  const result = await run('palette_panel', {action:'select_section', section:'connections'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(clicks, []);
+});
+
+test('PAL-04 refuses to toggle when the palette is outside the active form', async () => {
+  const {run, clicks, document, panel, page, expireBrowserDeadline} = palettePanelFixture({pressed:false});
+  document.body.appendChild(panel);
+  page.waitForTimeout = expireBrowserDeadline;
+
+  const result = await run('palette_panel', {action:'show'});
+  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+  assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(clicks, []);
 });
 
 test('PAL-09/PAL-95 reads the settled filter for the addressed tree in table view', async () => {
@@ -2298,7 +2346,7 @@ test('PAL-88 expands the requested package branch by matching its tree record', 
 });
 
 test('PAL-80 toggles frequent items using the active standard settings menu', async () => {
-  const {run, base, form, document, sections, addElement, handlers, components} = palettePanelFixture();
+  const {run, base, form, document, sections, panel, addElement, handlers, components} = palettePanelFixture();
   const standard = sections.standard;
   const quick = {data:{text:'Быстрый доступ', leaf:false, expanded:true}, childNodes:[
     {data:{text:'Сортировка', leaf:true, guid:'frequent-1'}, childNodes:[]},
@@ -2313,7 +2361,7 @@ test('PAL-80 toggles frequent items using the active standard settings menu', as
   const option = addElement(menu, 'div', {tid:base + ';mniFrequentlyUsedVisibility', ext:{checked:true}});
   components.get(settings.id).menu = components.get(menu.id);
   settings.rect = {x:146, y:30, width:24, height:20};
-  for (const element of [form, standard.tree.parentElement.parentElement, standard.tree.parentElement, standard.tree])
+  for (const element of [form, panel, standard.body.parentElement, standard.body, standard.tree])
     element.rect = {x:20, y:20, width:220, height:155};
   menu.rect = option.rect = {x:150, y:60, width:120, height:24};
   handlers.set(settings, () => { menu.style.display = ''; });
