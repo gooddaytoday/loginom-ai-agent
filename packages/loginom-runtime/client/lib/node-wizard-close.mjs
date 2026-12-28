@@ -106,6 +106,14 @@ const ownedExpressionCancel=(s,binding)=>{
  return controls.length===1?controls[0]:null;
 };
 
+// The preview of the Calculator's formulas stays over the wizard when the step stops between opening and closing it.
+const ownedPreviewClose=(s,binding)=>{
+ const preview=s.wizard?.calculator_preview;
+ if(!wizardCloseDialogOwner(s,binding)||preview?.status!=='observed'||s.ui.dialogs[0].ref!==preview.root_ref)return null;
+ const controls=s.ui.elements.filter(e=>e.tid===preview.root_tid+';p.h;close'&&e.signature?.dialog_ref===preview.root_ref&&e.allowed_actions?.includes('click'));
+ return controls.length===1?controls[0]:null;
+};
+
 export async function closePreparedWizard(channel,{initialObservation}={}) {
  let s=initialObservation??await channel.observe({condition:'prepared wizard can be cancelled',
   ready:s=>closeControl(s)||ownedListOptions(s).length>0});
@@ -131,6 +139,12 @@ export async function closePreparedWizard(channel,{initialObservation}={}) {
    ready:s=>!!ownedColumnCancel(s,binding),identity:()=>binding,
    resolve:s=>({verb:'cancel_output_column',ref:ownedColumnCancel(s,binding).ref})});
   s=await channel.observe({condition:'owned column editor cancelled',
+   ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&closeControl(s)});
+ }
+ if(ownedPreviewClose(s,binding)) {
+  await channel.perform({condition:'close the owned formula preview before Close',initialObservation:s,
+   ready:s=>!!ownedPreviewClose(s,binding),identity:()=>binding,resolve:s=>({verb:'click',ref:ownedPreviewClose(s,binding).ref})});
+  s=await channel.observe({condition:'owned formula preview closed',
    ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&closeControl(s)});
  }
  if(ownedExpressionCancel(s,binding)) {

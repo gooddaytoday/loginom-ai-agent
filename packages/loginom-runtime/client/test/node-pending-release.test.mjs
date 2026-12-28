@@ -1232,11 +1232,13 @@ test('Calculator configure scan refusal retains recovery when its Close control 
   operation:{deadline:Date.now()+10000,nodeApply:{pending:{phase:'configure'},node,request:{target:{type:'transform.calculator'}}},
    nodeTargetAdapter:{observe:async()=>graphOf()}},channel})});
  f.handler.modes=['expression'];
+ f.drivers.mapPorts=async()=>({verified:true,cleanup_complete:true,effect_possible:false,definition:{total_columns:272}});
  f.handler.configure=async()=>{throw Error('Workspace scan budget exceeded; UI_SCAN_LIMIT');};
  f.runtime.startNodeApply({...request(),target:{...request().target,type:'transform.calculator'},mode:'expression',
   read:{ports:[0],sample_rows:1,require_exact_numbers:true}});
  const stopped=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  assert.equal(stopped.outcome.output.pending_phase,'configure');
+ assert.match(stopped.outcome.error.message,/receives 272 fields.*transform\.reform_columns/);
  assert.deepEqual(stopped.outcome.output.output,{status:'not_refreshed',evidence_ref:null,ports:[]});
  const refused=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'missing-close'});
  assert.equal(refused.error.code,'NODE_RELEASE_REFUSED');

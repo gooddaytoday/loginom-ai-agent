@@ -789,6 +789,10 @@ export async function applyNode({request, operation, handlers, drivers, record, 
     return result;
   } catch(error) {
     const boundary=state.phases.at(-1);
+    if(/UI_SCAN_LIMIT|scan budget exceeded/.test(error.message)){
+      const fields=state.phases.find(p=>p.phase==='input_mapping')?.value?.definition?.total_columns;
+      error.message+=`. A page of this node is too large to read${fields?`: the node receives ${fields} fields`:''}. Fields it does not need can be excluded before it with transform.reform_columns.`;
+    }
     const draftDeadline=Math.min(state.deadline,state.configure_deadline??state.deadline);
     if(request.target.type==='programming.javascript'&&request.mode==='script'
       &&!state.pending&&state.cleanup_complete&&!operation.transportUncertain

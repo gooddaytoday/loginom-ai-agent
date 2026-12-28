@@ -130,6 +130,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
   let evidenceSnapshot = null;
   let snapshotTableDialog = null;
   let snapshotWizardConfirmation = null;
+  // Regions of this node's page that a scan refused as too large.
+  const tooLarge = new Set();
   let launchConfirmed = false;
   let executionBaseline,launchEvidence,ownedErrorToast,reportedErrorToast;
   let launchConsoleControl;
@@ -808,7 +810,10 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         // dialog's complete selected-field/option proof for keyboard selection.
         const groupingConcatPortal=wizard?.stage==='grouping'&&expressionEditors.length===1
           &&['cbxConcatSeparator','cbxConcatWrapper','fc;cbxConcatSort'].some(k=>portals[0]?.tid===wizard.root_tid+';FactorEditDialog;cntCheckboxes;fs;'+k+';boundlist')?expressionEditors[0].ref:undefined;
-        const root = groupingConcatPortal ?? (readTrees&&wizard?.stage==='table_tree'?portals[0]?.ref:undefined) ?? treeEditor ?? treeQuestion ?? ownedErrorToast?.ref ?? normPortal ?? normEditor ?? trainingRoot ?? samplingFactorEditors[0]?.ref ?? crossTableEditors[0]?.ref ?? missingValuesDialogs[0]?.ref ?? rolePortal ?? produceMenus[0]?.ref ?? replacementTypeMenus[0]?.ref ?? calculatorModeMenus[0]?.ref ?? unionMenus[0]?.ref ?? joinMenus[0]?.ref ?? filterDialogs[0]?.ref ?? previewRoot ?? dialogRoot[0]?.ref ?? outputEditors[0]?.ref ?? navigationRoot ?? processRoot ?? outputRoot ?? (portals.length===1 ? portals[0].ref : expressionEditors[0]?.ref ?? (wizard?.status === 'observed' ? wizard.root_ref : graphRoot));
+        const region = groupingConcatPortal ?? (readTrees&&wizard?.stage==='table_tree'?portals[0]?.ref:undefined) ?? treeEditor ?? treeQuestion ?? ownedErrorToast?.ref ?? normPortal ?? normEditor ?? trainingRoot ?? samplingFactorEditors[0]?.ref ?? crossTableEditors[0]?.ref ?? missingValuesDialogs[0]?.ref ?? rolePortal ?? produceMenus[0]?.ref ?? replacementTypeMenus[0]?.ref ?? calculatorModeMenus[0]?.ref ?? unionMenus[0]?.ref ?? joinMenus[0]?.ref ?? filterDialogs[0]?.ref ?? previewRoot ?? dialogRoot[0]?.ref ?? outputEditors[0]?.ref ?? navigationRoot ?? processRoot ?? outputRoot ?? (portals.length===1 ? portals[0].ref : expressionEditors[0]?.ref ?? (wizard?.status === 'observed' ? wizard.root_ref : graphRoot));
+        // The fixed guards name the wizard, its owner and its buttons with any region, also with its Close button alone.
+        const closeButton=wizard?.status==='observed'?(roots.output.ui?.elements??[]).find(e=>e.tid===wizard.root_tid+';btnClose')?.ref:undefined;
+        const root=tooLarge.has(region)?closeButton??region:region;
         if (observationNow() >= deadline) break;
         // Polling repaints the native process console. Read its cache before
         // issuing final UI refs/epoch, so those refs do not age across the
@@ -841,6 +846,13 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           {timeout:readTimeout()});
         }
         if (result.status !== 'SUCCEEDED') {
+          if(releaseWizard&&closeButton&&root!==closeButton&&scanRefusal(result,'workspace.observe')) {
+            tooLarge.add(root);
+            resetPollSample();
+            await entry('node_observation_narrowed',{step,sample,internal_operation_id:id,condition,outcome:structuredClone(result)});
+            satisfied=false;confirmations=0;previousIdentity=undefined;
+            continue;
+          }
           // A wall-clock scan can expire under contention without producing
           // refs or effects. Rediscover within this same observation deadline;
           // work/element limits and uncertain gestures are never retried here.
@@ -1787,10 +1799,11 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
   return Object.freeze(channel);
 }
 
-function timeScanRefusal(receipt,actionKey) {
+const timeScanRefusal=(receipt,actionKey)=>scanRefusal(receipt,actionKey)&&receipt.trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='time');
+function scanRefusal(receipt,actionKey) {
   return receipt?.status==='NOT_APPLIED'&&receipt.action_key===actionKey&&receipt.phase==='observing'
     &&receipt.effect_possible===false&&receipt.cleanup_complete===true&&receipt.error?.code==='UI_SCAN_LIMIT'
     &&receipt.output?.observation_required===true&&receipt.output.scan?.complete===false&&receipt.output.scan.limit_exceeded===true
-    &&Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='time')
+    &&Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='ui_scan_limit')
     &&!receipt.trace.some(e=>['ui_preconditions_verified','ui_gesture_applied'].includes(e.event));
 }

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import { createNodeProcedure } from '../lib/node-procedure.mjs';
+import { closePreparedWizard } from '../lib/node-wizard-close.mjs';
 import { validateTextImportRequest } from '../lib/text-import-procedure.mjs';
 import { readImportDefinitionPages, readOutputDefinitionPages } from '../lib/import-definition-pages.mjs';
 
@@ -1408,6 +1409,40 @@ test('an incomplete observation preserves the original refusal in the journal',a
  const refused=f.records.filter(r=>r.phase==='node_observation_refused');
  assert.equal(refused.length,1);assert.equal(refused[0].outcome.error.code,'UI_ROOT_STALE');
  assert.ok(!f.events.includes('mutated'));
+});
+
+// Run 09a: a page too large to read stopped the step, and the release read the same page and asked the person to press
+// Cancel. Whose wizard it is and its buttons are read with any region, also with the Close button alone.
+for(const fault of [null,'ui-close'])test('a wizard too large to read is released by its own Close button: '+(fault??'none'),async()=>{
+ const ref={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]},node={document_id:'doc',workflow_id:'wf',node_id:'node'};
+ let open=true;const roots=[],actions=[],records=[];
+ const state=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:ref,dom_epoch:{document:'dom',revision:1},scan:{complete:true},
+  prepared_node_context:{...node,verified:true,surface:open?'wizard':'graph',locked:false,tid:open?'MF;TF-1;WizrdMCF':'MF;TF-1;Graph;Calc'},
+  wizard:open?{status:'observed',root_ref:'ui-wizard',root_tid:'MF;TF-1;WizrdMCF',stage:'calculator',owner_context:{status:'observed'}}:{status:'absent'},
+  ui:{elements:open?[{ref:'ui-close',tid:'MF;TF-1;WizrdMCF;btnClose',allowed_actions:['click']}]:[{ref:'ui-graph',tid:'MF;TF-1;ModelForm;cmpDiagram',allowed_actions:[]}],
+   dialogs:[],masks:[],truncated:{dialogs:false,masks:false}}});
+ const limit={status:'NOT_APPLIED',action_key:'workspace.observe',phase:'observing',effect_possible:false,cleanup_complete:true,
+  error:{code:'UI_SCAN_LIMIT'},output:{observation_required:true,scan:{complete:false,limit_exceeded:true}},trace:[{event:'ui_scan_limit',limit_kind:'elements',scan_stage:'collect'}]};
+ const channel=createNodeProcedure({operation:{id:'release',deadline:90000,action:{action_key:'node.apply',revision:'1'}},
+  preparedNodeContext:{document_id:'doc',workflow_ref:ref,node},targetOrigin:'http://example.test',targetBuild:'7.4.2',now:()=>1,monotonicNow:()=>1,
+  record:async e=>{records.push(e.phase);return structuredClone(e);},wrapMutation:(code,reference)=>({code,reference}),
+  execute:async code=>{
+   if(typeof code!=='string'){actions.push(code.reference.id);open=false;
+    return {status:'SUCCEEDED',action_key:'ui.act',operation_id:code.reference.id,cleanup_complete:true,effect_possible:true,output:state()};}
+   if(code.includes('"discover_roots":true')){
+    // Discovery names regions, without actions; the Close button is one of them.
+    const output=state();for(const e of output.ui.elements)e.allowed_actions=[];
+    return {status:'SUCCEEDED',output};}
+   const root=/"root_ref":"([^"]+)"/.exec(code)?.[1];roots.push(root);
+   return root==='ui-wizard'||root===fault?structuredClone(limit):{status:'SUCCEEDED',output:state()};
+  }});
+ const release=()=>channel.observe({condition:'stopped node release surface',releaseWizard:true,ready:s=>['absent','observed'].includes(s.wizard?.status)});
+ if(fault){await assert.rejects(release(),/UI_SCAN_LIMIT/);assert.deepEqual(roots,['ui-wizard','ui-close']);return;}
+ const closed=await closePreparedWizard(channel,{initialObservation:await release()});
+ assert.equal(closed.draft_discarded,true);
+ assert.equal(actions.length,1);
+ assert.equal(roots.filter(root=>root==='ui-wizard').length,1);
+ assert.ok(records.includes('node_observation_narrowed'));
 });
 
 test('D74 receipt guards every unmasked read and the first transport deadline',async()=>{

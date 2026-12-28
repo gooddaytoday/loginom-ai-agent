@@ -363,6 +363,47 @@ test('a graph-only observation omits table cells and keeps the graph',async()=>{
   }
 });
 
+test('a wizard too large to read is closed by its own button, read as a region of its own',async()=>{
+  const page = new Page(),c=wizardStepFixture(page);
+  page.add('button',c.base+';btnClose','',{x:500,y:80,width:26,height:26},c.form);
+  for(let i=0;i<300;i++)page.add('table', null, 'Field'+i, undefined, c.form);
+  for(let i=0;i<6000;i++)page.add('span', null, '', undefined, c.form);
+  const execute=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+   {expected_build:build,expected_origin:origin,prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1'}},...options},
+   async()=>({verified:true,document_id:'doc',workflow_id:'wf',node_id:'node',surface:'wizard',tid:c.base}));
+  const regions=(await execute({mode:'observe',discover_roots:true})).output,ref=tid=>regions.ui.elements.find(e=>e.tid===tid)?.ref;
+  assert.equal((await execute({mode:'observe',root_ref:regions.wizard.root_ref})).error.code,'UI_SCAN_LIMIT');
+  const {output}=await execute({mode:'observe',root_ref:ref(c.base+';btnClose')});
+  assert.equal(output.wizard.status,'observed');assert.equal(output.wizard.root_ref,regions.wizard.root_ref);
+  const close=output.ui.elements.find(e=>e.tid===c.base+';btnClose');
+  assert.ok(close.allowed_actions.includes('click'));
+  const closed=await execute({mode:'act',snapshot:output,action:{verb:'click',ref:close.ref}});
+  assert.equal(closed.status,'SUCCEEDED',JSON.stringify(closed.error));assert.deepEqual(page.events,['click']);
+});
+
+test('the regions name an open window before the rows of long lists',async()=>{
+  // Every row of a Loginom list is a table of its own, and a window stands after them in the page. Live, 272 fields: the
+  // editor of a new calculator expression was cut off, and the step had no control to fill.
+  const page = new Page(),wizard=page.add('div','MF;TF-1;WizrdMCF');
+  for(let i=0;i<300;i++)page.add('table', null, 'Field'+i, undefined, wizard);
+  const editor=page.add('div','MF;TF-1;WizrdMCF;ExprDataEditForm');editor.attrs.class='x-window';
+  const {ui} = (await page.execute({ mode: 'observe', discover_roots: true })).output;
+  assert.equal(ui.elements.length, 240);
+  assert.deepEqual(ui.elements.slice(0,2).map(e=>e.tid), ['MF;TF-1;WizrdMCF','MF;TF-1;WizrdMCF;ExprDataEditForm']);
+});
+
+test('a graph-only observation does not walk the data of a hidden wide preview',async()=>{
+  const page = new Page(),base='MF;TF-1;ModelForm;PreviewWindow;PreviewForm;DataSetForm';
+  page.add('div', 'MF;TF-1;Graph;Источник', '', { x: 200, y: 100, width: 100, height: 50 });
+  page.add('span', 'MF;TF-1;Graph;Источник;Label;Label', 'Источник', { x: 200, y: 100, width: 80, height: 20 });
+  const preview=page.add('div', base);preview.style.display='none';
+  for(const part of ['grdDataTable','normalHeaderCt']){const grid=page.add('div', base+';'+part, '', undefined, preview);for(let i=0;i<8000;i++)page.add('span', null, '', undefined, grid);}
+  const outcome = await page.execute({ mode: 'observe', omit_table_cells:true });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome.error));
+  assert.equal(outcome.output.nodes[0].node_ref.node_label, 'Источник');
+  assert.ok(outcome.output.scan.visited_elements<100);
+});
+
 test('storage table observation inventories headers once while preserving per-table redaction',async()=>{
   const clock=fixtureClock(),page=new Page({clock:clock.Date});
   const root=page.add('button','MF;TF-1;FileStorageForm;pnlFileStorage;tbl','Files');
@@ -2287,6 +2328,19 @@ test('Python Next reports only a stable error from the owned wizard: '+mode,asyn
  else assert.equal(result.error.code,'WIZARD_STEP_NOT_CONFIRMED');
 });
 
+test('the calculator page does not walk its list of incoming fields',async()=>{
+ // Live, 272 fields: every one is drawn, 7 elements each, and the names are read from the list's own store.
+ const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
+ const list=page.add('div',c.base+';CalcDataWizard;grdFields;tbl','',undefined,c.form);
+ for(let i=0;i<6500;i++)page.add('span',null,'',undefined,list);
+ const {output,error}=await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+  {expected_build:build,expected_origin:origin,mode:'observe',prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1'}}},
+  async()=>({verified:true,document_id:'doc',workflow_id:'wf',node_id:'node',surface:'wizard',tid:c.base}));
+ assert.equal(error,null);assert.equal(output.wizard.stage,'calculator');
+ assert.ok(output.ui.elements.some(e=>e.tid===c.base+';CalcDataWizard;btnAddExpr'));
+ assert.ok(output.scan.visited_elements<100);
+});
+
 test('calculator Preview rejects a native formula error before Next or Done',async()=>{
  const page=new Page(),c=wizardStepFixture(page);
  c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
@@ -2310,7 +2364,8 @@ test('calculator Preview accepts only its native modal and closes with an observ
  // long_owned_loading: Loginom computes a heavy preview under its busy mask on the wizard longer than 60 reads.
  // regex_warnings (sp1 №8): an uncompilable regex pattern warns on every preview row, far beyond 4096 characters;
  // many_warnings: long data warnings on 300 rows are not formula errors.
- for(const fault of ['none','heavy','owned_loading','long_owned_loading','foreign_loading','console_error','regex_warnings','many_warnings','foreign_form','foreign_owner','loading','incomplete']) {
+ // wide: run 09a, a formula over 24 fields. The preview draws each of them in every row, beyond the scan budget.
+ for(const fault of ['none','wide','heavy','owned_loading','long_owned_loading','foreign_loading','console_error','regex_warnings','many_warnings','foreign_form','foreign_owner','loading','incomplete']) {
   const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard';c.marker.id='calc-page';
   page.add('button',c.base+';CalcDataWizard;btnAddExpr','',undefined,c.marker);
   page.add('button',c.base+';CalcDataWizard;btnPreview','Предпросмотр',{x:20,y:20,width:90,height:24},c.marker);
@@ -2335,6 +2390,12 @@ test('calculator Preview accepts only its native modal and closes with an observ
   const showPreview=()=>{
    popup=page.add('div',c.base+';CalcPreviewForm','',{x:100,y:100,width:600,height:400});popup.id='preview';popup.attrs.class='x-window';
    page.add('div',c.base+';CalcPreviewForm;p.h;close','',{x:650,y:110,width:30,height:30},popup).attrs.class='x-tool';
+   if(fault==='wide'){
+    for(const name of ['grdPreview','grdVars','CodeConsole']){
+     const grid=page.add('div',c.base+';CalcPreviewForm;'+name,'',{x:110,y:140,width:580,height:150},popup);
+     for(let i=0;i<25*270;i++)page.add('td',null,'7',undefined,grid);
+    }
+   }
    const warn=Text=>({isModel:true,data:{Text,MessageType:1}});
    const records=fault==='console_error'?[{isModel:true,data:{Text:'Revenue: неверный аргумент',MessageType:2}}]
     :fault==='regex_warnings'?Array.from({length:120},(_,i)=>warn(`Ошибка вычисления выражения "Флаг ${i%3}", строка ${Math.floor(i/3)} входного набора (Regular expression compile error at offset 3: unrecognized character after (? or (?- ${'x'.repeat(300)})`))
@@ -2362,9 +2423,10 @@ test('calculator Preview accepts only its native modal and closes with an observ
   const result=await execute({mode:'act',snapshot,action:{verb:'click',ref:button.ref},
    // The node procedure passes the operation deadline to a click in an observed wizard.
    ...(fault==='long_owned_loading'&&{deadline:page.context.Date.now()+600000,settlement_timeout_ms:600000})});
-  const settles=['none','heavy','owned_loading','long_owned_loading','many_warnings'].includes(fault);
+  const settles=['none','wide','heavy','owned_loading','long_owned_loading','many_warnings'].includes(fault);
   assert.equal(result.status,settles?'SUCCEEDED':'AMBIGUOUS',fault+JSON.stringify(result.error));
   assert.equal(page.events.filter(e=>e==='click').length,1);
+  if(fault==='wide')assert.ok(result.output.scan.omitted_regions.includes('preview_data_cells')&&result.output.scan.visited_elements<200);
   if(fault==='console_error') {
    assert.equal(result.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED');
    assert.equal(result.output.wizard.calculator_validation.source,'loginom_calculator_preview_console');
@@ -9828,11 +9890,12 @@ test('bound output scans omit inactive Table interiors while keeping live contro
 });
 
 
-test('bound preview schema controls do not enumerate data rows but retain blockers',async()=>{
+// Live, 272 columns: Loginom draws every column of a preview, 28 elements for a header alone, and keeps the window in the page.
+for(const part of ['grdDataTable','normalHeaderCt'])test('bound preview schema controls do not enumerate '+part+' but retain blockers',async()=>{
  const page=new Page(),base='MF;TF-1;ModelForm;PreviewWindow';
  const root=page.add('div',base),data=page.add('div',base+';PreviewForm;DataSetForm','',undefined,root);
  page.add('button',base+';p.h;close','Close',undefined,root);
- const grid=page.add('div',data.attrs['data-tid']+';grdDataTable','',undefined,data);
+ const grid=page.add('div',data.attrs['data-tid']+';'+part,'',undefined,data);
  const rows=page.add('div',grid.attrs['data-tid']+';grd-1;tbl','',undefined,grid);
  for(let i=0;i<6200;i++)page.add('span',null,'portfolio data',undefined,rows);
  const mask=page.add('div',null,'Loading',undefined,rows);mask.attrs.class='x-mask-msg';

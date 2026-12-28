@@ -8,25 +8,28 @@ import {node,workflow,request,fixture} from './support/node-pending-release-fixt
 
 // Hunt run 04a, 2026-12-27: the name field of a new expression lost the focus while it was typed. The small expression
 // editor stayed open over the Calculator and hid its Close, so every release was refused.
-function expressionEditorFixture(fault){
- let mode='editor',lastAction;const gestures=[],tid='W;ExprDataEditForm';
+function expressionEditorFixture(fault,window='editor'){
+ let mode=window,lastAction;const gestures=[],tid='W;ExprDataEditForm';
  const operation={id:'apply',action:{action_key:'node.apply',revision:'1'},deadline:10000,lastReceipt:{id:'apply:n104',action_key:'ui.act',operation_id:'apply:n104'},
   nodeApply:{node,pending:{phase:'configure'},request:{document_id:'doc',workflow_ref:workflow}},
   nodeTargetAdapter:{observe:async()=>({complete:true,document_id:'doc',workflow_ref:workflow,nodes:[{ref:node}],links:[],foreign_links:[]})}};
  const row={status:'observed',row_ref:'ui-row',name:'Expr6',label:'Выражение6',type_label:'Вещественный'};
  const state=()=>{
-  const graph=mode==='graph',editor=mode==='editor',confirmation=mode==='confirmation';
+  const graph=mode==='graph',editor=mode==='editor',preview=mode==='preview',confirmation=mode==='confirmation';
   const close=button=>({ref:'ui-'+button,tid:tid+';btn'+(button==='apply'?'Apply':'Cancel'),signature:{dialog_ref:'ui-editor'},allowed_actions:['click',button+'_expression_parameters'],
    ['expression_'+button]:{root_ref:'ui-editor',wizard_root_ref:fault==='foreign-wizard'?'ui-other':'ui-wizard'}});
   return {origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,dom_epoch:{document:'browser',revision:1},scan:{complete:true},
    prepared_node_context:{...node,...(fault==='foreign-node'?{node_id:'other'}:{}),verified:true,surface:graph?'graph':'wizard',locked:false},
    wizard:graph?{status:'absent'}:{status:'observed',root_ref:'ui-wizard',root_tid:'W',stage:'calculator',owner_context:{status:'observed',node:{tid:'owner'}},expression_selection:row,
-    ...(editor?{expression_parameters:{status:'observed',root_ref:'ui-editor',selected_expression:{ref:'ui-name',tid:'W;CalcDataWizard;colExpressionName_Expr6',label:'Expr6'},fields:{name:{value:'A'}}}}:{})},
+    ...(editor?{expression_parameters:{status:'observed',root_ref:'ui-editor',selected_expression:{ref:'ui-name',tid:'W;CalcDataWizard;colExpressionName_Expr6',label:'Expr6'},fields:{name:{value:'A'}}}}:{}),
+    calculator_preview:preview?{status:'observed',root_ref:fault==='foreign-preview'?'ui-other':'ui-preview',root_tid:'W;CalcPreviewForm',errors:[]}:{status:'absent'}},
    ui:{truncated:{elements:false,dialogs:false,masks:false},
     dialogs:editor?[{ref:'ui-editor',identity:{anchor_tid:tid,path:[]}},...(fault==='second-dialog'?[{ref:'ui-prompt',identity:{anchor_tid:null,path:[1,6]}}]:[])]
+     :preview?[{ref:'ui-preview',identity:{anchor_tid:'W;CalcPreviewForm',path:[]}}]
      :confirmation?[{ref:'ui-dialog',title:'Подтвердить',text:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'}]:[],
-    masks:editor||confirmation?[{kind:'modal_background',ref:'ui-wizard',target_tid:'W',dialog_ref:null}]:[],
+    masks:editor||preview||confirmation?[{kind:'modal_background',ref:'ui-wizard',target_tid:'W',dialog_ref:null}]:[],
     elements:editor?[{ref:'ui-editor',tid,allowed_actions:[]},close('apply'),...(fault==='no-cancel'?[]:[close('cancel')])]
+     :preview?[{ref:'ui-preview-close',tid:'W;CalcPreviewForm;p.h;close',signature:{dialog_ref:'ui-preview'},allowed_actions:['click']}]
      :confirmation?[['yes','Да'],['no','Нет']].map(([name,label])=>({ref:'ui-'+name,tid:'msgbox;tlb;'+name,label,signature:{dialog_ref:'ui-dialog'},allowed_actions:['click',...(name==='yes'?['confirm_wizard_close']:[])]}))
      :graph?[]:[{ref:'ui-close',tid:'W;btnClose',allowed_actions:['click']}]}};
  };
@@ -40,6 +43,7 @@ function expressionEditorFixture(fault){
    if(lastAction.verb==='cancel_expression_parameters'){assert.equal(lastAction.ref,'ui-cancel');assert.equal(mode,'editor');if(fault!=='stays-open')mode='wizard';
     if(['redrawn-row','stays-open'].includes(fault))return {status:'AMBIGUOUS',action_key:'ui.act',operation_id:code.ref.id,cleanup_complete:true,effect_possible:true,output:state(),
      error:{code:'EXPRESSION_CANCEL_NOT_CONFIRMED',message:'Expression row did not confirm name, label and type after closing parameters'}};}
+   else if(lastAction.ref==='ui-preview-close'){assert.equal(mode,'preview');mode='wizard';}
    else if(lastAction.ref==='ui-close'){assert.equal(mode,'wizard');mode='confirmation';}
    else{assert.equal(lastAction.verb,'confirm_wizard_close');assert.equal(mode,'confirmation');mode='graph';}
    return {status:'SUCCEEDED',action_key:'ui.act',operation_id:code.ref.id,cleanup_complete:true,effect_possible:true,output:state()};
@@ -59,6 +63,16 @@ test('release sends one Cancel to an expression editor that stays open',async()=
 });
 for(const fault of ['second-dialog','foreign-wizard','foreign-node','no-cancel'])test('release leaves an unproved expression editor: '+fault,async()=>{
  const f=expressionEditorFixture(fault);await assert.rejects(f.run());assert.deepEqual(f.gestures,[]);
+});
+
+// Run 09a: the step stopped right after it had opened the preview of its formulas. The window hides Close as the editor does.
+test('release closes the open formula preview of its own Calculator, then the wizard',async()=>{
+ const f=expressionEditorFixture(null,'preview'),proof=await f.run();
+ assert.equal(proof.cleanup.wizard_closed,true);assert.equal(proof.node_context.surface,'graph');
+ assert.deepEqual(f.gestures,[{verb:'click',ref:'ui-preview-close'},{verb:'click',ref:'ui-close'},{verb:'confirm_wizard_close',ref:'ui-yes'}]);
+});
+test('release leaves a preview window that is not of its own Calculator',async()=>{
+ const f=expressionEditorFixture('foreign-preview','preview');await assert.rejects(f.run());assert.deepEqual(f.gestures,[]);
 });
 
 // The step stopped at a refused gesture, and Loginom redrew the wizard afterwards: its snapshot no longer matches.

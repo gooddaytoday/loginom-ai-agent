@@ -348,7 +348,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if (dom.length >= maxElements) throw scanLimitError('elements','Selected region or global guards exceed the scan budget');
       seenElements.add(element);dom.push(element);
     };
-    const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
+    const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";WizrdMCF;btnClose"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
     // E2E utils/selectors.Format: whitespace -> underscore, comma removed.
     // This finds candidates, not filesystem identity or absence. CSS hex escapes
     // keep arbitrary filename characters data rather than selector syntax.
@@ -383,7 +383,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       const index=Number(match[1]),offset=columnPage?.offset??0;
       return index>=offset&&index<offset+(columnPage?.limit??8);
     };
-    const definitionFilter=definitionPrefix?{acceptNode:element=>{
+    // Rows and column headers of a preview are data, not controls: the schema and the messages are read from the client's own
+    // stores. A formula preview draws every field the formulas use in all its rows, and a header of a node preview is 28
+    // elements: formulas over 24 fields, or 210 columns, filled the budget of a step.
+    const previewData=/^MF;TF(?:-\d+)?;(?:ModelForm;PreviewWindow;PreviewForm;DataSetForm;(?:grdDataTable|normalHeaderCt)|WizrdMCF;CalcPreviewForm;(?:grdPreview|grdVars|CodeConsole))$/;
+    const definitionFilter=definitionPrefix||omitTableCells===true?{acceptNode:element=>{
       charge();const tid=element.getAttribute('data-tid')??'',base=definitionPrefix+';WizrdMCF;';
       // Reopened logistic wizards retain thousands of nodes in prior cards.
       // Keep the active page and fixed global guards within the same budget.
@@ -398,11 +402,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if(new RegExp('^'+definitionPrefix+';ViewsForm;BrowseView(?:-[0-9]+)?;grdData$').test(tid)) {
         omittedRegions.add('table_data_cells');return 2;
       }
-      if(tid===definitionPrefix+';ModelForm;PreviewWindow;PreviewForm;DataSetForm;grdDataTable') {
-        // Prepared node procedures read the preview schema through its owned
-        // native column store. Data rows are not controls or schema evidence;
-        // their size must not prevent closing this temporary preview.
+      if(previewData.test(tid)) {
         omittedRegions.add('preview_data_cells');return 2;
+      }
+      if(tid===base+'CalcDataWizard;grdFields;tbl') {
+        omittedRegions.add('calculator_field_rows');return 2; // Its native store gives the fields.
       }
       if(tid===base+'ImportTextFileParamsWizard;ColumnDefsTuning;grdData') {
         omittedRegions.add('import_data_preview');return 2; // FILTER_REJECT: subtree is not configuration.
@@ -2835,8 +2839,9 @@ function readRenderedInputMapping(observation) {
     if (discoverRoots) {
       const regions=regionElements.filter(element=>visible(element) && !sensitive(element) && scopeOf(element)!=='inactive_workflow')
         // Deliver the current wizard root before its tables, so a changing form
-        // can be read narrowly without paging through those tables first.
-        .sort((a,b)=>{const rank=e=>getTid(e)===workflow?.prefix+';WizrdMCF'?0:wizardCombos.has((getTid(e)??'').replace(/;boundlist$/,'')) && (getTid(e)??'').endsWith(';boundlist')?1:getTid(e)===workflow?.prefix+';FileStorageForm;pnlFileStorage;tbl'?2:(getTid(e)??'').endsWith(';MapTreeForm;tree')?3:4;return rank(a)-rank(b);});
+        // can be read narrowly without paging through those tables first. Its Close button
+        // and an open window follow: every row of a long list is a table and would push them past the end.
+        .sort((a,b)=>{const rank=e=>getTid(e)===workflow?.prefix+';WizrdMCF'?0:e.matches('[data-tid$=";WizrdMCF;btnClose"],[role="dialog"],.x-window,.bg-dialog')?1:wizardCombos.has((getTid(e)??'').replace(/;boundlist$/,'')) && (getTid(e)??'').endsWith(';boundlist')?1:getTid(e)===workflow?.prefix+';FileStorageForm;pnlFileStorage;tbl'?2:(getTid(e)??'').endsWith(';MapTreeForm;tree')?3:4;return rank(a)-rank(b);});
       const elements=regions.slice(0,240).map(element=>({ref:refOf(element),tid:getTid(element),identity:identityOf(element),
         kind:'region',label:textOf(element),scope:scopeOf(element),visible:true,enabled:enabled(element),allowed_actions:[],
         signature:{tag:element.tagName.toLowerCase()},bounding_box:boxOf(element)}));
