@@ -2445,19 +2445,19 @@ test('palette inspect resolves native connection GUIDs for same-name rows before
 
 test('PAL-149 distinguishes the package folder in an empty Connections tree from module and unknown menus', async t => {
   for (const [label,opensMenu,status] of [
-    ['Package1',false,'SUCCEEDED'],
+    ['Пустой пакет',false,'SUCCEEDED'],
     ['Текущий модуль',true,'SUCCEEDED'],
     ['Текущий модуль',false,'AMBIGUOUS'],
-    ['Other',false,'AMBIGUOUS'],
+    ['Пустой_пакет',false,'AMBIGUOUS'],
   ]) {
     await t.test(label + (opensMenu?' with menu':' without menu'),async()=>{
       const {run,base,pkg,document,sections,addElement,components,handlers,expireBrowserDeadline} = palettePanelFixture();
-      pkg.DisplayName = 'Package1';
+      pkg.DisplayName = 'Пустой пакет';
       await run('palette_panel',{action:'select_section',section:'connections'});
       const {root,tree} = sections.connections;
       const folder = text => ({data:{text,leaf:false},childNodes:[]});
       const group = folder(label);
-      root.childNodes = label==='Текущий модуль' ? [group,folder('Package1')] : [folder('Текущий модуль'),group];
+      root.childNodes = label==='Текущий модуль' ? [group,folder(pkg.DisplayName)] : [folder('Текущий модуль'),group];
       const row = addElement(tree,'tr');
       const drawing = addElement(row,'span',{
         tid:base+';pnlConnections;headercontainer;text_Root>'+label.replaceAll(' ','_')+';TreeText',
@@ -2483,7 +2483,12 @@ test('PAL-149 distinguishes the package folder in an empty Connections tree from
       if (status==='SUCCEEDED') {
         assert.deepEqual(result.output.commands.filter(command=>command.state==='available'),
           opensMenu?[{id:'mniGoToConnections',state:'available'}]:[]);
-        if (!opensMenu) assert.deepEqual(result.output.commands,[]);
+        if (!opensMenu) {
+          assert.deepEqual(result.output.commands,[]);
+          const next = await run('palette_panel',{action:'inspect'});
+          assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+          assert.equal(next.output.section,'connections');
+        }
       }
     });
   }

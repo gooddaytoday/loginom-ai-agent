@@ -1206,7 +1206,7 @@ async function manageInStudio(api) {
   }
   if (change.kind!=='list' && !item) refuse('DERIVED_VENDOR_READONLY');
   if (change.kind==='delete_vendor' && change.via==='palette') {
-    const title=String(await item.DisplayName??'');
+    const title=await item.DisplayName;
     await wait(()=>ready(),'DERIVED_PALETTE_ITEM_UNAVAILABLE');
     return await deleteVendor(async()=>{
       const {control,menu}=await paletteCommand('mniDeleteDerivedVendor');
@@ -1274,9 +1274,9 @@ async function manageInStudio(api) {
   };
   const old=byId(change.vendor_id);
   if (!old) refuse('DERIVED_VENDOR_READONLY');
-  select(old);
   if (change.kind==='delete_vendor') {
     return await deleteVendor(()=>{
+      select(old);
       const button=deleteButton();
       if (!button) refuse('DERIVED_CONTROL_UNAVAILABLE');
       if (unavailable(button)) refuse('DERIVED_VENDOR_PROTECTED');
@@ -1285,6 +1285,7 @@ async function manageInStudio(api) {
   }
 
   return await configure(()=>{
+    select(old);
     const setup=matching('btnSetup',root);
     if (unavailable(setup)) refuse('DERIVED_VENDOR_READONLY');
     click(setup);
@@ -1366,15 +1367,20 @@ async function manageInStudio(api) {
       entry.effect=false;
       refuse('DERIVED_VENDOR_PROTECTED');
     };
-    const message=box=>ui.text(matching('msgbox;cnt;cnt;cmp',box)??matching('msgbox;cnt;cnt',box));
-    const namedQuestion=text=>/удалить компонент/i.test(text) && Boolean(title) && text.includes(title);
+    const messageElement=box=>matching('msgbox;cnt;cnt;cmp',box)??matching('msgbox;cnt;cnt',box);
+    const message=box=>ui.text(messageElement(box));
+    const dialog=()=>matching('msgbox')??messageElement()?.closest('.x-message-box,.x-window,[role="dialog"]');
+    const questionTargetsVendor=text=>typeof title==='string'
+      && /(?:^| )Вы действительно хотите удалить компонент "(.*)"\?$/i.exec(text)?.[1]===title.replace(/\s+/g,' ');
+    const protectedNotice=box=>!inPalette && box && !matching('msgbox;tlb;yes',box)
+      && matching('msgbox;tlb;ok',box) && /^Компонент используется узлами\.$/i.test(message(box));
     await open();
     const prompt=await wait(()=>{
-      const text=matching('msgbox;cnt;cnt;cmp')??matching('msgbox;cnt;cnt');
-      const box=inPalette ? text?.closest('.x-message-box,.x-window,[role="dialog"]') : popup('msgbox');
-      const owned=box && (!inPalette || namedQuestion(ui.text(text))
-        && matching('msgbox;tlb;yes',box) && matching('msgbox;tlb;no',box));
-      if (owned && ready(box)) {
+      const box=dialog();
+      const yes=box && matching('msgbox;tlb;yes',box);
+      if (yes && (!questionTargetsVendor(message(box)) || !matching('msgbox;tlb;no',box)))
+        refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      if ((yes || protectedNotice(box)) && ready(box)) {
         entry.dialogs.add(box);
         return {box};
       }
@@ -1384,7 +1390,7 @@ async function manageInStudio(api) {
     const yes=confirm && matching('msgbox;tlb;yes',confirm);
     if (!yes || newError()) await decline(confirm);
     const confirmation_text=message(confirm);
-    if (!namedQuestion(confirmation_text)) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
+    if (!questionTargetsVendor(confirmation_text)) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
     if (!change.confirm_delete) {
       await close(confirm,matching('msgbox;tlb;no',confirm));
       await wait(()=>verifyPresence(true),'DERIVED_VENDOR_DELETE_UNVERIFIED');
@@ -1398,9 +1404,12 @@ async function manageInStudio(api) {
     if (message(confirm)!==confirmation_text) refuse('DERIVED_VENDOR_DIALOG_UNVERIFIED');
     click(yes,{modal:confirm,effect:true});
     const result=await wait(async()=>{
-      const box=inPalette ? null : popup('msgbox');
-      if (box && !matching('msgbox;tlb;yes',box) && ready(box)) return {refused:true,box};
-      if (newError()) return {refused:true,box};
+      const box=inPalette ? null : dialog();
+      if (protectedNotice(box) && ready(box)) {
+        entry.dialogs.add(box);
+        return {refused:true,box};
+      }
+      if (newError()) return {refused:true};
       if (!ui.visible(confirm) && await verifyPresence(false)) return {refused:false};
       return null;
     },'DERIVED_VENDOR_DELETE_UNVERIFIED');
@@ -1410,10 +1419,11 @@ async function manageInStudio(api) {
 
   async function configure(open,readVendor,reopen) {
     const visibilityField=['rdoPrivate','rdoPrivateEx','rdoInternal','rdoPublic'][levels.indexOf(change.visibility)];
-    const openVerified=async openEditor=>{
+    const openVerified=async (openEditor,owner)=>{
       await openEditor();
+      const tid=prefix+';'+owner+';ConfigureDerivedVendorForm';
       return await wait(()=>{
-        const editor=matching(prefix+';ModelForm;ConfigureDerivedVendorForm');
+        const editor=ui.one(ui.exact(tid),tid);
         const form=ui.native(editor);
         const field=name=>form?.down('#'+name);
         if (form?.itemId!=='frmConfigureDerivedVendorForm'
@@ -1426,7 +1436,7 @@ async function manageInStudio(api) {
     };
     const formValues=field=>['fldDisplayName','txtDescription','chbAllowExecNode','chbAllowDerivedNode']
       .map(name=>field(name).getValue());
-    const {editor,field}=await openVerified(open);
+    const {editor,field}=await openVerified(open,change.cancel?'ModelForm':'VendorsListForm');
     const original=change.cancel ? formValues(field) : null;
     const beforeEdit=await readVendor();
     if (!beforeEdit) refuse('DERIVED_VENDOR_UNVERIFIED');
@@ -1456,7 +1466,7 @@ async function manageInStudio(api) {
     }
     if (change.cancel) {
       await close(editor);
-      const reopened=await openVerified(reopen);
+      const reopened=await openVerified(reopen,'VendorsListForm');
       const values=formValues(reopened.field);
       await close(reopened.editor);
       const vendor=await readVendor();
