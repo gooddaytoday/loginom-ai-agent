@@ -582,7 +582,8 @@ async function configureImport(channel, parameters, owner,fieldsOnly,patch,bound
     validateInitialExistingImportSettings(requested,patch.verifiedSourcePath,true);
     return configureImport(channel,requested,owner,true,undefined,false,patch.verifiedSourcePath);
   }
-  if(patch && !boundSource && parameters.source.source_path===undefined)requireValue(sourceBaseline.fields.source_path.value===patch.verifiedSourcePath,'Existing source does not match the verified upload');
+  if(patch && !boundSource && parameters.source.source_path===undefined)requireValue(sourceBaseline.fields.source_path.value===patch.verifiedSourcePath,'Existing source does not match the verified upload: '
+    +'parameters.source names '+patch.verifiedSourcePath+', and this Import reads another file. Add settings.source.source_path to switch the file, or the same bindings when a variable names it');
   let formatBaseline,columnBaseline;
   const capturePatchSchema=async()=>{
     await read('text_import_format','existing file parsing completed',state=>

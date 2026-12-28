@@ -515,7 +515,11 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
         if(!p.source&&operation.parameters?.bindings?.length&&operation.parameters.target.kind==='existing')return verified({source_kind:'current_bound_file'});
         const storage=p.source.kind==='storage'?await resolveStorageSource?.(p.source.server_source_ref)
           :p.source.kind==='verified_sources'?await Promise.all(p.source.sources.map(s=>s.kind==='storage'?resolveStorageSource?.(s.server_source_ref):undefined)):undefined;
-        if(operation.parameters?.bindings?.length&&storage)p={...p,settings:{...p.settings,source:{...p.settings.source,source_path:storage.destination}}};
+        // A patch that names no file keeps the saved one; the wizard then checks that it is the file of this reference. Empty
+        // settings change nothing: that is a rerun, and an Import bound to a variable has to be rerun without a source.
+        const unnamed=p.source.kind==='storage'&&operation.parameters?.target?.kind==='existing'&&Object.keys(p.settings??{}).length>0
+          &&!Object.hasOwn(p.settings.source??{},'source_path');
+        if(storage&&(operation.parameters?.bindings?.length||unnamed))p={...p,settings:{...p.settings,source:{...p.settings.source,source_path:storage.destination}}};
         try{sourceReceipt=verifyTextImportSource(p,p.source.kind==='storage'?[]:verifiedUploads(),p.source.kind==='storage'?undefined:uploadHistory?.(),storage);}
         catch(error){
           if(error.message==='Storage source exact destination differs'&&operation.parameters?.target?.kind==='existing'&&!operation.parameters.bindings?.length
