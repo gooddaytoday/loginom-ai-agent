@@ -1367,14 +1367,19 @@ test("a long conversation is read back before a missing comparison is named", as
 
   await setupCopyTurns(page, {
     height: 2_400,
-    earlier: { before: [copyPrepared("before"), packageSaved("before", { loginomPackageUnchanged: true })] },
+    earlier: {
+      before: [copyPrepared("before"), packageSaved("before", { loginomPackageUnchanged: true })],
+      made: [copyPrepared("made", other)],
+    },
     turns: {
       kept: [copyPrepared("kept"), packageSaved("kept")],
-      lost: [copyPrepared("lost", other), packageSaved("lost", {}, other)],
+      // Only its name looks like a copy.
+      own: [packageSaved("own", {}, "/analyst/Склад — правка агента 2.lgp")],
+      lost: [packageSaved("lost", {}, other)],
     },
   })
 
-  // Both turns wait for the same history: the line of the second one proves that the first had its answer.
+  // All of them wait for the same history: the line of the last one proves that the others had their answer.
   await expect(page.getByText("Готово: kept.")).toBeVisible()
   await expect(page.getByText("Готово: before.")).toHaveCount(0)
   await expect(page.getByRole("status").filter({ hasText: gapLine })).toHaveText([copyGaps.ru.unrecorded])

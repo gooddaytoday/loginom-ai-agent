@@ -8,7 +8,7 @@ import type definition from "./index"
 import { repeatsCopy } from "./conversation-skill-repeat"
 import { latestChanges, type PackageChanges } from "./package-changes-data"
 import { createCopyComparisons } from "./package-changes-again"
-import { copyGap, namesOutcome, silentCopy, type GapReason } from "./package-changes-gap"
+import { copyGap, makesCopy, namesOutcome, silentCopy, type GapReason } from "./package-changes-gap"
 import type { ReplacementRequests } from "./package-changes-replacements"
 import type { PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
@@ -62,28 +62,31 @@ function setup(
 
       const silent = createMemo(() => silentCopy(history(), props.messages))
 
-      // An outcome from before the loaded messages means that the card there still stands.
+      // The older messages can hold the step that made the copy, or an outcome: then the card there still stands.
       const older = createLatest(
         () => (data().message.more(props.session.id) ? silent()?.copyPath : undefined),
         async (copy, lifetime) => {
           const { id, server } = props.session
           const loaded = new Set(history().map((message) => message.id))
           const signal = AbortSignal.any([lifetime, AbortSignal.timeout(30_000)])
+          let made = !!silent()?.made
 
-          for await (const page of messagePages(server.client, id, signal, { limit: 100, type: "assistant" }))
-            if (namesOutcome(page.filter((message) => !loaded.has(message.id)), copy)) return
+          for await (const page of messagePages(server.client, id, signal, { limit: 100, type: "assistant" })) {
+            const unread = page.filter((message) => !loaded.has(message.id))
 
-          return signal.aborted ? undefined : copy
+            if (namesOutcome(unread, copy)) return
+            made ||= makesCopy(unread, copy)
+          }
+
+          return made && !signal.aborted ? copy : undefined
         },
       )
 
       const gap = createMemo(() => {
         const save = silent()
+        const sure = save && (data().message.more(props.session.id) ? older.latest === save.copyPath : save.made)
 
-        return copyGap(props.messages) ??
-          (save && (!data().message.more(props.session.id) || older.latest === save.copyPath)
-            ? { reason: "unrecorded" as const, ...save }
-            : undefined)
+        return copyGap(props.messages) ?? (sure ? { reason: "unrecorded" as const, ...save } : undefined)
       }, undefined, {
         // The conversation is read again with every message: the same word about the same Save is no news for the card.
         equals: (prior, next) => prior?.partID === next?.partID && prior?.messageID === next?.messageID &&

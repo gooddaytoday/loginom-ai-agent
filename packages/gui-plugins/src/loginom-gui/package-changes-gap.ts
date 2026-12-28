@@ -13,6 +13,9 @@ export type GapReason = typeof CopyReviewSkip.Type | "deferred" | "unchanged"
 /** The step that says it, and the copy as far as its receipt names one. */
 export type CopyGap = { reason: GapReason; copyPath?: string; messageID: string; partID: string }
 
+// The runtime names every copy so. The name proves nothing: it only tells when the older messages are worth reading.
+const copyName = / — правка агента(?: \d+)?\.lgp$/
+
 const decodeSkip = Schema.decodeUnknownOption(CopyReviewSkip)
 
 /** What the last of these steps that tells how a Save compared says. Nothing for changes: they have their card. */
@@ -28,7 +31,7 @@ export function copyGap(turn: readonly SessionMessageInfo[]): CopyGap | undefine
 /**
  * The Save of a copy that this turn made without a word about its comparison, as versions before the reasons did. A later
  * version is silent about a copy that already has its card: after an undone Save that card still stands. So a copy with any
- * outcome before is not named, nor is a package that no `dock_prepare` in this history calls a copy.
+ * outcome before is not named. `made`: a `dock_prepare` in this history calls the package a copy; without one it may be not.
  */
 export function silentCopy(history: readonly SessionMessageInfo[], turn: readonly SessionMessageInfo[]) {
   const save = steps(turn).findLast(savedPath)
@@ -38,10 +41,14 @@ export function silentCopy(history: readonly SessionMessageInfo[], turn: readonl
   const known = history.slice(0, history.findIndex((message) => message.id === turn.at(-1)?.id) + 1)
 
   if (namesOutcome(known, copyPath)) return
+  const made = makesCopy(known, copyPath)
 
-  return steps(known).some(({ metadata }) => Option.getOrUndefined(readCopy(metadata.loginom))?.agentCopy?.path === copyPath)
-    ? { copyPath, messageID: save.messageID, partID: save.partID }
-    : undefined
+  return made || copyName.test(copyPath) ? { copyPath, messageID: save.messageID, partID: save.partID, made } : undefined
+}
+
+/** Whether these steps made this copy, or opened it again. */
+export function makesCopy(messages: readonly SessionMessageInfo[], copy: string) {
+  return steps(messages).some(({ metadata }) => Option.getOrUndefined(readCopy(metadata.loginom))?.agentCopy?.path === copy)
 }
 
 /** Whether these steps tell how a Save of this copy compared. An outcome without a path can be of any copy. */

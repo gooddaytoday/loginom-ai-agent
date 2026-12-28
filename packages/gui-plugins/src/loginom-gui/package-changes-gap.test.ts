@@ -76,7 +76,9 @@ test("a save that was not compared keeps the card before it, and one that made t
 test("a copy saved by an earlier version, with no word about its comparison, is named", () => {
   const turn = [plain("msg_2")]
 
-  expect(silentCopy([prepared("msg_1"), ...turn], turn)).toEqual({ copyPath: copy, messageID: "msg_2", partID: "msg_2-step" })
+  expect(silentCopy([prepared("msg_1"), ...turn], turn)).toEqual({ copyPath: copy, messageID: "msg_2", partID: "msg_2-step", made: true })
+  // The step that made it can be in older messages, still to be read.
+  expect(silentCopy(turn, turn)).toMatchObject({ copyPath: copy, made: false })
   // The same turn can hold both, and what later turns say is about their own saves.
   const whole = [prepared("msg_1"), plain("msg_2")]
   expect(silentCopy([...whole, compared("msg_3")], whole)?.copyPath).toBe(copy)
@@ -90,6 +92,8 @@ test("a save without a word that has its reason is no missing comparison", () =>
   // A package that is no copy of the agent.
   expect(silent([], plain("msg_2", original))).toBeUndefined()
   expect(silent([prepared("msg_1")], plain("msg_2", "/analyst/Итог.lgp"))).toBeUndefined()
+  // Such a name alone does not make it a copy.
+  expect(silent([], plain("msg_2"))?.made).toBe(false)
   // After an undone save the card from before it still stands, in this turn or in an earlier one.
   expect(silent([prepared("msg_1"), compared("msg_2")], plain("msg_3"))).toBeUndefined()
   expect(silent([prepared("msg_1")], compared("msg_2"), plain("msg_3"))).toBeUndefined()
