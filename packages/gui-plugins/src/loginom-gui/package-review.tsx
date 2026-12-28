@@ -4,6 +4,7 @@ import {
   offerFindingIds,
   packageReviewPlanMarker,
   tidySchemeFindingId,
+  totalChanged,
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
@@ -45,6 +46,7 @@ import {
   type ReviewSelectionState,
 } from "./package-review-machine"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
+import { unbroken } from "./turn-decisions"
 
 const chipClass = "h-auto min-h-6 min-w-0 max-w-full whitespace-normal py-0.5 text-start wrap-anywhere"
 
@@ -264,7 +266,14 @@ export function PackageReviewCard(props: {
             <Collapsible variant="ghost">
               <Disclosure label={ctx.t("packageReview.showReport")} />
               <Collapsible.Content class="flex min-w-0 flex-col gap-3 pt-2">
-                <Show when={outcome()}>{(value) => <ReviewResults outcome={value()} report={shown()} changes={props.changes} />}</Show>
+                <Show when={outcome()}>
+                  {(value) => (
+                    <>
+                      <ReviewNumbers outcome={value()} />
+                      <ReviewResults outcome={value()} report={shown()} changes={props.changes} />
+                    </>
+                  )}
+                </Show>
                 <ReviewList list="leave" rows={lists().leave} />
                 <ReviewList list="note" rows={lists().note} />
                 <ReviewChecked report={shown()} />
@@ -274,7 +283,12 @@ export function PackageReviewCard(props: {
         </>
       }>
         <Show when={!props.running && outcome()} fallback={<ReviewHeadline report={split().rest} lists={lists()} running={props.running} />}>
-          {(value) => <OutcomeHeadline outcome={value()} same={sameScenario(props.changes)} />}
+          {(value) => (
+            <>
+              <OutcomeHeadline outcome={value()} same={sameScenario(props.changes)} />
+              <ReviewNumbers outcome={value()} />
+            </>
+          )}
         </Show>
 
         <Show when={question()}>
@@ -481,6 +495,71 @@ function OutcomeHeadline(props: { outcome: ReviewOutcome; same: boolean }) {
       )}
     </Headline>
   )
+}
+
+/** The main numbers of the result, before the fix and after it. A changed one is neither good nor bad, so it has no colour. */
+function ReviewNumbers(props: { outcome: ReviewOutcome }) {
+  const ctx = usePlugin<typeof definition>()
+  const headingID = createUniqueId()
+
+  const numbers = createMemo(() => {
+    const { reported, totals = [], totalsMissing } = props.outcome
+    const missing = totalsMissing?.trim()
+
+    // A round that ended without its report may have changed the copy since these were read.
+    if (!reported || (!totals.length && !missing)) return
+    const changed = totals.filter(totalChanged)
+    const kind = !totals.length ? "missing" : changed.length ? "changed" : "same"
+
+    return { kind, missing, rows: [...changed, ...totals.filter((total) => !changed.includes(total))] } as const
+  })
+
+  return (
+    <Show when={numbers()}>
+      {(found) => (
+        <section aria-labelledby={headingID} class="@container flex min-w-0 flex-col gap-1">
+          <h4 id={headingID} class="min-w-0 text-13-regular font-[600] wrap-anywhere">{ctx.t(`packageReview.numbers.${found().kind}`)}</h4>
+          <Show when={found().rows.length} fallback={<p class="min-w-0 text-v2-text-text-muted wrap-anywhere">{found().missing}</p>}>
+            {/* The roles stay when a narrow card lays the rows out as pairs. */}
+            <table role="table" aria-labelledby={headingID} class="w-full table-fixed border-collapse tabular-nums @max-md:block">
+              <thead role="rowgroup" class="text-v2-text-text-muted @max-md:sr-only">
+                <tr role="row">
+                  <For each={["packageReview.numbers.name", "facts.before", "facts.after"] as const}>
+                    {(name) => <th role="columnheader" scope="col" class="py-0.5 pe-3 text-start text-12-regular">{ctx.t(name)}</th>}
+                  </For>
+                </tr>
+              </thead>
+              <tbody role="rowgroup" class="@max-md:grid @max-md:gap-1">
+                <For each={found().rows}>
+                  {(total) => (
+                    <tr role="row" class="align-top wrap-anywhere @max-md:grid @max-md:grid-cols-2"
+                      classList={{ "text-v2-text-text-muted": !totalChanged(total) }}>
+                      <th role="rowheader" scope="row" class="py-0.5 pe-3 text-start font-[440] @max-md:col-span-2 @max-md:pe-0">{total.name}</th>
+                      <td role="cell" class="py-0.5 pe-3">
+                        <PairLabel name="facts.before" />
+                        {unbroken(total.before)}
+                      </td>
+                      <td role="cell" class="py-0.5" classList={{ "font-[600]": totalChanged(total) }}>
+                        <PairLabel name="facts.after" />
+                        {unbroken(total.after)}
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </Show>
+        </section>
+      )}
+    </Show>
+  )
+}
+
+/** The column's name beside the value, where a narrow card has no room for the header. */
+function PairLabel(props: { name: "facts.before" | "facts.after" }) {
+  const ctx = usePlugin<typeof definition>()
+
+  return <span aria-hidden="true" class="me-1.5 hidden font-[440] text-v2-text-text-muted @max-md:inline">{ctx.t(props.name)}{" "}</span>
 }
 
 const tone = { fixed: "text-v2-state-fg-success", unchecked: "text-v2-state-fg-warning", failed: "text-v2-state-fg-danger" }

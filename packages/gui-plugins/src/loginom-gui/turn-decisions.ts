@@ -1,9 +1,7 @@
-import { decisionLines, decisionsMarker, decisionsReportTool, readDecisions, type DecisionsRecord } from "@loginom-ai-agent/loginom-agent/decisions"
+import { decisionLines, decisionsMarker, decisionsReportTool, readDecisions } from "@loginom-ai-agent/loginom-agent/decisions"
 import type { findReview } from "./package-review-machine"
 
 const mostChanges = 3
-
-type Change = NonNullable<DecisionsRecord["changes"]>[number]
 
 /** What the agent settled for the person in a turn: what is in sight, and the rest behind the button. */
 export function turnDecisions(messages: Parameters<typeof findReview>[0]) {
@@ -11,7 +9,7 @@ export function turnDecisions(messages: Parameters<typeof findReview>[0]) {
 
   if (!report) return
   const { shown, rest: lines } = decisionLines(report)
-  const all = (report.changes ?? []).map(unbroken)
+  const all = (report.changes ?? []).map(({ name, before, after }) => ({ name, before: unbroken(before), after: unbroken(after) }))
   const changes = all.slice(mostChanges)
   // A first report has nothing to compare with, so its conclusion would be about no change.
   const conclusion = report.changes && report.conclusion
@@ -46,8 +44,4 @@ function acceptedReport(messages: Parameters<typeof findReview>[0]) {
 }
 
 /** The digit groups of a number stay on one line. */
-function unbroken(change: Change): Change {
-  const join = (value: string) => value.replace(/(?<=\d) (?=\d)/g, "\u00a0")
-
-  return { name: change.name, before: join(change.before), after: join(change.after) }
-}
+export const unbroken = (value: string) => value.replace(/(?<=\d) (?=\d)/g, "\u00a0")

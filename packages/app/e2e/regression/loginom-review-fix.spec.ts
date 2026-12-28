@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import {
   type PackageFixItem,
   packageFixMarker,
+  type PackageFixRecord,
   packageFixReportTool,
   type PackageReviewPlan,
   packageReviewMarker,
@@ -22,7 +23,7 @@ import { assistantMessage, sessionID, setupTimeline, textPart, toolPart, userMes
 const reviewID = "msg_1001_review"
 
 /** A report or a plan as the conversation keeps it. */
-const stored = (value: PackageReviewReport | PackageReviewPlan): JsonValue => JSON.parse(JSON.stringify(value))
+const stored = (value: PackageReviewReport | PackageReviewPlan | PackageFixRecord): JsonValue => JSON.parse(JSON.stringify(value))
 
 const report: PackageReviewReport = {
   version: 1,
@@ -138,11 +139,16 @@ const plan = (ids: string[], reviewed: PackageReviewReport = { ...report, findin
   customItems: [],
 })
 
+type Numbers = Pick<PackageFixRecord, "totals" | "totalsMissing">
+
+/** A round of the fix; `round` tells a further one from the first. */
 const fix = (
-  options: { items?: (typeof PackageFixItem.Type)[]; completed?: boolean; sent?: string[]; names?: Record<string, string> } = {},
+  { round = 2, ...options }: {
+    items?: (typeof PackageFixItem.Type)[]; numbers?: Numbers; completed?: boolean; sent?: string[]; names?: Record<string, string>; round?: number
+  } = {},
 ): SessionMessageInfo[] => [
   {
-    ...userMessage([userText("Внеси выбранные улучшения")], { id: "msg_2000_fix", created: 1700000100000 }),
+    ...userMessage([userText("Внеси выбранные улучшения")], { id: `msg_${round}000_fix`, created: 1699999900000 + round * 100000 }),
     metadata: { [packageReviewPlanMarker]: stored(plan(options.sent ?? ["period", "returns", "name"])), displayText: "Внести выбранные улучшения (3): Продажи.lgp" },
   },
   assistantMessage(
@@ -152,13 +158,15 @@ const fix = (
           { operation_id: node_id, target: { kind: "existing", type: "transform.filter_data", label, ref: { node_id } } },
           { output: "ok", metadata: { loginom: { v: 1, operationId: node_id, state: "settled", status: "SUCCEEDED" } } })),
       ...(options.items
-        ? [toolPart("prt_fix", packageFixReportTool, "completed", {}, { output: "ok", metadata: { [packageFixMarker]: {
-            version: 1, reviewTurnID: reviewID, packagePath: report.packagePath, items: options.items,
-          } } })]
+        ? [toolPart(`prt_fix_${round}`, packageFixReportTool, "completed", {}, { output: "ok", metadata: { [packageFixMarker]: stored({
+            version: 1, reviewTurnID: reviewID, packagePath: report.packagePath, items: options.items, ...options.numbers,
+          }) } })]
         : []),
-      textPart("prt_fix_text", "Исправил 1 из 3, ваш пакет не тронут", "msg_2200_done"),
+      textPart(`prt_fix_text_${round}`, "Исправил 1 из 3, ваш пакет не тронут", `msg_${round}200_done`),
     ],
-    { id: "msg_2200_done", parentID: "msg_2000_fix", created: 1700000200000, completed: options.completed },
+    {
+      id: `msg_${round}200_done`, parentID: `msg_${round}000_fix`, created: 1699999950000 + round * 100000, completed: options.completed,
+    },
   ),
 ]
 
@@ -170,14 +178,14 @@ const items: (typeof PackageFixItem.Type)[] = [
 
 const sent = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String, metadata: Schema.Record(Schema.String, Schema.Unknown) }))
 
-async function open(page: Page, messages: SessionMessageInfo[], width = 1280, onRpc?: MockServerConfig["onRpc"]) {
+async function open(page: Page, messages: SessionMessageInfo[], width = 1280, onRpc?: MockServerConfig["onRpc"], locale = "ru") {
   const prompts: ReturnType<typeof sent>[] = []
   await setupTimeline(page, {
     sessionMessages: messages,
     // By pages from the end, as the service gives them.
     pageMessages: pageMessagesFrom({ [sessionID]: messages }),
     plugins: [loginomProductPlugin],
-    locale: "ru",
+    locale,
     viewport: { width, height: 900 },
     onPrompt: ({ body }) => void prompts.push(sent(body)),
     onRpc,
@@ -274,6 +282,8 @@ for (const width of [1280, 390])
     await expect(finding(card, "returns")).toContainText("Изменено, но не проверено: в данных нет ни одного возврата")
     await expect(finding(card, "name")).toContainText("Не вышло: Loginom не принял новое название")
     await expect(finding(card, "folder")).toContainText("Сам не исправлю. Попросите администратора закрыть папку")
+    // A record of an earlier version has no numbers, and nothing is said of them.
+    await expect(card.getByRole("region", { name: /Числа/ })).toHaveCount(0)
     await fits(card)
 
     // The news is under the agent's answer; the review above points there and keeps the list a press away.
@@ -447,6 +457,7 @@ for (const [status, text, heading, hint] of [
     await expect(card.getByText(hint, { exact: true })).toBeVisible()
     await expect(finding(card, "tidy-scheme")).toContainText(text)
     await expect(card.getByText(/ из 0|· 0/)).toHaveCount(0)
+    await expect(card.getByRole("region", { name: /Числа/ })).toHaveCount(0)
     const above = cards.filter({ hasText: "Отправлено: навести порядок в схеме. Итог ниже, под ответом агента." })
     await expect(above).toBeVisible()
     await expect(above.getByRole("button", { name: "Показать замечания" })).toHaveCount(0)
@@ -603,6 +614,84 @@ test("review card follows the fix while the agent works", async ({ page }) => {
   await expect(finding(cards, "returns")).toContainText("Вычесть возвраты")
   await expect(finding(cards, "folder")).toBeVisible()
   await expect(cards.getByRole("button", { name: /Исправить|Доделать/ })).toHaveCount(0)
+})
+
+const total = (name: string, before: string, after: string) => ({ name, before, after, beforeBy: "op-1", afterBy: "op-2" })
+
+const [kept, other] = [total("Просроченная задолженность", "3 670 000", "3670000"), total("Долг", "8 275 000", "8 120 400")]
+
+const resultNumbers = {
+  ru: {
+    same: "Числа результата: не изменились", changed: "Числа результата: изменились", missing: "Числа результата: сравнить не удалось",
+    columns: ["Показатель", "Было", "Стало"],
+  },
+  en: {
+    same: "Result numbers: unchanged", changed: "Result numbers: changed", missing: "Result numbers: could not be compared",
+    columns: ["Measure", "Before", "After"],
+  },
+}
+
+for (const [width, locale] of [[1440, "ru"], [390, "ru"], [390, "en"]] as const) {
+  const words = resultNumbers[locale]
+
+  const shown = async (page: Page, numbers: Numbers, name: string) => {
+    const { cards } = await open(page, [...review, ...fix({ items, numbers })], width, undefined, locale)
+    const block = cards.last().getByRole("region", { name, exact: true })
+    await expect(block).toBeVisible()
+    await fits(cards.last())
+
+    return block
+  }
+
+  const said = (before: string, after: string) => (width === 390 ? [`${words.columns[1]} ${before}`, `${words.columns[2]} ${after}`] : [before, after])
+
+  test(`the card says at once that the numbers of the result are the same at ${width}px in ${locale}`, async ({ page }) => {
+    const block = await shown(page, { totals: [kept] }, words.same)
+    await expect(block.getByRole("columnheader")).toHaveText(words.columns)
+    await expect(block.getByRole("rowheader")).toHaveText([kept.name])
+    await expect(block.getByRole("cell")).toHaveText(said(kept.before, kept.after), { useInnerText: true })
+  })
+
+  test(`the numbers that changed come first at ${width}px in ${locale}`, async ({ page }) => {
+    const long = total(`Сумма_${"просроченной_задолженности_".repeat(5)}`, "12345678901234567890".repeat(4), "1 234 567 890 123 456 789 012 345 678 901 234 567 890")
+    const block = await shown(page, { totals: [kept, other, long] }, words.changed)
+    await expect(block.getByRole("rowheader")).toHaveText([other.name, long.name, kept.name])
+    await expect(block.getByRole("row", { name: other.name }).getByRole("cell")).toHaveText(said(other.before, other.after), { useInnerText: true })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+  })
+
+  test(`the card says why the numbers could not be compared at ${width}px in ${locale}`, async ({ page }) => {
+    // Here the numbers before are known, and it is those after that nobody read.
+    const totalsMissing = "Loginom отказал в расчёте после правок, новые итоги не прочитаны"
+    const block = await shown(page, { totalsMissing }, words.missing)
+    await expect(block.getByText(totalsMissing, { exact: true })).toBeVisible()
+    await expect(block.getByRole("table")).toHaveCount(0)
+  })
+}
+
+test("the numbers of an earlier round are not passed off as the present ones", async ({ page }) => {
+  // The first round read them, and the next one ended without a word on what it changed.
+  const { cards } = await open(page, [...review, ...fix({ items, numbers: { totals: [kept] } }), ...fix({ round: 3 })])
+  await expect(cards.last().getByRole("heading", { name: "Агент не сдал итог по пунктам" })).toBeVisible()
+  await expect(cards.last().getByRole("region", { name: /Числа/ })).toHaveCount(0)
+})
+
+test("the numbers are not shown while the agent works on the next round", async ({ page }) => {
+  const { cards } = await open(page, [...review, ...fix({ items, numbers: { totals: [kept] } }), ...fix({ round: 3, completed: false })])
+  await expect(cards.getByText("Исправляю 3 в копии. Ваш пакет не изменится.")).toBeVisible()
+  await expect(page.getByRole("region", { name: /Числа/ })).toHaveCount(0)
+})
+
+test("the review above opens the numbers together with the result", async ({ page }) => {
+  const { cards } = await open(page, [...review, ...fix({ items, numbers: { totals: [other] } })])
+  // Both cards at once: the conversation draws only what is in sight.
+  await page.setViewportSize({ width: 1280, height: 2400 })
+  await expect(cards).toHaveCount(2)
+  const above = cards.filter({ hasText: "Отправлено на исправление: 3. Итог ниже, под ответом агента." })
+  await expect(page.getByRole("region", { name: /Числа/ })).toHaveCount(1)
+  await expect(above.getByRole("region", { name: /Числа/ })).toHaveCount(0)
+  await above.getByRole("button", { name: "Показать замечания" }).click()
+  await expect(above.getByRole("region", { name: resultNumbers.ru.changed })).toBeVisible()
 })
 
 test("review card says that the agent gave no result instead of calling it done", async ({ page }) => {
