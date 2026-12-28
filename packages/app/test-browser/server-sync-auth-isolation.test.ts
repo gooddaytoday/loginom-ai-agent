@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import type { SyncStorage } from "@solid-primitives/storage"
 import { CancelledError, QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { Session, SessionV2Info } from "@opencode-ai/sdk/v2/client"
@@ -7,7 +7,7 @@ import { render } from "solid-js/web"
 import { createFileController } from "@/context/file"
 import { createServerContextRegistry, createServerQueryClient, evictServerQueries } from "@/context/global"
 import { createHomeSessionIndexCache } from "@/context/global-sync/home-session-index"
-import { PlatformProvider, type Platform } from "@/context/platform"
+import type { Platform } from "@/context/platform"
 import type { DirectorySDK } from "@/context/sdk"
 import { ServerConnection, ServerProvider, useServer } from "@/context/server"
 import type { ServerSDK } from "@/context/server-sdk"
@@ -1319,21 +1319,19 @@ describe("server sync auth isolation", () => {
         notify: async () => undefined,
         storage,
       }
+      // Other browser suites replace usePlatform. Bind both the provider and cache reads to this profile.
+      using profile = spyOn(await import("@/context/platform"), "usePlatform").mockReturnValue(platform)
       const started = Promise.withResolvers<ReturnType<typeof useServer>>()
       const dispose = render(
-        () => createComponent(PlatformProvider, {
-          value: platform,
-          get children() {
-            return createComponent(ServerProvider, {
-              defaultServer: url,
-              canonicalLocalServer: url,
-              get children() {
-                started.resolve(useServer())
-                return null
-              },
-            })
-          },
-        }),
+        () =>
+          createComponent(ServerProvider, {
+            defaultServer: url,
+            canonicalLocalServer: url,
+            get children() {
+              started.resolve(useServer())
+              return null
+            },
+          }),
         document.createElement("div"),
       )
       try {
