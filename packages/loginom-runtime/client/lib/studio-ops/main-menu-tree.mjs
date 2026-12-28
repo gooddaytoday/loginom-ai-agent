@@ -1,0 +1,222 @@
+export async function mainMenuTree(ctx) {
+  const {ui, before, input, pick, tid, click, wait, clear, snapshot, sameView, unchanged, crumbText,
+    guard, markGesture, disabled} = ctx;
+  const {need, all, one, inside, native, text} = ui;
+  if (!input.command.startsWith('tree_')) return null;
+  need(before.panel === 'navigator' && before.panelRoot, 'MAIN_MENU_NAVIGATOR_UNAVAILABLE');
+  const root = before.panelRoot;
+  const treeTid = 'MF;MapTreeForm;tree';
+  const column = 'MF;MapTreeForm;colNavigation_';
+  const panelCmp = native(root);
+  const cmp = native(inside(root, treeTid));
+  const view = cmp?.getView?.() ?? panelCmp?.getView?.() ?? cmp;
+  const store = panelCmp?.getStore?.() ?? cmp?.getStore?.() ?? view?.getStore?.();
+  const ready = () => store && store.isLoading?.() === false;
+  need(view?.findItemByChild && view.getRecord && ready(), 'MAIN_MENU_TREE_UNVERIFIED');
+
+  const recordPath = record => {
+    const labels = [];
+    for (let node = record; node && labels.length < 32; node = node.parentNode) {
+      if (typeof node.data?.text !== 'string' || !node.data.text) return null;
+      labels.unshift(node.data.text);
+      if (node.data.text === 'Сервер') return labels;
+    }
+    return null;
+  };
+  const rendered = el => {
+    const item = view.findItemByChild(el);
+    const record = item && root.contains(item) && view.getRecord(item);
+    const path = recordPath(record);
+    return path && text(el) === path.at(-1) ? {path, record, el} : null;
+  };
+  const samePath = (a, b) => a && a.length === b.length && a.every((label, index) => label === b[index]);
+  const escapedTid = path => column + path.map(label => label.replace(/[\s-]/g, '_')).join('>');
+  const row = path => {
+    const el = inside(root, escapedTid(path) + ';TreeText');
+    const found = el && rendered(el);
+    return found && samePath(found.path, path) ? found : null;
+  };
+  const selected = () => {
+    const list = (panelCmp?.getSelectionModel?.() ?? cmp?.getSelectionModel?.() ?? view?.getSelectionModel?.())
+      ?.getSelection?.();
+    return list?.length === 1 ? list[0] : null;
+  };
+  const owned = current => current && current.panelRoot === root && sameView(current) && ready();
+  if (input.command === 'tree_inspect') {
+    return current => owned(current) && clear(current) && {
+      ...snapshot(current),
+      tree_rows: all('[data-tid]', root).filter(el => tid(el).startsWith(column) && tid(el).endsWith(';TreeText'))
+        .map(rendered).filter(Boolean).slice(0, 300).map(({path, record}) => ({
+          path, expanded: record.data.expanded === true, leaf: record.data.leaf === true,
+        })),
+      ...(recordPath(selected()) ? {selection: recordPath(selected())} : {}),
+    };
+  }
+
+  const target = row(input.path);
+  need(target, 'MAIN_MENU_TREE_TARGET_UNVERIFIED');
+  const {record, el} = target;
+  if (input.command === 'tree_expand') {
+    need(typeof record.data.expanded === 'boolean' && record.data.leaf !== true, 'MAIN_MENU_TREE_NOT_EXPANDABLE');
+    if (record.data.expanded !== input.expanded) {
+      const expander = inside(root, escapedTid(input.path) + ';TreeExpander');
+      need(expander && view.findItemByChild(expander) === view.findItemByChild(el), 'MAIN_MENU_TREE_TARGET_UNVERIFIED');
+      click(expander, {nativeControl: false});
+    }
+    return current => owned(current) && clear(current) && row(input.path)?.record === record
+      && record.data.loading !== true && record.data.expanded === input.expanded
+      && {...snapshot(current), expanded: input.expanded};
+  }
+
+  const commands = ['btnShow', 'btnExpand', 'btnCollapse', 'btnExpandToNodes', 'btnFindNode', 'mn.ch',
+    'btnAddNode', 'btnPublishPackage', 'btnAddSchedulerJob', 'btnEditProperties', 'btnClosePackage',
+    'btnConfigureModelNode', 'btnSetNodeActive', 'btnRemoveNode', 'btnShowViews', 'btnEditVisibility',
+    'btnAddSchedulerJobByNode', 'btnShowBaseNode', 'btnShowReferenceSource'];
+  const contextRoot = () => one([...new Set(commands.map(name => pick('mn;' + name)?.closest('.x-menu')).filter(Boolean))]);
+  const openMenu = async current => {
+    guard();
+    need(owned(current) && clear(current) && row(input.path)?.record === record && !contextRoot(),
+      'MAIN_MENU_TREE_CONTEXT_UNVERIFIED');
+    const point = ui.hitPoint(row(input.path).el);
+    need(point, 'MAIN_MENU_CONTROL_UNAVAILABLE');
+    markGesture();
+    row(input.path).el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true,
+      button: 2, clientX: point.x, clientY: point.y}));
+    return wait(next => {
+      const menu = contextRoot();
+      return owned(next) && selected() === record && menu && clear(next, {menu}) && menu;
+    });
+  };
+  if (input.command === 'tree_close') {
+    need(record.data.node === ctx.prepared.packageNode, 'MAIN_MENU_PACKAGE_UNVERIFIED');
+    return ctx.packageDriver(ctx, {
+      open: () => openMenu(before),
+      button: (current, menu) => owned(current) && selected() === record && contextRoot() === menu
+        && row(input.path)?.record === record && clear(current, {menu}) && inside(menu, 'mn;btnClosePackage'),
+    });
+  }
+  const menu = await openMenu(before);
+  const item = (name, context = menu) => inside(context, 'mn;' + name);
+  const dismiss = context => {
+    const current = ctx.state();
+    need(current && owned(current) && clear(current, {menu: context}) && selected() === record
+      && contextRoot() === context && typeof native(context)?.hide === 'function', 'MAIN_MENU_TREE_CONTEXT_UNVERIFIED');
+    native(context).hide();
+  };
+  if (input.command.startsWith('tree_find')) {
+    return ctx.findDriver(ctx, {item, owned, selected, record, recordPath, samePath});
+  }
+  if (input.command === 'tree_context') {
+    const context_menu = commands.flatMap(name => {
+      const el = item(name);
+      return el ? [{name, label: text(el), enabled: !disabled(el), checked: native(el)?.checked === true}] : [];
+    });
+    dismiss(menu);
+    return current => owned(current) && clear(current) && !contextRoot() && selected() === record
+      && {...snapshot(current), selection: input.path, context_menu};
+  }
+  if (input.command === 'tree_route') {
+    const button = {show: 'btnShow', configure: 'btnConfigureModelNode', views: 'btnShowViews'}[input.route];
+    const node = input.route === 'show' ? record.data.node : null;
+    const sourcePath = before.crumbs.map(crumbText);
+    if (input.route !== 'show') {
+      need(!samePath(sourcePath, input.destination) && input.path.every((part, index) => part === input.destination[index]),
+        'MAIN_MENU_TREE_TARGET_UNVERIFIED');
+    }
+    click(item(button));
+    return current => clear(current) && !contextRoot()
+      && samePath(current.crumbs.map(crumbText), input.destination) && (!node || current.node === node)
+      && {...snapshot(current), selection: input.path};
+  }
+  if (['tree_ports', 'tree_expand_to'].includes(input.command)) {
+    need(input.destination.length > input.path.length
+      && input.path.every((part, index) => part === input.destination[index]), 'MAIN_MENU_TREE_TARGET_UNVERIFIED');
+  }
+  if (input.command === 'tree_expand_to') {
+    if (Boolean(row(input.destination)) !== input.expanded) click(item('btnExpandToNodes'));
+    else dismiss(menu);
+    return current => owned(current) && clear(current) && !contextRoot()
+      && Boolean(row(input.destination)) === input.expanded && {...snapshot(current), expanded: input.expanded};
+  }
+  if (input.command === 'tree_ports') {
+    const toggle = item('mn.ch');
+    const control = native(toggle);
+    need(control?.getXType?.() === 'menucheckitem' && typeof control.checked === 'boolean'
+      && text(toggle) === 'Отображать все порты', 'MAIN_MENU_TREE_PORTS_UNVERIFIED');
+    if (control.checked !== input.open) click(toggle);
+    else dismiss(menu);
+    const after = await wait(current => owned(current) && clear(current) && !contextRoot()
+      && Boolean(row(input.destination)) === input.open && current);
+    const check = await openMenu(after);
+    const checked = native(item('mn.ch', check))?.checked;
+    dismiss(check);
+    need(checked === input.open, 'MAIN_MENU_TREE_PORTS_UNVERIFIED');
+    return current => owned(current) && clear(current) && !contextRoot()
+      && Boolean(row(input.destination)) === input.open && {...snapshot(current), ports: checked};
+  }
+  if (input.command === 'tree_form_cancel') {
+    const [button, id, label] = {
+      link: ['btnAddNode', 'AddPackageLinkForm', 'Добавление ссылки на пакет'],
+      publish: ['btnPublishPackage', 'MF;PublishedPackagesAddForm', 'Добавление веб-сервиса'],
+      visibility: ['btnEditVisibility', 'SelectVisibilityForm', null],
+      package_job: ['btnAddSchedulerJob', 'MF;ModalWindow_JobEditor', null],
+      node_job: ['btnAddSchedulerJobByNode', 'MF;ModalWindow_JobEditor', null],
+      package_properties: ['btnEditProperties', 'PackageForm', null],
+      module_properties: ['btnEditProperties', 'msgbox', 'Переименование модуля'],
+    }[input.form];
+    if (input.form === 'link') {
+      need(input.path.at(-1) === 'Ссылки' && record.data.node?.constructor?.name === 'ReferencesTreeNode',
+        'MAIN_MENU_TREE_TARGET_UNVERIFIED');
+    }
+    need(!pick(id), 'MAIN_MENU_DIALOG_ALREADY_OPEN');
+    click(item(button));
+    const job = ['package_job', 'node_job'].includes(input.form);
+    const modal = await wait(current => {
+      if (job && sameView(current)) {
+        const denied = one(all('.x-window.x-message-box').filter(box =>
+          native(box)?.$className === 'Ext.window.MessageBox' && clear(current, {modal: box})
+          && text(inside(box, 'msgbox;p.h;p.t')) === 'Loginom 7.4.2'
+          && /^У текущего пользователя отсутствуют права на пакетное выполнение[.!]?$/.test(
+            text(inside(box, 'msgbox;cnt;cnt;MessagesView')))));
+        if (denied) return denied;
+      }
+      if (input.form === 'module_properties' && sameView(current)) {
+        return one(all('.x-window.x-message-box').filter(box =>
+          clear(current, {modal: box}) && text(inside(box, 'msgbox;p.h;p.t')) === label
+          && inside(box, 'msgbox;cnt;cnt;txt')));
+      }
+      const found = pick(id);
+      return sameView(current) && found && clear(current, {modal: found})
+        && (!label || text(found).includes(label) || native(found)?.getTitle?.() === label) && found;
+    });
+    if (job && modal !== pick(id)) {
+      const ok = inside(modal, 'msgbox;tlb;ok');
+      const buttons = all('[data-tid]', modal).filter(el => tid(el).startsWith('msgbox;tlb;'));
+      need(ok && buttons.length === 1 && buttons[0] === ok && text(ok) === 'OK', 'MAIN_MENU_DIALOG_UNVERIFIED');
+      click(ok);
+      return current => unchanged(current) && !ui.visible(modal)
+        && {...snapshot(current), scheduler_denied: true};
+    }
+    const locale = input.form === 'package_properties' && native(inside(modal, id + ';cbxLocale'));
+    const localeCode = locale?.getValue?.();
+    const localeLabel = locale?.getRawValue?.();
+    if (input.form === 'package_properties') {
+      need(typeof localeCode === 'string' && localeCode && typeof localeLabel === 'string' && localeLabel,
+        'MAIN_MENU_DIALOG_UNVERIFIED');
+    }
+    const guid = input.form === 'visibility' ? native(inside(modal, id + ';edtGUID'))?.getValue?.() : null;
+    const validGuid = typeof guid === 'string'
+      && /^(?:\{[0-9a-f-]{36}\}|[0-9a-f-]{36})$/i.test(guid);
+    const cancel = inside(modal, {
+      publish: id + ';btnClose',
+      module_properties: 'msgbox;tlb;cancel',
+    }[input.form] ?? id + ';btnCancel');
+    need(text(cancel) === 'Отмена', 'MAIN_MENU_DIALOG_UNVERIFIED');
+    click(cancel);
+    return current => unchanged(current) && !ui.visible(modal) && {
+      ...snapshot(current), form_cancelled: input.form, ...(validGuid ? {object_guid: guid} : {}),
+      ...(locale ? {locale: {code: localeCode, label: localeLabel}} : {}),
+    };
+  }
+  return null;
+}

@@ -1,0 +1,292 @@
+export async function runMainMenu(page, task, runtime, _poll, _evaluate, receipt, surface, ...drivers) {
+  const input = JSON.stringify(task);
+  const external = task.parameters.command === 'external' && !task.verifyOnly;
+  const popup = external ? page.waitForEvent('popup', {timeout: 5000}).then(() => true, () => false) : null;
+  let result = await page.evaluate(`(${surface})((${runtime})(${input}),${input},${drivers.map(driver => driver.toString()).join(',')})`);
+  if (result.resize) {
+    const step = method => page.evaluate(({operation, method}) =>
+      globalThis.__loginomDockPreparationV1?.mainMenuReceipts?.get(operation)?.[method]?.(),
+    {operation: task.operationId, method});
+    const point = await step('beginDrag');
+    if (!point) return receipt(task, {actionKey: task.actionKey, status: 'NOT_APPLIED', code: 'MAIN_MENU_SPLITTER_UNAVAILABLE'});
+    const uncertain = {status: 'AMBIGUOUS', effectPossible: true, cleanupComplete: false, code: 'MAIN_MENU_RESIZE_UNCONFIRMED'};
+    try {
+      await page.mouse.move(point.x, point.y);
+      try {
+        await page.mouse.down();
+        await page.mouse.move(point.targetX, point.y, {steps: 8});
+      } finally {
+        await page.mouse.up();
+      }
+      result = await step('finishDrag') ?? uncertain;
+    } catch {
+      result = uncertain;
+    }
+  }
+  if (popup && result.status === 'SUCCEEDED') {
+    const seen = await popup;
+    const verified = seen && await page.evaluate(operation => {
+      const prep = globalThis.__loginomDockPreparationV1;
+      const record = prep?.mainMenuReceipts?.get(operation);
+      if (prep?.document !== document || !record?.provePopup?.()) return false;
+      record.popupSeen = true;
+      return true;
+    }, task.operationId);
+    if (!verified) return receipt(task, {actionKey: task.actionKey, status: 'AMBIGUOUS',
+      effectPossible: true, cleanupComplete: false, code: 'MAIN_MENU_POPUP_UNCONFIRMED'});
+    result.output.popup_opened = true;
+  }
+  return receipt(task, {actionKey: task.actionKey, ...result});
+}
+
+export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, treeDriver, findDriver, packageDriver) {
+  const {need, all, one, exact, inside, native, visible, text} = ui;
+  const input = task.parameters;
+  const pick = tid => one(exact(tid));
+  const tid = el => el?.getAttribute('data-tid');
+  const disabled = el => !el || el.disabled === true || native(el)?.isDisabled?.() === true
+    || native(el)?.disabled === true
+    || Boolean(el.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]'));
+  const pressed = el => native(el)?.pressed === true || el?.classList.contains('x-btn-pressed') === true;
+  const toolbarTid = 'MF;cntMain;tlbMainToolbar';
+  const tabPattern = /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(-\d+)?$/;
+  const panels = {
+    app: ['btnAvatar', 'MF;AppMenuForm'],
+    packages: ['btnPackagesMenu', 'MF;MainMenuForm'],
+    navigator: ['btnNavigator', 'MF;MapTreeForm'],
+  };
+  const toolbarNames = [
+    'btnAvatar', 'btnPackagesMenu', 'btnNavigator', 'btnWebService', 'btnScheduler',
+    'btnFilestorage', 'btnAdmin', 'btnProgress', 'btnExpandCollapse',
+  ];
+  const menuNames = {
+    app: ['btnHomePage', 'btnHelp', 'btnQA', 'btnAbout', 'btnChangePassword', 'btnLock', 'btnLogOut'],
+    packages: ['btnCreatePackage', 'btnCreateUnsavedPackage', 'btnOpenPackage', 'btnSavePackage',
+      'btnSaveAsPackage', 'btnSaveAllPackages', 'btnClosePackage', 'btnCloseAllPackages'],
+    navigator: [],
+  };
+  const prep = globalThis.__loginomDockPreparationV1;
+  const prepared = prep?.receipts?.get(task.sourceOperation);
+  const owner = prepared?.stepSession;
+  const app = globalThis.bg?.app;
+  const main = app?.Application?.FInstance?.FMainForm;
+  const conn = main?.FMapTree?.FServerConnection;
+  const workspace = main?.Items?.Workspace;
+  let records;
+  let signature;
+  let phaseStarted = false;
+  let effectPossible = task.verifyOnly === true;
+  const guard = () => {
+    need(Date.now() < task.deadline && prep?.document === document && prep.id === task.documentId
+      && globalThis.__loginomDockPreparationV1 === prep && prep.receipts.get(task.sourceOperation) === prepared
+      && location.origin === task.origin && location.pathname === task.pathname && app?.Version === task.build
+      && prepared?.stepSession === owner && prepared?.phase === 'verified' && prepared.workflowId === task.workflowRef.workflow_id
+      && JSON.parse(prepared.request ?? '{}').session === task.sessionId
+      && !prep.stepActivation && !prep.connectionGuard?.get(task.sessionId)?.pending
+      && ![...prep.receipts.values()].some(entry => entry.restore?.pending || entry.restore?.replaced)
+      && globalThis.bg?.app === app && app.Application?.FInstance?.FMainForm === main
+      && main?.Items?.Workspace === workspace && main?.FMapTree?.FServerConnection === conn && conn?.Connected === true && !main.FReconnecting
+      && conn.UserName === task.account && owner?.account === task.account && owner.connection === conn
+      && conn.Session && owner.nativeSession === conn.Session
+      && owner.remote === conn.FRemoteSession && owner.local === conn.FSession,
+    'MAIN_MENU_SESSION_CHANGED');
+  };
+
+  function state() {
+    guard();
+    const card = workspace?.getActiveTab?.();
+    const tab = card?.tab?.el?.dom;
+    const tabTid = tid(tab);
+    const match = tabPattern.exec(tabTid ?? '');
+    const active = all('.x-tab-active[data-tid]').filter(el => tabPattern.test(tid(el)));
+    if (!match || active.length !== 1 || active[0] !== tab) return null;
+    const prefix = 'MF;TF' + (match[1] ?? '');
+    const toolbar = pick(toolbarTid);
+    if (!toolbar) return null;
+    const shown = Object.entries(panels).filter(([, [, id]]) => pick(id));
+    if (shown.length > 1) return null;
+    const panel = shown[0]?.[0] ?? null;
+    const panelRoot = panel ? pick(panels[panel][1]) : null;
+    const bar = pick(prefix + ';NavigationBar');
+    const nav = inside(bar, prefix + ';NavigationBar;NavigationPanel');
+    const crumbPrefix = prefix + ';cnrNaviMode;b.s_';
+    const crumbs = nav ? all('[data-tid]', nav).filter(el => tid(el).startsWith(crumbPrefix)) : [];
+    const progress = ['ConsoleForm;ProgressForm', 'MF;ConsoleForm;ProgressForm'].some(id => pick(id));
+    return {
+      card, tab, tabTid, prefix, toolbar, panel, panelRoot, crumbs, crumbPrefix, progress, bar,
+      addressButton: suffix => inside(bar, prefix + ';' + suffix),
+      node: card.Controller?.Node?.data?.node,
+      toolbarButton: name => inside(toolbar, toolbarTid + ';' + name),
+      panelButton: name => panelRoot ? inside(panelRoot, panels[panel][1] + ';' + name) : null,
+    };
+  }
+
+  function clear(current, {modal = null, menu = null} = {}) {
+    const overlays = ui.classifyOverlays({prep, expectedModal: modal});
+    const shown = el => !el.closest('.x-hidden-offsets');
+    const panelComponent = native(current.panelRoot);
+    const manager = panelComponent?.zIndexManager;
+    const panelMask = panelComponent && manager?.getActive?.() === panelComponent ? manager.mask?.dom : null;
+    return !overlays.foreignDialogs.some(shown)
+      && !overlays.menus.some(el => shown(el) && el !== current.panelRoot && el !== menu)
+      && !overlays.blockingMasks.some(mask => {
+        if (!shown(mask) || current.panelRoot === mask || panelMask === mask) return false;
+        const id = tid(mask);
+        if (mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')
+          && (id === current.prefix || id?.startsWith(current.prefix + ';'))
+          && native(mask)?.isMasked?.() === false) return false;
+        if (!mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)') || text(mask)) return true;
+        const parent = mask.parentElement;
+        if (current.panel === 'packages' && tid(parent) === 'MF;MainMenuForm;pnlSaveClosePackage'
+          && current.panelRoot.contains(parent) && disabled(parent)) return false;
+        return !(current.panel === 'navigator' && mask.matches('.x-mask.x-border-box')
+          && parent === current.panelRoot.parentElement);
+
+      });
+  }
+  const expanded = current => {
+    const button = current.toolbarButton('btnExpandCollapse');
+    if (!button) return null;
+    const icon = side => button.classList.contains('bg-icon-main-toolbar-arrow-' + side)
+      || all('.bg-icon-main-toolbar-arrow-' + side, button).length > 0;
+    if (icon('left') === icon('right')) return null;
+    return icon('left');
+  };
+  const control = (name, el) => {
+    const cmp = native(el);
+    const tooltip = cmp?.getTooltip?.();
+    return {name, visible: Boolean(el), enabled: !disabled(el), pressed: pressed(el),
+      label: text(el), tooltip: typeof tooltip === 'string' ? tooltip.replace(/<[^>]*>/g, '').slice(0, 256) : null};
+  };
+  const toolbarPreference = () => {
+    const stored = globalThis.localStorage?.getItem(task.account + ':MainToolbarWidth');
+    const width = /^-?[1-9]\d{0,3}$/.test(stored ?? '') ? Number(stored) : null;
+    return {
+      stored_toolbar_width: width,
+      toolbar_preference: width === null ? stored == null ? 'unset' : 'invalid' : width < 0 ? 'compact' : 'expanded',
+    };
+  };
+  const crumbText = element => element ? text(one(all('.x-btn-inner-default-toolbar-small', element)) ?? element) : '';
+  function snapshot(current) {
+    return {
+      command: input.command, document_id: task.documentId, tab_tid: current.tabTid,
+      toolbar_width: Math.round(current.toolbar.getBoundingClientRect().width),
+      splitter_width: Math.round(pick('MF;cntMain;bordersplitter')?.getBoundingClientRect().width ?? 0),
+      toolbar: toolbarNames.map(name => control(name, current.toolbarButton(name))),
+      panel: current.panel, console_open: current.progress,
+      menu: (menuNames[current.panel] ?? []).map(name => control(name, current.panelButton(name))),
+      breadcrumbs: current.crumbs.map(crumbText),
+      history: ['up', 'back', 'forward'].map(name => control(name, current.addressButton(name))),
+      save_control: control('save', current.addressButton('NavigationBar;tlb;b')),
+      share_control: control('share', current.addressButton('share')),
+    };
+  }
+
+  function markGesture() {
+    need(Date.now() < task.deadline - 300, 'MAIN_MENU_UNCONFIRMED');
+    if (!phaseStarted) {
+      records.set(task.operationId, {prepared, signature, pending: true});
+      phaseStarted = true;
+    }
+    effectPossible = true;
+  }
+
+  function click(el, {nativeControl = true, ctrlKey = false} = {}) {
+    guard();
+    const point = ui.hitPoint(el);
+    need(!disabled(el) && (!nativeControl || native(el)) && point, 'MAIN_MENU_CONTROL_UNAVAILABLE');
+    markGesture();
+    if (ctrlKey) {
+      el.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, ctrlKey: true,
+        clientX: point.x, clientY: point.y}));
+      return;
+    }
+    el.click();
+  }
+
+  async function wait(read) {
+    while (Date.now() < task.deadline - 300) {
+      const current = state();
+      const value = current && read(current);
+      if (value) return value;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw Error('MAIN_MENU_UNCONFIRMED');
+  }
+
+  const fail = error => {
+    if (phaseStarted) records.set(task.operationId, {prepared, signature});
+    const code = /^MAIN_MENU_[A-Z_]+$/.test(error?.message ?? '') ? error.message : 'MAIN_MENU_UNCONFIRMED';
+    return {status: effectPossible ? 'AMBIGUOUS' : 'NOT_APPLIED', code, effectPossible, cleanupComplete: !effectPossible};
+  };
+  const complete = async read => {
+    const output = await wait(read);
+    const provePopup = input.command === 'external' ? () => {
+      const active = state();
+      return active && JSON.stringify(read(active)) === JSON.stringify(output);
+    } : null;
+    records.set(task.operationId, {prepared, signature, output, effectPossible, read, provePopup});
+    if (records.size > 32) records.delete(records.keys().next().value);
+    return {status: 'SUCCEEDED', output, effectPossible};
+  };
+
+  try {
+    const before = state();
+    need(before, 'MAIN_MENU_ACTIVE_TAB_UNVERIFIED');
+    records = (prep.mainMenuReceipts ??= new Map());
+    signature = JSON.stringify(input);
+    if (task.verifyOnly) {
+      const record = records.get(task.operationId);
+      need(record?.prepared === prepared && record.signature === signature && record.read,
+        'MAIN_MENU_UNCONFIRMED');
+      const output = record.read(before);
+      need(output && JSON.stringify(output) === JSON.stringify(record.output), 'MAIN_MENU_UNCONFIRMED');
+      if (input.command === 'external') {
+        need(record.popupSeen === true, 'MAIN_MENU_POPUP_UNCONFIRMED');
+        output.popup_opened = true;
+      }
+      return {status: 'SUCCEEDED', output, effectPossible: record.effectPossible};
+    }
+    need(before.tabTid === input.tab_tid && !records.has(task.operationId)
+      && ![...records.values()].some(entry => entry.pending), 'MAIN_MENU_ACTIVE_TAB_UNVERIFIED');
+    need(clear(before) && !pick('LockForm'), 'MAIN_MENU_BLOCKED');
+    const sameView = current => current.card === before.card && current.node === before.node;
+    const unchanged = current => sameView(current) && clear(current);
+    const ctx = {ui, before, input, task, pick, tid, panelIds: panels, expanded, click, wait, clear,
+      snapshot, crumbText, prepared, app, main, conn, sameView, unchanged, state, pressed, disabled, guard, markGesture, findDriver, packageDriver};
+    let read = current => unchanged(current) && {...snapshot(current), ...toolbarPreference()};
+    if (input.command !== 'inspect') {
+      read = null;
+      for (const driver of [toolbarDriver, addressDriver, treeDriver, packageDriver]) {
+        read = await driver(ctx);
+        if (read) break;
+      }
+      need(read, 'MAIN_MENU_UNKNOWN_COMMAND');
+    }
+    if (input.command === 'toolbar_resize') {
+      const plan = read;
+      records.set(task.operationId, {
+        prepared, signature, pending: true,
+        beginDrag() {
+          try {
+            const point = plan.beginDrag(state());
+            if (!point) {
+              records.delete(task.operationId);
+              return null;
+            }
+            markGesture();
+            records.get(task.operationId).finishDrag = () => complete(plan.read).catch(fail);
+            return point;
+          } catch {
+            records.delete(task.operationId);
+            return null;
+          }
+        },
+      });
+      return {resize: true};
+    }
+    return await complete(read);
+  } catch (error) {
+    return fail(error);
+  }
+}
