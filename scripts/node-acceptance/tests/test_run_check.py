@@ -3111,6 +3111,67 @@ matchExpectedOutputs([{node,type:'transform.reform_columns',output_port:0,data}]
                 self.assertEqual(result['status'], 'PASS' if corrupt is None else 'FAIL', result)
                 self.assertEqual(len(cold_calls), 1 if corrupt is None else 0)
 
+    def test_supernode_vars_cold_checks_definition_identity_when_main_audit_runs(self):
+        case = 'supernode-vars'
+        boundary = {'port_guid': 'vars', 'native_index': 0, 'kind': 'variables'}
+        for mode, cold_boundary in [
+            ('cases', boundary),
+            ('case_root', boundary),
+            ('builtin', boundary),
+            ('builtin', {**boundary, 'port_guid': 'different'}),
+        ]:
+            with self.subTest(mode=mode, cold_boundary=cold_boundary), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                instance = self.make_runner(root, (case,))
+                if mode != 'builtin':
+                    external = root / 'cases' / case
+                    external.mkdir(parents=True)
+                    (external / 'task.md').write_text('Read the supernode variables.')
+                    expected = runner.expected_for(runner.scenario(case), '/test/result.lgp')
+                    runner.write(external / 'expected.json', expected)
+                    if mode == 'case_root':
+                        source = external / 'input.csv'
+                        source.write_text('Value\n1\n')
+                        runner.write(external / 'case.json', {'source_path': str(source), 'attachment': 'path'})
+                    instance.options[mode] = str(external.parent)
+                spec = runner.scenario(case, instance.options.get('case_root'), cases=instance.options.get('cases'))
+                self.assertEqual(bool(spec.get('supernode')), mode == 'builtin')
+
+                def model(step, stage, profile, workspace, package, login, build, session):
+                    expected = runner.expected_for(spec, package)
+                    runner.write(stage / 'expected.json', expected)
+                    if spec.get('supernode'):
+                        runner.write(stage / 'supernode-audit.json', {'variable_boundary': boundary})
+                    return 'session', expected, stage / 'actual.csv', ','
+
+                def phase(name, command, folder, **kwargs):
+                    instance.report['phase'] = name
+                    if name == 'setup':
+                        (folder / 'profile/data').mkdir(parents=True)
+                        (folder / 'profile/config').mkdir()
+                        runner.write(folder / 'setup.stdout', {'browser': {'state': 'verified'}})
+                    elif name == 'cold':
+                        (folder / 'cold').mkdir()
+                        runner.write(folder / 'cold/result.json', {
+                            'status': 'PASS', 'settingsReapplied': False,
+                            'cleanup': {'package_closed': True, 'logged_out': True},
+                            'supernode_variable_boundary': cold_boundary,
+                        })
+                    else:
+                        self.fail(f'Unexpected phase: {name}')
+
+                with patch.object(instance, 'build', return_value=root / 'build'), \
+                     patch.object(instance, 'model', side_effect=model), \
+                     patch.object(instance, 'phase', side_effect=phase):
+                    instance.run()
+                result = runner.read(root / 'results.json')['runs'][0]
+                if cold_boundary != boundary:
+                    self.assertEqual(result['status'], 'FAIL', result)
+                    self.assertEqual(result['failure_class'], 'COLD_SUPERNODE_DEFINITION_IDENTITY', result)
+                else:
+                    self.assertEqual(result['status'], 'PASS', result)
+                    self.assertEqual(result['cold'], 'PASS', result)
+
     def test_types300_d76_requires_successful_cold(self):
         for count, corrupt in [(1, None), (1, 'cold'), (1, 'exact'), (1, 'disabled')]:
             with self.subTest(exports=count, corrupt=corrupt), tempfile.TemporaryDirectory() as directory:

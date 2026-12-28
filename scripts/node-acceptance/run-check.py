@@ -4302,7 +4302,7 @@ class Runner:
                             observed = cold.get('loop_for')
                             assert observed and all(observed.get(k) == main['configuration'].get(k) for k in ['mode', 'count', 'iteration_identifiers']), 'COLD_LOOP_FOR_SETTINGS'
                             assert all(observed['variable'].get(k) == main['configuration']['variable'].get(k) for k in ['port_guid', 'definition_id', 'name', 'type']), 'COLD_LOOP_VARIABLE_IDENTITY'
-                        if case == 'supernode-vars':
+                        if case == 'supernode-vars' and spec.get('supernode'):
                             assert cold.get('supernode_variable_boundary') == read(stage / 'supernode-audit.json')['variable_boundary'], 'COLD_SUPERNODE_DEFINITION_IDENTITY'
                         if external_contract is not None:
                             audit_script = REPO / 'scripts/node-acceptance/dw-firebird-audit.mjs'
