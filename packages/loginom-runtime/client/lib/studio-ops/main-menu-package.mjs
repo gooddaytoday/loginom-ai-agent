@@ -1,6 +1,7 @@
 export async function mainMenuPackage(ctx, treeClose) {
-  const {ui, before, input, task, app, main, conn, prepared, click, wait, clear, snapshot, unchanged, pick} = ctx;
-  const {need, text, inside, one, all} = ui;
+  const {ui, before, input, task, app, main, conn, prepared, click, wait, clear, snapshot, unchanged, pick,
+    active, activeDialog} = ctx;
+  const {need, text, inside, all} = ui;
   if (!['package_close', 'tree_close', 'packages_close_all_cancel', 'create_draft_control'].includes(input.command)) return null;
   const account = task.account;
   const path = input.package_path;
@@ -96,19 +97,23 @@ export async function mainMenuPackage(ctx, treeClose) {
     }
     click(current.panelButton('btnCloseAllPackages'));
     const prompt = await wait(next => {
-      const box = pick('msgbox');
-      if (!stable() || !ctx.sameView(next) || !box?.matches('.x-window.x-message-box')
-        || ui.native(box)?.$className !== 'Ext.window.MessageBox' || !clear(next, {modal: box})
-        || text(inside(box, 'msgbox;p.h;p.t')) !== 'Loginom 7.4.2'
-        || inside(box, 'msgbox;cnt;cnt;cmp')?.textContent !== 'Закрыть все пакеты?') return null;
+      const box = activeDialog();
+      if (!stable() || !ctx.sameView(next) || !box
+        || ui.native(box)?.$className !== 'Ext.window.MessageBox' || !clear(next, {modal: box})) return null;
+      const title = inside(box, 'msgbox;p.h;p.t');
+      const question = inside(box, 'msgbox;cnt;cnt;cmp');
+      if (!active(title) || text(title) !== 'Loginom 7.4.2'
+        || !active(question) || question.textContent !== 'Закрыть все пакеты?') return null;
       const footer = inside(box, 'msgbox;tlb');
       const confirm = inside(footer, 'msgbox;tlb;ok');
       const cancel = inside(footer, 'msgbox;tlb;cancel');
-      const buttons = footer && all('[data-tid]', footer).filter(el => /^msgbox;tlb;[^;]+$/.test(ctx.tid(el)));
-      return text(confirm) === 'Закрыть' && text(cancel) === 'Отмена' && buttons.length === 2 && {box, cancel};
+      const buttons = footer && all('[data-tid]', footer).filter(el =>
+        active(el) && /^msgbox;tlb;[^;]+$/.test(ctx.tid(el)));
+      return active(confirm) && active(cancel) && text(confirm) === 'Закрыть' && text(cancel) === 'Отмена'
+        && buttons.length === 2 && {box, cancel};
     });
     click(prompt.cancel);
-    const restored = next => unchanged(next) && stable() && !ui.visible(prompt.box);
+    const restored = next => unchanged(next) && stable() && !active(prompt.box);
     await wait(restored);
     await checkClean();
     return next => restored(next) && {...snapshot(next), close_all_cancelled: true};
@@ -153,7 +158,7 @@ export async function mainMenuPackage(ctx, treeClose) {
   click(treeClose ? treeClose.button(current, menu) : current.panelButton('btnClosePackage'));
   if (mode !== 'clean') {
     const dialog = await wait(next => {
-      const shown = one(all('.x-window.x-message-box'));
+      const shown = activeDialog();
       return next.card === before.card && next.node === before.node && shown && clear(next, {modal: shown})
         && text(inside(shown, 'msgbox;cnt;cnt') ?? inside(shown, 'msgbox;cnt;cnt;cmp'))
           === 'Сохранить изменения в пакете "' + name + '"?' && shown;
@@ -161,15 +166,17 @@ export async function mainMenuPackage(ctx, treeClose) {
     const still = ctx.state();
     const button = inside(dialog, mode === 'cancel' ? 'msgbox;tlb;cancel' : 'msgbox;tlb;no');
     const matches = names();
-    need(still && still.card === before.card && still.node === before.node && clear(still, {modal: dialog})
+    need(still && still.card === before.card && still.node === before.node && active(dialog)
+      && clear(still, {modal: dialog}) && active(button)
       && pkg.Package === handle && pkg.ReadOnly === false && pkg.HasRunningNodes?.() === false
       && matches.length === 1 && matches[0] === pkg
       && text(button) === (mode === 'cancel' ? 'Отмена' : 'Не сохранять'), 'MAIN_MENU_PACKAGE_CLOSE_PROMPT_UNVERIFIED');
     click(button);
     if (mode === 'cancel') {
-      await wait(owns);
+      const restored = next => owns(next) && !active(dialog);
+      await wait(restored);
       need(await session.IsPackageModified(handle) === true, 'MAIN_MENU_PACKAGE_DIRTY_STATE');
-      return next => owns(next) && !ui.visible(dialog) && {...snapshot(next), close_result: 'cancelled'};
+      return next => restored(next) && {...snapshot(next), close_result: 'cancelled'};
     }
   }
   return next => clear(next) && next.tab !== before.tab && !before.tab.isConnected && !names().length

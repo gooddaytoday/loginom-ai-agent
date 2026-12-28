@@ -58,6 +58,9 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
   const {need, all, one, exact, inside, native, visible, text} = ui;
   const input = task.parameters;
   const pick = tid => one(exact(tid));
+  // ExtJS can move a window offscreen without changing its CSS visibility.
+  const active = el => visible(el) && !el.closest('.x-hidden-offsets');
+  const activeDialog = id => one((id ? exact(id) : all('.x-window.x-message-box')).filter(active));
   const tid = el => el?.getAttribute('data-tid');
   const disabled = el => !el || el.disabled === true || native(el)?.isDisabled?.() === true
     || native(el)?.disabled === true
@@ -150,14 +153,13 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
 
   function clear(current, {modal = null, menu = null} = {}) {
     const overlays = ui.classifyOverlays({prep, expectedModal: modal});
-    const shown = el => !el.closest('.x-hidden-offsets');
     const panelComponent = native(current.panelRoot);
     const manager = panelComponent?.zIndexManager;
     const panelMask = panelComponent && manager?.getActive?.() === panelComponent ? manager.mask?.dom : null;
-    return !overlays.foreignDialogs.some(shown)
-      && !overlays.menus.some(el => shown(el) && el !== current.panelRoot && el !== menu)
+    return !overlays.foreignDialogs.some(active)
+      && !overlays.menus.some(el => active(el) && el !== current.panelRoot && el !== menu)
       && !overlays.blockingMasks.some(mask => {
-        if (!shown(mask) || current.panelRoot === mask || panelMask === mask) return false;
+        if (!active(mask) || current.panelRoot === mask || panelMask === mask) return false;
         const id = tid(mask);
         if (mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')
           && (id === current.prefix || id?.startsWith(current.prefix + ';'))
@@ -315,7 +317,7 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
       need(clear(before) && !pick('LockForm'), 'MAIN_MENU_BLOCKED');
       const sameView = current => current.card === before.card && current.node === before.node;
       const unchanged = current => sameView(current) && clear(current);
-      const ctx = {ui, before, input, task, pick, tid, panelIds: panels, expanded, click, wait, clear,
+      const ctx = {ui, before, input, task, pick, tid, active, activeDialog, panelIds: panels, expanded, click, wait, clear,
         snapshot, crumbText, prepared, app, main, conn, sameView, unchanged, state, disabled, guard, markGesture,
         pressKey, backspaceAtEnd, findDriver, packageDriver};
       let read = current => unchanged(current) && current.consoleVerified && {...snapshot(current), ...toolbarPreference()};

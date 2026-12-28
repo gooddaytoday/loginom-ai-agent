@@ -65,6 +65,11 @@ function setup(options = {}) {
   return {...f, toolbar, expand, progress, bar, nav, crumb, add, button, run, toggles: () => toggles};
 }
 
+function messageBox(f, parent = f.document.body) {
+  return f.add(parent, null, {className: 'x-window x-message-box',
+    ext: {$className: 'Ext.window.MessageBox', modal: true}});
+}
+
 function consoleFixture(f, docked) {
   const tid = docked ? 'MF;ConsoleForm' : 'ConsoleForm';
   const root = f.add(f.document.body, tid, {
@@ -691,8 +696,7 @@ for (const packagePath of ['', '/analyst/example.lgp']) {
         gestures++;
         menu.remove();
         if (!packagePath) {
-          const box = f.add(f.document.body, 'msgbox', {className: 'x-window x-message-box',
-            ext: {$className: 'Ext.window.MessageBox', modal: true}});
+          const box = messageBox(f);
           box.rect = {x: 400, y: 300, width: 400, height: 160};
           f.add(box, 'msgbox;p.h;p.t', {text: 'Loginom 7.4.2'});
           f.add(box, 'msgbox;cnt;cmp', {className: 'x-message-box-warning'});
@@ -700,7 +704,7 @@ for (const packagePath of ['', '/analyst/example.lgp']) {
           const footer = f.add(box, 'msgbox;tlb');
           const ok = f.button(footer, 'msgbox;tlb;ok', {text: 'OK'});
           ok.rect = {x: 550, y: 415, width: 100, height: 25};
-          ok.click = () => { gestures++; box.remove(); };
+          ok.click = () => { gestures++; box.classList.add('x-hidden-offsets'); };
           for (const id of ['yes', 'no', 'cancel']) {
             const hidden = f.button(footer, 'msgbox;tlb;' + id);
             hidden.style.display = 'none';
@@ -709,11 +713,12 @@ for (const packagePath of ['', '/analyst/example.lgp']) {
           return;
         }
         const id = 'MF;PublishedPackagesAddForm';
-        const wizard = f.add(f.document.body, id, {className: 'x-window', text: 'Добавление веб-сервиса'});
+        const owner = f.add(f.document.body, null);
+        const wizard = f.add(owner, id, {className: 'x-window', text: 'Добавление веб-сервиса'});
         wizard.rect = {x: 400, y: 300, width: 400, height: 160};
         const cancel = f.button(wizard, id + ';btnClose', {text: 'Отмена'});
         cancel.rect = {x: 550, y: 415, width: 100, height: 25};
-        cancel.click = () => { gestures++; wizard.remove(); };
+        cancel.click = () => { gestures++; owner.classList.add('x-hidden-offsets'); };
       };
     };
     const runtime = createActionRuntime({
@@ -744,11 +749,17 @@ for (const packagePath of ['', '/analyst/example.lgp']) {
     const next = await runtime.runStudioOp(op, {...identity, operation_id: 'publish-inspect', command: 'inspect'});
     assert.equal(next.status, 'SUCCEEDED', next.error?.code);
     if (!packagePath) {
+      const repeated = await runtime.runStudioOp(op, {...request, operation_id: 'publish-again'});
+      assert.equal(repeated.status, 'SUCCEEDED', repeated.error?.code);
+      assert.equal(repeated.output.publish_result, 'save_required');
+      assert.equal(gestures, 6);
       warningName = 'Другой пакет';
       const stranger = await f.run('tree_form_cancel', {path: f.path, form: 'publish'}, {deadlineMs: 550});
       assert.equal(stranger.status, 'AMBIGUOUS');
-      assert.equal(gestures, 5);
-      assert.equal(f.document.querySelectorAll('.x-message-box').length, 1);
+      assert.equal(gestures, 8);
+      const boxes = f.document.querySelectorAll('.x-message-box');
+      assert.equal(boxes.length, 3);
+      assert.equal(boxes.filter(box => !box.closest('.x-hidden-offsets')).length, 1);
     }
   });
 }
@@ -761,10 +772,8 @@ test('acknowledges the save-required scheduler warning only for the prepared dra
     addJob.rect = {x: 620, y: 205, width: 110, height: 28};
     addJob.click = () => {
       menu.remove();
-      const box = f.add(f.document.body, 'msgbox', {
-        className: 'x-window x-message-box x-message-box-warning',
-        ext: {$className: 'Ext.window.MessageBox', modal: true},
-      });
+      const owner = f.add(f.document.body, null);
+      const box = messageBox(f, owner);
       box.rect = {x: 400, y: 300, width: 400, height: 160};
       f.add(box, 'msgbox;p.h;p.t', {text: 'Loginom 7.4.2'});
       f.add(box, 'msgbox;cnt;cmp', {className: 'x-message-box-warning'});
@@ -772,7 +781,7 @@ test('acknowledges the save-required scheduler warning only for the prepared dra
       const footer = f.add(box, 'msgbox;tlb');
       const ok = f.button(footer, 'msgbox;tlb;ok', {text: 'OK'});
       ok.rect = {x: 550, y: 415, width: 100, height: 25};
-      ok.click = () => { acknowledged++; box.remove(); };
+      ok.click = () => { acknowledged++; owner.classList.add('x-hidden-offsets'); };
     };
   };
   const result = await f.run('tree_form_cancel', {path: f.path, form: 'package_job'});
@@ -781,14 +790,64 @@ test('acknowledges the save-required scheduler warning only for the prepared dra
   assert.equal(result.output.package_saved, false);
   assert.equal(acknowledged, 1);
 
+  const repeated = await f.run('tree_form_cancel', {path: f.path, form: 'package_job'}, {operationId: 'job-again'});
+  assert.equal(repeated.status, 'SUCCEEDED', repeated.error?.code);
+  assert.equal(repeated.output.scheduler_result, 'save_required');
   f.record.data.node = Object.assign(new f.pkg.constructor(), {PackageFileName: ''});
   const foreign = await f.run('tree_form_cancel', {path: f.path, form: 'package_job'}, {operationId: 'foreign-job'});
   assert.equal(foreign.status, 'NOT_APPLIED', foreign.error?.code);
-  assert.equal(acknowledged, 1);
-  assert.equal(f.document.querySelectorAll('.x-message-box').length, 0);
+  assert.equal(acknowledged, 2);
+  const boxes = f.document.querySelectorAll('.x-message-box');
+  assert.equal(boxes.length, 2);
+  assert.ok(boxes.every(box => box.checkVisibility() && box.parentElement.classList.contains('x-hidden-offsets')));
 });
 
-for (const outcome of ['permission', 'quiet_package', 'quiet_node', 'unexpected_toast']) {
+test('cancels the rootless module rename, ignoring hidden copies and protecting an open dialog', async () => {
+  const f = packageTreeFixture('', 'Модуль1');
+  let opened = 0;
+  let cancelled = 0;
+  const rename = () => {
+    const box = messageBox(f);
+    f.add(box, 'msgbox;p.h;p.t', {text: 'Переименование модуля'});
+    const field = f.add(box, 'msgbox;cnt;cnt;txt');
+    field.value = 'Модуль1';
+    const footer = f.add(box, 'msgbox;tlb');
+    f.button(footer, 'msgbox;tlb;ok', {text: 'OK'}).click = () => assert.fail('Applying a rename was not requested');
+    const cancel = f.button(footer, 'msgbox;tlb;cancel', {text: 'Отмена'});
+    cancel.rect = {x: 550, y: 415, width: 100, height: 25};
+    cancel.click = () => {
+      cancelled++;
+      assert.equal(field.value, 'Модуль1');
+      box.classList.add('x-hidden-offsets');
+    };
+    return box;
+  };
+  f.context.open = menu => {
+    const properties = f.button(menu, 'mn;btnEditProperties');
+    properties.rect = {x: 620, y: 205, width: 110, height: 28};
+    properties.click = () => { opened++; menu.remove(); rename(); };
+  };
+  const args = {path: f.path, form: 'module_properties'};
+  const alreadyOpen = rename();
+  const blocked = await f.run('tree_form_cancel', args, {operationId: 'rename-blocked'});
+  assert.equal(blocked.status, 'NOT_APPLIED', blocked.error?.code);
+  assert.equal(blocked.error.code, 'MAIN_MENU_BLOCKED');
+  assert.equal(opened, 0);
+  assert.equal(cancelled, 0);
+
+  alreadyOpen.classList.add('x-hidden-offsets');
+  for (const operationId of ['rename-cancel', 'rename-again']) {
+    const result = await f.run('tree_form_cancel', args, {operationId});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(result.output.form_cancelled, 'module_properties');
+    assert.equal(result.output.package_saved, false);
+  }
+  assert.equal(opened, 2);
+  assert.equal(cancelled, 2);
+  assert.equal(f.record.data.text, 'Модуль1');
+});
+
+for (const outcome of ['permission', 'editor', 'quiet_package', 'quiet_node', 'unexpected_toast']) {
   test('saved scheduler target distinguishes ' + outcome, async () => {
     const byNode = outcome === 'quiet_node';
     const f = packageTreeFixture('/analyst/example.lgp', byNode ? 'Узел' : null);
@@ -804,13 +863,21 @@ for (const outcome of ['permission', 'quiet_package', 'quiet_node', 'unexpected_
           setTimeout(() => toast.remove(), 100);
           return;
         }
-        const box = f.add(f.document.body, 'msgbox', {className: 'x-window x-message-box',
-          ext: {$className: 'Ext.window.MessageBox', modal: true}});
+        if (outcome === 'editor') {
+          const id = 'MF;ModalWindow_JobEditor';
+          const editor = f.add(f.document.body, id, {className: 'x-window'});
+          f.button(editor, id + ';btnApply').click = () => assert.fail('Scheduling was not requested');
+          const cancel = f.button(editor, id + ';btnCancel', {text: 'Отмена'});
+          cancel.rect = {x: 550, y: 415, width: 100, height: 25};
+          cancel.click = () => editor.classList.add('x-hidden-offsets');
+          return;
+        }
+        const box = messageBox(f);
         f.add(box, 'msgbox;p.h;p.t', {text: 'Loginom 7.4.2'});
         f.add(box, 'msgbox;cnt;cnt;MessagesView', {text: 'У текущего пользователя отсутствуют права на пакетное выполнение.'});
         const ok = f.button(box, 'msgbox;tlb;ok', {text: 'OK'});
         ok.rect = {x: 550, y: 415, width: 100, height: 25};
-        ok.click = () => { acknowledged++; box.remove(); };
+        ok.click = () => { acknowledged++; box.classList.add('x-hidden-offsets'); };
       };
     };
     const result = await f.run('tree_form_cancel', {path: f.path, form: byNode ? 'node_job' : 'package_job'});
@@ -823,10 +890,10 @@ for (const outcome of ['permission', 'quiet_package', 'quiet_node', 'unexpected_
     const denied = outcome === 'permission';
     assert.equal(result.status, 'SUCCEEDED', result.error?.code);
     assert.equal(result.output.scheduler_denied, denied ? true : undefined);
-    assert.equal(result.output.scheduler_result, denied ? undefined : 'editor_not_observed');
+    assert.equal(result.output.scheduler_result, outcome.startsWith('quiet') ? 'editor_not_observed' : undefined);
     assert.equal(result.output.package_saved, false);
     assert.equal(acknowledged, denied ? 1 : 0);
-    assert.equal(result.output.form_cancelled, undefined);
+    assert.equal(result.output.form_cancelled, outcome === 'editor' ? 'package_job' : undefined);
     const next = await f.run('tree_inspect');
     assert.deepEqual(next.output.selection, f.path);
   });
@@ -895,24 +962,31 @@ test('cancels the initial Close All question only for both named clean packages'
   const open = f.button(f.toolbar, toolbarTid + ';btnPackagesMenu');
   open.rect = {x: 0, y: 80, width: 48, height: 28};
   let opened = 0;
+  let asked = 0;
   let cancelled = 0;
+  let outcome = 'cancel';
   open.click = () => {
     opened++;
     const panel = f.add(f.document.body, 'MF;MainMenuForm');
     const group = f.button(panel, 'MF;MainMenuForm;btnCloseAllPackages');
     group.rect = {x: 220, y: 100, width: 120, height: 28};
     group.click = () => {
+      asked++;
       panel.remove();
-      const box = f.add(f.document.body, 'msgbox', {className: 'x-window x-message-box',
-        ext: {$className: 'Ext.window.MessageBox', modal: true}});
-      f.add(box, 'msgbox;p.h;p.t', {text: 'Loginom 7.4.2'});
-      f.add(box, 'msgbox;cnt;cnt;cmp', {text: 'Закрыть все пакеты?'});
+      const box = messageBox(f);
+      f.add(box, 'msgbox;p.h;p.t', {text: outcome === 'wrong-title' ? 'Ошибка' : 'Loginom 7.4.2'});
+      f.add(box, 'msgbox;cnt;cnt;cmp', {text: outcome === 'wrong-question' ? 'Сохранить все пакеты?' : 'Закрыть все пакеты?'});
       const footer = f.add(box, 'msgbox;tlb');
       const confirm = f.button(footer, 'msgbox;tlb;ok', {text: 'Закрыть'});
       confirm.click = () => assert.fail('Closing all packages was not authorized');
-      const cancel = f.button(footer, 'msgbox;tlb;cancel', {text: 'Отмена'});
+      const cancel = f.button(footer, 'msgbox;tlb;cancel', {text: outcome === 'wrong-button' ? 'Нет' : 'Отмена'});
       cancel.rect = {x: 520, y: 420, width: 110, height: 28};
-      cancel.click = () => { cancelled++; box.remove(); };
+      cancel.click = () => {
+        cancelled++;
+        if (outcome !== 'stays-open') box.classList.add('x-hidden-offsets');
+      };
+      if (outcome === 'two-prompts') messageBox(f);
+      if (outcome === 'foreign-window') f.add(f.document.body, 'ForeignForm', {className: 'x-window'});
     };
   };
   const args = {package_paths: packagePaths};
@@ -928,8 +1002,29 @@ test('cancels the initial Close All question only for both named clean packages'
   const result = await f.run('packages_close_all_cancel', args);
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(result.output.close_all_cancelled, true);
-  assert.equal(opened, 1);
-  assert.equal(cancelled, 1);
+  assert.equal(result.output.package_saved, false);
+  const [hiddenBox] = f.document.querySelectorAll('.x-message-box');
+  assert.equal(hiddenBox.checkVisibility(), true);
+  assert.equal(hiddenBox.classList.contains('x-hidden-offsets'), true);
+
+  const verified = await f.run('packages_close_all_cancel', args, {verify: true});
+  assert.equal(verified.status, 'SUCCEEDED', verified.error?.code);
+  const repeat = await f.run('packages_close_all_cancel', args, {operationId: 'close-all-again'});
+  assert.equal(repeat.status, 'SUCCEEDED', repeat.error?.code);
+  assert.equal(opened, 2);
+  assert.equal(asked, 2);
+  assert.equal(cancelled, 2);
+  for (const scenario of ['wrong-title', 'wrong-question', 'wrong-button', 'two-prompts', 'foreign-window', 'stays-open']) {
+    outcome = scenario;
+    const refusing = await f.run('packages_close_all_cancel', args, {operationId: outcome, deadlineMs: 550});
+    assert.equal(refusing.status, 'AMBIGUOUS', outcome);
+    assert.equal(refusing.output.close_all_cancelled, undefined, outcome);
+    assert.equal(cancelled, outcome === 'stays-open' ? 3 : 2, outcome);
+    const stillOpen = f.document.querySelectorAll('.x-window').filter(box => !box.closest('.x-hidden-offsets'));
+    assert.equal(stillOpen.length, ['two-prompts', 'foreign-window'].includes(outcome) ? 2 : 1, outcome);
+    for (const box of stillOpen) box.classList.add('x-hidden-offsets');
+  }
+  assert.equal(asked, 8);
   assert.equal(f.tab.isConnected && second.isConnected, true);
   assert.deepEqual(packages, [f.pkg, other]);
 });
@@ -943,32 +1038,42 @@ test('cancels the exact dirty personal package prompt and refuses a different pa
   const connection = f.main.FMapTree.FServerConnection;
   connection.Session.IsPackageModified = async pkg => pkg === f.pkg.Package;
   f.main.FMapTree.PackageNodes = {Count: 1, Items: () => f.pkg};
-  const menu = f.add(f.document.body, 'MF;MainMenuForm');
-  const close = f.button(menu, 'MF;MainMenuForm;btnClosePackage');
-  close.rect = {x: 150, y: 120, width: 130, height: 28};
+  const open = f.button(f.toolbar, toolbarTid + ';btnPackagesMenu');
+  open.rect = {x: 0, y: 80, width: 48, height: 28};
   let clicked = 0;
   let discard = 0;
-  close.click = () => {
-    clicked++;
-    menu.remove();
-    const modal = f.add(f.document.body, 'test-message', {className: 'x-window x-message-box'});
-    f.add(modal, 'msgbox;cnt;cnt', {text: 'Сохранить изменения в пакете "example"?'});
-    const save = f.button(modal, 'msgbox;tlb;yes', {text: 'Сохранить'});
-    save.click = () => assert.fail('save was not requested');
-    const no = f.button(modal, 'msgbox;tlb;no', {text: 'Не сохранять'});
-    no.click = () => discard++;
-    const cancel = f.button(modal, 'msgbox;tlb;cancel', {text: 'Отмена'});
-    cancel.rect = {x: 150, y: 180, width: 120, height: 28};
-    cancel.click = () => modal.remove();
+  open.click = () => {
+    const menu = f.add(f.document.body, 'MF;MainMenuForm');
+    const close = f.button(menu, 'MF;MainMenuForm;btnClosePackage');
+    close.rect = {x: 150, y: 120, width: 130, height: 28};
+    close.click = () => {
+      clicked++;
+      menu.remove();
+      const modal = messageBox(f);
+      f.add(modal, 'msgbox;cnt;cnt', {text: 'Сохранить изменения в пакете "example"?'});
+      const save = f.button(modal, 'msgbox;tlb;yes', {text: 'Сохранить'});
+      save.click = () => assert.fail('save was not requested');
+      const no = f.button(modal, 'msgbox;tlb;no', {text: 'Не сохранять'});
+      no.click = () => discard++;
+      const cancel = f.button(modal, 'msgbox;tlb;cancel', {text: 'Отмена'});
+      cancel.rect = {x: 150, y: 180, width: 120, height: 28};
+      cancel.click = () => modal.classList.add('x-hidden-offsets');
+    };
   };
   const mismatch = await f.run('package_close', {package_path: '/analyst/other.lgp', close_mode: 'cancel'});
   assert.equal(mismatch.status, 'NOT_APPLIED');
   assert.equal(clicked, 0);
-  const result = await f.run('package_close', {package_path: personal, close_mode: 'cancel'}, {operationId: 'cancel-package-close'});
-  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
-  assert.equal(result.output.close_result, 'cancelled');
+  const handle = f.pkg.Package;
+  for (const operationId of ['cancel-package-close', 'cancel-again']) {
+    const result = await f.run('package_close', {package_path: personal, close_mode: 'cancel'}, {operationId});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(result.output.close_result, 'cancelled');
+    assert.equal(result.output.package_saved, false);
+  }
   assert.equal(f.tab.isConnected, true);
-  assert.equal(clicked, 1);
+  assert.equal(f.pkg.Package, handle);
+  assert.equal(await connection.Session.IsPackageModified(handle), true);
+  assert.equal(clicked, 2);
   assert.equal(discard, 0);
 });
 
