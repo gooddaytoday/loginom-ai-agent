@@ -139,6 +139,7 @@ export const doors = {
     "packages/loginom-host/src/node-client.ts",
     "packages/loginom-host/src/supervisor.ts",
     "packages/loginom-runtime/client/lib/collapse-native-output.mjs",
+    "packages/loginom-runtime/client/lib/connection-recovery.mjs",
     "packages/loginom-runtime/src/browser-warmup-entry.mjs",
     "packages/loginom-runtime/src/connection-check.mjs",
     "packages/loginom-runtime/src/managed-resources-close.mjs",
