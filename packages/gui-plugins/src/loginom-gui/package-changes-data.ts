@@ -17,14 +17,27 @@ const metadata = Schema.Struct({
 })
 
 /** A comparison that the person asked for again. The page alone has it: nothing of it is in the conversation. */
-export type ComparedAgain = {
+type ComparedAgain = {
   /** The last answer of the conversation at that moment: the actions of the card need it to be the last one still. */
   seen: string
   /** The runtime has not reviewed these files and refuses every action by their revision. */
   viewOnly?: true
 }
 
-export type PackageChanges = typeof metadata.Type.loginomPackageChanges & { again?: ComparedAgain }
+export type PackageChanges = typeof metadata.Type.loginomPackageChanges & {
+  again?: ComparedAgain
+  /** What the files say now, after a later Save. The journal still knows the card by the revision above. */
+  fresh?: typeof PackageReview.Type
+  /** The original is no longer the package that the copy was made from, so the copy cannot replace it from here. */
+  originalChanged?: true
+}
+
+/** The comparison to show: of the files as they are now, as far as the page knows them. */
+export function shownChanges({ fresh, ...changes }: PackageChanges): PackageChanges {
+  const { v, sessionID, turnID, again, originalChanged } = changes
+
+  return fresh ? { ...fresh, v, sessionID, turnID, again, originalChanged } : changes
+}
 
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
 
@@ -39,6 +52,7 @@ export function latestChanges(
   wanted: (review: PackageChanges) => boolean = () => true,
 ) {
   let deferred = false
+  let originalChanged = false
 
   for (const message of messages.toReversed()) {
     for (const part of message.content.toReversed()) {
@@ -49,15 +63,18 @@ export function latestChanges(
           (review.edits.length || review.summary) && wanted(review)) {
         return {
           key: JSON.stringify([session.key, session.directory, message.id, part.id, review.revision]),
-          review,
+          review: originalChanged ? { ...review, originalChanged: true as const } : review,
           deferred,
         }
       }
 
       if (part.state.metadata?.loginomPackageUnchanged === true) return { deferred }
 
-      if (part.state.metadata?.loginomCopyReviewDeferred === true || part.state.metadata?.loginomCopyReviewSkipped !== undefined)
-        deferred = true
+      const skipped = part.state.metadata?.loginomCopyReviewSkipped
+
+      if (part.state.metadata?.loginomCopyReviewDeferred === true || skipped !== undefined) deferred = true
+
+      if (skipped === "original_changed") originalChanged = true
     }
   }
 

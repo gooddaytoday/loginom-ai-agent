@@ -2,16 +2,23 @@ import type { CopyComparison } from "@loginom-ai-agent/loginom-host/package-copy
 import { createKeyed, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { createSignal } from "solid-js"
 import type definition from "./index"
+import type { PackageChanges } from "./package-changes-data"
 import { decodeComparison, packageCopy } from "./package-changes-rpc"
 
-type Comparison =
+export type CopyAnswer =
   | { kind: "comparing" | "failed" }
   /** `seen`: the last answer of the conversation when the person asked. */
-  | { kind: "compared"; answer: typeof CopyComparison.Type; seen: string }
+  | { kind: "compared"; found: typeof CopyComparison.Type; seen: string }
+
+/** The step of a Save. */
+type Step = { messageID: string; partID: string }
+
+const stepKey = (session: MountedSession, { messageID, partID }: Step) =>
+  JSON.stringify([session.key, session.directory, messageID, partID, "again"])
 
 /** The comparisons that the person asked for again, by the Save each of them is about. They are gone with the tab. */
 export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
-  type Entry = { sessionKey: string; state: Comparison; controller: AbortController }
+  type Entry = { sessionKey: string; state: CopyAnswer; controller: AbortController }
 
   const [entries, setEntries] = createSignal<ReadonlyMap<string, Entry>>(new Map())
   const put = (key: string, entry: Entry) => setEntries((current) => new Map(current).set(key, entry))
@@ -34,8 +41,27 @@ export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof defini
   )
 
   return {
-    state: (key: string) => entries().get(key)?.state,
-    async compare(session: MountedSession, key: string, copyPath: string) {
+    answer: (session: MountedSession, step: Step) => entries().get(stepKey(session, step))?.state,
+    /** The card of the copy as its files are now, or none where they are the same. Undefined while there is no such answer. */
+    card(session: MountedSession, step: Step) {
+      const state = entries().get(stepKey(session, step))?.state
+
+      if (state?.kind !== "compared" || state.found.kind === "skipped") return
+
+      if (state.found.kind === "unchanged") return { key: undefined, review: undefined }
+      const { value, viewOnly, originalChanged } = state.found
+
+      return {
+        key: JSON.stringify([stepKey(session, step), value.revision]),
+        review: {
+          ...value, v: 1, sessionID: session.id, turnID: step.messageID,
+          again: { seen: state.seen, ...(viewOnly && { viewOnly }) }, ...(originalChanged && { originalChanged }),
+        } satisfies PackageChanges,
+      }
+    },
+    async compare(session: MountedSession, step: Step, copyPath: string) {
+      const key = stepKey(session, step)
+
       if (entries().get(key)?.state.kind === "comparing") return
 
       const controller = new AbortController()
@@ -49,11 +75,13 @@ export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof defini
         // The service gives up by itself after 255 seconds and then tells it.
         signal: AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(260_000)]),
       }).then(decodeComparison).then(
-        (answer): Comparison => ({ kind: "compared", answer, seen }),
-        (): Comparison => ({ kind: "failed" }),
+        (found): CopyAnswer => ({ kind: "compared", found, seen }),
+        (): CopyAnswer => ({ kind: "failed" }),
       )
 
       if (!controller.signal.aborted && !ctx.signal.aborted) put(key, { ...entry, state })
     },
   }
 }
+
+export type CopyComparisons = ReturnType<typeof createCopyComparisons>

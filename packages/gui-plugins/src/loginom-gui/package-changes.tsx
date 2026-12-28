@@ -13,7 +13,7 @@ import {
   canRecover, loadedOutcome, transition, verifyViewer, type Action, type Outcome, type Replacement, type ViewerVerification,
 } from "./package-changes-machine"
 import { createPackageChangeActions, type PackageChangeActions, watchDraftReview } from "./package-changes-model"
-import { comparisonRows, copyLabel, nodeRows, packageChangeDiagram, shownCounts, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
+import { comparisonRows, copyLabel, nodeRows, packageChangeDiagram, shownChanges, shownCounts, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { JournalCheck, ReplacementRequests } from "./package-changes-replacements"
 import { ChangedNode } from "./package-changes-rows"
 import {
@@ -115,7 +115,7 @@ export function PackageChangesCard(props: {
     return uncheckedEdits(data.message.list(props.session.id), card().originalPath, data.get(props.session.id)?.revert?.messageID)
   })
 
-  const { state, send, setState } = actions
+  const { state, send, setState, draftStatus, setDraftStatus } = actions
 
   const session = () => {
     if (props.actionsOnly) {
@@ -339,8 +339,6 @@ export function PackageChangesCard(props: {
 
   type ReviewKey = NonNullable<ReturnType<typeof reviewKey>>
 
-  const [draftStatus, setDraftStatus] = createSignal<{ key: ReviewKey; value: ReturnType<typeof decodeStatus> }>()
-
   const checkedDraft = () => {
     const status = draftStatus()
 
@@ -353,12 +351,15 @@ export function PackageChangesCard(props: {
     if (status?.kind === "draft") return status.review
   }
 
-  const display = () => {
+  const latest = () => {
     const review = savedReview()
-    const { v, sessionID, turnID, again } = card()
 
-    return review?.kind === "changed" ? { ...review.value, v, sessionID, turnID, again } : card()
+    return review?.kind === "changed" ? { ...card(), fresh: review.value } : card()
   }
+
+  const display = createMemo(() => shownChanges(latest()))
+  // A review of the saved copy starts from the original of the card: it is back.
+  const originalChanged = () => !!card().originalChanged && savedReview()?.kind !== "changed"
 
   const rows = createMemo(() => nodeRows(display(), ctx.t, ctx.locale.locale()))
   const counts = createMemo(() => display().summary ?? nodeCounts(rows()))
@@ -451,6 +452,8 @@ export function PackageChangesCard(props: {
     // The dialog restores focus to its opener, which must stay enabled.
     if (value.kind === "confirming") return action !== value.action
 
+    if (action === "replace" && originalChanged() && outcome().kind !== "pendingReplace") return true
+
     return !session() || editing() || !ready() || journal() !== "fresh" || failure() === "stale" ||
       (outcome().kind === "draft" && !!originalConnection() && checkedDraft()?.kind !== "draft") ||
       (failure() === "unconfirmed" && !canRecover(outcome(), action))
@@ -510,7 +513,7 @@ export function PackageChangesCard(props: {
 
     const stop = watchDraftReview(() => void refreshReview(key))
     onCleanup(() => {
-      setDraftStatus(undefined)
+      setDraftStatus((current) => (current?.key === key ? undefined : current))
       stop()
     })
   })
@@ -529,6 +532,12 @@ export function PackageChangesCard(props: {
     setState(actionState)
     let dispatched = false
     let saveFingerprint: string | undefined
+
+    // The person asked for it: an action that ends before its request says so, unless its card is gone.
+    const giveUp = (failure: "preflight" | "notCompared" | "refreshed" = "preflight") => {
+      if (state().kind === "confirming") send({ kind: "confirmed" })
+      send(controller.signal.aborted ? { kind: "cancel" } : { kind: "failure", failure })
+    }
 
     try {
       if (actionState.kind === "confirming") {
@@ -557,11 +566,13 @@ export function PackageChangesCard(props: {
 
         if (state() !== actionState || controller.signal.aborted) return
 
-        if (!confirmed || journal() !== "fresh" || session()?.visit !== current.visit || editing()) {
+        if (!confirmed) {
           send({ kind: "cancel" })
 
           return
         }
+
+        if (journal() !== "fresh" || session()?.visit !== current.visit || editing()) return giveUp()
 
         holdFocus()
         actionState = send({ kind: "confirmed" })
@@ -579,19 +590,13 @@ export function PackageChangesCard(props: {
       const saveWithExistingReview = action === "save" && refreshed?.kind === "unavailable"
 
       const fingerprint = refreshed?.kind === "changed" ? refreshed.value.revision
-        : saveWithExistingReview && previous !== card().revision ? previous : undefined
+        : previous !== card().revision ? previous : undefined
 
-      if (draft && originalConnection() && (!owner || connection() !== owner || checked?.kind !== "draft")) {
-        send({ kind: "failure", failure: "preflight" })
+      if (draft && originalConnection() && (!owner || connection() !== owner || checked?.kind !== "draft")) return giveUp()
 
-        return
-      }
+      if (owner && !saveWithExistingReview && refreshed?.kind === "unavailable") return giveUp("notCompared")
 
-      if (owner && !saveWithExistingReview && (refreshed?.kind === "unavailable" || previous !== display().revision)) {
-        send({ kind: "cancel" })
-
-        return
-      }
+      if (owner && !saveWithExistingReview && previous !== display().revision) return giveUp("refreshed")
 
       const client = current.server.client
       const sessionID = current.id
@@ -602,11 +607,7 @@ export function PackageChangesCard(props: {
       const mutatesCopy = action === "save" || (action === "replace" && actionState.outcome.kind === "draft") ||
         (action === "discard" && !(actionState.outcome.kind === "pendingDiscard" && actionState.outcome.recorded))
 
-      if (controller.signal.aborted || editing()) {
-        send({ kind: "cancel" })
-
-        return
-      }
+      if (controller.signal.aborted || editing()) return giveUp()
 
       const latest = mutatesCopy ? await latestReview(client, sessionID, known, controller.signal) : undefined
 
@@ -614,11 +615,7 @@ export function PackageChangesCard(props: {
 
       if (active.kind !== "working" || active.action !== action) return
 
-      if (controller.signal.aborted || editing() || pendingReplacement() || journal() !== "fresh") {
-        send({ kind: "cancel" })
-
-        return
-      }
+      if (controller.signal.aborted || editing() || pendingReplacement() || journal() !== "fresh") return giveUp()
 
       if (
         session()?.visit !== current.visit ||
@@ -632,7 +629,8 @@ export function PackageChangesCard(props: {
 
       if (owner && connection() !== owner) {
         // Draft actions already wait for the journal to confirm the new generation.
-        send(draft ? { kind: "cancel" } : { kind: "failure", failure: "stale" })
+        if (draft) return giveUp()
+        send({ kind: "failure", failure: "stale" })
 
         return
       }
@@ -714,12 +712,7 @@ export function PackageChangesCard(props: {
     } catch (error) {
       if (ctx.signal.aborted) return
 
-      if (!dispatched) {
-        const cancelled = state().kind === "confirming" || controller.signal.aborted
-        send(cancelled ? { kind: "cancel" } : { kind: "failure", failure: "preflight" })
-
-        return
-      }
+      if (!dispatched) return giveUp()
 
       const failure = rpcFailure(Option.getOrUndefined(decodeRpcError(error)), action)
       send({ kind: "failure", failure, saveFingerprint })
@@ -833,7 +826,7 @@ export function PackageChangesCard(props: {
         </Button>
       </Show>
       <Show when={!props.actionsOnly && outcome().kind !== "discarded"}>
-        <Show when={savedReview()}>
+        <Show when={!originalChanged() && savedReview()}>
           {(review) => <p role="status" class="text-text-weak">{ctx.t(
             review().kind === "changed" ? "changes.verificationStale" : "changes.reviewUnavailable",
           )}</p>}
@@ -863,6 +856,9 @@ export function PackageChangesCard(props: {
       {/* D42: Save waits for the draft check; say so instead of leaving a silently disabled button. */}
       <Show when={!editing() && outcome().kind === "draft" && !!draftOwner() && !checkedDraft()}>
         <p class="text-text-weak">{ctx.t("changes.draftChecking")}</p>
+      </Show>
+      <Show when={!editing() && originalChanged() && (outcome().kind === "draft" || outcome().kind === "saved")}>
+        <p role="note" class="text-v2-state-fg-warning wrap-anywhere">{ctx.t("changes.originalChanged")}</p>
       </Show>
       {/* The agent changed these and could not show the result: the person decides on the copy knowing it. */}
       <Show when={!editing() && outcome().kind === "draft" && unchecked().length > 0}>
@@ -918,7 +914,7 @@ export function PackageChangesCard(props: {
                 onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
                   const current = session()
 
-                  if (current) props.openSchema?.(current, { ...display(), schemaDiff: schemaDiff() }, actions, event.currentTarget)
+                  if (current) props.openSchema?.(current, { ...latest(), schemaDiff: schemaDiff() }, actions, event.currentTarget)
                 }}
               >
                 {ctx.t("changes.schema")}

@@ -1,11 +1,21 @@
+import type { CopyStatus } from "@loginom-ai-agent/loginom-host/package-copy"
 import { createSignal } from "solid-js"
 import { initial, transition, type Event } from "./package-changes-machine"
 
 export function createPackageChangeActions() {
   const [state, setState] = createSignal(initial)
+  const [draftStatus, setDraftStatus] = createSignal<{ key: object; value: typeof CopyStatus.Type }>()
 
   return {
     state,
+    draftStatus,
+    setDraftStatus,
+    /** What the mounted card has found out about the files of the draft by itself. */
+    savedReview() {
+      const status = draftStatus()?.value
+
+      if (status?.kind === "draft") return status.review
+    },
     setState,
     send: (event: Event) => setState((value) => transition(value, event)),
   }

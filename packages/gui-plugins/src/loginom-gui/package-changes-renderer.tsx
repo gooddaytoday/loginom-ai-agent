@@ -8,37 +8,12 @@ import type definition from "./index"
 import { repeatsCopy } from "./conversation-skill-repeat"
 import { latestChanges, type PackageChanges } from "./package-changes-data"
 import { createCopyComparisons } from "./package-changes-again"
-import { copyGap, makesCopy, namesOutcome, silentCopy, type GapReason } from "./package-changes-gap"
+import { copyGap, makesCopy, namesOutcome, silentCopy } from "./package-changes-gap"
+import { canCompare, copyLine, lineText } from "./package-changes-line"
 import type { ReplacementRequests } from "./package-changes-replacements"
 import type { PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import { messagePages } from "./step-failure/retry-origin"
-
-const lineText = {
-  unchanged: "changes.unchanged",
-  deferred: "changes.reviewDeferred",
-  unrecorded: "changes.reviewUnrecorded",
-  original_changed: "changes.skipped.originalChanged",
-  original_missing: "changes.skipped.originalMissing",
-  copy_missing: "changes.skipped.copyMissing",
-  copy_unsaved: "changes.skipped.copyUnsaved",
-  copy_not_open: "changes.skipped.copyNotOpen",
-  too_large: "changes.skipped.tooLarge",
-  busy: "changes.skipped.busy",
-  closed: "changes.skipped.closed",
-  other_connection: "changes.skipped.otherConnection",
-  unreadable: "changes.skipped.failed",
-  failed: "changes.skipped.failed",
-  comparing: "changes.again.comparing",
-  unanswered: "changes.again.unanswered",
-  foreignEdits: "changes.again.foreignEdits",
-  viewOnly: "changes.again.viewOnly",
-} as const satisfies Record<GapReason | "unrecorded" | "comparing" | "unanswered" | "foreignEdits" | "viewOnly", string>
-
-type Line = keyof typeof lineText
-
-// Equal files need no second look, a large file stays large, and a finished copy is compared with nothing.
-const final: readonly Line[] = ["unchanged", "too_large", "closed", "foreignEdits", "viewOnly"]
 
 const Card = lazy(async () => {
   const { PackageChangesCard } = await import("./package-changes")
@@ -94,58 +69,34 @@ function setup(
       })
 
       // The comparison asked for again belongs to that Save: a newer one has its own word.
-      const gapKey = () => {
-        const { messageID, partID } = gap() ?? {}
+      const answer = createMemo(() => {
+        const save = gap()
 
-        return messageID && JSON.stringify([props.session.key, props.session.directory, messageID, partID, "again"])
-      }
-
-      const again = createMemo(() => {
-        const key = gapKey()
-
-        return key ? comparisons.state(key) : undefined
+        return save && comparisons.answer(props.session, save)
       })
 
-      const line = createMemo((): Line | undefined => {
-        const state = again()
+      const again = createMemo(() => {
+        const save = gap()
 
-        if (state?.kind === "comparing") return "comparing"
-
-        if (state?.kind === "failed") return "unanswered"
-
-        if (state?.kind !== "compared") return gap()?.reason
-        const { answer } = state
-
-        if (answer.kind === "skipped") return answer.reason
-
-        if (answer.kind === "unchanged") return "unchanged"
-
-        if (answer.originalChanged) return "foreignEdits"
-
-        return answer.viewOnly ? "viewOnly" : undefined
+        return save && comparisons.card(props.session, save)
       })
 
       const recorded = createMemo(() => latestChanges(props.session, props.messages))
+      const changes = () => again() ?? recorded()
 
-      const changes = createMemo(() => {
-        const state = again()
-        const messageID = gap()?.messageID
+      const actions = createMemo(() => {
+        const key = changes().key
 
-        if (state?.kind !== "compared" || state.answer.kind === "skipped" || !messageID) return recorded()
-
-        // The card from before is about files that are no longer there.
-        if (state.answer.kind === "unchanged") return { key: undefined, review: undefined }
-        const { value, viewOnly } = state.answer
-
-        return {
-          key: JSON.stringify([gapKey(), value.revision]),
-          review: {
-            ...value, v: 1, sessionID: props.session.id, turnID: messageID, again: { seen: state.seen, ...(viewOnly && { viewOnly }) },
-          } satisfies PackageChanges,
-        }
+        return key ? schema.changeActions(props.session, key) : undefined
       })
 
-      const comparing = () => line() === "comparing"
+      const line = createMemo(() => {
+        const below = !again() && recorded().review ? (actions()?.savedReview()?.kind ?? "earlier") : undefined
+
+        return copyLine(gap()?.reason, answer(), below)
+      }, undefined, { equals: (prior, next) => prior.join() === next.join() })
+
+      const comparing = () => answer()?.kind === "comparing"
       const compareDisabled = () => !connection(props.session.server.id) || data().status(props.session.id) === "running"
 
       // A repeat saved its own copy and asks nothing: one line, the whole card a press away.
@@ -166,7 +117,7 @@ function setup(
             connection={connection}
             connectionPending={connectionPending}
             openStoredSchema={schema.openPackage}
-            actions={schema.changeActions(props.session, key)}
+            actions={actions()}
             openSchema={(session, changes, actions, button) => schema.openChanges(session, { key, changes, actions }, button)}
           />
         </Suspense>
@@ -174,38 +125,35 @@ function setup(
 
       return (
         <>
-          <Show when={line()}>
-            {(text) => (
-              // The new timeline hangs the answer's copy actions 28 px below it: without a section before it, the line starts
-              // under them.
-              <div class="mt-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 [[data-timeline=next]_&]:mt-7 [[data-timeline=next]_section+&]:mt-3">
-                <p role="status" class="min-w-0 break-words text-13-regular text-text-weak">
-                  {ctx.t(lineText[text()])}
-                  {changes().review && !changes().review?.again && !comparing() && ` ${ctx.t("changes.earlierBelow")}`}
-                </p>
-                <Show when={!final.includes(text()) && gap()?.copyPath}>
-                  {(copyPath) => (
-                    <div ref={preserveFocusOnUnmount}>
-                      {/* While it compares, only aria-disabled: a keyboard user keeps the focus on the button. */}
-                      <Button
-                        size="small"
-                        disabled={!comparing() && compareDisabled()}
-                        aria-disabled={comparing() || undefined}
-                        aria-busy={comparing() || undefined}
-                        data-state={comparing() ? "disabled" : undefined}
-                        onClick={() => {
-                          const key = gapKey()
+          <Show when={line().length}>
+            {/* The new timeline hangs the answer's copy actions 28 px below it: without a section before it, the line starts
+                under them. */}
+            <div class="mt-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 [[data-timeline=next]_&]:mt-7 [[data-timeline=next]_section+&]:mt-3">
+              <p role="status" class="min-w-0 break-words text-13-regular text-text-weak">
+                {line().map((part) => ctx.t(lineText[part])).join(" ")}
+              </p>
+              <Show when={canCompare(line()) && gap()?.copyPath}>
+                {(copyPath) => (
+                  <div ref={preserveFocusOnUnmount}>
+                    {/* While it compares, only aria-disabled: a keyboard user keeps the focus on the button. */}
+                    <Button
+                      size="small"
+                      disabled={!comparing() && compareDisabled()}
+                      aria-disabled={comparing() || undefined}
+                      aria-busy={comparing() || undefined}
+                      data-state={comparing() ? "disabled" : undefined}
+                      onClick={() => {
+                        const save = gap()
 
-                          if (key && !compareDisabled()) void comparisons.compare(props.session, key, copyPath())
-                        }}
-                      >
-                        {ctx.t("changes.again.compare")}
-                      </Button>
-                    </div>
-                  )}
-                </Show>
-              </div>
-            )}
+                        if (save && !compareDisabled()) void comparisons.compare(props.session, save, copyPath())
+                      }}
+                    >
+                      {ctx.t("changes.again.compare")}
+                    </Button>
+                  </div>
+                )}
+              </Show>
+            </div>
           </Show>
           <Show when={changes().key} keyed>
             {(key) => (
