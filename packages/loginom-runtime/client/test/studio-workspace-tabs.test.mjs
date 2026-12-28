@@ -320,6 +320,53 @@ function addPendingHome(f) {
   }};
 }
 
+function addRecentCleanMask(f, home, ownerSuffix = 'colActionClean') {
+  const form = home.Controller.FController.FView.el.dom;
+  const owner = f.addElement(form, 'div', {tid: form.getAttribute('data-tid') + ';' + ownerSuffix});
+  const mask = f.addElement(owner, 'div', {className: 'x-mask x-border-box', attrs: {role: 'presentation'}});
+  const visible = mask.checkVisibility.bind(mask);
+  mask.checkVisibility = () => home.el.dom.checkVisibility() && visible();
+  return mask;
+}
+
+test('Home settles with the persistent mask of its recent cleanup column and can select the scenario', async () => {
+  const f = workspaceFixture(null);
+  f.addTab('-4', 'Пакеты', 'packages', null, 'PackagesListForm');
+  const steps = [];
+  let clicks = 0;
+  let mask;
+  const setTimeout = f.globals.setTimeout;
+  f.globals.setTimeout = (resume, delay) => {
+    steps.shift()?.();
+    setTimeout(resume, delay);
+  };
+  openHomeFromAvatar(f, () => {
+    clicks++;
+    const pending = addPendingHome(f);
+    steps.push(() => pending.home.el.dom.classList.add('bg-mask-message'), () => {
+      pending.home.el.dom.classList.remove('bg-mask-message');
+      pending.render();
+      mask = addRecentCleanMask(f, pending.home);
+    });
+  });
+  const before = await invoke(f, 'inspect');
+  const opened = await invoke(f, 'home', {observation_id: before.output.observation_id});
+  assert.equal(opened.status, 'SUCCEEDED', JSON.stringify(opened.error));
+  assert.equal(opened.output.blocked, false);
+  assert.equal(opened.output.active_tab_tid, barTid + ';tb-3');
+  assert.equal(mask.isConnected, true);
+  const home = await invoke(f, 'inspect', {operation_id: 'observe-home'});
+  assert.equal(home.output.blocked, false);
+  assert.equal(home.output.active_tab_tid, opened.output.active_tab_tid);
+  const selected = await invoke(f, 'select', {observation_id: home.output.observation_id, tab_tid: scenarioTid});
+  assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected.error));
+  const after = await invoke(f, 'inspect', {operation_id: 'observe-scenario'});
+  assert.equal(after.output.active_tab_tid, scenarioTid);
+  assert.deepEqual(after.output.tabs.filter(tab => tab.card_tid !== 'MF;TF-3'), before.output.tabs);
+  assert.deepEqual(after.output.packages, before.output.packages);
+  assert.equal(clicks, 1);
+});
+
 test('Home waits for its new active card to render and select returns to the original scenario', async () => {
   const f = workspaceFixture();
   f.addTab('-4', 'Соседний сценарий', 'workflow', f.controller.Node.data.node);
@@ -349,6 +396,7 @@ test('Home waits for its new active card to render and select returns to the ori
     }});
     render.push(() => {
       pending.render();
+      addRecentCleanMask(f, pending.home);
       mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
     }, () => {
       loaded = true;
@@ -682,8 +730,41 @@ function recentFixture() {
     origin: f.globals.location.origin, loginom_account: 'analyst', loginom_build: '7.4.2',
     directories: {packages: '/analyst', inputs: '/analyst/input', exports: '/analyst/output'},
   });
-  return {...f, home, recent, rows, files, select: record => { selected = [record]; }};
+  return {...f, home, recent, rows, files, store, select: record => { selected = [record]; }};
 }
+
+test('Home preserves other blockers and protects recent cleanup', async t => {
+  const cases = [
+    ['mask at another column', f => addRecentCleanMask(f, f.home, 'colPackageName'), false],
+    ['additional workspace mask', f => f.addElement(f.document.body, 'div', {className: 'x-mask'}), true],
+    ['additional dialog', f => f.addElement(f.document.body, 'div', {className: 'x-message-box'}), true],
+    ['additional menu', f => f.addElement(f.document.body, 'div', {className: 'x-menu'}), true],
+    ['recent store loading', f => { f.store.isLoading = () => true; }, true],
+  ];
+  for (const [name, block, localMask] of cases) {
+    await t.test(name, async () => {
+      const f = recentFixture();
+      if (localMask) addRecentCleanMask(f, f.home);
+      block(f);
+      const before = await invoke(f, 'inspect');
+      assert.equal(before.output.blocked, true);
+      const selected = await invoke(f, 'select', {observation_id: before.output.observation_id, tab_tid: scenarioTid});
+      assert.equal(selected.status, 'NOT_APPLIED');
+      assert.equal(selected.error.code, 'WORKSPACE_UI_BLOCKED');
+      assert.equal(f.workspace.getActiveTab(), f.home);
+    });
+  }
+  const f = recentFixture();
+  addRecentCleanMask(f, f.home);
+  const observed = await invoke(f, 'inspect');
+  assert.equal(observed.output.blocked, false);
+  const removed = await invoke(f, 'recent_remove', {
+    observation_id: observed.output.observation_id, package_path: f.recent[0].data.FilePath, row_id: 'recent-0',
+  });
+  assert.equal(removed.status, 'NOT_APPLIED');
+  assert.equal(removed.error.code, 'WORKSPACE_UI_BLOCKED');
+  assert.equal(f.recent.length, 2);
+});
 
 test('Ctrl-open a recent package reuses the already open scenario by exact path and keeps Home', async () => {
   const f = recentFixture();
@@ -903,6 +984,82 @@ test('middle-clicking a recent row sends one native middle click and retains Hom
   assert.equal(clicks, 1);
 });
 
+function addRecentMissingFileDialog(f, path) {
+  const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+  const dialog = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box',
+    ext: {$className: 'Ext.window.MessageBox', modal: true, zIndexManager: f.WindowManager}});
+  f.WindowManager.front = f.globals.Ext.getCmp(dialog.id);
+  f.WindowManager.mask = {dom: mask};
+  f.addElement(dialog, 'div', {tid: 'msgbox-1;p.h;p.t', text: 'Не удалось найти файл'});
+  f.addElement(dialog, 'div', {tid: 'msgbox-1;cnt;cnt;cmp',
+    text: `Не удалось найти файл "${path}". Возможно, он переименован, перемещён или удалён. Вы хотите удалить этот пакет из списка недавних пакетов?`});
+  const yes = f.addElement(dialog, 'button', {tid: 'msgbox-1;tlb;yes', text: 'Удалить', ext: {}});
+  yes.click = () => assert.fail('The recent history must not be deleted');
+  const no = f.addElement(dialog, 'button', {tid: 'msgbox-1;tlb;no', text: 'Нет', ext: {}});
+  return {dialog, mask, no};
+}
+
+test('actionRuntime settles the exact recent Ctrl-open refusal after one No and can select the scenario', async () => {
+  const f = recentFixture();
+  const record = f.recent[1];
+  const {row, cell} = f.rows.get(record);
+  const path = record.data.FilePath;
+  const checks = [];
+  let clicks = 0;
+  let declined = 0;
+  f.files.FileExists = async checkedPath => {
+    checks.push(checkedPath);
+    return true;
+  };
+  cell.click = () => assert.fail('E020 must block a subsequent plain gesture');
+  cell.dispatchEvent = event => {
+    assert.equal(event.ctrlKey, true);
+    clicks++;
+    f.home.el.dom.classList.add('bg-mask-message');
+    f.globals.setTimeout = resume => {
+      f.home.el.dom.classList.remove('bg-mask-message');
+      const {dialog, mask, no} = addRecentMissingFileDialog(f, path);
+      no.click = () => {
+        declined++;
+        dialog.remove();
+        mask.remove();
+        f.document.activeElement = row;
+      };
+      f.globals.setTimeout = setTimeout;
+      queueMicrotask(resume);
+    };
+  };
+  const run = workspaceRuntime(f);
+  const before = await run({operation_id: 'before', command: 'inspect'});
+  const request = {operation_id: 'open', command: 'recent_open', modifier: 'ctrl',
+    observation_id: before.output.observation_id, package_path: path, row_id: 'recent-1'};
+  const rejected = await run(request);
+  assert.equal(rejected.status, 'FAILED', JSON.stringify(rejected.error));
+  assert.equal(rejected.error.code, 'WORKSPACE_RECENT_OPEN_REFUSED');
+  assert.equal(rejected.cleanup_complete, true);
+  assert.equal(rejected.effect_possible, true);
+  assert.equal(declined, 1);
+  assert.deepEqual(checks, [path, path]);
+  assert.deepEqual(await run(request), rejected);
+  const home = await run({operation_id: 'after-refusal', command: 'inspect'});
+  assert.equal(home.status, 'SUCCEEDED');
+  assert.equal(home.output.blocked, false);
+  assert.deepEqual(home.output.tabs, before.output.tabs);
+  assert.deepEqual(home.output.packages, before.output.packages);
+  assert.deepEqual(home.output.recent, before.output.recent);
+  const plain = await run({...request, operation_id: 'plain', modifier: 'plain', observation_id: home.output.observation_id});
+  assert.equal(plain.status, 'NOT_APPLIED');
+  assert.equal(plain.error.code, 'WORKSPACE_HOME_MODIFIER_UNSETTLED');
+  const selected = await run({operation_id: 'select', command: 'select',
+    observation_id: home.output.observation_id, tab_tid: scenarioTid});
+  assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected.error));
+  const after = await run({operation_id: 'after-select', command: 'inspect'});
+  assert.equal(after.output.active_tab_tid, scenarioTid);
+  assert.deepEqual(after.output.packages, before.output.packages);
+  assert.equal(clicks, 1);
+  assert.equal(declined, 1);
+});
+
 test('actionRuntime keeps an unverified recent Ctrl-open pending after its dialog is dismissed', async () => {
   const f = recentFixture();
   const run = workspaceRuntime(f);
@@ -923,6 +1080,42 @@ test('actionRuntime keeps an unverified recent Ctrl-open pending after its dialo
   await assert.rejects(run({operation_id: 'after', command: 'inspect'}), /Resolve the pending Dock operation first/);
   assert.deepEqual(await run(request), rejected);
   assert.equal(clicks, 1);
+});
+
+test('recent Ctrl-open keeps pending for another path, an extra overlay or an unconfirmed No', async t => {
+  for (const reason of ['other path', 'extra overlay', 'history changed']) {
+    await t.test(reason, async () => {
+      const f = recentFixture();
+      const record = f.recent[1];
+      const {row, cell} = f.rows.get(record);
+      const path = record.data.FilePath;
+      const run = workspaceRuntime(f);
+      const before = await run({operation_id: 'before', command: 'inspect'});
+      const request = {operation_id: 'open', command: 'recent_open', modifier: 'ctrl',
+        observation_id: before.output.observation_id, package_path: path, row_id: 'recent-1'};
+      let clicks = 0;
+      let declined = 0;
+      cell.dispatchEvent = () => {
+        clicks++;
+        const {dialog, mask, no} = addRecentMissingFileDialog(f, reason === 'other path' ? f.recent[0].data.FilePath : path);
+        if (reason === 'extra overlay') f.addElement(f.document.body, 'div', {className: 'x-mask'});
+        no.click = () => {
+          declined++;
+          dialog.remove();
+          mask.remove();
+          f.document.activeElement = row;
+          record.data.Favorite = true;
+        };
+      };
+      const result = await run(request);
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.cleanup_complete, false);
+      await assert.rejects(run({operation_id: 'after', command: 'inspect'}), /Resolve the pending Dock operation first/);
+      assert.deepEqual(await run(request), result);
+      assert.equal(clicks, 1);
+      assert.equal(declined, reason === 'history changed' ? 1 : 0);
+    });
+  }
 });
 
 test('a failed Ctrl-open leaves ordinary recent opening blocked in the same Home session', async () => {

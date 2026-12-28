@@ -91,6 +91,7 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
         need(!['plain', 'context'].includes(input.modifier) || !prep.workspaceTabsFailedCtrl, 'WORKSPACE_HOME_MODIFIER_UNSETTLED');
         try {
           after = yield* homeAction({ui, input, before, state, wait, dispatch, sameSnapshot, sameWorkspace, sameEntry, sameList});
+          if (after.recentOpenRefused) prep.workspaceTabsFailedCtrl = true;
         } catch (error) {
           if (effectPossible && input.modifier === 'ctrl') prep.workspaceTabsFailedCtrl = true;
           throw error;
@@ -122,6 +123,10 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
     const confirmed = read();
     need(sameSnapshot(after, confirmed) && (!effectPossible || !confirmed.output.blocked), 'WORKSPACE_TAB_CHANGED');
     need(!effectPossible || route !== false, 'WORKSPACE_ROUTE_MISMATCH');
+    if (after.recentOpenRefused) {
+      need(!confirmed.overlays.hasBlockingOverlay, 'WORKSPACE_RECENT_REFUSAL_UNCONFIRMED');
+      return {status: 'FAILED', effectPossible, cleanupComplete: true, phase: 'verified', code: 'WORKSPACE_RECENT_OPEN_REFUSED'};
+    }
     const receipt = {status: 'SUCCEEDED', effectPossible, output: {
       document_id: task.documentId, workflow_id: task.workflowRef.workflow_id ?? null, command: input.command,
       observation_id: task.operationId, ...after.output, route_consistent: route,

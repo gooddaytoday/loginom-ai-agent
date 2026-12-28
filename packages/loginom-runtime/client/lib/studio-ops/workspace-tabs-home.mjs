@@ -21,7 +21,8 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
     && entry.output.icon === 'maptree-icon-workflow';
   const existing = pkgBefore && ui.one(before.entries.filter(entry => entry.pkg === pkgBefore
     && isScenario(entry) && entry.chain.length <= 3), 'open package scenario');
-  const opened = () => wait(next => {
+  const opened = onDialog => wait(next => {
+    if (onDialog && next.overlays.dialogs.length) return onDialog(next);
     const added = next.packages.filter(pkg => !before.packages.includes(pkg));
     const samePackage = pkg => {
       const old = before.output.packages[before.packages.indexOf(pkg)];
@@ -73,7 +74,50 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
     if (!removing && !middle && !context) {
       point();
       dispatch(() => click(cell));
-      return opened();
+      if (input.modifier !== 'ctrl' || pkgBefore) return opened();
+
+      const title = 'Не удалось найти файл';
+      const message = `${title} "${path}". Возможно, он переименован, перемещён или удалён. Вы хотите удалить этот пакет из списка недавних пакетов?`;
+      const ownedRefusal = next => {
+        const {dialogs, menus, blockingMasks} = next.overlays;
+        const [dialog] = dialogs;
+        const cmp = ui.native(dialog);
+        const manager = cmp?.zIndexManager ?? globalThis.Ext?.WindowManager;
+        const front = typeof manager?.getActive === 'function' ? manager.getActive() : manager?.front;
+        need(sameSnapshot(before, next) && next.grid.element === surface.element
+          && next.active.output.form_tid === formTid && dialogs.length === 1 && !menus.length
+          && dialog.matches('.x-message-box') && dialog.getAttribute('data-tid') === null
+          && cmp?.$className === 'Ext.window.MessageBox' && cmp.modal === true && front === cmp
+          && blockingMasks.length === 1 && blockingMasks[0] === manager.mask?.dom
+          && blockingMasks[0].matches('.x-mask:not(.bg-mask-message):not(.x-mask-msg)')
+          && ui.text(ui.inside(dialog, 'msgbox-1;p.h;p.t')) === title
+          && ui.inside(dialog, 'msgbox-1;cnt;cnt;cmp')?.textContent.trim() === message
+          && ui.text(ui.inside(dialog, 'msgbox-1;tlb;yes')) === 'Удалить',
+        'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
+        return {dialog, no: ui.control(dialog, 'msgbox-1;tlb;no', 'Нет')};
+      };
+      let refusal;
+      const reached = await opened(next => {
+        refusal = ownedRefusal(next);
+        return true;
+      });
+      if (!refusal) return reached;
+      const fresh = ownedRefusal(state.read());
+      need(fresh.dialog === refusal.dialog && fresh.no === refusal.no, 'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
+      refusal.no.click();
+
+      const settled = next => {
+        need(sameWorkspace(before, next) && next.active.output.form_tid === formTid
+          && !next.overlays.menus.length && next.overlays.dialogs.every(dialog => dialog === refusal.dialog),
+        'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
+        if (next.overlays.hasBlockingOverlay || !next.grid) return false;
+        need(sameSnapshot(before, next) && next.grid.element === surface.element, 'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
+        const selected = surface.grid.getSelectionModel?.()?.getSelection?.();
+        return !ui.visible(refusal.dialog) && selected?.length === 0 && row.contains(document.activeElement);
+      };
+      const refused = await wait(settled, 'WORKSPACE_RECENT_REFUSAL_UNCONFIRMED');
+      need(await storage.FileExists(path) === true && settled(state.read()), 'WORKSPACE_RECENT_REFUSAL_UNCONFIRMED');
+      return {...refused, recentOpenRefused: true};
     }
 
     const readFile = async () => {
