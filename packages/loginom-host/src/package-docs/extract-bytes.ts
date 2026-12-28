@@ -98,7 +98,9 @@ async function columnSettings(component: XmlElement | undefined, engine: XmlElem
       }),
     ]
   })
+  // After its source changes the type of a field that the node uses, Loginom adds the field once more as an unused column.
   const ordered = [...inputs, ...outputs]
+    .filter(({ key, used }, _, all) => used || !all.some((other) => other.used && other.key === key))
     .toSorted((a, b) => a.group.localeCompare(b.group) || a.order - b.order || a.key.localeCompare(b.key))
   return new Map(await Promise.all(ordered.map(async ({ key, own, used }) => [key, { own: await sha256Hex(own), used }] as const)))
 }

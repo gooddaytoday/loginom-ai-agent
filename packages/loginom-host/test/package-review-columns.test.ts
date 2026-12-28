@@ -98,6 +98,8 @@ test.each([
   ["a new column", [column("fresh"), ...table, column("fresher", { usage: "utUseless" })]],
   ["a column that is gone, used or not", [region, year(""), amount()]],
   ["a column that kept its settings under a new name", [region, month(), year(), column("total", { usage: "utValue", own: 'AggregationTypes="ctatSum"' }), column("note")]],
+  // What Loginom 7.4.2 writes once the type of a used field has changed and the node has run: the old columns stay as they were.
+  ["the type of used fields, each added once more", [...table, ...["month", "amount"].map((from, index) => column(`COL${index + 9}`, { from, label: from, type: "dtString" }))]],
 ])("the source of a node changed, not the node: %s", async (_, columns) => {
   expect((await compare(crossTable(table), crossTable(columns, { statistics: '<Statistics RowCount="8"/>' })))?.edits).toEqual([])
 })
