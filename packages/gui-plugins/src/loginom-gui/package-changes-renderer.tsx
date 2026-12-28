@@ -145,8 +145,8 @@ function setup(
         }
       })
 
-      const compareDisabled = () =>
-        line() === "comparing" || !connection(props.session.server.id) || data().status(props.session.id) === "running"
+      const comparing = () => line() === "comparing"
+      const compareDisabled = () => !connection(props.session.server.id) || data().status(props.session.id) === "running"
 
       // A repeat saved its own copy and asks nothing: one line, the whole card a press away.
       const repeat = createMemo(() => {
@@ -181,14 +181,18 @@ function setup(
               <div class="mt-3 mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 [[data-timeline=next]_&]:mt-7 [[data-timeline=next]_section+&]:mt-3">
                 <p role="status" class="min-w-0 break-words text-13-regular text-text-weak">
                   {ctx.t(lineText[text()])}
-                  {changes().review && !changes().review?.again && text() !== "comparing" && ` ${ctx.t("changes.earlierBelow")}`}
+                  {changes().review && !changes().review?.again && !comparing() && ` ${ctx.t("changes.earlierBelow")}`}
                 </p>
                 <Show when={!final.includes(text()) && gap()?.copyPath}>
                   {(copyPath) => (
                     <div ref={preserveFocusOnUnmount}>
+                      {/* While it compares, only aria-disabled: a keyboard user keeps the focus on the button. */}
                       <Button
                         size="small"
-                        disabled={compareDisabled()}
+                        disabled={!comparing() && compareDisabled()}
+                        aria-disabled={comparing() || undefined}
+                        aria-busy={comparing() || undefined}
+                        data-state={comparing() ? "disabled" : undefined}
                         onClick={() => {
                           const key = gapKey()
 

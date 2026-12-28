@@ -1447,9 +1447,12 @@ for (const width of [1440, 390]) {
     await expect(button).toBeEnabled()
     await page.screenshot({ path: testInfo.outputPath(`again-reason-${width}.png`), animations: "disabled" })
 
-    await button.dblclick()
+    await button.press("Enter")
     await expect(page.getByRole("status").filter({ hasText: comparing })).toBeVisible()
     await expect(button).toBeDisabled()
+    await expect(button).toBeFocused()
+    await page.keyboard.press("Enter")
+    await button.dblclick({ force: true })
     await expect(line).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`again-comparing-${width}.png`), animations: "disabled" })
     answer.resolve()
@@ -1460,6 +1463,7 @@ for (const width of [1440, 390]) {
     await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeEnabled()
     await expect(button).toHaveCount(0)
     await expect(page.getByText(comparing)).toHaveCount(0)
+    await expect(page.getByRole("region", { name: "Прокручиваемое содержимое", exact: true })).toBeFocused()
     expect(calls).toEqual([{ method: "compare", input: { sessionID, copyPath: copy } }])
     await page.screenshot({ path: testInfo.outputPath(`again-card-${width}.png`), animations: "disabled" })
 
