@@ -84,6 +84,7 @@ export function createSessionTabRename(input: {
   session: () => Session | undefined
   serverCtx: () => Pick<ServerCtx, "sdk" | "sync"> | undefined
   requestFailedTitle: () => string
+  onError?: (toast: { title: string; description?: string }) => void
 }) {
   let disposed = false
   onCleanup(() => {
@@ -102,10 +103,15 @@ export function createSessionTabRename(input: {
       if (disposed || input.serverCtx() !== ctx || isCancelledError(err)) return
       const current = input.session()
       if (current && current.id === value.id) ctx.sync.session.remember({ ...current, title: value.title })
-      showToast({
+      const toast = {
         title: input.requestFailedTitle(),
         description: err instanceof Error ? err.message : undefined,
-      })
+      }
+      if (input.onError) {
+        input.onError(toast)
+        return
+      }
+      showToast(toast)
     }
   }
 }

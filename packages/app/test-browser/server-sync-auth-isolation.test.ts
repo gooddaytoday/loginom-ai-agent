@@ -21,7 +21,6 @@ import {
   resolveTabFallbackTitle,
 } from "@/components/titlebar-tab-strip"
 import { Persist } from "@/utils/persist"
-import { ToastRegion, setV2Toast } from "@/utils/toast"
 import { serverCredentialFingerprint } from "@/utils/server-health"
 import { createServerQuery } from "@/utils/server-query"
 import { ServerScope } from "@/utils/server-scope"
@@ -1381,11 +1380,7 @@ describe("server sync auth isolation", () => {
   })
 
   test("suppresses late rename rollback and error toasts after unmount, context switch, or cancellation", async () => {
-    setV2Toast(false)
-    const toastHost = document.createElement("div")
-    document.body.append(toastHost)
-    const disposeToast = render(() => createComponent(ToastRegion, { v2: false }), toastHost)
-
+    const toasts: Array<{ title: string; description?: string }> = []
     const rememberedA: string[] = []
     const rememberedB: string[] = []
     let rejectRenameA!: (error: unknown) => void
@@ -1421,82 +1416,77 @@ describe("server sync auth isolation", () => {
     })
     const ctxB = makeCtx("b", () => {})
 
-    try {
-      // Case (a): unmount while rename is in flight.
-      const [activeCtx1, setActiveCtx1] = createSignal(ctxA)
-      const mounted1 = createRoot((dispose) => ({
-        dispose,
-        rename: createSessionTabRename({
-          session: () => sessionA,
-          serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
-          requestFailedTitle: () => "Rename failed (unmounted)",
-        }),
-      }))
-      const p1 = mounted1.rename("Updated A")
-      mounted1.dispose()
-      rejectRenameA(new Error("late failure after unmount"))
-      await p1
-      await new Promise((resolve) => setTimeout(resolve, 10))
-      expect(rememberedA).toEqual(["Updated A"])
-      expect(document.body.textContent ?? "").not.toContain("Rename failed (unmounted)")
+    // Case (a): unmount while rename is in flight.
+    const [activeCtx1, setActiveCtx1] = createSignal(ctxA)
+    const mounted1 = createRoot((dispose) => ({
+      dispose,
+      rename: createSessionTabRename({
+        session: () => sessionA,
+        serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
+        requestFailedTitle: () => "Rename failed (unmounted)",
+        onError: (toast) => toasts.push(toast),
+      }),
+    }))
+    const p1 = mounted1.rename("Updated A")
+    mounted1.dispose()
+    rejectRenameA(new Error("late failure after unmount"))
+    await p1
+    expect(rememberedA).toEqual(["Updated A"])
+    expect(toasts).toEqual([])
 
-      // Case (b): switch ctxA -> ctxB while rename is in flight.
-      setActiveCtx1(ctxA)
-      const mounted2 = createRoot((dispose) => ({
-        dispose,
-        rename: createSessionTabRename({
-          session: () => (activeCtx1() === ctxA ? sessionA : sessionB),
-          serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
-          requestFailedTitle: () => "Rename failed (switched)",
-        }),
-      }))
-      const p2 = mounted2.rename("Updated A2")
-      setActiveCtx1(ctxB)
-      rejectRenameA(new Error("late failure after switch"))
-      await p2
-      await new Promise((resolve) => setTimeout(resolve, 10))
-      expect(rememberedB).toEqual([])
-      expect(document.body.textContent ?? "").not.toContain("Rename failed (switched)")
-      mounted2.dispose()
+    // Case (b): switch ctxA -> ctxB while rename is in flight.
+    setActiveCtx1(ctxA)
+    const mounted2 = createRoot((dispose) => ({
+      dispose,
+      rename: createSessionTabRename({
+        session: () => (activeCtx1() === ctxA ? sessionA : sessionB),
+        serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
+        requestFailedTitle: () => "Rename failed (switched)",
+        onError: (toast) => toasts.push(toast),
+      }),
+    }))
+    const p2 = mounted2.rename("Updated A2")
+    setActiveCtx1(ctxB)
+    rejectRenameA(new Error("late failure after switch"))
+    await p2
+    expect(rememberedB).toEqual([])
+    expect(toasts).toEqual([])
+    mounted2.dispose()
 
-      // Case (c): CancelledError while still active on ctxA produces no toast.
-      const [activeCtx3] = createSignal(ctxA)
-      const mounted3 = createRoot((dispose) => ({
-        dispose,
-        rename: createSessionTabRename({
-          session: () => sessionA,
-          serverCtx: activeCtx3 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
-          requestFailedTitle: () => "Rename failed (cancelled)",
-        }),
-      }))
-      const p3 = mounted3.rename("Updated A3")
-      rejectRenameA(new CancelledError())
-      await p3
-      await new Promise((resolve) => setTimeout(resolve, 10))
-      expect(document.body.textContent ?? "").not.toContain("Rename failed (cancelled)")
-      mounted3.dispose()
+    // Case (c): CancelledError while still active on ctxA produces no toast.
+    const [activeCtx3] = createSignal(ctxA)
+    const mounted3 = createRoot((dispose) => ({
+      dispose,
+      rename: createSessionTabRename({
+        session: () => sessionA,
+        serverCtx: activeCtx3 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
+        requestFailedTitle: () => "Rename failed (cancelled)",
+        onError: (toast) => toasts.push(toast),
+      }),
+    }))
+    const p3 = mounted3.rename("Updated A3")
+    rejectRenameA(new CancelledError())
+    await p3
+    expect(toasts).toEqual([])
+    mounted3.dispose()
 
-      // Case (d): genuine failure while still mounted and active rolls back A and shows toast.
-      const [activeCtx4] = createSignal(ctxA)
-      rememberedA.length = 0
-      const mounted4 = createRoot((dispose) => ({
-        dispose,
-        rename: createSessionTabRename({
-          session: () => sessionA,
-          serverCtx: activeCtx4 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
-          requestFailedTitle: () => "Rename failed (active)",
-        }),
-      }))
-      const p4 = mounted4.rename("Updated A4")
-      rejectRenameA(new Error("boom"))
-      await p4
-      await waitFor(() => (document.body.textContent ?? "").includes("Rename failed (active)"))
-      expect(rememberedA).toEqual(["Updated A4", "Original A"])
-      expect(document.body.textContent ?? "").toContain("Rename failed (active)")
-      mounted4.dispose()
-    } finally {
-      disposeToast()
-      toastHost.remove()
-    }
+    // Case (d): genuine failure while still mounted and active rolls back A and reports error.
+    const [activeCtx4] = createSignal(ctxA)
+    rememberedA.length = 0
+    const mounted4 = createRoot((dispose) => ({
+      dispose,
+      rename: createSessionTabRename({
+        session: () => sessionA,
+        serverCtx: activeCtx4 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
+        requestFailedTitle: () => "Rename failed (active)",
+        onError: (toast) => toasts.push(toast),
+      }),
+    }))
+    const p4 = mounted4.rename("Updated A4")
+    rejectRenameA(new Error("boom"))
+    await p4
+    expect(rememberedA).toEqual(["Updated A4", "Original A"])
+    expect(toasts).toEqual([{ title: "Rename failed (active)", description: "boom" }])
+    mounted4.dispose()
   })
 })
