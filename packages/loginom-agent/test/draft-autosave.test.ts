@@ -35,18 +35,25 @@ async function build(options: {
   /** The files the agent saved before the app was restarted, as the history tells: before the person's last message or after it. */
   history?: Record<string, "earlier" | "now">
 } = {}) {
-  const calls: { name: string; args: Json }[] = []
+  const calls: { name: string; args: Json; kept?: string }[] = []
   /** The saves the agent asked for itself, by the message of the person they answer. */
   const own: { turn: string; path: string; done: boolean }[] = []
   const state = { turn: "msg_1", document: "doc-1", package: { path: null, persisted: false, read_only: false } as Json, copy: undefined as Json | undefined, asked: 0 }
-  const answer = (name: string, args: Json): Reply => {
+  const answer = (name: string, args: Json, kept?: string): Reply => {
     if (name === "dock_prepare")
       return {
         prepared: true, workspace: { document_id: state.document, package_ref: state.package },
         storage_directories: { packages: "/lab" }, ...(state.copy && { agent_copy: state.copy }),
       }
     if (name === "dock_action_run") {
-      const index = calls.filter((call) => call.name === name).length - 1
+      // The runtime leaves the result in the agent copy as it is and names the next copy.
+      if (kept?.includes("правка агента") && args.parameters.path !== nextCopy(kept))
+        return {
+          action_key: args.action_key, operation_id: args.operation_id,
+          status: "NOT_APPLIED", effect_possible: false, cleanup_complete: true, output: {}, error: { code: "RESULT_KEPT", message: "?" },
+          next_step: { tool: name, arguments: { action_key: "package.save_checkpoint", parameters: { path: nextCopy(kept), conflict_policy: "fail" } } },
+        }
+      const index = calls.filter((call) => call.name === name).length
       return { action_key: args.action_key, operation_id: args.operation_id, ...(options.save?.(args, index) ?? saved(args.parameters.path)) }
     }
     if (name === "dock_operation_inspect") return options.inspect?.(args) ?? { status: "AMBIGUOUS", output: { state: "pending" } }
@@ -64,9 +71,10 @@ async function build(options: {
       tools: ["dock_prepare", "dock_node_apply", "dock_node_wait", "dock_action_run"].map((name) => ({ name, inputSchema: { type: "object" } })),
     }),
     planReadExports: async () => [],
-    call: async (name: string, args: Json) => {
-      calls.push({ name, args })
-      const body = answer(name, args)
+    call: async (name: string, args: Json, ...rest: unknown[]) => {
+      const kept = rest[9] as string | undefined
+      const body = answer(name, args, kept)
+      if (body instanceof Error || body.error?.code !== "RESULT_KEPT") calls.push({ name, args, kept })
       if (name === "dock_action_run" && !args.operation_id.startsWith("autosave:"))
         own.push({ turn: state.turn, path: args.parameters.path, done: !(body instanceof Error) && body.status === "SUCCEEDED" })
       if (body instanceof Error) throw body
@@ -145,6 +153,7 @@ async function build(options: {
 }
 
 const copy = "/lab/Отчёт — правка агента.lgp"
+const nextCopy = (path: string) => path.replace(/(?: (\d+))?\.lgp$/, (_, n) => ` ${Number(n ?? 1) + 1}.lgp`)
 
 const draft = (name: string) => ({ path: `/lab/${name}.lgp`, conflict_policy: "fail" })
 
@@ -223,12 +232,11 @@ test("within the turn the agent's own save is work in progress: the autosave goe
 })
 
 test("what the agent saved before the person's next message is a result: the autosave never writes over it, whatever its name", async () => {
-  for (const [path, policy] of [[copy, "replace"], ["/lab/Итог.lgp", "fail"], ["/lab/Склад черновик.lgp", "fail"]] as const) {
+  for (const path of ["/lab/Итог.lgp", "/lab/Склад черновик.lgp"]) {
     const app = await build()
-    if (path === copy) await app.openCopy()
-    else await app.open("new_draft")
+    await app.open("new_draft")
     await app.nodes("n1", "n2")
-    await app.saveResult(path, policy)
+    await app.saveResult(path, "fail")
     app.message()
     await app.nodes(..."abcdefghijkl")
     expect(app.saves()).toHaveLength(1)
@@ -242,6 +250,35 @@ test("what the agent saved before the person's next message is a result: the aut
   }
 })
 
+// The person accepted the copy of the first turn, asked for more, and the second turn was saved over it.
+test("after a result in the agent copy the work goes on in the next copy, kept from its first nodes", async () => {
+  const app = await build()
+  await app.openCopy()
+  await app.nodes("n1")
+  await app.saveResult(copy)
+  app.message()
+  const second = nextCopy(copy), third = nextCopy(second)
+  expect((await app.nodes("a", "b")).map(told)).toEqual(["", ""])
+  expect(app.saves()).toHaveLength(1)
+  const [said] = await app.nodes("c")
+  expect(app.saves().slice(1)).toEqual([{ path: second, conflict_policy: "fail" }])
+  expect(said).toContain(second)
+  expect(said).toContain(`${copy} остался`)
+  // One next copy for the turn: both the product and the agent save there in place now.
+  await app.nodes(..."defghi")
+  await app.saveResult(second)
+  expect(app.saves().slice(2)).toEqual([{ path: second, conflict_policy: "replace" }, { path: second, conflict_policy: "replace" }])
+  expect(app.calls.at(-1)?.kept).toBeUndefined()
+  // The agent's own first save of a turn is told apart the same way.
+  app.message()
+  await app.nodes("j")
+  await expect(app.saveResult(second)).rejects.toThrow("RESULT_KEPT")
+  expect(app.saves()).toHaveLength(4)
+  await app.saveResult(third, "fail")
+  await app.nodes(..."klmnop")
+  expect(app.saves().slice(4)).toEqual([{ path: third, conflict_policy: "fail" }, { path: third, conflict_policy: "replace" }])
+})
+
 test("a draft that only the product saved is kept up to date in the next turns too", async () => {
   const app = await build()
   await app.open("new_draft")
@@ -253,23 +290,26 @@ test("a draft that only the product saved is kept up to date in the next turns t
 
 test("a message typed into the running work makes a result of what was saved before it, not of what is saved after it", async () => {
   const app = await build()
-  await app.openCopy()
+  await app.open("new_draft")
   await app.nodes("a")
-  await app.saveResult(copy)
+  await app.saveResult("/lab/Итог.lgp", "fail")
   app.message()
   await app.nodes(..."bcdefg")
   expect(app.saves()).toHaveLength(1)
-  await app.saveResult(copy)
+  await app.saveResult("/lab/Итог.lgp")
   await app.nodes(..."hijklm")
   expect(app.saves()).toHaveLength(3)
 })
 
 test("after a restart the history tells a result from the work of this turn", async () => {
-  for (const [when, saves] of [["earlier", 0], ["now", 1]] as const) {
+  for (const [when, saves] of [
+    ["earlier", [{ path: nextCopy(copy), conflict_policy: "fail" }]],
+    ["now", [{ path: copy, conflict_policy: "replace" }]],
+  ] as const) {
     const app = await build({ history: { [copy]: when } })
     await app.openCopy()
     await app.nodes(..."abcdef")
-    expect(app.saves()).toHaveLength(saves)
+    expect(app.saves()).toEqual([...saves])
   }
   // A package of its own, saved and opened again within the turn.
   const file = "/lab/Итог.lgp"
@@ -288,8 +328,8 @@ test("a save of the agent that Loginom did not confirm changes nothing within th
     await app.nodes(..."abcdef")
     expect(app.saves()).toHaveLength(2)
     app.message()
-    await app.nodes(..."ghijklmn")
-    expect(app.saves()).toHaveLength(2)
+    await app.nodes(..."ghi")
+    expect(app.saves().slice(2)).toEqual([{ path: nextCopy(copy), conflict_policy: "fail" }])
   }
 })
 
@@ -398,32 +438,23 @@ test("the first autosave is explained, the later ones take one line, for a draft
 })
 
 test("the first reply of a turn says that the open file is a result and the changes are not protected", async () => {
+  const file = "/lab/Итог.lgp"
   const app = await build()
-  await app.openCopy()
+  await app.open("new_draft")
   await app.nodes("a")
-  expect(told(await app.saveResult(copy))).toBe("")
+  expect(told(await app.saveResult(file, "fail"))).toBe("")
   app.message()
   const first = await app.execute("dock_node_wait", { operation_id: "look", reply: { action_key: "node.read" } })
   expect(told(first)).toBe(
-    `В файле ${copy} результат, сохранённый до этого сообщения пользователя: автосохранение его не переписывает. Новые изменения не защищены, пока ты сам не сохранишь пакет; незаконченное поверх результата не сохраняй.`,
+    `В файле ${file} результат, сохранённый до этого сообщения пользователя: автосохранение его не переписывает. Новые изменения не защищены, пока ты не откроешь рабочую копию или сам не сохранишь пакет; незаконченное поверх результата не сохраняй.`,
   )
   expect((await app.nodes("b", "c")).map(told)).toEqual(["", ""])
   app.message()
   expect(told((await app.nodes("d"))[0])).toContain("Новые изменения не защищены")
 
-  const file = "/lab/Итог.lgp"
-  const own = await build()
-  await own.open("new_draft")
-  await own.nodes("a")
-  await own.saveResult(file, "fail")
-  own.message()
-  expect(told((await own.nodes("b"))[0])).toBe(
-    `В файле ${file} результат, сохранённый до этого сообщения пользователя: автосохранение его не переписывает. Новые изменения не защищены, пока ты не откроешь рабочую копию или сам не сохранишь пакет; незаконченное поверх результата не сохраняй.`,
-  )
-
   const asking = await build({ allowed: false })
-  await asking.openCopy()
-  await asking.saveResult(copy)
+  await asking.open("new_draft")
+  await asking.saveResult(file, "fail")
   asking.message()
   expect(told((await asking.nodes("a"))[0])).toBe("")
 })

@@ -1,6 +1,6 @@
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -51,7 +51,7 @@ class ExternalClient {
       value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
         document_id:'own-doc',operation_id:operationId,created_draft:false,effect_possible:false,
         workflow_ref:f.boundWorkflow??reopenedWorkflow,
-        package_ref:{path,persisted:true,read_only:false}};
+        package_ref:{path:f.copy?.active??path,persisted:true,read_only:false}};
     }
     else if(code.includes('async function prepareWorkspace')){
       const {operationId,packagePath,intent,workflowRef,identityOnly}=JSON.parse(/\(page, (\{.*\})\)(?:\)\(page\);\s*\})?$/s.exec(code.slice(code.lastIndexOf('(page, {')))[1]);
@@ -129,6 +129,11 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       if(f.copy){
         if(key==='package.save_checkpoint'){
           const destination=parameters.path;
+          if(f.copy.content){
+            assert.equal(f.copy.files.has(destination),parameters.conflict_policy==='replace');
+            f.copy.files.set(destination,f.copy.content);
+            f.copy.active=destination;
+          }
           assert.equal(f.copy.active,destination);
           f.copy.submitSave?.();
           f.saved={status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
@@ -137,6 +142,8 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
               {event:'postcondition_verified',proof:'awaited_save_flow_same_open_workflow'}],
             output:{package_ref:{kind:'package',path:destination,active_identity:destination},reopened:false,workflow_preserved:true,
               save_completed:true,persisted_content_verified:false}};
+          if(f.copy.content)f.saved.output.workflow_continuations=[{document_id:'own-doc',
+            previous_workflow_ref:f.boundWorkflow,workflow_ref:f.boundWorkflow}];
           return f.lost?{...f.saved,status:'AMBIGUOUS',output:{}}:f.saved;
         }
         assert.equal(key,'package.save_as');
@@ -1268,7 +1275,9 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
   }finally{await client.close();await bridge.close();}
 });
 
-test('an agent copy with unsaved changes is saved in place before it gets a new name',{timeout:6000},async t=>{
+for(const kept of [false,true])
+test(kept?'the result of an earlier turn stays: the first save after it goes to the next copy'
+  :'an agent copy with unsaved changes is saved in place before it gets a new name',{timeout:6000},async t=>{
   f.lost=false;
   f.stateReads=1;
   const shared='/common/Team/Shared.lgp';
@@ -1276,6 +1285,7 @@ test('an agent copy with unsaved changes is saved in place before it gets a new 
   const files=new Map([[shared,'shared original']]);
   f.copy={files,opened:[],active:null,opening:null};
   let modified=true;
+  let result;
   const directory=await mkdtemp(join(tmpdir(),'package-copy-rename-bridge-'));
   t.after(async()=>{delete f.copy;await rm(directory,{recursive:true,force:true});});
   const resources=await createBundledSkillFixture(t);
@@ -1303,7 +1313,7 @@ test('an agent copy with unsaved changes is saved in place before it gets a new 
     actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
     endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
     storageDirectories:{inputs:'/test-2/inputs',packages:'/test-2/packages',exports:'/test-2/exports'}},session,{
-    browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root:'/test-2/packages',storage},
+    browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root:'/test-2/packages',storage,keptResult:()=>result},
     presentCopyReview:()=>{},
     presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})}),
   });
@@ -1318,6 +1328,45 @@ test('an agent copy with unsaved changes is saved in place before it gets a new 
     assert.ok(ownPath&&ownPath!==shared,JSON.stringify(prepared._meta?.loginomFields));
     const signal=new AbortController().signal;
     const run=args=>bridge.trackedStep('dock_action_run',args,()=>client.callTool({name:'dock_action_run',arguments:args}),signal);
+    if(kept){
+      const save=async(action_key,path,conflict_policy)=>
+        JSON.parse((await run({action_key,operation_id:randomUUID(),parameters:{path,conflict_policy}})).content[0].text);
+      // The first turn saves its result, the person accepts it, and the second turn has changed the open scenario.
+      assert.equal((await save('package.save_checkpoint',ownPath,'replace')).status,'SUCCEEDED');
+      const accepted=files.get(ownPath);
+      result=ownPath;
+      f.copy.content='second turn';
+      f.boundWorkflow={...reopenedWorkflow,navigation_path:['Server','Packages','Shared','Module','Workflow']
+        .map((label,index)=>({tid:'MF;TF-2;b.s_'+index,label}))};
+      t.after(()=>delete f.boundWorkflow);
+      const next=ownPath.replace('.lgp',' 2.lgp');
+      for(const [action,path,policy,then] of [['package.save_checkpoint',ownPath,'replace',/^((?!repeat).)*$/s],['package.save_as',renamed,'fail',/Then repeat/]]) {
+        const refusal=await save(action,path,policy);
+        assert.equal(refusal.error?.code,'RESULT_KEPT',JSON.stringify(refusal));
+        assert.equal(refusal.effect_possible,false);
+        assert.deepEqual(refusal.next_step.arguments,{action_key:'package.save_checkpoint',parameters:{path:next,conflict_policy:'fail'}});
+        assert.match(refusal.next_step.instruction,then);
+      }
+      const saved=await save('package.save_checkpoint',next,'fail');
+      assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved));
+      assert.equal(files.get(ownPath),accepted);
+      assert.equal(files.get(next),'second turn');
+      // The rest of the turn is saved there in place, and only then gets the name the person asked for.
+      f.copy.content='second turn, more';
+      assert.equal((await save('package.save_checkpoint',next,'replace')).status,'SUCCEEDED');
+      modified=false;
+      assert.equal((await save('package.save_as',renamed,'fail')).output.saved_copy?.path,renamed);
+      assert.deepEqual([ownPath,next,renamed].map(file=>files.get(file)),[accepted,'second turn, more','second turn, more']);
+      assert.equal(files.get(shared),'shared original');
+      // With nothing changed there is nothing to save. A save that went through would make the file work of this turn.
+      result=next;
+      f.copy.content='nothing may write this';
+      const idle=await save('package.save_checkpoint',next,'replace');
+      assert.deepEqual([idle.error?.code,idle.next_step],['RESULT_KEPT',undefined],JSON.stringify(idle));
+      assert.equal((await save('package.save_as',renamed.replace('.lgp',' 2.lgp'),'fail')).status,'SUCCEEDED');
+      assert.equal(files.get(next),'second turn, more');
+      return;
+    }
     const previousSave=f.saved;
     // The user keeps the original and asks for the result under a new name.
     const refused=await run({action_key:'package.save_as',operation_id:'shared-new-name',

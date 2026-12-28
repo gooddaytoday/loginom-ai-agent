@@ -2333,9 +2333,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     }
     // Another name rebuilds the navigation of the open scheme, and a reopened package shows the root one.
     if (before.package_identity.submodel)
-      throw new Error('A submodel is open: from here the package can only be saved in place, with package.save_checkpoint to its current path. '
-        + 'To give it another name or to reopen it, first leave the submodel with dock_prepare(intent:"existing_workflow", '
-        + 'graph_navigation:{direction:"leave"}). No save request was sent.');
+      throw new Error('A submodel is open: from here the package '
+        + (normalizeStoredPath(before.package_identity.path) === before.path
+          ? 'can only be saved in place, with package.save_checkpoint to its current path. To reopen it, first' : 'cannot get another name. First')
+        + ' leave the submodel with dock_prepare(intent:"existing_workflow", graph_navigation:{direction:"leave"}). No save request was sent.');
     // Closing the package loses its calculated outputs: too much for a draft nobody asked for.
     const normalizeRest = task.autosave !== true && before.package_identity.rest_reference === true
       && ['packages.close','packages.open'].every(symbol => task.action.selector_symbols.includes(symbol));

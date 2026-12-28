@@ -40,7 +40,7 @@ type Draft = {
   /** The model knows that it does. */
   warned?: boolean
 }
-type Send = (name: string, args: Record<string, unknown>) => Promise<typeof DockReply.Type>
+type Send = (name: string, args: Record<string, unknown>, keptResult?: string) => Promise<typeof DockReply.Type>
 
 const receipt = (reply: typeof DockReply.Type): Record<string, unknown> => {
   try {
@@ -58,8 +58,10 @@ function draftPath(folder: string, title: string | undefined, index: number) {
   return `${folder}/${name || "Сценарий"} черновик${index ? ` ${index + 1}` : ""}.lgp`
 }
 
-function savedNote({ kind, told, path, nodes }: Draft) {
+function savedNote({ kind, told, path, nodes }: Draft, result?: string) {
   const what = kind === "copy" ? "Рабочая копия сохранена" : kind === "draft" ? "Черновик сохранён" : "Пакет сохранён"
+  if (result)
+    return `${what} автоматически в новый файл: ${path}. Прежний результат ${result} остался как был. Сценарий открыт тот же, document_id, workflow_id и node_id прежние: продолжай и сохраняй теперь в новый файл.`
   if (told) return `${what}: ${path}, узлов с прошлого сохранения: ${nodes.size}.${kind === "draft" ? " Назови его в последнем ответе." : ""}`
   return (
     `${what} автоматически: ${path}. Это не итог и не конец работы: document_id, workflow_id и node_id прежние, продолжай со следующего шага. ` +
@@ -68,10 +70,9 @@ function savedNote({ kind, told, path, nodes }: Draft) {
   )
 }
 
-// A conversation has one agent copy: opening it again gives the same file.
-const heldNote = ({ kind, path }: Draft) =>
+const heldNote = ({ path }: Draft) =>
   `В файле ${path} результат, сохранённый до этого сообщения пользователя: автосохранение его не переписывает. ` +
-  `Новые изменения не защищены, пока ты ${kind === "copy" ? "" : "не откроешь рабочую копию или "}сам не сохранишь пакет; ` +
+  "Новые изменения не защищены, пока ты не откроешь рабочую копию или сам не сохранишь пакет; " +
   "незаконченное поверх результата не сохраняй."
 
 /** What of the work is safe, for a step that Loginom did not finish: the model cannot know it and says that nothing is saved. */
@@ -106,12 +107,18 @@ export function draftAutosave(options: {
   const save = async (draft: Draft, call: ToolContext, send: Send) => {
     const ask: (...request: Parameters<Send>) => Promise<Record<string, unknown>> = (...request) => send(...request).then(receipt, () => ({}))
     const title = draft.path ? undefined : await options.title(call.sessionID).catch(() => undefined)
+    const kept = draft.held ? draft.path : undefined
+    let next: string | undefined
     for (let index = 0; index < mostNames; index++) {
-      const path = draft.path ?? draftPath(draft.folder, title, index)
+      const path = next ?? draft.path ?? draftPath(draft.folder, title, index)
       const operation_id = `autosave:${randomUUID()}`
-      const parameters = { path, conflict_policy: draft.path ? "replace" : "fail" }
-      let result = await ask("dock_action_run", { action_key: "package.save_checkpoint", operation_id, parameters })
+      const parameters = { path, conflict_policy: draft.path && !next ? "replace" : "fail" }
+      let result = await ask("dock_action_run", { action_key: "package.save_checkpoint", operation_id, parameters }, kept)
       if (record(result.output).conflict === true && !draft.path) continue
+      if (!next && record(result.error).code === "RESULT_KEPT") {
+        next = text(record(record(record(result.next_step).arguments).parameters).path)
+        if (next) continue
+      }
       if (result.effect_possible === false && result.cleanup_complete === true && result.status !== "SUCCEEDED") {
         const reason = JSON.stringify(result.error)
         const times = draft.refused?.reason === reason ? draft.refused.times + 1 : 1
@@ -127,8 +134,8 @@ export function draftAutosave(options: {
         draft.off = true
         return `Автосохранение ${path} не подтверждено (operation_id ${operation_id}). Не повторяй его; продолжай со следующего шага.`
       }
-      Object.assign(draft, { path, refused: undefined, due: undefined, saved: { path, at: new Date(), own: true } })
-      const said = savedNote(draft)
+      Object.assign(draft, { path, held: false, refused: undefined, due: undefined, saved: { path, at: new Date(), own: true } })
+      const said = savedNote(draft, next && kept)
       draft.told = true
       draft.nodes.clear()
       return said
@@ -137,7 +144,9 @@ export function draftAutosave(options: {
   }
 
   const saveWhenDue = async (draft: Draft, call: ToolContext, send: Send) => {
-    if (draft.off || draft.held || draft.nodes.size < (draft.due ?? (draft.path ? nextNodes : firstNodes)) || call.signal.aborted) return
+    // The runtime moves an agent copy that holds a result on to its next file.
+    if (draft.off || draft.held && draft.kind !== "copy" || call.signal.aborted) return
+    if (draft.nodes.size < (draft.due ?? (draft.path && !draft.held ? nextNodes : firstNodes))) return
     if (await options.allowed(call)) return save(draft, call, send)
   }
 
@@ -201,18 +210,26 @@ export function draftAutosave(options: {
     return saveWhenDue(draft, call, send)
   }
 
+  /** The open file, while it holds a result that a save of this turn must leave as it is. */
+  const kept = async (sessionID: string) => {
+    const draft = drafts.get(sessionID)
+    if (draft) await enter(draft, sessionID)
+    return draft?.held ? draft.path : undefined
+  }
+
   /** Follows a call and, when the build has grown enough, saves its draft. Returns what the model is told. Without a reply the call was lost. */
-  return async (...[name, args, reply, call, send]: Parameters<typeof follow>) => {
+  const keep = async (...[name, args, reply, call, send]: Parameters<typeof follow>) => {
     const open = drafts.get(call.sessionID)
     if (open) await enter(open, call.sessionID)
     const said = await follow(name, args, reply, call, send)
     const draft = drafts.get(call.sessionID)
     if (said || !draft || draft.off || !reply || reply.isError === true) return said
     await enter(draft, call.sessionID)
-    if (!draft.held || draft.warned) return
+    if (!draft.held || draft.kind === "copy" || draft.warned) return
     draft.warned = true
     return (await options.allowed(call)) ? heldNote(draft) : undefined
   }
+  return { keep, kept }
 }
 
 type History = readonly (SessionMessage.MediaInfo | SessionMessage.Info)[]

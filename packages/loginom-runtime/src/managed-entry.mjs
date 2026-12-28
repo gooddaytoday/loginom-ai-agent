@@ -511,6 +511,7 @@ async function handle(message) {
           storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
           copyWriteID: () => toolInvocation.getStore()?.copyWriteID,
           reservedPaths: () => toolInvocation.getStore()?.reservedCopyPaths ?? [],
+          keptResult: () => toolInvocation.getStore()?.keptResult,
         },
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
@@ -1114,7 +1115,7 @@ async function handle(message) {
       // D41: paths held by running writes; a new agent copy chooses another name.
       const reservedCopyPaths = copyWriteID !== undefined && Array.isArray(writeReceipt.reservedCopyPaths)
         ? writeReceipt.reservedCopyPaths.filter((path) => typeof path === "string") : []
-      const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID, reservedCopyPaths }, () => withStepProgress({
+      const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID, reservedCopyPaths, keptResult: message.input.keptResult }, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,

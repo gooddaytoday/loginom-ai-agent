@@ -2061,6 +2061,51 @@ test('a next copy whose reply was lost is settled, not doubled', async t => {
   assert.deepEqual([...files.keys()].sort(), [original, copy, next.path].sort());
 });
 
+// The person accepted the file of the first turn and asked for more. Loginom's own Save As writes the next copy, so the
+// open scenario keeps its references; the journal follows it, also when the reply to that save was lost.
+for (const [name, settle] of [
+  ['a confirmed save', async ({server, next}) => { await server.nextCopySaved(next, true); return server; }],
+  ['a save whose reply was lost with the window', async ({runtime}) => runtime()],
+]) test('work after a result goes on in the next copy and the result stays: ' + name, async t => {
+  const {files, server, runtime, copy, journal, status, storage, revision} = await fixture(t);
+  const result = files.get(copy), next = '/user/Продажи — правка агента 2.lgp';
+  assert.equal(await server.nextCopy(copy), next);
+  assert.equal(await server.nextCopy(next), next);
+  files.set(next, 'work of the second turn');
+  const after = await settle({server, runtime, next});
+  assert.equal(await after.editAccess(next), 'draft');
+  assert.equal(files.get(copy), result);
+  assert.equal(files.get(original), 'original package');
+  // The result opens here to be looked at, and no button of a card can change or delete it.
+  assert.equal(await after.guard(copy), undefined);
+  assert.equal(await after.editAccess(copy), 'blocked');
+  assert.equal((await after.namedSource(copy)).path, next);
+  assert.equal((await status(revision)).kind, 'stale');
+  const {recordID} = JSON.parse(await readFile(journal, 'utf8')).versions[copy];
+  await assert.rejects(after.execute('undo-save', {path:copy, recordID}), {code:'copy_changed'});
+  assert.equal(files.get(copy), result);
+  // The card of the second turn compares with the original as the first copy took it.
+  const {workspace} = storage;
+  storage.workspace = async path => path === next ? {modified:false, running:false, readOnly:false} : workspace(path);
+  const card = await after.execute('review', {path:next});
+  assert.deepEqual([card.originalPath, card.copyPath], [original, next]);
+  assert.equal(await after.nextCopy(next), '/user/Продажи — правка агента 3.lgp');
+});
+
+test('a next copy that Loginom did not write leaves the conversation in its copy, whoever takes the name', async t => {
+  for (const settle of [server => server.nextCopySaved('/user/Продажи — правка агента 2.lgp', false), (_, runtime) => runtime().editAccess(original)]) {
+    const {files, server, runtime, copy} = await fixture(t);
+    const next = await server.nextCopy(copy);
+    await server.nextCopy(next);
+    await settle(server, runtime);
+    files.set(next, 'someone else');
+    const after = runtime();
+    assert.equal(await after.editAccess(copy), 'draft');
+    assert.equal(await after.editAccess(next), 'blocked');
+    assert.equal(await after.nextCopy(copy), '/user/Продажи — правка агента 3.lgp');
+  }
+});
+
 test('a copy of an earlier conversation\'s copy takes the next number', async t => {
   const {files, server} = await fixture(t, {start:false});
   const earlier = '/user/Продажи — правка агента.lgp';

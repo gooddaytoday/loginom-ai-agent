@@ -121,7 +121,7 @@ export async function dockTools(input: {
   const agreed = new Map<string, typeof ReadExports.Type>()
   // The copies the user has allowed, by their operation: «not ready yet» is answered by the same call, not by a new copy.
   const copies = new Map<string, Set<string>>()
-  const keepDraft = draftAutosave({
+  const drafts = draftAutosave({
     allowed: input.savesFreely,
     turn: input.task,
     agentSave: input.agentSave,
@@ -455,6 +455,7 @@ export async function dockTools(input: {
       ? forwarded.operation_id
       : prepareOperationId(call.id)
     let confirmedUpload: ReturnType<typeof decodeLoginomMetadata>
+    const kept = savePackage ? await drafts.kept(call.sessionID) : undefined
     const send = async (repeatOutside?: true) => lease
       .call(
         name,
@@ -492,9 +493,11 @@ export async function dockTools(input: {
         { turn: call.messageID, call: call.id },
         approvedReadExports,
         repeatOutside,
+        kept,
       )
-    const follow = (reply?: typeof DockReply.Type) => keepDraft(name, forwarded, reply, call, async (tool, request) =>
-      decodeReply(await lease.call(tool, request, task, signal))).catch(() => undefined)
+    const follow = (reply?: typeof DockReply.Type) => drafts.keep(name, forwarded, reply, call, async (tool, request, result) =>
+      decodeReply(await lease.call(tool, request, task, signal, undefined, undefined, undefined, undefined, undefined, undefined, undefined, result)),
+    ).catch(() => undefined)
     const result = await send()
       .catch(async (error) => {
         // The Host refused before dispatch: an earlier run of such a node could have sent its data already.

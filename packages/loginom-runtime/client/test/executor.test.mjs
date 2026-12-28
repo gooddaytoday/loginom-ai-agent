@@ -3341,6 +3341,8 @@ test('a save that renames or reopens the package is refused from an open submode
     assert.equal(refused.effect_possible, false);
     assert.equal(refused.cleanup_complete, true);
     assert.match(refused.error.message, /A submodel is open.*direction:"leave"/s);
+    // Under another name the save keeps the open file, so nothing may send it there.
+    assert.equal(/in place/.test(refused.error.message), open === to);
     assert.equal(page.storage.size, 0);
     assert.deepEqual(page.events.filter(event => event === 'native_save'), []);
   }

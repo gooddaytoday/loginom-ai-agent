@@ -1464,6 +1464,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
             let tracksCreatedPackage = false;
             let copyDraft = false;
+            let nextCopy = false;
             // A user-confirmed quit Save checkpoints only the pinned native package.
             // Agent tool Saves still require an owned copy.
             if (copies && !copyAction && saveRequest) {
@@ -1475,8 +1476,23 @@ export async function createBridge(config, session, { browserTransport: managedB
               } else {
                 const access = await packageEditAccess(prepared);
                 const created = access === 'created' || access === 'created_version';
+                // The agent layer knows that the file of the open copy holds a result the person has read about. The work
+                // after it goes on in the next copy, which a checkpoint under that name writes: the scenario stays open and calculated.
+                if (access === 'draft' && packageCopy.keptResult?.() === active) {
+                  const changed = (await copyStorage.workspace(active))?.modified !== false;
+                  const next = changed && await copies.nextCopy(destination);
+                  nextCopy = destination === next && args.parameters?.conflict_policy === 'fail';
+                  if (!nextCopy && (changed || destination === active)) return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
+                    operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
+                    error:{code:'RESULT_KEPT',message:'The file ' + active + ' holds the result of an earlier turn and stays as it is; '
+                      + (changed ? 'the changes made since go to the next copy' : 'nothing has changed since, so there is nothing to save')},
+                    output:{},...(changed && {next_step:{tool:'dock_action_run',
+                      arguments:{action_key:'package.save_checkpoint',parameters:{path:next,conflict_policy:'fail'}},
+                      instruction:'Save the open scenario with these arguments and a NEW operation_id: it stays open, and its references stay valid.'
+                        + ([active, next].includes(destination) ? '' : ' Then repeat this package.save_as with a NEW operation_id.')}})},{userProfile});
+                }
                 // A draft gets the name of the result as a new package would: the scenario stays open and calculated.
-                const separateCopy = created && (args.action_key === 'package.save_as' || / черновик(?: \d+)?\.lgp$/u.test(active))
+                const separateCopy = nextCopy || created && (args.action_key === 'package.save_as' || / черновик(?: \d+)?\.lgp$/u.test(active))
                   && args.parameters?.conflict_policy === 'fail'
                   && packageCopyPath(destination) && destination.startsWith(packageCopy.root + '/');
                 const overwritesCreated = created && active === destination;
@@ -1569,7 +1585,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const operationId=saveRequest&&args.operation_id===undefined?randomUUID():args.operation_id;
             const newSave=saveRequest&&!saveAdmissions.has(operationId);
             const saveAdmission=newSave?{
-              sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,tracksCreatedPackage,copyDraft,quit:quitSave!==undefined,
+              sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,tracksCreatedPackage,copyDraft,nextCopy,quit:quitSave!==undefined,
               document_id:session.metadata.workspacePreparation?.state?.document_id,
               workflow_id:session.metadata.workspacePreparation?.state?.workflow_ref?.workflow_id}:null;
             if(quitSave)quitSave.dispatched=true;
@@ -1588,6 +1604,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                       ...(copyAction && args.action_key === 'package.save_as' && {sharedPackageDestination:args.parameters.path}),
                     });
             if (quitSave) quitSave.outcome = outcome;
+            if (nextCopy && (outcome.status === 'NOT_APPLIED' || outcome.effect_possible === false))
+              await copies.nextCopySaved(args.parameters.path, false);
             // Validation throws, earlier reconciliation and proven no-effect
             // refusals do not admit this Save. Bind only its returned receipt;
             // an ambiguous admitted result can still be confirmed by inspection.
@@ -1612,6 +1630,8 @@ export async function createBridge(config, session, { browserTransport: managedB
               &&(!lastConfirmedSave||admission.sequence>lastConfirmedSave.sequence)
               &&(!admission.quit || confirmedSave.cleanup_complete === true && confirmedSave.output.package_ref.active_identity === admission.path);
             if(newlyConfirmed) {
+              // The name is in the journal: what is not written now, the next call reads from the file.
+              if(admission.nextCopy) await copies.nextCopySaved(admission.path, true).catch(() => {});
               if(admission.tracksCreatedPackage && ownsUnsavedWorkspace(session.metadata.workspacePreparation?.state))
                 ownedUnsavedDraft=null;
               savedPackages.set(admission.path,confirmedSave.operation_id);
@@ -1633,7 +1653,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const verifiedInPlace = savedOutcome.output?.reopened === false && verifiedContinuations.some(e => e.reopened === false);
             const bindsNewPath = savedOutcome.output?.reopened === false
               && (savedOutcome.output.workflow_preserved === true || verifiedInPlace)
-              && admission?.tracksCreatedPackage && savedOutcome.cleanup_complete === true
+              && (admission?.tracksCreatedPackage || admission?.nextCopy) && savedOutcome.cleanup_complete === true
               && session.metadata.workspacePreparation?.state?.package_ref?.path !== admission.path;
             const rebind = verifiedReopen || bindsNewPath;
             const pendingVersionRelease = admission && actionRuntime.savedVersionRelease?.(savedOutcome.operation_id);
