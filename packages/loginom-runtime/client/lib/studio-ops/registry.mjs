@@ -99,8 +99,10 @@ import {webServicesOp} from './web-services.mjs';
 import {webServicesModesOp} from './web-services-modes.mjs';
 
 import {soapRequestOp} from './soap-request.mjs';
+import {mainMenuOp, mainMenuLifecycleOp} from './main-menu.mjs';
 export const STUDIO_OPS = Object.freeze([
   soapRequestOp,
+  mainMenuOp, mainMenuLifecycleOp,
   schedulerJobsOp, schedulerSessionsOp, schedulerRunOp,
   schedulerTriggersOp,
   adminInspectOp,
