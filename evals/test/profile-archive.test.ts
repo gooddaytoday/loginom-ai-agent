@@ -35,6 +35,28 @@ test("durable archive: DB/WAL/SHM and inputs move under a committed private mani
   } finally { await context.close() }
 })
 
+test("durable archive: a complete migration marker allows archiving with a stale temporary marker", async () => {
+  const context = await fixture()
+  const marker = "loginom/connection/v040-migration.json"
+  const temporary = marker + ".3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Bun.write(path.join(context.profile, marker), '{"state":"complete"}')
+    await Bun.write(path.join(context.profile, temporary), '{"state":')
+
+    const receipt = await archiveProfileEvidence(context.profile, context.archive, context.journal)
+
+    expect(receipt.status).toBe("committed")
+    for (const [name, value] of Object.entries(context.files)) {
+      expect(await Bun.file(path.join(context.archive, name)).text()).toBe(value)
+      expect(await Bun.file(path.join(context.profile, name)).exists()).toBe(false)
+    }
+    expect(await Bun.file(path.join(context.profile, marker)).json()).toEqual({ state: "complete" })
+    expect(await Bun.file(path.join(context.profile, temporary)).text()).toBe('{"state":')
+    expect(await Bun.file(path.join(context.archive, marker)).exists()).toBe(false)
+    expect(await Bun.file(path.join(context.archive, temporary)).exists()).toBe(false)
+  } finally { await context.close() }
+})
+
 test("durable archive: stopped pending recovery is preserved before backend closure", async () => {
   const context = await fixture()
   const pending = "loginom/recovery/interrupted.tmp"

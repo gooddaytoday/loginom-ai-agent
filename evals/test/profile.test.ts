@@ -216,6 +216,28 @@ test("archiveProfileHistory: explicit slot history root receives evidence while 
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
+test("archiveProfileHistory: a complete migration marker allows archiving with a stale temporary marker", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-migration-"))
+  const profile = path.join(dir, "profile")
+  const database = "data/loginom-ai-agent.db"
+  const marker = "loginom/connection/v040-migration.json"
+  const temporary = marker + ".3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Bun.write(path.join(profile, database), "history-bytes")
+    await Bun.write(path.join(profile, marker), '{"state":"complete"}')
+    await Bun.write(path.join(profile, temporary), '{"state":')
+
+    const archive = await archiveProfileHistory(profile, "recovered")
+
+    expect(await Bun.file(path.join(archive, database)).text()).toBe("history-bytes")
+    expect(await Bun.file(path.join(profile, database)).exists()).toBe(false)
+    expect(await Bun.file(path.join(profile, marker)).json()).toEqual({ state: "complete" })
+    expect(await Bun.file(path.join(profile, temporary)).text()).toBe('{"state":')
+    expect(await Bun.file(path.join(archive, marker)).exists()).toBe(false)
+    expect(await Bun.file(path.join(archive, temporary)).exists()).toBe(false)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
 test.each(["same", "inside", "ancestor"] as const)("archiveProfileHistory: %s root refuses before moving history", async kind => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "evals-slot-history-overlap-"))
   const profile = path.join(dir, "profile")

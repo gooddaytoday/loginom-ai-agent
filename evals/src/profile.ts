@@ -66,17 +66,17 @@ export async function hasUnsettledConnection(profile: string) {
     throw error
   })
   if (await entry(path.join(profile, pendingConnection))) return true
-  const directory = path.dirname(migrationMarker)
-  const markerName = path.basename(migrationMarker)
-  const entries = await readdir(path.join(profile, directory)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return []
-    throw error
-  })
-  if (entries.some((name) => name.startsWith(markerName + ".") && isRetainedConnectionFile(path.join(directory, name))))
-    return true
   const marker = path.resolve(profile, migrationMarker)
   const info = await entry(marker)
-  if (!info) return false
+  if (!info) {
+    const directory = path.dirname(migrationMarker)
+    const markerName = path.basename(migrationMarker)
+    const entries = await readdir(path.join(profile, directory)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return []
+      throw error
+    })
+    return entries.some((name) => name.startsWith(markerName + ".") && isRetainedConnectionFile(path.join(directory, name)))
+  }
   if (!info.isFile() || await realpath(marker) !== marker) return true
   const migration = await Bun.file(marker).json().catch(() => undefined)
   return migration?.state !== "complete"
