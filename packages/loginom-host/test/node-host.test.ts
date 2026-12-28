@@ -855,6 +855,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await host.request("acquire", { run: "manual", session: manualSession })
     expect(await host.request("package-copy.status", { sessionID: manualSession, copyPath, revision: manualReview }))
       .toEqual({ kind: "pending", action: "save-version", fingerprint: manualFingerprint })
+    expect(await host.request("package-copy.compare", { sessionID: "ses_no_copy", copyPath }))
+      .toEqual({ kind: "skipped", reason: "other_connection" })
     expect(await manualCopy({ action: "check-save", revision: manualReview, copyPath })).toEqual(uncertainCopy)
     expect(await manualCopy({ action: "check-save", ...manualSave, fingerprint: hash, copyPath })).toEqual(uncertainCopy)
     expect(await manualCopy({ action: "check-save", ...manualSave, copyPath }))

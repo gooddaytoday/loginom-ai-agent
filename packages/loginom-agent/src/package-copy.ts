@@ -1,6 +1,8 @@
 import {
   CopyAccessDenied,
   CopyBusy,
+  CopyCompareRequest,
+  CopyComparison,
   CopySaveCheckRequest,
   CopyEmpty,
   CopyExists,
@@ -48,6 +50,7 @@ const rpc = {
   id: "loginom.package-copy",
   methods: {
     status: { input: standard(CopyStatusRequest), output: standard(CopyStatus), errors },
+    compare: { input: standard(CopyCompareRequest), output: standard(CopyComparison), errors },
     "check-save": { input: standard(CopySaveCheckRequest), output: standard(CopySaveCheck), errors },
     "save-version": { input: standard(CopySaveRequest), output: standard(CopyVersion), errors },
     open: { input: standard(Schema.Struct({ ...target, path: PackagePath })), output: standard(CopyRestore), errors },
@@ -144,6 +147,9 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
   return ctx.rpc.register(rpc, {
     status: async (input, call) => await access.owns(input.sessionID)
       ? ServiceHost.packageCopyStatus(input, call.signal)
+      : call.error("access_denied", "Нет прав для доступа к пакету.", {}),
+    compare: async (input, call) => await access.owns(input.sessionID)
+      ? ServiceHost.packageCopyCompare(input, call.signal)
       : call.error("access_denied", "Нет прав для доступа к пакету.", {}),
     "check-save": ({ sessionID, ...selection }, call) =>
       execute(sessionID, { action: "check-save", ...selection }, CopySaveCheck, call),

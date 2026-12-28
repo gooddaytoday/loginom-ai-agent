@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
-import { CopyRollbackBlocked, CopyStatus, packageCopyReviewTimeout, type CopyRequest, type CopyStatusRequest } from "./package-copy"
+import { CopyRollbackBlocked, CopyStatus, packageCopyReviewTimeout, type CopyComparison, type CopyCompareRequest, type CopyRequest, type CopyStatusRequest } from "./package-copy"
 import { decodePackageInspection, packageInspectTimeout } from "./package-inspect"
 import { accepts, allows } from "@loginom-ai-agent/product/network-address"
 import type { Snapshot } from "@loginom-ai-agent/product/network-mode"
@@ -1143,6 +1143,37 @@ export async function createLoginomHost(options: {
     if (!bytes.length || bytes.length > maxPackageBytes || bytes.toString("base64") !== encoded) return null
     return bytes
   }
+  // The record and the saved files of a conversation's copy under the active connection. No runtime needs to be up.
+  async function conversationCopy({ sessionID, copyPath }: typeof CopyCompareRequest.Type) {
+    const { generation } = await service.api.status()
+    const current = generations.get(generation)
+    if (!current) return
+    const chat = chatKey(sessionID)
+    return {
+      generation, current, chat,
+      file: packageCopyJournal(runtimeStateDir, current.connection, chat),
+      files() {
+        const home = `/${current.connection.username}/`
+        const canonical = (path: string) => path.startsWith("/user/") ? home + path.slice(6) : path
+        const viewPath = canonical(copyPath)
+        const signal = AbortSignal.timeout(packageCopyReviewTimeout)
+        const read = async (path: string) => {
+          const view = current.packageViews.get(viewPath)
+          if (view?.ready && !view.closing) {
+            const result = await view.ready.request("readPackageViewReview", canonical(path), 8000)
+            if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
+              const bytes = Buffer.from(result, "base64")
+              if (bytes.length && bytes.toString("base64") === result) return bytes
+            }
+            if (current.packageViews.get(viewPath) === view) return null
+          }
+          const alias = path.startsWith(home) ? "/user/" + path.slice(home.length) : path
+          return storedPackageBytes({ path: alias, generation }, signal)
+        }
+        return { home, canonical, read }
+      },
+    }
+  }
   const recoveries = new Map<string, NonNullable<ReturnType<typeof service.acquire>>>()
   const browserDispatches = new Set<string>()
   const timedOutStepChecks = new WeakSet<Runtime>()
@@ -1806,12 +1837,10 @@ export async function createLoginomHost(options: {
     recoveries,
     writes,
     async packageCopyStatus(input: typeof CopyStatusRequest.Type): Promise<typeof CopyStatus.Type> {
-      const { generation } = await service.api.status()
-      const current = generations.get(generation)
+      const selected = await conversationCopy(input)
 
-      if (!current || (input.generation !== undefined && generation !== input.generation)) return { kind: "unavailable" }
-      const chat = createHash("sha256").update(input.sessionID).digest("hex")
-      const file = packageCopyJournal(runtimeStateDir, current.connection, chat)
+      if (!selected || (input.generation !== undefined && selected.generation !== input.generation)) return { kind: "unavailable" }
+      const { generation, current, chat, file } = selected
       const readStatus = async (): Promise<typeof CopyStatus.Type> => {
         const status = Schema.decodeUnknownSync(CopyStatus)(await readPackageCopyStatus(file, input))
         if (status.kind !== "draft" && status.kind !== "saved") return status
@@ -1836,23 +1865,7 @@ export async function createLoginomHost(options: {
       let status = await readStatus()
 
       if (input.generation !== undefined && status.kind === "draft") {
-        const home = `/${current.connection.username}/`
-        const canonical = (path: string) => path.startsWith("/user/") ? home + path.slice(6) : path
-        const viewPath = canonical(input.copyPath)
-        const signal = AbortSignal.timeout(packageCopyReviewTimeout)
-        const read = async (path: string) => {
-          const view = current.packageViews.get(viewPath)
-          if (view?.ready && !view.closing) {
-            const result = await view.ready.request("readPackageViewReview", canonical(path), 8000)
-            if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
-              const bytes = Buffer.from(result, "base64")
-              if (bytes.length && bytes.toString("base64") === result) return bytes
-            }
-            if (current.packageViews.get(viewPath) === view) return null
-          }
-          const alias = path.startsWith(home) ? "/user/" + path.slice(home.length) : path
-          return storedPackageBytes({ path: alias, generation }, signal)
-        }
+        const { read } = selected.files()
         const review = await import("./package-review-project").then(async ({ refreshPackageReview }) =>
           refreshPackageReview(input.copyPath, input.revision, await readPackageCopyJournal(file), read),
         ).catch(() => ({ kind: "unavailable" as const }))
@@ -1863,6 +1876,17 @@ export async function createLoginomHost(options: {
 
       if ((await service.api.status()).generation !== generation) return { kind: "unavailable" }
       return status
+    },
+    async packageCopyCompare(input: typeof CopyCompareRequest.Type): Promise<typeof CopyComparison.Type> {
+      const failed = { kind: "skipped", reason: "failed" } as const
+      const selected = await conversationCopy(input)
+      if (!selected) return failed
+
+      const { comparePackageCopy } = await import("./package-review-project")
+      const comparison = await readPackageCopyJournal(selected.file)
+        .then((journal) => comparePackageCopy(input.copyPath, journal, selected.files()))
+        .catch(() => failed)
+      return (await service.api.status()).generation === selected.generation ? comparison : failed
     },
     writeServer(generation: number) {
       const current = generations.get(generation)

@@ -1,15 +1,18 @@
-import { expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { createHash, randomUUID } from "node:crypto"
 import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { EventEmitter, once } from "node:events"
 import { SessionID } from "@opencode/schema/session-id"
+import { Schema } from "effect"
 import { createLoginomHost } from "../src/host"
+import { CopyComparison } from "../src/package-copy"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import type { WindowList } from "../src/windows"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
+import { savedPackage } from "./fixture/text-import-package"
 import { packageCopyJournal, replacementFingerprint } from "../../loginom-runtime/src/package-copy-source.mjs"
 
 test("work state of an unconfigured chat is local and never creates a runtime", async () => {
@@ -36,7 +39,7 @@ test("work state of an unconfigured chat is local and never creates a runtime", 
 
 const storedReviewBytes = Buffer.from("saved review fixture")
 
-async function fixture(desktopWindow = false, coldReviewDelay = 0) {
+async function fixture(desktopWindow = false, coldReviewDelay = 0, username = "user") {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "loginom-work-state-"))
@@ -45,6 +48,7 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
   const launches = join(directory, "launches.jsonl")
   const dirtyViewer = join(directory, "dirty-viewer")
   const viewerEvents = join(directory, "viewer-events")
+  const packages = join(directory, "packages.json")
   await mkdir(join(resources, "runtime/src"), { recursive: true })
   await mkdir(join(resources, "bin"))
   await symlink(node, join(resources, "bin/node"))
@@ -60,14 +64,21 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
     let emptyWindow = false;
     let viewing;
     let quit = { allowed: true, acknowledge: true, locked: false };
+    // The files of the server by the path they are asked for; without the list every package has the same bytes.
+    const stored = path => existsSync(${JSON.stringify(packages)})
+      ? JSON.parse(readFileSync(${JSON.stringify(packages)}, 'utf8'))[path] ?? null
+      : ${JSON.stringify(storedReviewBytes.toString("base64"))};
     process.on('disconnect', () => process.exit(0));
     process.on('message', message => {
       const send = result => process.send({ id: message.id, result });
+      if (message.operation === 'start' && stored(message.input.packagePath) === 'broken')
+        return process.send({ id: message.id, error: 'LOGINOM_RUNTIME_FAILED' });
+      if (message.operation === 'readPackageViewReview') return send(stored(message.input));
       if (message.operation === 'start' && message.input.validation)
         return send({ protocol: 1, generation: message.input.generation, checked: true });
       if (message.operation === 'start' && message.input.packagePath)
         return setTimeout(() => send({ protocol: 1, generation: message.input.generation, chat: message.input.chat,
-          packageBytes: ${JSON.stringify(storedReviewBytes.toString("base64"))} }), ${coldReviewDelay});
+          packageBytes: stored(message.input.packagePath) }), ${coldReviewDelay});
       if (message.operation === 'start') {
         chat = message.input.chat;
         viewing = message.input.packageView;
@@ -143,7 +154,7 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
     generation: 1,
     revision: 1,
     url: "http://example.test",
-    username: "user",
+    username,
     apiKey: "fixture",
     password: "",
   })
@@ -157,6 +168,7 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
     launches,
     dirtyViewer,
     viewerEvents,
+    packages,
     async close() {
       await host.close()
       await rm(directory, { recursive: true, force: true })
@@ -187,6 +199,158 @@ test("review readback accepts a cold package reader that becomes ready after 31 
     await f.close()
   }
 }, 65_000)
+
+describe("comparing a saved copy once more", () => {
+  const connection = { url: "http://example.test", username: "analyst" }
+  const sessionID = SessionID.make("ses_compare")
+  const copyPath = "/analyst/Продажи — правка агента.lgp"
+  const originalPath = "/analyst/Продажи.lgp"
+  const reviewID = "b".repeat(64)
+  const calculator = (formula: string) => savedPackage(`<WorkFlow><Nodes><Item Guid="total" DisplayName="Итог"><Component>
+    <Engine xsi:type="TBGCalcData"><Expressions><Item Name="total" DisplayName="Итог" Expression="${formula}"/></Expressions></Engine>
+  </Component></Item></Nodes></WorkFlow>`).then((bytes) => Buffer.from(bytes))
+  const digest = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+  const revision = (original: Uint8Array, copy: Uint8Array, id: string | undefined = reviewID) =>
+    replacementFingerprint({ originalPath, copyPath, originalHash: digest(original), copyHash: digest(copy), reviewID: id })
+  const configured = [{ kind: "node_configured", guid: "total", label: "Итог" }]
+  const skipped = (reason: string) => ({ kind: "skipped", reason })
+  const state: { f?: Awaited<ReturnType<typeof fixture>>; before?: Buffer; agent?: Buffer; person?: Buffer } = {}
+
+  beforeAll(async () => {
+    const [f, before, agent, person] = await Promise.all([
+      fixture(false, 0, connection.username), calculator("a"), calculator("a * 2"), calculator("a * 3"),
+    ])
+    Object.assign(state, { f, before, agent, person })
+  }, 30_000)
+  afterAll(() => state.f?.close())
+
+  function ready() {
+    const { f, before, agent, person } = state
+    if (!f || !before || !agent || !person) throw Error("The fixture did not start")
+    return { f, before, agent, person, file: packageCopyJournal(join(f.root, "runtime"), connection, digest(sessionID)) }
+  }
+
+  // What the runtime keeps about the copy after its confirmed Save was compared with the original.
+  const record = (copy: object = {}, rest: object = {}) => ({ versions: {}, backups: {}, copy: {
+    path: copyPath, original: originalPath, baseline: digest(ready().before), reviewID,
+    review: revision(ready().before, ready().agent), ...copy,
+  }, ...rest })
+
+  async function compare(files: Record<string, Uint8Array | string>, journal: object | null = record(), input = { sessionID, copyPath }): Promise<unknown> {
+    const { f, file } = ready()
+    await rm(file, { force: true })
+    await mkdir(dirname(file), { recursive: true })
+    if (journal) await writeFile(file, JSON.stringify(journal))
+    // Without an open window the packages of the own folder are read by the name that every account has for it.
+    await writeFile(f.packages, JSON.stringify(Object.fromEntries(Object.entries(files).map(([path, bytes]) =>
+      [path.replace(/^\/analyst\//, "/user/"), typeof bytes === "string" ? bytes : Buffer.from(bytes).toString("base64")]))))
+    const result = await f.host.packageCopyCompare(input)
+    if (journal) expect(JSON.parse(await readFile(file, "utf8"))).toEqual(journal)
+    return result
+  }
+
+  test("the same files give the comparison its recorded revision, so the card gets its actions back", async () => {
+    const { f, before, agent } = ready()
+    const files = { [originalPath]: before, [copyPath]: agent }
+    const compared = { kind: "changed", value: expect.objectContaining({
+      packageName: "Продажи.lgp", originalPath, copyPath, revision: record().copy.review, edits: configured,
+    }) }
+    expect(await compare(files)).toEqual(compared)
+    expect(await f.host.packageCopyStatus({ sessionID, copyPath, revision: record().copy.review })).toEqual({ kind: "draft" })
+    // A step names the same package by the other name of the own folder.
+    expect(await compare(files, record(), { sessionID, copyPath: copyPath.replace("/analyst/", "/user/") })).toEqual(compared)
+  })
+
+  test("two packages that Loginom saved with a node of another package are compared", async () => {
+    const [original, copy] = await Promise.all(["Города — неделя", "Отчёт директору"].map((name) =>
+      Bun.file(new URL(`../../../docs/testing/loginom-ai-agent/stage-d/fixtures/${name}.lgp`, import.meta.url)).bytes()))
+    if (!original || !copy) throw Error("Missing saved packages")
+    const result = await compare({ [originalPath]: original, [copyPath]: copy },
+      record({ baseline: digest(original), review: revision(original, copy) }))
+    expect(result).toMatchObject({ kind: "changed", value: { revision: revision(original, copy) } })
+    expect(result).not.toHaveProperty("viewOnly")
+  })
+
+  test("other files than the compared ones are shown without actions, and the runtime refuses their revision", async () => {
+    const { f, file, before, agent, person } = ready()
+    const { createPackageCopy } = await import(new URL("../../loginom-runtime/client/lib/package-copy.mjs", import.meta.url).href)
+    const cases: { files: Record<string, Buffer>; journal: object; extra: object }[] = [
+      { files: { [originalPath]: person, [copyPath]: agent }, journal: record(), extra: { originalChanged: true } },
+      { files: { [originalPath]: before, [copyPath]: person }, journal: record(), extra: {} },
+      // The Save was never compared.
+      { files: { [originalPath]: before, [copyPath]: agent }, journal: record({ review: undefined }), extra: {} },
+      { files: { [originalPath]: before, [copyPath]: agent }, journal: record({ review: undefined, reviewID: undefined }), extra: {} },
+      // An old record without the snapshot of the original counts as changed, as in the runtime.
+      { files: { [originalPath]: before, [copyPath]: agent }, journal: record({ baseline: undefined, review: undefined }), extra: { originalChanged: true } },
+    ]
+    for (const { files, journal, extra } of cases) {
+      const result = Schema.decodeUnknownSync(CopyComparison)(await compare(files, JSON.parse(JSON.stringify(journal))))
+      expect<unknown>(result).toEqual({ kind: "changed", viewOnly: true, ...extra, value: expect.objectContaining({ edits: configured }) })
+      if (result.kind !== "changed") throw Error("Missing comparison")
+
+      const [original, copy] = [files[originalPath], files[copyPath]]
+      if (!original || !copy) throw Error("Missing files")
+      const runtime = createPackageCopy({
+        file, root: "/analyst", record: async () => {}, checkpoint: async () => {},
+        storage: {
+          digest: async (path: string) => files[path] ? digest(files[path]) : null,
+          workspace: async () => undefined,
+          names: async () => { throw Error("the replacement was admitted") },
+        },
+      })
+      const replace = (fingerprint: string) =>
+        runtime.execute("replace-original", { confirmed: true, sourcePath: copyPath, fingerprint })
+      const { reviewID: id } = JSON.parse(await readFile(file, "utf8")).copy
+      // The status alone does not tell it: a record without a review ID calls any revision a draft.
+      expect(await f.host.packageCopyStatus({ sessionID, copyPath, revision: result.value.revision })).toEqual({ kind: id ? "stale" : "draft" })
+      // Control: the runtime judges by the files as they are now, so their plain revision would replace a changed original.
+      await expect(replace(revision(original, copy, id ?? ""))).rejects.toThrow("the replacement was admitted")
+      await expect(replace(result.value.revision)).rejects.toMatchObject({ code: "copy_changed" })
+      for (const action of ["save-version", "discard"])
+        await expect(runtime.execute(action, { revision: result.value.revision })).rejects.toMatchObject({ code: "copy_changed" })
+    }
+  })
+
+  test("a copy without differences says so", async () => {
+    const { before } = ready()
+    expect(await compare({ [originalPath]: before, [copyPath]: before })).toEqual({ kind: "unchanged" })
+  })
+
+  // Four of the cases start a cold package reader, a process for each file.
+  test("a comparison that is not possible names its reason", async () => {
+    const { f, before, agent } = ready()
+    const files = { [originalPath]: before, [copyPath]: agent }
+    // The conversation worked under another account: its record is whole, but lies in the scope of that account.
+    const elsewhere = packageCopyJournal(join(f.root, "runtime"), { ...connection, username: "another" }, digest(sessionID))
+    await mkdir(dirname(elsewhere), { recursive: true })
+    await writeFile(elsewhere, JSON.stringify(record()))
+    expect(await compare(files, null)).toEqual(skipped("other_connection"))
+    expect(await compare(files, record(), { sessionID: SessionID.make("ses_foreign"), copyPath })).toEqual(skipped("other_connection"))
+    expect(await compare(files, record(), { sessionID, copyPath: "/another/Продажи — правка агента.lgp" })).toEqual(skipped("other_connection"))
+    // Under the same account the conversation has gone on to its next copy.
+    expect(await compare(files, record({ path: "/analyst/Продажи — правка агента 2.lgp" }))).toEqual(skipped("closed"))
+    expect(await compare(files, record({ discarded: true }))).toEqual(skipped("closed"))
+    expect(await compare(files, record({ replacement: { path: originalPath } }))).toEqual(skipped("closed"))
+    expect(await compare(files, record({}, { pending: { action: "save-version" } }))).toEqual(skipped("busy"))
+    expect(await compare({ [originalPath]: before })).toEqual(skipped("unreadable"))
+    expect(await compare({ ...files, [originalPath]: "broken" })).toEqual(skipped("unreadable"))
+    expect(await compare({ ...files, [copyPath]: Buffer.from("not a package") })).toEqual(skipped("unreadable"))
+    expect(await compare({ ...files, [copyPath]: new Uint8Array(2 * 1024 * 1024 + 1) })).toEqual(skipped("too_large"))
+  }, 20_000)
+
+  test("an open window of the copy reads both files", async () => {
+    const { f, before, agent } = ready()
+    expect(await f.host.openPackageView(1, copyPath)).toBe("opened")
+    try {
+      await compare({})
+      await writeFile(f.packages, JSON.stringify({ [originalPath]: before.toString("base64"), [copyPath]: agent.toString("base64") }))
+      expect(await f.host.packageCopyCompare({ sessionID, copyPath }))
+        .toMatchObject({ kind: "changed", value: { revision: record().copy.review, edits: configured } })
+    } finally {
+      await f.host.closeOwnedPackageView(1, copyPath)
+    }
+  })
+})
 
 test("reopening the same saved package focuses the existing viewer", async () => {
   const f = await fixture()

@@ -14,7 +14,7 @@ import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
 import { ReadExports, runsChain } from "./node-read-exports"
 import { PackageRecheck } from "./package-access"
-import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
+import { CopyCompareRequest, CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
 import { PackageInspectRequest } from "./package-inspect"
 import { packageCopySaveKey } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { Option, Schema } from "effect"
@@ -236,10 +236,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     )
       return
     const input = "input" in data ? data.input : undefined
-    if (data.method === "package-copy.status") {
+    if (data.method === "package-copy.status" || data.method === "package-copy.compare") {
       try {
-        const request = Schema.decodeUnknownSync(CopyStatusRequest)(input)
-        reply({ id: data.id, result: await service.packageCopyStatus(request) })
+        const result = data.method === "package-copy.status"
+          ? await service.packageCopyStatus(Schema.decodeUnknownSync(CopyStatusRequest)(input))
+          : await service.packageCopyCompare(Schema.decodeUnknownSync(CopyCompareRequest)(input))
+        reply({ id: data.id, result })
       } catch (error) {
         reply({ id: data.id, ...hostFailure(error) })
       }

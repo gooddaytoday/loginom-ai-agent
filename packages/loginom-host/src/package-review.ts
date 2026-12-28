@@ -107,11 +107,12 @@ const reviewSchemas = Schema.Struct({
 
 export type PackageReviewSchemas = typeof reviewSchemas.Type
 
-// Why a confirmed Save of an agent copy shows no comparison. The runtime names all but the last two: with `unreadable`
-// it delivered a pair that could not be compared, and `failed` stands for a reason that this version does not know.
+// Why a confirmed Save of an agent copy shows no comparison. The runtime names all but the last three. `other_connection`:
+// the Host has no record of the copy under this account. `unreadable`: the pair could not be read or compared. `failed`
+// stands for a reason that this version does not know.
 export const CopyReviewSkip = Schema.Literals([
   "original_changed", "original_missing", "copy_missing", "copy_unsaved", "copy_not_open", "too_large", "busy", "closed",
-  "unreadable", "failed",
+  "other_connection", "unreadable", "failed",
 ]).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some("failed" as const))))
 
 export const PackageReview = Schema.Struct({

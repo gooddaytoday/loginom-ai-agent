@@ -16,7 +16,7 @@ import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-sch
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck, type PackageViewRequest, PackageViewStatus } from "@loginom-ai-agent/loginom-host/package-access"
-import { CopyStatus, packageCopyReviewTimeout, type CopyStatusRequest } from "@loginom-ai-agent/loginom-host/package-copy"
+import { CopyComparison, CopyStatus, packageCopyReviewTimeout, type CopyCompareRequest, type CopyStatusRequest } from "@loginom-ai-agent/loginom-host/package-copy"
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
@@ -290,6 +290,12 @@ export function packageCopyStatus(input: typeof CopyStatusRequest.Type, signal: 
   return request("package-copy.status", input, input.generation === undefined ? 5_000 : packageCopyReviewTimeout + 5_000, signal)
     .then(Schema.decodeUnknownSync(CopyStatus))
     .catch(() => ({ kind: "unavailable" } as const))
+}
+
+export function packageCopyCompare(input: typeof CopyCompareRequest.Type, signal: AbortSignal) {
+  return request("package-copy.compare", input, packageCopyReviewTimeout + 5_000, signal)
+    .then(Schema.decodeUnknownSync(CopyComparison))
+    .catch(() => ({ kind: "skipped", reason: "failed" } as const))
 }
 
 export async function packageInventory() {

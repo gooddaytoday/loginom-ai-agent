@@ -1,7 +1,7 @@
 import { SessionID } from "@opencode/schema/session-id"
 import { Schema } from "effect"
 import { PackagePath, PackageViewRequest } from "./package-access"
-import { CopyRevision, PackageReview } from "./package-review"
+import { CopyReviewSkip, CopyRevision, PackageReview } from "./package-review"
 
 export { CopyRevision } from "./package-review"
 const CopyRecordID = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
@@ -19,6 +19,7 @@ export const CopyCardRequest = Schema.Struct({ sessionID: SessionID, ...CopyCard
 export const CopyStatusRequest = Schema.Struct({
   ...CopyCardRequest.fields, generation: Schema.optionalKey(PackageViewRequest.fields.generation),
 })
+export const CopyCompareRequest = Schema.Struct({ sessionID: SessionID, copyPath: PackagePath })
 // Review may need a cold package-reader session for each of the two archives.
 export const packageCopyReviewTimeout = 250_000
 
@@ -90,6 +91,15 @@ export const CopySaveCheck = Schema.Union([Schema.Struct({ kind: Schema.Literal(
 const SavedCopyReview = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("changed"), value: PackageReview }),
   Schema.Struct({ kind: Schema.Literal("unavailable") }),
+])
+// `viewOnly`: these are not the files of the runtime's last review. It refuses every action by this revision.
+export const CopyComparison = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("changed"), value: PackageReview,
+    originalChanged: Schema.optionalKey(Schema.Literal(true)), viewOnly: Schema.optionalKey(Schema.Literal(true)),
+  }),
+  Schema.Struct({ kind: Schema.Literal("unchanged") }),
+  Schema.Struct({ kind: Schema.Literal("skipped"), reason: CopyReviewSkip }),
 ])
 const recoveryNotice = { recovered: Schema.optionalKey(CopyRestore) }
 export const CopyStatus = Schema.Union([
