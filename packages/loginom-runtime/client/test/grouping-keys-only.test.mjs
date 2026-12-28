@@ -64,3 +64,12 @@ test('keys-only readback passes public result schema with complete key output ev
   const bad=structuredClone(fixture);mutate(bad);assert.throws(()=>groupingConfigurationReadback(bad));
  }
 });
+
+// Hunt run 05c, 27.12.2026: with autosync off a field that came to the source later has no column, and that is how the node is set.
+test('Grouping readback names the source fields without a column when autosync is off',()=>{
+ for(const autosync of [false,true]){
+  const f=JSON.parse(JSON.stringify(readbackFixture())),m=f.phases.find(p=>p.phase==='output_mapping').value.native_mapping,left=m.target_fields.pop(),source=left.source??left.exclusion_source;m.autosync=autosync;
+  if(autosync)assert.throws(()=>groupingConfigurationReadback(f));
+  else assert.deepEqual(groupingConfigurationReadback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
+ }
+});

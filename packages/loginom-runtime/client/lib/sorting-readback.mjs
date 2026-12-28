@@ -1,3 +1,4 @@
+import {sourcesWithoutColumn} from './mapping-coverage.mjs';
 const need=(v,m)=>{if(!v)throw Error('Sorting readback: '+m);};
 const pick=(v,keys)=>Object.fromEntries(keys.map(k=>[k,v[k]]));
 export function sortingConfigurationReadback({node,phases,operation_id}){
@@ -24,11 +25,12 @@ export function sortingConfigurationReadback({node,phases,operation_id}){
  });
  // A fixed output retains its saved projection when upstream fields return.
  // Its available sources must still describe the current configured input.
+ const uncovered=sourcesWithoutColumn(m,linked);
  need(typeof m.autosync==='boolean'&&m.source_fields.length===c.input_fields.length
   &&new Set(m.source_fields.map(s=>s.name)).size===c.input_fields.length
   &&m.source_fields.every(s=>c.input_fields.some(f=>f.name===s.name&&f.label===s.label&&f.type===s.type))
-  &&(!m.autosync||linked.size===m.source_fields.length),'derived source coverage');
+  &&uncovered,'derived source coverage');
  return {kind:'sorting',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),receipt_ids:[input,configured,saved,mapped,finished].map(p=>p.receipt_id),mode:'keys',
   keys:c.keys.map(f=>pick(f,['name','label','type','order','direction','case_sensitive'])),comparison:structuredClone(c.comparison),
-  options:structuredClone(c.options),input_mapping:{port:0,autosync:im.autosync,fields:inputFields},output_mapping:{port:0,autosync:m.autosync,fields:output},package_persistence_verified:false};
+  options:structuredClone(c.options),input_mapping:{port:0,autosync:im.autosync,fields:inputFields},output_mapping:{port:0,autosync:m.autosync,fields:output,...uncovered},package_persistence_verified:false};
 }

@@ -769,12 +769,20 @@ export async function applyNode({request, operation, handlers, drivers, record, 
       }catch(error){
         // Projection uses only accepted receipts. Its failure cannot make the
         // completed UI phases uncertain or strand a quiet node without a phase.
-        result.status='FAILED';result.checkpoint_kind='local_node_failed';result.pending_phase=null;
-        result.error={code:'NODE_CONFIGURATION_READBACK_FAILED',message:String(error.message).slice(0,1000)};
-        result.next_step={tool:'dock_action_run',original_operation_id:operation.id,
-          instruction:'All node phases and cleanup are verified, but the final configuration readback failed. The execution and output receipts are retained. '
-            +'Do not resume this operation, repeat Execute, or recreate the node. Saving or another action is allowed; '
-            +'use package.save_checkpoint with a NEW operation_id and the task package path to save the current scenario, and report the readback failure.'};
+        const reason=String(error.message).slice(0,1000);
+        // The node ran with these settings and its phases are verified, so only their description is missing. A script is
+        // different: its readback proves which code ran.
+        if(state.execution.status==='completed'&&request.target.type!=='programming.javascript')result.warnings.push(
+          'The node is configured and executed, but its settings could not be described in configuration.readback: '+reason
+          +'. Nothing has to be repeated because of this; read a setting separately only if the task needs it.');
+        else {
+          result.status='FAILED';result.checkpoint_kind='local_node_failed';result.pending_phase=null;
+          result.error={code:'NODE_CONFIGURATION_READBACK_FAILED',message:reason};
+          result.next_step={tool:'dock_action_run',original_operation_id:operation.id,
+            instruction:'All node phases and cleanup are verified, but the final configuration readback failed. The execution and output receipts are retained. '
+              +'Do not resume this operation, repeat Execute, or recreate the node. Saving or another action is allowed; '
+              +'use package.save_checkpoint with a NEW operation_id and the task package path to save the current scenario, and report the readback failure.'};
+        }
       }
     }
     await acknowledge({phase:'node_checkpoint',signature,result});state.result=structuredClone(result);
@@ -989,8 +997,9 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   // settings or any internal JavaScript materialization effects.
   const javascriptDraft=request.target.type==='programming.javascript'&&request.mode==='script'
     &&(pending.boundary_settled===true||['input_mapping','open','configure','node_finish'].includes(pending.phase));
-  const configuration=readingOnly?{status:'not_requested'}:nodeRemoved||exportRelease||javascriptDraft?{status:'unknown'}:committed?{status:'applied',...(verified('finish')&&handler.configurationReadback
-    ?{readback:handler.configurationReadback({node:state.node,phases:state.phases,operation_id:operation.id})}:{})}
+  // Settings that cannot be described must not hold a proven release.
+  const described=()=>{try{return {readback:handler.configurationReadback({node:state.node,phases:state.phases,operation_id:operation.id})};}catch{return {};}};
+  const configuration=readingOnly?{status:'not_requested'}:nodeRemoved||exportRelease||javascriptDraft?{status:'unknown'}:committed?{status:'applied',...(verified('finish')&&handler.configurationReadback?described():{})}
     // Another input's wizard may already have been committed inside the same phase.
     :{status:proof.cleanup.wizard_closed&&!verified('node_finish')&&!operation.wizardCommitted?'discarded':'unknown'};
   const execution=exportRelease||javascriptDraft?{status:'unknown',execution_id:state.execution.execution_id??null}

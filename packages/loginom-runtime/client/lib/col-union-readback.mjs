@@ -1,3 +1,4 @@
+import {sourcesWithoutColumn} from './mapping-coverage.mjs';
 import {validateColUnionOutput} from './col-union-parameters.mjs';
 const need=(v,m)=>{if(!v)throw Error('ColUnion readback: '+m);};
 const pick=(v,keys)=>Object.fromEntries(keys.map(k=>[k,v[k]]));
@@ -18,16 +19,17 @@ export function colUnionConfigurationReadback({node,phases,operation_id}){
  const inputs=input.value.ports.map((p,port)=>{
   const im=p.native_mapping;need(p.port===port&&im?.verified&&im.inventory_complete&&im.source_identity_verified&&owner(im.node_context)&&im.node_context.input_port?.port===port&&c.sources?.[port]?.port_guid===im.node_context.input_port.port_guid&&p.finish?.settings_applied===true&&p.finish.mode==='done'&&owner(p.finish.node_context),'input owner');
   const seen=new Set(),fields=im.target_fields.map(f=>{const source=f.source;need(source&&!seen.has(source.record_id)&&im.source_fields.some(s=>JSON.stringify(s)===JSON.stringify(source)),'input source');seen.add(source.record_id);return {...pick(f,['index','name','label','type','data_kind']),source_name:source.name};});
-  need(seen.size===im.source_fields.length&&JSON.stringify(schema(fields))===JSON.stringify(schema(c.input_fields[port])),'input schema differs');
-  return {port,autosync:im.autosync,fields};
+  const unused=sourcesWithoutColumn(im,seen);
+  need(unused&&JSON.stringify(schema(fields))===JSON.stringify(schema(c.input_fields[port])),'input schema differs');
+  return {port,autosync:im.autosync,fields,...unused};
  });
  need(m?.verified&&m.inventory_complete&&m.source_identity_verified&&owner(m.node_context)&&m.node_context.output_port?.port===0&&mapped.value.finish?.settings_applied===true&&mapped.value.finish.mode==='done'&&owner(mapped.value.finish.node_context),'output owner');
  validateColUnionOutput(c,m);
  const linked=new Set(),fields=m.target_fields.map((f,i)=>{const source=f.source??f.exclusion_source;
   need(f.index===i&&typeof f.excluded==='boolean'&&source&&!linked.has(source.record_id)&&m.source_fields.some(s=>JSON.stringify(s)===JSON.stringify(source)),'output source identity');linked.add(source.record_id);
   return {...pick(f,['index','name','label','type','data_kind','excluded']),source_name:source.name};
- });need(linked.size===m.source_fields.length,'complete output sources');
+ });const uncovered=sourcesWithoutColumn(m,linked);need(uncovered,'complete output sources');
  return {kind:'col_union',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),receipt_ids:[input,configured,saved,mapped,finished].map(p=>p.receipt_id),
   mode:'positional',settings:structuredClone(c.settings),input_mappings:inputs,
-  output_mapping:{port:0,autosync:m.autosync,fields},package_persistence_verified:false};
+  output_mapping:{port:0,autosync:m.autosync,fields,...uncovered},package_persistence_verified:false};
 }

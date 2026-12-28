@@ -1,3 +1,4 @@
+import {sourcesWithoutColumn} from './mapping-coverage.mjs';
 import {filterConditionMatches} from './filter-procedure.mjs';
 const need=(ok,message)=>{if(!ok)throw Error('Filter readback: '+message);};
 const pick=(v,keys)=>Object.fromEntries(keys.map(k=>[k,v[k]]));
@@ -24,7 +25,7 @@ export function filterConfigurationReadback({node,phases,operation_id}){
   const links=new Set(),fields=m.target_fields.map((f,index)=>{
    const source=f.source??f.exclusion_source;need(f.index===index&&source&&m.source_fields.some(s=>JSON.stringify(s)===JSON.stringify(source))&&!links.has(source.record_id),'output source link');links.add(source.record_id);
    return {...pick(f,['index','name','label','type','data_kind','excluded']),source_name:source.name};
-  });need(links.size===m.source_fields.length,'complete output schema');return {port,autosync:m.autosync,fields};
+  });const uncovered=sourcesWithoutColumn(m,links);need(uncovered,'complete output schema');return {port,autosync:m.autosync,fields,...uncovered};
  });
  return {kind:'row_filter',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),receipt_ids:[input,configured,saved,mapped,finished].map(p=>p.receipt_id),
   groups:structuredClone(groups),input_mapping:{port:0,autosync:im.autosync,fields:inputFields},output_mappings:outputs,package_persistence_verified:false};

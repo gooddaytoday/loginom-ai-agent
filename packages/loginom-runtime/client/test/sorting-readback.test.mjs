@@ -22,6 +22,7 @@ test('sorting readback preserves a fixed retained projection after current input
  assert.equal(r.input_mapping.fields.length,6);
  assert.equal(r.output_mapping.autosync,false);
  assert.deepEqual(r.output_mapping.fields.map(f=>[f.source_name,f.excluded]),[['Debt',false],['OrderPosition',true]]);
+ assert.deepEqual(r.output_mapping.sources_without_column.map(f=>f.name),['OrderID','Customer','OrderAmount','PaidAmount']);
  assert.equal(r.package_persistence_verified,false);
 });
 test('sorting readback requires derived sources to match the current configured input',()=>{

@@ -461,12 +461,6 @@ test('configuration projection uses accepted receipts once and survives replay',
  assert.deepEqual(result.configuration.readback.node,result.node);
  assert.deepEqual(await f.run(),result);assert.equal(projections,1);
 });
-test('failed configuration projection cannot create a successful checkpoint',async()=>{
- const f=fixture();f.handlers.get('imports.text').configurationReadback=()=>{throw Error('Incomplete observed settings')};
- const result=await f.run();assert.equal(result.status,'FAILED');
- assert.equal(result.error.code,'NODE_CONFIGURATION_READBACK_FAILED');
- assert.equal(f.records.at(-1).phase,'node_checkpoint');
-});
 test('unsupported parameters reject before journal or graph',async()=>{
  const f=fixture(),p=request();p.parameters.unsupported=true;await assert.rejects(f.run(p),/unsupported/);assert.equal(f.calls.length,0);assert.equal(f.records.length,0);
 });
@@ -1096,8 +1090,22 @@ for(const mode of ['done','close'])test('actual generic JS lifecycle '+mode+' om
  assert.ok(result.phases.every(p=>!['materialization_start','materialization_execute','output_mapping','execute','read'].includes(p.phase)));
 });
 
-for(const finish of ['done','execute'])test('final configuration readback failure checkpoints verified effects without stranding the operation: '+finish,async()=>{
+// Hunt run 05c, 27.12.2026: the calculator ran, 71 rows were read, and only the description of its columns failed. The agent told the
+// person that the settings could not be confirmed. Such a step has succeeded; what is missing goes into a warning.
+test('a node that ran and was read succeeds with a warning when its settings cannot be described',async()=>{
+ const f=fixture(),p=request();let reads=0;
+ f.handlers.get('imports.text').configurationReadback=()=>{reads++;throw Error('Sorting readback: derived source coverage');};
+ const result=await f.run(p);
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));assert.equal(result.error,undefined);
+ assert.equal(result.checkpoint_kind,'local_node_checkpoint');assert.equal(result.next_step,undefined);
+ assert.deepEqual(result.configuration,{status:'applied'});assert.equal(result.execution.status,'completed');assert.equal(result.output.status,'complete');
+ assert.equal(result.warnings.length,1);assert.match(result.warnings[0],/could not be described.*Sorting readback: derived source coverage/);
+ assert.deepEqual(f.records.at(-1).result,result);
+ const calls=[...f.calls];assert.deepEqual(await f.run(p),result);assert.deepEqual(f.calls,calls);assert.equal(reads,1);
+});
+for(const [finish,type] of [['done','imports.text'],['execute','programming.javascript']])test('final configuration readback failure checkpoints verified effects without stranding the operation: '+finish+' '+type,async()=>{
  const f=fixture(),p=request();p.finish=finish;if(finish==='done')p.read.ports=[];
+ if(type!=='imports.text'){p.target.type=type;f.handlers.set(type,f.handlers.get('imports.text'));}
  let reads=0;
  f.handlers.get('imports.text').configurationReadback=()=>{reads++;throw Error('Sorting readback: derived source coverage');};
  const result=await f.run(p);
@@ -1114,11 +1122,21 @@ for(const finish of ['done','execute'])test('final configuration readback failur
  assert.match(result.next_step.instruction,/Do not resume/);
  const calls=[...f.calls];assert.deepEqual(await f.run(p),result);assert.deepEqual(f.calls,calls);assert.equal(reads,1);
 });
+test('a proven release of a stopped output read does not depend on the description of the settings',async()=>{
+ const f=fixture(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ f.handlers.get('imports.text').configurationReadback=()=>{throw Error('Calculator readback: incomplete mapping');};
+ f.drivers.readOutput=async()=>{throw Error('Output read stopped');};
+ assert.equal((await f.run()).status,'AMBIGUOUS');
+ f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{wizard_closed:false}});
+ const released=await releaseNodeApply({operation:f.operation,handlers:f.handlers,drivers:f.drivers,record:async e=>structuredClone(e)});
+ assert.equal(released.checkpoint_kind,'local_node_released');assert.equal(released.cleanup_complete,true);
+ assert.deepEqual(released.configuration,{status:'applied'});assert.equal(released.execution.status,'completed');
+});
 test('failed final readback cannot certify settlement without an exact durable checkpoint ACK',async()=>{
  for(const corrupt of [false,true]){
   const f=fixture({failJournal:corrupt?undefined:'node_checkpoint'});
   f.handlers.get('imports.text').configurationReadback=()=>{throw Error('readback rejected');};
-  const result=await f.run(request(),corrupt?{record:async e=>e.phase==='node_checkpoint'?{...e,result:{...e.result,status:'SUCCEEDED'}}:e}:{});
+  const result=await f.run(request(),corrupt?{record:async e=>e.phase==='node_checkpoint'?{...e,result:{...e.result,status:'FAILED'}}:e}:{});
   assert.equal(result.status,'AMBIGUOUS');assert.match(result.error.message,/disk unavailable|acknowledgement differs/);
   assert.equal(f.operation.nodeApply.result,undefined);
  }

@@ -1,3 +1,4 @@
+import {sourcesWithoutColumn} from './mapping-coverage.mjs';
 const need=(v,m)=>{if(!v)throw Error('Date/time readback: '+m);};
 const pick=(v,keys)=>Object.fromEntries(keys.map(k=>[k,v[k]]));
 export function dateTimeConfigurationReadback({node,phases,operation_id}){
@@ -22,7 +23,7 @@ export function dateTimeConfigurationReadback({node,phases,operation_id}){
   linked.add(source.record_id);
   return {...pick(f,['index','name','label','type','data_kind','excluded']),source_name:source.name};
  });
- need(linked.size===m.source_fields.length,'derived source coverage');
+ const uncovered=sourcesWithoutColumn(m,linked);need(uncovered,'derived source coverage');
  const fieldNames=new Set(),matrixKeys=['first','last','number','string'];let generatedCount=0;
  for(const f of c.field_matrices){
   need(c.fields.some(i=>i.name===f.name)&&!fieldNames.has(f.name)&&Array.isArray(f.matrix)&&f.matrix.length===29,'complete field matrix required');fieldNames.add(f.name);
@@ -30,5 +31,5 @@ export function dateTimeConfigurationReadback({node,phases,operation_id}){
  }
  need(m.source_fields.filter(f=>f.required).length===generatedCount,'generated output count differs from full matrix');
  return {kind:'date_time',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),receipt_ids:[input,configured,saved,mapped,finished].map(p=>p.receipt_id),mode:'calendar',
-  fields:structuredClone(c.field_matrices),input_mapping:{port:0,autosync:im.autosync,fields:inputFields},output_mapping:{port:0,autosync:m.autosync,fields:output},package_persistence_verified:false};
+  fields:structuredClone(c.field_matrices),input_mapping:{port:0,autosync:im.autosync,fields:inputFields},output_mapping:{port:0,autosync:m.autosync,fields:output,...uncovered},package_persistence_verified:false};
 }

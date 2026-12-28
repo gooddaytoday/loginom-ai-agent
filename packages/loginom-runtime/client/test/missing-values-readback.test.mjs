@@ -51,3 +51,12 @@ test('published diagnostic job schema admits completed Missing Values readback a
   }
  }
 });
+
+// Hunt run 05c, 27.12.2026: with autosync off a field that came to the source later has no column, and that is how the node is set.
+test('Missing values readback names the source fields without a column when autosync is off',()=>{
+ for(const autosync of [false,true]){
+  const f=fixture(),m=f.phases.find(p=>p.phase==='output_mapping').value.native_mapping,left=m.target_fields.pop(),source=left.source??left.exclusion_source;m.autosync=autosync;
+  if(autosync)assert.throws(()=>readback(f));
+  else assert.deepEqual(readback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
+ }
+});

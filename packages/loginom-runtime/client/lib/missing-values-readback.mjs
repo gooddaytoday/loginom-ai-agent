@@ -1,3 +1,4 @@
+import {sourcesWithoutColumn} from './mapping-coverage.mjs';
 import {resolveMissingValuesParameters,MISSING_VALUES_METHODS} from './missing-values-parameters.mjs';
 const need=(v,m)=>{if(!v)throw Error('Missing values readback: '+m);};
 const NATIVE_CODES={mean:3,zero:11,constant:6,median:4,most_probable:5,previous:12,delete:2,random:7,linear:8};
@@ -31,9 +32,9 @@ export function missingValuesConfigurationReadback({node,phases,operation_id}){
   linked.add(source.record_id);
   return {...pick(f,['index','name','label','type','data_kind','excluded']),source_name:source.name};
  });
- need(linked.size===m.source_fields.length,'derived source coverage');
+ const uncovered=sourcesWithoutColumn(m,linked);need(uncovered,'derived source coverage');
  return {kind:'missing_values',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),receipt_ids:[input,configured,saved,mapped,finished].map(p=>p.receipt_id),mode:'impute',
   fields:c.fields.map(f=>({...pick(f,['name','label','type','data_kind','used']),...(f.used?{method:f.method,...(f.method==='constant'?{value:f.value}:{})}:{})})),
   ordered:c.ordered,max_nulls_percent:c.max_nulls_percent,options:structuredClone(c.options),
-  input_mapping:{port:0,autosync:im.autosync,fields:inputFields},output_mapping:{port:0,autosync:m.autosync,fields:output},package_persistence_verified:false};
+  input_mapping:{port:0,autosync:im.autosync,fields:inputFields},output_mapping:{port:0,autosync:m.autosync,fields:output,...uncovered},package_persistence_verified:false};
 }

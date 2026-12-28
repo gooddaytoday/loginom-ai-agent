@@ -21,3 +21,12 @@ test('reform readback refuses missing, foreign or inconsistent phase evidence',(
   const f=fixture();mutate(f);assert.throws(()=>reformConfigurationReadback(f));
  }
 });
+
+// Hunt run 05c, 27.12.2026: with autosync off a field that came to the source later has no column, and that is how the node is set.
+test('Field parameters readback names the source fields without a column when autosync is off',()=>{
+ for(const autosync of [false,true]){
+  const f=fixture(),m=f.phases.find(p=>p.phase==='output_mapping').value.native_mapping,left=m.target_fields.pop(),source=left.source??left.exclusion_source;m.autosync=autosync;
+  if(autosync)assert.throws(()=>reformConfigurationReadback(f));
+  else assert.deepEqual(reformConfigurationReadback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
+ }
+});
