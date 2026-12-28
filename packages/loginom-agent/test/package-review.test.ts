@@ -420,10 +420,10 @@ describe("package review report and plan", () => {
 
     test("come from steps that read the original before the first change and the copy after the last one", () => {
       expect(told({ totals: [{ ...revenue, beforeBy: "elsewhere" }] }, period)).toMatch(/beforeBy is no successful step of this fix[^:]*before the review[^:]*totalsMissing[^:]*: «Выручка» \(elsewhere\)/)
-      expect(told({ totals: [{ ...revenue, afterBy: "elsewhere" }] }, period)).toContain("afterBy is no successful step of this fix: «Выручка» (elsewhere)")
+      expect(told({ totals: [{ ...revenue, afterBy: "elsewhere" }] }, period)).toMatch(/afterBy is no successful step of this fix[^:]*Loginom refuses[^:]*totalsMissing[^:]*: «Выручка» \(elsewhere\)/)
       // The original can no longer be read in the copy, so the way out is not another run.
       expect(told({ totals: [{ ...revenue, beforeBy: "between" }] }, period)).toMatch(/not before the first change[^:]*totalsMissing[^:]*: «Выручка» \(between\)/)
-      expect(told({ totals: [{ ...revenue, afterBy: "first" }] }, period)).toMatch(/not after the last change[^:]*read[^:]*again now with a new operation_id: «Выручка» \(first\)/)
+      expect(told({ totals: [{ ...revenue, afterBy: "first" }] }, period)).toMatch(/not after the last change[^:]*read[^:]*again now with a new operation_id[^:]*Loginom refuses[^:]*totalsMissing[^:]*: «Выручка» \(first\)/)
     })
 
     test("come back together with everything else that is wrong, so that one repair is enough", () => {

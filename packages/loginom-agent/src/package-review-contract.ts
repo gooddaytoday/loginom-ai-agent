@@ -205,6 +205,7 @@ export function validateFixReport(
   if (faults.length) return [...faults, "Repair all of this and send the whole report again."].join(" ")
 }
 
+const refusedRead = "or, when Loginom refuses that, give totalsMissing instead of totals"
 const plain = (words = "") => words.trim().toLowerCase()
 /** The findings that changed what the copy calculates. A name and a block change nothing there. */
 export const changedFindings = (items: PackageFixReport["items"]) =>
@@ -235,9 +236,9 @@ function wrongTotals({ items, totals = [], totalsMissing = "" }: PackageFixRepor
       "beforeBy is not before the first change of the calculation, and the copy no longer has the numbers of the original, so run nothing for them, name the step that read them earlier or give totalsMissing instead of totals",
       by("beforeBy", (at) => at?.original === false),
     ],
-    ["afterBy is no successful step of this fix", by("afterBy", (at) => !at)],
+    [`afterBy is no successful step of this fix, read these numbers now, ${refusedRead}`, by("afterBy", (at) => !at)],
     [
-      "afterBy is not after the last change of the calculation in this turn, read these numbers again now with a new operation_id",
+      `afterBy is not after the last change of the calculation in this turn, read these numbers again now with a new operation_id, ${refusedRead}`,
       by("afterBy", (at) => at?.current === false),
     ],
   ])
