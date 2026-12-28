@@ -27,6 +27,8 @@ test('Dock admits a read of an existing Table in the prepared writable scenario'
 
 function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,rejectSample,asyncSample=false,
   disableSample=false,mutateOnCancel=false,decimalSeparator=',',columnCount=0,staleFormatStr='',
+  recalculateWidthOnShow=false,nestedDisabledMask=false,nestedMaskClass='x-mask x-border-box',nestedMaskText='',
+  stallEnsureVisible=false,modalStaysOpenOnApply=false,ignoreWidthApply=false,
   disconnect=false,onRecord,artifacts,dateMaskClass='x-mask x-border-box',delayLaunch=false}={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,components,workspaceContext}=ui;
@@ -177,6 +179,7 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,r
     load();
     const sel={select(rec){flush();selected=rec;load();},getSelection:()=>[selected]};
     const gridView={getNode(rec){
+      if (stallEnsureVisible && rec.data.Name==='City') return null;
       const tr=ui.addElement(modal,'div');
       const td=ui.addElement(tr,'td',{attrs:{'data-columnid':'colInAll'}});
       const icon=ui.addElement(td,'span',{className:'x-action-col-icon'});
@@ -216,7 +219,16 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,r
       ResetFormatsHandler:()=>{ draft.forEach(row=>row.set({UseCustomFormat:false,DisplayFormat:''})); load(); },
     };
     modal=tagged(document.body,modalTid,null,{Controller:{FModalWindowContent:ctrl}},'x-window');
-    tagged(modal,editorTid+';grdFields',null,{getStore:()=>fieldStore,getSelectionModel:()=>sel,getView:()=>gridView});
+    if (nestedDisabledMask && selected.data.DisplayFormat) {
+      const disabled=ui.addElement(modal,'div',{className:'x-item-disabled'});
+      const body=ui.addElement(disabled,'div',{className:'x-panel-body'});
+      const mask=tagged(body,'nested-disabled-mask',null,null,nestedMaskClass);
+      mask.textContent=nestedMaskText;
+    }
+    tagged(modal,editorTid+';grdFields',null,{
+      getStore:()=>fieldStore,getSelectionModel:()=>sel,getView:()=>gridView,
+      ...(stallEnsureVisible?{ensureVisible(){}}:{}),
+    });
     const panelTid=editorTid+';BrowseFormatPanel';
     let dateGrid, dateMask;
     for (const id of Object.keys(values)) {
@@ -245,8 +257,15 @@ function tableFixture({warning=false,bytes,beforeStage,stagedBytes,rejectWidth,r
     });
     tagged(modal,modalTid+';btnApply',()=>{
       applies++;
+      if (modalStaysOpenOnApply) return;
       flush();
-      rows=reindex(draft.map(({data})=>data));
+      const wasHidden=new Map(rows.map(row=>[row.Name,!row.InGrid]));
+      const previousWidth=new Map(rows.map(row=>[row.Name,row.Width]));
+      rows=reindex(draft.map(({data})=>{
+        const next=ignoreWidthApply?{...data,Width:previousWidth.get(data.Name)}:data;
+        return recalculateWidthOnShow && wasHidden.get(next.Name) && next.InGrid && !(next.Width>0)
+          ?{...next,Width:84}:next;
+      }));
       modal.remove();
     },{});
     tagged(modal,modalTid+';btnCancel',()=>{
@@ -1064,4 +1083,96 @@ test('retains requested sample columns when wide tables truncate and validates t
   const dropped=structuredClone(preview);
   dropped.output.columns=dropped.output.columns.filter(col=>col.name!=='Column_194');
   assert.throws(()=>op.validateReceipt(prepared,dropped),/TABLE_LAYOUT_UNCONFIRMED/);
+});
+
+test('refuses hiding a pinned column directly without mutating live layout',async()=>{
+  const f=tableFixture();
+  const pinned=await f.run({action:'columns',columns:{pin:['ID']}});
+  assert.equal(pinned.status,'SUCCEEDED',JSON.stringify(pinned));
+  assert.equal(pinned.output.columns.find(col=>col.name==='ID').pinned,true);
+
+  const clicksBefore=f.clicks.length;
+  const appliesBefore=f.applies();
+  for (const apply of [true,false]) {
+    const refused=await f.run({action:'columns',apply,columns:{hide:['ID']}});
+    assert.equal(refused.status,'NOT_APPLIED',JSON.stringify(refused));
+    assert.equal(refused.error?.code,'TABLE_LAYOUT_INVALID');
+    assert.equal(refused.effect_possible,false);
+  }
+  assert.equal(f.clicks.length,clicksBefore);
+  assert.equal(f.applies(),appliesBefore);
+
+  const after=await f.run({action:'read'});
+  assert.equal(after.status,'SUCCEEDED');
+  assert.equal(after.output.columns.find(col=>col.name==='ID').visible,true);
+  assert.equal(after.output.columns.find(col=>col.name==='ID').pinned,true);
+
+  const unpinned=await f.run({action:'columns',columns:{hide:['ID'],unpin:['ID']}});
+  assert.equal(unpinned.status,'SUCCEEDED',JSON.stringify(unpinned));
+  assert.equal(unpinned.output.columns.find(col=>col.name==='ID').visible,false);
+  assert.equal(unpinned.output.columns.find(col=>col.name==='ID').pinned,false);
+});
+
+test('restores all columns after hide_all and formatting hidden ID despite recalculated widths and nested disabled masks',async()=>{
+  const f=tableFixture({asyncSample:true,recalculateWidthOnShow:true,nestedDisabledMask:true});
+  const hidden=await f.run({action:'columns',columns:{hide_all:true}});
+  assert.equal(hidden.status,'SUCCEEDED',JSON.stringify(hidden));
+  assert.ok(hidden.output.columns.every(col=>!col.visible));
+  assert.equal(hidden.output.flags.show_row_number,true);
+
+  const formatted=await f.run({action:'format',format:{columns:[{column:'ID',custom_mask:'0000',sample_value:27}]}});
+  assert.equal(formatted.status,'SUCCEEDED',JSON.stringify(formatted));
+  const formattedId=formatted.output.columns.find(col=>col.name==='ID');
+  assert.equal(formattedId.display_format,'0000');
+  assert.equal(formattedId.sample_result,'27@0000');
+
+  const shown=await f.run({action:'columns',columns:{show_all:true}});
+  assert.equal(shown.status,'SUCCEEDED',JSON.stringify(shown));
+  assert.equal(shown.cleanup_complete,true);
+  assert.ok(shown.output.columns.every(col=>col.visible));
+  assert.equal(shown.output.columns.find(col=>col.name==='ID').display_format,'0000');
+  assert.equal(shown.output.columns.find(col=>col.name==='ID').width,84);
+  assert.equal(shown.output.columns.find(col=>col.name==='ID').auto_width,false);
+  assert.equal(f.modals(),0);
+});
+
+test('keeps blocking on text or loading masks inside disabled Format containers and unconfirmed explicit width edits',async()=>{
+  for (const options of [
+    {nestedDisabledMask:true,nestedMaskText:'Загрузка...'},
+    {nestedDisabledMask:true,nestedMaskClass:'x-mask x-mask-msg'},
+  ]) {
+    const f=tableFixture(options);
+    const seed=await f.run({action:'format',format:{columns:[{column:'ID',custom_mask:'0000'}]}});
+    assert.equal(seed.status,'SUCCEEDED',JSON.stringify(seed));
+    const blocked=await f.run({action:'columns',columns:{hide_all:true}});
+    assert.equal(blocked.error?.code,'TABLE_LAYOUT_UNCONFIRMED',JSON.stringify(blocked));
+    assert.match(blocked.error.message,/stage=draft/);
+    assert.equal(blocked.effect_possible,false);
+    assert.equal(f.applies(),1);
+  }
+
+  const staleWidth=tableFixture({ignoreWidthApply:true});
+  const unconfirmed=await staleWidth.run({action:'format',format:{columns:[{column:'Amount',width:177}]}});
+  assert.equal(unconfirmed.status,'AMBIGUOUS',JSON.stringify(unconfirmed));
+  assert.equal(unconfirmed.error?.code,'TABLE_LAYOUT_UNCONFIRMED');
+  assert.equal(unconfirmed.cleanup_complete,true);
+});
+
+test('refreshes cleanup deadline after timeout and bounds stalled ensureVisible',async()=>{
+  const stuck=tableFixture({modalStaysOpenOnApply:true});
+  const timedOut=await stuck.run({action:'columns',columns:{hide_all:true}});
+  assert.equal(timedOut.status,'AMBIGUOUS',JSON.stringify(timedOut));
+  assert.equal(timedOut.error?.code,'TABLE_LAYOUT_UNCONFIRMED');
+  assert.equal(timedOut.cleanup_complete,true);
+  assert.equal(stuck.cancels(),1);
+  assert.equal(stuck.modals(),0);
+  assert.equal(stuck.tableOpen(),false);
+
+  const stalled=tableFixture({stallEnsureVisible:true});
+  const failed=await stalled.run({action:'columns',columns:{hide:['City']}});
+  assert.equal(failed.status,'NOT_APPLIED',JSON.stringify(failed));
+  assert.equal(failed.error?.code,'TABLE_LAYOUT_UNCONFIRMED');
+  assert.equal(failed.cleanup_complete,true);
+  assert.equal(stalled.modals(),0);
+  assert.equal(stalled.tableOpen(),false);
 });

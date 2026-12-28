@@ -69,12 +69,10 @@ export function layoutPlan(rows,flags,q,formatKeys) {
     return {name,visible,pinned};
   });
   const anyVisible=next.some(row=>row.visible);
-  const anyPinned=next.some(row=>row.pinned);
   const anyVisibleUnpinned=next.some(row=>row.visible && !row.pinned);
   if (q.action==='columns' && (
     (anyVisible && !anyVisibleUnpinned)
-    || (!anyVisible && anyPinned)
-    || c.pin?.some(name=>!next.find(row=>row.name===name)?.visible)
+    || next.some(row=>row.pinned && !row.visible)
   )) return {refusal:'TABLE_LAYOUT_INVALID'};
   for (const f of q.format?.columns??[]) {
     const type=byName.get(f.column).data_type;

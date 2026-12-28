@@ -63,14 +63,20 @@ export async function layoutSurface(rt,state,navigate,plan,edit,previewSample,bu
     .filter(el=>ends(tag(el),parent?parent+';'+id:id)),id));
   const usable=cmp=>cmp && !cmp.disabled && !cmp.isDisabled?.();
   const point=cmp=>usable(cmp)?hitPoint(cmp.el?.dom):null;
+  const isDisabledControlMask=(el,expectedModal)=>{
+    if (!expectedModal?.contains(el) || !el.matches('.x-mask:not(.x-mask-msg)') || text(el)) return false;
+    for (let cur=el.parentElement;cur && cur!==expectedModal;cur=cur.parentElement) {
+      if (cur.matches?.('.x-item-disabled')) return true;
+    }
+    return false;
+  };
   const clean=(expectedModal=null,allowWarning=false)=>{
     const o=classifyOverlays({expectedModal,ownedWizard:root});
     return !o.foreignDialogs.length && !o.menus.length
       && o.errorDialogs.every(el=>allowWarning && el===expectedModal && !el.matches('.bg-notify-msg-color-error'))
       && o.blockingMasks.every(el=>
         (el===root && el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
-        || (expectedModal?.contains(el) && el.matches('.x-mask:not(.x-mask-msg)')
-          && el.parentElement?.matches('.x-item-disabled')));
+        || isDisabledControlMask(el,expectedModal));
   };
   const columns=store=>{
     const checked=readCompleteStoreRows(store,{maxItems:10000});
@@ -188,8 +194,17 @@ export async function layoutSurface(rt,state,navigate,plan,edit,previewSample,bu
         if (rec.data.InGrid!==row.visible) {
           const field=grid.getView();
           // colInAll is the Format dialog's own visibility action.
-          if (!field.getNode(rec) && grid.ensureVisible)
-            await new Promise(resolve=>grid.ensureVisible(rec,{callback:resolve}));
+          if (!field.getNode(rec) && grid.ensureVisible) {
+            await new Promise((resolve,reject)=>{
+              const timer=setTimeout(resolve,1000);
+              try {
+                grid.ensureVisible(rec,{callback:()=>{clearTimeout(timer);resolve();}});
+              } catch (error) {
+                clearTimeout(timer);
+                reject(error);
+              }
+            });
+          }
           const icon=field.getNode(rec)?.querySelectorAll('td[data-columnid="colInAll"]')[0]
             ?.querySelectorAll('.x-action-col-icon')[0];
           need(rt.visible(icon),'Format visibility control unavailable');
@@ -220,7 +235,14 @@ export async function layoutSurface(rt,state,navigate,plan,edit,previewSample,bu
       const staged=snapshot(store.getRange(),false).map(row=>({...row,...resets,...edits.get(row.name)}));
       const draft=[...staged.filter(row=>row.pinned),...staged.filter(row=>!row.pinned)]
         .map((row,order_index)=>({...row,order_index}));
-      return {samples,draft};
+      const verify=Object.fromEntries(draft.map(row=>{
+        const edited=edits.get(row.name)??{};
+        return [row.name,{
+          width:Boolean(arg.options?.reset_all_widths || Object.hasOwn(edited,'width')),
+          format:Boolean(arg.options?.reset_all_formats || Object.hasOwn(edited,'display_format')),
+        }];
+      }));
+      return {samples,draft,verify};
     } catch (error) {
       if (error.message==='TABLE_FORMAT_INVALID') return {refusal:error.message};
       throw error;
@@ -254,12 +276,12 @@ export async function layoutSurface(rt,state,navigate,plan,edit,previewSample,bu
 
 export async function runTableLayout(page,task,runtime,poll,evaluate,surface,receipt,download,signature) {
   const q=task.parameters;
-  let port,view,opened=false,editor=false,changed=false,returned=false,stage='target';
+  let port,view,opened=false,editor=false,changed=false,returned=false,stage='target',browserTask=task;
   const step=(name,arg)=>{
     stage=name;
-    return evaluate(page,task,runtime,surface,{task,step:name,arg,port,view});
+    return evaluate(page,browserTask,runtime,surface,{task:browserTask,step:name,arg,port,view});
   };
-  const wait=(fn,cleanup=false)=>poll(page,task.deadline-(cleanup?0:5000),fn,{label:'Table '+stage});
+  const wait=(fn,cleanup=false)=>poll(page,browserTask.deadline-(cleanup?0:5000),fn,{label:'Table '+stage});
   const get=(name,arg,cleanup=false)=>wait(()=>step(name,arg),cleanup);
   const mark=()=>{changed=true;};
   const click=async(name,arg,mutates=false,cleanup=false)=>{
@@ -299,9 +321,10 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
       const draftRows=[...result.draft.filter(row=>pinned.has(row.name)),...result.draft.filter(row=>!pinned.has(row.name))];
       return draftRows.every((draft,index)=>{
         const row=state.rows[index];
-        return row.name===draft.name && row.visible===draft.visible && row.auto_width===draft.auto_width
-          && row.width===draft.width
-          && row.use_custom_format===draft.use_custom_format && row.display_format===draft.display_format;
+        const check=result.verify?.[draft.name];
+        return row.name===draft.name && row.visible===draft.visible
+          && (!check?.width || row.auto_width===draft.auto_width && row.width===draft.width)
+          && (!check?.format || row.use_custom_format===draft.use_custom_format && row.display_format===draft.display_format);
       });
     });
     return result;
@@ -439,6 +462,8 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
     return answer;
   } catch (error) {
     const failedStage=stage;
+    // Both polling and the browser-side session check need the cleanup deadline.
+    browserTask={...task,deadline:Math.max(task.deadline,Date.now()+5000)};
     let clean=true;
     try {
       if (editor) {
