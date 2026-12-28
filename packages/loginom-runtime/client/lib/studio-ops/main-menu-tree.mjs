@@ -10,16 +10,20 @@ export async function mainMenuTree(ctx) {
   const panelCmp = native(root);
   const cmp = native(inside(root, treeTid));
   const view = cmp?.getView?.() ?? panelCmp?.getView?.() ?? cmp;
-  const store = panelCmp?.getStore?.() ?? cmp?.getStore?.() ?? view?.getStore?.();
-  const ready = () => store && store.isLoading?.() === false;
-  need(view?.findItemByChild && view.getRecord && ready(), 'MAIN_MENU_TREE_UNVERIFIED');
+  const treeStore = () => view?.getStore?.() ?? cmp?.getStore?.() ?? panelCmp?.getStore?.();
+  const store = treeStore();
+  const storeRoot = store?.getRoot?.();
+  const ready = () => storeRoot && treeStore() === store && store.getRoot() === storeRoot
+    && store.isLoading?.() === false;
+  need(view?.findItemByChild && view.getRecord && ready() && storeRoot.isRoot?.() === true
+    && storeRoot.data?.root === true, 'MAIN_MENU_TREE_UNVERIFIED');
 
   const recordPath = record => {
     const labels = [];
     for (let node = record; node && labels.length < 32; node = node.parentNode) {
       if (typeof node.data?.text !== 'string' || !node.data.text) return null;
       labels.unshift(node.data.text);
-      if (node.data.text === 'Сервер') return labels;
+      if (node === storeRoot) return labels;
     }
     return null;
   };
@@ -95,6 +99,32 @@ export async function mainMenuTree(ctx) {
         && row(input.path)?.record === record && clear(current, {menu}) && inside(menu, 'mn;btnClosePackage'),
     });
   }
+  const packageJob = input.command === 'tree_form_cancel' && input.form === 'package_job';
+  const nodeJob = input.command === 'tree_form_cancel' && input.form === 'node_job';
+  const job = packageJob || nodeJob;
+  const pkg = ctx.prepared.packageNode;
+  const publish = input.command === 'tree_form_cancel' && input.form === 'publish';
+  const publishFile = publish && pkg?.PackageFileName;
+  const publishDraft = publish && (publishFile === '' || publishFile === null);
+  const publishTarget = () => pkg && record.data.node === pkg && pkg.PackageFileName === publishFile
+    && (!publishDraft || pkg.ReadOnly === false);
+  if (publish) {
+    need(publishTarget() && input.path.length === 3 && input.path[1] === 'Пакеты', 'MAIN_MENU_PACKAGE_UNVERIFIED');
+    const file = typeof publishFile === 'string' && '/' + publishFile.replaceAll('\\', '/').replace(/^\/+/, '');
+    need(publishDraft ? !ctx.task.packagePath : file && file === ctx.task.packagePath, 'MAIN_MENU_PACKAGE_UNVERIFIED');
+  }
+  const publishPath = publishDraft && before.crumbs.map(crumbText);
+  function ownsJobTarget() {
+    let node = record.data.node;
+    if (packageJob) return pkg && node === pkg;
+    if (!node || node === pkg) return false;
+    for (let depth = 0; node && depth < 32; depth++, node = node.ParentNode) {
+      if (node === pkg) return true;
+    }
+    return false;
+  }
+  if (job) need(input.path[1] === 'Пакеты' && Boolean(input.path[2]) && ownsJobTarget(),
+    'MAIN_MENU_PACKAGE_UNVERIFIED');
   const menu = await openMenu(before);
   const item = (name, context = menu) => inside(context, 'mn;' + name);
   const dismiss = context => {
@@ -168,34 +198,98 @@ export async function mainMenuTree(ctx) {
       need(input.path.at(-1) === 'Ссылки' && record.data.node?.constructor?.name === 'ReferencesTreeNode',
         'MAIN_MENU_TREE_TARGET_UNVERIFIED');
     }
+    const packageFile = job ? pkg.PackageFileName : null;
+    const jobPath = job && before.crumbs.map(crumbText);
+    const jobSource = current => owned(current) && selected() === record && row(input.path)?.record === record
+      && ownsJobTarget() && pkg.PackageFileName === packageFile && samePath(current.crumbs.map(crumbText), jobPath);
+    const notices = () => all('[data-tid]').filter(el => /^toast(?:-\d+)?$/.test(tid(el) ?? ''));
+    const existingNotices = job && new Map(notices().map(el => [el, text(el)]));
+    const noNewNotice = () => notices().every(el => existingNotices.get(el) === text(el));
+    const nativeWarning = (box, message) => text(inside(box, 'msgbox;p.h;p.t')) === 'Loginom 7.4.2'
+      && inside(box, 'msgbox;cnt;cmp')?.classList.contains('x-message-box-warning')
+      && inside(box, 'msgbox;cnt;cnt;cmp')?.textContent === message;
+    const warningOk = box => {
+      const footer = inside(box, 'msgbox;tlb');
+      const ok = inside(footer, 'msgbox;tlb;ok');
+      const buttons = footer && all('[data-tid]', footer).filter(el => /^msgbox;tlb;[^;]+$/.test(tid(el)));
+      return ok && text(ok) === 'OK' && buttons.length === 1 ? ok : null;
+    };
+    if (job) need(jobSource(ctx.state()), 'MAIN_MENU_PACKAGE_UNVERIFIED');
+    const publishSource = current => owned(current) && selected() === record && row(input.path)?.record === record
+      && publishTarget();
+    if (publish) {
+      const current = ctx.state();
+      need(publishSource(current) && clear(current, {menu}), 'MAIN_MENU_PACKAGE_UNVERIFIED');
+    }
     need(!pick(id), 'MAIN_MENU_DIALOG_ALREADY_OPEN');
     click(item(button));
-    const job = ['package_job', 'node_job'].includes(input.form);
-    const modal = await wait(current => {
-      if (job && sameView(current)) {
-        const denied = one(all('.x-window.x-message-box').filter(box =>
+    if (publishDraft) {
+      const readWarning = current => {
+        const box = one(all('.x-window.x-message-box'));
+        if (!publishSource(current) || !box
+          || native(box)?.$className !== 'Ext.window.MessageBox' || !clear(current, {modal: box})
+          || pick(id) || !nativeWarning(box, 'Перед публикацией необходимо сохранить пакет "' + input.path.at(-1) + '"')) {
+          return null;
+        }
+        const ok = warningOk(box);
+        return ok && {box, ok};
+      };
+      const warning = await wait(readWarning);
+      click(warning.ok);
+      return current => publishSource(current) && clear(current) && !ui.visible(warning.box) && !pick(id)
+        && samePath(current.crumbs.map(crumbText), publishPath) && {...snapshot(current), publish_result: 'save_required'};
+    }
+    let quietSince = Date.now();
+    let observedDialog = false;
+    const response = await wait(current => {
+      if (job) {
+        need(jobSource(current) && noNewNotice(), 'MAIN_MENU_SCHEDULER_OUTCOME_UNVERIFIED');
+        observedDialog ||= ui.classifyOverlays().dialogs.some(dialog => !dialog.closest('.x-hidden-offsets'));
+        const refusal = one(all('.x-window.x-message-box').filter(box =>
           native(box)?.$className === 'Ext.window.MessageBox' && clear(current, {modal: box})
-          && text(inside(box, 'msgbox;p.h;p.t')) === 'Loginom 7.4.2'
-          && /^У текущего пользователя отсутствуют права на пакетное выполнение[.!]?$/.test(
-            text(inside(box, 'msgbox;cnt;cnt;MessagesView')))));
-        if (denied) return denied;
+          && !pick(id)));
+        if (refusal) {
+          const ok = warningOk(refusal);
+          if ((packageFile === '' || packageFile === null)
+            && nativeWarning(refusal, 'Перед добавлением задачи необходимо сохранить пакет "' + input.path[2] + '"')
+            && ok) {
+            return {modal: refusal, ok, scheduler_result: 'save_required'};
+          }
+          if (text(inside(refusal, 'msgbox;p.h;p.t')) === 'Loginom 7.4.2'
+            && /^У текущего пользователя отсутствуют права на пакетное выполнение[.!]?$/.test(
+              text(inside(refusal, 'msgbox;cnt;cnt;MessagesView')))) {
+            return {modal: refusal, scheduler_denied: true};
+          }
+        }
+        if (!clear(current) || pick(id)) quietSince = Date.now();
+        else if (packageFile && !observedDialog && Date.now() - quietSince >= 1000) {
+          return {scheduler_result: 'editor_not_observed'};
+        }
       }
       if (input.form === 'module_properties' && sameView(current)) {
-        return one(all('.x-window.x-message-box').filter(box =>
+        const modal = one(all('.x-window.x-message-box').filter(box =>
           clear(current, {modal: box}) && text(inside(box, 'msgbox;p.h;p.t')) === label
           && inside(box, 'msgbox;cnt;cnt;txt')));
+        return modal && {modal};
       }
       const found = pick(id);
-      return sameView(current) && found && clear(current, {modal: found})
-        && (!label || text(found).includes(label) || native(found)?.getTitle?.() === label) && found;
+      return (job ? jobSource(current) : sameView(current)) && found && clear(current, {modal: found})
+        && (!label || text(found).includes(label) || native(found)?.getTitle?.() === label) && {modal: found};
     });
-    if (job && modal !== pick(id)) {
-      const ok = inside(modal, 'msgbox;tlb;ok');
-      const buttons = all('[data-tid]', modal).filter(el => tid(el).startsWith('msgbox;tlb;'));
-      need(ok && buttons.length === 1 && buttons[0] === ok && text(ok) === 'OK', 'MAIN_MENU_DIALOG_UNVERIFIED');
+    const {modal, ok: warningButton, ...scheduler} = response;
+    if (scheduler.scheduler_result === 'editor_not_observed') {
+      return current => jobSource(current) && clear(current) && !pick(id)
+        && noNewNotice()
+        && {...snapshot(current), ...scheduler};
+    }
+    if (scheduler.scheduler_result || scheduler.scheduler_denied) {
+      const ok = warningButton ?? inside(modal, 'msgbox;tlb;ok');
+      const buttons = all('[data-tid]', modal).filter(el => /^msgbox;tlb;[^;]+$/.test(tid(el)));
+      need(ok && buttons.length === 1 && buttons[0] === ok && text(ok) === 'OK'
+        && (!warningButton || warningOk(modal) === warningButton), 'MAIN_MENU_DIALOG_UNVERIFIED');
       click(ok);
-      return current => unchanged(current) && !ui.visible(modal)
-        && {...snapshot(current), scheduler_denied: true};
+      return current => jobSource(current) && clear(current) && !ui.visible(modal) && !pick(id) && noNewNotice()
+        && {...snapshot(current), ...scheduler};
     }
     const locale = input.form === 'package_properties' && native(inside(modal, id + ';cbxLocale'));
     const localeCode = locale?.getValue?.();

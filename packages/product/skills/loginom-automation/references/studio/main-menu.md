@@ -1,31 +1,29 @@
 # Studio main menu, Navigator and address bar
 
-Use `dock_main_menu` in a prepared Studio 7.4.2 web session. Every call takes
-a new `operation_id`, the prepared `document_id` and `workflow_id`, and the
-exact active `tab_tid` (for example `MF;cntMain;cntWorkspace;Workspace;t.br;tb-1`).
-After navigation use the returned `tab_tid`. Before editing or saving a
-different workflow, prepare that workflow and observe its graph.
+Use `dock_main_menu` in prepared Studio 7.4.2. Supply a new `operation_id`,
+the prepared `document_id` and `workflow_id`, and the active `tab_tid`.
+Use the returned `tab_tid` after navigation. Prepare and observe a different
+workflow before editing or saving it.
 
 - `inspect` reads toolbar and open panel controls, console, breadcrumbs, history,
   Save and Share. `toolbar_width` takes `expanded`. `toolbar_resize` drags the
-  expanded splitter to the requested `width_px` and verifies the width, panel
-  and console state. `inspect` returns the stored width and preference state.
+  expanded splitter to `width_px`. It checks that the floating console closes
+  and the current panel stays open. Close a docked console before resizing.
 - `panel` takes `panel: "app" | "packages" | "navigator"` and `open`.
   `processes` takes `open` and verifies console visibility and the toggle.
 - `section` takes `target: "home" | "web_services" | "scheduler" | "files" |
   "admin" | "about"`. `about` also returns edition and version. `close_about`
   closes the verified active About tab. Use `external` with `external_page:
   "help" | "forum"` from the open app panel to verify a new browser tab.
-- `dock_main_menu_lifecycle(lock)` requires `confirm_lock: true` and an explicit
-  lock request. The lifecycle tool is available in interactive profiles without
-  automatic package shutdown; a user can unlock the same browser session.
+- `dock_main_menu_lifecycle(lock)` requires an explicit request,
+  `confirm_lock: true` and a visible Studio browser window. The lifecycle tool
+  requires a profile without automatic package shutdown.
 
 ## Package menu
 
-`package_dialog_cancel` takes `dialog: "create" | "open" | "save_as" | "address_save_as"`. It enters
-the matching file dialog, checks its action and uses Cancel. The Save control
-in the address bar may open Save As on a read-only package. The
-`address_save_as` mode requires that active prepared read-only package.
+`package_dialog_cancel` takes `dialog: "create" | "open" | "save_as" |
+"address_save_as"`. It checks the file dialog before cancelling. Address Save
+As requires the active prepared read-only package.
 
 `package_close` takes the exact prepared personal `package_path` and
 `close_mode: "cancel"` to keep a modified package open. Use the lifecycle tool
@@ -33,15 +31,16 @@ for `close_mode: "clean" | "discard"`, only on explicit request for that file.
 All modes require a persisted writable package with no running nodes. With
 a selected storage binding the package must be in its assigned package directory.
 `discard` selects “Не сохранять” on the confirmation naming that package.
-`tree_close` uses the same guards and also takes the exact package `path` in the
-open Navigator. A draft can close without a prompt. For Ctrl+Create Draft from
-`Начало`, use the lifecycle command `create_draft_control` with
-`confirm_create_draft: true` only on request. Prepare the new draft before editing.
+`tree_close` also takes the exact package `path` in open Navigator.
+`packages_close_all_cancel` takes `package_paths` for exactly two open clean
+personal packages, cancels the first question and verifies both tabs.
+For Ctrl+Create Draft from `Начало`, use the lifecycle command
+`create_draft_control` with `confirm_create_draft: true` on request.
+Prepare the new draft before editing.
 
-For real package creation/opening use `loginom_dock_prepare` and the existing
-package opening flows. Use `package.save_checkpoint` or `package.save_as`
-only for an explicit save request. For Save All and package state, use
-[Collaboration session](collaboration-session.md) and its existing safeguards.
+Use `loginom_dock_prepare` and the existing package opening flows.
+Use `package.save_checkpoint` or `package.save_as` on explicit request.
+See [Collaboration session](collaboration-session.md) for Save All and state.
 
 ## Navigator
 
@@ -59,16 +58,18 @@ labels beginning with `"Сервер"`, for example `["Сервер","Пакет
   `destination`. It checks the rendered port and native filter state.
 - `tree_form_cancel` takes `path` and `form: "link" | "publish" | "visibility" |
   "package_job" | "node_job" | "package_properties" | "module_properties"`.
-  It checks the form and cancels. It can return a visible object GUID, package
-  locale or a known scheduler permission denial.
+  It cancels the form and can report an object GUID or package locale. For the
+  prepared draft, publication and scheduler can return `save_required`.
+  Scheduler can also report `scheduler_denied` or `editor_not_observed`.
 - `tree_find` takes a context `path`, a `node_type: "all" | "scenario" |
   "derived" | "connection"`, `criterion: "label" | "name" | "guid"`, a
   `query`, `from_selection` and the expected selected row `destination`.
-  It verifies the selection and keeps the active working view. Use
-  `tree_find_miss` without `destination` to verify a miss and cancel the form.
-  `tree_find_cancel` tests empty-form cancellation with just `path`.
-  `tree_find_reset` takes `path`, `node_type`, and `criterion` and verifies
-  automatic reset to label and subsequent explicit criterion selection.
+  `tree_find_miss` omits `destination`, verifies a miss, clears the query and
+  cancels. `tree_find_cancel` tests empty Enter before cancelling.
+  `tree_find_backspace` takes `path` and a label `query`, checks removal of the
+  last character and cancels.
+  `tree_find_reset` takes `path`, `node_type`, and `criterion`. It verifies
+  reset via Derived or Connection, then selects the requested type and criterion.
 
 For module changes and package properties updates use
 [Access modifiers](access-modifiers.md). Obtain explicit authorization for
@@ -81,12 +82,15 @@ Close the Navigator first. `breadcrumb` takes an exact ancestor `path`.
 "Подключения" | "Компоненты"`. `history` takes `direction: "up" | "back" |
 "forward"` and the expected `path`.
 
-`address_edit` takes `mode: "read" | "cancel"`. It reads the native address
-field and leaves the original view active after Escape. `address_apply`
-takes a Studio `address` with a leading backslash and the expected breadcrumb
-`path`. `address_reject` takes a nonempty invalid `address` and checks that
-the editor remains open. Use `address_edit` to cancel it. `address_empty`
-checks the separate empty-root outcome.
+`address_edit` takes `mode: "read" | "cancel"` and exits with Escape.
+`address_apply` takes a Studio `address` with a leading backslash and the
+expected breadcrumb `path`. `address_reject` checks that an invalid address
+leaves the editor open. `address_empty` checks the empty-root outcome.
+`address_cancel` types an `address` and checks restoration via
+`cancel_with: "escape" | "cursor"`. `address_backspace` types an `address`,
+checks deletion of its last character and cancels.
+`backspace_outside` checks an unchanged Home or Packages route with body
+focus and no Studio or browser Back history.
 
 Use [Collaboration Share](collaboration.md) to read or copy browser
 links for the current object. After changing targets, confirm the new

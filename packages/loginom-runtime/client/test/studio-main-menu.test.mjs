@@ -17,6 +17,8 @@ function setup(options = {}) {
   const add = (root, tid, props = {}) => f.addElement(root, 'div', {tid, ...props});
   const button = (root, tid, props = {}) => add(root, tid, {ext: {getXType: () => 'button'}, ...props});
   const expand = button(toolbar, toolbarTid + ';btnExpandCollapse');
+  const progress = button(toolbar, toolbarTid + ';btnProgress');
+  progress.rect = {x: 0, y: 40, width: 48, height: 28};
   expand.rect = {x: 0, y: 0, width: 48, height: 20};
   let toggles = 0;
   expand.click = () => {
@@ -52,7 +54,7 @@ function setup(options = {}) {
       operation_id: operationId, document_id: 'doc-1', workflow_id: 'wf-1',
       tab_tid: settings.tabTid ?? tabTid, command, ...args,
     }, f.workspaceContext);
-    const task = {...browserTask, operationId, deadline: Date.now() + 2000};
+    const task = {...browserTask, operationId, deadline: Date.now() + (settings.deadlineMs ?? 2000)};
     const code = settings.verify ? '(' + op.verifyCode(task) + ')(page)' : op.browserCode(task);
     const result = await Function('page', 'return ' + code)(f.page);
     op.validateReceipt({parameters: task.parameters, checkpoint: browserTask}, result);
@@ -60,7 +62,48 @@ function setup(options = {}) {
   };
   f.globals.setTimeout = setTimeout;
   f.globals.Event = Event;
-  return {...f, toolbar, expand, bar, nav, crumb, add, button, run, toggles: () => toggles};
+  return {...f, toolbar, expand, progress, bar, nav, crumb, add, button, run, toggles: () => toggles};
+}
+
+function consoleFixture(f, docked) {
+  const tid = docked ? 'MF;ConsoleForm' : 'ConsoleForm';
+  const root = f.add(f.document.body, tid, {
+    className: docked ? 'x-docked-bottom x-panel-status-docked-bottom' : '',
+    ext: {$className: 'bg.app.view.ConsoleForm'},
+  });
+  root.rect = {x: 300, y: 600, width: 300, height: 150};
+  f.add(root, tid + ';tabProgressConfig');
+  const contents = f.add(root, tid + ';ProgressForm');
+  contents.style.display = 'none';
+  f.progress.className = 'x-btn-pressed';
+  return root;
+}
+
+for (const docked of [false, true]) {
+  test('inspects and toggles the ' + (docked ? 'docked' : 'floating') + ' console with ProgressForm hidden', async () => {
+    const f = setup();
+    let root;
+    let clicks = 0;
+    f.progress.click = () => {
+      clicks++;
+      if (root) {
+        root.remove();
+        root = null;
+        f.progress.className = '';
+      } else {
+        root = consoleFixture(f, docked);
+      }
+    };
+    const opened = await f.run('processes', {open: true});
+    assert.equal(opened.status, 'SUCCEEDED', opened.error?.code);
+    assert.equal(opened.output.console_open, true);
+    const inspection = await f.run('inspect');
+    assert.equal(inspection.output.console_open, true);
+    const closed = await f.run('processes', {open: false}, {operationId: 'close-console'});
+    assert.equal(closed.status, 'SUCCEEDED', closed.error?.code);
+    assert.equal(closed.output.console_open, false);
+    assert.equal(clicks, 2);
+  });
 }
 
 test('expands, verifies and collapses the Studio toolbar without switching tabs', async () => {
@@ -183,44 +226,172 @@ test('uses the active address bar and only verifies history when the expected ro
   assert.equal((await f.run('history', {direction: 'back', path: expected}, {verify: true})).status, 'SUCCEEDED');
 });
 
-test('reads the address editor and cancels with Escape in the same frame', async () => {
+function addressFixture() {
   const f = setup();
   const toggle = f.button(f.bar, prefix + ';cnrNaviMode;b-3');
   toggle.rect = {x: 600, y: 10, width: 25, height: 28};
-  let key = null;
+  const edit = {};
+  const original = '\\Пакеты\\Черновик';
+  edit.close = () => {
+    edit.root.remove();
+    f.nav.style.display = '';
+  };
   toggle.click = () => {
     const editor = f.add(f.bar, prefix + ';cnrEditMode');
     const field = f.add(editor, prefix + ';cnrEditMode;inputItem', {ext: {getXType: () => 'combobox'}});
-    const input = f.add(field, prefix + ';cnrEditMode;test-input');
-    input.value = '\\Пакеты\\Черновик';
+    const input = f.addElement(field, 'input', {tid: prefix + ';cnrEditMode;test-input'});
+    input.type = 'text';
+    input.value = original;
     input.rect = {x: 640, y: 10, width: 300, height: 28};
     f.components.get(field.id).inputEl = {dom: input};
     input.focus = () => { f.document.activeElement = input; };
+    input.setSelectionRange = (start, end) => { input.selectionStart = start; input.selectionEnd = end; };
     input.dispatchEvent = event => {
-      key = event.key;
-      if (key === 'Escape') editor.remove();
+      if (event.key === 'Escape') {
+        edit.key = event.key;
+        edit.close();
+      }
+      if (event.key === 'Enter') edit.submit?.(input.value);
     };
+    f.nav.style.display = 'none';
+    Object.assign(edit, {root: editor, input});
   };
   f.globals.KeyboardEvent = class { constructor(_name, details) { Object.assign(this, details); } };
+  return {...f, edit, original};
+}
+
+test('reads the address editor and cancels with Escape in the same frame', async () => {
+  const f = addressFixture();
   const result = await f.run('address_edit', {mode: 'read'});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
-  assert.equal(result.output.editor_path, '\\Пакеты\\Черновик');
-  assert.equal(key, 'Escape');
+  assert.equal(result.output.editor_path, f.original);
+  assert.equal(f.edit.key, 'Escape');
   assert.deepEqual(result.output.breadcrumbs, ['Сервер', 'Пакеты', 'Черновик']);
+});
+
+test('transfers the exact Studio address through existing read, Up and apply without clipboard access', async () => {
+  const f = addressFixture();
+  f.globals.navigator = {};
+  Object.defineProperty(f.globals.navigator, 'clipboard', {get: () => assert.fail('User clipboard was accessed')});
+  const full = ['Сервер', 'Пакеты', 'Черновик'];
+  const up = f.button(f.bar, prefix + ';up');
+  up.rect = {x: 750, y: 10, width: 40, height: 28};
+  let destination = f.document.querySelectorAll('[data-tid="' + prefix + ';cnrNaviMode;b.s_' + full.join('>') + '"]')[0];
+  up.click = () => destination.remove();
+  f.edit.submit = address => {
+    assert.equal(address, f.original);
+    f.edit.close();
+    destination = f.crumb(full, 'Черновик');
+  };
+  const read = await f.run('address_edit', {mode: 'read'});
+  assert.equal(read.status, 'SUCCEEDED', read.error?.code);
+  const parent = await f.run('history', {direction: 'up', path: full.slice(0, -1)});
+  assert.equal(parent.status, 'SUCCEEDED', parent.error?.code);
+  const restored = await f.run('address_apply', {address: read.output.editor_path, path: full});
+  assert.equal(restored.status, 'SUCCEEDED', restored.error?.code);
+  assert.deepEqual(restored.output.breadcrumbs, full);
+});
+
+for (const cancel_with of ['escape', 'cursor']) {
+  test('discards the typed address via ' + cancel_with + ' and restores the active route and history', async () => {
+    const f = addressFixture();
+    const address = '\\Пакеты\\Другой';
+    const back = f.button(f.bar, prefix + ';back');
+    back.disabled = true;
+    const model = f.add(f.document.body, prefix + ';ModelForm');
+    f.main.Items.Workspace.getActiveTab().Controller.FController.FView.el.dom = model;
+    const cursor = f.button(model, prefix + ';ModelForm;btnCursor');
+    cursor.rect = {x: 205, y: 100, width: 30, height: 28};
+    f.components.get(cursor.id).focus = () => {
+      assert.equal(f.document.activeElement, f.edit.input);
+      assert.equal(f.edit.input.value, address);
+      f.document.activeElement = cursor;
+      f.edit.close();
+    };
+    f.page.keyboard = {async press(key) {
+      assert.equal(key, 'Escape');
+      assert.equal(f.document.activeElement, f.edit.input);
+      assert.equal(f.edit.input.value, address);
+      f.edit.close();
+    }};
+    const before = (await f.run('inspect')).output;
+    const result = await f.run('address_cancel', {address, cancel_with});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(result.output.address_result, 'cancelled');
+    assert.equal(result.output.editor_open, false);
+    assert.deepEqual(result.output.breadcrumbs, before.breadcrumbs);
+    assert.deepEqual(result.output.history, before.history);
+    assert.equal(result.output.tab_tid, before.tab_tid);
+    if (cancel_with === 'cursor') assert.equal(f.document.activeElement, cursor);
+  });
+}
+
+test('body Backspace only runs on Packages with both histories unable to go back', async () => {
+  const f = setup();
+  const draft = f.document.querySelectorAll('[data-tid="' + prefix + ';cnrNaviMode;b.s_Сервер>Пакеты>Черновик"]')[0];
+  draft.remove();
+  f.document.activeElement = f.document.body;
+  f.globals.history = {length: 2};
+  f.globals.navigation = {canGoBack: true};
+  let keys = 0;
+  f.page.keyboard = {async press(key) {
+    assert.equal(key, 'Backspace');
+    assert.equal(f.document.activeElement, f.document.body);
+    keys++;
+  }};
+  const blocked = await f.run('backspace_outside');
+  assert.equal(blocked.status, 'NOT_APPLIED', blocked.error?.code);
+  assert.equal(keys, 0);
+
+  f.globals.history.length = 1;
+  f.globals.navigation.canGoBack = false;
+  const back = f.button(f.bar, prefix + ';back');
+  const studioBack = await f.run('backspace_outside', {}, {operationId: 'studio-back'});
+  assert.equal(studioBack.status, 'NOT_APPLIED', studioBack.error?.code);
+  assert.equal(keys, 0);
+
+  back.disabled = true;
+  const result = await f.run('backspace_outside', {}, {operationId: 'body-backspace'});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(keys, 1);
+  assert.equal(result.output.backspace_unchanged, true);
+  assert.deepEqual(result.output.breadcrumbs, ['Сервер', 'Пакеты']);
+  assert.equal(result.output.tab_tid, tabTid);
+});
+
+test('Backspace deletes the final character in the address editor and cancels without routing', async () => {
+  const f = addressFixture();
+  const address = '\\Пакеты\\ЧерновиК';
+  f.page.keyboard = {async press(key) {
+    assert.equal(key, 'Backspace');
+    assert.equal(f.document.activeElement, f.edit.input);
+    assert.equal(f.edit.input.value, address);
+    const {selectionStart, selectionEnd} = f.edit.input;
+    assert.equal(selectionStart, address.length);
+    assert.equal(selectionEnd, address.length);
+    f.edit.input.value = address.slice(0, -1);
+  }};
+  const result = await f.run('address_backspace', {address});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(result.output.address_result, 'backspace_verified');
+  assert.equal(result.output.editor_open, false);
+  assert.deepEqual(result.output.breadcrumbs, ['Сервер', 'Пакеты', 'Черновик']);
+  assert.equal(f.edit.key, 'Escape');
 });
 
 function treeFixture(options = {}) {
   const f = setup(options);
   const root = f.add(f.document.body, 'MF;MapTreeForm');
   root.rect = {x: 400, y: 120, width: 420, height: 500};
-  const server = {data: {text: 'Сервер', expanded: true}};
+  const server = {isRoot: () => true, data: {text: 'Сервер', root: true, expanded: true}};
   const packages = {parentNode: server, data: {text: 'Пакеты', expanded: false}};
+  const store = {isLoading: () => false, getRoot: () => server};
   const rows = new Map();
   const hooks = {};
   const view = {
     findItemByChild: el => el.parentElement,
     getRecord: el => rows.get(el),
-    getStore: () => ({isLoading: () => false}),
+    getStore: () => store,
   };
   const tree = f.add(root, 'MF;MapTreeForm;tree', {ext: view});
   let selected = null;
@@ -244,6 +415,36 @@ function treeFixture(options = {}) {
   f.globals.MouseEvent = class { constructor(type, details) { this.type = type; Object.assign(this, details); } };
   return {...f, root, tree, packages, label, rows, hooks, choose: value => { selected = value; }};
 }
+
+test('reads and selects a descendant below a user row named Сервер and rejects a detached record', async () => {
+  const f = treeFixture();
+  const namedServer = {parentNode: f.packages, data: {text: 'Сервер', root: false}};
+  const descendant = {parentNode: namedServer, data: {text: 'Модуль1', expanded: false}};
+  const path = ['Сервер', 'Пакеты', 'Сервер', 'Модуль1'];
+  const row = f.add(f.tree, 'test-descendant');
+  f.add(row, 'MF;MapTreeForm;colNavigation_' + path.join('>') + ';TreeText', {text: 'Модуль1'});
+  const expander = f.add(row, 'MF;MapTreeForm;colNavigation_' + path.join('>') + ';TreeExpander');
+  expander.rect = {x: 435, y: 210, width: 20, height: 28};
+  expander.click = () => { descendant.data.expanded = true; };
+  f.rows.set(row, descendant);
+  f.choose(descendant);
+
+  const inspect = await f.run('tree_inspect');
+  assert.deepEqual(inspect.output.selection, path);
+  assert.ok(inspect.output.tree_rows.some(item => item.path.join('>') === path.join('>')));
+  const open = await f.run('tree_expand', {path, expanded: true});
+  assert.equal(open.status, 'SUCCEEDED', open.error?.code);
+  assert.equal(descendant.data.expanded, true);
+
+  descendant.data.expanded = false;
+  f.packages.parentNode = {data: {text: 'Сервер', root: true}};
+  const detached = await f.run('tree_inspect', {}, {operationId: 'detached-inspect'});
+  assert.equal(detached.output.selection, undefined);
+  assert.deepEqual(detached.output.tree_rows, []);
+  const refused = await f.run('tree_expand', {path, expanded: true}, {operationId: 'detached-expand'});
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(descendant.data.expanded, false);
+});
 
 test('binds a navigation row to its tree record and checks both directions of expansion', async () => {
   const f = treeFixture();
@@ -269,10 +470,9 @@ test('inspects navigation commands for exactly the selected row and dismisses it
   assert.equal(f.document.querySelectorAll('.x-menu').length, 0);
 });
 
-test('searches by the admitted label and verifies the selected native record', async () => {
+function findFixture() {
   const f = treeFixture();
-  const match = {parentNode: f.packages, data: {text: 'Сценарий А'}};
-  let term;
+  const search = {};
   f.hooks.openFind = finder => {
     finder.rect = {x: 630, y: 205, width: 100, height: 28};
     finder.click = () => {
@@ -285,23 +485,453 @@ test('searches by the admitted label and verifies the selected native record', a
       }
       f.add(modal, id + ';chkFindFromSelection', {ext: {getValue: () => false}});
       const field = f.add(modal, id + ';edtLabel', {ext: {}});
-      const editor = f.add(field, 'label-editor');
+      const editor = f.addElement(field, 'input', {tid: 'label-editor'});
+      editor.type = 'text';
+      editor.value = '';
       editor.rect = {x: 500, y: 400, width: 220, height: 28};
       editor.focus = () => { f.document.activeElement = editor; };
+      editor.setSelectionRange = (start, end) => { editor.selectionStart = start; editor.selectionEnd = end; };
       editor.dispatchEvent = () => {};
       f.components.get(field.id).inputEl = {dom: editor};
       const apply = f.button(modal, id + ';btnApply');
       apply.rect = {x: 600, y: 490, width: 70, height: 25};
-      apply.click = () => { term = editor.value; f.choose(match); modal.remove(); };
+      apply.click = () => search.submit(editor.value, modal);
+      const cancel = f.button(modal, id + ';btnCancel', {text: 'Отмена'});
+      cancel.rect = {x: 690, y: 490, width: 70, height: 25};
+      cancel.click = () => modal.remove();
+      Object.assign(search, {modal, editor, apply});
+      search.onOpen?.();
     };
   };
-  const expected = ['Сервер', 'Пакеты', 'Сценарий А'];
+  return {...f, search, path: ['Сервер', 'Пакеты']};
+}
+
+test('searches by the admitted label and verifies the selected native record', async () => {
+  const f = findFixture();
+  const namedServer = {parentNode: f.packages, data: {text: 'Сервер'}};
+  const match = {parentNode: namedServer, data: {text: 'Сценарий А'}};
+  let term;
+  f.search.submit = (value, modal) => { term = value; f.choose(match); modal.remove(); };
+  const expected = ['Сервер', 'Пакеты', 'Сервер', 'Сценарий А'];
   const result = await f.run('tree_find', {path: ['Сервер', 'Пакеты'], node_type: 'all', criterion: 'label',
     query: 'Сценарий А', from_selection: false, destination: expected});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.deepEqual(result.output.selection, expected);
   assert.equal(result.output.search_result, 'found');
   assert.equal(term, 'Сценарий А');
+});
+
+for (const [node_type, label, resetType] of [
+  ['all', 'Все', 'Производный компонент'],
+  ['scenario', 'Узел сценария', 'Производный компонент'],
+  ['derived', 'Производный компонент', 'Производный компонент'],
+  ['connection', 'Подключение', 'Подключение'],
+]) {
+  test('search reset for ' + node_type + ' uses a resetting type and returns with the explicit criterion', async () => {
+    const f = findFixture();
+    const id = 'MF;FindNodeForm';
+    const types = ['Все', 'Узел сценария', 'Производный компонент', 'Подключение'];
+    const criteria = ['По метке', 'По имени', 'По GUID'];
+    let activeType = 0;
+    let criterion = 0;
+    const resets = [];
+    f.search.onOpen = () => {
+      for (const [name, options, value, choose] of [
+        ['cbxNodeType', types, () => activeType, index => {
+          activeType = index;
+          if (index >= 2 && criterion === 1) {
+            resets.push(types[index]);
+            criterion = 0;
+          }
+        }],
+        ['cbxSearchBy', criteria, () => criterion, index => { criterion = index; }],
+      ]) {
+        const modal = f.search.modal;
+        const tid = id + ';' + name;
+        const control = f.document.querySelectorAll('[data-tid="' + tid + '"]')[0];
+        const trigger = f.add(control, tid + ';trg_picker');
+        trigger.rect = {x: 800, y: name === 'cbxNodeType' ? 350 : 385, width: 28, height: 20};
+        const cmp = f.components.get(control.id);
+        cmp.getValue = value;
+        cmp.getRawValue = () => options[value()];
+        let picker;
+        cmp.getPicker = () => ({el: {dom: picker}});
+        trigger.click = () => {
+          picker = f.add(modal, tid + ';picker');
+          picker.rect = {x: 480, y: 410, width: 150, height: 74};
+          options.forEach((text, index) => {
+            const option = f.add(picker, tid + ';option-' + index, {text, className: 'x-boundlist-item'});
+            option.rect = {x: 480, y: 410 + 18 * index, width: 150, height: 18};
+            option.click = () => { choose(index); picker.remove(); };
+          });
+        };
+      }
+    };
+    const result = await f.run('tree_find_reset', {path: f.path, node_type, criterion: 'name'}, {deadlineMs: 700});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.deepEqual(resets, [resetType]);
+    assert.equal(types[activeType], label);
+    assert.equal(criteria[criterion], 'По имени');
+    assert.equal(result.output.criterion_after_reset, 'label');
+    assert.equal(result.output.criterion_after_choice, 'name');
+    assert.equal(result.output.tab_tid, tabTid);
+    assert.equal(f.document.querySelectorAll('[data-tid="' + id + '"]').length, 0);
+    assert.equal((await f.run('tree_inspect')).status, 'SUCCEEDED');
+  });
+}
+
+test('uses Enter in the clean disabled search, then cancels with the tree selection preserved', async () => {
+  const f = findFixture();
+  const open = f.hooks.openFind;
+  f.hooks.openFind = finder => {
+    open(finder);
+    const show = finder.click;
+    finder.click = () => {
+      show();
+      f.search.apply.disabled = true;
+    };
+  };
+  const keys = [];
+  f.page.keyboard = {async press(key) {
+    assert.equal(f.document.activeElement, f.search.editor);
+    assert.equal(f.search.editor.value, '');
+    assert.equal(f.search.apply.disabled, true);
+    keys.push(key);
+  }};
+  const result = await f.run('tree_find_cancel', {path: f.path});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.deepEqual(keys, ['Enter']);
+  assert.equal(result.output.search_result, 'cancelled');
+  const inspect = await f.run('tree_inspect');
+  assert.deepEqual(inspect.output.selection, f.path);
+});
+
+test('a confirmed search miss leaves a field that can be cleared before cancellation', async () => {
+  const f = findFixture();
+  const query = 'Отсутствующая метка';
+  let submissions = 0;
+  f.search.submit = (value, modal) => {
+    assert.equal(value, query);
+    submissions++;
+    f.search.editor.dispatchEvent = event => {
+      assert.equal(event.type, 'input');
+      f.search.apply.disabled = f.search.editor.value === '';
+    };
+    const toast = f.add(f.document.body, 'toast', {text: 'Ничего не найдено.',
+      ext: {$className: 'Ext.window.Toast'}});
+    const cancel = f.document.querySelectorAll('[data-tid="MF;FindNodeForm;btnCancel"]')[0];
+    cancel.click = () => {
+      assert.equal(f.search.editor.value, '');
+      assert.equal(f.search.apply.disabled, true);
+      toast.remove();
+      modal.remove();
+    };
+  };
+  const before = (await f.run('inspect')).output;
+  const result = await f.run('tree_find_miss', {path: f.path, node_type: 'all', criterion: 'label',
+    query, from_selection: false});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(result.output.search_result, 'miss');
+  assert.equal(submissions, 1);
+  assert.deepEqual(result.output.breadcrumbs, before.breadcrumbs);
+  assert.deepEqual((await f.run('tree_inspect')).output.selection, f.path);
+});
+
+test('Backspace edits only the search label and cancels without submitting', async () => {
+  const f = findFixture();
+  const query = 'МеткаА';
+  f.search.submit = () => assert.fail('Backspace must not submit the search');
+  f.page.keyboard = {async press(key) {
+    assert.equal(key, 'Backspace');
+    assert.equal(f.document.activeElement, f.search.editor);
+    assert.equal(f.search.editor.value, query);
+    assert.equal(f.search.editor.selectionStart, query.length);
+    assert.equal(f.search.editor.selectionEnd, query.length);
+    f.search.editor.value = query.slice(0, -1);
+  }};
+  const result = await f.run('tree_find_backspace', {path: f.path, query});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(result.output.search_result, 'backspace_verified');
+  const inspect = await f.run('tree_inspect');
+  assert.deepEqual(inspect.output.selection, f.path);
+});
+
+function packageTreeFixture(packagePath, childLabel = null) {
+  const f = treeFixture({packagePath});
+  const path = ['Сервер', 'Пакеты', 'Черновик'];
+  const packageRecord = {parentNode: f.packages, data: {text: 'Черновик', node: f.pkg}};
+  if (childLabel) path.push(childLabel);
+  const row = f.add(f.tree, 'test-draft-row');
+  const label = f.add(row, 'MF;MapTreeForm;colNavigation_' + path.join('>') + ';TreeText', {text: path.at(-1)});
+  const record = childLabel
+    ? {parentNode: packageRecord, data: {text: childLabel, node: {ParentNode: f.pkg}}}
+    : packageRecord;
+  f.rows.set(row, record);
+  label.rect = {x: 480, y: 210, width: 120, height: 28};
+  const context = {};
+  label.dispatchEvent = () => {
+    f.choose(record);
+    const menu = f.add(f.document.body, 'mn', {className: 'x-menu', ext: {}});
+    menu.rect = {x: 600, y: 185, width: 150, height: 250};
+    context.open?.(menu);
+  };
+  return {...f, path, record, context};
+}
+
+for (const packagePath of ['', '/analyst/example.lgp']) {
+  test('tree publication ' + (packagePath ? 'cancels the owned saved package wizard' : 'acknowledges the exact draft warning'), async () => {
+    const f = packageTreeFixture(packagePath);
+    let gestures = 0;
+    let warningName = 'Черновик';
+    f.context.open = menu => {
+      gestures++;
+      const publish = f.button(menu, 'mn;btnPublishPackage');
+      publish.rect = {x: 620, y: 205, width: 110, height: 28};
+      publish.click = () => {
+        gestures++;
+        menu.remove();
+        if (!packagePath) {
+          const box = f.add(f.document.body, 'msgbox', {className: 'x-window x-message-box',
+            ext: {$className: 'Ext.window.MessageBox', modal: true}});
+          box.rect = {x: 400, y: 300, width: 400, height: 160};
+          f.add(box, 'msgbox;p.h;p.t', {text: 'Loginom 7.4.2'});
+          f.add(box, 'msgbox;cnt;cmp', {className: 'x-message-box-warning'});
+          f.add(box, 'msgbox;cnt;cnt;cmp', {text: 'Перед публикацией необходимо сохранить пакет "' + warningName + '"'});
+          const footer = f.add(box, 'msgbox;tlb');
+          const ok = f.button(footer, 'msgbox;tlb;ok', {text: 'OK'});
+          ok.rect = {x: 550, y: 415, width: 100, height: 25};
+          ok.click = () => { gestures++; box.remove(); };
+          for (const id of ['yes', 'no', 'cancel']) {
+            const hidden = f.button(footer, 'msgbox;tlb;' + id);
+            hidden.style.display = 'none';
+            hidden.click = () => assert.fail('Only OK is permitted');
+          }
+          return;
+        }
+        const id = 'MF;PublishedPackagesAddForm';
+        const wizard = f.add(f.document.body, id, {className: 'x-window', text: 'Добавление веб-сервиса'});
+        wizard.rect = {x: 400, y: 300, width: 400, height: 160};
+        const cancel = f.button(wizard, id + ';btnClose', {text: 'Отмена'});
+        cancel.rect = {x: 550, y: 415, width: 100, height: 25};
+        cancel.click = () => { gestures++; wizard.remove(); };
+      };
+    };
+    const runtime = createActionRuntime({
+      pinned: {actions: new Map(), selectors: new Map()},
+      studioWorkspace: f.workspaceContext.studioWorkspace,
+      execute: async code => structuredClone(await runInNewContext(code)(f.page)),
+    });
+    const identity = {document_id: 'doc-1', workflow_id: 'wf-1', tab_tid: tabTid};
+    const op = findStudioOp('dock_main_menu');
+    const request = {...identity, operation_id: 'tree-publish', command: 'tree_form_cancel', path: f.path, form: 'publish'};
+    const result = await runtime.runStudioOp(op, request);
+    if (packagePath) {
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.equal(result.output.form_cancelled, 'publish');
+      assert.equal(gestures, 3);
+      f.record.data.node = Object.assign(new f.pkg.constructor(), {PackageFileName: packagePath});
+      const other = await runtime.runStudioOp(op, {...request, operation_id: 'other-publish'});
+      assert.equal(other.status, 'NOT_APPLIED', other.error?.code);
+      assert.equal(gestures, 3);
+    } else {
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.equal(result.output.publish_result, 'save_required');
+      assert.equal(result.output.package_saved, false);
+      assert.equal(gestures, 3);
+      assert.equal(f.pkg.PackageFileName, '');
+    }
+    assert.equal(runtime.hasUnsettledWork(), false);
+    const next = await runtime.runStudioOp(op, {...identity, operation_id: 'publish-inspect', command: 'inspect'});
+    assert.equal(next.status, 'SUCCEEDED', next.error?.code);
+    if (!packagePath) {
+      warningName = 'Другой пакет';
+      const stranger = await f.run('tree_form_cancel', {path: f.path, form: 'publish'}, {deadlineMs: 550});
+      assert.equal(stranger.status, 'AMBIGUOUS');
+      assert.equal(gestures, 5);
+      assert.equal(f.document.querySelectorAll('.x-message-box').length, 1);
+    }
+  });
+}
+
+test('acknowledges the save-required scheduler warning only for the prepared draft in the tree', async () => {
+  const f = packageTreeFixture('');
+  let acknowledged = 0;
+  f.context.open = menu => {
+    const addJob = f.button(menu, 'mn;btnAddSchedulerJob');
+    addJob.rect = {x: 620, y: 205, width: 110, height: 28};
+    addJob.click = () => {
+      menu.remove();
+      const box = f.add(f.document.body, 'msgbox', {
+        className: 'x-window x-message-box x-message-box-warning',
+        ext: {$className: 'Ext.window.MessageBox', modal: true},
+      });
+      box.rect = {x: 400, y: 300, width: 400, height: 160};
+      f.add(box, 'msgbox;p.h;p.t', {text: 'Loginom 7.4.2'});
+      f.add(box, 'msgbox;cnt;cmp', {className: 'x-message-box-warning'});
+      f.add(box, 'msgbox;cnt;cnt;cmp', {text: 'Перед добавлением задачи необходимо сохранить пакет "Черновик"'});
+      const footer = f.add(box, 'msgbox;tlb');
+      const ok = f.button(footer, 'msgbox;tlb;ok', {text: 'OK'});
+      ok.rect = {x: 550, y: 415, width: 100, height: 25};
+      ok.click = () => { acknowledged++; box.remove(); };
+    };
+  };
+  const result = await f.run('tree_form_cancel', {path: f.path, form: 'package_job'});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(result.output.scheduler_result, 'save_required');
+  assert.equal(result.output.package_saved, false);
+  assert.equal(acknowledged, 1);
+
+  f.record.data.node = Object.assign(new f.pkg.constructor(), {PackageFileName: ''});
+  const foreign = await f.run('tree_form_cancel', {path: f.path, form: 'package_job'}, {operationId: 'foreign-job'});
+  assert.equal(foreign.status, 'NOT_APPLIED', foreign.error?.code);
+  assert.equal(acknowledged, 1);
+  assert.equal(f.document.querySelectorAll('.x-message-box').length, 0);
+});
+
+for (const outcome of ['permission', 'quiet_package', 'quiet_node', 'unexpected_toast']) {
+  test('saved scheduler target distinguishes ' + outcome, async () => {
+    const byNode = outcome === 'quiet_node';
+    const f = packageTreeFixture('/analyst/example.lgp', byNode ? 'Узел' : null);
+    let acknowledged = 0;
+    f.context.open = menu => {
+      const addJob = f.button(menu, byNode ? 'mn;btnAddSchedulerJobByNode' : 'mn;btnAddSchedulerJob');
+      addJob.rect = {x: 620, y: 205, width: 110, height: 28};
+      addJob.click = () => {
+        menu.remove();
+        if (outcome.startsWith('quiet')) return;
+        if (outcome === 'unexpected_toast') {
+          const toast = f.showInfoToast('Неожиданный результат команды');
+          setTimeout(() => toast.remove(), 100);
+          return;
+        }
+        const box = f.add(f.document.body, 'msgbox', {className: 'x-window x-message-box',
+          ext: {$className: 'Ext.window.MessageBox', modal: true}});
+        f.add(box, 'msgbox;p.h;p.t', {text: 'Loginom 7.4.2'});
+        f.add(box, 'msgbox;cnt;cnt;MessagesView', {text: 'У текущего пользователя отсутствуют права на пакетное выполнение.'});
+        const ok = f.button(box, 'msgbox;tlb;ok', {text: 'OK'});
+        ok.rect = {x: 550, y: 415, width: 100, height: 25};
+        ok.click = () => { acknowledged++; box.remove(); };
+      };
+    };
+    const result = await f.run('tree_form_cancel', {path: f.path, form: byNode ? 'node_job' : 'package_job'});
+    if (outcome === 'unexpected_toast') {
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.output.scheduler_result, undefined);
+      assert.equal(acknowledged, 0);
+      return;
+    }
+    const denied = outcome === 'permission';
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(result.output.scheduler_denied, denied ? true : undefined);
+    assert.equal(result.output.scheduler_result, denied ? undefined : 'editor_not_observed');
+    assert.equal(result.output.package_saved, false);
+    assert.equal(acknowledged, denied ? 1 : 0);
+    assert.equal(result.output.form_cancelled, undefined);
+    const next = await f.run('tree_inspect');
+    assert.deepEqual(next.output.selection, f.path);
+  });
+}
+
+for (const command of ['package_close', 'tree_close']) {
+  test('refuses clean close of a dirty package via ' + command + ' before UI effects or pending work', async () => {
+    const packagePath = '/analyst/example.lgp';
+    const fromTree = command === 'tree_close';
+    const f = fromTree ? treeFixture({packagePath}) : setup({packagePath});
+    f.pkg.Package = {};
+    f.pkg.HasRunningNodes = () => false;
+    f.main.FMapTree.PackageNodes = {Count: 1, Items: () => f.pkg};
+    f.main.FMapTree.FServerConnection.Session.IsPackageModified = async () => true;
+    let gestures = 0;
+    if (fromTree) {
+      f.packages.data.node = f.pkg;
+      f.hooks.openFind = () => gestures++;
+    } else {
+      const open = f.button(f.toolbar, toolbarTid + ';btnPackagesMenu');
+      open.rect = {x: 0, y: 80, width: 48, height: 28};
+      open.click = () => {
+        gestures++;
+        const panel = f.add(f.document.body, 'MF;MainMenuForm');
+        f.button(panel, 'MF;MainMenuForm;btnClosePackage');
+      };
+    }
+    const runtime = createActionRuntime({
+      pinned: {actions: new Map(), selectors: new Map()},
+      studioWorkspace: f.workspaceContext.studioWorkspace,
+      execute: async code => structuredClone(await runInNewContext(code)(f.page)),
+    });
+    const identity = {document_id: 'doc-1', workflow_id: 'wf-1', tab_tid: tabTid};
+    const lifecycle = findStudioOp('dock_main_menu_lifecycle');
+    const result = await runtime.runStudioOp(lifecycle, {
+      ...identity, operation_id: 'refused-close', command, package_path: packagePath, close_mode: 'clean',
+      ...(fromTree ? {path: ['Сервер', 'Пакеты']} : {}),
+    });
+    assert.equal(result.status, 'NOT_APPLIED', result.error?.code);
+    assert.equal(result.error?.code, 'MAIN_MENU_PACKAGE_DIRTY_STATE');
+    assert.equal(gestures, 0);
+    assert.equal(runtime.hasUnsettledWork(), false);
+    const next = await runtime.runStudioOp(findStudioOp('dock_main_menu'), {
+      ...identity, operation_id: 'inspect-after-close-refusal', command: 'inspect',
+    });
+    assert.equal(next.status, 'SUCCEEDED', next.error?.code);
+    assert.equal(next.output.panel, fromTree ? 'navigator' : null);
+  });
+}
+
+test('cancels the initial Close All question only for both named clean packages', async () => {
+  const packagePaths = ['/analyst/first.lgp', '/analyst/second.lgp'];
+  const f = setup({packagePath: packagePaths[0]});
+  const other = Object.assign(new f.pkg.constructor(), {PackageFileName: packagePaths[1], ReadOnly: false});
+  for (const pkg of [f.pkg, other]) Object.assign(pkg, {Package: {}, HasRunningNodes: () => false});
+  const packages = [f.pkg, other];
+  f.main.FMapTree.PackageNodes = {get Count() { return packages.length; }, Items: index => packages[index]};
+  let modified = other.Package;
+  f.main.FMapTree.FServerConnection.Session.IsPackageModified = async handle => handle === modified;
+  const second = f.add(f.document.body, 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2');
+  const workspace = f.main.Items.Workspace;
+  workspace.items = {items: [workspace.getActiveTab(), {
+    tab: {el: {dom: second}},
+    Controller: {Node: {data: {node: {ParentNode: other}}}},
+  }]};
+  const open = f.button(f.toolbar, toolbarTid + ';btnPackagesMenu');
+  open.rect = {x: 0, y: 80, width: 48, height: 28};
+  let opened = 0;
+  let cancelled = 0;
+  open.click = () => {
+    opened++;
+    const panel = f.add(f.document.body, 'MF;MainMenuForm');
+    const group = f.button(panel, 'MF;MainMenuForm;btnCloseAllPackages');
+    group.rect = {x: 220, y: 100, width: 120, height: 28};
+    group.click = () => {
+      panel.remove();
+      const box = f.add(f.document.body, 'msgbox', {className: 'x-window x-message-box',
+        ext: {$className: 'Ext.window.MessageBox', modal: true}});
+      f.add(box, 'msgbox;p.h;p.t', {text: 'Loginom 7.4.2'});
+      f.add(box, 'msgbox;cnt;cnt;cmp', {text: 'Закрыть все пакеты?'});
+      const footer = f.add(box, 'msgbox;tlb');
+      const confirm = f.button(footer, 'msgbox;tlb;ok', {text: 'Закрыть'});
+      confirm.click = () => assert.fail('Closing all packages was not authorized');
+      const cancel = f.button(footer, 'msgbox;tlb;cancel', {text: 'Отмена'});
+      cancel.rect = {x: 520, y: 420, width: 110, height: 28};
+      cancel.click = () => { cancelled++; box.remove(); };
+    };
+  };
+  const args = {package_paths: packagePaths};
+  const dirty = await f.run('packages_close_all_cancel', args, {operationId: 'dirty-all'});
+  assert.equal(dirty.status, 'NOT_APPLIED', dirty.error?.code);
+  assert.equal(opened, 0);
+  modified = null;
+  packages.push({PackageFileName: '/analyst/extra.lgp'});
+  const extra = await f.run('packages_close_all_cancel', args, {operationId: 'extra-package'});
+  assert.equal(extra.status, 'NOT_APPLIED', extra.error?.code);
+  assert.equal(opened, 0);
+  packages.pop();
+  const result = await f.run('packages_close_all_cancel', args);
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.equal(result.output.close_all_cancelled, true);
+  assert.equal(opened, 1);
+  assert.equal(cancelled, 1);
+  assert.equal(f.tab.isConnected && second.isConnected, true);
+  assert.deepEqual(packages, [f.pkg, other]);
 });
 
 test('cancels the exact dirty personal package prompt and refuses a different package before clicking', async () => {
@@ -386,12 +1016,14 @@ test('context navigation confirms the requested address after selecting the nati
   assert.equal(result.output.panel, null);
 });
 
-test('locks only on request and proves the lock surface without reading credentials', async () => {
+function lockFixture() {
   const f = setup();
   const menu = f.add(f.document.body, 'MF;AppMenuForm');
   const lock = f.button(menu, 'MF;AppMenuForm;btnLock');
   lock.rect = {x: 150, y: 120, width: 130, height: 28};
+  let clicks = 0;
   lock.click = () => {
+    clicks++;
     menu.remove();
     const modal = f.add(f.document.body, 'LockForm', {className: 'bg-login'});
     const form = f.add(modal, 'LockForm;pnlLoginFormFields');
@@ -399,6 +1031,22 @@ test('locks only on request and proves the lock surface without reading credenti
     Object.defineProperty(password, 'value', {get: () => assert.fail('credential was read')});
     f.add(modal, 'LockForm;pnlLoginBlank;cmp');
   };
+  return {...f, clicks: () => clicks};
+}
+
+test('requires a visible browser window for lock even without automatic shutdown', async () => {
+  for (const browserWindowMode of ['headless', undefined]) {
+    const f = lockFixture();
+    f.workspaceContext.studioWorkspace.metadata.browserWindowMode = browserWindowMode;
+    await assert.rejects(f.run('lock', {confirm_lock: true}), /interactive Studio window/i);
+    assert.equal(f.clicks(), 0);
+    assert.equal(f.document.querySelectorAll('[data-tid="LockForm"]').length, 0);
+  }
+});
+
+test('locks only on request and proves the lock surface without reading credentials', async () => {
+  const f = lockFixture();
+  f.workspaceContext.studioWorkspace.metadata.browserWindowMode = 'maximized';
   const result = await f.run('lock', {confirm_lock: true});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(result.output.locked, true);
@@ -508,7 +1156,7 @@ test('cancels the address Save As form only for the active read-only package', a
   assert.equal(cancelled, 1);
 });
 
-test('resizes an expanded toolbar through its owned splitter and reads the new width', async () => {
+async function resizeFixture() {
   const f = setup();
   const expanded = await f.run('toolbar_width', {expanded: true});
   assert.equal(expanded.status, 'SUCCEEDED');
@@ -523,16 +1171,43 @@ test('resizes an expanded toolbar through its owned splitter and reads the new w
   f.page.mouse = {
     async move(x) {
       moves++;
-      if (dragging) f.toolbar.rect.width = Math.round(x - 2.5);
+      if (dragging) {
+        f.toolbar.rect.width = Math.round(x - 2.5);
+        const floating = f.document.querySelectorAll('[data-tid="ConsoleForm"]')[0];
+        if (floating) {
+          floating.remove();
+          f.progress.className = '';
+        }
+      }
     },
     async down() { assert.equal(dragging, false); dragging = true; },
     async up() { assert.equal(dragging, true); dragging = false; },
   };
+  return {...f, dragState: () => ({dragging, moves})};
+}
+
+for (const panel of [null, 'packages', 'navigator']) {
+  test('resizes the toolbar and preserves panel ' + panel, async () => {
+    const f = await resizeFixture();
+    if (panel) f.add(f.document.body, panel === 'packages' ? 'MF;MainMenuForm' : 'MF;MapTreeForm');
+    else consoleFixture(f, false);
+    const result = await f.run('toolbar_resize', {width_px: 200});
+    assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+    assert.equal(result.output.toolbar_width, 200);
+    assert.equal(result.output.panel, panel);
+    assert.equal(result.output.console_open, false);
+    assert.deepEqual(f.dragState(), {dragging: false, moves: 2});
+  });
+}
+
+test('refuses to resize with a docked console before any splitter gesture', async () => {
+  const f = await resizeFixture();
+  const docked = consoleFixture(f, true);
   const result = await f.run('toolbar_resize', {width_px: 200});
-  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
-  assert.equal(result.output.toolbar_width, 200);
-  assert.equal(dragging, false);
-  assert.equal(moves, 2);
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.code);
+  assert.equal(docked.isConnected, true);
+  assert.equal(f.toolbar.rect.width, 150);
+  assert.deepEqual(f.dragState(), {dragging: false, moves: 0});
 });
 
 test('closes the exact clean personal package from the tree and verifies the remaining workspace', async () => {
