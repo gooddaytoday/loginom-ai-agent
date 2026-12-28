@@ -71,6 +71,7 @@ function readInspector(rt, {task, apply, verify}, surface, panelState, recordsFo
   if (!state) return null;
   const {control} = state;
   const node = selectedNode(rt, state, tableNodes);
+  if (node === null) return null;
   rt.need(node?.data && node.FGuid === task.parameters.node_id, 'The requested node is not the sole selected node');
   const panel = panelState(rt, state);
   rt.need(panel?.open && (panel.tree || panel.stub), 'Open the property inspector in the active form first');
@@ -127,8 +128,10 @@ export function inspectorSelectedNode(rt, state, tableNodes) {
   const nodes = state.model.FDiagram.FNodes?.FCollection ?? [];
   const cells = state.view === 'graph' ? state.graph.getSelectionCells?.() : null;
   const selected = Array.isArray(cells) ? nodes.filter(candidate => candidate.FCell && cells.includes(candidate.FCell)) :
-    state.view === 'table' ? tableNodes(rt, state) : null;
-  return selected?.length === 1 ? selected[0] : null;
+    state.view === 'table' ? tableNodes(rt, state) : [];
+  // Only an unresolved table selection can become ready on a later read.
+  if (selected === null) return null;
+  return selected.length === 1 ? selected[0] : undefined;
 }
 
 function inspectorBranch(rt, {action, branch}, {root, records}, verify) {
@@ -198,21 +201,29 @@ export function inspectorTableNodes(rt, {list, model}, request) {
     store.updating > 0 || store.isUpdating?.() || records.length !== store.getCount?.()) return null;
   const nodes = model.FDiagram.FNodes?.FCollection ?? [];
   const prefix = list.getAttribute('data-tid') + ';headercontainer;title_';
-  const findNode = (record, requireSelected) => {
+  const renderedRow = record => {
     const row = render?.getNode?.(record);
-    if (!rt.visible(row) || !list.contains(row) || render.getRecord?.(row) !== record ||
-      requireSelected && !row.classList.contains('x-grid-item-selected')) return null;
-    return rt.one(nodes.filter(node => {
-      const label = node.FLabel?.FRawValue;
-      return typeof label === 'string' && rt.one(rt.exact(prefix + label, row), 'scenario row title')?.textContent === label;
-    }), 'selected scenario row');
+    return rt.visible(row) && list.contains(row) && render.getRecord?.(row) === record ? row : null;
   };
-  const matches = selected.map(record => records.includes(record) ? findNode(record, true) : null);
+  const hasLabel = (row, label) => row && typeof label === 'string' &&
+    rt.one(rt.exact(prefix + label, row), 'scenario row title')?.textContent === label;
+  const matches = selected.map(record => {
+    const row = records.includes(record) && renderedRow(record);
+    if (!row?.classList?.contains('x-grid-item-selected')) return null;
+    const matches = nodes.filter(node => hasLabel(row, node.FLabel?.FRawValue));
+    return request && matches.length > 1 ? null : rt.one(matches, 'selected scenario row');
+  });
   const current = matches.every(Boolean) && new Set(matches).size === matches.length ? matches : null;
   if (!request) return current;
 
-  const rendered = request.ids.length ? records.map(record => [record, findNode(record, false)]) : [];
-  const chosen = request.ids.map(id => rt.one(rendered.filter(([, node]) => node?.FGuid === id), 'requested scenario row')?.[0]);
+  const rendered = request.ids.length ? records.map(record => [record, renderedRow(record)]) : [];
+  const chosen = request.ids.map(id => {
+    const target = rt.one(nodes.filter(node => node.FGuid === id), 'requested scenario node');
+    const label = target?.FLabel?.FRawValue;
+    rt.need(typeof label === 'string' && nodes.filter(node => node.FLabel?.FRawValue === label).length === 1,
+      'The requested scenario node has no unique table title');
+    return rt.one(rendered.filter(([, row]) => hasLabel(row, label)), 'requested scenario row')?.[0];
+  });
   rt.need(chosen.every(Boolean) && typeof selection?.select === 'function' && typeof selection?.deselectAll === 'function',
     'The requested scenario rows cannot be selected in the visible table');
   if (!request.apply) return {ids:current?.map(node => node.FGuid).sort() ?? null};

@@ -57,8 +57,8 @@ export const propertyInspectorUiOp = canvasOperation({
 async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, receipt,
   inspect, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor, background) {
   const {action, document_id, workflow_id, column, width_px, menu_command, node_ids} = task.parameters;
-  const read = step => page.evaluate(
-    `(${inspect})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step})},${surface},
+  const read = (step, menuId) => page.evaluate(
+    `(${inspect})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, menuId})},${surface},
       ${panelFor},${recordsFor},${nodeFor},${tableNodes},${cellsFor},${display},${redactor},${background})`,
   );
   let effect = false;
@@ -100,20 +100,34 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
       await page.mouse.click(initial.background.x, initial.background.y, {button:'right'});
       const {menu} = await poll(page, task.deadline, () => read('menu'), {label:'the scenario background inspector flag'});
       if (!menu.point) {
-        await read('dismiss');
+        await read('dismiss', menu.id);
         throw Error('The background inspector flag is unavailable');
       }
       if (menu.checked !== initial.panel.toggle_pressed) {
-        await read('dismiss');
+        await read('dismiss', menu.id);
         throw Error('The inspector state changed while opening its menu');
       }
+      const open = !menu.checked;
+      const confirmed = next => {
+        const panel = next?.panel;
+        if (!panel || panel.toggle_pressed !== open || panel.node_id !== initial.panel.node_id) return false;
+        if (!open) return panel.card === 'closed';
+        return panel.width_px > 0 && (panel.card === 'tree' ? panel.tree_ready :
+          panel.card === 'locked' || panel.card === 'prompt' && panel.node_id === null);
+      };
       await page.mouse.click(menu.point.x, menu.point.y);
       const result = await poll(page, task.deadline, async () => {
-        const next = await read();
-        return next && next.panel.card !== 'unknown' && next.panel.toggle_pressed === !menu.checked &&
-          (next.panel.card === 'closed') === menu.checked ? next : null;
+        const next = await read('verify_toggle', menu.id);
+        return confirmed(next) && (!next.menu || next.menu.checked === open) ? next : null;
       }, {label:'the property inspector toggled by the background menu'});
-      return success(result);
+      if (!result.menu) return success(result);
+      // Check items can leave the menu open after applying the command.
+      await read('dismiss', menu.id);
+      const settled = await poll(page, task.deadline, async () => {
+        const next = await read('verify_toggle');
+        return confirmed(next) ? next : null;
+      }, {label:'the changed inspector with the background menu closed'});
+      return success(settled);
     }
     if (action === 'resize') {
       const current = initial.panel.width_px;
@@ -180,9 +194,15 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
     if (action === 'copy') {
       if (!await confirmRange()) throw Error('Inspector focus or selection changed before Copy');
       await page.keyboard.press('Control+c');
-      if (!await confirmRange()) throw Error('Inspector focus or selection changed during Copy');
+      const state = await poll(page, task.deadline, async () => {
+        const next = await read();
+        if (next?.size !== size || !next.selected || (!next.focused && !next.clipboardFocus))
+          throw Error('Inspector focus or selection changed during Copy');
+        return next.focused ? next : null;
+      }, {label:'inspector focus to return after Copy'});
+      return success(state, {selected_cells:size, copy_dispatched:true});
     }
-    return success(initial, {selected_cells:size, copy_dispatched:action === 'copy'});
+    return success(initial, {selected_cells:size});
   } catch (error) {
     return receipt(task, {actionKey:task.key, status:effect ? 'AMBIGUOUS' : 'NOT_APPLIED',
       effectPossible:effect, cleanupComplete:!effect, code:effect ? 'CANVAS_NODES_UNCONFIRMED' : 'CANVAS_NODES_PREFLIGHT',
@@ -190,8 +210,8 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
   }
 }
 
-function inspectorUi(rt, {task, step}, surface, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor, background) {
-  const state = surface(rt, task, {allowMenus:step === 'menu' || step === 'dismiss'});
+function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor, background) {
+  const state = surface(rt, task, {allowMenus:step === 'menu' || step === 'dismiss' || step === 'verify_toggle' && Boolean(menuId)});
   if (!state) return null;
   const {action, node_id, node_ids, column, width_px} = task.parameters;
   const panel = panelFor(rt, state);
@@ -221,16 +241,22 @@ function inspectorUi(rt, {task, step}, surface, panelFor, recordsFor, nodeFor, t
     return step === 'select_rows' ? selected : selected && {panel:info, ...selected};
   }
   if (action === 'toggle_from_menu') {
+    if (state.view !== 'graph' || typeof pressed !== 'boolean' || toggle.classList.contains('x-btn-pressed') !== pressed)
+      return null;
     if (!step) return {panel:info, background:background(state)};
+    if (step === 'verify_toggle' && state.overlays.menus.length === 0) return {panel:info};
     const menu = rt.one(state.overlays.menus, 'scenario background menu');
+    const component = rt.native(menu);
+    if (!component || (menuId && menu.id !== menuId)) return null;
     const item = menu?.getAttribute('data-tid') === 'mn' && rt.inside(menu, 'mn;btnTogglePropInspector');
     const checked = rt.native(item)?.checked;
     if (typeof checked !== 'boolean') return null;
     if (step === 'dismiss') {
-      rt.native(menu).hide();
+      rt.need(typeof component.hide === 'function', 'The scenario background menu cannot be dismissed');
+      component.hide();
       return true;
     }
-    return {menu:{checked, point:rt.hitPoint(item)}};
+    return {panel:info, menu:{id:menu.id, checked, point:rt.hitPoint(item)}};
   }
   if (action === 'resize') {
     rt.need(panel.open && right, 'Open the right property inspector before resizing');
@@ -242,6 +268,7 @@ function inspectorUi(rt, {task, step}, surface, panelFor, recordsFor, nodeFor, t
       ? {start, end} : null;
     return {panel:info, drag};
   }
+  if (node === null) return null;
   rt.need(node?.FGuid === node_id, 'The requested node is not the sole selected node');
   rt.need(panel.open, 'Open the property inspector in the active form first');
   if (!ready) return null;
