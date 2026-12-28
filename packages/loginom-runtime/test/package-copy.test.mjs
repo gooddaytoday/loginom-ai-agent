@@ -466,13 +466,45 @@ test('after undo, comparing unchanged files leaves the same card able to publish
   const first = await server.execute('save-version', {revision:previous.revision});
   await server.execute('undo-save', {path:first.path, recordID:first.recordID});
 
-  assert.equal(await server.execute('review', {path:copy, deadlineAt:Date.now()+10_000}), null);
+  assert.deepEqual(await server.execute('review', {path:copy, deadlineAt:Date.now()+10_000}), {cardKept:true});
   assert.deepEqual(await status(previous.revision), {kind:'draft'});
   const published = await server.execute('save-version', {revision:previous.revision});
   assert.equal(published.path, first.path);
   assert.notEqual(published.recordID, first.recordID);
   await assert.rejects(server.execute('undo-save', {path:first.path, recordID:first.recordID}), {code:'copy_changed'});
   assert.deepEqual(await status(previous.revision), {kind:'saved', ...published});
+});
+
+for (const [cause, skipped, arrange] of [
+  ['the original changed', 'original_changed', ({files}) => { files.set(original, 'concurrent original'); }],
+  ['an old record kept no snapshot of the original', 'original_changed', ({edit}) => edit(state => { delete state.copy.baseline; })],
+  ['the original is gone', 'original_missing', ({files}) => { files.delete(original); }],
+  ['the copy is gone', 'copy_missing', ({files, copy}) => { files.delete(copy); }],
+  ['both files are equal', 'unchanged', ({files, copy}) => { files.set(copy, files.get(original)); }],
+  ['both files are equal, but the open copy has unsaved changes', 'copy_unsaved', ({files, copy}) => { files.set(copy, files.get(original)); }],
+  ['a write is not settled', 'busy', ({edit}) => edit(state => { state.pending = {action:'save-version', paths:[]}; })],
+  ['the save into the next copy is not settled', 'busy', async ({server, copy}) => server.nextCopy(await server.nextCopy(copy))],
+  ['the copy was discarded', 'closed', async ({server, revision}) => { await server.execute('discard', {revision}); }],
+  ['the copy replaced the original', 'closed', async ({server, copy}) => {
+    await server.execute('replace-original', {confirmed:true, sourcePath:copy});
+  }],
+]) test('a comparison that is not made names its reason: ' + cause, async t => {
+  const state = await fixture(t);
+  const {server, copy, storage, journal} = state;
+  const path = await arrange({...state, async edit(change) {
+    const saved = JSON.parse(await readFile(journal, 'utf8'));
+    change(saved);
+    await writeFile(journal, JSON.stringify(saved));
+  }}) ?? copy;
+  storage.workspace = async () => ({modified:skipped === 'copy_unsaved'});
+  assert.deepEqual(await server.execute('review', {path, deadlineAt:Date.now()+10_000}), {skipped});
+});
+
+test('a comparison without time or without the open copy names no reason for the files', async t => {
+  const {server, copy, storage} = await fixture(t);
+  await assert.rejects(server.execute('review', {path:copy, deadlineAt:Date.now()}), {code:'deadline'});
+  storage.workspace = async () => null;
+  await assert.rejects(server.execute('review', {path:copy, deadlineAt:Date.now()+10_000}), {code:'state_check_required'});
 });
 
 test('the confirmed revision refuses another client’s save or dirty edit without writing the original', async t => {
@@ -489,11 +521,11 @@ test('the confirmed revision refuses another client’s save or dirty edit witho
   await assert.rejects(runtime().execute('save-version', {revision:report.revision}), {code:'copy_changed'});
   await assert.rejects(runtime().execute('discard', {revision:report.revision}), {code:'copy_changed'});
   files.set(copy, edited);
-  assert.equal(await review(true), null);
+  assert.deepEqual(await review(true), {skipped:'copy_unsaved'});
   await assert.rejects(runtime().execute('replace-original', confirmed), {code:'copy_changed'});
   await review();
   files.set(original, 'concurrent original');
-  assert.equal(await review(), null);
+  assert.deepEqual(await review(), {skipped:'original_changed'});
   await assert.rejects(runtime().execute('replace-original', confirmed), {code:'copy_changed'});
   assert.equal(files.get(original), 'concurrent original');
   assert.equal(files.has(backupPath), false);

@@ -490,25 +490,34 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       return {path};
     }
     if (action === 'review') {
-      if (state.pending || copy?.path !== input.path || copy.discarded || copy.replacement || !copy.baseline) return null;
+      // A lost journal write after a save into the next copy leaves that save unsettled too.
+      if (state.pending || copy?.next === input.path) return {skipped:'busy'};
+      if (copy?.path !== input.path || copy.discarded || copy.replacement) return {skipped:'closed'};
       const {deadlineAt} = input;
       const withinBudget = () => !signal?.aborted && Date.now() < (deadlineAt ?? Infinity);
       const readWithinBudget = async read => {
-        if (!withinBudget()) return null;
-        const pending = Promise.resolve(read());
-        if (await awaitDeliveryStep(pending, deadlineAt, Date.now) && withinBudget()) return pending;
-        return null;
+        if (withinBudget()) {
+          const pending = Promise.resolve(read());
+          if (await awaitDeliveryStep(pending, deadlineAt, Date.now) && withinBudget()) return pending;
+        }
+        throw new PackageCopyError('deadline');
       };
       const limit = 2 * 1024 * 1024;
       const original = await readWithinBudget(() => storage.read(copy.original, limit));
-      if (original?.hash !== copy.baseline) return null;
+      if (!original) return {skipped:'original_missing'};
+      if (original.hash !== copy.baseline) return {skipped:'original_changed'};
       const modified = await readWithinBudget(() => storage.read(copy.path, limit));
-      if (!modified || original.hash === modified.hash ||
-          (await readWithinBudget(() => storage.workspace(copy.path)))?.modified !== false || !withinBudget()) return null;
+      if (!modified) return {skipped:'copy_missing'};
+      const open = await readWithinBudget(() => storage.workspace(copy.path));
+      if (!open) throw uncertain();
+      // Checked before equality: unsaved changes are changes, though the files are still equal.
+      if (open.modified !== false) return {skipped:'copy_unsaved'};
+      if (original.hash === modified.hash) return {skipped:'unchanged'};
       let revision = revisionOf(copy, original.hash, modified.hash);
       // Undo returns the existing card to draft. It still owns the comparison
       // and the actions for these unchanged files.
-      if (copy.review === revision && Object.values(state.versions).some(version => version.undone && version.review === revision)) return null;
+      if (copy.review === revision && Object.values(state.versions).some(version => version.undone && version.review === revision))
+        return {cardKept:true};
       if (copy.review !== revision) {
         const reviewed = {...copy, reviewID:newCopyID()};
         revision = revisionOf(reviewed, original.hash, modified.hash);

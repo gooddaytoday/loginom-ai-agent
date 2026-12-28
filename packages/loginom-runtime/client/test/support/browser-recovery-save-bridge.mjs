@@ -1,6 +1,7 @@
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
+import {mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -13,7 +14,7 @@ import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {build,linkPage} from './executor-fixture.mjs';
-import { packagePublication } from '../../../src/package-copy-source.mjs';
+import { packagePublication, replacementFingerprint } from '../../../src/package-copy-source.mjs';
 import { runtimeCallTimeout } from '../../../src/call-timeout.mjs';
 import {packageSwitchAnswer} from './package-switch-answer.mjs';
 
@@ -1008,6 +1009,11 @@ test('Close of an unprepared conversation keeps a window that still holds a pack
   }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
+const comparisonNotices = reply => reply.content.filter(block => block.text?.includes('dock_saved_package_comparison'))
+  .map(block => JSON.parse(block.text));
+const comparisonRecords = async audit => (await readFile(audit, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+  .filter(row => row.phase === 'saved_package_comparison');
+
 for (const releaseAt of [449_999, 450_000, 'storage error']) {
   const failsOnce = releaseAt === 'storage error';
   test(`confirmed Save and inspection survive copy review interrupted at ${releaseAt}`, {timeout: 6000}, async t => {
@@ -1090,8 +1096,7 @@ for (const releaseAt of [449_999, 450_000, 'storage error']) {
       assert.equal(initial.outcome.status, 'SUCCEEDED');
       assert.equal(reply._meta?.loginomCopyReviewDeferred, true);
       assert.equal(await bridge.inspectReviewingSave(operation_id), undefined);
-      const notice = reply.content.slice(1).filter(block => block.text?.includes('dock_saved_package_comparison'))
-        .map(block => JSON.parse(block.text))[0];
+      const [notice] = comparisonNotices(reply);
       assert.equal(notice.reason, failsOnce ? 'comparison_failed' : 'deadline');
       assert.equal(notice.next_step.tool, 'dock_operation_inspect');
       assert.deepEqual(notice.next_step.arguments, {operation_id});
@@ -1109,6 +1114,9 @@ for (const releaseAt of [449_999, 450_000, 'storage error']) {
       assert.equal(reviews.length, 1);
       assert.equal(reviews[0].copyPath, draft);
       assert.equal(submissions, 1);
+      await bridge.close();
+      assert.deepEqual((await comparisonRecords(join(directory, 'execution-events.jsonl'))).map(({status, reason}) => ({status, reason})),
+        [{status: 'deferred', reason: notice.reason}, {status: 'delivered', reason: undefined}]);
     } finally {
       releaseRead.resolve();
       await client.close();
@@ -1116,6 +1124,154 @@ for (const releaseAt of [449_999, 450_000, 'storage error']) {
     }
   });
 }
+
+// Runs one test in the opened agent copy. `files` is what Loginom answers; a test changes it between the calls.
+async function withAgentCopy(t, run) {
+  const directory = await mkdtemp(join(tmpdir(), 'save-review-reason-'));
+  const original = '/test-2/packages/Plan.lgp';
+  const draft = '/test-2/packages/Копии агента/Plan.lgp';
+  const file = join(directory, 'package-copy.json');
+  const audit = join(directory, 'execution-events.jsonl');
+  const reviews = [];
+  const files = {original: 'original-hash', copy: 'draft-hash', modified: false};
+  const record = change => writeFileSync(file, JSON.stringify({versions: {}, backups: {}, ...change,
+    copy: {original, path: draft, baseline: 'original-hash', ...change?.copy}}));
+  f.lost = false;
+  f.stateReads = 1;
+  f.copy = {opened: [], submitSave() {}};
+  t.after(async () => { delete f.copy; await rm(directory, {recursive:true, force:true}); });
+  const resources = await createBundledSkillFixture(t);
+  f.catalog = await createActionCatalogFixture(target);
+  record();
+  const storage = {
+    async read(path) {
+      files.onRead?.();
+      const hash = path === original ? files.original : files.copy;
+      return hash && {hash, data: 'b3JpZ2luYWw='};
+    },
+    workspace: async () => ({modified: files.modified}),
+  };
+  const session = {directory, metadata:{client:'test', sessionId:'own-session', clientRevision:'a'.repeat(64)}, async save(){},
+    artifactStore:{list:()=>[], async releaseUploads(){}}};
+  const bridge = await createBridge({resources:resources.resources, actionManifestUri:f.catalog.manifestUri,
+    actionManifestSha256:f.catalog.manifestSha256, mode:'executor-replay', resultProfile:'user-v1', apiKey:'test-only',
+    endpoint:'https://dock.invalid/mcp', stateDir:directory, loginomUrl:'http://loginom.invalid/app',
+    storageDirectories:{inputs:'/test-2/inputs', packages:'/test-2/packages', exports:'/test-2/exports'}}, session, {
+    browserTransport:new ExternalTransport(), packageCopy:{file, root:'/test-2/packages', storage},
+    presentCopyReview: value => reviews.push(value),
+  });
+  const client = new AgentClient({name:'save-review-reason', version:'1'});
+  const call = async (name, args, options) => {
+    const reply = await client.callTool({name, arguments:args}, undefined, options);
+    return {receipt: JSON.parse(reply.content[0].text), meta: reply._meta ?? {}, notices: comparisonNotices(reply)};
+  };
+  try {
+    const [a,b] = InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(b);
+    await client.connect(a);
+    await call('dock_prepare', {intent:'open_package', package_path:draft, operation_id:'prepare-copy'});
+    await run({files, record, reviews, original, draft, audit, call, close: () => bridge.close(),
+      save: (operation_id, options) => call('dock_action_run', {action_key:'package.save_checkpoint', operation_id,
+        parameters:{path:draft, conflict_policy:'replace'}}, options)});
+  } finally {
+    await client.close();
+    await bridge.close();
+  }
+}
+
+for (const [reason, arrange] of [
+  ['original_changed', ({files}) => { files.original = 'changed-hash'; }],
+  ['original_missing', ({files}) => { files.original = null; }],
+  ['copy_missing', ({files}) => { files.copy = null; }],
+  ['copy_unsaved', ({files}) => { files.modified = true; }],
+  ['unchanged', ({files}) => { files.copy = 'original-hash'; }],
+  // These two can only begin while Loginom is saving: before it, the Save itself is refused.
+  ['busy', ({record}) => { f.copy.submitSave = () => record({pending: {action: 'save-version', paths: []}}); }],
+  ['closed', ({record}) => { f.copy.submitSave = () => record({copy: {discarded: true}}); }],
+])
+test(`a confirmed Save says why its copy was not compared: ${reason}`, {timeout: 6000}, t => withAgentCopy(t, async copy => {
+  arrange(copy);
+  const {receipt, meta, notices: [notice, ...others]} = await copy.save('skipped-review');
+  assert.equal(receipt.status, 'SUCCEEDED');
+  assert.equal(meta.loginomCopyReviewSkipped, reason);
+  assert.equal(meta.loginomCopyReviewDeferred, undefined);
+  assert.deepEqual(others, []);
+  assert.equal(notice.status, 'skipped');
+  assert.equal(notice.reason, reason);
+  // Only another Save helps an unsaved copy. For the rest it would change nothing, so the person hears the reason.
+  if (reason === 'copy_unsaved') {
+    assert.equal(notice.next_step.tool, 'dock_action_run');
+    assert.deepEqual(notice.next_step.arguments,
+      {action_key: 'package.save_checkpoint', parameters: {path: copy.draft, conflict_policy: 'replace'}});
+    assert.match(notice.next_step.instruction, /NEW operation_id/);
+  } else {
+    assert.equal(notice.next_step, undefined);
+    assert.match(notice.instruction, /not compared with the original: \w.*Do not repeat Save/);
+    assert.doesNotMatch(notice.instruction, /undefined/);
+  }
+  assert.deepEqual(copy.reviews, []);
+  await copy.close();
+  const rows = await comparisonRecords(copy.audit);
+  assert.deepEqual(rows.map(({operation_id, status, reason}) => ({operation_id, status, reason})),
+    [{operation_id: 'skipped-review', status: 'skipped', reason}]);
+  assert.doesNotMatch(JSON.stringify(rows), /Plan|-hash/);
+}));
+
+test('a confirmed Save says why its copy was not compared: control, nothing is in the way', {timeout: 6000}, t => withAgentCopy(t,
+  async ({reviews, audit, close, save}) => {
+    const {meta, notices} = await save('compared');
+    assert.deepEqual([meta.loginomCopyReviewSkipped, meta.loginomCopyReviewDeferred, notices], [undefined, undefined, []]);
+    assert.equal(reviews.length, 1);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(row => row.status), ['delivered']);
+  }));
+
+test('inspecting a Save compares its copy once Loginom no longer calls it modified', {timeout: 6000}, t => withAgentCopy(t,
+  async ({files, reviews, audit, call, close, save}) => {
+    files.modified = true;
+    assert.equal((await save('unsaved-copy')).meta.loginomCopyReviewSkipped, 'copy_unsaved');
+    files.modified = false;
+    const {meta, notices} = await call('dock_operation_inspect', {operation_id: 'unsaved-copy'});
+    assert.equal(meta.loginomCopyReviewSkipped, undefined);
+    assert.deepEqual(notices, []);
+    assert.equal(reviews.length, 1);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(row => row.status), ['skipped', 'delivered']);
+  }));
+
+test('a Save of unchanged files after an undo leaves the card it already has and reports nothing missing', {timeout: 6000}, t => withAgentCopy(t,
+  async ({record, reviews, original, draft, audit, close, save}) => {
+    const review = replacementFingerprint({originalPath: original, copyPath: draft, originalHash: 'original-hash',
+      copyHash: 'draft-hash', reviewID: 'card'});
+    record({copy: {reviewID: 'card', review}, versions: {'/test-2/packages/Plan — v2.lgp': {review, undone: true}}});
+    const {meta, notices} = await save('same-files');
+    assert.deepEqual([meta.loginomCopyReviewSkipped, meta.loginomCopyReviewDeferred, notices, reviews], [undefined, undefined, [], []]);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(row => row.status), ['card_kept']);
+  }));
+
+test('a comparison stopped by the user is recorded as cancelled, not as late', {timeout: 6000}, t => withAgentCopy(t,
+  async ({files, reviews, audit, close, save}) => {
+    const stop = new AbortController();
+    files.onRead = () => stop.abort();
+    await assert.rejects(save('stopped-review', {signal: stop.signal}));
+    await close();
+    assert.deepEqual(reviews, []);
+    assert.deepEqual((await comparisonRecords(audit)).map(({status, reason}) => ({status, reason})), [{status: 'cancelled', reason: undefined}]);
+  }));
+
+test('a comparison that the audit journal cannot record still reaches the Save reply', {timeout: 6000}, t => withAgentCopy(t,
+  async ({files, reviews, audit, save}) => {
+    files.onRead = () => {
+      rmSync(audit, {recursive:true, force:true});
+      mkdirSync(audit);
+    };
+    const {receipt, meta, notices} = await save('unrecorded-review');
+    assert.equal(receipt.status, 'SUCCEEDED');
+    assert.equal(meta.loginomCopyReviewSkipped, undefined);
+    assert.deepEqual(notices, []);
+    assert.equal(reviews.length, 1);
+  }));
 
 for (const source of ['draft', 'saved version'])
 test(`the bridge replaces from a ${source} and restores the previous package`,{timeout:6000},async t=>{
@@ -1314,10 +1470,16 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
     const saved=await trackedSave(ownPath,'shared-copy-save');
     assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
     assert.equal(saved._meta.loginomFields.step.save.path,ownPath);
+    assert.equal(saved._meta.loginom.operationId,'shared-copy-save');
+    assert.equal(saved._meta.loginomCopyReviewSkipped,'unchanged');
     assert.equal(files.get(shared),'shared original');
     const quitCopySave=await saveAtQuit(ownPath);
     assert.equal(quitCopySave.status,'saved');
     assert.equal(quitCopySave.lastSave.path,ownPath);
+    // Three saves of the edited copy, then two of one still equal to its original. The first quit Save was no copy.
+    await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'shared-copy-save'}});
+    assert.deepEqual((await comparisonRecords(join(directory,'execution-events.jsonl'))).map(({status,reason})=>reason??status),
+      ['delivered','delivered','delivered','unchanged','unchanged']);
     files.set(ownPath,'shared edited');
     const changed=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:ownPath},signal);
     assert.equal(changed.path,shared);

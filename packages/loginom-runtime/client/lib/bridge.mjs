@@ -66,6 +66,16 @@ const diagnosticTool = {
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
 };
 
+// The bare codes mislead: the agent would read "closed" as a package closed in Loginom.
+const copyReviewSkips = {
+  original_changed:'the original is no longer the version the copy was made from',
+  original_missing:'the original file no longer exists',
+  copy_missing:'the file of the copy no longer exists',
+  unchanged:'both files are identical',
+  busy:'an earlier operation on the copy is not settled',
+  closed:'the copy was discarded or has replaced the original',
+};
+
 export function browserProcessEnvironment(browserRoot, { platform = process.platform, environment = process.env, profile } = {}) {
   const inherited = { ...getDefaultEnvironment(), PLAYWRIGHT_BROWSERS_PATH: browserRoot, ...browserDownloadEnvironment(profile, platform) };
   // Linux needs the display connection, Chromium backend selection and desktop
@@ -1855,7 +1865,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Knowledge/journal failure cannot erase a completed browser receipt.
               reply.content.push({ type: 'text', text: 'Recovery context unavailable; keep the operation receipt and inspect the actual state.' });
             }
-            const retryCopyReview = request.params.name === 'dock_operation_inspect' && admission?.copyReviewDeferred &&
+            const retryCopyReview = request.params.name === 'dock_operation_inspect' && admission?.copyReviewRetry &&
               admission.sequence > packageSaveFloor && admission.document_id === session.metadata.workspacePreparation?.state?.document_id;
             if (presentCopyReview && copies && userProfile && !copyAction && ownedConfirmation &&
                 (newlyConfirmed || retryCopyReview) && (admission.copyDraft || quitSave) &&
@@ -1865,28 +1875,42 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Reserve time to project and deliver the already confirmed receipt.
               const deadlineAt = Math.min(requestStartedAt + runtimeCallTimeout(request.params.name, request.params.arguments),
                 quitSave?.deadline ?? Infinity) - 5_000;
-              let deferred = Date.now() >= deadlineAt ? 'deadline' : undefined;
+              let comparison = {status:'deferred', reason:'deadline'};
               try {
-                if (!deferred && !extra.signal.aborted) {
+                if (Date.now() < deadlineAt && !extra.signal.aborted) {
                   reviewingSaveID = confirmedSave.operation_id;
                   const pending = copies.execute('review', {path:admission.path, deadlineAt}, extra.signal);
-                  const completed = await awaitDeliveryStep(pending, deadlineAt, Date.now);
-                  const review = completed ? await pending : null;
-                  if (!completed || Date.now() >= deadlineAt) deferred = 'deadline';
-                  if (review && !deferred && !extra.signal.aborted) {
-                    const comparison = comparisons?.compare(review);
-                    presentCopyReview({...review, ...(comparison && {comparison})});
+                  const review = await awaitDeliveryStep(pending, deadlineAt, Date.now) && await pending;
+                  if (review && Date.now() < deadlineAt && !extra.signal.aborted) {
+                    if (review.skipped) comparison = {status:'skipped', reason:review.skipped};
+                    else if (review.cardKept) comparison = {status:'card_kept'};
+                    else {
+                      const measured = comparisons?.compare(review);
+                      presentCopyReview({...review, ...(measured && {comparison:measured})});
+                      comparison = {status:'delivered'};
+                    }
                   }
                 }
-              } catch {
-                deferred = 'comparison_failed';
+              } catch (error) {
+                if (error?.code !== 'deadline') comparison = {status:'deferred', reason:'comparison_failed'};
               } finally { reviewingSaveID = undefined; }
-              admission.copyReviewDeferred = admission.copyDraft && deferred !== undefined && !extra.signal.aborted;
-              if (admission.copyReviewDeferred) {
-                reply._meta = {...reply._meta, loginomCopyReviewDeferred:true};
-                reply.content.push({type:'text', text:JSON.stringify({kind:'dock_saved_package_comparison', status:'deferred', reason:deferred,
-                  next_step:{tool:'dock_operation_inspect', arguments:{operation_id:confirmedSave.operation_id},
-                    instruction:'Save is confirmed. To retry the comparison of the saved copy, inspect this operation once on user request. Do not repeat Save.'}})});
+              if (extra.signal.aborted) comparison = {status:'cancelled'};
+              // Not awaited: a slow disk must not hold the reply past its deadline. A quit Save also saves packages that are no copy.
+              if (admission.copyDraft || comparison.reason !== 'closed')
+                void recordExecution({phase:'saved_package_comparison', operation_id:confirmedSave.operation_id, ...comparison}).catch(() => {});
+              const deferred = comparison.status === 'deferred', unsaved = comparison.reason === 'copy_unsaved';
+              admission.copyReviewRetry = admission.copyDraft && (deferred || unsaved);
+              if (admission.copyDraft && comparison.reason) {
+                reply._meta = {...reply._meta, ...(deferred ? {loginomCopyReviewDeferred:true} : {loginomCopyReviewSkipped:comparison.reason})};
+                const advice = deferred ? {next_step:{tool:'dock_operation_inspect', arguments:{operation_id:confirmedSave.operation_id},
+                  instruction:'Save is confirmed. To retry the comparison of the saved copy, inspect this operation once on user request. Do not repeat Save.'}}
+                  : unsaved ? {next_step:{tool:'dock_action_run',
+                    arguments:{action_key:'package.save_checkpoint', parameters:{path:admission.path, conflict_policy:'replace'}},
+                    instruction:'Loginom still reports unsaved changes in the copy, so it was not compared with the original. '
+                      +'Save it once more with a NEW operation_id. If this repeats, tell the user.'}}
+                  : {instruction:'Save is confirmed, but the copy was not compared with the original: '+copyReviewSkips[comparison.reason]
+                    +'. Do not repeat Save; tell the user this reason.'};
+                reply.content.push({type:'text', text:JSON.stringify({kind:'dock_saved_package_comparison', ...comparison, ...advice})});
               }
             }
             // Every own Save reply names its operation, so a busy snapshot can attach to it.
