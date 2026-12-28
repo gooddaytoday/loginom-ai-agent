@@ -1,0 +1,203 @@
+import {canvasCommandState, canvasOperation} from './canvas-nodes-browser.mjs';
+import {paletteRowRecord, readPaletteTree} from './nodes-palette.mjs';
+import {STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
+
+const commands = {
+  standard: ['mniAddNewNode', 'mniAddToFavorite', 'mniRemoveFromFavorite', 'mniRemoveFromFrequentlyUsed'],
+  derived: ['mniAddExecNode', 'mniAddLoop', 'mniAddDerivedNode', 'mniTuneDerivedVendor', 'mniDeleteDerivedVendor',
+    'mniReCreateNodeForVendor', 'mniGoToDerivedVendors', 'mniGoToDerivedVendor', 'mniGoToBaseNodeOfDerived'],
+  connections: ['mniGoToConnections', 'mniGoToConnection', 'mniAddConnectionReferenceNode',
+    'mniAddConnectionInheritedNode', 'mniSetupConnection'],
+};
+const placements = {execute: 'mniAddExecNode', loop: 'mniAddLoop', derived: 'mniAddDerivedNode'};
+const added = studioObjectSchema({
+  node_id: STUDIO_ID_SCHEMA, x: {type: 'number'}, y: {type: 'number'}, selected: {type: 'boolean'}, label: {type: ['string', 'null']},
+});
+
+export const nodesPaletteItemOp = canvasOperation({
+  name: 'palette_item',
+  actions: ['inspect_commands', 'add'],
+  writable: false,
+  description: 'Read an exact visible palette row’s menu. Add a standard component, Quick Access shortcut or derived instance by path and GUID.',
+  inputs: {
+    section: {enum: Object.keys(commands)},
+    mode: {enum: Object.keys(placements)},
+    path: {type: 'array', minItems: 1, maxItems: 32, items: {type: 'string', maxLength: 240}},
+    guid: {type: 'string', minLength: 1, maxLength: 128},
+  },
+  prepare({action, section, path, guid, mode}) {
+    if (!section || !path || (action === 'add' && (!guid || section === 'connections')) ||
+      Boolean(mode) !== (section === 'derived' && action === 'add'))
+      throw Error('Supply an exact palette row and GUID when inserting, and a mode for derived instances');
+  },
+  output: {
+    section: {enum: Object.keys(commands)},
+    path: {type: 'array', items: {type: 'string'}},
+    guid: {type: ['string', 'null']},
+    commands: {type: 'array', items: studioObjectSchema({
+      id: {type: 'string'}, state: {enum: ['available', 'disabled', 'unavailable']},
+    })},
+    added: {anyOf: [added, {type: 'null'}]},
+  },
+  runner: runPaletteItem,
+  extras: [paletteItem, readPaletteTree, paletteRowRecord, canvasCommandState, commands, placements, graphInventory],
+});
+
+async function runPaletteItem(page, task, runtime, poll, _evaluate, surface, receipt, item, readTree, rowRecord,
+  commandState, commands, placements, inventory) {
+  const {action, section, path, document_id, workflow_id} = task.parameters;
+  const read = (phase, baseline) => page.evaluate(
+    `(${item})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, phase, baseline, commands, placements})},` +
+    `${surface},${readTree},${rowRecord},${commandState},${inventory})`,
+  );
+  let effect = false;
+  try {
+    let source = await poll(page, task.deadline, () => read('row'), {label: 'the addressed palette row'});
+    if (!source.point) throw Error('Expose the exact palette row before using its menu');
+    effect = true;
+    if (!source.selected) {
+      await page.mouse.click(source.point.x, source.point.y);
+      source = await poll(page, task.deadline, async () => {
+        const next = await read('row');
+        return next?.selected && next.point ? next : null;
+      }, {label: 'the exact selected palette row'});
+    }
+    await page.mouse.click(source.point.x, source.point.y, {button: 'right'});
+    const menu = await poll(page, task.deadline, () => read('menu', source.graph), {label: 'the owned palette row menu'});
+    let added = null;
+    if (action === 'add' && menu.add) {
+      await page.mouse.click(menu.add.x, menu.add.y);
+      added = await poll(page, task.deadline, () => read('added', source.graph), {label: 'one new node from the selected component'});
+    } else {
+      await poll(page, task.deadline, () => read('close'), {label: 'closing the owned palette row menu'});
+      await poll(page, task.deadline, () => read('row'), {label: 'the palette after closing the menu'});
+      if (action === 'add') {
+        return receipt(task, {actionKey: task.key, status: 'NOT_APPLIED', code: 'CANVAS_NODES_PREFLIGHT',
+          message: 'Add node is disabled or absent for the selected component'});
+      }
+    }
+    return receipt(task, {actionKey: task.key, status: 'SUCCEEDED', effectPossible: effect,
+      output: {document_id, workflow_id, section, path, guid: source.guid, commands: menu.commands, added}});
+  } catch (error) {
+    return receipt(task, {
+      actionKey: task.key, status: effect ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible: effect,
+      cleanupComplete: !effect, code: effect ? 'CANVAS_NODES_UNCONFIRMED' : 'CANVAS_NODES_PREFLIGHT',
+      message: String(error.message).slice(0, 240),
+    });
+  }
+}
+
+async function paletteItem(rt, {task, phase, baseline, commands, placements}, surface, readTree, rowRecord, commandState, inventory) {
+  const state = surface(rt, task, {allowMenus: ['menu', 'close'].includes(phase)});
+  if (!state) return null;
+  const {action, section, path, guid, mode} = task.parameters;
+  if (action === 'add') rt.need(state.view === 'graph' && !state.readOnly, 'A writable scenario graph is required');
+  const treeName = {standard: 'pnlVendors', derived: 'pnlDerivedVendors', connections: 'pnlConnections'}[section];
+  const tree = state.control(treeName);
+  const panel = state.control('pnlVendorsAccordeon');
+  const container = state.control(treeName + 'Container');
+  if (!tree || !container || !panel?.contains(container) || !container.contains(tree) ||
+    rt.native(container)?.collapsed !== false) return null;
+  const nativeTree = rt.native(tree);
+  const view = nativeTree?.getView?.() ?? rt.native(state.control(treeName + ';tree'));
+  const normalize = value => String(value ?? '').replace(/^\{|\}$/g, '').toLowerCase();
+  const items = readTree(rt, tree, view, rowRecord);
+  if (!items) return null;
+  const match = rt.one(items.filter(({row}) => JSON.stringify(path) === JSON.stringify(row.path) &&
+    (!guid || normalize(row.guid) === normalize(guid))), 'palette row identity');
+  if (!match) return null;
+
+  if (phase === 'added') {
+    const {nodes, links} = inventory(rt, state.model);
+    const before = new Set(baseline.nodes.map(node => node.node_id));
+    const preserved = nodes.filter(node => before.has(node.node_id));
+    const added = nodes.filter(node => !before.has(node.node_id));
+    rt.need(JSON.stringify(preserved) === JSON.stringify(baseline.nodes) && JSON.stringify(links) === JSON.stringify(baseline.links) &&
+      added.length <= 1, 'Unexpected graph changes during palette insertion');
+    if (!added.length) return null;
+    const native = state.model.FDiagram.FNodes.FCollection.find(node => node.FGuid === added[0].node_id);
+    if (section === 'derived') {
+      const types = globalThis.mx?.node;
+      const is = type => typeof types?.[type] === 'function' && native instanceof types[type];
+      const loop = is('LoopNode');
+      const execute = is('ExecuteNode') && !loop;
+      rt.need(mode === 'execute' ? execute : mode === 'loop' ? loop :
+        (is('GenericInheritedNode') || is('InheritedNode')) && !loop && !execute,
+      'The placed instance has a different node type');
+    }
+    const data = await native.GetData?.();
+    if (section === 'standard' || mode === 'derived') {
+      const vendor = await data?.Vendor;
+      if (!vendor) return null;
+      const linked = mode === 'derived' ? await state.model.FModelUnit.GetReferringVendorItem?.(vendor) : null;
+      const insertedGuid = (await linked?.VendorGuid) ?? (await vendor.Guid) ?? (await vendor.VendorGuid);
+      rt.need(normalize(insertedGuid) === normalize(guid), 'The inserted node has a different component GUID');
+    }
+    const current = surface(rt, task);
+    rt.need(current?.model === state.model && !current.readOnly &&
+      JSON.stringify(inventory(rt, current.model)) === JSON.stringify({nodes, links}),
+    'The active scenario changed during palette insertion');
+    const label = native.FLabel?.FRawValue ?? (await data?.DisplayName);
+    return {...added[0], label: typeof label === 'string' ? label : null,
+      selected: current.graph.getSelectionCells?.().includes(native.FCell) === true};
+  }
+
+  const record = match.record;
+  const selection = nativeTree.getSelection?.() ?? nativeTree.getSelectionModel?.().getSelection?.();
+  const selected = selection?.length === 1 && selection[0] === record;
+  if (phase === 'row') {
+    if (action === 'add') rt.need(match.row.leaf, 'Choose a component leaf before inserting');
+    const text = rt.one(rt.all('[data-tid]', tree).filter(element => element.getAttribute('data-tid').endsWith(';TreeText') &&
+      rowRecord(view, element) === record), 'visible palette row');
+    const cell = text?.closest('td') ?? text;
+    return {
+      point: rt.hitPoint(text) ?? rt.hitPoint(cell), guid: match.row.guid, selected,
+      graph: action === 'add' ? inventory(rt, state.model) : null,
+    };
+  }
+
+  const menu = rt.one(state.overlays.menus, 'palette row menu');
+  if (!menu) return phase === 'close' ? true : null;
+  rt.need(selected, 'The menu no longer belongs to the selected palette row');
+  const prefix = section === 'standard' ? 'mnComponentsContextMenu' : 'mn';
+  const defined = commands[section].map(id => ({id, element: rt.inside(menu, prefix + ';' + id)}));
+  rt.need(defined.some(({element}) => element) && (section !== 'standard' ||
+    menu.getAttribute('data-tid') === prefix), 'A different Studio context menu is visible');
+  const cmp = rt.native(menu);
+  const owner = cmp?.ownerCmp?.el?.dom;
+  rt.need(!owner || tree.contains(owner) || owner.contains(tree), 'The context menu belongs to another Studio control');
+  if (phase === 'close') {
+    rt.need(typeof cmp?.hide === 'function', 'The palette row menu cannot be dismissed');
+    cmp.hide();
+    return true;
+  }
+  if (action === 'add') rt.need(JSON.stringify(inventory(rt, state.model)) === JSON.stringify(baseline),
+    'The scenario graph changed before inserting');
+  const available = defined.map(({id, element}) => ({
+    id, state: rt.native(element) ? commandState(element, rt.native(element)) : 'unavailable',
+  }));
+  const command = mode ? placements[mode] : 'mniAddNewNode';
+  const addControl = available.some(({id, state}) => id === command && state === 'available')
+    ? defined.find(({id}) => id === command)?.element : null;
+  return {commands: available, add: action === 'add' ? rt.hitPoint(addControl) : null};
+}
+
+export function graphInventory(rt, model) {
+  const nativeNodes = model.FDiagram.FNodes?.FCollection;
+  const nativeLinks = model.FDiagram.FLinks?.FCollection;
+  rt.need(Array.isArray(nativeNodes) && nativeNodes.length <= 201 && Array.isArray(nativeLinks) && nativeLinks.length <= 512,
+    'The active graph inventory is unavailable');
+  const nodes = nativeNodes.map(node => ({
+    node_id: node.FGuid, x: node.FCell?.geometry?.x, y: node.FCell?.geometry?.y,
+  })).sort((a, b) => String(a.node_id).localeCompare(String(b.node_id)));
+  const inheritance = globalThis.mx?.link?.InheritanceLink;
+  const links = nativeLinks.filter(link => !(typeof inheritance === 'function' && link instanceof inheritance)).map(link => [
+    link.FGuid, link.FSourcePort?.parent?.FGuid, link.FSourcePort?.FGuid,
+    link.FTargetPort?.parent?.FGuid, link.FTargetPort?.FGuid,
+  ]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  rt.need(nodes.every(node => typeof node.node_id === 'string' && node.node_id && Number.isFinite(node.x) && Number.isFinite(node.y)) &&
+    new Set(nodes.map(node => node.node_id)).size === nodes.length &&
+    links.every(link => link.every(id => typeof id === 'string' && id)) &&
+    new Set(links.map(link => link[0])).size === links.length, 'The active graph has ambiguous node or link identities');
+  return {nodes, links};
+}

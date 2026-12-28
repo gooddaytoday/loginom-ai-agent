@@ -9,6 +9,9 @@ import {scenarioRenameOp} from './scenario-rename.mjs';
 import {canvasNodesViewOp} from './canvas-nodes-view.mjs';
 import {canvasNodesLayoutOp} from './canvas-nodes-layout.mjs';
 import {canvasNodesViewportOp} from './canvas-nodes-viewport.mjs';
+import {nodesPaletteItemOp} from './nodes-palette-item.mjs';
+import {nodesPaletteNavigationOp} from './nodes-palette-navigation.mjs';
+import {nodesPaletteOp} from './nodes-palette.mjs';
 import {canvasNodesPaletteOp} from './canvas-nodes-palette.mjs';
 import {canvasNodesLabelOp} from './canvas-nodes-label.mjs';
 import {canvasNodesSetupOp} from './canvas-nodes-setup.mjs';
@@ -16,6 +19,7 @@ import {canvasNodesLabelEditOp} from './canvas-nodes-label-edit.mjs';
 import {canvasNodesCommandsOp} from './canvas-nodes-commands.mjs';
 import {canvasNodesClipboardOp} from './canvas-nodes-clipboard.mjs';
 import {canvasNodesPortLabelOp} from './canvas-nodes-port-label.mjs';
+import {canvasNodesQuickAccessOrderOp} from './canvas-nodes-quick-access-order.mjs';
 import {canvasNodesQuickAccessOp} from './canvas-nodes-quick-access.mjs';
 import {canvasNodesLinkLabelOp} from './canvas-nodes-link-label.mjs';
 import {canvasNodesDeleteOp} from './canvas-nodes-delete.mjs';
@@ -109,14 +113,14 @@ export const STUDIO_OPS = Object.freeze([
   canvasNodesViewOp,
   canvasNodesLayoutOp,
   canvasNodesViewportOp,
-  canvasNodesPaletteOp,
+  canvasNodesPaletteOp, nodesPaletteOp, nodesPaletteItemOp, nodesPaletteNavigationOp,
   canvasNodesLabelOp,
   canvasNodesSetupOp,
   canvasNodesLabelEditOp,
   canvasNodesInspectorOp,
   canvasNodesDeleteOp,
   canvasNodesLinkLabelOp,
-  canvasNodesQuickAccessOp,
+  canvasNodesQuickAccessOp, canvasNodesQuickAccessOrderOp,
   canvasNodesPortLabelOp,
   canvasNodesClipboardOp,
   canvasNodesCommandsOp,

@@ -76,6 +76,7 @@ Suggest the next step in the reply. Simple delivery requires no profile, scan, o
 | Collaboration | [Read, copy, inspect or open Studio Share links](references/studio/collaboration.md) |
 | Submodels | [Navigate, collapse, expand, and configure ports](references/studio/submodels.md) |
 | Submodels | [Local node access and Execute/Reference Node configuration](references/studio/submodel-access.md) |
+| Component palette | [Browse its three trees, add components, and manage Quick Access](references/studio/nodes-palette.md) |
 | Scenario canvas | [Connect, unlink, clone, copy/paste, or rename existing nodes](references/studio/scenario-canvas.md) |
 | Scenario notes and comments | [Edit canvas notes, node callouts and Markdown mode](references/studio/notes-comments.md) |
 | Scenario links | [Retarget a link](references/studio/scenario-links.md) |

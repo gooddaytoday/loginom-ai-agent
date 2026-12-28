@@ -52,7 +52,7 @@ function fixture({
   wrapDroppedNode=false,droppedNodeClass,dropLinkChange,wrongVendor=false,inheritanceLinks=false,exportInheritanceLink=true,
   viewport=[1060,740],canvasBounds=[260,30,800,700],canvasScroll=[13,27],nodeBounds={},
   socketCanvas,vendorModified=socketCanvas===undefined,ignoreWizardClose=false,socketGraphChange,savedPackage=false,
-  modelFormQueueAtCommand,externalVendor=false,duplicateVendor=false,duplicateBox='msgbox',staleTargetWarning=false,strictPalette=false,
+  modelFormQueueAtCommand,externalVendor=false,vendorTargets=3,duplicateVendor=false,duplicateBox='msgbox',staleTargetWarning=false,strictPalette=false,
 }={}) {
   const gestures=[], dom=new Map(), components=new Map(), keyState=new Set();
   const modelFormQueue={IsEmpty:true,FLast:null};
@@ -87,7 +87,7 @@ function fixture({
   const component=flow=>({Engine:{Model:{WorkFlow:flow}}});
   const sort=node('sort','sort','Sorting'), filter=node('filter','filter','Filter v2'), grouping=node('group','group','Group');
   const baseComponent=component(workflow([sort,filter,grouping],[edge(sort,filter),edge(filter,grouping)]));
-  const derivedVendor={Targets:3,BaseComponent:baseComponent,...(externalVendor?{Guid:'{VENDOR}'}:{})};
+  const derivedVendor={Targets:vendorTargets,BaseComponent:baseComponent,...(externalVendor?{Guid:'{VENDOR}'}:{})};
   const previousVendor={VendorGuid:'previous',Vendor:{Targets:1}};
   let referring=duplicateVendor?previousVendor:null, stagedVendor;
   const vendorItem={VendorGuid:'vendor',Vendor:derivedVendor};
@@ -476,7 +476,8 @@ function fixture({
       dropPoint={x,y};
       if (dropped) return;
       dropped=true;
-      const mode=keyState.has('Control')?'derived':keyState.has('Shift')?'loop':'execute';
+      const mode=derivedVendor.Targets===2 || keyState.has('Control')?'derived':keyState.has('Shift')?'loop':'execute';
+      if (derivedVendor.Targets===2) gestures.push(keyState.has('Shift')?'Shift':keyState.has('Control')?'Control':'plain');
       gestures.push('drag:'+mode);
       const Type=classes[droppedNodeClass]??{derived:GenericInheritedNode,execute:ExecuteNode,loop:LoopNode}[mode];
       const Instance=wrapDroppedNode?class extends Type {}:Type;
@@ -976,6 +977,15 @@ test('configure waits for the selected vendor GUID to arrive',async()=>{
   assert.equal(result.output.vendor.display_name,'Updated');
 });
 
+test('PAL-114 configures an empty label and confirms the same definition by GUID',async()=>{
+  const f=definitionFixture();
+  const result=await f.run({kind:'configure',vendor_id:'vendor',display_name:''});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.vendor.display_name,'');
+  assert.equal(result.output.vendor.vendor_id,'vendor');
+  assert.equal(f.item.DisplayName,'');
+});
+
 test('configure selects visibility through the radio input and verifies the definition',async()=>{
   const f=definitionFixture();
   const result=await f.run({kind:'configure',vendor_id:'vendor',visibility:'protected'});
@@ -1125,6 +1135,16 @@ for (const mode of ['execute','loop','derived']) {
     assert.deepEqual(f.view,before);
   });
 }
+
+test('PAL-121/PAL-178 places a derived-only component with the requested plain or Shift gesture',async t=>{
+  for (const gesture of ['plain','shift']) await t.test(gesture,async()=>{
+    const f=fixture({vendorTargets:2,strictPalette:true});
+    const result=await f.runtime.runStudioOp(op,request({kind:'instantiate',mode:'derived',vendor_id:'vendor',gesture}));
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+    assert.deepEqual(f.gestures,[gesture==='shift'?'Shift':'plain','drag:derived']);
+    assert.equal(result.output.package_saved,false);
+  });
+});
 
 for (const mode of ['execute','derived']) {
   test('instantiate settles '+mode+' when Studio retains the dropped node reference',async()=>{
