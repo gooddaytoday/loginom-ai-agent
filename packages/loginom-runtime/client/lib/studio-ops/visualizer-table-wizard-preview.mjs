@@ -25,12 +25,13 @@ const args = [previewSurface, makeStudioReceipt];
 export const visualizerTableWizardPreviewOp = {
   tool: {
     name: 'dock_visualizer_table_wizard_preview',
-    description: 'Read displayed values from a Studio 7.4.2 node wizard table preview, or adjust its temporary columns. '
-      + 'Use action read or columns. Supply node_id from the graph; in an open wizard it is optional. '
-      + 'Active graph nodes require explicit allow_deactivate. Use exact column labels or string indices in '
-      + 'columns:{hide,show,pin,unpin}. reopen_preview reads the reset layout. '
-      + 'close_preview defaults true. return_to_scenario defaults true from the graph and false in an open wizard. '
-      + 'Returns at most 100 preview rows (max_rows defaults 20) and at most max_columns (defaults 10).',
+    description: 'Read displayed values in a Studio 7.4.2 wizard preview or adjust temporary columns. '
+      + 'From the graph, supply node_id and, for active nodes, allow_deactivate=true. '
+      + 'For columns:{hide,show,pin,unpin}, a zero-based string index takes precedence over an exact label. '
+      + "For numeric labels, use the column's own index from the returned columns. "
+      + 'reopen_preview reads the reset layout. close_preview defaults true. '
+      + 'return_to_scenario defaults true from the graph, false in an open wizard. '
+      + 'max_rows defaults to 20 (cap 100), max_columns to 10 (cap 20).',
     inputSchema: shape({
       operation_id: id, ...identity, action: {enum: ['read', 'columns']},
       allow_deactivate: {...bool, default: false}, max_rows: {...count, maximum: 100, default: 20},

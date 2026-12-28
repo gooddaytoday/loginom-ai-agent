@@ -606,7 +606,8 @@ export async function runWizardPreview(page, task, runtime, poll, evaluate, surf
       const value = command === 'pin' || command === 'show';
       const seen = new Set();
       for (const name of changes?.[command] ?? []) {
-        const matches = intended.filter(col => col.label === name || col.index === name);
+        const byIndex = intended.filter(col => col.index === name);
+        const matches = byIndex.length ? byIndex : intended.filter(col => col.label === name);
         if (!matches.length) throw Error('WIZARD_PREVIEW_COLUMN_UNAVAILABLE');
         if (matches.length > 1) throw Error('WIZARD_PREVIEW_COLUMN_AMBIGUOUS');
         const col = matches[0];
