@@ -1,13 +1,15 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
-import { type Accessor, batch, createMemo } from "solid-js"
+import { base64Encode } from "@opencode-ai/core/util/encode"
+import { type Accessor, batch, createEffect, createMemo } from "solid-js"
 import { createStore, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
-import { Persist, persisted } from "@/utils/persist"
+import { Persist, persisted, removePersisted } from "@/utils/persist"
 import { pathKey } from "@/utils/path-key"
 import { invalidateServerHealthCache } from "@/utils/server-health"
 import { ServerScope } from "@/utils/server-scope"
+import { type Platform, usePlatform } from "./platform"
 
 type StoredProject = { worktree: string; expanded: boolean }
-type StoredServer = string | ServerConnection.HttpBase | ServerConnection.Http
+type StoredServer = string | (ServerConnection.HttpBase & { requiresAuth?: boolean }) | ServerConnection.Http
 type ServerProjectState = {
   projects: Record<string, StoredProject[]>
   lastProject: Record<string, string>
@@ -155,31 +157,58 @@ export function stripServerPassword(conn: ServerConnection.Http): ServerConnecti
   const next: ServerConnection.Http = { type: "http", http }
   if (conn.displayName) next.displayName = conn.displayName
   if (conn.label) next.label = conn.label
+  if (Boolean(conn.http.password) || conn.authToken === true || conn.requiresAuth === true) next.requiresAuth = true
   return next
 }
 
-export function stripPersistedServerPasswords(value: unknown) {
+export function stripPersistedServerPasswords(value: unknown, onMigrated?: (urls: string[]) => void) {
   if (!isRecord(value) || !Array.isArray(value.list)) return value
   let changed = false
+  const migratedUrls: string[] = []
   const list = value.list.map((entry) => {
     if (!isRecord(entry)) return entry
     if (isRecord(entry.http)) {
       if (!("password" in entry.http) && !("authToken" in entry)) return entry
       changed = true
+      const hadAuth = Boolean(entry.http.password) || entry.authToken === true || entry.requiresAuth === true
       const http = { ...entry.http }
       delete http.password
       const next: Record<string, unknown> = { ...entry, http }
       delete next.authToken
+      if (hadAuth) {
+        next.requiresAuth = true
+        if (typeof entry.http.url === "string") migratedUrls.push(entry.http.url)
+      }
       return next
     }
     if (!("password" in entry)) return entry
     changed = true
+    const hadAuth = Boolean(entry.password) || entry.requiresAuth === true
     const next = { ...entry }
     delete next.password
+    if (hadAuth) {
+      next.requiresAuth = true
+      if (typeof entry.url === "string") migratedUrls.push(entry.url)
+    }
     return next
   })
   if (!changed) return value
+  if (migratedUrls.length > 0) onMigrated?.(migratedUrls)
   return { ...value, list }
+}
+
+export function purgeMigratedServerCaches(input: {
+  scope: ServerScope
+  directories: Iterable<string>
+  platform?: Platform
+}) {
+  const seen = new Set<string>()
+  for (const directory of input.directories) {
+    if (!directory || seen.has(directory)) continue
+    seen.add(directory)
+    void removePersisted(Persist.serverWorkspace(input.scope, directory, "vcs", ["vcs.v1"]), input.platform)
+    void removePersisted(Persist.serverWorkspace(input.scope, base64Encode(directory), "terminal"), input.platform)
+  }
 }
 
 export type SessionCredentials = {
@@ -205,7 +234,15 @@ export function resolveServerList(input: {
           }
         : "http" in value
           ? value
-          : { type: "http", http: value }
+          : {
+              type: "http",
+              ...(value.requiresAuth === true ? { requiresAuth: true } : {}),
+              http: {
+                url: value.url,
+                ...(value.username !== undefined ? { username: value.username } : {}),
+                ...(value.password !== undefined ? { password: value.password } : {}),
+              },
+            }
     const conn = stripServerPassword(raw)
     const key = ServerConnection.key(conn)
 
@@ -216,10 +253,15 @@ export function resolveServerList(input: {
     }
     const authToken =
       existing.type === "http" && existing.authToken !== undefined ? { authToken: existing.authToken } : {}
+    const requiresAuth =
+      (existing.type === "http" && existing.requiresAuth === true) || conn.requiresAuth === true
+        ? { requiresAuth: true }
+        : {}
     deduped.set(key, {
       ...existing,
       ...conn,
       ...authToken,
+      ...requiresAuth,
       http: existing.http.password ? { ...conn.http, ...existing.http } : { ...existing.http, ...conn.http },
     })
   }
@@ -234,6 +276,8 @@ export function resolveServerList(input: {
       if (conn.type === "http") {
         const next: ServerConnection.Http = { ...conn, http }
         delete next.authToken
+        if (override.username || override.password) next.requiresAuth = true
+        if (!override.username && !override.password) delete next.requiresAuth
         deduped.set(key, next)
         continue
       }
@@ -258,6 +302,7 @@ export namespace ServerConnection {
     type: "http"
     http: HttpBase
     authToken?: boolean
+    requiresAuth?: boolean
   } & Base
 
   export type Sidecar = {
@@ -326,11 +371,18 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     canonicalLocalServer?: ServerConnection.Key
     servers?: Array<ServerConnection.Any>
   }) => {
+    const platform = usePlatform()
+    const migratedUrls = new Set<string>()
     const [store, setStore, _, ready] = persisted(
       {
         ...Persist.global("server", ["server.v3"]),
         migrate: (value) =>
-          stripPersistedServerPasswords(migrateCanonicalLocalServerState(value, props.canonicalLocalServer)),
+          stripPersistedServerPasswords(
+            migrateCanonicalLocalServerState(value, props.canonicalLocalServer),
+            (urls) => {
+              for (const entry of urls) migratedUrls.add(entry)
+            },
+          ),
       },
       createStore({
         list: [] as StoredServer[],
@@ -397,6 +449,20 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     )
 
     const scope = (key = state.active) => ServerScope.fromServerKey(key, props.canonicalLocalServer)
+    createEffect(() => {
+      if (!ready() || migratedUrls.size === 0) return
+      const urls = Array.from(migratedUrls)
+      migratedUrls.clear()
+      for (const migratedUrl of urls) {
+        const serverScope = scope(ServerConnection.Key.make(migratedUrl))
+        const directories: string[] = []
+        for (const project of store.projects[serverScope] ?? []) directories.push(project.worktree)
+        const last = store.lastProject[serverScope]
+        if (last) directories.push(last)
+        for (const closed of store.recentlyClosed[serverScope] ?? []) directories.push(closed)
+        purgeMigratedServerCaches({ scope: serverScope, directories, platform })
+      }
+    })
     const projects = createServerProjects({ scope, store, setStore })
     const projectStores = new Map<ServerConnection.Key, ReturnType<typeof createServerProjects>>()
     const projectsForServer = (key: ServerConnection.Key) => {

@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import { createRoot, createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
+import type { SyncStorage } from "@solid-primitives/storage"
+import { base64Encode } from "@opencode-ai/core/util/encode"
+import type { Platform } from "./platform"
+import { Persist } from "@/utils/persist"
 import {
   createServerProjects,
   isLocalHost,
   migrateCanonicalLocalServerState,
   nextServerAfterRemoval,
+  purgeMigratedServerCaches,
   resolveServerList,
   ServerConnection,
   stripPersistedServerPasswords,
@@ -71,10 +76,12 @@ describe("resolveServerList", () => {
     })
     expect("password" in list[0]!.http).toBe(false)
     expect(list[0]?.type === "http" ? list[0].authToken : true).toBeUndefined()
+    expect(list[0]?.type === "http" ? list[0].requiresAuth : false).toBe(true)
 
     expect(list[1]).toEqual({
       type: "http",
       displayName: "Remote B",
+      requiresAuth: true,
       http: {
         url: "https://server-b.example.test",
         username: "admin",
@@ -114,6 +121,7 @@ describe("resolveServerList", () => {
       type: "http",
       displayName: "Primary",
       authToken: true,
+      requiresAuth: true,
       http: {
         url: "https://server.example.test",
         username: "startup-user",
@@ -236,6 +244,7 @@ describe("stripServerPassword and stripPersistedServerPasswords", () => {
       type: "http",
       displayName: "Team Server",
       label: "remote",
+      requiresAuth: true,
       http: {
         url: "https://server.example.test",
         username: "admin",
@@ -243,6 +252,134 @@ describe("stripServerPassword and stripPersistedServerPasswords", () => {
     })
     expect("password" in stripped.http).toBe(false)
     expect("authToken" in stripped).toBe(false)
+  })
+
+  test("preserves requiresAuth for password-only legacy servers without username and reports migrated URLs", () => {
+    const migratedUrls: string[] = []
+    const dirty = {
+      list: [
+        "https://open.test",
+        { url: "https://pw-only-flat.test", password: "synthetic-password-only" },
+        { url: "https://pw-only-empty-user.test", username: "", password: "synthetic-password-only-2" },
+        {
+          type: "http",
+          displayName: "Wrapped PW Only",
+          http: { url: "https://pw-only-wrapped.test", password: "synthetic-password-wrapped" },
+        },
+      ],
+      projects: {},
+      lastProject: {},
+      recentlyClosed: {},
+    }
+
+    const migrated = stripPersistedServerPasswords(dirty, (urls) => migratedUrls.push(...urls))
+
+    expect(migrated).toEqual({
+      list: [
+        "https://open.test",
+        { url: "https://pw-only-flat.test", requiresAuth: true },
+        { url: "https://pw-only-empty-user.test", username: "", requiresAuth: true },
+        {
+          type: "http",
+          displayName: "Wrapped PW Only",
+          requiresAuth: true,
+          http: { url: "https://pw-only-wrapped.test" },
+        },
+      ],
+      projects: {},
+      lastProject: {},
+      recentlyClosed: {},
+    })
+    expect(migratedUrls).toEqual([
+      "https://pw-only-flat.test",
+      "https://pw-only-empty-user.test",
+      "https://pw-only-wrapped.test",
+    ])
+
+    const resolved = resolveServerList({
+      stored: (migrated as { list: Parameters<typeof resolveServerList>[0]["stored"] }).list,
+    })
+    expect(resolved.find((item) => ServerConnection.key(item) === "https://open.test")).toEqual({
+      type: "http",
+      http: { url: "https://open.test" },
+    })
+    expect(resolved.find((item) => ServerConnection.key(item) === "https://pw-only-flat.test")).toEqual({
+      type: "http",
+      requiresAuth: true,
+      http: { url: "https://pw-only-flat.test" },
+    })
+    expect(resolved.find((item) => ServerConnection.key(item) === "https://pw-only-wrapped.test")).toEqual({
+      type: "http",
+      displayName: "Wrapped PW Only",
+      requiresAuth: true,
+      http: { url: "https://pw-only-wrapped.test" },
+    })
+
+    const cleared = resolveServerList({
+      stored: [{ url: "https://pw-only-flat.test", requiresAuth: true }],
+      sessionCredentials: {
+        "https://pw-only-flat.test": { username: undefined, password: undefined },
+      },
+    })
+    expect(cleared[0]?.type === "http" ? cleared[0].requiresAuth : true).toBeUndefined()
+  })
+
+  test("purgeMigratedServerCaches deletes persisted vcs and terminal caches only for the migrated server", async () => {
+    const stores = new Map<string, Map<string, string>>()
+    const getMap = (name = "default") => {
+      const existing = stores.get(name)
+      if (existing) return existing
+      const created = new Map<string, string>()
+      stores.set(name, created)
+      return created
+    }
+    const storageFor = (name?: string): SyncStorage => {
+      const map = getMap(name)
+      return {
+        getItem: (key) => map.get(key) ?? null,
+        setItem: (key, value) => void map.set(key, value),
+        removeItem: (key) => void map.delete(key),
+        clear: () => map.clear(),
+        key: (index: number) => Array.from(map.keys())[index] ?? null,
+        get length() {
+          return map.size
+        },
+      }
+    }
+    const platform: Platform = {
+      platform: "desktop",
+      openDirectoryPickerDialog: async () => null,
+      openExternal: () => undefined,
+      restart: async () => undefined,
+      notify: async () => undefined,
+      storage: storageFor,
+    }
+
+    const migratedScope = ServerScope.fromServerKey(ServerConnection.Key.make("https://pw-only-flat.test"))
+    const otherScope = ServerScope.fromServerKey(ServerConnection.Key.make("https://other.test"))
+    const migratedVcs = Persist.serverWorkspace(migratedScope, "/repo", "vcs", ["vcs.v1"])
+    const migratedTerminal = Persist.serverWorkspace(migratedScope, base64Encode("/repo"), "terminal")
+    const otherVcs = Persist.serverWorkspace(otherScope, "/repo", "vcs", ["vcs.v1"])
+    const otherTerminal = Persist.serverWorkspace(otherScope, base64Encode("/repo"), "terminal")
+
+    getMap(migratedVcs.storage).set(migratedVcs.key, JSON.stringify({ value: { branch: "secret-branch" } }))
+    getMap(migratedTerminal.storage).set(
+      migratedTerminal.key,
+      JSON.stringify({ active: "pty_1", all: [{ id: "pty_1", buffer: "secret-buf" }] }),
+    )
+    getMap(otherVcs.storage).set(otherVcs.key, JSON.stringify({ value: { branch: "other-branch" } }))
+    getMap(otherTerminal.storage).set(
+      otherTerminal.key,
+      JSON.stringify({ active: "pty_2", all: [{ id: "pty_2", buffer: "other-buf" }] }),
+    )
+
+    purgeMigratedServerCaches({ scope: migratedScope, directories: ["/repo"], platform })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(getMap(migratedVcs.storage).has(migratedVcs.key)).toBe(false)
+    expect(getMap(migratedTerminal.storage).has(migratedTerminal.key)).toBe(false)
+    expect(getMap(otherVcs.storage).has(otherVcs.key)).toBe(true)
+    expect(getMap(otherTerminal.storage).has(otherTerminal.key)).toBe(true)
   })
 
   test("strips plaintext passwords from legacy persisted server lists and leaves clean state untouched", () => {
@@ -273,10 +410,11 @@ describe("stripServerPassword and stripPersistedServerPasswords", () => {
     expect(stripPersistedServerPasswords(dirty)).toEqual({
       list: [
         "https://a.test",
-        { url: "https://b.test", username: "admin" },
+        { url: "https://b.test", username: "admin", requiresAuth: true },
         {
           type: "http",
           displayName: "Server C",
+          requiresAuth: true,
           http: { url: "https://c.test", username: "ops" },
         },
       ],

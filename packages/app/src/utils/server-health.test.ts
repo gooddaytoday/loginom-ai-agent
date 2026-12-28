@@ -5,9 +5,11 @@ import {
   createServerHealthChecker,
   healthCacheKey,
   invalidateServerHealthCache,
+  serverAuthIsolationKey,
   serverCredentialFingerprint,
   serverCredentialKey,
   serverIdentityKey,
+  serverRequiresAuth,
 } from "./server-health"
 
 const server: ServerConnection.HttpBase = {
@@ -243,6 +245,33 @@ describe("healthCacheKey and serverCredentialKey", () => {
     expect(keyA).not.toBe(keyB)
     expect(keyA).not.toBe(keyOtherUrl)
     expect(keyA).not.toContain("synthetic-password-A")
+  })
+
+  test("serverRequiresAuth and serverAuthIsolationKey cover migrated password-only servers", () => {
+    const migrated: ServerConnection.Http = {
+      type: "http",
+      requiresAuth: true,
+      http: { url: "https://migrated.test" },
+    }
+    const unauth: ServerConnection.Http = {
+      type: "http",
+      http: { url: "https://migrated.test" },
+    }
+    const authed: ServerConnection.Http = {
+      type: "http",
+      http: { url: "https://migrated.test", username: "admin", password: "synthetic-password-A" },
+    }
+
+    expect(serverRequiresAuth(migrated)).toBe(true)
+    expect(serverRequiresAuth(unauth)).toBe(false)
+    expect(serverRequiresAuth(authed)).toBe(true)
+
+    expect(serverAuthIsolationKey(migrated)).toBe("requires-auth")
+    expect(serverAuthIsolationKey(unauth)).toBe("")
+    expect(serverAuthIsolationKey(authed)).not.toBe("")
+    expect(serverAuthIsolationKey(authed)).not.toBe("requires-auth")
+
+    expect(serverIdentityKey(migrated)).not.toBe(serverIdentityKey(unauth))
   })
 })
 

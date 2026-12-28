@@ -3,7 +3,7 @@ import { createEffect, createMemo, createRoot, getOwner, onCleanup, type Owner }
 import { createStore } from "solid-js/store"
 import { createServerProjects, RECENTLY_CLOSED_DISPLAY_LIMIT, ServerConnection, useServer } from "./server"
 import { pathKey } from "@/utils/path-key"
-import { serverCredentialFingerprint, serverCredentialKey, useServerHealth } from "@/utils/server-health"
+import { serverAuthIsolationKey, serverIdentityKey, useServerHealth } from "@/utils/server-health"
 import { createServerSdkContext } from "./server-sdk"
 import { createServerSyncContext } from "./server-sync"
 import { clearTerminalAuthState } from "./terminal"
@@ -33,7 +33,7 @@ export function createServerContextRegistry<T>(input: {
 
   const ensure = (conn: ServerConnection.Any) => {
     const key = ServerConnection.key(conn)
-    const auth = serverCredentialKey(conn.http)
+    const auth = serverIdentityKey(conn)
     const existing = entries.get(key)
     if (existing && existing.auth === auth) return existing.value
     if (existing) disposeEntry(key)
@@ -153,7 +153,7 @@ function createServerCtx(
   scope: ServerScope,
   projects: ReturnType<typeof createServerProjects>,
 ) {
-  const authFingerprint = serverCredentialFingerprint(conn.http)
+  const authFingerprint = serverAuthIsolationKey(conn)
   if (authFingerprint) {
     onCleanup(() => clearTerminalAuthState(scope, authFingerprint))
   }

@@ -1,3 +1,4 @@
+import { isCancelledError } from "@tanstack/solid-query"
 import { createEffect, createMemo, createResource, createRoot, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
@@ -70,6 +71,45 @@ function SessionTabSlot(props: {
   )
 }
 
+export function resolveTabFallbackTitle(input: {
+  missingSession: boolean
+  persistedTitle?: string
+  unknownTitle: string
+}) {
+  if (input.missingSession) return input.unknownTitle
+  return input.persistedTitle
+}
+
+export function createSessionTabRename(input: {
+  session: () => Session | undefined
+  serverCtx: () => Pick<ServerCtx, "sdk" | "sync"> | undefined
+  requestFailedTitle: () => string
+}) {
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
+
+  return async (title: string) => {
+    const value = input.session()
+    const ctx = input.serverCtx()
+    if (!value || !ctx) return
+
+    ctx.sync.session.remember({ ...value, title })
+    try {
+      await ctx.sdk.api.session.rename({ sessionID: value.id, title })
+    } catch (err) {
+      if (disposed || input.serverCtx() !== ctx || isCancelledError(err)) return
+      const current = input.session()
+      if (current && current.id === value.id) ctx.sync.session.remember({ ...current, title: value.title })
+      showToast({
+        title: input.requestFailedTitle(),
+        description: err instanceof Error ? err.message : undefined,
+      })
+    }
+  }
+}
+
 export function createSessionTabLoader(input: {
   serverCtx: () => Pick<ServerCtx, "sync"> | undefined
   sessionId: () => string
@@ -117,24 +157,11 @@ function SessionTabEntry(props: {
   const visible = createMemo(() => !!session() || missingSession() || !!persisted()?.title)
   let prefetchedCtx: ServerCtx | undefined
 
-  const rename = async (title: string) => {
-    const value = session()
-    const ctx = props.serverCtx()
-    if (!value || !ctx) return
-
-    ctx.sync.session.remember({ ...value, title })
-    try {
-      await ctx.sdk.api.session.rename({ sessionID: value.id, title })
-    } catch (err) {
-      const current = session()
-      const currentCtx = props.serverCtx()
-      if (current && currentCtx) currentCtx.sync.session.remember({ ...current, title: value.title })
-      showToast({
-        title: language.t("common.requestFailed"),
-        description: err instanceof Error ? err.message : undefined,
-      })
-    }
-  }
+  const rename = createSessionTabRename({
+    session,
+    serverCtx: props.serverCtx,
+    requestFailedTitle: () => language.t("common.requestFailed"),
+  })
 
   createEffect(() => props.onVisibleChange(visible()))
 
@@ -177,7 +204,11 @@ function SessionTabEntry(props: {
         active={props.active}
         forceTruncate={props.forceTruncate}
         session={session}
-        fallbackTitle={persisted()?.title ?? (missingSession() ? language.t("session.tab.unknown") : undefined)}
+        fallbackTitle={resolveTabFallbackTitle({
+          missingSession: missingSession(),
+          persistedTitle: persisted()?.title,
+          unknownTitle: language.t("session.tab.unknown"),
+        })}
         onRename={rename}
         onNavigate={props.onNavigate}
         onClose={props.onClose}

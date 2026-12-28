@@ -64,8 +64,19 @@ export function serverCredentialFingerprint(server: Pick<ServerConnection.HttpBa
   return credentialFingerprint(`${server.username ?? ""}\0${server.password ?? ""}`)
 }
 
+export function serverRequiresAuth(conn: ServerConnection.Any) {
+  if (conn.http.username || conn.http.password) return true
+  return conn.type === "http" && (conn.authToken === true || conn.requiresAuth === true)
+}
+
+export function serverAuthIsolationKey(conn: ServerConnection.Any) {
+  const fingerprint = serverCredentialFingerprint(conn.http)
+  if (fingerprint) return fingerprint
+  return serverRequiresAuth(conn) ? "requires-auth" : ""
+}
+
 export function serverIdentityKey(conn: ServerConnection.Any) {
-  return `${ServerConnection.key(conn)}\0${serverCredentialKey(conn.http)}`
+  return `${ServerConnection.key(conn)}\0${serverRequiresAuth(conn) ? "1" : "0"}\0${serverCredentialKey(conn.http)}`
 }
 
 export function healthCacheKey(server: ServerConnection.HttpBase) {

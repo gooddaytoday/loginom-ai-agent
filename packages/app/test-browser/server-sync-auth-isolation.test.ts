@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { SyncStorage } from "@solid-primitives/storage"
-import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
+import { CancelledError, QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { Session, SessionV2Info } from "@opencode-ai/sdk/v2/client"
 import { createComponent, createRoot, createSignal, getOwner, onCleanup } from "solid-js"
 import { render } from "solid-js/web"
@@ -15,12 +15,17 @@ import { createServerSyncContext } from "@/context/server-sync"
 import { createHomeSessionQueries } from "@/pages/home/home-session-queries"
 import { createTabInfoStore } from "@/context/tab-info"
 import { tabKey, type SessionTab, type TabInfo } from "@/context/tabs"
-import { createSessionTabLoader } from "@/components/titlebar-tab-strip"
+import {
+  createSessionTabLoader,
+  createSessionTabRename,
+  resolveTabFallbackTitle,
+} from "@/components/titlebar-tab-strip"
+import { Persist } from "@/utils/persist"
+import { ToastRegion, setV2Toast } from "@/utils/toast"
 import { serverCredentialFingerprint } from "@/utils/server-health"
 import { createServerQuery } from "@/utils/server-query"
 import { ServerScope } from "@/utils/server-scope"
 import { createStore } from "solid-js/store"
-import type { Session } from "@opencode-ai/sdk/v2/client"
 
 function makeMemoryStorage() {
   const map = new Map<string, string>()
@@ -1276,6 +1281,222 @@ describe("server sync auth isolation", () => {
       window.removeEventListener("unhandledrejection", onUnhandled)
       process.off("unhandledRejection", onNodeUnhandled)
       console.error = originalConsoleError
+    }
+  })
+
+  test("isolates migrated password-only servers without username and never falls back to stale tab title on 401/403", async () => {
+    const url = ServerConnection.Key.make("https://migrated-pw-only.example.test")
+    const scope = ServerScope.fromServerKey(url)
+    const migratedConn: ServerConnection.Http = {
+      type: "http",
+      requiresAuth: true,
+      http: { url },
+    }
+    const tab: SessionTab = { type: "session", server: url, sessionId: "ses_legacy" }
+    const key = tabKey(tab)
+
+    const [persistedInfo, setPersistedInfo] = createStore<Record<string, TabInfo>>({
+      [key]: { title: "Legacy Secret Title", directory: "/legacy" },
+    })
+    const [ready, setReady] = createSignal(false)
+    const [servers] = createSignal<ServerConnection.Any[]>([migratedConn])
+
+    const { dispose, store } = createRoot((d) => ({
+      dispose: d,
+      store: createTabInfoStore({
+        servers,
+        persistedInfo: [persistedInfo, setPersistedInfo, ready],
+        keyForTab: tabKey,
+      }),
+    }))
+
+    try {
+      expect(store.info[key]).toBeUndefined()
+      setReady(true)
+      expect(persistedInfo[key]).toBeUndefined()
+      expect(
+        resolveTabFallbackTitle({
+          missingSession: true,
+          persistedTitle: "Legacy Secret Title",
+          unknownTitle: "Unknown session",
+        }),
+      ).toBe("Unknown session")
+      expect(
+        resolveTabFallbackTitle({
+          missingSession: false,
+          persistedTitle: "Live Title",
+          unknownTitle: "Unknown session",
+        }),
+      ).toBe("Live Title")
+    } finally {
+      dispose()
+    }
+
+    const map = new Map<string, string>()
+    const vcsTarget = Persist.serverWorkspace(scope, "/repo", "vcs", ["vcs.v1"])
+    map.set(vcsTarget.key, JSON.stringify({ value: { branch: "legacy-secret-branch" } }))
+    const storage: SyncStorage = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => void map.set(k, v),
+      removeItem: (k) => void map.delete(k),
+      clear: () => map.clear(),
+      key: (i) => Array.from(map.keys())[i] ?? null,
+      get length() {
+        return map.size
+      },
+    }
+    const platform: Platform = {
+      platform: "desktop",
+      openDirectoryPickerDialog: async () => null,
+      openExternal: () => undefined,
+      restart: async () => undefined,
+      notify: async () => undefined,
+      storage: () => storage,
+    }
+    const translate = ((input: string) => input) as Parameters<typeof createServerSyncContext>[2] extends {
+      translate?: infer T
+    }
+      ? NonNullable<T>
+      : never
+    const sdk = makeFakeServerSdk("a", scope, migratedConn)
+    const rawSdk = sdk.serverSDK as unknown as {
+      client: { vcs: { get: () => Promise<{ data: undefined }> } }
+    }
+    rawSdk.client.vcs.get = async () => ({ data: undefined })
+
+    let child!: ReturnType<ReturnType<typeof createServerSyncContext>["child"]>[0]
+    let disposeSync = () => {}
+    createRoot((d) => {
+      disposeSync = d
+      const qc = createServerQueryClient()
+      const sync = createServerSyncContext(sdk.serverSDK, qc, { platform, translate })
+      child = sync.child("/repo", { bootstrap: true })[0]
+    })
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(child.vcs?.branch).toBeUndefined()
+    } finally {
+      disposeSync()
+    }
+  })
+
+  test("suppresses late rename rollback and error toasts after unmount, context switch, or cancellation", async () => {
+    setV2Toast(false)
+    const toastHost = document.createElement("div")
+    document.body.append(toastHost)
+    const disposeToast = render(() => createComponent(ToastRegion, { v2: false }), toastHost)
+
+    const rememberedA: string[] = []
+    const rememberedB: string[] = []
+    let rejectRenameA!: (error: unknown) => void
+    const sessionA = { id: "ses_1", title: "Original A", directory: "/repo" } as Session
+    const sessionB = { id: "ses_1", title: "Account B", directory: "/repo" } as Session
+
+    const makeCtx = (label: "a" | "b", onReject: (fn: (error: unknown) => void) => void) => ({
+      sdk: {
+        api: {
+          session: {
+            rename: () =>
+              new Promise<void>((_resolve, reject) => {
+                onReject(reject)
+              }),
+          },
+        },
+      },
+      sync: {
+        session: {
+          remember: (session: Session) => {
+            if (label === "a") {
+              rememberedA.push(session.title)
+              return
+            }
+            rememberedB.push(session.title)
+          },
+        },
+      },
+    })
+
+    const ctxA = makeCtx("a", (fn) => {
+      rejectRenameA = fn
+    })
+    const ctxB = makeCtx("b", () => {})
+
+    try {
+      // Case (a): unmount while rename is in flight.
+      const [activeCtx1, setActiveCtx1] = createSignal(ctxA)
+      const mounted1 = createRoot((dispose) => ({
+        dispose,
+        rename: createSessionTabRename({
+          session: () => sessionA,
+          serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
+          requestFailedTitle: () => "Rename failed (unmounted)",
+        }),
+      }))
+      const p1 = mounted1.rename("Updated A")
+      mounted1.dispose()
+      rejectRenameA(new Error("late failure after unmount"))
+      await p1
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(rememberedA).toEqual(["Updated A"])
+      expect(document.body.textContent ?? "").not.toContain("Rename failed (unmounted)")
+
+      // Case (b): switch ctxA -> ctxB while rename is in flight.
+      setActiveCtx1(ctxA)
+      const mounted2 = createRoot((dispose) => ({
+        dispose,
+        rename: createSessionTabRename({
+          session: () => (activeCtx1() === ctxA ? sessionA : sessionB),
+          serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
+          requestFailedTitle: () => "Rename failed (switched)",
+        }),
+      }))
+      const p2 = mounted2.rename("Updated A2")
+      setActiveCtx1(ctxB)
+      rejectRenameA(new Error("late failure after switch"))
+      await p2
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(rememberedB).toEqual([])
+      expect(document.body.textContent ?? "").not.toContain("Rename failed (switched)")
+      mounted2.dispose()
+
+      // Case (c): CancelledError while still active on ctxA produces no toast.
+      const [activeCtx3] = createSignal(ctxA)
+      const mounted3 = createRoot((dispose) => ({
+        dispose,
+        rename: createSessionTabRename({
+          session: () => sessionA,
+          serverCtx: activeCtx3 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
+          requestFailedTitle: () => "Rename failed (cancelled)",
+        }),
+      }))
+      const p3 = mounted3.rename("Updated A3")
+      rejectRenameA(new CancelledError())
+      await p3
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(document.body.textContent ?? "").not.toContain("Rename failed (cancelled)")
+      mounted3.dispose()
+
+      // Case (d): genuine failure while still mounted and active rolls back A and shows toast.
+      const [activeCtx4] = createSignal(ctxA)
+      rememberedA.length = 0
+      const mounted4 = createRoot((dispose) => ({
+        dispose,
+        rename: createSessionTabRename({
+          session: () => sessionA,
+          serverCtx: activeCtx4 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
+          requestFailedTitle: () => "Rename failed (active)",
+        }),
+      }))
+      const p4 = mounted4.rename("Updated A4")
+      rejectRenameA(new Error("boom"))
+      await p4
+      await waitFor(() => (document.body.textContent ?? "").includes("Rename failed (active)"))
+      expect(rememberedA).toEqual(["Updated A4", "Original A"])
+      expect(document.body.textContent ?? "").toContain("Rename failed (active)")
+      mounted4.dispose()
+    } finally {
+      disposeToast()
+      toastHost.remove()
     }
   })
 })

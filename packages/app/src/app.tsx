@@ -62,7 +62,7 @@ import DirectoryLayout, { DirectoryDataProvider } from "@/pages/directory-layout
 import LegacyLayout from "@/pages/layout"
 import NewLayout from "@/pages/layout-new"
 import { ErrorPage } from "./pages/error"
-import { serverCredentialKey, serverIdentityKey, useCheckServerHealth } from "./utils/server-health"
+import { serverIdentityKey, useCheckServerHealth } from "./utils/server-health"
 import type { ServerScope } from "@/utils/server-scope"
 import { legacySessionHref, legacySessionServer, requireServerKey, sessionHref } from "./utils/session-route"
 import { createSessionLineage } from "@/pages/session/session-lineage"
@@ -577,7 +577,7 @@ function ServerQueryCacheGuard() {
     const active = new Set<ServerConnection.Key>()
     for (const conn of server.list) {
       const key = ServerConnection.key(conn)
-      const auth = serverCredentialKey(conn.http)
+      const auth = serverIdentityKey(conn)
       const scope = server.scope(key)
       active.add(key)
       const prev = seen.get(key)

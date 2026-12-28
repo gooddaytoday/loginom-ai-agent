@@ -8,7 +8,7 @@ import { useServerSDK } from "./server-sdk"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { defaultTitle, titleNumber } from "./terminal-title"
 import { Persist, persisted, removePersisted } from "@/utils/persist"
-import { serverCredentialFingerprint } from "@/utils/server-health"
+import { serverAuthIsolationKey } from "@/utils/server-health"
 import { ScopedKey, ServerScope, type ServerScope as ServerScopeValue } from "@/utils/server-scope"
 
 export type LocalPTY = {
@@ -591,7 +591,7 @@ export const { use: useTerminal, provider: TerminalProvider } = createSimpleCont
       return entry.value
     }
 
-    const authKey = createMemo(() => serverCredentialFingerprint(serverSDK().server.http))
+    const authKey = createMemo(() => serverAuthIsolationKey(serverSDK().server))
     const workspace = createMemo(() => loadWorkspace(directory(), params.id, scope(), sdk(), authKey()))
 
     createEffect(

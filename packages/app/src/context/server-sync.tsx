@@ -53,7 +53,7 @@ import { useGlobal } from "./global"
 import type { Platform } from "./platform"
 import { ServerConnection, useServer } from "./server"
 import { retry } from "@opencode-ai/core/util/retry"
-import { serverCredentialFingerprint } from "@/utils/server-health"
+import { serverAuthIsolationKey } from "@/utils/server-health"
 import type { ServerScope } from "@/utils/server-scope"
 import { createHomeSessionIndexCache } from "./global-sync/home-session-index"
 import { persisted } from "@/utils/persist"
@@ -403,7 +403,7 @@ export function createServerSyncContextInner(
   const children = createChildStoreManager({
     owner,
     scope: serverSDK.scope,
-    authKey: serverCredentialFingerprint(serverSDK.server.http),
+    authKey: serverAuthIsolationKey(serverSDK.server),
     persist,
     queryClient,
     isBooting: (directory) => booting.has(directory),

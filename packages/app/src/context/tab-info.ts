@@ -4,7 +4,7 @@ import { type Accessor, createMemo, createRenderEffect, onCleanup, untrack } fro
 import { createStore, produce, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import { ServerConnection } from "./server"
 import type { SessionTab, TabInfo } from "./tabs"
-import { serverCredentialFingerprint, serverCredentialKey } from "@/utils/server-health"
+import { serverIdentityKey, serverRequiresAuth } from "@/utils/server-health"
 
 type ServerAuthState = {
   auth: string
@@ -54,8 +54,8 @@ export function createTabInfoStore(input: {
     const map = new Map<ServerConnection.Key, ServerAuthState>()
     for (const conn of input.servers()) {
       map.set(ServerConnection.key(conn), {
-        auth: serverCredentialKey(conn.http),
-        authenticated: serverCredentialFingerprint(conn.http) !== "",
+        auth: serverIdentityKey(conn),
+        authenticated: serverRequiresAuth(conn),
       })
     }
     return map
