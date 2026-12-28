@@ -2,7 +2,7 @@ import {makeAccessCode} from './access-manage.mjs';
 import {prepareStudioScenario} from './shared-browser.mjs';
 
 const key = 'scenario.derived_component';
-const id = {type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'};
+const id = {type:'string',pattern:'^[\\w.:-]{1,128}$'};
 const text = {type:'string',minLength:1,maxLength:128};
 const bool = {type:'boolean'};
 const shape = (properties,required=Object.keys(properties)) => ({type:'object',additionalProperties:false,properties,required});
@@ -10,7 +10,7 @@ const ids = {type:'array',items:id,maxItems:200,uniqueItems:true};
 const removed = {type:'array',items:shape({node_id:id,previous_global_node_id:id}),maxItems:200};
 const linkIds = shape({source_node_id:id,source_port_id:id,target_node_id:id,target_port_id:id});
 const visibilities = ['private','protected','internal','public'];
-const definitionFields = {visibility:{enum:visibilities},display_name:text,description:{type:'string',maxLength:4096},
+const definitionFields = {visibility:{enum:visibilities},display_name:{type:'string',maxLength:128},description:{type:'string',maxLength:4096},
   allow_execute:bool,allow_derived:bool};
 const definition = shape({vendor_id:id,...definitionFields,base_node_id:id,base_missing:bool,deletable:bool,is_external:bool},
   ['vendor_id','display_name','description','visibility','allow_execute','allow_derived','base_missing','deletable','is_external']);
@@ -24,7 +24,8 @@ const variants = {
   delete_vendor:shape({kind:{const:'delete_vendor'},vendor_id:id,confirm_delete:{const:true}}),
   recreate_base:shape({kind:{const:'recreate_base'},vendor_id:id}),
   restore_vendor:shape({kind:{const:'restore_vendor'},node_id:id,vendor_path:{type:'array',minItems:1,maxItems:32,items:text}}),
-  instantiate:shape({kind:{const:'instantiate'},vendor_id:id,mode:{enum:modes}}),
+  instantiate:shape({kind:{const:'instantiate'},vendor_id:id,mode:{enum:modes},gesture:{enum:['plain','shift']}},
+    ['kind','vendor_id','mode']),
   update:shape({kind:{const:'update'},node_id:id,locally_deleted_node_ids:ids,base_deleted_node_ids:ids,
     locally_deleted_links:{type:'array',items:linkIds,maxItems:400}},['kind','node_id','locally_deleted_node_ids']),
   reset:shape({kind:{const:'reset'},node_id:id,removed_nodes:removed},['kind','node_id']),
@@ -48,6 +49,8 @@ export const derivedComponentOp = {
   prepare({operation_id,...parameters},context) {
     const {studioWorkspace:{metadata,loginomUrl}}=context;
     const change=parameters.change;
+    if (change.kind==='instantiate' && change.gesture && change.mode!=='derived')
+      throw Error('A plain or Shift fallback gesture requires derived mode');
     if (['create','configure'].includes(change.kind) && change.allow_execute===false && change.allow_derived===false)
       throw Error('DERIVED_TARGETS_EMPTY: The component must allow at least one target kind');
     if (manageKinds.has(change.kind)) {
@@ -120,7 +123,8 @@ async function run(page,task,inStudio) {
       began=true;
       if (change.kind==='instantiate') {
         const {from,to}=await wait('drag');
-        const modifier={loop:'Shift',derived:'Control'}[change.mode];
+        const modifier=change.gesture==='plain' ? undefined : change.gesture==='shift' ? 'Shift' :
+          {loop:'Shift',derived:'Control'}[change.mode];
         if (modifier) await page.keyboard.down(modifier);
         try {
           await page.mouse.move(from.x,from.y);
@@ -445,7 +449,9 @@ async function inStudio({task,name}) {
       if (ids.length>=200) return {refusal:'DERIVED_NODE_LIMIT'};
       record=pickVendor(change.vendor_id);
       const vendor=await globalThis.safeCast(record.data.vendor,bg.IBGDerivedModelComponentVendor);
-      if (!vendor || !allows(await vendor.Targets,change.mode)) return {refusal:'DERIVED_TARGET_DISABLED'};
+      const targets=await vendor?.Targets;
+      if (!vendor || !allows(targets,change.mode) || (change.gesture && allows(targets,'execute')))
+        return {refusal:'DERIVED_TARGET_DISABLED'};
     } else {
       if (!(found instanceof mx.node.GenericInheritedNode)) return {refusal:'DERIVED_SOURCE_UNSUPPORTED'};
       if (change.kind==='update' && !(await node.VendorModified)) return {refusal:'DERIVED_CONFIGURATION_CURRENT'};

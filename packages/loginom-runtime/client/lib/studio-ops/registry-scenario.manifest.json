@@ -60,6 +60,12 @@
     "action_key": "canvas.nodes.port_label"
   },
   {
+    "module": "./canvas-nodes-quick-access-order.mjs",
+    "symbol": "canvasNodesQuickAccessOrderOp",
+    "tool": "dock_canvas_nodes_quick_access_order",
+    "action_key": "canvas.nodes.quick_access_order"
+  },
+  {
     "module": "./canvas-nodes-quick-access.mjs",
     "symbol": "canvasNodesQuickAccessOp",
     "tool": "dock_canvas_nodes_quick_access",
@@ -88,6 +94,24 @@
     "symbol": "canvasPortsReadOp",
     "tool": "dock_canvas_ports_read",
     "action_key": "studio.canvas.ports.read"
+  },
+  {
+    "module": "./nodes-palette-item.mjs",
+    "symbol": "nodesPaletteItemOp",
+    "tool": "dock_canvas_nodes_palette_item",
+    "action_key": "canvas.nodes.palette_item"
+  },
+  {
+    "module": "./nodes-palette-navigation.mjs",
+    "symbol": "nodesPaletteNavigationOp",
+    "tool": "dock_canvas_nodes_palette_navigation",
+    "action_key": "canvas.nodes.palette_navigation"
+  },
+  {
+    "module": "./nodes-palette.mjs",
+    "symbol": "nodesPaletteOp",
+    "tool": "dock_canvas_nodes_palette_panel",
+    "action_key": "canvas.nodes.palette_panel"
   },
   {
     "module": "./scenario-clipboard.mjs",

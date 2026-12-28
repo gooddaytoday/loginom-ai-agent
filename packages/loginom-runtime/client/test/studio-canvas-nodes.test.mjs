@@ -1898,7 +1898,7 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
   for (const [action, mode] of [
     ['component_commands', 'inspect'], ['component_commands', 'missing hide'], ['component_commands', 'stuck menu'],
     ['component_commands', 'already closed'], ['component_commands', 'delayed hide after busy canvas'],
-    ['add_favorite', 'catalog'], ['add_favorite', 'quick access'], ['remove_favorite', 'quick access'],
+    ['add_favorite', 'catalog'], ['add_favorite', 'suffixed shortcut'], ['add_favorite', 'quick access'], ['remove_favorite', 'quick access'],
     ['remove_frequent', 'quick access'], ['remove_frequent', 'hidden item'], ['add_favorite', 'disabled item'],
     ['add_favorite', 'foreign selection'], ['add_favorite', 'effect absent'],
   ]) await t.test(action + ': ' + mode, async () => {
@@ -1924,7 +1924,7 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     model.Items = {pnlVendors:{getSelection:() => [selected]}};
     const viewId = 'vendor-grid';
     const table = addElement(form, 'table', {attrs:{'data-boundview':viewId}, ext:{
-      id:viewId, getRecord:el => el === header ? group : el === row ? targetRecord : undefined,
+      id:viewId, getRecord:el => el === header ? group : el === row || el === shortcutRow ? targetRecord : undefined,
     }});
     const header = addElement(table, 'tr');
     addElement(header, 'div', {tid:prefix + ';TreeExpander'});
@@ -1933,17 +1933,19 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     const tid = palette + path + ';TreeText';
     const target = addElement(row, 'div', {tid, text:'Сортировка'});
     target.rect = {x:700, y:150, width:80, height:20};
-    const quickTid = prefix + '>Сортировка;TreeText';
+    const quickTid = prefix + (mode === 'suffixed shortcut' ? '>Сортировка-2;TreeText' : '>Сортировка;TreeText');
+    let shortcutRow = null;
     let quickRow = path.startsWith('Быстрый_доступ>') ? target : null;
     const syncRows = () => {
       group.childNodes = favorite.has(guid) || displayed.includes(guid) ? [targetRecord] : [];
       if (group.childNodes.length && !quickRow) {
-        quickRow = addElement(form, 'div', {tid:quickTid, text:'Сортировка'});
+        shortcutRow = addElement(table, 'tr');
+        quickRow = addElement(shortcutRow, 'div', {tid:quickTid, text:'Сортировка'});
         quickRow.rect = {x:700, y:175, width:80, height:20};
       }
       if (!group.childNodes.length && quickRow) {
-        quickRow.remove();
-        quickRow = null;
+        (shortcutRow ?? quickRow).remove();
+        shortcutRow = quickRow = null;
       }
     };
     syncRows();
@@ -2049,7 +2051,7 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     assert.equal(applied, 1);
     assert.deepEqual(clicks.slice(2), [items[action].getAttribute('data-tid')]);
     assert.deepEqual(result.output.components, action === 'add_favorite'
-      ? [{path:'Быстрый_доступ>Сортировка', label:'Сортировка'}] : []);
+      ? [{path:quickTid.slice(palette.length, -';TreeText'.length), label:'Сортировка'}] : []);
   });
 });
 
@@ -2176,4 +2178,311 @@ test('E8012 rejects stale DisplayValue, missing DisplayValue, and foreign owner 
       assert.equal(read.error.code, 'CANVAS_NODES_PREFLIGHT');
     });
   }
+});
+
+test('PAL-04 restores the same palette width after toggling the active panel', async () => {
+  const {run, base, form, addElement, control, handlers, components} = fixture({readOnly:true});
+  const toggle = control('btnShowVendors', {pressed:true});
+  const panel = addElement(form, 'div', {tid:base + ';pnlVendorsAccordeon', ext:{}});
+  panel.rect.width = 318;
+  handlers.set(toggle, () => {
+    const button = components.get(toggle.id);
+    button.pressed = !button.pressed;
+    panel.style.display = button.pressed ? '' : 'none';
+  });
+
+  const hidden = await run('palette_panel', {action:'hide'});
+  assert.equal(hidden.status, 'SUCCEEDED', JSON.stringify(hidden));
+  assert.equal(hidden.output.visible, false);
+
+  const shown = await run('palette_panel', {action:'show'});
+  assert.equal(shown.status, 'SUCCEEDED', JSON.stringify(shown));
+  assert.equal(shown.output.width, 318);
+  assert.equal(shown.output.package_saved, false);
+});
+
+function palettePanelFixture() {
+  const studio = fixture();
+  const {base, form, addElement, control, handlers, components} = studio;
+  studio.page.evaluate = async expression => structuredClone(await runInNewContext(expression, studio.globals));
+  control('btnShowVendors', {pressed:true});
+  const panel = addElement(form, 'div', {tid:base + ';pnlVendorsAccordeon', ext:{}});
+  const sections = Object.fromEntries([
+    ['standard', 'pnlVendors', 'txtVendorFilterField'],
+    ['derived', 'pnlDerivedVendors', 'txtDerivedVendorFilterField'],
+    ['connections', 'pnlConnections', 'txtConnectionFilterField'],
+  ].map(([name, treeName, fieldName], index) => {
+    const collapsed = index !== 0;
+    const section = addElement(panel, 'div', {tid:base + ';' + treeName + 'Container', ext:{collapsed}});
+    const cmp = components.get(section.id);
+    const header = addElement(section, 'div', {tid:base + ';' + treeName + 'Container;p.h'});
+    header.rect = {x:30, y:160 + index * 36, width:140, height:28};
+    const root = {childNodes:[]};
+    const store = {getRoot:() => root, isLoading:() => false};
+    const tree = addElement(section, 'div', {tid:base + ';' + treeName, ext:{getStore:() => store}});
+    tree.style.display = collapsed ? 'none' : '';
+    const field = {value:'', getValue() { return this.value; }, setValue(value) { this.value = value; }};
+    const wrapper = addElement(tree, 'div', {tid:base + ';' + fieldName, ext:field});
+    const input = addElement(wrapper, 'input');
+    return [name, {cmp, header, tree, root, store, field:components.get(wrapper.id), wrapper, input}];
+  }));
+  for (const [name, section] of Object.entries(sections)) {
+    handlers.set(section.header, () => {
+      for (const [otherName, other] of Object.entries(sections)) {
+        other.cmp.collapsed = name !== otherName;
+        other.tree.style.display = other.cmp.collapsed ? 'none' : '';
+      }
+    });
+  }
+  return {...studio, sections};
+}
+
+test('PAL-10 opens the addressed palette section and checks which tree is visible', async () => {
+  const {run, clicks, sections} = palettePanelFixture();
+  const result = await run('palette_panel', {action:'select_section', section:'connections'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.section, 'connections');
+  assert.equal(sections.standard.cmp.collapsed, true);
+  assert.deepEqual(clicks, [sections.connections.header.getAttribute('data-tid')]);
+});
+
+test('PAL-09/PAL-95 reads the settled filter for the addressed tree in table view', async () => {
+  const {run, sections} = palettePanelFixture();
+  const {derived, standard} = sections;
+  standard.field.setValue('Калькулятор');
+  const definition = {data:{text:'MapBase', leaf:true, visible:true, vendorGuid:'derived-1'}, childNodes:[]};
+  const folder = {data:{text:'Текущий модуль', leaf:false, expanded:true}, childNodes:[definition]};
+  derived.root.childNodes.push(folder);
+  derived.field.setValue = value => {
+    derived.field.value = value;
+    definition.data.visible = definition.data.text.toLowerCase().includes(value.toLowerCase());
+  };
+  await run('view', {action:'table'});
+  await run('palette_panel', {action:'select_section', section:'derived'});
+  const filtered = await run('palette_panel', {action:'filter', section:'derived', query:'pBa'});
+  assert.equal(filtered.status, 'SUCCEEDED', JSON.stringify(filtered));
+  assert.equal(filtered.output.view, 'table');
+  assert.equal(filtered.output.query, 'pBa');
+  assert.equal(filtered.output.rows[1].guid, 'derived-1');
+  const missing = await run('palette_panel', {action:'filter', section:'derived', query:'.*'}, 'literal-query');
+  assert.equal(missing.output.rows[1].visible, false);
+  assert.equal(standard.field.value, 'Калькулятор');
+});
+
+test('PAL-88 expands the requested package branch by matching its tree record', async () => {
+  const {run, base, sections, addElement, handlers} = palettePanelFixture();
+  const {derived} = sections;
+  const branch = {data:{text:'Источник', leaf:false, expanded:false, loaded:false}, childNodes:[]};
+  const leaf = {data:{text:'MapBase', leaf:true, vendorGuid:'derived-1'}, childNodes:[]};
+  derived.root.childNodes.push(branch);
+  const tid = base + ';colDerivedVendors_Root>Источник';
+  const table = addElement(derived.tree, 'table');
+  const row = addElement(table, 'tr');
+  const expander = addElement(row, 'span', {tid:tid + ';TreeExpander'});
+  for (const element of [derived.tree.parentElement.parentElement.parentElement, derived.tree.parentElement.parentElement, derived.tree.parentElement, derived.tree, table, row]) {
+    element.rect = {x:20, y:20, width:400, height:360};
+  }
+  expander.rect = {x:30, y:290, width:16, height:16};
+  addElement(row, 'span', {tid:tid + ';TreeText'}).rect = {x:60, y:290, width:100, height:16};
+  addElement(derived.tree, 'div', {tid:base + ';pnlDerivedVendors;tree', ext:{getRecord:el => el === row ? branch : null}}).rect.x = 410;
+  handlers.set(expander, () => {
+    branch.data.expanded = branch.data.loaded = true;
+    branch.childNodes.push(leaf);
+  });
+  await run('palette_panel', {action:'select_section', section:'derived'});
+  const expanded = await run('palette_panel', {action:'expand_branch', section:'derived', path:['Источник']});
+  assert.equal(expanded.status, 'SUCCEEDED', JSON.stringify(expanded));
+  assert.deepEqual(expanded.output.rows.map(row => row.path), [['Источник'], ['Источник', 'MapBase']]);
+  assert.equal(expanded.output.rows[0].loaded, true);
+});
+
+test('PAL-80 toggles frequent items using the active standard settings menu', async () => {
+  const {run, base, form, document, sections, addElement, handlers, components} = palettePanelFixture();
+  const standard = sections.standard;
+  const quick = {data:{text:'Быстрый доступ', leaf:false, expanded:true}, childNodes:[
+    {data:{text:'Сортировка', leaf:true, guid:'frequent-1'}, childNodes:[]},
+    {data:{text:'Калькулятор', leaf:true, guid:'favorite-1'}, childNodes:[]},
+  ]};
+  standard.root.childNodes.push(quick);
+  const settings = addElement(standard.tree, 'button', {tid:base + ';btnSettingComponents', ext:{}});
+  const menu = addElement(document.body, 'div', {tid:base + ';btnSettingComponents;mn', className:'x-menu', ext:{
+    hide:() => { menu.style.display = 'none'; },
+  }});
+  menu.style.display = 'none';
+  const option = addElement(menu, 'div', {tid:base + ';mniFrequentlyUsedVisibility', ext:{checked:true}});
+  components.get(settings.id).menu = components.get(menu.id);
+  settings.rect = {x:146, y:30, width:24, height:20};
+  for (const element of [form, standard.tree.parentElement.parentElement, standard.tree.parentElement, standard.tree])
+    element.rect = {x:20, y:20, width:220, height:155};
+  menu.rect = option.rect = {x:150, y:60, width:120, height:24};
+  handlers.set(settings, () => { menu.style.display = ''; });
+  handlers.set(option, () => {
+    components.get(option.id).checked = false;
+    quick.childNodes.shift();
+  });
+  const result = await run('palette_panel', {action:'hide_frequent', section:'standard'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.frequent_visible, false);
+  assert.deepEqual(result.output.rows.map(row => row.path.at(-1)), ['Быстрый доступ', 'Калькулятор']);
+  assert.equal(menu.style.display, 'none');
+});
+
+for (const section of ['standard', 'derived']) test(section === 'standard' ?
+  'PAL-31 adds exactly the selected standard component from its own menu' :
+  'PAL-176 uses the derived execute menu and reads the created instance label', async () => {
+  const {run, base, document, sections, addElement, handlers, components, controller, graph, globals} = palettePanelFixture();
+  const activeSection = sections[section];
+  const derived = section === 'derived';
+  class ExecuteNode {}
+  globals.mx = {node:{ExecuteNode}};
+  if (derived) await run('palette_panel', {action:'select_section', section});
+  const item = {data:{text:'Калькулятор', leaf:true, guid:'calc-guid'}, childNodes:[]};
+  activeSection.root.childNodes.push({data:{text:'Трансформация', leaf:false, expanded:true}, childNodes:[item]});
+  const table = addElement(activeSection.tree, 'table');
+  const row = addElement(table, 'tr');
+  const target = addElement(row, 'span', {tid:base + ';colVendors_Компоненты>Трансформация>Калькулятор;TreeText'});
+  for (let element = row; element !== document.body; element = element.parentElement)
+    element.rect = {x:20, y:20, width:480, height:420};
+  target.rect = {x:35, y:310, width:130, height:24};
+  const tree = components.get(activeSection.tree.id);
+  let picked;
+  tree.getSelection = () => picked ? [picked] : [];
+  tree.getView = () => ({getRecord:element => element === row ? item : null});
+  const menuTid = derived ? 'mn' : 'mnComponentsContextMenu';
+  const menu = addElement(document.body, 'div', {tid:menuTid, className:'x-menu', ext:{
+    hide:() => { menu.style.display = 'none'; },
+  }});
+  menu.style.display = 'none';
+  const insert = addElement(menu, 'div', {tid:menuTid + (derived ? ';mniAddExecNode' : ';mniAddNewNode'), ext:{}});
+  menu.rect = insert.rect = {x:40, y:350, width:150, height:25};
+  handlers.set(target, ({button} = {}) => {
+    picked = item;
+    if (button === 'right') menu.style.display = '';
+  });
+  const diagram = controller.FController.FDiagram;
+  diagram.FLinks = {FCollection:[]};
+  handlers.set(insert, () => {
+    const node = Object.assign(derived ? new ExecuteNode() : {}, {
+      FGuid:'inserted-calc', FCell:{geometry:{x:72, y:72}},
+      FLabel:{FRawValue:derived ? 'Калькулятор (выполнение)' : 'Калькулятор'},
+      GetData:() => ({Vendor:{Guid:'calc-guid'}}),
+    });
+    diagram.FNodes.FCollection.push(node);
+    graph.getSelectionCells = () => [node.FCell];
+    menu.style.display = 'none';
+  });
+
+  const result = await run('palette_item', {
+    action:'add', section, path:['Трансформация', 'Калькулятор'], guid:'calc-guid', ...(derived ? {mode:'execute'} : {}),
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.added, {node_id:'inserted-calc', x:72, y:72, selected:true,
+    label:derived ? 'Калькулятор (выполнение)' : 'Калькулятор'});
+  assert.equal(result.output.package_saved, false);
+});
+
+test('PAL-25 reads the native search mode independently of the retained filter text and rows', async () => {
+  const {run, base, document, sections, addElement, handlers} = palettePanelFixture();
+  const standard = sections.standard;
+  const javaScript = {data:{text:'JavaScript', leaf:true, visible:true}, childNodes:[]};
+  standard.root.childNodes.push({data:{text:'Программирование', leaf:false, expanded:true}, childNodes:[javaScript]});
+  standard.field.value = 'JavaScript';
+  standard.wrapper.classList.add('bg-filterfield-filter-before');
+  const icon = addElement(standard.wrapper, 'span');
+  for (let element = icon; element !== document.body; element = element.parentElement)
+    element.rect = {x:20, y:20, width:420, height:280};
+  standard.input.rect.x = 80;
+  icon.rect.width = 25;
+  const menu = addElement(document.body, 'div', {className:'x-menu', ext:{
+    hide:() => { menu.style.display = 'none'; },
+  }});
+  menu.style.display = 'none';
+  const filter = addElement(menu, 'div', {text:'Фильтровать', ext:{}});
+  const search = addElement(menu, 'div', {text:'Искать', ext:{}});
+  menu.rect = {x:30, y:99, width:150, height:60};
+  filter.rect = {x:30, y:99, width:150, height:28};
+  search.rect = {x:30, y:128, width:150, height:28};
+  handlers.set(icon, () => { menu.style.display = ''; });
+  handlers.set(search, () => {
+    standard.wrapper.classList.remove('bg-filterfield-filter-before');
+    standard.wrapper.classList.add('bg-filterfield-search-before');
+    menu.style.display = 'none';
+  });
+  const result = await run('palette_panel', {action:'set_mode', section:'standard', mode:'search'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.mode, 'search');
+  assert.equal(result.output.query, 'JavaScript');
+  assert.equal(result.output.rows[1].visible, true);
+});
+
+test('PAL-07 resizes the palette using its adjacent vertical splitter', async () => {
+  const {run, base, form, page, addElement} = palettePanelFixture();
+  const panel = form.querySelectorAll('[data-tid]').find(el => el.getAttribute('data-tid') === base + ';pnlVendorsAccordeon');
+  form.rect = {x:0, y:0, width:800, height:500};
+  panel.rect = {x:0, y:70, width:270, height:400};
+  const splitter = addElement(form, 'div', {tid:base + ';bordersplitter', className:'x-splitter x-splitter-vertical', ext:{}});
+  splitter.rect = {x:270, y:70, width:5, height:400};
+  let x;
+  let down;
+  page.mouse.move = async next => { x = next; };
+  page.mouse.down = async () => { down = x; };
+  page.mouse.up = async () => { panel.rect.width += x - down; };
+  const result = await run('palette_panel', {action:'resize', width_delta:-120});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.width, 150);
+});
+
+test('PAL-67/PAL-68 moves favorites by GUID and preserves usage and the graph', async () => {
+  const {run, base, document, globals, sections, addElement, page, components, controller} = palettePanelFixture();
+  const leaf = (text, guid) => ({data:{text, guid, leaf:true, cls:'bg-favorite-indicator'}, childNodes:[]});
+  const first = leaf('Текстовый файл', 'import');
+  const second = leaf('Текстовый файл', 'export');
+  const group = {data:{text:'Быстрый доступ', leaf:false, expanded:true}, childNodes:[first, second]};
+  const {standard} = sections;
+  standard.root.childNodes.push(group);
+  const area = {x:20, y:20, width:420, height:420};
+  for (let element = standard.tree; element !== document.body; element = element.parentElement) element.rect = area;
+  standard.wrapper.rect = standard.input.rect = {x:50, y:272, width:140, height:20};
+  const records = new Map();
+  components.get(standard.tree.id).getView = () => ({getRecord:element => records.get(element)});
+  const shortcut = (record, suffix, y) => {
+    const row = addElement(standard.tree, 'tr');
+    row.rect = {x:30, y, width:140, height:24};
+    records.set(row, record);
+    const text = addElement(row, 'span', {tid:base + ';colVendors_Компоненты>Быстрый_доступ>' + suffix + ';TreeText'});
+    text.rect = row.rect;
+  };
+  shortcut(first, 'Текстовый_файл-0', 310);
+  shortcut(second, 'Текстовый_файл-1', 350);
+  const proxy = addElement(document.body, 'div', {className:'x-dd-drag-proxy x-dd-drag-current x-dd-drop-ok'});
+  proxy.style.display = 'none';
+  const model = controller.FController;
+  model.FDiagram.FLinks = {FCollection:[]};
+  model.FVendorsQuickAccess = {FQuickAccessGroup:group, FDisplayedFreqUsed:[]};
+  const store = new Map([
+    ['analyst:FavoriteVendors', JSON.stringify(['import', 'export'])],
+    ['analyst:VendorUsageStats', JSON.stringify([{Guid:'import', UsageCount:8, LastUsedDate:1000}])],
+  ]);
+  globals.localStorage = {getItem: key => store.get(key) ?? null};
+  let moved;
+  page.mouse.move = async (x, y) => {
+    moved = {x, y};
+    proxy.className = 'x-dd-drag-proxy x-dd-drag-current ' + (y > 362 ? 'x-dd-drop-ok' : 'x-dd-drop-nodrop');
+  };
+  page.mouse.down = async () => { proxy.style.display = ''; };
+  page.mouse.up = async () => {
+    proxy.style.display = 'none';
+    if (moved.y > 362 && moved.y < 374) {
+      store.set('analyst:FavoriteVendors', JSON.stringify(['export', 'import']));
+      group.childNodes = [second, first];
+    }
+  };
+  const result = await run('quick_access_order', {action:'move_favorite', guid:'import', after_guid:'export'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.favorites, ['export', 'import']);
+  assert.deepEqual(result.output.usage, [{guid:'import', count:8, last_used:1000}]);
+  const cancelled = await run('quick_access_order', {action:'cancel_drag', guid:'export'});
+  assert.equal(cancelled.status, 'SUCCEEDED', JSON.stringify(cancelled));
+  assert.deepEqual(cancelled.output, result.output);
+  assert.equal(moved.y, 282);
 });
