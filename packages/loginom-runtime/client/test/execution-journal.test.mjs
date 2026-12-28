@@ -38,6 +38,7 @@ test('REST redaction consumes the full OData path including RFC 3986 sub-delimit
  const url="https://example.invalid/odata/Items('sample-id',Region='test')/part;v=1";
  assert.equal(redactor.redact({provider:'rest',label:url}).label,'https://example.invalid/');
  assert.equal(redactor.text('REST connection-ref label: '+url),'REST connection-ref label: https://example.invalid/');
+  assert.equal(redactor.text("REST connection-ref label: '"+url+"',"),"REST connection-ref label: 'https://example.invalid/',");
 });
 
 test('operation evidence is durable, ordered and redacted independently of transcripts', async t => {
@@ -90,6 +91,21 @@ test('journal masks a sensitive URL path parameter outside REST diagnostics', as
     assert.ok(entry.detail === 'Request failed at ' + origin + '/', 'mask the path in the journal and ACK');
     assert.ok(entry.safeUrl === safeUrl, 'retain a URL with a non-sensitive path parameter');
   }
+});
+
+test('journal masks an OAuth user code in a diagnostic URL', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const redactor = createRedactor();
+  const record = createExecutionJournal({ directory, metadata: {}, redactor });
+  const detail = 'https://example.invalid/activate?user_code=FIXTURE1';
+  const expected = 'https://example.invalid/activate?user_code=%5Bredacted%5D';
+  const saved = await record({ phase: 'completed', detail });
+  const persisted = JSON.parse(await readFile(join(directory, 'execution-events.jsonl'), 'utf8'));
+
+  assert.equal(persisted.detail, expected);
+  assert.equal(saved.detail, expected);
+  assert.equal(redactor.text(detail), expected);
 });
 
 test('journal fails before mutation when evidence cannot be persisted safely', async t => {

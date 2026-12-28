@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTextRedactor } from '../lib/redact.mjs';
+import { createRedactor, createTextRedactor } from '../lib/redact.mjs';
 
 test('redacts ODBC braced and unquoted pwd/password values without leaking tails', () => {
   const redactor = createTextRedactor();
@@ -119,6 +119,11 @@ test('pwd is sensitive in URL queries, matrix parameters and fragments', () => {
   assert.equal(text(base + '#pwd=fixture'), base + '#[redacted]');
 });
 
+test('pwd fields are redacted in objects and serialized JSON', () => {
+  assert.equal(createRedactor().redact({pwd: 'HIDDENVALUE'}).pwd, '[redacted]');
+  assert.equal(createRedactor().redact('{"pwd":"HIDDENVALUE"}'), '{"pwd":"[redacted]"}');
+});
+
 test('URL redaction distinguishes credential names from harmless word fragments', () => {
   const {text} = createTextRedactor();
   const base = 'https://example.invalid/view';
@@ -126,7 +131,7 @@ test('URL redaction distinguishes credential names from harmless word fragments'
     assert.equal(text(base + suffix), base + suffix);
   }
   for (const name of ['token', 'password', 'passwd', 'secret', 'key', 'auth', 'sig', 'signature',
-    'credential', 'cookie', 'code', 'accessToken', 'auth_code', 'X-Amz-Signature']) {
+    'credential', 'cookie', 'code', 'user_code', 'accessToken', 'auth_code', 'X-Amz-Signature']) {
     assert.equal(text(base + '?'+name+'=fixture'), base + '?'+name+'=%5Bredacted%5D');
     assert.equal(text(base + ';'+name+'=fixture'), 'https://example.invalid/');
     assert.equal(text(base + '#/login?'+name+'=fixture'), base + '#[redacted]');
@@ -142,4 +147,24 @@ test('apostrophes in URL userinfo do not expose credentials or consume surroundi
     assert.equal(text("open '" + input + "' now"), "open '" + safe + "' now");
   }
   assert.equal(text("'" + safe + "?pwd=fixture'"), "'" + safe + "?pwd=%5Bredacted%5D'");
+});
+
+test('apostrophes in URL parameters do not expose credentials or consume surrounding quotes', () => {
+  const {text} = createTextRedactor();
+  const origin = 'https://example.invalid';
+  const login = origin + '/login';
+  const redacted = login + '?pwd=%5Bredacted%5D';
+
+  assert.equal(text("request failed " + login + "?pwd=ab'cdEF"), 'request failed ' + redacted);
+  assert.equal(text(login + "#pwd=ab'cdEF"), login + '#[redacted]');
+  assert.equal(text(origin + "/v1;pwd=ab'cdEF/items"), origin + '/');
+  assert.equal(text(login + "?password=ab'cdEF&page=1"), login + '?password=%5Bredacted%5D&page=1');
+  assert.equal(text("prefix " + origin + "/x?access_token=aa'bb suffix"), 'prefix ' + origin + '/x?access_token=%5Bredacted%5D suffix');
+  assert.equal(text(login + '?pwd=ab%27cdEF'), redacted);
+  for (const punctuation of ['', '.', ',']) {
+    assert.equal(text("open '" + login + "?pwd=ab'cdEF'" + punctuation), "open '" + redacted + "'" + punctuation);
+    assert.equal(text("open '" + login + "?pwd=fixture'" + punctuation), "open '" + redacted + "'" + punctuation);
+  }
+  assert.equal(text(`open "${login}?pwd=ab'cdEF", then retry`), `open "${redacted}", then retry`);
+  assert.equal(text(`open "${login}?pwd=fixture".`), `open "${redacted}".`);
 });

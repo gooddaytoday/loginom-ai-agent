@@ -1273,6 +1273,18 @@ test('SCN-42 redacts ODBC pwd/password values and forward-slash UNC paths withou
   assert.deepEqual(calls,[]);
 });
 
+test('SCN-42 masks an OAuth user code in read_error',async()=>{
+  const {run,addNode}=fixture();
+  const node=addNode('js','js','JS',3);
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={ExceptionClass:'RequestException',Message:'https://example.invalid/activate?user_code=FIXTURE1'};
+    return true;
+  };
+  const receipt=await run('read_error',{node_id:'js'});
+  assert.equal(receipt.status,'SUCCEEDED',JSON.stringify(receipt));
+  assert.equal(receipt.output.diagnostic,'https://example.invalid/activate?user_code=%5Bredacted%5D');
+});
+
 test('SCN-42 hides ODBC password tails without consuming the next field or line',async()=>{
   const {run,addNode}=fixture();
   const node=addNode('odbc','odbcexport','ODBC',3);

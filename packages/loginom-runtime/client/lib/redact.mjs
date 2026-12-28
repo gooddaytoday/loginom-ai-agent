@@ -6,21 +6,21 @@ const usageCounters = new Set(['input_tokens', 'output_tokens', 'prompt_tokens',
 // Self-contained so Studio can sanitize native text before it leaves the page.
 export function createTextRedactor(known = new Set()) {
   const marker = '[redacted]';
-  const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|token|cookie|authorization|private[_-]?key)(?:$|[_-])/i;
+  const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|pwd|token|cookie|authorization|private[_-]?key)(?:$|[_-])/i;
   const secretField = key => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
   // Match the REST validator's credential headers and the AWS signing fields.
   const httpToken = /[!#$%&'*+.^_`|~\w-]/.source;
   const headerName = `(?:proxy-)?authorization|(?:set-)?cookie|api[_-]?key|x-amz-(?:credential|signature)|` +
     `(?:${httpToken}{0,127}-)?(?:api-?key|token|secret|password|auth)(?:-${httpToken}{0,127})?`;
   const sensitiveHeader = new RegExp(`^(?:${headerName})$`, 'i');
-  const credentialParam = /(?:^|[_-])(?:auth|key|sig|signature|credential|pwd)(?:$|[_-])/i;
-  const sensitiveUrlParameter = key => /^(?:oauth[_-]?)?code$/i.test(key) || secretField(key) || sensitiveHeader.test(key)
+  const credentialParam = /(?:^|[_-])(?:auth|key|sig|signature|credential)(?:$|[_-])/i;
+  const sensitiveUrlParameter = key => /^(?:oauth[_-]?|user_)?code$/i.test(key) || secretField(key) || sensitiveHeader.test(key)
     || credentialParam.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
   // Diagnostics can qualify the header with a dotted field path.
   const headerStart = String.raw`(?:(?<!${httpToken})|(?<=\.))`;
   const header = String.raw`${headerStart}(?:${headerName})[ \t]*:[ \t]*[^\r\n]+`;
   // Treat URLs as units so a free-text replacement cannot split their query.
-  const url = /https?:\/\/(?:[^\s<>"/?#`]*@)?[^\s<>"'`]+/i;
+  const url = /https?:\/\/[^\s<>"`]+/i;
   const labeledHeader = String.raw`(?:${headerStart}|(?<=[&']))(?:${headerName})["']?`;
   const odbcKey = /(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*(?![ \t])/.source;
   // A doubled delimiter is data. If no single closing delimiter remains, hide the rest of the line.
@@ -40,10 +40,11 @@ export function createTextRedactor(known = new Set()) {
     let value = raw;
     if (raw.includes('://') && (connection || connectionDiagnostic.test(raw))) {
       // Consume the whole connection URL before credential patterns can split its path.
-      value = value.replace(/https?:\/\/[^\s<>"`]+/gi, rawUrl => {
-        try { return new URL(rawUrl).origin+'/'; }
-        catch { return '[URL omitted: invalid]'; }
-      });
+      value = value.replace(new RegExp(url.source, 'gi'), (rawUrl, index) =>
+        redactQuotedUrl(rawUrl, raw[index - 1] === "'", connectionUrl => {
+          try { return new URL(connectionUrl).origin+'/'; }
+          catch { return '[URL omitted: invalid]'; }
+        }));
     }
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
@@ -73,10 +74,15 @@ export function createTextRedactor(known = new Set()) {
         }
       }
       result += field ? match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker)
-        : urlText ? redactUrl(urlText) : '[binary omitted]';
+        : urlText ? redactQuotedUrl(urlText, value[part.index - 1] === "'", redactUrl) : '[binary omitted]';
       cursor = diagnosticParts.lastIndex;
     }
     return result + value.slice(cursor);
+  }
+  function redactQuotedUrl(urlText, singleQuoted, redact) {
+    // Inside single quotes, only a final apostrophe (optionally followed by a period or comma) closes the URL.
+    const closing = singleQuoted ? (/'[.,]*$/.exec(urlText)?.[0] ?? '') : '';
+    return closing ? redact(urlText.slice(0, -closing.length)) + closing : redact(urlText);
   }
   function redactUrl(urlText) {
     try {
