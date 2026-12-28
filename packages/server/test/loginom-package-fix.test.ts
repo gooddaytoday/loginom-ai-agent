@@ -195,7 +195,9 @@ const plan = {
 const skill = (id = "workflow-refactor") => ({ tool: "skill", input: { id } })
 const apply = (id: string) => ({ tool: "loginom_dock_node_apply", input: { operation_id: id } })
 const read = (id: string) => ({ tool: "loginom_dock_node_read", input: { operation_id: id } })
-const fixed = (checkedBy: string) => ({ findingId: "period", status: "fixed", text: "12 месяцев вместо одного", checkedBy })
+// What the package did and what the copy does, in the words of a person: a change is not reported without them.
+const words = { before: "за прошлый месяц", after: "за весь год" }
+const fixed = (checkedBy: string) => ({ findingId: "period", status: "fixed", text: "12 месяцев вместо одного", ...words, checkedBy })
 // An edit is reported as failed only with the step that Loginom refused.
 const refusedName = read("failed-name")
 const failed = { findingId: "naming", status: "failed", text: "Loginom не принял название", checkedBy: "failed-name" }
@@ -237,6 +239,8 @@ describe("the report of a fix", () => {
         const system = requests[1].system.map((part) => part.text).join("\n")
         expect(system).toContain("period — Отчёт берёт только прошлый месяц")
         expect(system).toContain("naming — Узлы названы одинаково")
+        // Asked for before the first edit: after it the model may no longer know how the package calculated.
+        expect(system).toMatch(/Before the first edit, note in plain words how the original package calculates each of them/)
         expect(yield* app.reminders(session)).toEqual([])
       }),
     timeout,
@@ -287,12 +291,42 @@ describe("the report of a fix", () => {
   )
 
   it.live(
+    "goes back once with every change not told in words, and keeps the words with the record",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const bare = (item: object) => ({ ...item, before: undefined, after: undefined })
+        const unchecked = { findingId: "naming", status: "unchecked", text: "Итог не прочитан", ...words, checkedBy: "failed-name" }
+        yield* app.prompt(
+          session,
+          [
+            skill(),
+            refusedName,
+            apply("edit"),
+            read("check"),
+            report(bare(fixed("check")), bare(unchecked)),
+            report(fixed("check"), unchecked),
+            { text: "Готово." },
+          ],
+          plan,
+        )
+        expect(yield* app.calls(session, tool)).toMatchObject([
+          { status: "error", error: { message: expect.stringContaining("without before or after: period, naming.") } },
+          { status: "completed", metadata: { loginomPackageFix: { items: [fixed("check"), unchecked] } } },
+        ])
+        expect(yield* app.reminders(session)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
     "goes back with an edit nobody checked, and in the end is taken as it is",
     () =>
       Effect.gen(function* () {
         const app = yield* boot
         const session = yield* app.create()
-        const unchecked = { findingId: "naming", status: "unchecked", text: "Итог после правки не прочитан" }
+        const unchecked = { findingId: "naming", status: "unchecked", text: "Итог после правки не прочитан", ...words }
         yield* app.prompt(
           session,
           [
@@ -330,7 +364,7 @@ describe("the report of a fix", () => {
         const app = yield* boot
         const session = yield* app.create()
         const waved = { findingId: "naming", status: "failed", text: "Правка в копию не внесена" }
-        const done = { findingId: "naming", status: "fixed", text: "Все узлы названы", checkedBy: "names" }
+        const done = { findingId: "naming", status: "fixed", text: "Все узлы названы", ...words, checkedBy: "names" }
         const start = [skill(), todos("in_progress", "pending"), apply("edit"), read("check"), report(fixed("check"), waved)]
         yield* app.prompt(
           session,
@@ -358,8 +392,8 @@ describe("the report of a fix", () => {
         const session = yield* app.create()
         // Seen with a model at a low effort: one edit without a check, one finding never tried, and then only words.
         const waved = { findingId: "naming", status: "failed", text: "Штатный разбор недоступен" }
-        const unchecked = { findingId: "period", status: "unchecked", text: "В данных нет такого случая" }
-        const named = { findingId: "naming", status: "fixed", text: "Все узлы названы", checkedBy: "names" }
+        const unchecked = { findingId: "period", status: "unchecked", text: "В данных нет такого случая", ...words }
+        const named = { findingId: "naming", status: "fixed", text: "Все узлы названы", ...words, checkedBy: "names" }
         const off = todos("completed", "cancelled")
         const giveUp = { text: "Исправил 0 из 2, ваш пакет не тронут." }
         yield* app.prompt(
@@ -406,7 +440,7 @@ describe("the report of a fix", () => {
       Effect.gen(function* () {
         const app = yield* boot
         const session = yield* app.create()
-        const unchecked = { findingId: "period", status: "unchecked", text: "Итог после правки не прочитан" }
+        const unchecked = { findingId: "period", status: "unchecked", text: "Итог после правки не прочитан", ...words }
         yield* app.prompt(
           session,
           [
@@ -466,7 +500,7 @@ describe("a fix that ends", () => {
     // A refused report is asked for again, so the card is not left without any result.
     ["silently is reminded again while its report is refused", [refusedName, apply("a"), { text: "Готово." },
       ...[1, 2, 3].flatMap(() => [
-        report({ findingId: "period", status: "unchecked", text: "Итог не прочитан" }, failed), { text: "Готово." }])],
+        report({ findingId: "period", status: "unchecked", text: "Итог не прочитан", ...words }, failed), { text: "Готово." }])],
       { applied: 1, reminders: [asked, asked, asked], reported: ["error", "error", "completed"] }],
     ["with its report leaves open steps", [todos("in_progress", "pending"), refusedName, apply("a"), report(fixed("a"), failed),
       { text: "Готово." }, apply("never")], { applied: 1, reminders: [] }],

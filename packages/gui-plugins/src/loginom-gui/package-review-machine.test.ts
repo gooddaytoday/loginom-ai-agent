@@ -295,6 +295,12 @@ const said = (id: string) => ({ id, type: "assistant" as const, content: [{ type
 const done = { findingId: "input", status: "fixed" as const, text: "900 строк до и после", checkedBy: "op" }
 const half = { findingId: "period", status: "unchecked" as const, text: "в данных нет 31.10" }
 
+test("the outcome of a finding has the agent's words for what was and what is, when the record has them", () => {
+  const words = { before: "месяц без последнего дня", after: "весь месяц" }
+  const { items } = reviewOutcome(reviewRounds([said("msg_review"), sent("fix_1"), result("told", done, { ...half, ...words })], "msg_review"))
+  expect(items.map(({ before, after }) => [before, after])).toEqual([[undefined, undefined], [words.before, words.after]])
+})
+
 test("rounds follow the review, keep the agent's latest report and forget what was undone", () => {
   const messages = [said("msg_review"), sent("fix_1"), said("work"), result("told", done, half), { id: "ask", type: "user" as const },
     said("reply"), sent("fix_2"), said("again")]

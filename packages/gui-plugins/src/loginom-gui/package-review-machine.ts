@@ -478,7 +478,7 @@ function fixRecord(content: Parts) {
 type Sent = PackageReviewPlan["selected"][number]
 export type ReviewOutcome = {
   /** Every finding ever sent, once, with its latest result; without one the agent did not say. */
-  items: { item: Sent; status?: PackageFixRecord["items"][number]["status"]; text?: string }[]
+  items: { item: Sent; status?: PackageFixRecord["items"][number]["status"]; text?: string; before?: string; after?: string }[]
   /** «Исправил N из M» is about the findings. The offer to tidy the diagram has a line of its own. */
   fixed: number
   /** Findings changed in the copy without a look at the result: they are there, although not among the fixed. */
@@ -499,7 +499,7 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
   for (const { plan, record } of rounds)
     for (const item of plan.selected) {
       const result = record?.items.find((entry) => entry.findingId === item.findingId)
-      items.set(item.findingId, { item, status: result?.status, text: result?.text })
+      items.set(item.findingId, { item, status: result?.status, text: result?.text, before: result?.before, after: result?.after })
     }
   const all = [...items.values()]
   const findings = all.filter((entry) => !isOffer(entry.item.findingId))

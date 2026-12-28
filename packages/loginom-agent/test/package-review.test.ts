@@ -326,7 +326,8 @@ describe("package review report and plan", () => {
 
   test("a fix report names every sent finding once and proves what it calls fixed", () => {
     const sent = { ...plan, selected: [{ findingId: "period", title: "a" }, { findingId: "naming", title: "b" }] }
-    const fixed = { findingId: "period", status: "fixed" as const, text: "4 118 строк до и после", checkedBy: "op-check" }
+    const words = { before: "за прошлый месяц", after: "за весь год" }
+    const fixed = { findingId: "period", status: "fixed" as const, text: "4 118 строк до и после", checkedBy: "op-check", ...words }
     const failed = { findingId: "naming", status: "failed" as const, text: "Loginom не принял название" }
     const shown = (operationId: string) => operationId === "op-check"
     const validate = (...items: (typeof PackageFixItem.Type)[]) => validateFixReport({ version: 1, items }, sent, shown)
@@ -343,6 +344,39 @@ describe("package review report and plan", () => {
     const record = { version: 1, reviewTurnID: "msg_review", packagePath: "/user/a.lgp", items: [fixed, failed] }
     expect(readPackageFixRecord(record)).toEqual(record as never)
     expect(readPackageFixRecord({ ...record, items: [{ ...fixed, status: "done" }] })).toBeUndefined()
+  })
+
+  test("a change is told in words, before and after, and one refusal names every finding without them", () => {
+    const ids = ["period", "returns", "naming", tidySchemeFindingId, groupBlocksFindingId]
+    const sent = { ...plan, selected: ids.map((findingId) => ({ findingId, title: findingId })) }
+    const bare = [
+      { findingId: "period", status: "fixed" as const, text: "12 месяцев вместо одного", checkedBy: "op" },
+      { findingId: "returns", status: "unchecked" as const, text: "Возвратов в данных нет" },
+      { findingId: "naming", status: "failed" as const, text: "Loginom не принял название" },
+      { findingId: tidySchemeFindingId, status: "fixed" as const, text: "2 узла получили названия", checkedBy: "op" },
+      { findingId: groupBlocksFindingId, status: "unchecked" as const, text: "Собран 1 блок из 2" },
+    ]
+    const words = { before: "за прошлый месяц", after: "за весь год" }
+    const told = (period: object, returns: object = words, rest: object = {}) =>
+      validateFixReport({ version: 1, items: bare.map((item, index) => ({ ...item, ...([period, returns][index] ?? rest) })) }, sent, () => true)
+
+    // A change that failed and the offers have nothing to say here.
+    expect(told(words)).toBeUndefined()
+    expect(told({}, {})).toMatch(/without before or after: period, returns\..*send the whole report again/)
+    expect(told({ before: words.before }, { ...words, after: " " })).toContain("without before or after: period, returns.")
+    expect(told({ before: "За год", after: "за год " })).toContain("before and after say the same: period.")
+    expect(told({ ...words, before: "я".repeat(121) })).toContain("longer than 120 characters: period.")
+    expect(told({ before: "я".repeat(120), after: "ю".repeat(120) })).toBeUndefined()
+    expect(told(words, words, { before: "я".repeat(121) })).toContain(`longer than 120 characters: naming, ${tidySchemeFindingId}, ${groupBlocksFindingId}.`)
+    // Different faults come back together: a refusal that names one makes the model repair only that one.
+    expect(told({}, { before: "по дням", after: "по дням" })).toMatch(/without before or after: period; before and after say the same: returns\./)
+  })
+
+  test("a fix record is read without the words, as earlier versions kept it, and with a field that a later one adds", () => {
+    const item = { findingId: "period", status: "fixed" as const, text: "4 118 строк до и после", checkedBy: "op" }
+    const record = { version: 1, reviewTurnID: "msg_review", packagePath: "/user/a.lgp", items: [item] }
+    expect(readPackageFixRecord(record)).toEqual(record as never)
+    expect(readPackageFixRecord({ ...record, later: 1, items: [{ ...item, later: "x" }] })).toEqual(record as never)
   })
 
   test("the nodes of a finding are taken from the latest review in the conversation", () => {
@@ -408,7 +442,7 @@ describe("package review and workflow refactor skills", () => {
   test("a fix is reported by finding, after the save, and the answer does not repeat it", async () => {
     const skill = await read("workflow-refactor")
     expect(skill.indexOf(packageFixReportTool)).toBeGreaterThan(skill.indexOf("package.save_checkpoint"))
-    for (const word of ["findingId", "checkedBy", ...PackageFixStatus.literals]) expect(skill).toContain(`\`${word}\``)
+    for (const word of ["findingId", "checkedBy", "before", "after", ...PackageFixStatus.literals]) expect(skill).toContain(`\`${word}\``)
     expect(skill).toMatch(/продолжает прежнее исправление[^\n]*в той же копии/)
     expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(40_000)
   })

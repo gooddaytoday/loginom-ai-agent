@@ -103,6 +103,10 @@ export const PackageFixItem = Schema.Struct({
   status: PackageFixStatus,
   // One phrase for a person who did not build the package: what was checked, what was not, or why it failed.
   text: Schema.NonEmptyString,
+  // What the package did and what the copy does now, in the same plain words. Records of earlier versions have neither.
+  // An empty one passes here, so that validateFixReport names every finding without the words at once.
+  before: Schema.optionalKey(Schema.String),
+  after: Schema.optionalKey(Schema.String),
   // The operation_id of the step that showed the result, or of the one that Loginom refused.
   checkedBy: Schema.optionalKey(Schema.NonEmptyString),
 })
@@ -120,6 +124,7 @@ export const PackageFixRecord = Schema.Struct({
 export type PackageFixRecord = typeof PackageFixRecord.Type
 
 const longestFixText = 240
+const longestFixWords = 120
 const decodeFix = Schema.decodeUnknownOption(PackageFixRecord)
 
 export function readPackageFixRecord(input: unknown) {
@@ -144,6 +149,25 @@ export function validateFixReport(
     if (item.status === "fixed" && (!item.checkedBy || !shown(item.checkedBy)))
       return `Finding ${item.findingId}: "fixed" needs checkedBy, the operation_id of a successful step of this turn that showed the result. If no step showed it, the status is "unchecked".`
   }
+  const untold = untoldChanges(report.items)
+  if (untold.length)
+    return `before and after tell a person what the original package did and what the copy does now, such as «за прошлый месяц» and «за весь год»: two different phrases of at most ${longestFixWords} characters. ${untold.join("; ")}. Repair all of this and send the whole report again.`
+}
+
+/** Everything wrong with the words of the changes at once, so that one repair is enough. */
+function untoldChanges(items: PackageFixReport["items"]) {
+  const plain = (words = "") => words.trim().toLowerCase()
+  const changes = items.filter((item) => item.status !== "failed" && !isOffer(item.findingId))
+  const told = changes.filter((item) => plain(item.before) && plain(item.after))
+  const ids = (found: PackageFixReport["items"]) => found.map((item) => item.findingId)
+  return problems([
+    ["without before or after", ids(changes.filter((item) => !told.includes(item)))],
+    ["before and after say the same", ids(told.filter((item) => plain(item.before) === plain(item.after)))],
+    [
+      `before or after longer than ${longestFixWords} characters`,
+      ids(items.filter((item) => [item.before, item.after].some((words = "") => words.length > longestFixWords))),
+    ],
+  ])
 }
 
 const decodeReport = Schema.decodeUnknownOption(PackageReviewReport, { onExcessProperty: "error" })

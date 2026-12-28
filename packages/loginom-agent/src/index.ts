@@ -69,6 +69,7 @@ import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
 import {
+  isOffer,
   type PackageFixRecord,
   PackageFixReport,
   type PackageReviewPlan,
@@ -926,7 +927,7 @@ export default (
       editor.add({
         name: packageFixReportTool,
         description:
-          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but Loginom refused the step that would show its result. failed: Loginom refused the change itself. Both need checkedBy of that refused step. An edit you have not started or not checked is not reported yet: do it first. text: one phrase in the user's language for a person who did not build the package, without codes or node internals.",
+          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but Loginom refused the step that would show its result. failed: Loginom refused the change itself. Both need checkedBy of that refused step. An edit you have not started or not checked is not reported yet: do it first. text: one phrase. before and after, for fixed and unchecked except tidy-scheme and group-blocks: how the original package calculates it and how the copy does now, as «за прошлый месяц» and «за весь год», at most 120 characters each, no result numbers. All three are in the user's language for a person who did not build the package: no formulas, GUIDs, codes, node internals or column names such as Column8.",
         input: PackageFixReport,
         options: { codemode: false },
         execute: async (report, call) => {
@@ -1242,9 +1243,13 @@ export default (
       // The card's prompt has only the titles, and a compaction can take away the report with the IDs.
       if (current.fixPlan && event.tools[packageFixReportTool]) {
         const findings = current.fixPlan.selected.map((item) => `${item.findingId} — ${item.title}`)
+        // After the edit the model may no longer have what the package did. A name or a block has nothing to tell.
+        const words = current.fixPlan.selected.some((item) => !isOffer(item.findingId))
+          ? ["Before the first edit, note in plain words how the original package calculates each of them: the report needs it as before, and the new rule as after."]
+          : []
         event.system.push({
           type: "text",
-          text: [`The findings of this fix for ${packageFixReportTool}, as findingId — title:`, ...findings].join("\n"),
+          text: [`The findings of this fix for ${packageFixReportTool}, as findingId — title:`, ...findings, ...words].join("\n"),
         })
       }
       // The fallback for a chat without a kept grant, such as one from an earlier version (decision skill-grant-persist-new-client).
