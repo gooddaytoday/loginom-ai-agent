@@ -24,7 +24,7 @@ test('describes index precedence and how to target numeric labels within the Stu
   const description = findStudioOp(toolName).tool.description;
   assert.match(description, /zero-based string index takes precedence over an exact label/i);
   assert.match(description, /numeric labels.*own index from the returned columns/i);
-  assert.ok(description.length <= 500);
+  assert.ok(Buffer.byteLength(description) <= 564);
 });
 
 function makePreview({

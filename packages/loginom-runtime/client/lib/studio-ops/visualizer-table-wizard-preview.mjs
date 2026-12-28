@@ -26,11 +26,12 @@ export const visualizerTableWizardPreviewOp = {
   tool: {
     name: 'dock_visualizer_table_wizard_preview',
     description: 'Read displayed values in a Studio 7.4.2 wizard preview or adjust temporary columns. '
-      + 'The graph requires node_id and, for active nodes, allow_deactivate=true. '
+      + 'From the graph, supply node_id and, for active nodes, allow_deactivate=true. '
       + 'For columns:{hide,show,pin,unpin}, a zero-based string index takes precedence over an exact label. '
       + "For numeric labels, use the column's own index from the returned columns. "
       + 'reopen_preview reads the reset layout. close_preview defaults true. '
-      + 'return_to_scenario defaults true from the graph, false in an open wizard.',
+      + 'return_to_scenario defaults true from the graph, false in an open wizard. '
+      + 'max_rows defaults to 20 (cap 100), max_columns to 10 (cap 20).',
     inputSchema: shape({
       operation_id: id, ...identity, action: {enum: ['read', 'columns']},
       allow_deactivate: {...bool, default: false}, max_rows: {...count, maximum: 100, default: 20},
