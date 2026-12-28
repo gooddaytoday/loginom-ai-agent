@@ -2181,7 +2181,8 @@ test('E8012 rejects stale DisplayValue, missing DisplayValue, and foreign owner 
 });
 
 test('PAL-04 restores the same palette width after toggling the active panel', async () => {
-  const {run, base, form, addElement, control, handlers, components} = fixture({readOnly:true});
+  const {run, base, form, addElement, control, handlers, components, page, globals} = fixture({readOnly:true});
+  page.evaluate = async expression => structuredClone(await runInNewContext(expression, globals));
   const toggle = control('btnShowVendors', {pressed:true});
   const panel = addElement(form, 'div', {tid:base + ';pnlVendorsAccordeon', ext:{}});
   panel.rect.width = 318;
@@ -2329,7 +2330,7 @@ test('PAL-80 toggles frequent items using the active standard settings menu', as
 
 for (const section of ['standard', 'derived']) test(section === 'standard' ?
   'PAL-31 adds exactly the selected standard component from its own menu' :
-  'PAL-176 uses the derived execute menu and reads the created instance label', async () => {
+  'PAL-176 inspects and uses the numbered derived menu for the selected row', async () => {
   const {run, base, document, sections, addElement, handlers, components, controller, graph, globals} = palettePanelFixture();
   const activeSection = sections[section];
   const derived = section === 'derived';
@@ -2348,8 +2349,9 @@ for (const section of ['standard', 'derived']) test(section === 'standard' ?
   let picked;
   tree.getSelection = () => picked ? [picked] : [];
   tree.getView = () => ({getRecord:element => element === row ? item : null});
-  const menuTid = derived ? 'mn' : 'mnComponentsContextMenu';
+  const menuTid = derived ? 'mn-1' : 'mnComponentsContextMenu';
   const menu = addElement(document.body, 'div', {tid:menuTid, className:'x-menu', ext:{
+    ownerCmp:{el:{dom:activeSection.tree}},
     hide:() => { menu.style.display = 'none'; },
   }});
   menu.style.display = 'none';
@@ -2372,6 +2374,15 @@ for (const section of ['standard', 'derived']) test(section === 'standard' ?
     menu.style.display = 'none';
   });
 
+  if (derived) {
+    const inspection = await run('palette_item', {
+      action:'inspect_commands', section, path:['Трансформация', 'Калькулятор'], guid:'calc-guid',
+    });
+    assert.equal(inspection.status, 'SUCCEEDED', JSON.stringify(inspection));
+    assert.deepEqual(inspection.output.commands[0], {id:'mniAddExecNode',state:'available'});
+    assert.equal(menu.style.display, 'none');
+    assert.equal(diagram.FNodes.FCollection.length, 0);
+  }
   const result = await run('palette_item', {
     action:'add', section, path:['Трансформация', 'Калькулятор'], guid:'calc-guid', ...(derived ? {mode:'execute'} : {}),
   });
@@ -2379,6 +2390,57 @@ for (const section of ['standard', 'derived']) test(section === 'standard' ?
   assert.deepEqual(result.output.added, {node_id:'inserted-calc', x:72, y:72, selected:true,
     label:derived ? 'Калькулятор (выполнение)' : 'Калькулятор'});
   assert.equal(result.output.package_saved, false);
+  if (derived) {
+    components.get(menu.id).ownerCmp = {el:{dom:sections.standard.tree}};
+    const foreign = await run('palette_item', {
+      action:'inspect_commands', section, path:['Трансформация', 'Калькулятор'], guid:'calc-guid',
+    }, 'foreign-menu');
+    assert.match(foreign.error.message, /belongs to another Studio control/);
+    assert.equal(menu.style.display, '');
+    assert.equal(diagram.FNodes.FCollection.length, 1);
+  }
+});
+
+test('palette inspect resolves native connection GUIDs for same-name rows before reading commands', async () => {
+  const {run, base, document, sections, addElement, handlers, components} = palettePanelFixture();
+  await run('palette_panel', {action:'select_section', section:'connections'});
+  const {root, tree} = sections.connections;
+  const nativeTree = components.get(tree.id);
+  const entries = [
+    {modelNode:Promise.resolve({Guid:Promise.resolve('{model-guid}')}),guid:'legacy-guid'},
+    {node:{Guid:Promise.resolve('{node-guid}')}},
+    {Data:{Guid:Promise.resolve('{data-guid}')}},
+  ];
+  const records = new Map();
+  let selected = [], opened;
+  nativeTree.getSelection = () => selected;
+  nativeTree.getView = () => ({getRecord:element => records.get(element)});
+  const menu = addElement(document.body, 'div', {tid:'mn', className:'x-menu', ext:{
+    ownerCmp:{el:{dom:tree}}, hide:() => {menu.style.display = 'none';},
+  }});
+  menu.style.display = 'none';
+  addElement(menu, 'div', {tid:'mn;mniGoToConnection', ext:{}});
+  entries.forEach((value,i) => {
+    const record = {data:{...value,text:'Источник',leaf:true}};
+    root.childNodes.push(record);
+    const row = addElement(tree, 'tr');
+    const text = addElement(row, 'span', {tid:base + ';source-' + i + ';TreeText'});
+    row.rect = text.rect = {x:30,y:305+i*26,width:125,height:23};
+    records.set(row,record);
+    handlers.set(text, ({button} = {}) => {
+      selected = [record];
+      if (button === 'right') {opened = record; menu.style.display = '';}
+    });
+  });
+  const panel = await run('palette_panel', {action:'inspect'});
+  assert.equal(panel.status, 'SUCCEEDED', JSON.stringify(panel));
+  assert.deepEqual(panel.output.rows.map(row => row.guid), ['{model-guid}','{node-guid}','{data-guid}']);
+  const {path,guid} = panel.output.rows[0];
+  const result = await run('palette_item', {action:'inspect_commands',section:'connections',path,guid});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.deepEqual(result.output.commands[1], {id:'mniGoToConnection',state:'available'});
+  assert.equal(opened, root.childNodes[0]);
+  assert.equal(menu.style.display, 'none');
 });
 
 test('PAL-25 reads the native search mode independently of the retained filter text and rows', async () => {

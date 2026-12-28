@@ -108,6 +108,12 @@
     "action_key": "canvas.nodes.palette_navigation"
   },
   {
+    "module": "./nodes-palette-source.mjs",
+    "symbol": "nodesPaletteSourceOp",
+    "tool": "dock_canvas_nodes_palette_source",
+    "action_key": "canvas.nodes.palette_source"
+  },
+  {
     "module": "./nodes-palette.mjs",
     "symbol": "nodesPaletteOp",
     "tool": "dock_canvas_nodes_palette_panel",

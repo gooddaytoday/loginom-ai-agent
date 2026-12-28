@@ -2,7 +2,7 @@ import {makeAccessCode} from './access-manage.mjs';
 import {prepareStudioScenario, STUDIO_ID_SCHEMA, studioObjectSchema} from './shared-browser.mjs';
 
 const key = 'canvas.nodes.palette_navigation';
-const actions = {enum: ['open_list', 'open_entry']};
+const actions = {enum: ['open_list', 'open_entry', 'go_to_base']};
 const sections = {enum: ['derived', 'connections']};
 const ids = {operation_id: STUDIO_ID_SCHEMA, document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA};
 const guid = {type: 'string', minLength: 1, maxLength: 128};
@@ -10,7 +10,7 @@ const guid = {type: 'string', minLength: 1, maxLength: 128};
 export const nodesPaletteNavigationOp = {
   tool: {
     name: 'dock_canvas_nodes_palette_navigation',
-    description: 'Visit the current module’s derived component list or connections manager through its palette menu, verify the destination, and return to the prepared scenario.',
+    description: 'Visit the owning module’s derived component list, a derived base node or connections manager through the palette menu, verify the destination and return to the prepared scenario.',
     inputSchema: studioObjectSchema({
       ...ids, action: actions, section: sections, guid,
       path: {type: 'array', minItems: 1, maxItems: 32, items: {type: 'string', maxLength: 240}},
@@ -21,16 +21,19 @@ export const nodesPaletteNavigationOp = {
     action_key: key, capability: key, revision: '1', timeout_ms: 20_000,
     output_schema: studioObjectSchema({
       document_id: ids.document_id, workflow_id: ids.workflow_id, action: actions, section: sections,
-      selected_guid: {type: ['string', 'null']}, row_count: {type: 'integer', minimum: 0},
+      selected_guid: {type: ['string', 'null']}, row_count: {type: 'integer', minimum: 0}, base_node_id: ids.workflow_id,
       applied: {type: 'boolean'}, package_saved: {const: false},
-    }),
+    }, ['document_id', 'workflow_id', 'action', 'section', 'selected_guid', 'applied', 'package_saved']),
   },
   enabled: ({userProfile}) => Boolean(userProfile),
   connectionGuard: 'in-receipt',
   prepare(request, context) {
-    const {action, path, guid} = request;
-    if (path[0] !== 'Текущий модуль' || (action === 'open_entry' ? path.length < 2 || !guid : path.length !== 1 || guid))
-      throw Error('Address the current module folder, or an exact entry inside it by path and GUID');
+    const {action, section, path, guid} = request;
+    const local = path[0] === 'Текущий модуль';
+    if ((!local && (section !== 'derived' || action !== 'open_entry')) ||
+      (action === 'go_to_base' && section !== 'derived') ||
+      (action === 'open_list' ? path.length !== 1 || guid : path.length < 2 || !guid))
+      throw Error('Address the current module folder or an exact supported entry by path and GUID');
     return prepareStudioScenario(request, context, {writable: false, extraTask: {writable: false, actionKey: key}});
   },
   browserCode: task => makeAccessCode(task, navigateFromPalette),
@@ -38,23 +41,33 @@ export const nodesPaletteNavigationOp = {
   validateReceipt({parameters}, {status, output}) {
     if (status === 'SUCCEEDED' && (output.document_id !== parameters.document_id ||
       output.workflow_id !== parameters.workflow_id || output.section !== parameters.section ||
-      output.action !== parameters.action || output.selected_guid !== (parameters.guid ?? null)))
+      output.action !== parameters.action || output.selected_guid !== (parameters.guid ?? null) ||
+      (parameters.action === 'go_to_base' ? !output.base_node_id : !Number.isInteger(output.row_count))))
       throw Error('The confirmed palette navigation belongs to a different target');
   },
   uncertainCode: 'ACCESS_UNCONFIRMED',
   inspectInstruction: 'Inspect the original navigation before clicking the palette again.',
 };
 
-async function navigateFromPalette({ui, task, context, entry, active, wait, matching, click, ready, refuse, readStoreRows, contextMenu}) {
+async function navigateFromPalette({ui, task, context, entry, active, wait, matching, click, ready, guard, close, refuse, readStoreRows, contextMenu}) {
   const {action, section, path, guid} = task.parameters;
   const {model, prefix, workflow, pkg, controller} = context;
   const derived = section === 'derived';
-  const module = workflow.ParentNode;
-  if (!module || module === pkg) refuse('ACCESS_MODULE_UNAVAILABLE');
-  const target = derived ? ui.one((module.FSubNodes?.FItems ?? []).filter(node =>
+  const external = path[0] !== 'Текущий модуль';
+  const baseRoute = action === 'go_to_base';
+  let module;
+  const ancestors = new Set();
+  let ancestor = workflow.ParentNode;
+  while (ancestor && ancestor !== pkg && !ancestors.has(ancestor)) {
+    ancestors.add(ancestor);
+    if (!module && ancestor.FWorkflowNode?.ParentNode === ancestor) module = ancestor;
+    ancestor = ancestor.ParentNode;
+  }
+  if (ancestor !== pkg || !module) refuse('ACCESS_MODULE_UNAVAILABLE');
+  const target = external ? null : baseRoute ? module.FWorkflowNode : derived ? ui.one((module.FSubNodes?.FItems ?? []).filter(node =>
     node.constructor.name === 'VendorsTreeNode' || node.DisplayName === 'Компоненты'), 'module components list') :
     module.FConnectionsNode;
-  if (!target || (!derived && module.FWorkflowNode !== workflow)) refuse('ACCESS_MODULE_UNAVAILABLE');
+  if (!external && (!target || target.ParentNode !== module)) refuse('ACCESS_MODULE_UNAVAILABLE');
 
   const treeName = derived ? 'pnlDerivedVendors' : 'pnlConnections';
   const modelForm = model.FView?.el?.dom;
@@ -68,11 +81,14 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
   const store = tree.getStore?.();
   const normalization = value => String(value ?? '').replace(/^\{|\}$/g, '').toLowerCase();
   const recordId = async data => {
-    if (derived) return normalization(data?.vendorGuid ?? (await data?.Data?.VendorGuid) ?? (await data?.Data?.Guid));
-    const node = data?.modelNode ?? data?.node ?? data?.Node ?? data?.Data;
-    return normalization((await node?.Guid) ?? data?.guid ?? data?.Guid ?? data?.connectionGuid);
+    if (derived) {
+      const definition = await data?.Data;
+      return normalization((await data?.vendorGuid) ?? (await definition?.VendorGuid) ?? (await definition?.Guid) ?? (await data?.guid));
+    }
+    const node = await (data?.modelNode ?? data?.node ?? data?.Node ?? data?.Data);
+    return normalization((await node?.Guid) ?? (await data?.guid) ?? (await data?.Guid) ?? (await data?.connectionGuid));
   };
-  const entryOpen = action === 'open_entry';
+  const entryOpen = action !== 'open_list';
   const record = await wait(async () => {
     if (store?.isLoading?.()) return null;
     let branch = store?.getRoot?.();
@@ -87,6 +103,14 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
     const leaf = branch?.isLeaf?.() ?? branch?.data?.leaf;
     return branch && Boolean(leaf) === entryOpen ? branch : null;
   }, 'ACCESS_PALETTE_ROW_UNAVAILABLE');
+  if (external && !await record.data.remoteNode) refuse('ACCESS_PALETTE_OWNER_UNVERIFIED');
+  const baseId = async () => {
+    const vendor = await record.data.vendor, base = await vendor?.BaseComponent;
+    return normalization(await (await base?.ParentNode)?.Guid);
+  };
+  const baseGuid = baseRoute ? await baseId() : null;
+  if (baseRoute && (!/^[\w.:-]{1,128}$/.test(baseGuid) || controller.FMapStore?.GetNodeByRef(target)?.data?.node !== target))
+    refuse('DERIVED_BASE_UNVERIFIED');
   const row = ui.one(ui.all('[data-tid]', element).filter(label => {
     if (!label.getAttribute('data-tid').endsWith(';TreeText')) return false;
     const tr = label.closest('tr');
@@ -101,19 +125,63 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
     if (before.length) selection.select(before);
     else selection.deselectAll();
   };
+  guard();
   if (before.length !== 1 || before[0] !== record) selection.select(record);
-  const command = derived ? entryOpen ? 'mniGoToDerivedVendor' : 'mniGoToDerivedVendors' :
+  const command = baseRoute ? 'mniGoToBaseNodeOfDerived' : derived ? entryOpen ? 'mniGoToDerivedVendor' : 'mniGoToDerivedVendors' :
     entryOpen ? 'mniGoToConnection' : 'mniGoToConnections';
   const {control, menu} = await contextMenu(row, 'mn;' + command);
   const menuOwner = ui.native(menu)?.ownerCmp?.el?.dom;
+  if (menuOwner && !element.contains(menuOwner) && !menuOwner.contains(element)) {
+    delete entry.menu;
+    refuse('ACCESS_PALETTE_MENU_UNVERIFIED');
+  }
+  const recordStillMatches = !entryOpen || await recordId(record.data) === normalization(guid);
+  const baseStillMatches = !baseRoute || await baseId() === baseGuid;
   const picked = selection.getSelection();
-  if (!menu || picked.length !== 1 || picked[0] !== record ||
-    (entryOpen && await recordId(record.data) !== normalization(guid)) ||
-    (menuOwner && !element.contains(menuOwner) && !menuOwner.contains(element)))
+  if (!menu?.contains(control) || picked.length !== 1 || picked[0] !== record ||
+    !recordStillMatches || !baseStillMatches)
     refuse('ACCESS_PALETTE_MENU_UNVERIFIED');
 
-  entry.routes.add(target);
+  if (target) entry.routes.add(target);
   click(control, {menu, effect: true});
+  if (external) {
+    const {box,no} = await wait(() => {
+      const message = matching('msgbox;cnt;cnt;cmp') ?? matching('msgbox;cnt;cnt');
+      const box = message?.closest('.x-message-box');
+      if (!box || ui.text(matching('msgbox;p.h;p.t',box)) !== 'Loginom 7.4.2') return null;
+      const text = ui.text(message);
+      const question = text.match(/^В открытых пакетах не найден связанный производный компонент:\s*(.+?)\s*Попробовать открыть пакет\?$/i);
+      if (!question) return null;
+      const subject = question[1].toLowerCase();
+      const identifies = value => {
+        const index = value ? subject.indexOf(value) : -1;
+        const word = /[\p{L}\p{N}_-]/u;
+        return index >= 0 && !word.test(subject[index - 1] ?? '') &&
+          !word.test(subject[index + value.length] ?? '');
+      };
+      if (!identifies(normalization(guid)) && !identifies(path.at(-1).toLowerCase())) return null;
+      const no = matching('msgbox;tlb;no',box), yes = matching('msgbox;tlb;yes',box);
+      return ui.text(no) === 'Нет' && ui.text(yes) === 'Открыть' && ready(box) ? {box,no} : null;
+    }, 'ACCESS_EXTERNAL_OWNER_UNVERIFIED');
+    entry.dialogs.add(box);
+    await close(box,no);
+    await wait(() => active() === workflow && ready(), 'ACCESS_PALETTE_DESTINATION_UNVERIFIED');
+    entry.effect = false;
+    refuse('ACCESS_EXTERNAL_OWNER_CLOSED');
+  }
+  if (baseRoute) {
+    const node = await wait(() => {
+      const view = controller.FController;
+      const root = matching(prefix + ';ModelForm');
+      const canvas = root && matching(prefix + ';ModelForm;cmpDiagram',root);
+      const diagram = view?.FDiagram;
+      if (active() !== target || !root || !canvas || view.FView?.el?.dom !== root ||
+        diagram?.FmxGraph?.container !== canvas || !ready()) return null;
+      return ui.one((diagram.FNodes?.FCollection ?? []).filter(node => normalization(node.FGuid) === baseGuid),
+        'verified base node');
+    }, 'DERIVED_BASE_UNVERIFIED');
+    return {section, selected_guid: guid, base_node_id: node.FGuid};
+  }
   const result = await wait(async () => {
     const view = controller.FController;
     const name = derived ? 'VendorsListForm' : 'ConnectionsViewWizard';

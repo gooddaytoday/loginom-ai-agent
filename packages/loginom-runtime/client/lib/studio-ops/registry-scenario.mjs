@@ -16,6 +16,7 @@ import {canvasNodesPaletteOp} from './canvas-nodes-palette.mjs';
 import {nodesPaletteOp} from './nodes-palette.mjs';
 import {nodesPaletteItemOp} from './nodes-palette-item.mjs';
 import {nodesPaletteNavigationOp} from './nodes-palette-navigation.mjs';
+import {nodesPaletteSourceOp} from './nodes-palette-source.mjs';
 import {canvasNodesLabelOp} from './canvas-nodes-label.mjs';
 import {canvasNodesSetupOp} from './canvas-nodes-setup.mjs';
 import {canvasNodesLabelEditOp} from './canvas-nodes-label-edit.mjs';
@@ -47,6 +48,7 @@ export const SCENARIO_STUDIO_OPS = Object.freeze([
   nodesPaletteOp,
   nodesPaletteItemOp,
   nodesPaletteNavigationOp,
+  nodesPaletteSourceOp,
   canvasNodesLabelOp,
   canvasNodesSetupOp,
   canvasNodesLabelEditOp,
