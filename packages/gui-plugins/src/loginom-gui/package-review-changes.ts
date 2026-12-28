@@ -6,9 +6,9 @@ import {
   tidySchemeFindingId,
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
-import type { SessionMessageInfo } from "@opencode/client/promise"
+import type { JsonValue, SessionMessageInfo, SessionMessageToolStateCompleted } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
-import { latestChanges, place, type nodeRows, type PackageChanges } from "./package-changes-data"
+import { decodePackageChanges, latestChanges, packageChangeDiagram, place, type nodeRows, type PackageChanges } from "./package-changes-data"
 import { kept, samePackage, type ReviewOutcome } from "./package-review-machine"
 import { readCopy } from "./package-schema/marks"
 import { decodeFacts, savedPackagePath } from "./step-phrase"
@@ -19,11 +19,14 @@ export type ReviewChanges = ReturnType<typeof reviewChanges>
 
 type Review = { turnID: string; report: PackageReviewReport }
 
+/** `apart`: the findings that this comparison has no answer for, see `fixedCopies`. */
+type FixComparison = PackageChanges & { apart?: ReadonlySet<string> }
+
 /**
  * What the fixes of a review changed in the copy: the latest comparison of the reviewed package in their turns. Every
  * comparison is with the original package, so the one of a further round holds the changes of the rounds before it.
  * `unchanged`: the latest comparison has no edit. It reads the scenario alone: a file with another connection differs too.
- * `copyPath`: the file with the work of these turns, see `fixedCopy`.
+ * `copyPath`, `apart` and `apartAgain`: see `fixedCopies`. The comparison itself has `apart` too: `splitRows` gets nothing else.
  */
 export function reviewChanges(
   session: Parameters<typeof latestChanges>[0],
@@ -48,7 +51,11 @@ export function reviewChanges(
   const found = latestChanges(session, turns.slice(equal + 1), ({ originalPath }) =>
     samePackage(review.report.packagePath, originalPath))
 
-  return { ...found, unchanged: equal >= 0 && !found.review, copyPath: fixedCopy(history, review) }
+  const copies = fixedCopies(history, review)
+  const { apart } = copies
+  const compared: FixComparison | undefined = found.review && (apart.size ? { ...found.review, apart } : found.review)
+
+  return { ...found, ...copies, review: compared, unchanged: equal >= 0 && !found.review }
 }
 
 function fixPlan(message: SessionMessageInfo & { type: "user" }, { turnID }: Review) {
@@ -59,73 +66,134 @@ function fixPlan(message: SessionMessageInfo & { type: "user" }, { turnID }: Rev
 
 const readCompared = Schema.decodeUnknownOption(Schema.Struct({ originalPath: Schema.String, copyPath: Schema.String }))
 
+/** What the receipt of a step tells of a copy: which one is open, what a confirmed Save wrote and how that compared. */
+function copyReceipt(metadata: NonNullable<SessionMessageToolStateCompleted["metadata"]>) {
+  const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+
+  return {
+    agentCopy: Option.getOrUndefined(readCopy(metadata.loginom))?.agentCopy,
+    operationId: facts?.operationId,
+    written: facts?.kind === "save" && facts.status === "SUCCEEDED" ? savedPackagePath(facts) : undefined,
+    changes: Option.getOrUndefined(readCompared(metadata.loginomPackageChanges)),
+    unchanged: metadata.loginomPackageUnchanged === true,
+    skipped: metadata.loginomCopyReviewDeferred === true || metadata.loginomCopyReviewSkipped !== undefined,
+  }
+}
+
 /**
- * The file that the last confirmed Save of these fixes wrote, or without a Save the copy that was prepared for them. After
- * a result that the person has read the work goes on in the next file, and only its Save names that one. A Save is of the
- * copy when it says how it compared: a copy saved under a name of the person's own, and any other package, says nothing.
+ * `copyPath`: the file that the last confirmed Save of these fixes wrote, or without a Save the copy that was prepared for
+ * them. After a result that the person has read the work goes on in the next file, and only its Save names that one. A Save
+ * is of the copy when it says how it compared: a copy saved under a name of the person's own, and any other package, says
+ * nothing.
+ *
+ * `apart`: the findings that the latest comparison has no answer for, because they were fixed in another copy. A
+ * `dock_prepare` that names a new copy means that the one before is closed: its fixes went into the original, were
+ * discarded or saved as a version. No step tells which, so only equal originals of the two comparisons bring the findings back.
+ * `apartAgain`: the same for a comparison that the page makes now. That one is of the last saved copy, whatever was
+ * compared before.
  */
-function fixedCopy(messages: readonly SessionMessageInfo[], review: Review) {
+function fixedCopies(messages: readonly SessionMessageInfo[], review: Review) {
   const ours = (originalPath: string) => samePackage(review.report.packagePath, originalPath)
   const counted = new Set<string>()
-  let fixing = false
-  let open: string | undefined
+  // Each copy that was made has a number. A round and a comparison are of the copy that was there at their end.
+  const rounds: { findings: string[]; copy: number }[] = []
+  const comparisons = new Map<number, JsonValue>()
+  let made = 0
+  let compared: number | undefined
+  let last: number | undefined
+  let round: (typeof rounds)[number] | undefined
+  let copy: { path: string; revision?: string } | undefined
+  let open = false
   let prepared: string | undefined
   let saved: string | undefined
 
   for (const message of messages) {
-    if (message.type === "user") fixing = !!fixPlan(message, review)
+    if (message.type === "user") {
+      const plan = fixPlan(message, review)
+      round = plan && { findings: plan.selected.map((item) => item.findingId), copy: made }
+
+      if (round) rounds.push(round)
+    }
 
     if (message.type !== "assistant") continue
 
     for (const part of message.content) {
-      if (part.type !== "tool" || part.state.status !== "completed") continue
-      const metadata = part.state.metadata ?? {}
-      const made = Option.getOrUndefined(readCopy(metadata.loginom))?.agentCopy
+      if (part.type !== "tool" || part.state.status !== "completed" || !part.state.metadata) continue
+      const { agentCopy, operationId, written, changes, unchanged, skipped } = copyReceipt(part.state.metadata)
 
-      if (made) {
-        open = ours(made.originalPath) ? made.path : undefined
+      if (agentCopy) open = ours(agentCopy.originalPath)
 
-        if (fixing) prepared = open ?? prepared
+      if (agentCopy && open) {
+        // After a discard the next copy has the same name.
+        const renewed = copy?.revision && agentCopy.revision && copy.revision !== agentCopy.revision
+
+        if (copy && (copy.path !== agentCopy.path || renewed)) made++
+        copy = agentCopy
+
+        if (round) prepared = copy.path
       }
 
-      const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
-      const compared = Option.getOrUndefined(readCompared(metadata.loginomPackageChanges))
-
-      const told = metadata.loginomPackageUnchanged === true || metadata.loginomCopyReviewDeferred === true ||
-        metadata.loginomCopyReviewSkipped !== undefined
-
       // An inspection repeats the receipt of an earlier Save.
-      const written = facts?.kind === "save" && facts.status === "SUCCEEDED" && !counted.has(facts.operationId)
-        ? savedPackagePath(facts)
-        : undefined
+      const own = open && !(operationId && counted.has(operationId)) && (written === copy?.path || unchanged || skipped)
+      const path = changes ? ours(changes.originalPath) && changes.copyPath : own && written
 
-      const path = compared
-        ? ours(compared.originalPath) && compared.copyPath
-        : open && (written === open || told) && written
+      if (path) {
+        if (operationId) counted.add(operationId)
 
-      if (!path) continue
+        // The next file of the same copy: its revision is not known until it is opened again.
+        if (copy?.path !== path) copy = { path }
 
-      if (facts) counted.add(facts.operationId)
-      open = path
+        if (changes) comparisons.set(made, part.state.metadata.loginomPackageChanges)
 
-      if (fixing) saved = path
+        if (round) saved = path
+      }
+
+      if (!round) continue
+      round.copy = made
+
+      if (unchanged || (changes && path)) compared = made
+
+      if (unchanged || skipped || path) last = made
     }
   }
 
-  return saved ?? prepared
+  // A finding that was sent again is of its last round.
+  const fixedIn = new Map(rounds.flatMap(({ findings, copy }) => findings.map((id) => [id, copy] as const)))
+
+  const apartFrom = (shown: number | undefined): ReadonlySet<string> => {
+    const answered = [...new Set(fixedIn.values())].filter((copy) =>
+      shown === undefined || copy === shown || sameOriginal(comparisons.get(copy), comparisons.get(shown)))
+
+    return new Set([...fixedIn].flatMap(([id, copy]) => (answered.includes(copy) ? [] : [id])))
+  }
+
+  return { copyPath: saved ?? prepared, apart: apartFrom(compared), apartAgain: apartFrom(last) }
+}
+
+/** Whether both comparisons are with one original, and not the later one with what the earlier made of it. */
+function sameOriginal(...comparisons: (JsonValue | undefined)[]) {
+  const [earlier, later] = comparisons.map((loginomPackageChanges) => {
+    const changes = Option.getOrUndefined(decodePackageChanges({ loginomPackageChanges }))?.loginomPackageChanges
+    const pair = changes && packageChangeDiagram(changes)
+
+    return pair && { original: JSON.stringify(pair.before.workflows), copy: JSON.stringify(pair.after.workflows) }
+  })
+
+  return !!earlier && earlier.original === later?.original && earlier.original !== earlier.copy
 }
 
 /**
  * Every row of the copy's card where the review tells it: under each finding of the fix that names its node, in `offer`
  * when the line of «Навести порядок в схеме» already says the same, or else in `rest`. A new node is of a finding when a
  * link joins it to a node of that finding. A finding without a change in its nodes has an empty list, and one whose
- * nodes the review gave no GUID for has none: whether they changed is not known.
+ * nodes the review gave no GUID for has none: whether they changed is not known. Neither has one that is `apart`: the
+ * comparison is of another copy than the one it was fixed in.
  */
-export function splitRows(rows: readonly Row[], changes: PackageChanges, report: PackageReviewReport, outcome: ReviewOutcome) {
+export function splitRows(rows: readonly Row[], changes: FixComparison, report: PackageReviewReport, outcome: ReviewOutcome) {
   const links = changes.edits.flatMap((edit) => (edit.kind === "link_added" ? [edit.link] : []))
 
   const nodesOf = (findingID: string) =>
-    outcome.items.some(({ item }) => item.findingId === findingID)
+    outcome.items.some(({ item }) => item.findingId === findingID) && !changes.apart?.has(findingID)
       ? (report.findings.find((finding) => finding.id === findingID)?.nodes ?? [])
       : []
 

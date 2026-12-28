@@ -126,7 +126,7 @@ test("only a comparison of this package in the turns of this review's fixes coun
   expect(reviewChanges(session, [sent("msg_fix", { turnID: "msg_earlier" }), first.message], review).review).toBeUndefined()
   // A conversation that goes on from a copy of this one has cards of its own.
   expect(reviewChanges({ ...session, id: "ses_fork" }, [sent("msg_fix"), first.message], review).review).toBeUndefined()
-  expect(reviewChanges(session, [sent("msg_fix"), turn("msg_first", {})], review)).toEqual({ unchanged: false, deferred: false, copyPath: undefined })
+  expect(reviewChanges(session, [sent("msg_fix"), turn("msg_first", {})], review)).toEqual({ review: undefined, unchanged: false, deferred: false, copyPath: undefined, apart: new Set<string>(), apartAgain: new Set<string>() })
 })
 
 test("a comparison is not the latest word when a later save has no edit any more or was not compared", () => {
@@ -255,7 +255,8 @@ test("the first lines are cut inside a node, and no line is lost or told twice",
 /** `dock_prepare` with its receipt: the copy that is open for work. A copy that is made anew has another revision, also under the same name. */
 const prepared = (id: string, path: string, { originalPath = "/analyst/Продажи.lgp", revision = "a" } = {}) =>
   turn(id, { loginom: {
-    v: 1, operationId: id, state: "settled", status: "SUCCEEDED", agentCopy: { originalPath, path, revision: revision.repeat(64) },
+    v: 1, operationId: id, state: "settled", status: "SUCCEEDED",
+    agentCopy: { originalPath, path, ...(revision && { revision: revision.repeat(64) }) },
   } })
 
 /** A confirmed Save. That of a copy also tells how the copy compared, here that it could not be. */
@@ -304,4 +305,152 @@ test("a file is not taken for the copy because it was saved in the turn of a fix
   // Outside of the fixes nothing counts, and an inspection only repeats the receipt of an earlier Save.
   expect(reviewChanges(session, [prepared("msg_prepare", copy), sent("msg_fix"), other], review).copyPath).toBeUndefined()
   expect(path(kept("msg_save", copy), kept("msg_next", nextCopy), kept("msg_inspect", copy, { operationId: "msg_save" }))).toBe(nextCopy)
+})
+
+// Two findings of one review, each sent in a round of its own. `first` changes the import, `second` the formula of another
+// original, and `rewired` the filter of the same original as `first`.
+const source = finding("source", "import")
+
+const later = finding("later", "filter", guid("Сумма"))
+
+/** Where the card puts the rows of the comparison that these rounds end with. */
+function told(messages: SessionMessageInfo[], ...findings: PackageReviewReport["findings"]) {
+  const from = reviewed(...findings)
+  const found = reviewChanges(session, messages, { turnID: "msg_review", report: from })
+
+  if (!found.review) throw Error("Expected a comparison")
+  const rows = nodeRows(found.review, (key) => key)
+  const parts = splitRows(rows, found.review, from, reviewOutcome(reviewRounds(messages, "msg_review")))
+  const labels = (rows: typeof parts.rest) => rows.map((row) => row.label)
+
+  return {
+    findings: Object.fromEntries([...parts.findings].map(([id, rows]) => [id, labels(rows)])),
+    offer: labels(parts.offer),
+    rest: labels(parts.rest),
+  }
+}
+
+const round = (id: string, ...findings: PackageReviewReport["findings"]) => sent(id, { from: reviewed(...findings), chosen: findings.map(({ id }) => id) })
+
+/** The same comparison, of another file of the copy. */
+const comparedAs = (id: string, { record }: typeof first, copyPath: string) =>
+  turn(id, { loginomPackageChanges: {
+    ...record, turnID: id, copyPath, schemaPair: { ...record.schemaPair, after: { ...record.schemaPair.after, packagePath: copyPath } },
+  } })
+
+const madeAnew = prepared("msg_anew", nextCopy, { revision: "b" })
+
+test("a finding is silent when the original took its fix in and a new copy was compared", () => {
+  const start = [round("msg_fix", source), prepared("msg_prepare", copy), first.message, round("msg_again", later)]
+
+  // The import is as it was in the new original, and the fix is there: «не изменились» would blame the fix for it.
+  expect(told([...start, madeAnew, comparedAs("msg_last", second, nextCopy)], source, later)).toEqual({
+    findings: { later: ["Подготовка продаж", "Сумма"] }, offer: [], rest: [],
+  })
+  // A copy that is made after a discard has the name of the one before it.
+  const anew = prepared("msg_anew", copy, { revision: "b" })
+  expect(told([...start, anew, comparedAs("msg_last", second, copy)], source, later).findings).toEqual({ later: ["Подготовка продаж", "Сумма"] })
+  // The receipts of earlier versions have no revision.
+  const old = prepared("msg_anew", nextCopy, { revision: "" })
+  expect(told([start[0], first.message, start[3], old, comparedAs("msg_last", second, nextCopy)], source, later).findings).toEqual({ later: ["Подготовка продаж", "Сумма"] })
+  // It was made between the rounds, when the person asked for something else.
+  const between = [...start.slice(0, 3), asked("msg_ask"), madeAnew, round("msg_again", later), comparedAs("msg_last", second, nextCopy)]
+  expect(told(between, source, later).findings).toEqual({ later: ["Подготовка продаж", "Сумма"] })
+})
+
+test("what a later round did to the node of a silent finding or offer is among the other changes", () => {
+  const formula = finding("formula", guid("Сумма"))
+  const blocks = offer("group-blocks", "Сумма", "Отбор", "Проверка")
+
+  const messages = [
+    round("msg_fix", formula, blocks), prepared("msg_prepare", copy), first.message,
+    round("msg_again", source), madeAnew, comparedAs("msg_last", second, nextCopy),
+  ]
+
+  expect(told(messages, formula, blocks, source)).toEqual({ findings: { source: [] }, offer: [], rest: ["Подготовка продаж", "Сумма"] })
+  // Sent once more, the finding is of the last round.
+  const again = [...messages.slice(0, 3), round("msg_again", source, formula), ...messages.slice(4)]
+  expect(told(again, formula, blocks, source).findings).toEqual({ source: [], formula: ["Подготовка продаж", "Сумма"] })
+})
+
+test("a finding keeps its answer while the work goes on in the next file of the same copy", () => {
+  // Without the diagrams nothing tells that the original is the same, but the receipts tell that the copy is.
+  const { schemaPair: _pair, ...record } = first.record
+
+  const saved = (id: string) => turn(id, { loginomPackageChanges: { ...record, turnID: id, copyPath: nextCopy } })
+
+  const messages = [
+    round("msg_fix", source), prepared("msg_prepare", copy), kept("msg_save", copy),
+    round("msg_again", later), prepared("msg_reopen", copy), saved("msg_next"),
+    round("msg_third", later), prepared("msg_bound", nextCopy, { revision: "b" }), saved("msg_last"),
+  ]
+
+  expect(told(messages, source, later).findings).toEqual({
+    source: ["Импорт продаж"], later: ["Проверка пустых значений", "Фильтр по дате"],
+  })
+})
+
+test("a copy made anew from the same original answers for the earlier findings too", () => {
+  // The window was lost and the copy went on in a new file, or the edits were discarded: the originals of the two
+  // comparisons are the same, and it is not the original that has the fix.
+  const messages = (last: SessionMessageInfo) => [
+    round("msg_fix", source), prepared("msg_prepare", copy), first.message, round("msg_again", later), madeAnew, last,
+  ]
+
+  expect(told(messages(comparedAs("msg_last", first, nextCopy)), source, later).findings.source).toEqual(["Импорт продаж"])
+  expect(told(messages(comparedAs("msg_last", rewired, nextCopy)), source, later).findings).toEqual({ source: [], later: ["Фильтр по дате"] })
+  // Without the diagrams, or without a comparison of the first copy, nothing tells the originals apart.
+  const { schemaPair: _pair, ...flat } = first.record
+  const unproved = turn("msg_last", { loginomPackageChanges: { ...flat, turnID: "msg_last", copyPath: nextCopy } })
+  expect(Object.keys(told(messages(unproved), source, later).findings)).toEqual(["later"])
+  // Nor does an original that looks the same after a fix that the diagrams do not show.
+  const { before } = first.record.schemaPair
+
+  const unseen = turn("msg_first", { loginomPackageChanges: {
+    ...first.record, schemaPair: { ...first.record.schemaPair, after: { ...before, packagePath: copy } },
+  } })
+
+  const alike = messages(comparedAs("msg_last", first, nextCopy)).with(2, unseen)
+  expect(Object.keys(told(alike, source, later).findings)).toEqual(["later"])
+  const uncompared = messages(comparedAs("msg_last", first, nextCopy)).with(2, kept("msg_first", copy))
+  expect(Object.keys(told(uncompared, source, later).findings)).toEqual(["later"])
+})
+
+test("a comparison of the copy before it says nothing of a finding that was fixed in a new one", () => {
+  const messages = [
+    round("msg_fix", source), prepared("msg_prepare", copy), first.message, round("msg_again", later), madeAnew, kept("msg_last", nextCopy),
+  ]
+
+  expect(told(messages, source, later)).toEqual({
+    findings: { source: ["Импорт продаж"] }, offer: [],
+    rest: ["Проверка пустых значений", "Промежуточная выгрузка", "Фильтр по дате", "Выручка по регионам"],
+  })
+})
+
+test("a comparison that the page makes again is of the copy that was saved last", () => {
+  const from = reviewed(source, later)
+
+  const after = (...saves: SessionMessageInfo[]) => {
+    const messages = [round("msg_fix", source), prepared("msg_prepare", copy), first.message, round("msg_again", later), ...saves]
+    const { apart, apartAgain } = reviewChanges(session, messages, { turnID: "msg_review", report: from })
+
+    return [[...apart], [...apartAgain]]
+  }
+
+  // The recorded comparison is of the first copy, and the new one will be of the second.
+  expect(after(madeAnew, kept("msg_last", nextCopy))).toEqual([["later"], ["source"]])
+  expect(after(madeAnew, comparedAs("msg_last", second, nextCopy))).toEqual([["source"], ["source"]])
+  expect(after(prepared("msg_reopen", copy), kept("msg_last", nextCopy))).toEqual([[], []])
+})
+
+test("a new copy without a single edit names the findings that it has no answer for", () => {
+  const from = reviewed(source, later)
+
+  const messages = [
+    round("msg_fix", source), prepared("msg_prepare", copy), first.message,
+    round("msg_again", later), madeAnew, turn("msg_equal", { loginomPackageUnchanged: true }),
+  ]
+
+  const { unchanged, apart } = reviewChanges(session, messages, { turnID: "msg_review", report: from })
+  expect([unchanged, ...apart]).toEqual([true, "source"])
 })
