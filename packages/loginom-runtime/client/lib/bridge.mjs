@@ -22,9 +22,13 @@ import { browserDownloadEnvironment } from './browser-launch.mjs';
 import { actionDescribeTool, pinActionCatalog, assertCatalogTarget, validateActionParameters, BUNDLED_CATALOG_RELEASES } from './action-catalog.mjs';
 import { createActionRuntime, parseCapabilityResult, saveResultForDiagnostics } from './executor.mjs';
 import { runBrowserCapability } from './browser-unload-dialog.mjs';
+import { withCodeLibrary } from './browser-code-library.mjs';
 import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
-import {readGraph} from './node-target-browser.mjs';
+import {mutateGraph,readGraph} from './node-target-browser.mjs';
+import {openPreparedOutputPort} from './node-port-open.mjs';
+import {readNodePortOutput} from './node-port-output.mjs';
+import {workspaceUiCapability} from './workspace-ui.mjs';
 import {schemaRowCountEvent} from './schema-row-counts.mjs';
 import {isNodeApiTool,dispatchNodeApi} from './node-api.mjs';
 import { editedDraftAdvice, makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
@@ -124,7 +128,8 @@ export async function createBridge(config, session, { browserTransport: managedB
     catch { session.metadata.localDiagnosticsIncomplete = true; }
   };
   let remote;
-  const browser = new Client({ name: 'loginom-dock-browser', version: session.metadata.client });
+  const browser = withCodeLibrary(new Client({ name: 'loginom-dock-browser', version: session.metadata.client }),
+    [workspaceUiCapability, readGraph, mutateGraph, openPreparedOutputPort, readNodePortOutput]);
   const remoteTransport = () => new StreamableHTTPClientTransport(new URL(config.endpoint), {
     requestInit: { headers: { Authorization: `Bearer ${config.apiKey}` }, redirect: 'error' },
   });

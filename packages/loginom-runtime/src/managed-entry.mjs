@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { AsyncLocalStorage, createHook } from "node:async_hooks"
 import { once } from "node:events"
+import { setFlagsFromString } from "node:v8"
 import { verifyResources } from "./resources.mjs"
 import { validateStartInput, validNetwork } from "./start-input.mjs"
 import { closeManagedResources, writeCloseDiagnostics } from "./managed-resources-close.mjs"
@@ -52,6 +53,10 @@ function stepNode(result, graph) {
   const label = names.join(" › ")
   return label.length <= 2048 ? { ...ref, label } : ref
 }
+
+// Every call of the browser library compiles a program of its own, so its cache never finds one again and only grows: V8 keeps the text
+// and the compiled code of each, up to gigabytes in a long conversation, and an idle process never gives them back.
+setFlagsFromString("--no-compilation-cache")
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 const sampleCleanupUnconfirmed = Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")

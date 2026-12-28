@@ -17,7 +17,7 @@ export async function readGraph(page, task) {
   // Reuse completed browser receipts, not captions alone, to recognize a
   // source renamed by our own wizard completion in this prepared workflow.
   const finishes=[...(page[Symbol.for('loginom-dock.operation-receipts.v1')]?.values()??[])]
-    .filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
+    .filter(text=>/"wizard_(?:finish|execute)_graph_verified"/.test(text)).map(text=>JSON.parse(text)).filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
     .map(r=>({context:r.outcome.output?.prepared_node_context,trace:r.outcome.trace}));
   return page.evaluate(({ request, types, origin, build, read_bindings=false, window_blocker_selector,
     track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, capture_input_for, snapshot_details=false, reopened, release_node }) => {

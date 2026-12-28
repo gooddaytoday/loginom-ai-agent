@@ -336,11 +336,11 @@ for(const icon of ['bg-vendor-icon-calcvariables','bg-vendor-icon-datatovariable
  const f=fixture();f.variable();f.node.FIconCls=icon;await f.read();
  f.rename('Output_Var-0');
  const after=f.labelDom.getAttribute().replace(';Label;Label','');
- f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['own-done',{state:'completed',outcome:{
+ f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['own-done',JSON.stringify({state:'completed',outcome:{
   status:'SUCCEEDED',action_key:'ui.act',cleanup_complete:true,
   output:{prepared_node_context:{verified:true,document_id:'doc',workflow_id:'wf',node_id:'n',surface:'graph',tid:after}},
   trace:[{event:'wizard_finish_graph_verified',previous_owner:{tid:'crumb>Calc'},node:{part:'body',node_label:after.split(';Graph;')[1]}}]
- }}]]);
+ }})]]);
  f.losePortTid();let paints=0;
  f.paintWith(()=>{paints++;f.rename('Output_Var-0');});
  const graph=await f.read();
@@ -365,7 +365,7 @@ for(const invalid of ['missing','running','ambiguous','foreign-node','foreign-do
  if(invalid==='foreign-guid')f.port.FGuid='foreign';
  if(invalid==='wrong-hit')f.wrongHit();
  if(invalid==='duplicate')f.duplicatePort();
- f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map(invalid==='missing'?[]:[['own-done',entry]]);
+ f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map(invalid==='missing'?[]:[['own-done',JSON.stringify(entry)]]);
  await assert.rejects(f.binding(),/Visible port identity/);
 });
 

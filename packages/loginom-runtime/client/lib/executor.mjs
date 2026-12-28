@@ -2749,7 +2749,8 @@ function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
   const symbol = Symbol.for('loginom-dock.operation-receipts.v1');
   const ledger = page[symbol] ??= new Map();
   const key = task.receipt_namespace + '/' + (task.receipt_id ?? task.operation_id);
-  const previous = ledger.get(key);
+  // Kept as text: an object would keep the vm context of its call, with the whole program, for as long as the receipt lives.
+  const saved = ledger.get(key), previous = saved && JSON.parse(saved);
   const envelope = (state, output = {}) => ({ status: 'SUCCEEDED', action_key: 'operation.inspect', action_revision: '1',
     operation_id: task.operation_id, phase: 'observed', effect_possible: false, output: { state, ...output }, error: null, trace: [] });
   if (task.receipt_read) {
@@ -2764,11 +2765,11 @@ function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
   }
   for (const [oldKey, value] of ledger) {
     if (ledger.size < 128) break;
-    if (value.state === 'completed' && oldKey !== key) ledger.delete(oldKey);
+    if (value.startsWith('{"state":"completed"') && oldKey !== key) ledger.delete(oldKey);
   }
   if (ledger.size >= 128) throw new Error('Browser receipt capacity reached');
-  const entry = { state: 'running', signature: task.receipt_signature };
-  ledger.set(key, entry);
+  const keep = (state, outcome) => { ledger.set(key, JSON.stringify({ state, signature: task.receipt_signature, outcome })); };
+  keep('running');
   return (async () => {
     const guardKey=Symbol.for('loginom-dock.retained-step-gesture.v1');
     const proof=task.retained_step??task.release_draft;
@@ -2776,23 +2777,24 @@ function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
       const checked=await page.evaluate(verifyRetained,proof.ticket).catch(()=>false);
       return task.release_draft&&checked!==true?'RETAINED_DRAFT_CHANGED':checked;
     });
+    let outcome;
     try {
       const checked=guard?await guard():true;
       if(checked!==true){
-        entry.outcome={status:'NOT_APPLIED',action_key:proof.action_key,action_revision:'1',
+        outcome={status:'NOT_APPLIED',action_key:proof.action_key,action_revision:'1',
           operation_id:task.receipt_id,phase:'preconditions',effect_possible:false,cleanup_complete:true,output:{},trace:[],
           error:{code:checked==='RETAINED_DRAFT_CHANGED'?checked:'RETAINED_STEP_CHANGED',
             message:'The checked Loginom window or draft changed before continuation'}};
       }else{
         if(guard)page[guardKey]=guard;
-        try{entry.outcome=await perform();}
+        try{outcome=await perform();}
         finally{if(guard)delete page[guardKey];}
-        if(captureDraft)await captureDraft(page,task.retained_workspace,entry.outcome,key).catch(()=>{});
+        if(captureDraft)await captureDraft(page,task.retained_workspace,outcome,key).catch(()=>{});
       }
-      entry.state='completed';
-      return entry.outcome;
+      keep('completed', outcome);
+      return outcome;
     }
-    catch (error) { entry.state = 'unknown'; throw error; }
+    catch (error) { keep('unknown', outcome); throw error; }
   })();
 }
 export function withBrowserReceipt(body, options) {

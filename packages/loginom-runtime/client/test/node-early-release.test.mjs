@@ -114,9 +114,9 @@ test('handoff reads the original target ledger without a parent receipt: '+fault
   assert.equal(f.state.operation.lastReceipt,undefined);assert.equal(f.state.operation.nodeApply.node,null);
   const effect=f.state.operation.targetPhase.pending,key='node-target:doc/'+effect.id;
   const ledger=new Map(),page={[Symbol.for('loginom-dock.operation-receipts.v1')]:ledger},timeouts=[];let reads=0;
-  if(fault!=='missing')ledger.set(key,{state:['running','unknown'].includes(fault)?fault:'completed',
+  if(fault!=='missing')ledger.set(key,JSON.stringify({state:['running','unknown'].includes(fault)?fault:'completed',
     signature:fault==='identity'?'foreign':createHash('sha256').update(JSON.stringify({...effect,receipt:undefined})).digest('hex'),
-    outcome:{status:'SUCCEEDED',cleanup_complete:fault!=='cleanup'}});
+    outcome:{status:'SUCCEEDED',cleanup_complete:fault!=='cleanup'}}));
   const adapter=createNodeTargetBrowserAdapter({origin:'http://example.test',build:'7.4.2',execute:async(code,options)=>{
     if(code.includes('"receipt_read":true')){reads++;timeouts.push(options.timeout);assert.ok(options.timeout>0);
       return runInNewContext('('+code+')(page)',{page});}
@@ -152,12 +152,12 @@ test('public target release after a lost create reply: '+(fault??'proved refusal
   await browser.observe(f.request,Date.now()+10000);
   f.adapter.mutate=async effect=>{
     f.calls.push(effect.kind);
-    page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['node-target:doc/'+effect.id,{
+    page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['node-target:doc/'+effect.id,JSON.stringify({
       state:fault==='unknown receipt'?'unknown':'completed',
       signature:createHash('sha256').update(JSON.stringify(effect)).digest('hex'),
       outcome:{status:'NOT_APPLIED',cleanup_complete:true,effect_possible:fault==='effect possible',
         error:'Graph deadline'},
-    }]]);
+    })]]);
     throw Error('MCP error -32001: Request timed out');
   };
   f.adapter.reconcile=browser.reconcile;

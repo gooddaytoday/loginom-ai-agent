@@ -100,13 +100,13 @@ test('REST link refusal preserves the blocked ports and actual DOM hit in its re
   receiptOptions:(_id,_key,signature)=>({receipt_namespace:'test',receipt_signature:signature}),
   onRecord:async entry=>{if(entry.phase==='node_step_completed')completed.push(entry.outcome);return entry;}},
  f.task,'link',makeRestLinkCode,{connection:f.task.connection,dom_epoch:f.task.dom_epoch},{}),/REST link port is covered/);
- const {state,outcome}=f.page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/rest:n1');
+ const {state,outcome}=JSON.parse(f.page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/rest:n1'));
  assert.equal(state,'completed');
  assert.equal(outcome.status,'NOT_APPLIED');
  assert.equal(outcome.effect_possible,false);
  assert.equal(outcome.cleanup_complete,true);
  assert.deepEqual(structuredClone(outcome.output.blocked_ports),{source:{tag:'div',tid:'wf;DragMask',class:'x-mask rest-mask'},target:null});
- assert.deepEqual(completed,[outcome]);
+ assert.deepEqual(structuredClone(completed),[outcome]);
  assert.equal(f.moves.length,0);
  assert.equal(f.upCalls,0);
 });
@@ -156,7 +156,7 @@ test('drag owner condition and safe observations survive the browser receipt and
  assert.equal(page.upCalls,1);assert.equal(page.down,false);
  assert.match(result.error.message,/changed: graph_mouse_down,connection_first; observed=/);
  assert.equal(result.trace.find(e=>e.event==='action_failed').message,result.error.message);
- const receipt=page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/drag');
+ const receipt=JSON.parse(page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/drag'));
  assert.equal(receipt.state,'completed');assert.equal(receipt.outcome.error.message,result.error.message);
  const directory=await mkdtemp(join(tmpdir(),'drag-owner-'));
  try{

@@ -1700,7 +1700,7 @@ export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,re
     let state=await capture(page,options);
     if(state.status!=='READY'&&continuation&&options.inspectState){
       const {binding,reference}=continuation;
-      const entry=page[Symbol.for('loginom-dock.operation-receipts.v1')]?.get(reference.key);
+      const text=page[Symbol.for('loginom-dock.operation-receipts.v1')]?.get(reference.key),entry=text&&JSON.parse(text);
       const receipt=entry?.outcome;
       const evidence=entry?.state==='completed'&&entry.signature===reference.signature&&receipt?.operation_id===reference.id
         &&(${retainedWindowEvidence.toString()})(receipt,reference.key);
