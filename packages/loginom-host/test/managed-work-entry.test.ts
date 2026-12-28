@@ -1170,9 +1170,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       activeWork: false,
       writeVerdict: "applied",
     })
-    for (const invalid of [{ action: "replace-original", confirmed: true }, { action: "review" }, { action: "begin" }])
-      await expect(runtime.request("packageCopy", invalid)).rejects.toThrow("LOGINOM_REQUEST_INVALID")
-    expect(await runtime.request("packageCopy", { action: "review", path: "/user/Edit.lgp" })).toEqual({ output: { reviewed: "/user/Edit.lgp" } })
+    await expect(runtime.request("packageCopy", { action: "replace-original", confirmed: true }))
+      .rejects.toThrow("LOGINOM_REQUEST_INVALID")
     expect(await runtime.request("packageCopy", {
       action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp", fingerprint: "a".repeat(64),
     })).toEqual({
@@ -1529,6 +1528,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp", recordID: "c".repeat(64) },
         })
       }
+      expect(await updated.request("packageCopy", { action: "review", path: "/user/Edit.lgp" })).toEqual({ output: { reviewed: "/user/Edit.lgp" } })
+      for (const invalid of [{ action: "review" }, { action: "begin" }])
+        await expect(updated.request("packageCopy", invalid)).rejects.toThrow("LOGINOM_REQUEST_INVALID")
     } finally {
       await updated.close()
     }
