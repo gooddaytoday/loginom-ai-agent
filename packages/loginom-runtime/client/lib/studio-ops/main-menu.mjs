@@ -1,3 +1,4 @@
+import {requireStorageDestination, storagePath} from '../storage-policy.mjs';
 import {
   STUDIO_ID_SCHEMA, studioObjectSchema, prepareStudioScenario, makeStudioBrowserCode,
   makeStudioVerifyCode, makeStudioReceipt,
@@ -123,7 +124,22 @@ function createMainMenuOperation({key, name, description, fields, enabled, destr
           && !/^(?:\{[0-9a-f-]{36}\}|[0-9a-f-]{36})$/i.test(request.query))) {
         throw Error('Provide a nonempty exact Studio search value or a GUID');
       }
-      return prepareStudioScenario(request, context, {writable: ['package_close', 'tree_close'].includes(request.command), extraTask: {actionKey: key}});
+      const closesPackage = ['package_close', 'tree_close'].includes(request.command);
+      const prepared = prepareStudioScenario(request, context, {writable: closesPackage, extraTask: {actionKey: key}});
+      if (closesPackage) {
+        storagePath(request.package_path);
+        const binding = context.getStorageBinding?.();
+        if (context.studioWorkspace.requireStorageBinding || binding) {
+          const {checkpoint} = prepared;
+          if (!binding?.directories || binding.document_id !== checkpoint.documentId || binding.session_id !== checkpoint.sessionId
+            || binding.loginom_account !== checkpoint.account || binding.loginom_build !== checkpoint.build
+            || binding.origin !== checkpoint.origin) {
+            throw Error('A matching selected Loginom package directory is required');
+          }
+          requireStorageDestination(request.package_path, binding.directories, 'packages');
+        }
+      }
+      return prepared;
     },
     browserCode: task => makeStudioBrowserCode(runMainMenu, task, ...args),
     verifyCode: task => makeStudioVerifyCode(runMainMenu, task, ...args),
