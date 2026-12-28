@@ -21,10 +21,18 @@ export function inputMappingGraph(graph,node){
  const links=graph.links.filter(e=>e.target===node.node_id);
  need(links.length===1&&links[0].input===0,'one unchanged source connection required');
  const service=graph.rest_connection_links??[];
- need(service.length===graph.foreign_links.length && new Set(service.map(e=>e.tid)).size===service.length
-  && service.every(e=>graph.foreign_links.includes(e.tid)&&e.output==='connection:0'&&e.input==='connection:0'
-   &&graph.nodes.filter(n=>n.ref.node_id===e.source&&n.type==='bg-vendor-icon-restclientconnection'&&!n.locked).length===1
-   &&graph.nodes.filter(n=>n.ref.node_id===e.target&&['integration.rest_request','bg-vendor-icon-restclient'].includes(n.type)&&!n.locked).length===1),
+ // The browser records REST edges in foreign_links and Warehouse edges only in the service list.
+ const foreign=new Set(graph.foreign_links);
+ need(new Set(service.map(e=>e.tid)).size===service.length
+  &&service.filter(e=>foreign.has(e.tid)).length===graph.foreign_links.length
+  &&service.every(e=>{
+   const rest=foreign.has(e.tid);
+   const sourceType=rest?'bg-vendor-icon-restclientconnection':'bg-vendor-icon-fbddwconnection';
+   const targetTypes=rest?['integration.rest_request','bg-vendor-icon-restclient']:['imports.warehouse','bg-vendor-icon-ddwimport'];
+   return e.output==='connection:0'&&e.input==='connection:0'
+    &&graph.nodes.filter(n=>n.ref.node_id===e.source&&n.type===sourceType&&!n.locked).length===1
+    &&graph.nodes.filter(n=>n.ref.node_id===e.target&&targetTypes.includes(n.type)&&!n.locked).length===1;
+  }),
   'complete prepared graph required');
  const nodes=[node.node_id,links[0].source].map(id=>{
   const found=graph.nodes.filter(n=>n.ref.node_id===id);need(found.length===1&&!found[0].locked,'unlocked source/target required');

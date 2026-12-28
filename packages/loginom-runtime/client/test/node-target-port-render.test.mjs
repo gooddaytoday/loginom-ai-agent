@@ -520,3 +520,15 @@ test('graph observes a PostgreSQL connection edge to a database import',async()=
  assert.ok(graph.foreign_links.includes(link.tid));
  assert.deepEqual({...graph.rest_connection_links?.[0]},{tid:link.tid,source:'connection',target:'rest',output:'connection:0',input:'connection:0'});
 });
+
+test('warehouse service edge requires both native terminals and is not foreign',async()=>{
+ const f=fixture(),link=f.restLink();
+ link.source.node.FIconCls='bg-vendor-icon-fbddwconnection';
+ link.target.node.FIconCls='bg-vendor-icon-ddwimport';
+ link.target.port.FCell.edges=[link.edge];
+ const graph=await f.read();
+ assert.deepEqual(Array.from(graph.foreign_links),[]);
+ assert.deepEqual({...graph.rest_connection_links?.[0]},{tid:link.tid,source:'connection',target:'rest',output:'connection:0',input:'connection:0'});
+ link.target.port.FCell.edges=[];
+ assert.deepEqual(Array.from((await f.read()).foreign_links),[link.tid]);
+});

@@ -4718,6 +4718,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
             verifyContinuation:async state=>state.target_reconciled===true,
           }:nodeApplyDriverFactory({operation,execute:executeNodeScript,onRecord,now,artifactStore,scanReceipt,
+            targetPathname:studioWorkspace?.loginomUrl?new URL(studioWorkspace.loginomUrl).pathname:undefined,
             resolveStorageSource:async(ref,receipt=scanReceipt)=>{
               const source=admissionSources?.get(ref)??await inspectServerSource(ref,{signal,deadline:operation.deadline});
               return serverDownloads?serverDownloads.bind(source,receipt):source;

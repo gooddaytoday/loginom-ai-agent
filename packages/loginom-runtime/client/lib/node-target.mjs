@@ -54,6 +54,23 @@ const node = (graph, id) => {
   return matches[0];
 };
 
+function renameServiceLinkSignatures(graph,id){
+  return (graph.rest_connection_links??[]).map(edge=>{
+    const atSource=edge.source===id,atTarget=edge.target===id;
+    if(atSource===atTarget||graph.foreign_links?.includes(edge.tid)||typeof edge.tid!=='string')return [edge];
+    const parts=edge.tid.split(';Graph;');
+    const [prefix,ports]=parts;
+    const captions=ports?.match(/^([^|]+)\|Output_Connection-0\|([^|]+)\|Input_Connection-0$/);
+    if(parts.length!==2||!prefix||!captions)return [edge];
+    const [,source,target]=captions;
+    if((atSource?source:target).includes(';'))return [edge];
+    // The Studio TID contains rendered captions. Keep the opposite caption,
+    // workflow prefix and every native edge field in the comparison.
+    const {tid,...identity}=edge;
+    return [identity,prefix,atSource?null:source,atTarget?null:target];
+  }).map(signature=>JSON.stringify(canonical(signature))).sort();
+}
+
 // One comparison is shared by immediate verification and lost-reply recovery.
 export function verifyNodeTargetEffect(effect, after, positionMatches) {
   const before=effect.before,p=effect.parameters,kind=effect.kind;
@@ -68,8 +85,8 @@ export function verifyNodeTargetEffect(effect, after, positionMatches) {
     const autoVariables=(after.variable_links??[]).filter(e=>!(before.variable_links??[]).some(b=>edgeKey(b)===edgeKey(e)));
     // Loginom 7.4.2 also connects a nearby REST reference on a manual drop.
     // Only the native reader's typed GUID pair may explain a new foreign tid.
-    const service=(after.rest_connection_links??[]).filter(e=>!(before.foreign_links??[]).includes(e.tid));
-    if(service.length>1 || service.some(e=>!['integration.rest_request','imports.database'].includes(p.type)||e.target!==id
+    const service=(after.rest_connection_links??[]).filter(e=>!(before.rest_connection_links??[]).some(link=>link.tid===e.tid));
+    if(service.length>1 || service.some(e=>!['integration.rest_request','imports.database','imports.warehouse'].includes(p.type)||e.target!==id
       ||!before.nodes.some(n=>n.ref.node_id===e.source)||!nativeRestServiceEdge(after,e))
       ||!same(after.foreign_links?.filter(tid=>!service.some(e=>e.tid===tid)),before.foreign_links)
       ||!same((after.rest_connection_links??[]).filter(e=>!service.includes(e)),before.rest_connection_links??[]))return null;
@@ -117,6 +134,8 @@ export function verifyNodeTargetEffect(effect, after, positionMatches) {
       ?{removed_links:before.links.filter(touches),removed_variable_links:(before.variable_links??[]).filter(touches),removed_service_links:service}:null;
   }
   if(!same(after.foreign_links,before.foreign_links))return null;
+  if(!same(after.rest_connection_links??[],before.rest_connection_links??[])
+    &&(kind!=='rename'||!same(renameServiceLinkSignatures(after,p.ref.node_id),renameServiceLinkSignatures(before,p.ref.node_id))))return null;
   if(kind==='add_variable_input'){
     let current,original;try{current=node(after,p.ref.node_id);original=node(before,p.ref.node_id);}catch{return null;}
     const ports=current.variable_inputs,old=original.variable_inputs;
@@ -190,8 +209,10 @@ function verifyPreparedTargetEffect(effect, after, positionMatches, request, sta
 
 function nativeRestServiceEdge(graph,edge){
   const source=graph.nodes.filter(n=>n.ref.node_id===edge.source),target=graph.nodes.filter(n=>n.ref.node_id===edge.target);
-  return edge.output==='connection:0'&&edge.input==='connection:0'&&graph.foreign_links?.filter(tid=>tid===edge.tid).length===1
-    &&source.length===1&&target.length===1&&(source[0].type==='bg-vendor-icon-restclientconnection'&&target[0].type==='integration.rest_request'
+  const warehouse=source[0]?.type==='bg-vendor-icon-fbddwconnection'&&target[0]?.type==='imports.warehouse';
+  return edge.output==='connection:0'&&edge.input==='connection:0'
+    &&graph.foreign_links?.filter(tid=>tid===edge.tid).length===(warehouse?0:1)
+    &&source.length===1&&target.length===1&&(warehouse||source[0].type==='bg-vendor-icon-restclientconnection'&&target[0].type==='integration.rest_request'
      ||['bg-vendor-icon-sqliteunidacdbconnection','bg-vendor-icon-postgresunidacdbconnection'].includes(source[0].type)&&target[0].type==='imports.database')
     &&source[0].other_ports?.includes('Output_Connection-0')&&target[0].other_ports?.includes('Input_Connection-0')
     &&[source[0],target[0]].every(n=>n.ref.document_id===graph.document_id&&n.ref.workflow_id===graph.workflow_ref.workflow_id);

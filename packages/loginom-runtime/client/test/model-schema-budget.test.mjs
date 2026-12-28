@@ -65,6 +65,7 @@ test('every registered user-v1 node card fits its type budget',async t=>{
  }
  const sizes=cards.map(card=>({type:card.type,bytes:bytes(card)})).sort((a,b)=>b.bytes-a.bytes);
  t.diagnostic(JSON.stringify({rest_request_card_bytes:sizes.find(card=>card.type==='integration.rest_request')?.bytes}));
+ t.diagnostic(JSON.stringify({warehouse_import_card_bytes:sizes.find(card=>card.type==='imports.warehouse')?.bytes}));
  t.diagnostic(JSON.stringify({registered_types:types.length,largest_five:sizes.slice(0,5)}));
  for(const card of cards)await t.test(card.type,()=>{
   assert.equal(card.candidate_node_apply_available,true,card.type);
