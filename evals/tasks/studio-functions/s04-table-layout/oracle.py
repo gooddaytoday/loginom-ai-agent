@@ -97,7 +97,15 @@ def evaluate(
     leaks = oc.detect_secret_leaks([events["raw_text"], stderr_text, events["final_text"]], secrets)
 
     hallucinated = oc.find_tool_calls(events, "dock_action_inspect")
-    detail_calls = [c for c in oc.find_tool_calls(events, "dock_visualizer_table_detail") if oc.receipt_succeeded(c)]
+    detail_receipts = (
+        oc.extract_receipt_payload(call["receipt"])
+        for call in oc.find_tool_calls(events, "dock_visualizer_table_detail")
+        if oc.receipt_succeeded(call)
+    )
+    detail_open = any(
+        result.get("open") and isinstance(result.get("rows"), list) and result["rows"]
+        for result in detail_receipts
+    )
     xlsx_ok, xlsx_detail = _check_xlsx(_find_exported_xlsx(archive_dir), csv_path)
 
     checks = [
@@ -105,7 +113,7 @@ def evaluate(
         oc.make_check("no_provider_errors", not provider_errors, f"provider_errors={provider_errors}"),
         oc.make_check("no_ipc_timeouts", not ipc_timeouts, f"ipc_timeouts={ipc_timeouts}"),
         oc.make_check("no_dock_action_inspect", not hallucinated, f"hallucinated_calls={len(hallucinated)}"),
-        oc.make_check("detail_panel_checked", bool(detail_calls), f"detail_calls={len(detail_calls)}"),
+        oc.make_check("detail_panel_checked", detail_open, f"open_detail_with_rows={detail_open}"),
         oc.make_check("xlsx_matches_oracle", xlsx_ok, xlsx_detail),
         oc.make_check("save_count_zero", save_count == 0, f"save_count={save_count}"),
         oc.make_check("lgp_unchanged", lgp_ok, lgp_detail),

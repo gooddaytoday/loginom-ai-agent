@@ -50,6 +50,23 @@ def _extract_browser_timezone(trigger_calls: list[dict]) -> str | None:
     return None
 
 
+def _allows_every_calendar_day(filters: object) -> bool:
+    if not isinstance(filters, dict):
+        return False
+    weekdays = filters.get("days_of_week")
+    days = filters.get("days_of_month")
+    last_day = filters.get("last_day_of_month")
+    months = filters.get("months")
+    if not all(isinstance(group, list) for group in (weekdays, days, months)) or not isinstance(last_day, bool):
+        return False
+    # An empty selection disables that filter. Last day is an additional day-of-month selection.
+    return (
+        (not weekdays or all(day in weekdays for day in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")))
+        and ((not days and not last_day) or all(day in days for day in range(1, 31 if last_day else 32)))
+        and (not months or all(month in months for month in range(1, 13)))
+    )
+
+
 def _is_daily_0630(schedule: dict, fallback_tz: str | None = None) -> bool:
     if not isinstance(schedule, dict):
         return False
@@ -66,7 +83,10 @@ def _is_daily_0630(schedule: dict, fallback_tz: str | None = None) -> bool:
     if period_count is None:
         period_count = schedule.get("edtPeriodCount")
     # Studio period code 5 = days
-    return bool(has_time and repeat is True and period_type == 5 and period_count == 1)
+    return bool(
+        has_time and repeat is True and period_type == 5 and period_count == 1
+        and _allows_every_calendar_day(schedule.get("filters"))
+    )
 
 
 def _has_predecessor_dep(job: dict, pred_guid: str) -> bool:

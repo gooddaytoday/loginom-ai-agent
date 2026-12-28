@@ -104,13 +104,25 @@ def _setup(tmp: Path, events: list[dict], xlsx_rows: list[list[object]] | None) 
     return {"events_path": ep, "stderr_path": sp, "archive_dir": arch, "stand_inspect_path": insp, "seed_manifest_path": seed}, csv_path
 
 
-def _detail_event() -> dict:
+def _detail_event(*, opened: bool = True, with_rows: bool = True) -> dict:
     return {
         "type": "tool_use",
         "part": {
             "type": "tool",
             "tool": "loginom_dock_visualizer_table_detail",
-            "state": {"status": "completed", "input": {"action": "read"}, "output": json.dumps({"status": "SUCCEEDED", "error": None, "output": {"open": True, "package_saved": False}})},
+            "state": {
+                "status": "completed",
+                "input": {"action": "read"},
+                "output": json.dumps({
+                    "status": "SUCCEEDED",
+                    "error": None,
+                    "output": {
+                        "open": opened,
+                        "rows": [{"kind": "field", "name": "Amount", "display_value": "99"}] if with_rows else [],
+                        "package_saved": False,
+                    },
+                }),
+            },
         },
     }
 
@@ -122,6 +134,15 @@ class TestS04Oracle(unittest.TestCase):
             kwargs, csv_path = _setup(Path(tmp), [_detail_event()], rows)
             res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_without_an_open_detail_panel_with_rows(self) -> None:
+        rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]
+        for opened, with_rows in ((False, False), (False, True), (True, False)):
+            with self.subTest(opened=opened, with_rows=with_rows), tempfile.TemporaryDirectory() as tmp:
+                kwargs, csv_path = _setup(Path(tmp), [_detail_event(opened=opened, with_rows=with_rows)], rows)
+                res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
+                self.assertEqual(res["verdict"], "FAIL")
+                self.assertTrue(any(failure.startswith("detail_panel_checked:") for failure in res["failures"]))
 
     def test_fail_incomplete_or_mismatched_rows(self) -> None:
         for rows in (

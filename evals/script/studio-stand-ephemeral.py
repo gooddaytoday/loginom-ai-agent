@@ -643,10 +643,20 @@ try {
         const details = await page.evaluate(async () => {
           const body = document.querySelector('[data-tid="MF;ModalWindow_JobEditor;JobEditor"]');
           const prefix = 'MF;ModalWindow_JobEditor;JobEditor;';
-          const findEl = (id) => body.querySelector(`[data-tid="${prefix}${id}"]`);
+          const findEl = (id) => body.querySelector(`[data-tid="${prefix}${id}"]`) ??
+            body.querySelector(`[data-tid$=";${id}"]`);
           const findCmp = (id) => {
             const el = findEl(id);
             return (el && globalThis.Ext?.getCmp?.(el.id)) || globalThis.Ext?.getCmp?.(body.id)?.down?.('#' + id) || null;
+          };
+          const pressed = (name) => {
+            const cmp = findCmp('btn' + name);
+            return cmp?.getPressed?.() ?? cmp?.pressed;
+          };
+          const selected = (names, label) => {
+            const states = names.map(pressed);
+            if (states.some((state) => typeof state !== 'boolean')) return null;
+            return names.flatMap((name, i) => states[i] ? [label(name, i)] : []);
           };
           const waitTick = () => new Promise((r) => setTimeout(r, 120));
           const clickTab = async (id) => {
@@ -662,6 +672,14 @@ try {
             repeat: Boolean(findCmp('chkRepeat')?.getValue?.()),
             period_count: Number(findCmp('edtPeriodCount')?.getValue?.()) || 0,
             period_type: Number(findCmp('cbbPeriodType')?.getValue?.()) || 0,
+            filters: {
+              days_of_week: selected(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+                (name) => name.slice(0, 3).toLowerCase()),
+              days_of_month: selected(Array.from({ length: 31 }, (_, i) => 'Day' + (i + 1)), (_, i) => i + 1),
+              last_day_of_month: pressed('LastDayOfMonth') ?? null,
+              months: selected(['January', 'February', 'March', 'April', 'May', 'June',
+                'July', 'August', 'September', 'October', 'November', 'December'], (_, i) => i + 1),
+            },
           };
           await clickTab('pnlTriggers;t.br;tb');
           const depsGrid = findCmp('grdStartAfterJobs');

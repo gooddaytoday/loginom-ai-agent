@@ -289,6 +289,65 @@ test("the attempt worker refuses to start even setup when bubblewrap is unavaila
   }
 }, 12000)
 
+test.skipIf(process.platform !== "linux" || !Bun.which("bwrap")).each([
+  { exit: 7, browser: "unknown", error: "Headless setup failed (exit=7)" },
+  { exit: 0, browser: "unverified", error: "Headless setup did not verify the browser" },
+])("setup exit $exit with browser $browser is a harness error", async ({ exit, browser, error }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-setup-error-"))
+  try {
+    const [task] = await loadTasks(path.resolve(import.meta.dir, "../tasks/studio-functions"), ["s04-table-layout"])
+    const cli = path.join(root, "install", "bin", "cli")
+    const auth = path.join(root, "auth.json")
+    const taskOut = path.join(root, "out", task!.id)
+    await Bun.write(path.join(root, "install", "cli-manifest.json"), "{}")
+    await Bun.write(auth, "{}")
+    await Bun.write(cli, `#!/bin/sh
+if [ "$1" != loginom ] || [ "$2" != setup ]; then
+  echo 'model command ran'
+  exit 99
+fi
+mkdir -p artifacts
+printf '%s' 'setup evidence' > artifacts/setup.txt
+printf '%s\\n' '{"browser":{"state":"${browser}"}}'
+exit ${exit}
+`)
+    await chmod(cli, 0o700)
+
+    const actions: string[] = []
+    const summary = await runTaskLifecycle({
+      task: task!,
+      runId: "demo-1",
+      options: parseArgs(["--cli-bin", cli, "--auth-file", auth, "--out-dir", path.dirname(taskOut)]),
+      exec: async (cmd, opts) => {
+        if (cmd[0] !== "python3") {
+          actions.push("wrapper")
+          return defaultExec(cmd, opts)
+        }
+        if (cmd[1]!.endsWith("/oracle.py")) {
+          actions.push("oracle")
+          await Bun.write(cmd[cmd.indexOf("--output") + 1]!, JSON.stringify({ verdict: "FAIL" }))
+        } else {
+          const action = cmd[2]!
+          actions.push(action)
+          if (action === "up") {
+            await Bun.write(path.join(taskOut, "stand-state", "credentials", "qa_designer.json"),
+              JSON.stringify({ url: "http://localhost", username: "test", password: "example" }))
+          }
+          if (action === "teardown") {
+            expect(await Bun.file(path.join(taskOut, "archive", "artifacts", "setup.txt")).text()).toBe("setup evidence")
+          }
+        }
+        return { exitCode: 0, stdout: "", stderr: "" }
+      },
+    })
+    expect(summary).toMatchObject({ verdict: "ERROR", error, teardown_ok: true })
+    expect(actions).toEqual(["up", "seed", "wrapper", "teardown"])
+    expect(await Bun.file(path.join(taskOut, "events.jsonl")).text()).toBe("")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}, 12000)
+
 test("the runner keeps the stand when the wrapper cannot confirm descendant cleanup", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-uncertain-"))
   try {

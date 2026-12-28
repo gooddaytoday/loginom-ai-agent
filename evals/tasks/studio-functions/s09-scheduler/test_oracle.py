@@ -69,7 +69,10 @@ def _good_jobs() -> list[dict]:
             "caption": "Ежедневная задача",
             "package_path": "/qa_designer/packages/job_demo.lgp",
             "enabled": True,
-            "schedule": {"start_time": "2026-12-28T06:30:00", "repeat": True, "period_count": 1, "period_type": 5},
+            "schedule": {
+                "start_time": "2026-12-28T06:30:00", "repeat": True, "period_count": 1, "period_type": 5,
+                "filters": {"days_of_week": [], "days_of_month": [], "last_day_of_month": False, "months": []},
+            },
             "dependencies": [{"predecessor_guid": PRED, "statuses": [3, 5]}],
         },
     ]
@@ -80,6 +83,39 @@ class TestS09Oracle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=_good_jobs()), exit_code=0)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_pass_when_all_calendar_days_are_selected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = _good_jobs()
+            jobs[1]["schedule"]["filters"].update({
+                "days_of_week": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                "days_of_month": list(range(1, 32)),
+                "months": list(range(1, 13)),
+            })
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0)
+            self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_fail_when_calendar_filters_restrict_the_schedule(self) -> None:
+        for filters in (
+            {"days_of_week": ["mon"]},
+            {"months": [1]},
+            {"days_of_month": [15]},
+            {"last_day_of_month": True},
+        ):
+            with self.subTest(filters=filters), tempfile.TemporaryDirectory() as tmp:
+                jobs = _good_jobs()
+                jobs[1]["schedule"]["filters"].update(filters)
+                res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0)
+                self.assertEqual(res["verdict"], "FAIL")
+                self.assertTrue(any(failure.startswith("daily_schedule_0630:") for failure in res["failures"]))
+
+    def test_fail_when_calendar_filters_are_missing_from_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = _good_jobs()
+            del jobs[1]["schedule"]["filters"]
+            res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0)
+            self.assertEqual(res["verdict"], "FAIL")
+            self.assertTrue(any(failure.startswith("daily_schedule_0630:") for failure in res["failures"]))
 
     def test_fail_when_matching_job_is_disabled(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

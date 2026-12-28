@@ -686,15 +686,11 @@ async function runAttemptWorker() {
     await logWorker(
       `setup exit=${setup.exitCode} timedOut=${setup.timedOut} ms=${Date.now() - setupStarted} browser=${browserState} failure=${browserFailure}`,
     )
-    if (setup.exitCode !== 0) {
-      return setup.exitCode
-    }
-    if (browserState !== "verified") {
-      await logWorker(`setup browser not verified (state=${browserState}, failure=${browserFailure})`)
-      return 1
-    }
+    if (setup.timedOut) throw new Error("Headless setup timed out")
+    if (setup.exitCode !== 0) throw new Error(`Headless setup failed (exit=${setup.exitCode})`)
+    if (browserState !== "verified") throw new Error("Headless setup did not verify the browser")
 
-    if (interrupted) return 143
+    if (interrupted) throw new Error("Attempt interrupted before model start")
     const runStarted = Date.now()
     await logWorker(`run start timeoutSec=${timeoutSec}`)
     const runCmd = [
