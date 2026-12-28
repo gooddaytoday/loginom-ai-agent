@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { decisionsMarker, decisionsReportTool } from "../src/decisions-contract"
 import { packageFixMarker, packageFixReportTool, packageReviewReportTool } from "../src/package-review-contract"
 import {
-  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixRecords, fixReportOwed, fixReportSource, numbersRead, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixReportOwed, fixReportSource, numbersRead, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -666,37 +666,57 @@ test.each([
   expect(readBy(fixing, ...stored)("base")?.original).toBe(false)
 })
 
+test("a conversation that goes on from another one makes a copy of the copy, and it is still this package", () => {
+  const first = { ...answer(fixing), id: "first" }
+  const read = readBy([opened("fork", "/ivan/a — правка агента.lgp", "/ivan/a — правка агента 2.lgp"), step("late"), set("more"), step("again")], reviewed, first)
+  expect(read("base")?.original).toBe(true)
+  expect(read("late")?.original).toBe(false)
+  expect(read("again")?.current).toBe(true)
+})
+
+const plannedFix = (...ids: string[]) => ({
+  version: 1 as const, reviewTurnID: "msg_review", packagePath: path, packageName: "a", mode: "batch" as const, customItems: [],
+  selected: ids.map((findingId) => ({ findingId, title: `Пункт ${findingId}` })),
+})
+const noteOf = (ids: string[], ...stored: unknown[]) => fixNote(plannedFix(...ids), stored as Messages)
+
 test("the note of a fix asks for the numbers of the original once, and names what an earlier round already told", () => {
-  const sent = (...ids: string[]) => ({
-    version: 1 as const, reviewTurnID: "msg_review", packagePath: path, packageName: "a", mode: "batch" as const, customItems: [],
-    selected: ids.map((findingId) => ({ findingId, title: `Пункт ${findingId}` })),
-  })
-  const note = fixNote(sent("period", "tidy-scheme"), [])
+  const note = noteOf(["period", "tidy-scheme"], reviewed)
   expect(note).toContain("period — Пункт period\ntidy-scheme — Пункт tidy-scheme\n")
   expect(note).toMatch(/Before the first edit[^]*main numbers of the result[^]*run the copy once for them[^]*external service/)
   expect(note).toMatch(/already read[^]*no other run/)
   // Nothing is calculated for the look of the diagram.
-  expect(fixNote(sent("tidy-scheme", "group-blocks"), [])).not.toMatch(/numbers|Before the first edit/)
+  expect(noteOf(["tidy-scheme", "group-blocks"], reviewed)).not.toMatch(/numbers|Before the first edit/)
 
   const total = { name: "Выручка", before: "4 118", after: "12 640", beforeBy: "base", afterBy: "check" }
   const record = {
     version: 1 as const, reviewTurnID: "msg_review", packagePath: path, totals: [total],
     items: [{ findingId: "period", status: "unchecked" as const, text: "Не прочитан", before: "за прошлый месяц", after: "за весь год" }],
   }
-  const further = fixNote(sent("period", "naming"), [record])
+  // As the conversation keeps it: what is undefined here is absent there.
+  const accepted = (change: object = {}) =>
+    answer([report({ metadata: { [packageFixMarker]: JSON.parse(JSON.stringify({ ...record, ...change })) } })])
+  const further = noteOf(["period", "naming"], reviewed, accepted(), answer([report(refused)]))
   expect(further).toContain("period — Пункт period; before, as reported earlier: «за прошлый месяц»\nnaming — Пункт naming\n")
   expect(further).toContain("«Выручка» — 4 118 (beforeBy base)")
   expect(further).not.toMatch(/run the copy once/)
+  expect(noteOf(["period"], reviewed, accepted({ reviewTurnID: "other" }))).not.toContain("reported earlier")
 
   // An earlier round changed the copy and told no numbers: a run would call the service again and show nothing of the original.
-  const { totals: _, ...uncounted } = record
-  const late = fixNote(sent("period"), [{ ...uncounted, totalsMissing: "Сервис не ответил" }])
+  const late = noteOf(["period"], reviewed, accepted({ totals: undefined, totalsMissing: "Сервис не ответил" }))
   expect(late).not.toMatch(/run the copy once/)
   expect(late).toMatch(/already has edits[^]*run nothing for them[^]*totalsMissing/)
   // It changed nothing: the copy still is the original.
   const failed = { findingId: "period", status: "failed" as const, text: "Loginom отказал" }
-  expect(fixNote(sent("period"), [{ ...uncounted, items: [failed] }])).toMatch(/run the copy once/)
+  expect(noteOf(["period"], reviewed, accepted({ totals: undefined, items: [failed] }))).toMatch(/run the copy once/)
+})
 
-  const accepted = (reviewTurnID: string) => answer([report({ metadata: { [packageFixMarker]: { ...record, reviewTurnID } } })])
-  expect(fixRecords([accepted("other"), accepted("msg_review"), answer([report(refused)])] as unknown as Messages, "msg_review")).toEqual([record])
+test("the note asks for no run when the copy was edited without a report, and for one when another package was", () => {
+  const own = opened("own", "/ivan/a.lgp", "/ivan/a — правка агента.lgp")
+  // A round that broke off, or a request in the chat about this very package.
+  const edited = noteOf(["period"], reviewed, chat(own, set("chat")))
+  expect(edited).toMatch(/already has edits[^]*run nothing for them[^]*totalsMissing/)
+  expect(edited).not.toMatch(/run the copy once/)
+  expect(noteOf(["period"], reviewed, chat(opened("other", "/ivan/b.lgp"), set("chat")))).toMatch(/run the copy once/)
+  expect(noteOf(["period"], { ...answer([own, set("early")]), id: "early" }, reviewed)).toMatch(/run the copy once/)
 })

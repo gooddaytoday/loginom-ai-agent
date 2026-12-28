@@ -133,7 +133,7 @@ import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
   calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, detailsSettled, stepsBeforeDecisions,
   decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  fixNotBegun, fixNote, fixRecords, fixStartReminder, fixStartSource, numbersRead, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
+  fixNotBegun, fixNote, fixStartReminder, fixStartSource, numbersRead, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
@@ -328,8 +328,8 @@ export default (
       skillDraft: boolean
       // What the review card sent to fix, in the turn it started.
       fixPlan: PackageReviewPlan | undefined
-      // What earlier rounds of this fix reported.
-      fixed: readonly PackageFixRecord[]
+      // What the model is told of that fix from its first request on.
+      fixNote: string | undefined
       scheduled: boolean
       // The dashboard skill is attached or loaded: it grants no Loginom access of its own.
       dashboardSkill: boolean
@@ -351,7 +351,7 @@ export default (
           steering: active.steering,
           skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
           fixPlan,
-          fixed: fixPlan ? fixRecords(await storedMessages(sessionID), fixPlan.reviewTurnID) : [],
+          fixNote: fixPlan && fixNote(fixPlan, await storedMessages(sessionID)),
           inherited: active.inherited,
           scheduled: active.user?.metadata?.schedule !== undefined,
           dashboardSkill:
@@ -1263,8 +1263,8 @@ export default (
       }
       // The card's prompt has only the titles, and a compaction can take away the report with the IDs.
       // From the first request on: once the copy is edited, what the original gave can no longer be read.
-      if (current.fixPlan && (event.tools[packageFixReportTool] || (starting && event.agent !== planner)))
-        event.system.push({ type: "text", text: fixNote(current.fixPlan, current.fixed) })
+      if (current.fixNote && (event.tools[packageFixReportTool] || (starting && event.agent !== planner)))
+        event.system.push({ type: "text", text: current.fixNote })
       // The fallback for a chat without a kept grant, such as one from an earlier version (decision skill-grant-persist-new-client).
       const earlier = !current.steering && !current.inherited && !current.scheduled && current.profile === "default" &&
         !current.fixPlan && event.tools.skill ? activatedSkill(event.messages) : undefined

@@ -338,11 +338,18 @@ function changes(calls: readonly Call[]) {
  * None for a new draft, undefined when the steps do not say.
  */
 function openPackages(calls: readonly Call[]) {
+  // A conversation that goes on from another one opens the copy it finds as a package of its own.
+  const originals = new Map(
+    calls.flatMap((call) => {
+      const copy = call.name === "loginom_dock_prepare" ? facts(call)?.agentCopy : undefined
+      return copy ? [[copy.path, copy.originalPath] as const] : []
+    }),
+  )
   let open: readonly string[] | undefined
   return calls.map((call) => {
     const input = call.state.status === "streaming" ? {} : call.state.input
     const saved = String(input.action_key).startsWith("package.save") && isRecord(input.parameters) ? input.parameters.path : undefined
-    if (call.name === "loginom_dock_prepare") open = openedPackage(call)
+    if (call.name === "loginom_dock_prepare") open = openedPackage(call)?.flatMap((path) => [path, originals.get(path) ?? path])
     // Taken without its outcome: the draft may be that file now.
     if (open && typeof saved === "string") open = [...open, saved]
     // The application saves a draft by itself, and the review may be of that very file.
@@ -352,27 +359,34 @@ function openPackages(calls: readonly Call[]) {
 }
 
 /**
- * Where the steps of a fix read the numbers of the result: before its first change of the calculation, also in an earlier
- * round, or after its last one. A fix begins after the review of its package. The review itself reads no numbers, and
- * what was read before it may have changed since: the person works in Loginom between the turns. Work on another package
- * is no part of the fix.
+ * The steps of a fix, over all its rounds, and those that changed what the package under review calculates. A fix begins
+ * after the review of its package. Work on another package is no part of it, and where nobody can say which one was open,
+ * the change counts.
  */
-export function numbersRead(stored: readonly SessionMessage.MediaInfo[], turn: Messages, packagePath: string): NumbersRead {
-  const own = new Set(turn.map(({ id }) => id))
-  const earlier = stored.filter(({ id }) => !own.has(id))
-  const review = earlier.findLastIndex((message) =>
+function fixSteps(messages: readonly SessionMessage.MediaInfo[], packagePath: string) {
+  const review = messages.findLastIndex((message) =>
     callsOf([message]).some(
       ({ name, state }) => name === packageReviewReportTool && state.status === "completed" && state.input.packagePath === packagePath,
     ),
   )
-  const rounds = [...earlier.slice(review + 1), ...turn]
+  const rounds = messages.slice(review + 1)
   const calls = callsOf(rounds)
-  const packages = openPackages(callsOf([...earlier, ...turn])).slice(-calls.length)
+  const packages = openPackages(callsOf(messages)).slice(-calls.length)
   const foreign = (at: number) => packages[at] !== undefined && !packages[at].some((path) => samePackage(packagePath, path))
   const edits = changes(calls).filter(({ at }) => !foreign(at))
   // A node made for a check and deleted after it leaves the calculation as it was.
   const passing = new Set(edits.filter(({ gone, node }) => gone && edits.some((edit) => edit.made && edit.node === node)).map(({ node }) => node))
-  const kept = edits.filter(({ node }) => !passing.has(node))
+  return { rounds, calls, foreign, edits: edits.filter(({ node }) => !passing.has(node)) }
+}
+
+/**
+ * Where the steps of a fix read the numbers of the result: before its first change of the calculation, also in an earlier
+ * round, or after its last one. The review itself reads no numbers, and what was read before it may have changed since:
+ * the person works in Loginom between the turns.
+ */
+export function numbersRead(stored: readonly SessionMessage.MediaInfo[], turn: Messages, packagePath: string): NumbersRead {
+  const own = new Set(turn.map(({ id }) => id))
+  const { rounds, calls, foreign, edits } = fixSteps([...stored.filter(({ id }) => !own.has(id)), ...turn], packagePath)
 
   return (operationId) => {
     if (!stepShown(rounds, operationId)) return
@@ -382,24 +396,22 @@ export function numbersRead(stored: readonly SessionMessage.MediaInfo[], turn: M
     )
     if (foreign(at)) return
     return {
-      original: at < (kept[0]?.at ?? Infinity),
+      original: at < (edits[0]?.at ?? Infinity),
       // A change that calculates at once shows its own result.
-      current: at >= Math.max(calls.length - callsOf(turn).length, kept.at(-1)?.at ?? 0),
+      current: at >= Math.max(calls.length - callsOf(turn).length, edits.at(-1)?.at ?? 0),
     }
   }
 }
 
-/** The results that earlier rounds of a fix handed in, in order. */
-export const fixRecords = (stored: readonly SessionMessage.MediaInfo[], reviewTurnID: string) =>
-  callsOf(stored).flatMap((call) => {
+/** What a fix from the card has to report on, and what to note and read for it while the copy still is the original. */
+export function fixNote({ selected, reviewTurnID, packagePath }: PackageReviewPlan, stored: readonly SessionMessage.MediaInfo[]) {
+  // What earlier rounds of this fix handed in.
+  const earlier = callsOf(stored).flatMap((call): PackageFixRecord[] => {
     const record = call.name === packageFixReportTool && call.state.status === "completed"
       ? readPackageFixRecord(call.state.metadata?.[packageFixMarker])
       : undefined
     return record?.reviewTurnID === reviewTurnID ? [record] : []
   })
-
-/** What a fix from the card has to report on, and what to note and read for it while the copy still is the original. */
-export function fixNote({ selected }: PackageReviewPlan, earlier: readonly PackageFixRecord[]) {
   const told = earlier.flatMap((record) => record.items)
   const known = earlier.findLast((record) => record.totals?.length)?.totals
   const findings = selected.map(({ findingId, title }) => {
@@ -408,8 +420,8 @@ export function fixNote({ selected }: PackageReviewPlan, earlier: readonly Packa
   })
   const numbers = known
     ? `The main numbers of the result in the original are read already, run and read nothing more for them: ${known.map((total) => `«${total.name}» — ${total.before} (beforeBy ${total.beforeBy})`).join("; ")}. Give them in totals with the same name, before and beforeBy, and read the same ones again after the last edit.`
-    : changedFindings(told).length
-      ? "The copy already has edits of an earlier round, so it cannot show the main numbers of the result in the original: run nothing for them. If a step of this fix read them before those edits, give totals with it as beforeBy, otherwise totalsMissing."
+    : changedFindings(told).length || fixSteps(stored, packagePath).edits.length
+      ? "The copy already has edits, so it cannot show the main numbers of the result in the original: run nothing for them. If a step of this fix read them before those edits, give totals with it as beforeBy, otherwise totalsMissing."
       : "Also before the first edit, read the main numbers of the result on the copy, up to five: the report needs them in totals, with the same ones read again after the last edit. What a step of this fix has already read needs no other run. If nothing has calculated them yet, run the copy once for them, even when it calls an external service. A copy that already has edits cannot show the numbers of the original: say so in totalsMissing."
   // A name or a block has nothing to compare.
   const compared = [
