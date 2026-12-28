@@ -42,6 +42,7 @@ import { registerConversationSkill } from "./conversation-skill"
 import { registerDashboardCard } from "./dashboard-card"
 import { registerDashboardPanel } from "./dashboard-panel"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
+import setupDecisions from "./decisions"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
@@ -139,6 +140,8 @@ function Navigation(props: {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  // Blocks under an answer stand in the order of these calls; this one speaks about the answer itself.
+  setupDecisions(ctx)
   setupAppVerified(ctx)
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
@@ -161,6 +164,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const requests = createMessageRequests(ctx)
   registerNumberTable(ctx, packageSchema, requests)
   setupTurnPresentation(ctx)
+
   // The product runs on Desktop; a browser keeps the timeline's own live rows.
   if (ctx.desktop) registerWorkLine(ctx, protection, (sessionID) => packageWindows.inSight(sessionID))
   windowSetup(ctx)
