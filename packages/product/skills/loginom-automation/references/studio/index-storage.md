@@ -12,5 +12,9 @@ Operations for server storage browsing, favorites, file copying, folders, rename
 
 ## File Delivery
 
-After preparation, use `loginom_file_admit` for the exact local path or use the prepared inline `artifact_id`.
+After preparation:
+
+- For a local file, first call `loginom_file_admit` with the exact `path`, then pass the returned `artifact_id` to `loginom_dock_artifact_deliver`.
+- For a prepared inline attachment, pass its `artifact_id` directly to `loginom_dock_artifact_deliver`.
+
 Call `loginom_dock_artifact_deliver` once with a stable `operation_id`. Poll `loginom_dock_artifact_delivery_status` at most once every 5 seconds until `upload_status:ready`. Reuse the delivery `operation_id` for status and recovery.
