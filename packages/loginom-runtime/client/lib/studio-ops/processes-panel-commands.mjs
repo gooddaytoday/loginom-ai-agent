@@ -1,6 +1,6 @@
 export function processesCommands(ui, task, scope, step, data) {
   const {need, one, all, exact, inside, text, native, hitPoint, classifyOverlays} = ui;
-  const {panel, tid, tree, entry, same, menu, allRows, clean, output, prep} = scope;
+  const {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, terminal, closedBranch} = scope;
   const {action, target, side = 'left', via, answer, show_completed} = task.parameters;
   const item = name => inside(menu, 'mnContextMenu;mni' + name);
   const items = ['Cancel', 'CancelAllProcesses', 'Delete', 'ClearTerminatedProcesses',
@@ -21,10 +21,6 @@ export function processesCommands(ui, task, scope, step, data) {
   const binding = value => value.row.target;
   const sameTarget = (current, value) => current && Object.keys(value).every(key => binding(current)[key] === value[key]);
   const active = row => ['running', 'not_responding'].includes(row.state);
-  const terminal = row => ['completed', 'cancelled', 'failed', 'parent_cancelled', 'parent_failed'].includes(row.state);
-  const branch = id => allRows.filter(({row}) => row.target.process_id === id || row.target.process_id.startsWith(id + '.'));
-  const closedBranch = id => branch(id).every(({row}) =>
-    terminal(row) && !row.loading && (row.loaded === true || row.leaf));
   const roots = allRows.filter(({row}) => row.parent_id === null && !row.deleted);
   const cancellable = ({row}) => row.can_cancel && active(row) && row.target.start_time;
   const deletable = ({row}) => row.can_delete && terminal(row) && row.target.start_time;

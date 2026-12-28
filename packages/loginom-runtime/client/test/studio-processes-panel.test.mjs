@@ -138,7 +138,7 @@ test('expands one identified group and verifies a rendered child in both halves'
   assert.equal(result.output.tree.rows[1].rendered, true);
 });
 
-test('declines cancellation when the number was reused and waits for a cancelled branch rather than its root only', async () => {
+test('confirms cancellation of a hidden group only after its whole branch settles', async () => {
   const f = fixture();
   const tree = mounted(f);
   const group = tree.addRecord('1', {CanCancelProcess: true});
@@ -151,15 +151,26 @@ test('declines cancellation when the number was reused and waits for a cancelled
   let waits = 0;
   const settle = ({record}) => Object.assign(record.data, {Status: 4, CanCancelProcess: false,
     ProgressBarCls: 'bg-progress-ptpsExplicitCanceled'});
+  const pending = tree.addRecord('1.2', {leaf: true, StartTime: null, Status: 0,
+    CanCancelProcess: false, CanDeleteProcess: false}, {parent: group.record, render: false});
   f.page.mouse = {click(x, y) {
     assert.equal(f.document.elementFromPoint(x, y), stop);
     clicks++;
     settle(group);
+    group.record.data.visible = false;
+    group.locked.remove();
+    group.normal.remove();
+    tree.flattened.shift();
+    child.locked.setAttribute('data-recordindex', '0');
+    child.normal.setAttribute('data-recordindex', '0');
+    neighbor.locked.setAttribute('data-recordindex', '1');
+    neighbor.normal.setAttribute('data-recordindex', '1');
   }};
   const wait = f.page.waitForTimeout;
   f.page.waitForTimeout = async ms => {
     waits++;
     settle(child);
+    if (waits === 2) pending.record.data.Status = 6;
     await wait(ms);
   };
   const snapshot = await f.run('inspect');
@@ -174,9 +185,44 @@ test('declines cancellation when the number was reused and waits for a cancelled
   const outcome = await f.run('cancel', {target});
   assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome.error));
   assert.equal(clicks, 1);
-  assert.ok(waits > 0);
+  assert.equal(waits, 2);
+  assert.deepEqual(outcome.output.tree.rows[0].target, target);
+  assert.equal(outcome.output.tree.rows[0].rendered_left, false);
+  assert.equal(outcome.output.tree.rows[0].rendered_right, false);
   assert.equal(outcome.output.tree.rows[1].state, 'cancelled');
+  assert.equal(outcome.output.tree.rows[2].state, 'parent_cancelled');
   assert.equal(neighbor.record.data.Status, 1);
+});
+
+test('refuses a hidden target before cancellation and cannot verify its removal or replacement afterward', async () => {
+  for (const change of ['remove', 'replace']) {
+    const f = fixture();
+    const tree = mounted(f);
+    const group = tree.addRecord('1', {leaf: true, CanCancelProcess: true});
+    tree.addRecord('2', {leaf: true, CanCancelProcess: true}, {render: false});
+    const stopCell = group.cell(group.normal, 'ActionStop', 220);
+    const stop = f.addElement(stopCell, 'div', {className: 'bg-icon-stop'});
+    stop.rect = stopCell.rect;
+    let clicks = 0;
+    f.page.mouse = {click(x, y) {
+      assert.equal(f.document.elementFromPoint(x, y), stop);
+      clicks++;
+      group.locked.remove();
+      group.normal.remove();
+      tree.flattened.shift();
+      tree.root.childNodes.shift();
+      if (change === 'replace') {
+        const replacement = tree.addRecord('1', {leaf: true, Status: 4}, {render: false});
+        replacement.record.internalId = 'replacement';
+      }
+    }};
+    const before = await f.run('inspect');
+    const [visibleRow, hiddenRow] = before.output.tree.rows;
+    assert.equal((await f.run('cancel', {target: hiddenRow.target})).status, 'NOT_APPLIED');
+    assert.equal(clicks, 0);
+    assert.equal((await f.run('cancel', {target: visibleRow.target})).status, 'AMBIGUOUS', change);
+    assert.equal(clicks, 1);
+  }
 });
 
 function massFixture(onQuestion = () => {}) {
@@ -226,7 +272,7 @@ test('declines the bulk question when a new root starts before the Yes click', a
   assert.equal(f.group.record.data.Status, 1);
 });
 
-test('reads details from the error dialog for the exact row and closes it without copying credentials', async () => {
+test('copies exactly the cleaned technical details only on explicit request', async () => {
   const f = fixture();
   const tree = mounted(f, 'MF;ConsoleForm');
   const group = tree.addRecord('1', {Status: 5, ErrorDetails: 'Ошибка JavaScript',
@@ -252,12 +298,64 @@ test('reads details from the error dialog for the exact row and closes it withou
     }
   }};
   const before = await f.run('inspect');
-  const result = await f.run('error', {target: before.output.tree.rows[0].target, details: true});
+  const target = before.output.tree.rows[0].target;
+  const events = [];
+  let clipboard = 'existing text';
+  let writeDenied = false;
+  let readPermission = 'granted';
+  let readbackChanged = false;
+  f.globals.navigator = {
+    permissions: {async query({name}) {
+      assert.equal(name, 'clipboard-read');
+      return {state: readPermission};
+    }},
+    clipboard: {
+      async writeText(value) {
+        events.push('write');
+        if (writeDenied) throw Error('Clipboard write denied');
+        clipboard = value;
+      },
+      async readText() {
+        events.push('read');
+        return readbackChanged ? 'changed clipboard text' : clipboard;
+      },
+    },
+  };
+  const defaultRead = await f.run('error', {target});
+  assert.equal(defaultRead.output.command.expanded, false);
+  assert.equal(defaultRead.output.command.clipboard_written, false);
+  const result = await f.run('error', {target, details: true});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.command.clipboard_written, false);
   assert.match(result.output.command.copy_text, /TestError/);
   assert.doesNotMatch(result.output.command.copy_text, /artificial-value/);
   assert.equal(box.isConnected, false);
+  assert.deepEqual(events, []);
+  const copied = await f.run('error', {target, copy_details: true});
+  assert.equal(copied.status, 'SUCCEEDED', JSON.stringify(copied.error));
+  assert.equal(copied.output.command.clipboard_written, true);
+  assert.equal(copied.output.command.clipboard_status, 'verified');
+  assert.equal(clipboard, result.output.command.copy_text);
+  assert.deepEqual(events, ['write', 'read']);
+  assert.equal(box.isConnected, false);
+
+  for (const {deny, permission, changed, status, expected} of [
+    {deny: true, permission: 'granted', status: 'unavailable', expected: ['write']},
+    {permission: 'prompt', status: 'unverified', expected: ['write']},
+    {permission: 'granted', changed: true, status: 'unverified', expected: ['write', 'read']},
+  ]) {
+    events.length = 0;
+    writeDenied = deny;
+    readPermission = permission;
+    readbackChanged = changed;
+    const result = await f.run('error', {target, copy_details: true});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(result.output.command.clipboard_written, false);
+    assert.equal(result.output.command.clipboard_status, status);
+    assert.doesNotMatch(JSON.stringify(result), /changed clipboard text/);
+    assert.deepEqual(events, expected);
+    assert.equal(box.isConnected, false);
+  }
 });
 
 test('ShowNode compares the selected native cell with the process ModelNode', async () => {
@@ -374,15 +472,17 @@ test('binds independently renumbered view paths to the same native record index'
   assert.equal(stale.output.tree.rows[0].rendered, false);
 });
 
-test('deletes only the addressed finished group and rereads the enabled history filter', async () => {
+test('deletes the addressed group only after its waiting descendants are terminal and loaded', async () => {
   const f = fixture();
   const tree = mounted(f);
-  const targetGroup = tree.addRecord('1', {Status: 3, CanDeleteProcess: true, ProgressBarCls: 'bg-progress-ptpsCompleted'});
+  const targetGroup = tree.addRecord('1', {Status: 5, CanDeleteProcess: true, ProgressBarCls: 'bg-progress-ptpsError'});
+  const child = tree.addRecord('1.1', {Status: 0, StartTime: null, CanCancelProcess: false,
+    CanDeleteProcess: false}, {parent: targetGroup.record, render: false});
   const neighbor = tree.addRecord('2', {leaf: true});
   const deleteCell = targetGroup.cell(targetGroup.normal, 'ActionDelete', 230);
   const deleteIcon = f.addElement(deleteCell, 'div', {className: 'bg-icon-delete'});
   deleteIcon.rect = deleteCell.rect;
-  let menu, opened = 0;
+  let menu, opened = 0, deletes = 0;
   f.page.keyboard = {press(key) {
     assert.equal(key, 'Escape');
     menu.remove();
@@ -403,6 +503,7 @@ test('deletes only the addressed finished group and rereads the enabled history 
       return;
     }
     assert.equal(hit, deleteIcon);
+    deletes++;
     tree.root.childNodes.shift();
     tree.flattened.shift();
     targetGroup.locked.remove();
@@ -411,9 +512,16 @@ test('deletes only the addressed finished group and rereads the enabled history 
     neighbor.normal.setAttribute('data-recordindex', '0');
   }};
   const before = await f.run('inspect');
-  const result = await f.run('delete', {target: before.output.tree.rows[0].target});
+  const target = before.output.tree.rows[0].target;
+  assert.equal((await f.run('delete', {target})).status, 'NOT_APPLIED');
+  Object.assign(child.record.data, {Status: 7, loaded: false});
+  assert.equal((await f.run('delete', {target})).status, 'NOT_APPLIED');
+  assert.equal(deletes, 0);
+  child.record.data.loaded = true;
+  const result = await f.run('delete', {target});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.equal(opened, 2);
+  assert.equal(opened, 4);
+  assert.equal(deletes, 1);
   assert.deepEqual(result.output.tree.rows.map(row => row.target.process_id), ['2']);
   assert.equal(result.output.command.outcomes[0].state, 'removed');
 });

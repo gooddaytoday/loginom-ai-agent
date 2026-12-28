@@ -1,4 +1,4 @@
-export function processesDiagnostics(ui, task, scope, step) {
+export function processesDiagnostics(ui, task, scope, step, data) {
   const {need, one, all, exact, inside, native, text, hitPoint, classifyOverlays, isInfoToast} = ui;
   const {tree, entry, same, menu, allRows, clean, prep, main} = scope;
   const {action, target, via} = task.parameters;
@@ -57,6 +57,7 @@ export function processesDiagnostics(ui, task, scope, step) {
     return null;
   }
   if (step === 'diagnostic_closed') return !errorBox && ready() && !menu;
+  if (step === 'copy_diagnostic') need(tree && same, 'The process error target changed');
   if (!tree || !same) return null;
   if (step === 'error_source') {
     if (entry.row.state !== 'parent_failed') return null;
@@ -65,9 +66,10 @@ export function processesDiagnostics(ui, task, scope, step) {
       && row.target.run_record_id === target.run_record_id && row.target.process_id.split('.')[0] === prefix);
     return {outcome: sources.length ? 'inherited_error' : 'error_source_unavailable', target,
       sources: sources.slice(0, 10).map(({row}) => ({target: row.target, error_details: row.error_details})),
-      source_count: sources.length, clipboard_written: false};
+      source_count: sources.length, clipboard_written: false,
+      ...(task.parameters.copy_details && {clipboard_status: 'not_applicable'})};
   }
-  if (step === 'diagnostic') {
+  if (step === 'diagnostic' || step === 'copy_diagnostic') {
     if (!errorBox || menu || !ready(errorBox)) return null;
     const d = entry.record.data;
     const message = text(boxMessage);
@@ -79,6 +81,13 @@ export function processesDiagnostics(ui, task, scope, step) {
     const detailText = detail(errorBox, 'DetailPanel;cmpDetailText');
     const raw = detailText?.innerText ?? detailText?.textContent ?? '';
     const copyText = expanded ? clean(raw, 1800) : '';
+    if (step === 'copy_diagnostic') {
+      if (entry.row.state !== 'failed') return 'not_applicable';
+      need(task.parameters.copy_details && errorBox.id === data.id && clean(message, 600) === data.message
+        && detailText?.classList.contains('bg-errdetail-text') && copyText && copyText === data.copy_text,
+      'The technical error details changed');
+      return copyDetails(copyText);
+    }
     return {id: errorBox.id, message: clean(message, 600), expanded, copy_text: copyText,
       detail_time_text: copyText.split(/\r?\n/, 1)[0] || null,
       details: hitPoint(button), ok: hitPoint(detail(errorBox, 'msgbox;tlb;ok')), target: entry.row.target};
@@ -113,4 +122,22 @@ export function processesDiagnostics(ui, task, scope, step) {
     return {target: entry.row.target, grids: tree.grids.map(grid => grid.id), point: hitPoint(control)};
   }
   return null;
+
+  async function copyDetails(value) {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (!clipboard?.writeText) return 'unavailable';
+    try {
+      await clipboard.writeText(value);
+    } catch {
+      return 'unavailable';
+    }
+    // Read back only after a successful write and only with existing read permission.
+    try {
+      const permission = await navigator.permissions?.query({name: 'clipboard-read'});
+      if (permission?.state === 'granted' && await clipboard.readText() === value) return 'verified';
+    } catch {
+      // The write completed, but its contents could not be verified.
+    }
+    return 'unverified';
+  }
 }

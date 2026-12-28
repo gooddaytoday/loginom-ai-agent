@@ -26,10 +26,11 @@ export const processesPanelOp = {
   tool: {
     name: 'dock_processes_panel',
     description: 'Inspect the Studio 7.4.2 Processes panel, tree and history in the prepared session. '
-      + 'Control panel placement, select and expand rows, read errors, locate their nodes, cancel or delete exact processes, '
+      + 'Control panel placement, select and expand rows, read errors or copy their details, locate their nodes, cancel or delete exact processes, '
       + 'or answer an explicit bulk confirmation. See references/studio/processes-panel.md.',
     inputSchema: studioObjectSchema({operation_id: id, ...identity, action: {enum: actions}, target,
       side: {enum: ['left', 'right']}, via: {enum: ['header', 'menu', 'row']}, details: {type: 'boolean'}, scroll_x: {type: 'integer', minimum: 0, maximum: 100_000},
+      copy_details: {type: 'boolean', description: 'With error, copy cleaned technical details to the browser clipboard.'},
       answer: {enum: ['yes', 'no']}, show_completed: {type: 'boolean'}, offset: {type: 'integer', minimum: 0, maximum: 1999}},
     ['operation_id', ...Object.keys(identity), 'action']),
     annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
@@ -44,7 +45,7 @@ export const processesPanelOp = {
   uncertainCode: uncertain,
   inspectInstruction: 'Inspect the original Processes Panel operation before issuing another command.',
   prepare(request, context) {
-    const {action, target, side, via, answer, show_completed, offset, details, scroll_x} = request;
+    const {action, target, side, via, answer, show_completed, offset, details, copy_details, scroll_x} = request;
     const mass = bulk.includes(action);
     const addressed = ['cancel', 'delete', 'error', 'show_node'].includes(action);
     if ((rowActions.includes(action) && !target) || (target && !rowActions.includes(action) && action !== 'menu')
@@ -52,7 +53,8 @@ export const processesPanelOp = {
       || (via && !(mass && via !== 'row' || addressed && via !== 'header'))
       || Boolean(answer) !== mass || (show_completed !== undefined) !== (action === 'set_history')
       || (scroll_x !== undefined) !== (action === 'scroll')
-      || (details !== undefined && action !== 'error')
+      || ((details !== undefined || copy_details !== undefined) && action !== 'error')
+      || (copy_details === true && details === false)
       || (offset !== undefined && action !== 'inspect')) {
       throw Error('Provide exactly the arguments for the requested Processes action.');
     }
@@ -127,7 +129,8 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
         return succeeded({...await read(), command});
       }
       let diagnostic = await wait(() => read('diagnostic'), 'the selected process error');
-      if (task.parameters.details && !diagnostic.expanded) {
+      const {details, copy_details} = task.parameters;
+      if ((details || copy_details) && !diagnostic.expanded) {
         const toggle = state => state && ({point: state.details, id: state.id, target: state.target, message: state.message});
         await click(toggle(diagnostic), async () => toggle(await read('diagnostic')));
         diagnostic = await wait(async () => {
@@ -135,12 +138,14 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
           return state?.expanded && state.id === diagnostic.id && state.copy_text ? state : null;
         }, 'technical error details');
       }
+      const clipboardStatus = copy_details ? await read('copy_diagnostic', diagnostic) ?? 'unavailable' : null;
       const close = state => state && ({point: state.ok, id: state.id, target: state.target, message: state.message});
       await click(close(diagnostic), async () => close(await read('diagnostic')));
       await wait(() => read('diagnostic_closed'), 'error dialog dismissal');
       const {target, message, expanded, copy_text, detail_time_text} = diagnostic;
       return succeeded({...await read(), command: {outcome: 'error_read', target, message, expanded, copy_text,
-        detail_time_text, dialog_closed: true, clipboard_written: false}});
+        detail_time_text, dialog_closed: true, clipboard_written: clipboardStatus === 'verified',
+        ...(clipboardStatus && {clipboard_status: clipboardStatus})}});
     }
     if (action === 'menu' || action === 'set_history') {
       let state = await openMenu();

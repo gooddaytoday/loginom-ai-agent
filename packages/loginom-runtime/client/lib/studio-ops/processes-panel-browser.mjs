@@ -51,6 +51,10 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   const entry = target && tree?.rows.get(target.process_id);
   const same = entry && Object.keys(entry.row.target).every(key => target[key] === entry.row.target[key]);
   const allRows = tree ? [...tree.rows.values()] : [];
+  const terminal = row => ['completed', 'cancelled', 'failed', 'parent_cancelled', 'parent_failed'].includes(row.state);
+  const closedBranch = id => allRows
+    .filter(({row}) => row.target.process_id === id || row.target.process_id.startsWith(id + '.'))
+    .every(({row}) => terminal(row) && !row.loading && (row.loaded === true || row.leaf));
   const output = () => {
     const index = entry ? allRows.indexOf(entry) : 0;
     const pageSize = 6;
@@ -70,7 +74,7 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
       branch_loading: allRows.some(({row}) => row.loading || (!row.leaf && row.loaded !== true)),
       rows: allRows.slice(offset, offset + pageSize).map(entry => entry.row)}};
   };
-  const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main};
+  const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main, terminal, closedBranch};
   if (step === 'scroll') {
     need(tree && !classifyOverlays({prep}).hasBlockingOverlay && Number.isFinite(tree.scroll.right_x)
       && Number.isFinite(tree.scroll.left_x) && Number.isFinite(tree.scroll.right_max_x)
@@ -82,27 +86,27 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     return true;
   }
   if (step === 'snapshot') return {...output(), diagnostics: diagnostics(ui, task, scope, 'diagnostics')};
-  if (['diagnostic', 'diagnostic_open', 'diagnostic_closed', 'error_source', 'node_result', 'clear_navigation'].includes(step)) {
+  if (['diagnostic', 'diagnostic_open', 'diagnostic_closed', 'copy_diagnostic', 'error_source', 'node_result', 'clear_navigation'].includes(step)) {
     return diagnostics(ui, task, scope, step, data);
   }
   if (step !== 'row' && step !== 'row_result') {
     return commands(ui, task, scope, step, data);
   }
-  need(same && entry.row.rendered && !entry.row.deleted, 'Target process is unavailable or changed');
-  const descendants = allRows.filter(({row}) => row.target.process_id.startsWith(target.process_id + '.'));
+  const cancelResult = step === 'row_result' && action === 'cancel';
+  need(same && !entry.row.deleted && (cancelResult || entry.row.rendered), 'Target process is unavailable or changed');
   const overlay = classifyOverlays({prep});
   need(!overlay.hasBlockingOverlay, 'Another Studio dialog or menu is open');
+  if (cancelResult) {
+    const verified = entry.row.state === 'cancelled' && closedBranch(target.process_id);
+    return {verified, output: verified ? output() : null};
+  }
   if (action === 'cancel') {
-    const branch = [entry, ...descendants];
-    const verified = entry.row.state === 'cancelled' && branch.every(({row}) =>
-      ['completed', 'cancelled', 'failed', 'parent_cancelled', 'parent_failed'].includes(row.state)
-      && !row.loading && (row.loaded === true || row.leaf));
-    if (step === 'row_result') return {verified, output: verified ? output() : null};
     const canCancel = entry.row.can_cancel && target.start_time && target.run_start_time
       && ['running', 'not_responding'].includes(entry.row.state);
     return {tid, target: entry.row.target, point: canCancel ? hitPoint(entry.stop) : null,
       grids: tree.grids.map(grid => grid.id)};
   }
+  const descendants = allRows.filter(({row}) => row.target.process_id.startsWith(target.process_id + '.'));
   const expectedExpansion = action === 'expand';
   const verified = action === 'select' ? entry.row.selected : entry.row.expanded === expectedExpansion
     && entry.locked.classList.contains('x-grid-tree-node-expanded') === expectedExpansion
