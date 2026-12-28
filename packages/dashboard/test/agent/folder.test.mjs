@@ -568,3 +568,37 @@ test("partial removeDashboard rollback preserves revocation marker for leftover 
     }
   }
 })
+
+test("deleting a revoked dashboard with unwritable control restores the detached folder", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async t => {
+  const app = await fixture(t)
+  const target = await prepareDashboard(await app.create())
+  const captured = await readDashboardBinding(target.directory, app.dashboards)
+  const samplePath = join(target.directory, "sample.json")
+  const sample = await readFile(samplePath)
+  await rm(samplePath)
+  await mkdir(samplePath)
+  await writeFile(join(samplePath, "preserved"), sample)
+  removePublishedSample(target.directory, captured.snapshotId)
+  const controlDir = join(target.directory, "../control")
+  const restore = async () => {
+    for (const name of await readdir(app.dashboards).catch(() => [])) {
+      if (name.startsWith(".delete-") || target.directory === join(app.dashboards, name, "work"))
+        await chmod(join(app.dashboards, name, "control"), 0o700).catch(() => undefined)
+    }
+  }
+  t.after(restore)
+  await chmod(controlDir, 0o500)
+  try {
+    assert.throws(() => removeDashboard(target.directory, app.dashboards, captured), { code: "EACCES" })
+    assert.ok((await stat(target.directory)).isDirectory())
+    assert.equal((await readdir(app.dashboards)).some(name => name.startsWith(".delete-")), false)
+    assert.deepEqual(await readDashboardBinding(target.directory, app.dashboards), captured)
+    assert.equal(readDashboardSnapshot(target.directory), undefined)
+  } finally {
+    await restore()
+  }
+  removeDashboard(target.directory, app.dashboards, await readDashboardBinding(target.directory, app.dashboards))
+  await assert.rejects(stat(target.directory), { code: "ENOENT" })
+})

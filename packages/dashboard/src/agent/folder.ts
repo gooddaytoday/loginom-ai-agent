@@ -315,11 +315,23 @@ export function removeDashboard(work: string, dashboards: string, captured: Cont
     } catch (error) {
       // Restore enough of this same snapshot for the chat to retry local cleanup.
       mkdirSync(join(detached, "work"), { recursive: true, mode: 0o700 })
-      mkdirSync(join(detached, "control"), { recursive: true, mode: 0o700 })
-      const file = join(detached, "control/binding.json")
+      const detachedControl = join(detached, "control")
+      mkdirSync(detachedControl, { recursive: true, mode: 0o700 })
+      const file = join(detachedControl, "binding.json")
       if (!existsSync(file)) writeFileSync(file, JSON.stringify(current), { mode: 0o600, flag: "wx" })
-      if (revoked) writeRevokedSnapshot(join(detached, "control"), current.snapshotId)
+      let commitRevocation = false
+      if (revoked && !isSnapshotRevoked(detachedControl, current.snapshotId, db)) {
+        try {
+          writeRevokedSnapshot(detachedControl, current.snapshotId)
+        } catch {
+          try {
+            recordRevokedSnapshotInDb(db, current.snapshotId)
+            commitRevocation = true
+          } catch {}
+        }
+      }
       renameSync(detached, folder)
+      if (commitRevocation) try { db.exec("COMMIT") } catch {}
       throw error
     }
   })

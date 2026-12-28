@@ -3,11 +3,10 @@ import { createHash } from "node:crypto"
 import assert from "node:assert/strict"
 import fsSync from "node:fs"
 import fs from "node:fs/promises"
-import { request as httpRequest } from "node:http"
+import { request } from "node:http"
 import { syncBuiltinESMExports } from "node:module"
 import { once } from "node:events"
-import { chmod } from "node:fs/promises"
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import test from "node:test"
@@ -463,7 +462,7 @@ async function markReady(input, prepared, name = "20261115T120000Z.json") {
 function requestLoopback(url) {
   const parsed = new URL(url)
   return new Promise((resolve, reject) => {
-    const req = httpRequest(
+    const req = request(
       { hostname: "127.0.0.1", port: Number(parsed.port), path: parsed.pathname + parsed.search, method: "GET", headers: { host: parsed.host } },
       response => {
         response.resume()
