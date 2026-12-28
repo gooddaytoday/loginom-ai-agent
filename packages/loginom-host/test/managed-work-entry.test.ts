@@ -705,6 +705,7 @@ async function managedDock(
     refusal: () => undefined,
     savesFreely: async () => false,
     agentSaves: async () => new Map(),
+    decisionsNote: async () => undefined,
     wrap: (tool) => tool,
   })
   function tools() {
