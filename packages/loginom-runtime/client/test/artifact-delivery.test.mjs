@@ -496,6 +496,7 @@ for(const variant of ['receipt','lost-receipt','transient','verification-started
   return r;};
  const resume=id=>f.service.resume({operation_id:'delivery',resume_id:id,budget_ms:120000});
  const blocker=result=>{assert.match(result.error.message,/cleanup is unconfirmed.*report it as a blocker/);
+  assert.equal(result.outcome.next_step.tool,undefined);
   assert.match(result.outcome.next_step.instruction,/report it as a blocker/);assert.doesNotMatch(result.outcome.next_step.instruction,/Continue verification/);};
  const open=result=>{assert.equal(result.outcome.status,'AMBIGUOUS');assert.doesNotMatch(result.error.message,/report it as a blocker/);
   assert.doesNotMatch(result.outcome.next_step.instruction,/cleanup is unconfirmed/);};
@@ -528,6 +529,8 @@ for(const variant of ['unresolved','lost'])test('resume after a dispatched verif
  assert.equal(result.outcome.status,'AMBIGUOUS');
  if(variant==='unresolved'){
   assert.match(result.error.message,/existing verification remains unresolved/);
+  assert.equal(result.outcome.next_step.tool,undefined);
+  assert.equal(result.outcome.next_step.original_operation_id,undefined);
   assert.match(result.outcome.next_step.instruction,/existing verification remains unresolved/);
  }else{
   assert.doesNotMatch(result.error.message,/existing verification remains unresolved/);
@@ -536,6 +539,31 @@ for(const variant of ['unresolved','lost'])test('resume after a dispatched verif
   assert.equal((await f.service.resume({operation_id:'delivery',resume_id:'resume-2',budget_ms:120000})).outcome.status,'SUCCEEDED');
  }
  assert.equal(f.calls.filter(c=>c==='verify').length,1);assert.equal(f.calls.filter(c=>c==='upload').length,1);
+});
+
+test('unknown upload receipt stops proposing dock_artifact_delivery_resume on deliver and resume',async()=>{
+ const f=fixture(),inspect=f.runtime.inspect,upload=f.runtime.uploadDeliveredArtifact;
+ f.runtime.uploadDeliveredArtifact=async options=>{const r=await upload(options);
+  return {...r,cleanup_complete:false,error:{code:'BROWSER_CALL_UNCERTAIN'}};};
+ f.runtime.inspect=async()=>{const r=await inspect();r.output.operation_id='delivery:upload';r.output.outcome.operation_id='delivery:upload';
+  r.output.cleanup_confirmed=false;r.output.state='pending';
+  r.output.outcome={...r.output.outcome,status:'AMBIGUOUS',action_key:'artifact.upload',error:{code:'BROWSER_OPERATION_UNKNOWN',message:'unknown'}};
+  return r;};
+ const first=await f.service.deliver(request);
+ assert.equal(first.outcome.status,'AMBIGUOUS');
+ assert.match(first.error.message,/upload receipt is unknown.*report it as a blocker/);
+ assert.equal(first.outcome.next_step.tool,undefined);
+ assert.equal(first.outcome.next_step.original_operation_id,undefined);
+ assert.equal(JSON.stringify(first.outcome.next_step).includes('dock_artifact_delivery_resume'),false);
+
+ const second=await f.service.resume({operation_id:'delivery',resume_id:'resume-unknown-upload',budget_ms:120000});
+ assert.equal(second.outcome.status,'AMBIGUOUS');
+ assert.match(second.error.message,/upload receipt is unknown.*report it as a blocker/);
+ assert.equal(second.outcome.next_step.tool,undefined);
+ assert.equal(second.outcome.next_step.original_operation_id,undefined);
+ assert.equal(JSON.stringify(second.outcome.next_step).includes('dock_artifact_delivery_resume'),false);
+ assert.equal(f.calls.filter(c=>c==='upload').length,1);
+ assert.equal(f.calls.filter(c=>c==='verify').length,0);
 });
 
 test('folder navigation waits for the requested breadcrumb without repeating its gesture',async()=>{

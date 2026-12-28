@@ -4063,7 +4063,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(operation.action.capability==='node.apply')return releaseApply(operation,{strategy,recoveryOperationId,signature,signal});
       if(operation.action.capability==='artifact.upload')throw new Error(operation.cleanupConfirmed!==false
         ?'Upload requires server transfer verification before recovery or abandonment'
-        :operation.verification?.settled===true?UNRESOLVED_UPLOAD_VERIFICATION:UNCONFIRMED_UPLOAD_CLEANUP);
+        :(operation.verification?.settled===true||operation.verification?.effectUnknown===true)?UNRESOLVED_UPLOAD_VERIFICATION:UNCONFIRMED_UPLOAD_CLEANUP);
       if (!['complete_link', 'restore_control', 'accept_observed_state', 'abandon_operation'].includes(strategy)) throw new Error('Unsupported recovery strategy');
       if (operation.storageDownloadNavigation && !['accept_observed_state', 'abandon_operation'].includes(strategy))
         throw new Error('Inspect the pending download navigation and resolve it with a fresh observation');

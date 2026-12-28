@@ -9,6 +9,11 @@ const one=(values,message)=>{requireValue(values.length===1,message);return valu
 // Mirrors the executor's terminal answer for this upload state (LAB-2054).
 const UPLOAD_CLEANUP_BLOCKER='The original upload browser cleanup is unconfirmed; uploads cannot be restored or abandoned. '
  +'Do not resume, deliver, upload or download it again; report it as a blocker.';
+const UPLOAD_RECEIPT_UNKNOWN_BLOCKER='The original upload receipt is unknown after its recheck window; uploads cannot be restored or abandoned. '
+ +'Do not resume, deliver, upload or download it again; report it as a blocker.';
+const VERIFICATION_UNRESOLVED_MESSAGE='The existing verification remains unresolved; no repeated download allowed';
+const VERIFICATION_UNRESOLVED_BLOCKER=VERIFICATION_UNRESOLVED_MESSAGE+'. '
+ +'The delivery stays unconfirmed: do not call deliver or resume again; report it as a blocker.';
 
 // Private orchestration over the existing upload/inspect/download verifiers.
 // Never submits bytes itself and never repeats an uncertain child operation.
@@ -40,8 +45,18 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   const cleanupBlocked=r=>!job.verificationStarted&&r?.output?.operation_id===job.uploadId&&r.output.cleanup_confirmed===false
     &&r.output.outcome?.operation_id===job.uploadId&&r.output.outcome.action_key==='artifact.upload'
     &&r.output.outcome.error?.code==='CLEANUP_RECEIPT_MISSING';
+  const uploadReceiptUnknown=r=>!job.verificationStarted&&r?.output?.operation_id===job.uploadId&&r.output.cleanup_confirmed===false
+    &&r.output.outcome?.operation_id===job.uploadId&&r.output.outcome.action_key==='artifact.upload'
+    &&r.output.outcome.error?.code==='BROWSER_OPERATION_UNKNOWN';
+  const verificationUnresolved=r=>job.verificationStarted===true&&r?.output?.operation_id===job.uploadId
+    &&r.output.cleanup_confirmed===false
+    &&(r.output.outcome?.error?.code==='TRANSFER_VERIFICATION_UNRESOLVED'
+      ||(r.output.outcome?.action_key==='artifact.verify'&&r.output.outcome.operation_id===job.id+':verify'
+        &&r.output.outcome.error?.code==='BROWSER_OPERATION_UNKNOWN'));
   // The next_step instruction follows this run's latest inspection only.
   job.uploadCleanupBlocked=false;
+  job.uploadReceiptUnknown=false;
+  job.verificationUnresolved=false;
   const readPages=async options=>{
    check();const r=await runtime.observe({...options,...privateDeadline});
    if(r.status!=='SUCCEEDED')throw Object.assign(Error('Delivery observation failed: '+(r.error?.code??r.status)),{code:r.error?.code});
@@ -146,18 +161,22 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
       verification_started:job.verificationStarted===true,deadline_at:job.deadline});
     inspected=await runtime.inspect({operationId:job.uploadId});
     await acknowledge(job,'artifact_delivery_resume_inspected',{resume_id:resumeId,inspection:inspected});
-    // Only the executor's settled verification without confirmed cleanup is
-    // terminal (LAB-2054); a lost verification reply may still reconcile.
+    // Both settled verification without confirmed cleanup (LAB-2054) and a
+    // download receipt permanently marked unknown after its recheck window
+    // are terminal; a still-pending verification reply may still reconcile.
     job.uploadCleanupBlocked=cleanupBlocked(inspected);
+    job.uploadReceiptUnknown=uploadReceiptUnknown(inspected);
+    job.verificationUnresolved=verificationUnresolved(inspected);
     requireValue(inspected.output?.operation_id===job.uploadId&&inspected.output?.cleanup_confirmed===true
-      &&inspected.output?.outcome?.operation_id===job.uploadId,job.verificationStarted
-      &&inspected.output?.outcome?.error?.code==='TRANSFER_VERIFICATION_UNRESOLVED'
-      ? 'The existing verification remains unresolved; no repeated download allowed'
-      : job.uploadCleanupBlocked?UPLOAD_CLEANUP_BLOCKER:'Original delivery receipt remains uncertain');
+      &&inspected.output?.outcome?.operation_id===job.uploadId,job.verificationUnresolved
+      ? VERIFICATION_UNRESOLVED_MESSAGE
+      : job.uploadCleanupBlocked?UPLOAD_CLEANUP_BLOCKER
+      : job.uploadReceiptUnknown?UPLOAD_RECEIPT_UNKNOWN_BLOCKER
+      : 'Original delivery receipt remains uncertain');
     if(inspected.output?.state==='resolved'&&inspected.output.outcome.status==='SUCCEEDED') {
      await finish(job,artifact,inspected);job.state='settled';return snapshot(job);
     }
-    requireValue(!job.verificationStarted,'The existing verification remains unresolved; no repeated download allowed');
+    if(job.verificationStarted){job.verificationUnresolved=true;throw Error(VERIFICATION_UNRESOLVED_MESSAGE);}
     upload=inspected.output.outcome;
    } else {
    await acknowledge(job,'artifact_delivery_prepared',{artifact_id:artifact.artifact_id,destination:artifact.upload.destination,
@@ -251,8 +270,12 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    if(upload.error?.code==='BROWSER_CALL_UNCERTAIN') {
     check();inspected=await runtime.inspect({operationId:job.uploadId});
     job.uploadCleanupBlocked=cleanupBlocked(inspected);
+    job.uploadReceiptUnknown=uploadReceiptUnknown(inspected);
     requireValue(inspected.output?.operation_id===job.uploadId&&inspected.output?.cleanup_confirmed===true
-      &&inspected.output?.outcome?.operation_id===job.uploadId,job.uploadCleanupBlocked?UPLOAD_CLEANUP_BLOCKER:'Original upload receipt remains uncertain');
+      &&inspected.output?.outcome?.operation_id===job.uploadId,
+      job.uploadCleanupBlocked?UPLOAD_CLEANUP_BLOCKER
+      : job.uploadReceiptUnknown?UPLOAD_RECEIPT_UNKNOWN_BLOCKER
+      : 'Original upload receipt remains uncertain');
     upload=inspected.output.outcome;
     await acknowledge(job,'artifact_delivery_upload_reconciled',{inspection:inspected});
    }
@@ -310,6 +333,8 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    // deadline expiry cannot discard its committed proof; only inspect it here.
    const final=await runtime.inspect({operationId:job.uploadId});
    if(lostVerification)await acknowledge(job,'artifact_delivery_verification_reconciled',{inspection:final});
+   job.verificationUnresolved=verificationUnresolved(final);
+   requireValue(!job.verificationUnresolved,VERIFICATION_UNRESOLVED_MESSAGE);
    await finish(job,artifact,final);
   } catch(error) {
    if(!(error instanceof Error))error=Object.assign(Error(String(error?.message??error?.code
@@ -362,10 +387,13 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
       message:String(error.message).slice(0,1000),...(error.code!=null?{cause_code:String(error.code)}:{})};
    // Known navigation effects remain recorded, but an undelivered attachment
    // with no unknown child is a settled refusal, not an ambiguous transfer.
+   const terminalBlocker=job.verificationUnresolved?VERIFICATION_UNRESOLVED_BLOCKER
+     :job.uploadCleanupBlocked?UPLOAD_CLEANUP_BLOCKER
+     :job.uploadReceiptUnknown?UPLOAD_RECEIPT_UNKNOWN_BLOCKER:null;
    job.outcome={status:navigationResumable?'NOT_APPLIED':effectPossible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effectPossible,upload_submitted_or_unknown:submitted,upload_operation_id:job.uploadId,inspection_required:submitted||effectPossible&&!navigationResumable,
     ...(!submitted&&!effectPossible?{cleanup_complete:true}:{}),
-    ...(submitted?{next_step:{tool:'dock_artifact_delivery_resume',original_operation_id:job.id,
-      instruction:job.uploadCleanupBlocked?UPLOAD_CLEANUP_BLOCKER:job.verificationStarted
+    ...(submitted?{next_step:terminalBlocker?{instruction:terminalBlocker}:{tool:'dock_artifact_delivery_resume',original_operation_id:job.id,
+      instruction:job.verificationStarted
        ? 'Inspect and finalize the original upload with its original operation_id, a new resume_id and budget_ms; do not upload or download again. '
         +'If resume answers that the existing verification remains unresolved, the delivery stays unconfirmed: do not call deliver or resume again; report it as a blocker.'
        : 'Continue verification of the original upload with a new resume_id within its original deadline; do not upload again.'}}:{}),
