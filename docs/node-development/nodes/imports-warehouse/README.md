@@ -6,7 +6,7 @@
 
 ## Состояние
 
-Обработчика нет; статус `discovery_required`. Следующая карточка Multica — этап 0 отдельно: живое исследование, контракт и независимые ожидания. Type/mode `imports.warehouse` / `process` — предложение. Этап 1 — после решения владельца по W1; W1; W2 подробно описаны в подплане. Готовность реестра не повышалась.
+Этап 0 (`PR #2206`, `0bbbb7e1c6`) и этап 1 + минимальный W1 `DW-CONNECTION` (`PR #2208`, HEAD `9827a628ed`, `MERGE_SHA=db0556f27ca330238b9f7a0cfe3909b13147a047`) реализованы, приняты и влиты в `studio-capabilities`; статус `accepted` (в объёме этапа 1). Зарегистрированный тип и режимы: `imports.warehouse` / `process`, `dimension`. Подтверждено на стенде Studio 7.4.2 + Firebird 2.5.9 (`LAB-8170`, `openai/gpt-6.1-terra/high`): 60/60 PASS по всем 10 `explicit_cases` (включая `imports-warehouse` 6/6 PASS с `--cold` у worker и reviewer) и Studio QA Контуры A+B+`LGP_UNCHANGED` PASS (`LAB-8516`). Этап 2 (фильтры, переменные, MS SQL / Oracle) остаётся на отдельное назначение.
 
 Внешняя среда: готовый Deductor Warehouse на Firebird с Product(Group) и Sales, DW-драйвер сервера Loginom, read-only роль и независимый SQL/DW-клиент; этап 2 — отдельные MS SQL/Oracle профили с версиями и драйверами. Если среда/компонент недоступны — Blocked, документальное покрытие сохраняется.
 
