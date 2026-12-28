@@ -123,7 +123,24 @@ def external_write_scenario_for_path(path):
 
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SHORT_OR_FULL_SHA = re.compile(r"[0-9a-f]{7,40}")
 NODE_MODEL_ID = "openai/gpt-6.1-terra/high"
+NON_COLD_EXECUTION_ERROR = ("— (expected execution error)", "— (expected execution error)")
+NON_COLD_REFUSAL = ("— (expected refusal)", "— (expected refusal)")
+NON_COLD_LGD_CORRUPT = ("— (negative case)", "— (checksum refusal)")
+NON_COLD_NEGATIVE_SCENARIOS = {
+    "acf-empty": NON_COLD_EXECUTION_ERROR,
+    "acf-null": NON_COLD_EXECUTION_ERROR,
+    "excel-export-xls": NON_COLD_REFUSAL,
+    "lgd-corrupt": NON_COLD_LGD_CORRUPT,
+    "linreg-short": NON_COLD_EXECUTION_ERROR,
+    "throw1": NON_COLD_EXECUTION_ERROR,
+    "tree-parent-cycle": NON_COLD_EXECUTION_ERROR,
+    "tree-parent-orphan": NON_COLD_EXECUTION_ERROR,
+    "ungroup-seasonal-empty-support": NON_COLD_REFUSAL,
+    "ungroup-seasonal-empty-totals": NON_COLD_REFUSAL,
+    "variables-union-type-refusal": NON_COLD_REFUSAL,
+}
 QA_KEYS = ("CLI_BUILD", "QA_CONTOUR_A", "QA_CONTOUR_B", "LGP_UNCHANGED")
 TYPECHECK_JOBS = ("typecheck", "generated-fork")
 PR_CHECKS = {
@@ -568,6 +585,65 @@ def verify_external_audit_phases(report, scenario, role):
         raise RuntimeError(f"NODE_QA_REQUIRED: {role} {scenario} has an invalid external audit phase sequence")
 
 
+def verify_non_cold_request(
+    path, scenario, expected_role, reviewed_sha, build_sha256,
+    report_count_by_dir, validated_request_files,
+):
+    if report_count_by_dir[path.parent] > 1:
+        raise RuntimeError(
+            f"NODE_QA_REQUIRED: {expected_role} non-cold negative run at {path} "
+            f"cannot share directory {path.parent} with another report"
+        )
+    request_path = path.parent / "request.json"
+    req = load_json_object(request_path, "NODE_QA_REQUIRED")
+    resolved_request = request_path.resolve()
+    owner_report = validated_request_files.get(resolved_request)
+    if owner_report is not None and owner_report != path:
+        raise RuntimeError(
+            f"NODE_QA_REQUIRED: {expected_role} non-cold negative run at {path} "
+            f"cannot share request.json with {owner_report}"
+        )
+    validated_request_files[resolved_request] = path
+    if "cases" not in req or req["cases"] is not None or "case_root" not in req or req["case_root"] is not None:
+        raise RuntimeError(
+            f"NODE_QA_REQUIRED: {expected_role} non-cold negative run requires "
+            f"cases=null and case_root=null in {request_path}"
+        )
+    if req.get("command") != "start" or req.get("cold") is not True or req.get("prepare_only") is not False:
+        raise RuntimeError(
+            f"NODE_QA_REQUIRED: {expected_role} non-cold negative run requires "
+            f"command='start', cold=true, and prepare_only=false in {request_path}"
+        )
+    if req.get("role") != expected_role:
+        raise RuntimeError(
+            f"NODE_QA_REQUIRED: {expected_role} request.json role mismatch at {request_path}"
+        )
+    req_head = req.get("head")
+    valid_head = isinstance(req_head, str) and (
+        req_head == "HEAD"
+        or (bool(SHORT_OR_FULL_SHA.fullmatch(req_head)) and reviewed_sha.startswith(req_head))
+    )
+    if not valid_head:
+        raise RuntimeError(
+            f"NODE_QA_REQUIRED: {expected_role} request.json head does not match {reviewed_sha} at {request_path}"
+        )
+    req_build_sha256 = req.get("build_sha256")
+    if req_build_sha256 is not None and req_build_sha256 != build_sha256:
+        raise RuntimeError(
+            f"NODE_QA_REQUIRED: {expected_role} request.json build_sha256 mismatch at {request_path}"
+        )
+    req_scenarios = req.get("scenarios")
+    if not isinstance(req_scenarios, str) or not req_scenarios.strip():
+        raise RuntimeError(
+            f"NODE_QA_REQUIRED: {expected_role} request.json missing scenarios at {request_path}"
+        )
+    requested_scenarios = req_scenarios.split(",")
+    if any(not item or item != item.strip() for item in requested_scenarios) or scenario not in requested_scenarios:
+        raise RuntimeError(
+            f"NODE_QA_REQUIRED: {expected_role} request.json scenarios must include {scenario} at {request_path}"
+        )
+
+
 def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=None):
     if evidence_file is None:
         raise RuntimeError("NODE_QA_REQUIRED: provide --node-evidence-file")
@@ -583,6 +659,10 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
     all_paths = worker_paths + reviewer_paths
     if len(set(all_paths)) != len(all_paths):
         raise RuntimeError("NODE_QA_REQUIRED: worker_results and reviewer_results must be distinct files")
+    report_count_by_dir = defaultdict(int)
+    for report_path in all_paths:
+        report_count_by_dir[report_path.parent] += 1
+    validated_request_files = {}
     required_scenarios = evidence.get("required_scenarios")
     if (
         not isinstance(required_scenarios, list)
@@ -694,7 +774,7 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
                         f"NODE_QA_REQUIRED: duplicate started timestamp for {expected_role} scenario {scenario_name}"
                     )
                 started_by_scenario[scenario_name].add(started)
-                by_scenario[scenario_name].append((row, report))
+                by_scenario[scenario_name].append((row, report, path))
         if not by_scenario:
             raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} has no scenarios")
         role_hashes[expected_role] = hashes
@@ -707,7 +787,7 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
                 )
             scenario_is_external = scenario in external_scenarios or scenario in EXTERNAL_WRITE_SCENARIOS
             passes = []
-            for row, report in attempts:
+            for row, report, path in attempts:
                 status = row.get("status")
                 if status not in ("PASS", "FAIL"):
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} scenario {scenario} has non-final status {status!r}")
@@ -726,7 +806,32 @@ def verify_node_evidence(evidence_file, reviewed_sha, pr_changed, obligations=No
                     raise RuntimeError(f"NODE_QA_FAILED: PASS row cannot carry failure_class in {expected_role} run")
                 if row.get("save") != "PASS":
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run requires save=PASS")
-                if row.get("cold") != "PASS" or row.get("cleanup") != "both PASS":
+                expected_non_cold = (
+                    NON_COLD_NEGATIVE_SCENARIOS.get(scenario)
+                    if not scenario_is_external and scenario in explicit_set
+                    else None
+                )
+                if expected_non_cold is not None:
+                    expected_cold, expected_csv = expected_non_cold
+                    if (
+                        row.get("cold") != expected_cold
+                        or row.get("csv") != expected_csv
+                        or row.get("cleanup") != "main PASS"
+                    ):
+                        raise RuntimeError(
+                            f"NODE_QA_REQUIRED: {expected_role} non-cold negative PASS run for {scenario} "
+                            f"requires cold={expected_cold!r}, csv={expected_csv!r}, and cleanup='main PASS'"
+                        )
+                    verify_non_cold_request(
+                        path,
+                        scenario,
+                        expected_role,
+                        reviewed_sha,
+                        build_sha256,
+                        report_count_by_dir,
+                        validated_request_files,
+                    )
+                elif row.get("cold") != "PASS" or row.get("cleanup") != "both PASS":
                     raise RuntimeError(f"NODE_QA_REQUIRED: {expected_role} PASS run requires cold PASS and both PASS cleanup")
                 if scenario_is_external:
                     cold_exports = row.get("cold_exports_executed")
