@@ -19,7 +19,7 @@ import {
   useParams,
   useSearchParams,
 } from "@solidjs/router"
-import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/solid-query"
 import { Effect } from "effect"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import {
@@ -44,7 +44,7 @@ import { CommentsProvider } from "@/context/comments"
 import { FileProvider } from "@/context/file"
 import { ServerSDKProvider } from "@/context/server-sdk"
 import { ServerSyncProvider, useServerSync } from "@/context/server-sync"
-import { GlobalProvider, useGlobal } from "@/context/global"
+import { evictServerQueries, GlobalProvider, useGlobal } from "@/context/global"
 import { HighlightsProvider } from "@/context/highlights"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
 import { LayoutProvider } from "@/context/layout"
@@ -62,7 +62,8 @@ import DirectoryLayout, { DirectoryDataProvider } from "@/pages/directory-layout
 import LegacyLayout from "@/pages/layout"
 import NewLayout from "@/pages/layout-new"
 import { ErrorPage } from "./pages/error"
-import { useCheckServerHealth } from "./utils/server-health"
+import { serverCredentialKey, useCheckServerHealth } from "./utils/server-health"
+import type { ServerScope } from "@/utils/server-scope"
 import { legacySessionHref, legacySessionServer, requireServerKey, sessionHref } from "./utils/session-route"
 import { createSessionLineage } from "@/pages/session/session-lineage"
 
@@ -558,6 +559,34 @@ function ServerKey(props: ParentProps) {
   )
 }
 
+function ServerQueryCacheGuard() {
+  const server = useServer()
+  const queryClient = useQueryClient()
+  const seen = new Map<ServerConnection.Key, { auth: string; scope: ServerScope }>()
+
+  createEffect(() => {
+    const active = new Set<ServerConnection.Key>()
+    for (const conn of server.list) {
+      const key = ServerConnection.key(conn)
+      const auth = serverCredentialKey(conn.http)
+      const scope = server.scope(key)
+      active.add(key)
+      const prev = seen.get(key)
+      if (prev && (prev.auth !== auth || prev.scope !== scope)) {
+        evictServerQueries(queryClient, prev.scope, key)
+      }
+      seen.set(key, { auth, scope })
+    }
+    for (const [key, prev] of seen) {
+      if (active.has(key)) continue
+      evictServerQueries(queryClient, prev.scope, key)
+      seen.delete(key)
+    }
+  })
+
+  return null
+}
+
 export function AppInterface(props: {
   children?: JSX.Element
   defaultServer: ServerConnection.Key
@@ -573,6 +602,7 @@ export function AppInterface(props: {
   // providers beneath it.
   const ServerShell = (shellProps: ParentProps) => (
     <QueryProvider>
+      <ServerQueryCacheGuard />
       <SharedProviders>
         {props.children}
         {shellProps.children}

@@ -14,7 +14,7 @@ import {
   type VcsCache,
 } from "./types"
 import { canDisposeDirectory, pickDirectoriesToEvict } from "./eviction"
-import { useQuery } from "@tanstack/solid-query"
+import { type QueryClient, useQuery } from "@tanstack/solid-query"
 import { QueryOptionsApi } from "../server-sync"
 import { directoryKey, type DirectoryKey } from "./utils"
 import { NormalizedProviderListResponse } from "@opencode-ai/session-ui/context"
@@ -31,6 +31,7 @@ export function createChildStoreManager(input: {
   onDispose: (directory: string) => void
   translate: (key: string, vars?: Record<string, string | number>) => string
   queryOptions: QueryOptionsApi
+  queryClient?: QueryClient
   global: {
     provider: NormalizedProviderListResponse
   }
@@ -188,18 +189,38 @@ export function createChildStoreManager(input: {
           const [mcpEnabled, setMcpEnabled] = createSignal(false)
           const [instanceQueriesEnabled, setInstanceQueriesEnabled] = createSignal(false)
 
-          const pathQuery = useQuery(() => ({ ...input.queryOptions.path(key), enabled: instanceQueriesEnabled() }))
-          const mcpQuery = useQuery(() => ({ ...input.queryOptions.mcp(key), enabled: mcpEnabled() }))
-          const mcpResourceQuery = useQuery(() => ({ ...input.queryOptions.mcpResources(key), enabled: mcpEnabled() }))
-          const lspQuery = useQuery(() => ({ ...input.queryOptions.lsp(key), enabled: instanceQueriesEnabled() }))
-          const providerQuery = useQuery(() => ({
-            ...input.queryOptions.providers(key),
-            enabled: instanceQueriesEnabled(),
-          }))
-          const referenceQuery = useQuery(() => ({
-            ...input.queryOptions.references(key),
-            enabled: instanceQueriesEnabled(),
-          }))
+          const getQueryClient = input.queryClient ? () => input.queryClient! : undefined
+
+          const pathQuery = useQuery(
+            () => ({ ...input.queryOptions.path(key), enabled: instanceQueriesEnabled() }),
+            getQueryClient,
+          )
+          const mcpQuery = useQuery(
+            () => ({ ...input.queryOptions.mcp(key), enabled: mcpEnabled() }),
+            getQueryClient,
+          )
+          const mcpResourceQuery = useQuery(
+            () => ({ ...input.queryOptions.mcpResources(key), enabled: mcpEnabled() }),
+            getQueryClient,
+          )
+          const lspQuery = useQuery(
+            () => ({ ...input.queryOptions.lsp(key), enabled: instanceQueriesEnabled() }),
+            getQueryClient,
+          )
+          const providerQuery = useQuery(
+            () => ({
+              ...input.queryOptions.providers(key),
+              enabled: instanceQueriesEnabled(),
+            }),
+            getQueryClient,
+          )
+          const referenceQuery = useQuery(
+            () => ({
+              ...input.queryOptions.references(key),
+              enabled: instanceQueriesEnabled(),
+            }),
+            getQueryClient,
+          )
 
           const child = createStore<State>({
             project: "",

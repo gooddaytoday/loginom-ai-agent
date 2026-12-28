@@ -1,5 +1,5 @@
 import { createSimpleContext } from "@opencode-ai/ui/context"
-import { createEffect, createMemo, createRoot } from "solid-js"
+import { createEffect, createMemo, createRoot, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createServerProjects, RECENTLY_CLOSED_DISPLAY_LIMIT, ServerConnection, useServer } from "./server"
 import { pathKey } from "@/utils/path-key"
@@ -98,11 +98,7 @@ export const { use: useGlobal, provider: GlobalProvider } = createSimpleContext(
   },
 })
 
-function createServerCtx(
-  conn: ServerConnection.Any,
-  scope: ServerScope,
-  projects: ReturnType<typeof createServerProjects>,
-) {
+export function createServerQueryClient() {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -112,8 +108,30 @@ function createServerCtx(
       },
     },
   })
+  queryClient.mount()
+  onCleanup(() => {
+    void queryClient.cancelQueries()
+    queryClient.clear()
+    queryClient.unmount()
+  })
+  return queryClient
+}
+
+export function evictServerQueries(queryClient: QueryClient, scope: ServerScope, serverKey: ServerConnection.Key) {
+  const predicate = (query: { queryKey: readonly unknown[] }) =>
+    query.queryKey[0] === scope || (query.queryKey[0] === "home" && query.queryKey[2] === serverKey)
+  void queryClient.cancelQueries({ predicate })
+  queryClient.removeQueries({ predicate })
+}
+
+function createServerCtx(
+  conn: ServerConnection.Any,
+  scope: ServerScope,
+  projects: ReturnType<typeof createServerProjects>,
+) {
+  const queryClient = createServerQueryClient()
   const sdk = createServerSdkContext(conn, scope)
-  const sync = createServerSyncContext(sdk)
+  const sync = createServerSyncContext(sdk, queryClient)
 
   function enrich(project: { worktree: string; expanded: boolean }) {
     const [childStore] = sync.child(project.worktree, { bootstrap: false })

@@ -24,7 +24,7 @@ export function createNewSessionDraftController(workspace: { worktree: () => str
   const controls = createPromptInputController({
     sessionKey: route.sessionKey,
     sessionID: () => route.params.id,
-    queryOptions: serverSync().queryOptions,
+    queryOptions: () => serverSync().queryOptions,
     model,
   })
   const projectControls = createPromptProjectControls()

@@ -32,7 +32,7 @@ import { trimSessions } from "./global-sync/session-trim"
 import type { ProjectMeta } from "./global-sync/types"
 import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
-import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
+import { type QueryClient, queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import type { SolidQueryOptions } from "@tanstack/solid-query"
 import { createRefreshQueue } from "./global-sync/queue"
 import { directoryKey } from "./global-sync/utils"
@@ -42,6 +42,7 @@ import { createSimpleContext } from "@opencode-ai/ui/context"
 import { NormalizedProviderListResponse } from "@opencode-ai/session-ui/context"
 import { createRefCountMap } from "@/utils/refcount"
 import { useGlobal } from "./global"
+import type { Platform } from "./platform"
 import { ServerConnection, useServer } from "./server"
 import { retry } from "@opencode-ai/core/util/retry"
 import type { ServerScope } from "@/utils/server-scope"
@@ -202,10 +203,23 @@ function makeQueryOptionsApi(
 }
 export type QueryOptionsApi = ReturnType<typeof makeQueryOptionsApi>
 
-export function createServerSyncContextInner(serverSDK: ServerSDK) {
-  const language = useLanguage()
+type ServerSyncOptions = {
+  platform?: Platform
+  translate?: ReturnType<typeof useLanguage>["t"]
+}
+
+export function createServerSyncContextInner(
+  serverSDK: ServerSDK,
+  providedQueryClient?: QueryClient,
+  options?: ServerSyncOptions,
+) {
+  const translate = options?.translate ?? useLanguage().t
   const owner = getOwner()
   if (!owner) throw new Error("ServerSync must be created within owner")
+  const persist = options?.platform
+    ? (((target, store) => persisted(target, store, options.platform)) as typeof persisted)
+    : persisted
+  let disposed = false
 
   const sdkCache = new Map<string, OpencodeClient>()
   const booting = new Map<string, Promise<void>>()
@@ -235,32 +249,42 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     serverSDK.protocol,
   )
 
-  const [configQuery, providerQuery, pathQuery] = useQueries(() => ({
-    queries: [queryOptionsApi.globalConfig(), queryOptionsApi.providers(null), queryOptionsApi.path(null)],
-  }))
-  const activeSessionsQuery = useQuery(() =>
-    loadActiveSessionsQuery(serverSDK.scope, {
-      active: async () => {
-        if ((await serverSDK.protocol) === "v1") {
-          const statuses = (await serverSDK.client.session.status()).data ?? {}
-          seedActiveSessionStatuses(session, statuses)
-          for (const sessionID of Object.keys(statuses)) {
+  const queryClient = providedQueryClient ?? useQueryClient()
+  const getQueryClient = () => queryClient
+
+  const [configQuery, providerQuery, pathQuery] = useQueries(
+    () => ({
+      queries: [queryOptionsApi.globalConfig(), queryOptionsApi.providers(null), queryOptionsApi.path(null)],
+    }),
+    getQueryClient,
+  )
+  const activeSessionsQuery = useQuery(
+    () =>
+      loadActiveSessionsQuery(serverSDK.scope, {
+        active: async () => {
+          if ((await serverSDK.protocol) === "v1") {
+            const statuses = (await serverSDK.client.session.status()).data ?? {}
+            if (disposed) return {}
+            seedActiveSessionStatuses(session, statuses)
+            for (const sessionID of Object.keys(statuses)) {
+              void session.resolve(sessionID).catch(() => undefined)
+            }
+            return Object.fromEntries(
+              Object.entries(statuses).flatMap(([sessionID, status]) =>
+                status.type === "idle" ? [] : [[sessionID, { type: "running" as const }]],
+              ),
+            )
+          }
+          const active = await serverSDK.api.session.active()
+          if (disposed) return {}
+          seedActiveSessionStatuses(session, active)
+          for (const sessionID of Object.keys(active)) {
             void session.resolve(sessionID).catch(() => undefined)
           }
-          return Object.fromEntries(
-            Object.entries(statuses).flatMap(([sessionID, status]) =>
-              status.type === "idle" ? [] : [[sessionID, { type: "running" as const }]],
-            ),
-          )
-        }
-        const active = await serverSDK.api.session.active()
-        seedActiveSessionStatuses(session, active)
-        for (const sessionID of Object.keys(active)) {
-          void session.resolve(sessionID).catch(() => undefined)
-        }
-        return active
-      },
-    }),
+          return active
+        },
+      }),
+    getQueryClient,
   )
 
   const [globalStore, setGlobalStore] = createStore<GlobalStore>({
@@ -288,7 +312,6 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     },
   })
 
-  const queryClient = useQueryClient()
   const homeSessions = createHomeSessionIndexCache(queryClient, ServerConnection.key(serverSDK.server))
   const refreshProviders = () =>
     queryClient.refetchQueries({
@@ -301,6 +324,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   let eventTimer: ReturnType<typeof setTimeout> | undefined
 
   onCleanup(() => {
+    disposed = true
     if (eventFrame !== undefined) cancelAnimationFrame(eventFrame)
     if (eventTimer !== undefined) clearTimeout(eventTimer)
   })
@@ -310,6 +334,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   }
 
   const setBootStore = ((...input: unknown[]) => {
+    if (disposed) return
     if (input[0] === "project" && Array.isArray(input[1])) {
       setProjects(input[1] as Project[])
       return input[1]
@@ -317,24 +342,28 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     return (setGlobalStore as (...args: unknown[]) => unknown)(...input)
   }) as typeof setGlobalStore
 
-  const bootstrap = useQuery(() => ({
-    queryKey: [serverSDK.scope, "bootstrap"],
-    queryFn: async () => {
-      await bootstrapGlobal({
-        serverSDK: serverSDK.client,
-        serverAPI: serverSDK.api,
-        protocol: serverSDK.protocol,
-        scope: serverSDK.scope,
-        requestFailedTitle: language.t("common.requestFailed"),
-        translate: language.t,
-        formatMoreCount: (count) => language.t("common.moreCountSuffix", { count }),
-        setGlobalStore: setBootStore,
-        queryClient,
-      })
-      bootedAt = Date.now()
-      return bootedAt
-    },
-  }))
+  const bootstrap = useQuery(
+    () => ({
+      queryKey: [serverSDK.scope, "bootstrap"],
+      queryFn: async () => {
+        await bootstrapGlobal({
+          serverSDK: serverSDK.client,
+          serverAPI: serverSDK.api,
+          protocol: serverSDK.protocol,
+          scope: serverSDK.scope,
+          requestFailedTitle: translate("common.requestFailed"),
+          translate,
+          formatMoreCount: (count) => translate("common.moreCountSuffix", { count }),
+          setGlobalStore: setBootStore,
+          queryClient,
+        })
+        if (disposed) return bootedAt
+        bootedAt = Date.now()
+        return bootedAt
+      },
+    }),
+    getQueryClient,
+  )
 
   const set = ((...input: unknown[]) => {
     if (input[0] === "project" && (Array.isArray(input[1]) || typeof input[1] === "function")) {
@@ -356,7 +385,8 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   const children = createChildStoreManager({
     owner,
     scope: serverSDK.scope,
-    persist: persisted,
+    persist,
+    queryClient,
     isBooting: (directory) => booting.has(directory),
     isLoadingSessions: (directory) => sessionLoads.has(directory),
     onBootstrap: (directory) => {
@@ -368,8 +398,8 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         .catch((err) => {
           showToast({
             variant: "error",
-            title: language.t("toast.project.reloadFailed.title", { project: getFilename(directory) }),
-            description: formatServerError(err, language.t),
+            title: translate("toast.project.reloadFailed.title", { project: getFilename(directory) }),
+            description: formatServerError(err, translate),
           })
         })
     },
@@ -380,7 +410,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
       sdkCache.delete(key)
       clearProviderRev(serverSDK.scope, key)
     },
-    translate: language.t,
+    translate,
     queryOptions: queryOptionsApi,
     global: {
       provider: globalStore.provider,
@@ -452,8 +482,8 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
               const project = getFilename(directory)
               showToast({
                 variant: "error",
-                title: language.t("toast.session.listFailed.title", { project }),
-                description: formatServerError(err, language.t),
+                title: translate("toast.session.listFailed.title", { project }),
+                description: formatServerError(err, translate),
               })
             })
             .then(() => null),
@@ -496,7 +526,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
         setStore: child[1],
         vcsCache: cache,
         loadSessions,
-        translate: language.t,
+        translate,
         queryClient,
         session,
         protocol: serverSDK.protocol,
@@ -657,18 +687,21 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     },
   }
 
-  const updateConfigMutation = useMutation(() => ({
-    mutationFn: (config: Config) => serverSDK.client.global.config.update({ config }),
-    onSuccess: () => {
-      bootstrap.refetch()
-      // Invalidate all provider queries so newly configured custom providers
-      // appear immediately in the available provider list across all directories.
-      queryClient.invalidateQueries({ queryKey: [serverSDK.scope, null, "providers"] })
-      queryClient.invalidateQueries({
-        predicate: (query) => query.queryKey[0] === serverSDK.scope && query.queryKey[2] === "providers",
-      })
-    },
-  }))
+  const updateConfigMutation = useMutation(
+    () => ({
+      mutationFn: (config: Config) => serverSDK.client.global.config.update({ config }),
+      onSuccess: () => {
+        bootstrap.refetch()
+        // Invalidate all provider queries so newly configured custom providers
+        // appear immediately in the available provider list across all directories.
+        queryClient.invalidateQueries({ queryKey: [serverSDK.scope, null, "providers"] })
+        queryClient.invalidateQueries({
+          predicate: (query) => query.queryKey[0] === serverSDK.scope && query.queryKey[2] === "providers",
+        })
+      },
+    }),
+    getQueryClient,
+  )
 
   return {
     data: globalStore,
@@ -682,6 +715,7 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
     child: children.child,
     peek: children.peek,
     disableMcp: children.disableMcp,
+    queryClient,
     queryOptions: queryOptionsApi,
     refreshProviders,
     // bootstrap,
@@ -724,8 +758,12 @@ export function createServerSyncContextInner(serverSDK: ServerSDK) {
   }
 }
 
-export function createServerSyncContext(serverSDK: ServerSDK) {
-  const inner = createServerSyncContextInner(serverSDK)
+export function createServerSyncContext(
+  serverSDK: ServerSDK,
+  queryClient?: QueryClient,
+  options?: ServerSyncOptions,
+) {
+  const inner = createServerSyncContextInner(serverSDK, queryClient, options)
   return Object.assign(inner, {
     ensureDirSyncContext: createRefCountMap(
       (dir) => createDirSyncContext(dir, inner, serverSDK),

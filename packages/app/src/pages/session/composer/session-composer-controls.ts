@@ -20,7 +20,7 @@ import { pathKey } from "@/utils/path-key"
 export function createPromptInputController(input: {
   sessionKey: Accessor<string>
   sessionID: Accessor<string | undefined>
-  queryOptions: Pick<QueryOptionsApi, "agents" | "providers">
+  queryOptions: Accessor<Pick<QueryOptionsApi, "agents" | "providers">> | Pick<QueryOptionsApi, "agents" | "providers">
   model?: ModelSelection
 }) {
   const layout = useLayout()
@@ -29,9 +29,10 @@ export function createPromptInputController(input: {
   const sync = useSync()
   const providers = useProviders(() => sdk().directory)
   const view = layout.view(input.sessionKey)
-  const agentsQuery = createQuery(() => input.queryOptions.agents(pathKey(sdk().directory)))
-  const globalProvidersQuery = createQuery(() => input.queryOptions.providers(null))
-  const providersQuery = createQuery(() => input.queryOptions.providers(pathKey(sdk().directory)))
+  const options = () => (typeof input.queryOptions === "function" ? input.queryOptions() : input.queryOptions)
+  const agentsQuery = createQuery(() => options().agents(pathKey(sdk().directory)))
+  const globalProvidersQuery = createQuery(() => options().providers(null))
+  const providersQuery = createQuery(() => options().providers(pathKey(sdk().directory)))
 
   return createMemo<PromptInputControls>(() => {
     return {
