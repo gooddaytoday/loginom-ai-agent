@@ -1,5 +1,5 @@
 // Reuse Table navigation and its output/card binding, then operate on the bound BrowseView.
-export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKeys,isExportWarning) {
+export async function layoutSurface(rt,state,navigate,plan,edit,previewSample,buttons,formatKeys,isExportWarning) {
   const {step,arg,task,view}=state, q=task.parameters;
   const {requireSession,visible,all,exact,one,native,hitPoint,classifyOverlays,readCompleteStoreRows,need,text}=rt;
   const scenarioRequired={refusal:'VISUALIZER_SCENARIO_REQUIRED'};
@@ -63,14 +63,20 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
     .filter(el=>ends(tag(el),parent?parent+';'+id:id)),id));
   const usable=cmp=>cmp && !cmp.disabled && !cmp.isDisabled?.();
   const point=cmp=>usable(cmp)?hitPoint(cmp.el?.dom):null;
+  const isDisabledControlMask=(el,expectedModal)=>{
+    if (!expectedModal?.contains(el) || !el.matches('.x-mask:not(.x-mask-msg)') || text(el)) return false;
+    for (let cur=el.parentElement;cur && cur!==expectedModal;cur=cur.parentElement) {
+      if (cur.matches?.('.x-item-disabled')) return true;
+    }
+    return false;
+  };
   const clean=(expectedModal=null,allowWarning=false)=>{
     const o=classifyOverlays({expectedModal,ownedWizard:root});
     return !o.foreignDialogs.length && !o.menus.length
       && o.errorDialogs.every(el=>allowWarning && el===expectedModal && !el.matches('.bg-notify-msg-color-error'))
       && o.blockingMasks.every(el=>
         (el===root && el.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)'))
-        || (expectedModal?.contains(el) && el.matches('.x-mask:not(.x-mask-msg)')
-          && el.parentElement?.matches('.x-item-disabled')));
+        || isDisabledControlMask(el,expectedModal));
   };
   const columns=store=>{
     const checked=readCompleteStoreRows(store,{maxItems:10000});
@@ -188,8 +194,17 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
         if (rec.data.InGrid!==row.visible) {
           const field=grid.getView();
           // colInAll is the Format dialog's own visibility action.
-          if (!field.getNode(rec) && grid.ensureVisible)
-            await new Promise(resolve=>grid.ensureVisible(rec,{callback:resolve}));
+          if (!field.getNode(rec) && grid.ensureVisible) {
+            await new Promise((resolve,reject)=>{
+              const timer=setTimeout(resolve,1000);
+              try {
+                grid.ensureVisible(rec,{callback:()=>{clearTimeout(timer);resolve();}});
+              } catch (error) {
+                clearTimeout(timer);
+                reject(error);
+              }
+            });
+          }
           const icon=field.getNode(rec)?.querySelectorAll('td[data-columnid="colInAll"]')[0]
             ?.querySelectorAll('.x-action-col-icon')[0];
           need(rt.visible(icon),'Format visibility control unavailable');
@@ -207,13 +222,27 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
       const samples=[];
       for (const patch of arg.options?.columns??[]) {
         const record=records.find(rec=>rec.data.Name===patch.column);
-        const {expected,sample}=edit({cmp,record,select,set,resetFormat},patch,formatKeys);
-        edits.set(patch.column,expected);
-        if (typeof sample==='string') samples.push({column:patch.column,sample});
+        const edited=edit({cmp,record,select,set,resetFormat},patch,formatKeys);
+        const sample=await previewSample({cmp,panel:ctrl.FFormatPanelController,record,set},patch,edited);
+        edits.set(patch.column,edited.expected);
+        if (sample.sampleValue!==undefined || sample.sampleResult!==undefined) {
+          samples.push({column:patch.column,
+            ...(sample.sampleValue!==undefined?{sample_value:sample.sampleValue}:{}),
+            ...(sample.sampleResult!==undefined?{sample_result:sample.sampleResult}:{})});
+        }
       }
       // Format flushes the active controls to the store on selection change or Apply.
-      const draft=snapshot(store.getRange(),false).map(row=>({...row,...resets,...edits.get(row.name)}));
-      return {samples,draft};
+      const staged=snapshot(store.getRange(),false).map(row=>({...row,...resets,...edits.get(row.name)}));
+      const draft=[...staged.filter(row=>row.pinned),...staged.filter(row=>!row.pinned)]
+        .map((row,order_index)=>({...row,order_index}));
+      const verify=Object.fromEntries(draft.map(row=>{
+        const edited=edits.get(row.name)??{};
+        return [row.name,{
+          width:Boolean(arg.options?.reset_all_widths || Object.hasOwn(edited,'width')),
+          format:Boolean(arg.options?.reset_all_formats || Object.hasOwn(edited,'display_format')),
+        }];
+      }));
+      return {samples,draft,verify};
     } catch (error) {
       if (error.message==='TABLE_FORMAT_INVALID') return {refusal:error.message};
       throw error;
@@ -247,12 +276,12 @@ export async function layoutSurface(rt,state,navigate,plan,edit,buttons,formatKe
 
 export async function runTableLayout(page,task,runtime,poll,evaluate,surface,receipt,download,signature) {
   const q=task.parameters;
-  let port,view,opened=false,editor=false,changed=false,returned=false,stage='target';
+  let port,view,opened=false,editor=false,changed=false,returned=false,stage='target',browserTask=task;
   const step=(name,arg)=>{
     stage=name;
-    return evaluate(page,task,runtime,surface,{task,step:name,arg,port,view});
+    return evaluate(page,browserTask,runtime,surface,{task:browserTask,step:name,arg,port,view});
   };
-  const wait=(fn,cleanup=false)=>poll(page,task.deadline-(cleanup?0:5000),fn,{label:'Table '+stage});
+  const wait=(fn,cleanup=false)=>poll(page,browserTask.deadline-(cleanup?0:5000),fn,{label:'Table '+stage});
   const get=(name,arg,cleanup=false)=>wait(()=>step(name,arg),cleanup);
   const mark=()=>{changed=true;};
   const click=async(name,arg,mutates=false,cleanup=false)=>{
@@ -271,11 +300,17 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
     phase:status==='SUCCEEDED' && q.action==='export'?'downloaded':null,
     message:code?code+' (stage='+stage+')':null,
   });
-  const fmt=async arg=>{
+  const fmt=async(arg,apply=true)=>{
     editor=true;
     await click('format_open');
     const result=await get('draft',arg);
     if (result.refusal) throw Error(result.refusal);
+    if (!apply) {
+      await click('cancel');
+      await get('format_closed');
+      editor=false;
+      return result;
+    }
     await click('apply',null,true);
     await get('format_closed');
     editor=false;
@@ -286,13 +321,19 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
       const draftRows=[...result.draft.filter(row=>pinned.has(row.name)),...result.draft.filter(row=>!pinned.has(row.name))];
       return draftRows.every((draft,index)=>{
         const row=state.rows[index];
-        return row.name===draft.name && row.visible===draft.visible && row.auto_width===draft.auto_width
-          && row.width===draft.width
-          && row.use_custom_format===draft.use_custom_format && row.display_format===draft.display_format;
+        const check=result.verify?.[draft.name];
+        return row.name===draft.name && row.visible===draft.visible
+          && (!check?.width || row.auto_width===draft.auto_width && row.width===draft.width)
+          && (!check?.format || row.use_custom_format===draft.use_custom_format && row.display_format===draft.display_format);
       });
     });
-    return result.samples;
+    return result;
   };
+  const sameRow=(a,b)=>a && b
+    && ['name','visible','pinned','order_index','width','auto_width','use_custom_format','display_format']
+      .every(key=>a[key]===b[key]);
+  const sameState=(a,b)=>a.rows.length===b.rows.length && a.rows.every((row,index)=>sameRow(row,b.rows[index]))
+    && Object.keys(a.flags).every(key=>a.flags[key]===b.flags[key]);
   if (task.verifyOnly) return step('recover');
   try {
     const findTarget=()=>poll(page,Math.min(task.deadline-5000,Date.now()+5000),()=>step('target'),{label:'Table target'})
@@ -325,50 +366,65 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
     opened=true;
     const before=await get('state');
     if (before.plan.refusal) throw Error(before.plan.refusal);
-    let result,samples=[];
+    let result,samples=[],previewDraft;
+    const apply=q.apply!==false;
     if (q.action==='columns') {
       const {rows,flags}=before.plan;
-      const previous=new Map(before.rows.map(row=>[row.name,row]));
-      const pinChanges=rows.filter(row=>previous.get(row.name).pinned!==row.pinned);
-      if (pinChanges.length) {
-        const desired=new Map(rows.map(row=>[row.name,row]));
-        const shown=before.rows.map(row=>{
-          const next=desired.get(row.name);
-          return {...row,visible:row.visible || next.visible || row.pinned && !next.pinned};
+      if (!apply) {
+        previewDraft=(await fmt({rows,restore:q.columns.restore_order===true},false)).draft;
+      } else {
+        const previous=new Map(before.rows.map(row=>[row.name,row]));
+        const pinChanges=rows.filter(row=>previous.get(row.name).pinned!==row.pinned);
+        if (pinChanges.length) {
+          const desired=new Map(rows.map(row=>[row.name,row]));
+          const shown=before.rows.map(row=>{
+            const next=desired.get(row.name);
+            return {...row,visible:row.visible || next.visible || row.pinned && !next.pinned};
+          });
+          if (shown.some((row,i)=>row.visible!==before.rows[i].visible)) await fmt({rows:shown});
+        }
+        // Unpin first, then pin while an unpinned visible column still exists.
+        for (const pinned of [false,true]) {
+          for (const row of pinChanges.filter(row=>row.pinned===pinned)) {
+            await click('pin',row,true);
+            await wait(async()=>(await step('state'))?.rows.find(column=>column.name===row.name)?.pinned===pinned);
+          }
+        }
+        const current=pinChanges.length?await get('state'):before;
+        if (rows.some((row,i)=>row.name!==current.rows[i]?.name || row.visible!==current.rows[i].visible))
+          await fmt({rows,restore:q.columns.restore_order===true});
+        // A numbering button may be disabled until its counterpart is enabled.
+        for (const value of [true,false]) {
+          for (const flag of Object.keys(flags).filter(key=>flags[key]===value && before.flags[key]!==value)) {
+            await click('flag',flag,true);
+            await wait(async()=>(await step('state'))?.flags[flag]===value);
+          }
+        }
+        await wait(async()=>{
+          const state=await step('state');
+          return state && rows.every((row,i)=>Object.entries(row).every(([key,value])=>state.rows[i]?.[key]===value));
         });
-        if (shown.some((row,i)=>row.visible!==before.rows[i].visible)) await fmt({rows:shown});
       }
-      // Unpin first, then pin while an unpinned visible column still exists.
-      for (const pinned of [false,true]) {
-        for (const row of pinChanges.filter(row=>row.pinned===pinned)) {
-          await click('pin',row,true);
-          await wait(async()=>(await step('state'))?.rows.find(column=>column.name===row.name)?.pinned===pinned);
-        }
-      }
-      const current=pinChanges.length?await get('state'):before;
-      if (rows.some((row,i)=>row.name!==current.rows[i]?.name || row.visible!==current.rows[i].visible))
-        await fmt({rows,restore:q.columns.restore_order===true});
-      // A numbering button may be disabled until its counterpart is enabled.
-      for (const value of [true,false]) {
-        for (const flag of Object.keys(flags).filter(key=>flags[key]===value && before.flags[key]!==value)) {
-          await click('flag',flag,true);
-          await wait(async()=>(await step('state'))?.flags[flag]===value);
-        }
-      }
-      await wait(async()=>{
-        const state=await step('state');
-        return state && rows.every((row,i)=>Object.entries(row).every(([key,value])=>state.rows[i]?.[key]===value));
-      });
     }
-    if (q.action==='format') samples=await fmt({options:q.format,restore:q.format.restore_order});
+    if (q.action==='format') {
+      const formatResult=await fmt({options:q.format,restore:q.format.restore_order},apply);
+      samples=formatResult.samples;
+      if (!apply) previewDraft=formatResult.draft;
+    }
     if (q.action==='export') {
       await get('export_open');
       result={export:await download(page,task,step,wait,signature)};
     } else {
-      const {rows,flags}=await get('state');
-      const sampleValues=new Map(samples.map(({column,sample})=>[column,sample]));
-      result={flags,columns:rows.map(({source_index,...row})=>sampleValues.has(row.name)
-        ?{...row,sample_result:sampleValues.get(row.name)}:row),columns_total:rows.length,columns_truncated:false};
+      const live=await get('state');
+      if (!apply && !sameState(before,live)) {
+        mark();
+        throw Error(task.uncertain);
+      }
+      const rows=previewDraft??live.rows;
+      const sampleValues=new Map(samples.map(({column,...sample})=>[column,sample]));
+      result={flags:live.flags,columns:rows.map(({source_index,...row})=>sampleValues.has(row.name)
+        ?{...row,...sampleValues.get(row.name)}:row),columns_total:rows.length,columns_truncated:false,
+        ...(q.action==='columns' || q.action==='format'?{applied:apply}:{})};
     }
     if (q.return_to_scenario) await back();
     const output={document_id:q.document_id,workflow_id:q.workflow_id,node_id:q.node_id,output_port:q.output_port,
@@ -379,23 +435,35 @@ export async function runTableLayout(page,task,runtime,poll,evaluate,surface,rec
       const json=JSON.stringify(value);
       return bytes(json)+bytes(JSON.stringify({result:json}));
     };
+    const requiredSamples=new Set((q.action==='format'?q.format.columns??[]:[])
+      .filter(patch=>patch.sample_value!==undefined).map(patch=>patch.column));
     if (size(answer)>task.budget && output.columns?.length) {
       const rows=output.columns;
+      const other=rows.filter(row=>!requiredSamples.has(row.name));
+      const pick=count=>{
+        const kept=new Set(other.slice(0,count).map(row=>row.name));
+        return rows.filter(row=>requiredSamples.has(row.name) || kept.has(row.name));
+      };
       output.columns_truncated=true;
-      let low=0, high=rows.length-1;
+      output.columns=pick(0);
+      if (requiredSamples.size && (!other.length || size(outcome('SUCCEEDED',output))>task.budget))
+        throw Error(task.uncertain);
+      let low=0, high=other.length-1;
       while (low<high) {
         const middle=Math.ceil((low+high)/2);
-        output.columns=rows.slice(0,middle);
+        output.columns=pick(middle);
         if (size(outcome('SUCCEEDED',output))<=task.budget) low=middle;
         else high=middle-1;
       }
-      output.columns=rows.slice(0,low);
+      output.columns=pick(low);
       answer=outcome('SUCCEEDED',output);
     }
     await step('remember',answer);
     return answer;
   } catch (error) {
     const failedStage=stage;
+    // Both polling and the browser-side session check need the cleanup deadline.
+    browserTask={...task,deadline:Math.max(task.deadline,Date.now()+5000)};
     let clean=true;
     try {
       if (editor) {

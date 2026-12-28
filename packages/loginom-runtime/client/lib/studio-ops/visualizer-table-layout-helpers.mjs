@@ -14,9 +14,15 @@ export function validateLayoutRequest(q) {
   const patches=['columns','format','export'].filter(k=>Object.hasOwn(q,k));
   if (q.action==='read'?patches.length:patches.length!==1 || patches[0]!==q.action)
     throw Error('TABLE_LAYOUT_INVALID: supply only the settings for the requested action');
+  if (Object.hasOwn(q,'apply') && (q.action==='read' || q.action==='export'))
+    throw Error('TABLE_LAYOUT_INVALID: apply is supported only for columns and format');
   const c=q.columns;
+  if (q.apply===false && q.action==='columns' && c
+    && ['pin','unpin','unpin_all',...Object.keys(flagButtons)].some(key=>Object.hasOwn(c,key)))
+    throw Error('TABLE_LAYOUT_INVALID: apply:false previews Format-dialog column changes only');
   if (c && (['hide','show','order','pin','unpin'].some(key=>c[key] && c[key].length!==new Set(c[key]).size)
     || c.show_row_number===false && c.show_record_number===false || c.order && c.restore_order
+    || c.show_all && c.hide_all || c.hide_all && c.pin?.some(n=>!c.show?.includes(n))
     || c.hide?.some(n=>c.show?.includes(n) || c.pin?.includes(n))
     || c.pin?.some(n=>c.unpin?.includes(n))))
     throw Error('TABLE_LAYOUT_INVALID: conflicting column settings');
@@ -26,10 +32,15 @@ export function validateLayoutRequest(q) {
     const standard=Object.keys(formatKeys).some(k=>Object.hasOwn(c,k));
     if (['alignment','horizontal_alignment','vertical_alignment','negative_values_red'].some(k=>Object.hasOwn(c,k)))
       throw Error('TABLE_FORMAT_UNSUPPORTED: alignment and negative-value color');
+    const badSample=Object.hasOwn(c,'sample_value') && !(
+      (typeof c.sample_value==='string' && c.sample_value.length>0)
+      || (typeof c.sample_value==='number' && Number.isFinite(c.sample_value))
+    );
     if (c.width!=null && (!Number.isFinite(c.width) || c.width<0 || c.width>1000)
       || c.width!=null && c.width!==0 && c.reset_width || c.decimals<0
       || c.currency==='' || standard && (c.custom_mask || c.date_preset)
-      || c.custom_mask && c.date_preset || c.reset_format && (standard || c.custom_mask || c.date_preset))
+      || c.custom_mask && c.date_preset || c.reset_format && (standard || c.custom_mask || c.date_preset || Object.hasOwn(c,'sample_value'))
+      || badSample)
       throw Error('TABLE_FORMAT_INVALID: conflicting or unsupported Format value; reset or use a mask to clear currency');
   }
 }
@@ -49,17 +60,26 @@ export function layoutPlan(rows,flags,q,formatKeys) {
 
   const next=order.map(name=>{
     const row=byName.get(name);
-    const visible=c.hide?.includes(name)?false:c.show_all || c.show?.includes(name)?true:row.visible;
+    const visible=c.hide?.includes(name)?false
+      :c.show?.includes(name)?true
+        :c.hide_all?false
+          :c.show_all?true
+            :row.visible;
     const pinned=c.pin?.includes(name)?true:c.unpin_all || c.unpin?.includes(name)?false:row.pinned;
     return {name,visible,pinned};
   });
-  if (q.action==='columns' && (!next.some(row=>row.visible && !row.pinned)
-    || c.pin?.some(name=>!next.find(row=>row.name===name)?.visible))) return {refusal:'TABLE_LAYOUT_INVALID'};
+  const anyVisible=next.some(row=>row.visible);
+  const anyVisibleUnpinned=next.some(row=>row.visible && !row.pinned);
+  if (q.action==='columns' && (
+    (anyVisible && !anyVisibleUnpinned)
+    || next.some(row=>row.pinned && !row.visible)
+  )) return {refusal:'TABLE_LAYOUT_INVALID'};
   for (const f of q.format?.columns??[]) {
     const type=byName.get(f.column).data_type;
     const num=[3,4].includes(type);
     const standard=Object.keys(formatKeys).some(k=>k in f);
-    if (standard && !num || f.date_preset && type!==2 || (f.custom_mask || f.reset_format) && !num && type!==2)
+    if (standard && !num || f.date_preset && type!==2
+      || (f.custom_mask || f.reset_format || f.sample_value!==undefined) && !num && type!==2)
       return {refusal:'TABLE_FORMAT_UNSUPPORTED'};
   }
   return {rows:[...next.filter(row=>row.pinned),...next.filter(row=>!row.pinned)],flags:nextFlags};
@@ -116,7 +136,37 @@ export function editFormat({cmp,record,select,set,resetFormat},patch,formatKeys)
   const mask=cmp('edtFormatStr')?.getValue?.() || date_preset || custom_mask || null;
   expected.display_format=mask;
   expected.use_custom_format=Boolean(mask);
-  return {expected,sample:cmp('edtSampleResult')?.getValue?.()};
+  return {expected,mask:mask??'',sample:cmp('edtSampleResult')?.getValue?.()};
+}
+
+export async function previewFormatSample({cmp,panel,record,set},patch,editResult) {
+  if (patch.sample_value===undefined && editResult.mask===undefined) return {};
+  const source=cmp('edtSampleSource');
+  const resultField=cmp('edtSampleResult');
+  const formatStr=cmp('edtFormatStr');
+  if (patch.sample_value!==undefined) {
+    if (!source || typeof panel?.TestDisplayFormat!=='function') throw Error('TABLE_FORMAT_INVALID');
+    const rawValue=String(patch.sample_value);
+    const textValue=typeof patch.sample_value==='number' && globalThis.Ext?.util?.Format?.decimalSeparator===','
+      ?rawValue.replace('.',','):rawValue;
+    set(source,textValue);
+    if (source.isValid?.()===false) throw Error('TABLE_FORMAT_INVALID');
+  }
+  const effectiveMask=editResult.mask!==undefined?editResult.mask:(record.data.DisplayFormat || '');
+  if (typeof panel?.TestDisplayFormat==='function') {
+    try { await panel.TestDisplayFormat(effectiveMask); }
+    catch { throw Error('TABLE_FORMAT_INVALID'); }
+  }
+  const sampleResult=resultField?.getValue?.();
+  if (patch.sample_value!==undefined) {
+    if (source.isValid?.()===false || (editResult.mask!==undefined && formatStr?.isValid?.()===false)
+      || typeof sampleResult!=='string' || !sampleResult.length)
+      throw Error('TABLE_FORMAT_INVALID');
+    return {sampleValue:String(source.getValue?.()??''),sampleResult};
+  }
+  if (typeof sampleResult==='string' && sampleResult) return {sampleResult};
+  if (typeof editResult.sample==='string') return {sampleResult:editResult.sample};
+  return {};
 }
 
 export function prepareTableExport({format,file_name='table',operation_id},{artifacts,sessionId}={}) {
