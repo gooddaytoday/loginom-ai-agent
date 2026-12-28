@@ -22,15 +22,27 @@ server.listen(0,'127.0.0.1');await once(server,'listening');
 browser.listen(0,'127.0.0.1');await once(browser,'listening');
 const pending=Promise.withResolvers();
 const closeSocket=handle=>new Promise((resolve,reject)=>handle.close(error=>error?reject(error):resolve()));
-const state={browserProfile:profile,session:{directory:scenario==='diagnostic-unwritable'?join(profile,'owned-profile'):diagnostic},
+const state={browserProfile:profile,startupCleanupFailed:scenario==='startup-cleanup-failed',
+  acceptanceCleanupPackage:['acceptance-refused','acceptance-refused-state-only','acceptance-succeeded-transport-false','acceptance-write-enospc','acceptance-reject-state-only'].includes(scenario)?'/user/acceptance.lgp':null,
+  session:{directory:scenario==='diagnostic-unwritable'?join(profile,'owned-profile'):diagnostic},
   client:{async close(){calls.push('client');if(scenario==='client-reject')throw Error('private injected failure');}},
   browserServer:{async close(){calls.push('server');if(scenario==='server-reject')throw Error('private injected failure');await closeSocket(server);}},
-  browser:{async close(){calls.push('browser');await closeSocket(browser);}}
+  browser:{async close(){calls.push('browser');if(scenario==='browser-reject')throw Error('private injected failure');await closeSocket(browser);}}
 };
 if(scenario!=='unprepared')state.bridge={async close(){
   calls.push('bridge');
   if(scenario==='reject')throw Error('private injected failure');
+  if(scenario==='acceptance-write-enospc'||scenario==='acceptance-reject-reason-only')
+    throw Object.assign(Error('ENOSPC: no space left on device'),{code:'ENOSPC',acceptance_cleanup_refused:true});
+  if(scenario==='acceptance-reject-state-only')
+    throw Object.assign(Error('ENOSPC: no space left on device'),{code:'ENOSPC'});
   if(scenario==='missing')return undefined;
+  if(scenario==='acceptance-refused'||scenario==='acceptance-refused-receipt-only')
+    return {browser_transport_closed:false,browser_process_terminated:false,clipboard_leases_retained:0,acceptance_cleanup_refused:true,package_cleanup:{status:'BLOCKED'}};
+  if(scenario==='acceptance-refused-state-only')
+    return {browser_transport_closed:false,browser_process_terminated:false,clipboard_leases_retained:0,package_cleanup:{status:'BLOCKED'}};
+  if(scenario==='acceptance-succeeded-transport-false')
+    return {browser_transport_closed:false,browser_process_terminated:true,clipboard_leases_retained:0,package_cleanup:{status:'SUCCEEDED',package_closed:true,logged_out:true}};
   return {browser_transport_closed:scenario!=='transport-false',browser_process_terminated:scenario!=='process-false',
     clipboard_leases_retained:scenario==='retained'?1:0,
     ...(scenario==='package-blocked'?{package_cleanup:{policy:'last_confirmed_own_save',status:'BLOCKED'}}:{})};
@@ -54,7 +66,7 @@ process.on('message',message=>{
 process.send({kind:'ready',profile,diagnostic});
 `
 
-for (const scenario of ["success", "package-blocked", "transport-false", "process-false", "retained", "missing", "reject", "client-reject", "server-reject", "unprepared", "diagnostic-unwritable"]) {
+for (const scenario of ["success", "package-blocked", "transport-false", "process-false", "retained", "missing", "reject", "client-reject", "server-reject", "browser-reject", "startup-cleanup-failed", "acceptance-refused", "acceptance-refused-state-only", "acceptance-refused-receipt-only", "acceptance-write-enospc", "acceptance-reject-state-only", "acceptance-reject-reason-only", "acceptance-succeeded-transport-false", "unprepared", "diagnostic-unwritable"]) {
   test(`managed resource close drains admitted work and checks bridge ACK: ${scenario}`, async (t) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", CHILD,
       new URL("../src/managed-resources-close.mjs", import.meta.url).href, scenario],
@@ -76,26 +88,29 @@ for (const scenario of ["success", "package-blocked", "transport-false", "proces
     child.send("release")
     const actual = await result
     assert.equal(actual.kind, "result")
+    const earlyAcceptance = ["acceptance-refused", "acceptance-refused-state-only", "acceptance-refused-receipt-only", "acceptance-write-enospc", "acceptance-reject-state-only", "acceptance-reject-reason-only"].includes(scenario)
     if (["success", "unprepared", "diagnostic-unwritable"].includes(scenario)) {
       assert.equal(actual.closed, true)
       assert.equal(actual.server, false)
       assert.equal(actual.browser, false)
       assert.deepEqual(actual.calls, scenario !== "unprepared" ? ["client", "bridge", "server", "browser"] : ["client", "server", "browser"])
       await assert.rejects(stat(ready.profile), { code: "ENOENT" })
+    } else if (earlyAcceptance) {
+      assert.equal(actual.error, "LOGINOM_RUNTIME_CLEANUP_FAILED")
+      assert.equal(actual.closed, undefined)
+      assert.equal(JSON.stringify(actual).includes("ENOSPC"), false)
+      assert.equal(actual.server, true)
+      assert.equal(actual.browser, true)
+      assert.deepEqual(actual.calls, ["client", "bridge"])
+      assert.equal((await stat(ready.profile)).isDirectory(), true)
     } else {
       assert.equal(actual.error, "LOGINOM_RUNTIME_CLEANUP_FAILED")
       assert.equal(actual.closed, undefined)
       assert.equal(JSON.stringify(actual).includes("private injected failure"), false)
-      if (!["client-reject", "server-reject", "package-blocked"].includes(scenario)) {
-        assert.equal(actual.server, true)
-        assert.equal(actual.browser, true)
-        assert.deepEqual(actual.calls, ["client", "bridge"])
-        assert.equal((await stat(ready.profile)).isDirectory(), true)
-      } else {
-        assert.equal(actual.browser, false)
-        assert.deepEqual(actual.calls, ["client", "bridge", "server", "browser"])
-        if (scenario === "package-blocked") assert.equal((await stat(ready.profile)).isDirectory(), true)
-      }
+      assert.equal(actual.server, scenario === "server-reject")
+      assert.equal(actual.browser, scenario === "browser-reject")
+      assert.deepEqual(actual.calls, ["client", "bridge", "server", "browser"])
+      assert.equal((await stat(ready.profile)).isDirectory(), true)
     }
     if (scenario !== "diagnostic-unwritable") {
       const file = ready.diagnostic + "/resource-close.jsonl"
@@ -103,11 +118,28 @@ for (const scenario of ["success", "package-blocked", "transport-false", "proces
       // Windows mode bits do not represent the native DACL.
       if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o600)
       assert.equal(JSON.stringify(records).includes("private injected failure"), false)
+      assert.equal(JSON.stringify(records).includes("ENOSPC"), false)
       for (const row of records) assert.deepEqual(Object.keys(row).sort(), ["recorded_at", "stage", "status", "version"])
       const last = records.at(-1)
-      const blocked = ["transport-false", "process-false", "retained", "missing", "reject"].includes(scenario)
-      assert.equal(last.stage, blocked ? "bridge_ack" : "complete")
-      assert.equal(last.status, ["success", "unprepared"].includes(scenario) ? "fulfilled" : "rejected")
+      const bridgeFailed = ["transport-false", "process-false", "retained", "missing", "reject", "acceptance-succeeded-transport-false"].includes(scenario)
+      const succeeded = ["success", "unprepared"].includes(scenario)
+      if (earlyAcceptance) {
+        assert.equal(records.some(row => ["browser_server", "browser", "profile", "complete"].includes(row.stage)), false)
+        assert.equal(last.stage, "bridge_ack")
+        assert.equal(last.status, "rejected")
+      } else {
+        if (!succeeded) assert.equal(records.some(row => row.stage === "profile"), false)
+        if (bridgeFailed) {
+          assert.ok(records.some(row => row.stage === "bridge_ack" && row.status === "rejected"))
+          assert.ok(records.some(row => row.stage === "browser_server"))
+          assert.ok(records.some(row => row.stage === "browser"))
+        }
+        if (scenario === "browser-reject") {
+          assert.ok(records.some(row => row.stage === "browser" && row.status === "rejected"))
+        }
+        assert.equal(last.stage, "complete")
+        assert.equal(last.status, succeeded ? "fulfilled" : "rejected")
+      }
     }
     const exited = once(child, "exit", { signal: AbortSignal.timeout(5000) })
     child.send("dispose")

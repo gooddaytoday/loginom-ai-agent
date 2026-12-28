@@ -1443,6 +1443,7 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
     const receipt=JSON.parse(await readFile(join(directory,mode==='normal'?'saved-package-cleanup.json':'package-cleanup.json'),'utf8'));
     if(['product-native-blocked','product-native-error','product-native-malformed'].includes(scenario)){
       assert.equal(receipt.status,'BLOCKED');assert.equal(result.package_cleanup.status,'BLOCKED');
+      assert.equal(result.acceptance_cleanup_refused,undefined);
       assert.equal(result.browser_transport_closed,true);assert.equal(f.events.includes('package-cleanup'),true);return;
     }
     if(['product-unsettled','product-gate-unsettled','product-busy'].includes(scenario)){
@@ -1460,12 +1461,14 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
     }
     if(['success','unprepared','dirty-after-save','state-unavailable','product-success','latest-same-path','older-save-retry','inspected-older-save','failed-new-save'].includes(scenario)){
       assert.equal(result.browser_transport_closed,true);assert.equal(result.clipboard_leases_retained,0);
+      assert.equal(result.acceptance_cleanup_refused,undefined);
       assert.equal(receipt.status,scenario!=='unprepared'?'SUCCEEDED':'SKIPPED_UNPREPARED');
       if(scenario!=='unprepared')assert.ok(f.events.indexOf('package-cleanup')<f.events.indexOf('browser-close'));
       else assert.equal(f.events.includes('package-cleanup'),false);
       assert.ok(f.events.indexOf('browser-close')<f.events.indexOf('release-uploads'));
     }else{
       assert.equal(result.browser_transport_closed,mode==='normal');assert.equal(receipt.status,'BLOCKED');
+      assert.equal(result.acceptance_cleanup_refused,mode==='normal'?undefined:true);
       assert.equal(f.events.includes('browser-close'),mode==='normal');assert.equal(f.events.includes('release-uploads'),mode==='normal');
       assert.equal(f.events.includes('package-cleanup'),!['no-save','busy','changed-document'].includes(scenario));
     }
@@ -1476,6 +1479,50 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       assert.equal(f.cleanupOptions.documentId,'own-doc');assert.equal(f.cleanupOptions.account,'test-2');
     }
   }finally{try{await client?.close();await bridge?.close();}finally{await rm(directory,{recursive:true,force:true});}}
+});
+
+test('isolated blocked cleanup with receipt write failure preserves early refusal in managed close',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'cleanup-bridge-enospc-'));
+ const profileDir=await mkdtemp(join(tmpdir(),'cleanup-profile-enospc-'));
+ const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+ const f=current={scenario:'native-blocked',events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
+ const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+  metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+  artifactStore:{list:()=>[],async releaseUploads(){f.events.push('release-uploads');}}};
+ let bridge,client;
+ try{
+  bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+   mode:'executor-replay',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',acceptanceCleanupPackage:path},session);
+  client=new AgentClient({name:'test',version:'1'});
+  const [a,b]=InMemoryTransport.createLinkedPair();
+  await bridge.server.connect(b);await client.connect(a);
+  const prep=await client.callTool({name:'dock_prepare',arguments:{}});
+  assert.notEqual(prep.isError,true,JSON.stringify(prep));
+  const saved=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path},operation_id:'own-save'}});
+  assert.notEqual(saved.isError,true,JSON.stringify(saved));
+  // Force writeFile(package-cleanup.json) to fail just like ENOSPC.
+  await mkdir(join(directory,'package-cleanup.json'));
+  const calls=[];let rejectedReason;
+  await assert.rejects(()=>closeManagedResources({
+   acceptanceCleanupPackage:path,session,browserProfile:profileDir,
+   client:{close:async()=>{calls.push('client');await client.close();}},
+   bridge:{close:async()=>{calls.push('bridge');try{return await bridge.close();}catch(error){rejectedReason=error;throw error;}}},
+   browserServer:{close:async()=>{calls.push('server');}},
+   browser:{close:async()=>{calls.push('browser');}},
+  },new Set()),/^Error: LOGINOM_RUNTIME_CLEANUP_FAILED$/);
+  assert.equal(rejectedReason?.acceptance_cleanup_refused,true);
+  assert.deepEqual(calls,['client','bridge']);
+  assert.equal(f.events.includes('browser-close'),false);
+  const records=(await readFile(join(directory,'resource-close.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(records.at(-1).stage,'bridge_ack');
+  assert.equal(records.at(-1).status,'rejected');
+  assert.equal(records.some(row=>['browser_server','browser','profile','complete'].includes(row.stage)),false);
+  await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ }finally{
+  await rm(profileDir,{recursive:true,force:true});
+  await rm(directory,{recursive:true,force:true});
+ }
 });
 
 for(const profile of ['executor','user-v1'])for(const action of ['package.save_checkpoint','package.save_as'])for(const fault of ['none','transport','identity'])for(const normalized of [true,false])
