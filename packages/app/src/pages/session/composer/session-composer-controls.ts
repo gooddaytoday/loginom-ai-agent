@@ -1,7 +1,7 @@
 import { base64Encode } from "@opencode-ai/core/util/encode"
-import { createQuery } from "@tanstack/solid-query"
+import { createQuery, type QueryClient } from "@tanstack/solid-query"
 import { useNavigate, useSearchParams } from "@solidjs/router"
-import { type Accessor, createMemo } from "solid-js"
+import { type Accessor, createMemo, createRoot, onCleanup } from "solid-js"
 import type { PromptInputControls } from "@/components/prompt-input/contracts"
 import type { PromptProjectControls } from "@/components/prompt-project-selector"
 import { useDirectoryPicker } from "@/components/directory-picker"
@@ -21,6 +21,7 @@ export function createPromptInputController(input: {
   sessionKey: Accessor<string>
   sessionID: Accessor<string | undefined>
   queryOptions: Accessor<Pick<QueryOptionsApi, "agents" | "providers">> | Pick<QueryOptionsApi, "agents" | "providers">
+  queryClient?: Accessor<QueryClient>
   model?: ModelSelection
 }) {
   const layout = useLayout()
@@ -30,17 +31,29 @@ export function createPromptInputController(input: {
   const providers = useProviders(() => sdk().directory)
   const view = layout.view(input.sessionKey)
   const options = () => (typeof input.queryOptions === "function" ? input.queryOptions() : input.queryOptions)
-  const agentsQuery = createQuery(() => options().agents(pathKey(sdk().directory)))
-  const globalProvidersQuery = createQuery(() => options().providers(null))
-  const providersQuery = createQuery(() => options().providers(pathKey(sdk().directory)))
+  const queries = createMemo(() => {
+    const client = input.queryClient?.()
+    const getClient = client ? () => client : undefined
+    let dispose = () => {}
+    const state = createRoot((d) => {
+      dispose = d
+      const agents = createQuery(() => options().agents(pathKey(sdk().directory)), getClient)
+      const globalProviders = createQuery(() => options().providers(null), getClient)
+      const directoryProviders = createQuery(() => options().providers(pathKey(sdk().directory)), getClient)
+      return { agents, globalProviders, providers: directoryProviders }
+    })
+    onCleanup(dispose)
+    return state
+  })
 
   return createMemo<PromptInputControls>(() => {
+    const current = queries()
     return {
       agents: {
         available: sync().data.agent,
         options: local.agent.list().map((agent) => agent.name),
         current: local.agent.current()?.name ?? "",
-        loading: agentsQuery.isLoading,
+        loading: current.agents.isLoading,
         visible: local.agent.visible(),
         select: local.agent.set,
       },
@@ -48,9 +61,9 @@ export function createPromptInputController(input: {
         selection: input.model ?? local.model,
         paid: providers.paid().length > 0,
         loading:
-          (local.agent.visible() && agentsQuery.isLoading) ||
-          providersQuery.isLoading ||
-          globalProvidersQuery.isLoading,
+          (local.agent.visible() && current.agents.isLoading) ||
+          current.providers.isLoading ||
+          current.globalProviders.isLoading,
       },
       session: {
         id: input.sessionID(),

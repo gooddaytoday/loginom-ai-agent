@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import type { SyncStorage } from "@solid-primitives/storage"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
-import { createComponent, createRoot } from "solid-js"
+import type { Session, SessionV2Info } from "@opencode-ai/sdk/v2/client"
+import { createComponent, createRoot, createSignal } from "solid-js"
 import { render } from "solid-js/web"
 import { createServerQueryClient, evictServerQueries } from "@/context/global"
+import { createHomeSessionIndexCache } from "@/context/global-sync/home-session-index"
 import type { Platform } from "@/context/platform"
 import { ServerConnection } from "@/context/server"
 import type { ServerSDK } from "@/context/server-sdk"
 import { createServerSyncContext } from "@/context/server-sync"
+import { createHomeSessionQueries } from "@/pages/home/home-session-queries"
 import { ServerScope } from "@/utils/server-scope"
 
 function makeMemoryStorage() {
@@ -418,5 +421,164 @@ describe("server sync auth isolation", () => {
       sessions: ["ses_other"],
       eventSequence: 2,
     })
+  })
+
+  test("binds home-session queries to the server QueryClient for live updates, refetches, and auth switch A -> B", async () => {
+    const key = ServerConnection.Key.make("https://server.example.test")
+    const makeV2Session = (id: string, projectID: string): SessionV2Info =>
+      ({
+        id,
+        projectID,
+        agent: "build",
+        model: { id: "model-1", providerID: "prov-1" },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        title: id,
+        location: { directory: "/repo" },
+        time: { created: 1, updated: 1 },
+      }) as SessionV2Info
+    const makeLegacySession = (id: string, projectID: string): Session =>
+      ({
+        id,
+        slug: id,
+        projectID,
+        directory: "/repo",
+        title: id,
+        version: "",
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        agent: "build",
+        model: { id: "model-1", providerID: "prov-1" },
+        time: { created: 1, updated: 1 },
+      }) as Session
+
+    const sharedOuterClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          refetchOnReconnect: false,
+          refetchOnMount: false,
+          refetchOnWindowFocus: false,
+        },
+      },
+    })
+    const host = document.createElement("div")
+    document.body.append(host)
+
+    let disposeOuter = () => {}
+    let disposeA = () => {}
+    let disposeB = () => {}
+    try {
+      let queryClientA!: ReturnType<typeof createServerQueryClient>
+      let homeSessionsA!: ReturnType<typeof createHomeSessionIndexCache>
+      let queryClientB!: ReturnType<typeof createServerQueryClient>
+      let homeSessionsB!: ReturnType<typeof createHomeSessionIndexCache>
+
+      createRoot((dispose) => {
+        disposeA = dispose
+        queryClientA = createServerQueryClient()
+        homeSessionsA = createHomeSessionIndexCache(queryClientA, key)
+      })
+      createRoot((dispose) => {
+        disposeB = dispose
+        queryClientB = createServerQueryClient()
+        homeSessionsB = createHomeSessionIndexCache(queryClientB, key)
+      })
+
+      let listCallsA = 0
+      let listCallsB = 0
+      const ctxA = {
+        sdk: {
+          client: {
+            v2: {
+              session: {
+                async list() {
+                  listCallsA += 1
+                  return { data: { data: [makeV2Session("ses_a1", "proj-a")], cursor: {} } }
+                },
+              },
+            },
+          },
+        },
+      }
+      const ctxB = {
+        sdk: {
+          client: {
+            v2: {
+              session: {
+                async list() {
+                  listCallsB += 1
+                  return { data: { data: [makeV2Session("ses_b1", "proj-b")], cursor: {} } }
+                },
+              },
+            },
+          },
+        },
+      }
+
+      const [focusedSync, setFocusedSync] = createSignal({
+        queryClient: queryClientA,
+        homeSessions: homeSessionsA,
+      })
+      const [focusedContext, setFocusedContext] = createSignal<typeof ctxA | undefined>(ctxA)
+
+      let homeQueries!: ReturnType<typeof createHomeSessionQueries>
+      disposeOuter = render(
+        () =>
+          createComponent(QueryClientProvider, {
+            client: sharedOuterClient,
+            get children() {
+              homeQueries = createHomeSessionQueries({ focusedSync, focusedContext })
+              return null
+            },
+          }),
+        host,
+      )
+
+      const currentIds = () => {
+        const current = homeQueries()
+        return current.cache.sessions(current.index.data, current.events.data).map((session) => session.id)
+      }
+
+      await waitFor(() => currentIds().includes("ses_a1"))
+      expect(listCallsA).toBe(1)
+
+      homeSessionsA.apply({
+        type: "session.created",
+        properties: { sessionID: "ses_a2", info: makeLegacySession("ses_a2", "proj-a") },
+      })
+      await waitFor(() => currentIds().includes("ses_a2"))
+      expect(currentIds()).toEqual(["ses_a1", "ses_a2"])
+
+      homeSessionsA.remove("ses_a1")
+      await waitFor(() => !currentIds().includes("ses_a1"))
+      expect(currentIds()).toEqual(["ses_a2"])
+
+      homeSessionsA.refresh("server.connected")
+      homeSessionsA.refresh("global.disposed")
+      await waitFor(() => listCallsA >= 2)
+
+      disposeA()
+      expect(queryClientA.getQueryCache().getAll()).toEqual([])
+
+      setFocusedSync({ queryClient: queryClientB, homeSessions: homeSessionsB })
+      setFocusedContext(ctxB)
+
+      await waitFor(() => currentIds().includes("ses_b1"))
+      expect(currentIds()).toEqual(["ses_b1"])
+      expect(listCallsB).toBe(1)
+
+      homeSessionsB.apply({
+        type: "session.created",
+        properties: { sessionID: "ses_b2", info: makeLegacySession("ses_b2", "proj-b") },
+      })
+      await waitFor(() => currentIds().includes("ses_b2"))
+      expect(currentIds()).toEqual(["ses_b1", "ses_b2"])
+      expect(sharedOuterClient.getQueryCache().getAll()).toEqual([])
+    } finally {
+      disposeOuter()
+      disposeA()
+      disposeB()
+      host.remove()
+    }
   })
 })

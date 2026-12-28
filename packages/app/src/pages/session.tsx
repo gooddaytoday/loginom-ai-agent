@@ -420,6 +420,7 @@ export default function Page() {
     sessionKey,
     sessionID: () => params.id,
     queryOptions: () => serverSync().queryOptions,
+    queryClient: () => serverSync().queryClient,
   })
 
   const workspaceTabs = createMemo(() => layout.tabs(workspaceKey))
