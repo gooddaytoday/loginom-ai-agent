@@ -1443,6 +1443,7 @@ export default {
   "packageReview.sameSettings": "Only the names or places of this finding's nodes changed in the copy's file; their settings are the same.",
   "packageReview.hiddenSetting": "The setting changed; its values cannot be shown.",
   "packageReview.others": "Other changes in the copy ({{count}})",
+  "packageReview.otherDifferences": "Other differences from the original package ({{count}})",
   "packageReview.olderChanges": "The last save of the copy could not be compared. The settings below come from the comparison before it.",
   "packageReview.movedDown": "Sent for fixing: {{count}}. The result is below, under the agent's answer.",
   "packageReview.showReport": "Show findings",

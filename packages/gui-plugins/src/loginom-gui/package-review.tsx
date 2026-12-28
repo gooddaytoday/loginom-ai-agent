@@ -14,7 +14,7 @@ import { Collapsible } from "@opencode/ui/collapsible"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, type JSX, type Signal } from "solid-js"
 import type definition from "./index"
-import { nodeRows, packageChangeDiagram, type ChangesWithSchema } from "./package-changes-data"
+import { nodeRows, packageChangeDiagram, shownChanges, type ChangesWithSchema } from "./package-changes-data"
 import { ChangedNode, type ChangedRow } from "./package-changes-rows"
 import { cutRows, sameSettings, splitRows, type ReviewChanges } from "./package-review-changes"
 import {
@@ -161,7 +161,7 @@ export function PackageReviewCard(props: {
   const schema = createMemo(() => {
     const changes = props.current === false ? undefined : props.changes
     const review = changes?.review
-    const schemaDiff = review && packageChangeDiagram(review)
+    const schemaDiff = review && packageChangeDiagram(shownChanges(review))
 
     if (schemaDiff && props.openComparison)
       return {
@@ -569,18 +569,24 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
   const ctx = usePlugin<typeof definition>()
   const headingID = createUniqueId()
 
+  const compared = createMemo(() => props.changes?.review && shownChanges(props.changes.review))
+  // Against an original that changed since: some of the differences are its own, and equal nodes prove nothing of a fix.
+  const otherOriginal = () => !!compared()?.again && !!compared()?.originalChanged
+
   const rows = createMemo(() => {
-    const review = props.changes?.review
+    const review = compared()
 
     return review && nodeRows(review, ctx.t, ctx.locale.locale())
   })
 
   const split = createMemo(() => {
-    const review = props.changes?.review
+    const review = compared()
     const all = rows()
 
     return review && all && splitRows(all, review, props.report, props.outcome)
   })
+
+  const others = (count: number) => ctx.t(otherOriginal() ? "packageReview.otherDifferences" : "packageReview.others", { count })
 
   // By ID: the conversation re-reads its messages while the agent works, and an opened line must stay open.
   const ids = () => props.outcome.items.map((entry) => entry.item.findingId)
@@ -641,7 +647,7 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
                     fallback={<FindingLine findings={published(id)} title={published(id)[0]?.title ?? entry(id)?.item.title ?? ""} line={result(id)} />}>
                     {(sent) => (
                       <FindingResult finding={published(id)[0]} sent={sent()} result={result(id)}
-                        rows={sameScenario(props.changes) ? [] : split()?.findings.get(id)} older={!!props.changes?.deferred} />
+                        rows={sameScenario(props.changes) ? [] : split()?.findings.get(id)} older={!!props.changes?.deferred || otherOriginal()} />
                     )}
                   </Show>
                 </li>
@@ -670,9 +676,9 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
       <Show when={split()?.rest.length}>
         {(count) => (
           <Collapsible variant="ghost" class={ownLine}>
-            <Disclosure label={ctx.t("packageReview.others", { count: count() })} />
+            <Disclosure label={others(count())} />
             <Collapsible.Content class="pt-1.5 ps-5 text-12-regular">
-              <ul aria-label={ctx.t("packageReview.others", { count: count() })} class="grid min-w-0 gap-2">
+              <ul aria-label={others(count())} class="grid min-w-0 gap-2">
                 <For each={split()?.rest}>{(row) => <ChangedNode row={row} />}</For>
               </ul>
             </Collapsible.Content>
@@ -693,7 +699,7 @@ function FindingResult(props: {
   result: JSX.Element
   /** Undefined when nothing is known of the nodes. */
   rows?: readonly ChangedRow[]
-  /** The rows are of a comparison before the last save. */
+  /** The rows are not of the copy and the package that it was made from as they are now. */
   older: boolean
 }) {
   const ctx = usePlugin<typeof definition>()

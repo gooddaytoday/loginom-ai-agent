@@ -67,6 +67,7 @@ import { registerPackageWindows } from "./package-windows"
 import { profileDirectory, profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
+import { createCopyComparisons } from "./package-changes-again"
 import setupPackageChanges from "./package-changes-renderer"
 import { createReplacementRequests } from "./package-changes-replacements"
 import { setupPackageReview } from "./package-review-renderer"
@@ -157,8 +158,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const packageSchema = setupPackageSchema(ctx, replacements, connection.packageViewConnection, connection.watchDiagramConnection)
   registerSteps(ctx, protection, failure.confirmed, packageSchema, (sessionID) => packageWindows.inSight(sessionID))
   registerFilesAndSteps(ctx)
-  setupPackageReview(ctx, packageSchema, connection.packageViewConnection)
-  setupPackageChanges(ctx, packageSchema, replacements, connection.packageViewConnection, connection.packageViewConnectionPending)
+  const comparisons = createCopyComparisons(ctx)
+  setupPackageReview(ctx, packageSchema, connection.packageViewConnection, comparisons)
+  setupPackageChanges(
+    ctx, packageSchema, replacements, connection.packageViewConnection, connection.packageViewConnectionPending, comparisons,
+  )
   closeConversation(ctx)
   registerNodeContext(ctx)
   const requests = createMessageRequests(ctx)

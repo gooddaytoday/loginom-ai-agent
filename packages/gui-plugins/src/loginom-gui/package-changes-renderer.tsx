@@ -7,7 +7,7 @@ import { createMemo, createSignal, lazy, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import { repeatsCopy } from "./conversation-skill-repeat"
 import { latestChanges, type PackageChanges } from "./package-changes-data"
-import { createCopyComparisons } from "./package-changes-again"
+import type { CopyComparisons } from "./package-changes-again"
 import { copyGap, makesCopy, namesOutcome, silentCopy } from "./package-changes-gap"
 import { canCompare, copyLine, lineText } from "./package-changes-line"
 import type { ReplacementRequests } from "./package-changes-replacements"
@@ -27,9 +27,8 @@ function setup(
   replacements: ReplacementRequests,
   connection: PackageViewConnection,
   connectionPending: (serverID: string) => boolean,
+  comparisons: CopyComparisons,
 ) {
-  const comparisons = createCopyComparisons(ctx)
-
   ctx.add(TurnResultRenderer, {
     render(props) {
       const data = () => props.session.server.data.session

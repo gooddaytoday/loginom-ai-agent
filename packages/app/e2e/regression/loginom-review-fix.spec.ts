@@ -14,7 +14,7 @@ import {
   readPackageReviewPlan,
 } from "../../../loginom-agent/src/package-review-contract"
 import { pageMessagesFrom } from "../utils/app"
-import { setupPackageChanges } from "../utils/loginom-package-changes"
+import { comparedAgain, packageSaved, setupPackageChanges } from "../utils/loginom-package-changes"
 import { savedPackageFixture } from "../utils/loginom-schema"
 import { loginomProductPlugin, loginomSettingsFixture } from "../utils/loginom-settings"
 import type { MockServerConfig } from "../utils/mock-server"
@@ -145,6 +145,8 @@ type Numbers = Pick<PackageFixRecord, "totals" | "totalsMissing">
 const fix = (
   { round = 2, ...options }: {
     items?: (typeof PackageFixItem.Type)[]; numbers?: Numbers; completed?: boolean; sent?: string[]; names?: Record<string, string>; round?: number
+    /** What a save of the copy in this round says about its comparison. */
+    saved?: Record<string, JsonValue>
   } = {},
 ): SessionMessageInfo[] => [
   {
@@ -157,6 +159,7 @@ const fix = (
         toolPart(`prt_name_${node_id}`, "loginom_dock_node_apply", "completed",
           { operation_id: node_id, target: { kind: "existing", type: "transform.filter_data", label, ref: { node_id } } },
           { output: "ok", metadata: { loginom: { v: 1, operationId: node_id, state: "settled", status: "SUCCEEDED" } } })),
+      ...(options.saved ? [packageSaved(`round_${round}`, options.saved)] : []),
       ...(options.items
         ? [toolPart(`prt_fix_${round}`, packageFixReportTool, "completed", {}, { output: "ok", metadata: { [packageFixMarker]: stored({
             version: 1, reviewTurnID: reviewID, packagePath: report.packagePath, items: options.items, ...options.numbers,
@@ -920,6 +923,18 @@ test("a changed setting whose values cannot be shown is still called changed", a
   await expect(row).not.toContainText("не изменились")
 })
 
+const compareOnSchema = { name: "Сравнить на схеме", exact: true }
+
+const back = (page: Page) => page.getByRole("button", { name: "Вернуться к разговору" })
+
+const copyCard = (page: Page) => page.getByRole("region", { name: "Изменения пакета" })
+
+const sameFiles = "Узлы, связи и настройки сценария те же, что в исходном пакете. Подключения не сравниваются."
+
+const importChanged = { name: "Что изменилось в узле «Импорт продаж»" }
+
+const compareAgain = (page: Page) => page.getByRole("button", { name: "Сравнить ещё раз" })
+
 test("the settings of an earlier comparison are not passed off as the present ones", async ({ page }) => {
   await fixedCopy(page, [source, totals], { review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed] })
   const card = resultCard(page)
@@ -936,6 +951,89 @@ test("a comparison without a single edit says what it compared, and not that the
   await expect(card.getByText("Правки в рабочей копии", { exact: false })).toHaveCount(0)
   await expect(card.getByText("В файле копии узлы этого пункта не изменились.")).toHaveCount(2)
   await expect(card.getByRole("button", { name: /Что изменилось|Другие изменения/ })).toHaveCount(0)
+})
+
+test("a comparison made again reaches the findings, and the diagram opens that very one", async ({ page }) => {
+  const { calls, revision, sessionID, version } = await fixedCopy(page, [empty, source], {
+    lostSave: { loginomCopyReviewSkipped: "unreadable" }, items: [emptyFixed, sourceUnchecked],
+    onRpc: loginomSettingsFixture().onRpc, compare: () => comparedAgain(),
+  })
+
+  const card = resultCard(page)
+  await expect(card.getByRole("button", { name: "Открыть копию на схеме" })).toBeVisible()
+  await expect(card.getByRole("button", importChanged)).toHaveCount(0)
+  await compareAgain(page).click()
+
+  await finding(card, "source").getByRole("button", importChanged).click()
+  await expect(finding(card, "source").getByRole("row", { name: /^Разделитель столбцов/ })).toBeVisible()
+  await expect(card.getByRole("button", { name: "Другие изменения в копии (2)" })).toBeVisible()
+
+  // One state of the actions, whichever card opened the diagram.
+  await card.getByRole("button", compareOnSchema).click()
+  await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+  await copyCard(page).getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(copyCard(page).getByRole("status")).toHaveAttribute("title", version)
+  await back(page).click()
+  await expect(copyCard(page).getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2")
+  expect(calls.map(({ method }) => method)).toEqual(["compare", "save-version"])
+  expect(calls.at(-1)?.input).toEqual({ sessionID, revision })
+})
+
+for (const originalChanged of [true, undefined])
+  test(`a comparison made again only to look at has no actions from the review either${originalChanged ? ", with a changed original" : ""}`, async ({ page }) => {
+    await fixedCopy(page, [source, totals], {
+      review: "changes", laterSave: { loginomCopyReviewSkipped: originalChanged ? "original_changed" : "copy_unsaved" },
+      items: [sourceUnchecked, totalsFixed], onRpc: loginomSettingsFixture().onRpc,
+      compare: () => comparedAgain({ viewOnly: true, ...(originalChanged && { originalChanged }) }),
+    })
+
+    const card = resultCard(page)
+    await expect(card.getByRole("note")).toBeVisible()
+    await compareAgain(page).click()
+    await expect(page.getByText("Это сравнение только для просмотра", { exact: false })).toBeVisible()
+    await expect(card.getByRole("note")).toHaveCount(0)
+    await expect(finding(card, "source").getByRole("button", importChanged)).toBeVisible()
+    // Against another original the files do not tell what became of a finding, nor whose the other differences are.
+    await expect(card.getByText("В файле копии узлы этого пункта не изменились.")).toHaveCount(originalChanged ? 0 : 1)
+    await expect(card.getByRole("button", { name: originalChanged ? /^Другие отличия от исходного пакета/ : /^Другие изменения в копии/ })).toBeVisible()
+
+    await card.getByRole("button", compareOnSchema).click()
+    await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+    await expect(copyCard(page)).toHaveAttribute("aria-busy", "false")
+    await expect(copyCard(page).getByRole("button", { name: "Посмотреть в Loginom" })).toBeEnabled()
+    await expect(copyCard(page).getByRole("button", { name: /^(Сохранить новой версией|Заменить исходный…|Отменить изменения)$/ })).toHaveCount(0)
+  })
+
+test("a new comparison that finds no edits takes the earlier ones off the review", async ({ page }) => {
+  await fixedCopy(page, [source, totals], {
+    review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed],
+    onRpc: loginomSettingsFixture().onRpc, compare: () => ({ output: { kind: "unchanged" } }),
+  })
+
+  const card = resultCard(page)
+  await expect(card.getByRole("button", { name: /^Другие изменения в копии/ })).toBeVisible()
+  await compareAgain(page).click()
+  await expect(page.getByRole("status").filter({ hasText: sameFiles })).toBeVisible()
+  await expect(card.getByRole("button", { name: /Что изменилось|Другие изменения/ })).toHaveCount(0)
+  await expect(card.getByRole("note")).toHaveCount(0)
+  await expect(card.getByRole("button", compareOnSchema)).toHaveCount(0)
+})
+
+test("the review follows the copy's card when that compares the saved files itself", async ({ page }) => {
+  const connection = loginomSettingsFixture()
+  const scoped = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+  await fixedCopy(page, [source, totals], {
+    review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed],
+    onRpc: (request) => request.rpcID === "loginom.package-copy" && request.method === "status" && scoped(request.body)
+      ? { output: { kind: "draft", review: { kind: "changed", value: comparedAgain({ viewOnly: true }).output.value } } }
+      : connection.onRpc?.(request),
+  })
+
+  const card = resultCard(page)
+  await expect(copyCard(page).getByText(/^Копию сохранили после проверки агента/)).toBeVisible()
+  await expect(card.getByRole("note")).toHaveCount(0)
+  await expect(card.getByText("В файле копии узлы этого пункта не изменились.")).toHaveCount(1)
+  await expect(card.getByRole("button", compareOnSchema)).toBeVisible()
 })
 
 const long = `Сумма_${"просроченной_задолженности_".repeat(5)}`
@@ -958,12 +1056,6 @@ for (const [name, guid, setting, options] of [
     await fits(card)
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
   })
-
-const compareOnSchema = { name: "Сравнить на схеме", exact: true }
-
-const back = (page: Page) => page.getByRole("button", { name: "Вернуться к разговору" })
-
-const copyCard = (page: Page) => page.getByRole("region", { name: "Изменения пакета" })
 
 for (const width of [1280, 390])
   test(`after a fix the diagram compares the two packages, and the copy's buttons agree with it at ${width}px`, async ({ page }) => {

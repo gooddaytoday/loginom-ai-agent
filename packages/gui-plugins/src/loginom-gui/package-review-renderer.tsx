@@ -7,8 +7,9 @@ import { onIdle, TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import type { PackageReviewDraft } from "./package-review"
+import type { CopyComparisons } from "./package-changes-again"
 import { reviewChanges, type ReviewChanges } from "./package-review-changes"
-import { findReview, reviewDraftState, reviewOf, reviewRounds, type ReviewRound } from "./package-review-machine"
+import { findReview, kept, reviewDraftState, reviewOf, reviewRounds, samePackage, type ReviewRound } from "./package-review-machine"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import type { PackageViewConnection } from "./package-view"
 
@@ -42,6 +43,7 @@ export function setupPackageReview(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
   schema: PackageSchemaNavigation,
   connection: PackageViewConnection,
+  comparisons: CopyComparisons,
 ) {
   const drafts = new Map<string, { sessionKey: string; draft: PackageReviewDraft; lifetime: AbortController }>()
 
@@ -131,18 +133,43 @@ export function setupPackageReview(
         return last()?.promptID === props.promptID
       }
 
+      /** What the page compared again itself, for the last Save of these fixes. */
+      const comparedAgain = (packagePath: string) => {
+        const prompts = new Set(rounds().map((round) => round.promptID))
+        let fixing = false
+
+        const again = comparisons.latest(props.session, kept(history(), reverted()).filter((message) => {
+          if (message.type === "user") fixing = prompts.has(message.id)
+
+          return fixing
+        }))
+
+        // Another package of this conversation has comparisons of its own.
+        if (again && (!again.review || samePackage(packagePath, again.review.originalPath))) return again
+      }
+
       // The conversation is read again with every message: only another comparison is news for the card.
       const reviewed = createMemo<ReviewChanges | undefined>(
         () => {
           const found = review()
 
-          if (found && last()?.begun && !running())
-            return reviewChanges(props.session, history(), { turnID: found.messageID, report: found.report }, reverted())
+          if (!found || !last()?.begun || running()) return
+          const recorded = reviewChanges(props.session, history(), { turnID: found.messageID, report: found.report }, reverted())
+          const again = comparedAgain(found.report.packagePath)
+          const changes = again ? { ...recorded, ...again, deferred: false, unchanged: !again.review } : recorded
+          const copyPath = changes.copyPath ?? changes.review?.copyPath
+          // The copy's card reads its files again by itself, and both cards tell the same.
+          const fresh = changes.key ? schema.changeActions(props.session, changes.key).savedReview() : undefined
+
+          return changes.review && fresh?.kind === "changed"
+            ? { ...changes, copyPath, review: { ...changes.review, fresh: fresh.value }, deferred: false }
+            : { ...changes, copyPath }
         },
         undefined,
         {
           equals: (a, b) =>
-            a?.key === b?.key && a?.deferred === b?.deferred && a?.unchanged === b?.unchanged && a?.copyPath === b?.copyPath,
+            a?.key === b?.key && a?.deferred === b?.deferred && a?.unchanged === b?.unchanged && a?.copyPath === b?.copyPath &&
+            a?.review?.fresh?.revision === b?.review?.fresh?.revision,
         },
       )
 

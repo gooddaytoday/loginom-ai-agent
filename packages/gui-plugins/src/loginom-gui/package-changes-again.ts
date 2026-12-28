@@ -1,8 +1,10 @@
 import type { CopyComparison } from "@loginom-ai-agent/loginom-host/package-copy"
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import { createKeyed, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { createSignal } from "solid-js"
 import type definition from "./index"
 import type { PackageChanges } from "./package-changes-data"
+import { outcome, steps } from "./package-changes-gap"
 import { decodeComparison, packageCopy } from "./package-changes-rpc"
 
 export type CopyAnswer =
@@ -40,24 +42,34 @@ export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof defini
     },
   )
 
+  const answer = (session: MountedSession, step: Step) => entries().get(stepKey(session, step))?.state
+
+  function card(session: MountedSession, step: Step) {
+    const state = answer(session, step)
+
+    if (state?.kind !== "compared" || state.found.kind === "skipped") return
+
+    if (state.found.kind === "unchanged") return { key: undefined, review: undefined }
+    const { value, viewOnly, originalChanged } = state.found
+
+    return {
+      key: JSON.stringify([stepKey(session, step), value.revision]),
+      review: {
+        ...value, v: 1, sessionID: session.id, turnID: step.messageID,
+        again: { seen: state.seen, ...(viewOnly && { viewOnly }) }, ...(originalChanged && { originalChanged }),
+      } satisfies PackageChanges,
+    }
+  }
+
   return {
-    answer: (session: MountedSession, step: Step) => entries().get(stepKey(session, step))?.state,
+    answer,
     /** The card of the copy as its files are now, or none where they are the same. Undefined while there is no such answer. */
-    card(session: MountedSession, step: Step) {
-      const state = entries().get(stepKey(session, step))?.state
+    card,
+    /** That card for the last Save that these messages tell something of. A later Save has its own word. */
+    latest(session: MountedSession, messages: readonly SessionMessageInfo[]) {
+      const last = steps(messages).findLast((step) => card(session, step) || outcome(step.metadata))
 
-      if (state?.kind !== "compared" || state.found.kind === "skipped") return
-
-      if (state.found.kind === "unchanged") return { key: undefined, review: undefined }
-      const { value, viewOnly, originalChanged } = state.found
-
-      return {
-        key: JSON.stringify([stepKey(session, step), value.revision]),
-        review: {
-          ...value, v: 1, sessionID: session.id, turnID: step.messageID,
-          again: { seen: state.seen, ...(viewOnly && { viewOnly }) }, ...(originalChanged && { originalChanged }),
-        } satisfies PackageChanges,
-      }
+      return last && card(session, last)
     },
     async compare(session: MountedSession, step: Step, copyPath: string) {
       const key = stepKey(session, step)

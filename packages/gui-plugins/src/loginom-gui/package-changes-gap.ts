@@ -61,7 +61,7 @@ export function namesOutcome(messages: readonly SessionMessageInfo[], copy: stri
   })
 }
 
-function steps(messages: readonly SessionMessageInfo[]) {
+export function steps(messages: readonly SessionMessageInfo[]) {
   return messages.flatMap((message) =>
     message.type !== "assistant"
       ? []
@@ -73,7 +73,8 @@ function steps(messages: readonly SessionMessageInfo[]) {
   )
 }
 
-function outcome(metadata: Metadata): GapReason | "changes" | undefined {
+/** What a step tells about the comparison of a saved copy. */
+export function outcome(metadata: Metadata): GapReason | "changes" | undefined {
   if (metadata.loginomPackageChanges) return "changes"
 
   if (metadata.loginomPackageUnchanged === true) return "unchanged"

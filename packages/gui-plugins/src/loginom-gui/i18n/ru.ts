@@ -1458,6 +1458,7 @@ export default {
   "packageReview.sameSettings": "В файле копии изменились только названия или место узлов этого пункта, настройки прежние.",
   "packageReview.hiddenSetting": "Настройка изменена, показать её значения не могу.",
   "packageReview.others": "Другие изменения в копии ({{count}})",
+  "packageReview.otherDifferences": "Другие отличия от исходного пакета ({{count}})",
   "packageReview.olderChanges": "Последнее сохранение копии сравнить не удалось. Настройки ниже показаны по прежнему сравнению.",
   "packageReview.movedDown": "Отправлено на исправление: {{count}}. Итог ниже, под ответом агента.",
   "packageReview.showReport": "Показать замечания",
