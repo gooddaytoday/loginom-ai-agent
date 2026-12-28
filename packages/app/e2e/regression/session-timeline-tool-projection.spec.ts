@@ -1294,6 +1294,8 @@ function savedOutcome(reason: string) {
 
 const again = "Сравнить ещё раз"
 
+const comparing = "Сравниваю копию с исходным пакетом. Это может занять несколько минут."
+
 const unsavedLeft = "В копии могли остаться несохранённые изменения, здесь их нет. Попросите агента сохранить её ещё раз."
 
 const gapLine = /«было → стало»|before → after|^Сравнения нет|^There is no comparison|Подключения не сравниваются|Connections are not/
@@ -1488,6 +1490,34 @@ for (const files of ["the same", "unavailable"])
     await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeDisabled()
   })
 
+test("no actions of the earlier card come back while the copy is compared once more", async ({ page }) => {
+  const second = Promise.withResolvers<void>()
+  let asked = 0
+
+  const { card } = await setupPackageChanges(page, {
+    newTimeline: true, review: "changes", laterSave: { loginomCopyReviewSkipped: "copy_not_open" },
+    onRpc: connectedCopy(() => ({ kind: "unavailable" })).onRpc,
+    async compare() {
+      if (asked++) await second.promise
+
+      return comparedAgain({ viewOnly: true })
+    },
+  })
+
+  const actions = card.getByRole("button", { name: /^(Сохранить новой версией|Заменить исходный…|Отменить изменения)$/ })
+  await expect(actions).toHaveCount(3)
+  const button = page.getByRole("button", { name: again })
+  await button.click()
+  await expect(actions).toHaveCount(0)
+  await button.click()
+  await expect(page.getByRole("status").filter({ hasText: comparing })).toBeVisible()
+  await expect(card).toHaveCount(1)
+  await expect(actions).toHaveCount(0)
+  second.resolve()
+  await expect(page.getByRole("status").filter({ hasText: "Это сравнение только для просмотра" })).toBeVisible()
+  await expect(actions).toHaveCount(0)
+})
+
 for (const [found, words] of [
   ["cannot be compared", "Действие не выполнено: не удалось сверить копию с исходным пакетом. Возможно, исходный пакет изменился: проверьте его в Loginom."],
   ["were saved again", "Действие не выполнено: копию сохранили ещё раз, и сравнение обновилось. Проверьте изменения и повторите."],
@@ -1511,8 +1541,6 @@ test("a later save that made the copy the same as the package takes the card awa
   await expect(card).toHaveCount(0)
 })
 
-
-const comparing = "Сравниваю копию с исходным пакетом. Это может занять несколько минут."
 
 for (const width of [1440, 390]) {
   test(`comparing a copy again puts its working card in place of the reason at ${width}px`, async ({ page }, testInfo) => {
@@ -1606,7 +1634,7 @@ test("files that the runtime has not compared yet can only be looked at, until t
   const button = page.getByRole("button", { name: again })
   await button.click()
   await expect(page.getByRole("status").filter({ hasText: "Это сравнение только для просмотра" })).toHaveText(
-    "Это сравнение только для просмотра: сохранить, заменить исходный или отменить изменения отсюда нельзя. Откройте копию в окне агента и сравните ещё раз.",
+    "Это сравнение только для просмотра: сохранить, заменить исходный или отменить изменения отсюда нельзя. Попросите агента открыть копию и сравните ещё раз.",
   )
   await expect(card).toHaveAttribute("aria-busy", "false")
   await expect(card.getByRole("button", { name: /^(Сохранить новой версией|Заменить исходный…|Отменить изменения)$/ })).toHaveCount(0)

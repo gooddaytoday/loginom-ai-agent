@@ -7,10 +7,11 @@ import type { PackageChanges } from "./package-changes-data"
 import { outcome, steps } from "./package-changes-gap"
 import { decodeComparison, packageCopy } from "./package-changes-rpc"
 
-export type CopyAnswer =
-  | { kind: "comparing" | "failed" }
-  /** `seen`: the last answer of the conversation when the person asked. */
-  | { kind: "compared"; found: typeof CopyComparison.Type; seen: string }
+/** `seen`: the last answer of the conversation when the person asked. */
+type Compared = { kind: "compared"; found: typeof CopyComparison.Type; seen: string }
+
+/** `prior`: the card of the time before, which stands until there is another answer. */
+export type CopyAnswer = { kind: "comparing" | "failed"; prior?: Compared } | Compared
 
 /** The step of a Save. */
 type Step = { messageID: string; partID: string }
@@ -45,9 +46,10 @@ export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof defini
   const answer = (session: MountedSession, step: Step) => entries().get(stepKey(session, step))?.state
 
   function card(session: MountedSession, step: Step) {
-    const state = answer(session, step)
+    const last = answer(session, step)
+    const state = last?.kind === "compared" ? last : last?.prior
 
-    if (state?.kind !== "compared" || state.found.kind === "skipped") return
+    if (!state || state.found.kind === "skipped") return
 
     if (state.found.kind === "unchanged") return { key: undefined, review: undefined }
     const { value, review = value.revision, viewOnly, originalChanged, unsaved } = state.found
@@ -76,13 +78,16 @@ export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof defini
     async compare(session: MountedSession, step: Step, copyPath: string) {
       const key = stepKey(session, step)
 
-      if (entries().get(key)?.state.kind === "comparing") return
+      const last = entries().get(key)?.state
 
+      if (last?.kind === "comparing") return
+
+      const prior = last?.kind === "compared" ? last : last?.prior
       const controller = new AbortController()
       const { id, directory, server } = session
       const seen = server.data.session.message.list(id).findLast((message) => message.type === "assistant")?.id ?? ""
       const entry = { sessionKey: session.key, controller }
-      put(key, { ...entry, state: { kind: "comparing" } })
+      put(key, { ...entry, state: { kind: "comparing", prior } })
 
       const state = await server.client.rpc(packageCopy).compare({ sessionID: id, copyPath }, {
         location: { directory },
@@ -90,7 +95,7 @@ export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof defini
         signal: AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(260_000)]),
       }).then(decodeComparison).then(
         (found): CopyAnswer => ({ kind: "compared", found, seen }),
-        (): CopyAnswer => ({ kind: "failed" }),
+        (): CopyAnswer => ({ kind: "failed", prior }),
       )
 
       if (!controller.signal.aborted && !ctx.signal.aborted) put(key, { ...entry, state })
