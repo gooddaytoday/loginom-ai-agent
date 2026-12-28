@@ -30,7 +30,8 @@ in the address bar may open Save As on a read-only package. The
 `package_close` takes the exact prepared personal `package_path` and
 `close_mode: "cancel"` to keep a modified package open. Use the lifecycle tool
 for `close_mode: "clean" | "discard"`, only on explicit request for that file.
-All modes require a persisted writable package with no running nodes.
+All modes require a persisted writable package with no running nodes. With
+a selected storage binding the package must be in its assigned package directory.
 `discard` selects “Не сохранять” on the confirmation naming that package.
 `tree_close` uses the same guards and also takes the exact package `path` in the
 open Navigator. A draft can close without a prompt. For Ctrl+Create Draft from

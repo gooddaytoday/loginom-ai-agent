@@ -600,3 +600,19 @@ test('keeps package release, draft creation and session lock out of the automati
   assert.equal(menu.tool.inputSchema.properties.close_mode.const, 'cancel');
   assert.equal(menu.tool.inputSchema.properties.command.enum.includes('lock'), false);
 });
+
+test('refuses closing a personal file outside the selected package directory before browser admission', () => {
+  const personal = '/analyst/example.lgp';
+  const f = setup({packagePath: personal});
+  const op = findStudioOp('dock_main_menu_lifecycle');
+  const request = {operation_id: 'menu-outside-directory', document_id: 'doc-1', workflow_id: 'wf-1',
+    tab_tid: tabTid, command: 'package_close', package_path: personal, close_mode: 'discard'};
+  const metadata = f.workspaceContext.studioWorkspace.metadata;
+  f.workspaceContext.studioWorkspace.requireStorageBinding = true;
+  f.workspaceContext.getStorageBinding = () => ({
+    origin: 'https://studio.example.invalid', document_id: 'doc-1', session_id: metadata.sessionId,
+    loginom_account: 'analyst', loginom_build: '7.4.2',
+    directories: {packages: '/analyst/assigned', inputs: '/analyst/inputs', exports: '/analyst/exports'},
+  });
+  assert.throws(() => op.prepare(request, f.workspaceContext), /outside the selected Loginom directory/);
+});
