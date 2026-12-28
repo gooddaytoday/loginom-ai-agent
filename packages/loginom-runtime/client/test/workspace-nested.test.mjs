@@ -26,6 +26,95 @@ test('NW1 fresh native Supernode renders entry only after owned selection (live 
   assert.equal(f.clicks(),1);assert.equal(f.selections(),1);
 });
 
+for (const replaceHome of [true, false]) test('WTAB-17 Ctrl+Enter replacement ' + (replaceHome ? 'of Home succeeds' : 'of Files is unverified'), async () => {
+  const f = nestedWorkspacePage();
+  f.page.evaluate(replaceHome => {
+    const app = bg.app;
+    const workspace = app.Application.FInstance.FMainForm.Items.Workspace;
+    const parent = workspace.getActiveTab();
+    const source = __loginomDockPreparationV1.receipts.get('initial');
+    const originalQuery = document.querySelectorAll.bind(document);
+    const parentGraph = parent.Controller.FController.FDiagram.FmxGraph;
+    const owner = parent.Controller.FController.FDiagram.FNodes.FCollection[0];
+    parentGraph.getSelectionCells = () => [owner.FCell];
+    const barTid = 'MF;cntMain;cntWorkspace;Workspace;t.br';
+    const card = (suffix, icon) => {
+      const cardTid = 'MF;TF' + suffix;
+      const element = dataTid => ({
+        isConnected: true, getAttribute: name => name === 'data-tid' ? dataTid : null,
+        textContent: '', getBoundingClientRect: () => ({width: 20, height: 20}),
+        classList: {contains: name => name === 'x-tab-active' && active === next},
+        querySelectorAll: selector => selector === '.' + icon ? [{}] : [],
+      });
+      const header = element(barTid + ';tb' + suffix);
+      const root = element(cardTid);
+      const form = element(cardTid + (icon === 'maptree-icon-homepage' ? ';HomePage' : ';ModelForm'));
+      const graph = element(cardTid + ';ModelForm;cmpDiagram');
+      const crumb = element(cardTid + ';cnrNaviMode;b.s_Сценарий');
+      const parts = [root, form, graph, crumb];
+      root.contains = value => parts.includes(value);
+      root.querySelectorAll = () => parts.slice(1);
+      const next = {el: {dom: root}, tab: {el: {dom: header}}, header, form, graph, parts};
+      next.tab.card = next;
+      return next;
+    };
+    let active = parent;
+    const neighbor = card('-2', replaceHome ? 'maptree-icon-homepage' : 'maptree-icon-filestorage');
+    const child = card('-3', 'maptree-icon-workflow');
+    const node = Object.assign(new app.WorkFlowTreeNode(), {
+      ParentNode: {FGuid: owner.FGuid, FModelNode: owner.data, ParentNode: source.nodeTargetWorkflowNode},
+    });
+    child.Controller = {Node: {data: {node}}, FController: Object.assign(new app.ModelForm(), {
+      FDiagram: {FmxGraph: {container: child.graph}},
+    })};
+    source.tab.classList = {contains: name => name === 'x-tab-active' && active === parent};
+    parent.tab = {el: {dom: source.tab}, card: parent};
+    const parentRoot = {
+      getAttribute: name => name === 'data-tid' ? 'MF;TF-1' : null,
+      contains: el => el.getAttribute('data-tid')?.startsWith('MF;TF-1;'),
+    };
+    parent.el = {dom: parentRoot};
+    workspace.getActiveTab = () => active;
+    workspace.tabBar = {items: {items: [parent.tab, neighbor.tab]}};
+    document.activeElement = parentGraph.container;
+    document.querySelectorAll = selector => {
+      if (selector === '[data-tid="MF;TF-1"]') return [parentRoot];
+      if (selector.startsWith('[data-tid^=') && selector.includes(barTid)) {
+        return workspace.tabBar.items.items.map(tab => tab.el.dom);
+      }
+      if (selector === '[data-tid^="MF;TF-3;cnrNaviMode;b.s_"]') return child.parts.slice(-1);
+      const visible = active === parent ? neighbor : child;
+      return [visible.header, ...visible.parts].filter(el =>
+        selector === '[data-tid=' + JSON.stringify(el.getAttribute('data-tid')) + ']').concat(originalQuery(selector));
+    };
+    globalThis.openNestedTab = () => {
+      neighbor.header.isConnected = false;
+      workspace.tabBar.items.items = [parent.tab, child.tab];
+      active = child;
+    };
+  }, replaceHome);
+  f.page.locator = () => ({focus: async () => {}, press: async key => {
+    assert.equal(key, 'Control+Enter');
+    await f.page.evaluate(() => globalThis.openNestedTab());
+  }});
+  const result = await f.execute(makeWorkspacePrepareCode({
+    loginomUrl: 'https://app.loginom.ai/app/?testable=true',
+    compatibility: {profile_id: 'native', loginom_build: '7.4.2', platform: 'linux', browser: 'chromium'},
+    intent: 'existing_workflow', workflowRef: {...f.ref, document_id: 'doc'}, operationId: 'separate',
+    graphNavigation: {direction: 'enter', open_in_new_tab: true,
+      node_ref: {document_id: 'doc', workflow_id: f.ref.workflow_id, node_id: 'supernode'}},
+  }));
+  if (!replaceHome) {
+    assert.equal(result.status, 'NOT_READY');
+    assert.equal(result.reason, 'Navigation tab inventory changed');
+    assert.equal(result.effect_possible, true);
+    return;
+  }
+  assert.equal(result.status, 'READY', result.reason);
+  assert.equal(result.workflow_ref.prefix, 'MF;TF-3');
+  assert.equal(result.navigation_origin_tab_tid, f.ref.tab_tid);
+});
+
 test('NW1 refuses a foreign selection overlay without selecting or navigating',async()=>{
   const f=fixture({entryOnSelection:true,foreignSelection:true});
   const result=await f.navigate(f.ref);

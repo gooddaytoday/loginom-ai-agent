@@ -1,0 +1,124 @@
+export function workspaceTabsState(ui, task) {
+  const {need, text, visible, exact, one} = ui;
+  const workspaceTid = 'MF;cntMain;cntWorkspace;Workspace';
+  const barTid = workspaceTid + ';t.br';
+  const tabPattern = /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(-[1-9][0-9]*)?$/;
+  const tid = el => el?.getAttribute('data-tid') ?? null;
+  const allTid = root => [...root.querySelectorAll('[data-tid]')];
+  const pathOf = pkg => pkg?.PackageFileName
+    ? '/' + pkg.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') : null;
+
+  const prep = globalThis.__loginomDockPreparationV1;
+  const app = globalThis.bg?.app;
+  const main = app?.Application?.FInstance?.FMainForm;
+  const map = main?.FMapTree;
+  const conn = map?.FServerConnection;
+  const workspace = main?.Items?.Workspace;
+  const source = prep?.receipts?.get(task.sourceOperation);
+  const owner = source?.stepSession;
+  const guard = () => {
+    // The prepared session still owns the strip when its original card is hidden or closed.
+    need(Date.now() < task.deadline && globalThis.__loginomDockPreparationV1 === prep
+      && globalThis.bg?.app === app && app.Application?.FInstance?.FMainForm === main
+      && prep?.document === document && prep.id === task.documentId && app?.Version === task.build
+      && location.origin === task.origin && location.pathname === task.pathname
+      && source?.phase === 'verified' && prep.receipts.get(task.sourceOperation) === source
+      && (source.workflowId ?? null) === (task.workflowRef.workflow_id ?? null)
+      && JSON.parse(source.request ?? '{}').session === task.sessionId
+      && !prep.stepActivation && !prep.connectionGuard?.get(task.sessionId)?.pending
+      && ![...prep.receipts.values()].some(entry => entry.restore?.pending || entry.restore?.replaced)
+      && main.Items.Workspace === workspace && main.FMapTree === map && map.FServerConnection === conn
+      && conn?.Connected === true && conn.Session && !main.FReconnecting && conn.UserName === task.account
+      && owner?.account === task.account && owner.connection === conn && owner.nativeSession === conn.Session
+      && owner.remote === conn.FRemoteSession && owner.local === conn.FSession,
+    'WORKSPACE_SESSION_CHANGED');
+  };
+  const read = () => {
+    guard();
+    const bar = workspace.getTabBar?.() ?? workspace.tabBar;
+    const tagged = allTid(document);
+    const shell = one(tagged.filter(el => tid(el) === workspaceTid));
+    const root = one(tagged.filter(el => tid(el) === barTid));
+    const items = bar?.items?.items;
+    need(shell && shell === workspace.el?.dom && root && root === bar.el?.dom
+      && shell.contains(root) && Array.isArray(items), 'WORKSPACE_TAB_BAR_UNVERIFIED');
+    const domTabs = tagged.filter(el => tabPattern.test(tid(el) ?? ''));
+    const activeCard = workspace.getActiveTab() || null;
+    const inventory = map.PackageNodes;
+    need(Number.isSafeInteger(inventory?.Count) && inventory.Count >= 0
+      && typeof inventory.Items === 'function', 'WORKSPACE_PACKAGE_LIST_UNVERIFIED');
+    const packages = Array.from({length: inventory.Count}, (_, index) => inventory.Items(index));
+    need(packages.every(pkg => pkg instanceof app.PackageTreeNode)
+      && new Set(packages).size === packages.length, 'WORKSPACE_PACKAGE_LIST_UNVERIFIED');
+    const scroller = one(ui.all('.x-box-inner.x-box-scroller-body-horizontal', root));
+    const bounds = (scroller ?? root).getBoundingClientRect();
+
+    const entries = items.map(tab => {
+      const el = tab?.el?.dom;
+      const tabTid = tid(el);
+      const match = tabPattern.exec(tabTid ?? '');
+      const card = tab?.card;
+      const cardEl = card?.el?.dom;
+      const cardTid = 'MF;TF' + (match?.[1] ?? '');
+      const controller = card?.Controller;
+      const model = controller?.FController;
+      const node = controller?.Node?.data?.node;
+      const active = card === activeCard;
+      need(match && domTabs.includes(el) && root.contains(el) && card?.tab === tab
+        && cardEl?.isConnected && shell.contains(cardEl) && tid(cardEl) === cardTid
+        && active === el.classList.contains('x-tab-active'),
+      'WORKSPACE_TAB_CARD_UNVERIFIED');
+      const cardItems = allTid(cardEl);
+      const observedForms = ['HomePage', 'About', 'PackagesListForm', 'FileStorageForm'];
+      const form = model?.FView?.el?.dom ?? model?.View?.el?.dom
+        ?? one(cardItems.filter(e => observedForms.some(name => tid(e) === cardTid + ';' + name)));
+      const formTid = form && cardEl.contains(form) && tid(form)?.startsWith(cardTid + ';') ? tid(form) : null;
+      need(!active || (visible(cardEl) && (!formTid || visible(form))), 'WORKSPACE_ACTIVE_FORM_UNVERIFIED');
+      const chain = [];
+      for (let current = node; current && chain.length < 32 && !chain.includes(current); current = current.ParentNode) {
+        chain.push(current);
+        if (current instanceof app.PackageTreeNode) break;
+      }
+      const pkg = chain.at(-1) instanceof app.PackageTreeNode ? chain.at(-1) : null;
+      const packageIndex = packages.indexOf(pkg);
+      need(!pkg || packageIndex >= 0, 'WORKSPACE_TAB_OWNER_UNVERIFIED');
+      const crumbs = cardItems.filter(e => tid(e).startsWith(cardTid + ';cnrNaviMode;b.s_'));
+      const label = one([...el.querySelectorAll('.x-tab-inner')]);
+      need(label, 'WORKSPACE_TAB_LABEL_UNVERIFIED');
+      const close = one([...el.querySelectorAll('.x-tab-close-btn')]);
+      const icons = [el, ...el.querySelectorAll('[class]')].flatMap(e =>
+        (e.getAttribute('class') ?? '').split(/\s+/).filter(name => name.startsWith('maptree-icon-')));
+      const x = el.getBoundingClientRect();
+      const visibility = x.x >= bounds.x + bounds.width || x.x + x.width <= bounds.x ? 'clipped'
+        : x.x < bounds.x || x.x + x.width > bounds.x + bounds.width ? 'partial' : 'full';
+      return {tab, el, card, node, pkg, chain, model, output: {
+        tab_tid: tabTid, card_tid: cardTid, title: label.textContent.trim(), icon: icons[0] ?? null, form_tid: formTid,
+        active, focused: el.classList.contains('x-tab-focus'),
+        closable: !!close, close_label: text(close) || null, visibility,
+        tooltip: el.getAttribute('title') ?? el.getAttribute('data-qtip'),
+        package_index: pkg ? packageIndex : null, package_path: pathOf(pkg),
+        navigation_path: crumbs.map(e => ({tid: tid(e), label: text(e)})),
+      }};
+    });
+    const active = entries.filter(entry => entry.output.active);
+    need(entries.length === domTabs.length && new Set(entries.map(entry => entry.output.tab_tid)).size === entries.length
+      && active.length === (activeCard ? 1 : 0), 'WORKSPACE_TAB_INVENTORY_UNVERIFIED');
+    const overlays = ui.classifyOverlays({prep});
+    const [current] = active;
+    const focus = document.activeElement;
+    const activeFocus = focus && current?.el.contains(focus) ? 'header'
+      : focus && current?.model?.FDiagram?.FmxGraph?.container?.contains(focus) ? 'diagram'
+      : focus && current?.card.el.dom.contains(focus) ? 'card' : 'outside';
+    return {root, scroller, entries, packages, active: current ?? null, overlays, hash: location.hash ?? '', output: {
+      tabs: entries.map(entry => entry.output), packages: packages.map(pkg => ({
+        name: pkg.PackageName ?? '', path: pathOf(pkg), read_only: typeof pkg.ReadOnly === 'boolean' ? pkg.ReadOnly : null,
+      })),
+      active_tab_tid: active[0]?.output.tab_tid ?? null, document_title: document.title,
+      active_focus: activeFocus,
+      scroll_left: scroller?.scrollLeft ?? 0,
+      blocked: overlays.hasBlockingOverlay,
+    }};
+  };
+  guard();
+  return {read, prep, source, map, conn};
+}

@@ -751,12 +751,31 @@ async function navigatePreparedGraph(page, options) {
     if(tabs.length!==1||tabs[0]!==source.tab)fail('Prepared workflow tab changed');
     const newTab=options.graphNavigation.open_in_new_tab===true;
     const tabPattern=/^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(-\d+)?$/;
+    const main=app.Application.FInstance.FMainForm,workspace=main.Items.Workspace;
     const inventory=newTab?[...document.querySelectorAll('[data-tid^="MF;cntMain;cntWorkspace;Workspace;t.br;tb"]')]
       .filter(e=>tabPattern.test(e.getAttribute('data-tid'))):null;
+    const tabItems=newTab?(workspace.getTabBar?.()??workspace.tabBar)?.items?.items:null;
+    // Keep the existing DOM-only path for entry that preserves every prior tab.
+    // Only the native card binding can authorize replacing Home.
+    if(newTab&&existing?.navigationTabModel&&!tabItems)fail('Navigation tab/card inventory unavailable');
+    if(tabItems&&(!Array.isArray(tabItems)||tabItems.length!==inventory.length
+      ||new Set(tabItems.map(item=>item.el?.dom)).size!==inventory.length
+      ||!tabItems.every(item=>inventory.includes(item.el?.dom)&&item.card?.tab===item)))
+      fail('Navigation tab/card inventory unavailable');
+    const homeTabs=tabItems?tabItems.filter(item=>{
+      const el=item.el.dom, suffix=el.getAttribute('data-tid').match(tabPattern)[1]??'';
+      const root=item.card.el?.dom;
+      const homes=exact('MF;TF'+suffix+';HomePage');
+      return root?.getAttribute('data-tid')==='MF;TF'+suffix&&homes.length===1&&root.contains(homes[0])
+        &&el.querySelectorAll('.maptree-icon-homepage').length===1;
+    }):[];
     let tab=source.tab,tabTid=ref.tab_tid,prefix=ref.prefix;
     if(newTab&&(mode==='settle'||mode==='replay')){
       const before=existing?.navigationTabs;
-      if(!existing?.navigationStarted||!before?.every(e=>inventory.includes(e)))fail('Navigation tab inventory changed');
+      const removed=before?.filter(e=>!inventory.includes(e));
+      if(!existing?.navigationStarted||!removed||removed.length>1
+        ||removed.some(e=>e!==existing.navigationHome)
+        ||!inventory.includes(source.tab))fail('Navigation tab inventory changed');
       const added=inventory.filter(e=>!before.includes(e)),active=inventory.filter(e=>e.classList.contains('x-tab-active'));
       if(active.length!==1||added.length>1)fail('Navigation tab inventory changed');
       if(!added.length&&active[0]===source.tab&&mode==='settle'&&Date.now()<deadline)return {pending:true};
@@ -767,15 +786,17 @@ async function navigatePreparedGraph(page, options) {
       if(exact(tabTid).length!==1)fail('New submodel tab identity is ambiguous');
     }else if(!source.tab.classList.contains('x-tab-active'))fail('Prepared workflow tab changed');
     const blockers=[...document.querySelectorAll('[role="dialog"],.bg-mask-message,.x-mask-msg')].filter(visible);
+    if([...document.querySelectorAll('.mxCellEditor')].some(visible))fail('Graph label editor is active');
     if(blockers.length){
       if(mode==='settle'&&existing?.navigationStarted&&blockers.every(e=>e.matches('.bg-mask-message,.x-mask-msg'))&&Date.now()<deadline)return {pending:true};
       fail('Graph is blocked');
     }
-    const main=app.Application.FInstance.FMainForm,connection=main.FMapTree?.FServerConnection,owned=source.stepSession;
+    const connection=main.FMapTree?.FServerConnection,owned=source.stepSession;
     if(owned&&(main.FReconnecting===true||connection?.Connected!==true||connection!==owned.connection
       ||connection.Session!==owned.nativeSession||connection.FRemoteSession!==owned.remote||connection.FSession!==owned.local
       ||connection.UserName!==owned.account||p.connectionGuard?.get(options.sessionId)?.pending))fail('Prepared graph session changed');
-    const card=main.Items.Workspace.getActiveTab(),model=card?.Controller?.FController,activeNode=card?.Controller?.Node?.data?.node;
+    const card=workspace.getActiveTab(),model=card?.Controller?.FController,activeNode=card?.Controller?.Node?.data?.node;
+    if(tabItems&&(!tabItems.includes(card?.tab)||card.tab.el?.dom!==tab))fail('Active navigation card does not own its tab');
     const title=document.title;
     const cardRoot=card?.el?.dom;
     const cardScope=cardRoot?.getAttribute('data-tid');
@@ -866,6 +887,7 @@ async function navigatePreparedGraph(page, options) {
     const sourceWorkflow=source.nodeTargetWorkflowNode??source.stepWorkflowNode;
     if(source.phase!=='verified'||(sourceWorkflow ? sourceWorkflow!==activeNode
       :activeNode!==workflow||JSON.stringify(crumbs)!==JSON.stringify(ref.navigation_path)))fail('Prepared workflow navigation changed');
+    if(newTab&&JSON.stringify(crumbs)!==JSON.stringify(source.crumbs))fail('Prepared workflow navigation path changed');
     const direction=options.graphNavigation.direction,nodes=model.FDiagram.FNodes?.FCollection;
     if(!Array.isArray(nodes)||nodes.length>200)fail('Graph node bound exceeded');
     let controlTid,owner=null,nativeControl=null;
@@ -916,14 +938,18 @@ async function navigatePreparedGraph(page, options) {
       if(existing&&existing.phase!=='reserved')fail('OPERATION_CONFLICT');
       source.nodeTargetWorkflowNode=workflow;
       p.receipts.set(options.operationId,{request,phase:'reserved',navigationSource:source,navigationOwner:owner,navigationOwnerGuid:owner?.FGuid,navigationOwnerData:owner?.data,
-        navigationControl:nativeControl??controls[0],navigationGraph:graph,...(newTab?{navigationTabs:inventory}:{})});
+        navigationControl:nativeControl??controls[0],navigationGraph:graph,
+        ...(newTab?{navigationTabs:inventory,navigationTabModel:!!tabItems,
+          navigationHome:homeTabs.length===1?homeTabs[0].el.dom:null}:{})});
     }
     if(mode==='dispatch'){
       // Hover redraws GenericEnterLabel's DOM. The unchanged native label and
       // its freshly bound rendered text remain the authority after trial.
       if(existing?.phase!=='reserved'||existing.navigationOwner!==owner||existing.navigationControl!==(nativeControl??controls[0])||existing.navigationGraph!==graph)fail('Navigation owner changed before gesture');
       if(newTab&&(inventory.length!==existing.navigationTabs.length||!inventory.every(e=>existing.navigationTabs.includes(e))
+        ||(homeTabs.length===1?homeTabs[0].el.dom:null)!==existing.navigationHome
         ||inventory.filter(e=>e.classList.contains('x-tab-active')).length!==1))fail('Navigation tab inventory changed before gesture');
+      if(newTab&&!roots[0].contains(document.activeElement)&&document.activeElement!==roots[0])fail('Graph keyboard focus changed');
       existing.navigationStarted=true;existing.phase='effect_possible';
     }
     return {control_tid:controlTid,control_scope:direction==='enter'&&!newTab?graphTid:cardScope,exists:false};
@@ -954,7 +980,8 @@ async function navigatePreparedGraph(page, options) {
       }
       const before=await inspect('reserve');trace.push({event:'graph_navigation_prepared',direction:options.graphNavigation.direction,control_tid:before.control_tid});
       const control=locator(before.control_tid,before.control_scope);
-      if(!newTab)await control.click({trial:true,timeout:remaining()});
+      if(newTab)await control.focus({timeout:remaining()});
+      else await control.click({trial:true,timeout:remaining()});
       remaining();
       try{await inspect('dispatch');}
       catch(error){
