@@ -309,6 +309,8 @@ export default {
   "close.title": "Close conversation?",
   "close.windowTitle": "Close Loginom window?",
   "close.message": "Package “{{package}}” in “{{conversation}}” has unsaved changes.",
+  "close.unfinished":
+    "A step in “{{conversation}}” is unfinished. It will be lost together with the package changes made since the last save.",
   "close.untitledPackage": "Untitled package",
   "close.untitledConversation": "New conversation",
   "close.save": "Save in Loginom",

@@ -1353,7 +1353,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     try {
       expect(await runtime.request("packageSchema")).toBeNull()
       expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true, busy: lastBusy })
-      expect(await runtime.request("packageState", undefined, 1000)).toEqual({ staleForSeconds: 2 })
+      expect(await runtime.request("packageState", undefined, 1000)).toEqual({ staleForSeconds: 2, unfinished: true })
       expect(await runtime.request("placeWindow", windowBounds)).toBe("unchanged")
       expect(await runtime.request("showWindow")).toBe(platform)
       expect(await runtime.request("checkStepState", { operationId: "pending" })).toEqual({

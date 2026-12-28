@@ -83,6 +83,8 @@ export async function openLoginomWindowFixture(
   let peerModified = false
   let peerStale = false
   let leaving = false
+  let unfinished = false
+  const closeRequests: unknown[] = []
   let cachedReads = 0
   let sequence = 0
   const snapshotRequests: { directory: string | null; body: unknown }[] = []
@@ -138,7 +140,7 @@ export async function openLoginomWindowFixture(
 
         snapshotRequests.push({ directory, body })
 
-        if (unavailable) {
+        if (unavailable || unfinished) {
           return {
             output: {
               open: null,
@@ -147,6 +149,7 @@ export async function openLoginomWindowFixture(
               modifiedDetectedAt: null,
               lastSave: null,
               staleForSeconds: null,
+              ...(unfinished && { unfinished }),
             },
           }
         }
@@ -175,6 +178,11 @@ export async function openLoginomWindowFixture(
             },
           },
         }
+      }
+
+      if (rpcID === "loginom.package-state" && method === "close") {
+        closeRequests.push(body)
+        return { output: { status: "closed" } }
       }
 
       if (rpcID === "loginom.work" && method === "busy")
@@ -292,12 +300,14 @@ export async function openLoginomWindowFixture(
         await notify()
       }
     },
+    closeRequests,
     setBusy() {
       busy = true
     },
     /** The network closed: the window has to go, and the next `reads` of its package repeat an earlier answer. */
-    async leave(reads: number) {
+    async leave(reads: number, step?: "unfinished") {
       leaving = true
+      unfinished = step === "unfinished"
       cachedReads = reads
       windows = [{ ...selectedWindow, leaving: true }, ...windows.slice(1)]
       await notify()

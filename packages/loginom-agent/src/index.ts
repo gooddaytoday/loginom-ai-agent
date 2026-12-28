@@ -1635,13 +1635,14 @@ export default (
       }
     }
     const preparePackageRemovalInput = Schema.Struct({
-      ...savePackageInput.fields,
+      ...packageActionInput.fields,
+      targetId: Schema.optional(targetId),
       decision: Schema.optional(Schema.Literals(["clean", "discard"])),
     })
     const pendingPackageCloses = new Map<string, {
       sessionID: string
       path: string | null
-      targetId: string
+      targetId?: string
       decision: "clean" | "discard"
       expiresAt: number
     }>()

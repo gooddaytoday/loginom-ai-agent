@@ -576,12 +576,12 @@ test("after a death of the window's process the first prepare names the file, it
   const said = await app.restart(path)
   expect(said).toStartWith("Окно Loginom перезапущено\n\n")
   expect(said.split("\n\n").at(-1)).toMatch(
-    /^Прежнее окно Loginom закрылось само, без сохранения\. Открыт файл \/lab\/Опоздания перевозчиков черновик\.lgp, сохранён \d\d\.\d\d\.\d{4}, \d\d:\d\d\. Изменённых после этого узлов: 2, их в файле нет\. Прежние ссылки на схему и operation_id недействительны\. Скажи об этом пользователю одной фразой и сделай заново только то, чего не хватает\.$/,
+    /^Прежнее окно Loginom закрыто без сохранения\. Открыт файл \/lab\/Опоздания перевозчиков черновик\.lgp, сохранён \d\d\.\d\d\.\d{4}, \d\d:\d\d\. Изменённых после этого узлов: 2, их в файле нет\. Прежние ссылки на схему и operation_id недействительны\. Скажи об этом пользователю одной фразой и сделай заново только то, чего не хватает\.$/,
   )
   // Once: the next opening is an ordinary one.
-  expect(await app.open("open_package", { package_path: path })).not.toContain("закрылось само")
+  expect(await app.open("open_package", { package_path: path })).not.toContain("закрыто без сохранения")
   const [next] = await app.nodes("m1")
-  expect(next).not.toContain("закрылось само")
+  expect(next).not.toContain("закрыто без сохранения")
 })
 
 test("a restarted window without lost changes says so, and work that was never saved is named as lost", async () => {

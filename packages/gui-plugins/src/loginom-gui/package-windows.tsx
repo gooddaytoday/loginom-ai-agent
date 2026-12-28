@@ -105,15 +105,18 @@ function observe(session: MountedSession, busy: () => boolean, locale: () => str
 
   // While another read of the same window runs, Host repeats its previous answer. That answer decides nothing, so ask again.
   async function readFresh(sessionID: string, options: ReturnType<typeof request>) {
+    let last: Awaited<ReturnType<typeof readSnapshot>>
     for (const delay of freshRetryDelays) {
       if (delay) await Effect.runPromise(Effect.sleep(delay), { signal: options.signal }).catch(() => undefined)
 
       if (options.signal.aborted) return
 
-      const state = await readSnapshot(sessionID, options)
+      last = await readSnapshot(sessionID, options)
 
-      if (!state || state.staleForSeconds === null) return state
+      if (!last || last.staleForSeconds === null) return last
     }
+
+    if (last?.unfinished) return last
   }
 
   function list(signal: AbortSignal) {
@@ -266,31 +269,30 @@ function observe(session: MountedSession, busy: () => boolean, locale: () => str
 
       if (
         !state ||
-        state.open !== (window.package !== null) ||
-        state.path !== (window.package?.path ?? null)
+        !state.unfinished &&
+          (state.open !== (window.package !== null) || state.path !== (window.package?.path ?? null))
       ) return
 
-      const { path, modified, targetId } = state
+      const { unfinished = false, modified } = state
+      const targetId = unfinished ? undefined : state.targetId
 
-      if (state.open && (modified === null || !targetId)) return
+      if (!unfinished && state.open && (modified === null || !targetId)) return
 
       if (!(await sameWindow(window, readSignal)) || client !== session.server.client) return
 
       return {
         title,
-        path,
-        modified: state.open && modified === true,
+        path: window.package?.path ?? null,
+        modified: unfinished || state.open === true && modified === true,
+        unfinished,
         async close(decision: CloseDecision | "clean") {
           if (!(await sameWindow(window, signal)) || client !== session.server.client) return
 
-          const target = { sessionID, path, identity: { generation: window.generation, openedAt: window.openedAt } }
+          const target = { sessionID, path: window.package?.path ?? null, identity: { generation: window.generation, openedAt: window.openedAt } }
           const rpc = client.rpc(packageStateRpc)
           const options = { location, signal }
 
-          if (decision === "clean")
-            return rpc.close({ ...target, decision, ...(targetId && { targetId }) }, options).then(decodeCloseReply)
-
-          if (targetId) return rpc.close({ ...target, decision, targetId }, options).then(decodeCloseReply)
+          return rpc.close({ ...target, decision, ...(targetId && { targetId }) }, options).then(decodeCloseReply)
         },
       }
     },

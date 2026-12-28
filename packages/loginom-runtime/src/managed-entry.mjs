@@ -933,7 +933,9 @@ async function handle(message) {
       const busy = !!state.controller || !!state.nodeOutput || state.packageAction || state.bridge.hasUnconfirmedNodeOutputCleanup()
         || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork()
       if (busy || message.input?.inventory) {
-        send({ id: message.id, result: await state.bridge.packageState(state.windowPage, busy, message.input?.inventory) })
+        const result = await state.bridge.packageState(state.windowPage, busy, message.input?.inventory)
+        const unfinished = !message.input?.inventory && (!!state.controller && !state.schemaRead || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork())
+        send({ id: message.id, result: unfinished ? { ...result, unfinished } : result })
         return
       }
       const read = state.packageStateRead ??= state.bridge.packageState(state.windowPage, false)
@@ -962,6 +964,12 @@ async function handle(message) {
       } finally {
         state.packageAction = false
       }
+      return
+    }
+    // The person closes the window without saving. Signed out, Loginom frees the package at once, not after half an hour.
+    if (message.operation === "signOut") {
+      await state.windowPage?.evaluate(() => globalThis.bg?.app?.Application?.FInstance?.LogOut())
+      send({ id: message.id, result: true })
       return
     }
     if (message.operation === "work") {

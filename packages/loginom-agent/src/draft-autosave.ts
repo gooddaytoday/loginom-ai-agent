@@ -101,7 +101,7 @@ function restartedNote({ saved, nodes, path: before }: Draft, path?: string) {
   const known = saved?.path ?? before
   const at = saved ? `, сохранён ${time(saved.at)}` : saved === null ? ", последнее сохранение не подтверждено: сверь его схему" : ""
   return (
-    "Прежнее окно Loginom закрылось само, без сохранения. " +
+    "Прежнее окно Loginom закрыто без сохранения. " +
     (known === undefined
       ? nodes.size ? `Прежний сценарий ни разу не был сохранён, его узлов больше нет: ${nodes.size}. ` : "Прежний сценарий ни разу не был сохранён. "
       : (known === path ? `Открыт файл ${known}${at}. ` : `Прежняя работа в файле ${known}${at}. `) +

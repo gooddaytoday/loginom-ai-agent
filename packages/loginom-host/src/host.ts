@@ -1166,6 +1166,7 @@ export async function createLoginomHost(options: {
     targetId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }))
   const emptyPackageState = { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null }
+  const unfinishedPackageState = { ...emptyPackageState, open: null, unfinished: true }
   type PackageQuit = {
     attempt: string
     children: Set<Runtime>
@@ -1204,8 +1205,10 @@ export async function createLoginomHost(options: {
   async function conversationPackageState(sessionID: string, inventory = false) {
     const chat = chatKey(sessionID)
     const { generation } = await service.api.status()
-    if (lost.has(chat) || stale.has(chat)) return null
     const target = packageChild(generation, chat)
+    // A step that nobody settled: its window can still be closed without saving.
+    if (!inventory && stale.has(chat) && !lost.has(chat) && target && readyRuntimes.has(target.child)) return unfinishedPackageState
+    if (lost.has(chat) || stale.has(chat)) return null
     if (!target) return [...generations.values()].some((entry) => entry.children.has(chat)) ? null : emptyPackageState
     const ready = readyRuntimes.get(target.child)
     if (!ready) return null
@@ -1232,10 +1235,10 @@ export async function createLoginomHost(options: {
     const current = generations.get(generation)
     const chat = createHash("sha256").update(target.sessionID).digest("hex")
     const child = current?.children.get(chat)
-    if (!child || stale.has(chat) || lost.has(chat)) return "no-window"
+    if (!child || lost.has(chat)) return "no-window"
     const runtime = await Promise.race([child.catch(() => undefined), setTimeout(250, "starting" as const, { ref: false })])
     if (identity && (await service.api.status()).generation !== generation) return "no-window"
-    if (current?.children.get(chat) !== child || stale.has(chat) || lost.has(chat) || !runtime) return "no-window"
+    if (current?.children.get(chat) !== child || lost.has(chat) || !runtime) return "no-window"
     if (runtime === "starting") return identity ? "no-window" : runtime
     if (identity && !hasWindowOpening(runtime, identity.openedAt)) return "no-window"
     return runtime.request(operation, bounds, 2700).catch(() => operation === "placeWindow" ? "layout-unavailable" : "manual")
@@ -1763,7 +1766,7 @@ export async function createLoginomHost(options: {
       return [...current.children.entries()].flatMap(([chat, child]) => {
         const sessionID = conversations.get(child)
         const snapshot = windowSnapshots.get(child)
-        if (!readyRuntimes.has(child) || !sessionID || !snapshot || stale.has(chat)) return []
+        if (!readyRuntimes.has(child) || !sessionID || !snapshot) return []
         const runtime = readyRuntimes.get(child)
         const asks = runtime && unsaved.has(runtime) && outdated(runtime, current.connection.url) && !service.working(chat)
         return [{ sessionID, generation, ...(asks && { leaving: true as const }), ...snapshot }]
@@ -2164,21 +2167,43 @@ export async function createLoginomHost(options: {
       targetId?: string
       identity?: WindowIdentity
     }) {
-      if (input.decision === "discard" && !input.targetId) return { status: "blocked" }
+      // The person agreed to lose what is not saved. Only that may end a window whose step nobody can settle.
+      const abandons = input.close && input.decision === "discard"
+      if (input.decision === "discard" && !input.targetId && !abandons) return { status: "blocked" }
       const chat = chatKey(input.sessionID)
       const { generation } = await service.api.status()
       const target = packageChild(generation, chat)
       const refused = { status: input.decision === "save" ? "not_attempted" : "blocked" }
       if (packageQuit || (input.identity && input.identity.generation !== generation)) return refused
       if (!target) return refused
-      if (lost.has(chat) || stale.has(chat)) return refused
+      const gone = () => lost.has(chat) || stale.has(chat) && !abandons
+      if (gone()) return refused
       const child = readyRuntimes.get(target.child)
       if (!child || (input.identity && !hasWindowOpening(child, input.identity.openedAt))) return refused
       if ((await service.api.status()).generation !== generation || target.owner.children.get(chat) !== target.child
-          || lost.has(chat) || stale.has(chat)) return refused
-      const result = await child.request("packageAction", { path: input.path, decision: input.decision, close: input.close, targetId: input.targetId }, input.close ? 85000 : 55000)
+          || gone()) return refused
+      let abandoned = false
+      if (abandons) {
+        // A runtime that does not answer is as unfinished as one that says so.
+        const work = async () => {
+          const now = await child.request("work", undefined, 5000).catch(() => undefined) as Record<string, unknown> | undefined
+          return { running: now?.dispatching === true || now?.activeWork === true, unsettled: !now || now.unsettledWork === true || stale.has(chat) }
+        }
+        let now = await work()
+        if (!input.targetId && !now.running && !now.unsettled) return refused
+        if (now.running) await child.request("interrupt", undefined, 5000).catch(() => undefined)
+        for (const until = Date.now() + 10_000; now.running && Date.now() < until; now = await work()) await setTimeout(200)
+        abandoned = now.running || now.unsettled || !input.targetId
+      }
+      if (abandoned) await child.request("signOut", undefined, 5000).catch(() => undefined)
+      const result = abandoned ? { status: "closed" }
+        : await child.request("packageAction", { path: input.path, decision: input.decision, close: input.close, targetId: input.targetId }, input.close ? 85000 : 55000)
       if (input.close && result && typeof result === "object" && "status" in result && result.status === "closed") {
-        await child.close()
+        await child.close().catch((error: unknown) => { if (!abandoned) throw error })
+        if (abandoned) {
+          for (const marks of [stale, unresolvedStep]) marks.delete(chat)
+          windowRestarts.add(chat)
+        }
         if (target.owner.children.get(chat) === target.child) target.owner.children.delete(chat)
         if (!target.owner.children.has(chat)) lost.delete(chat)
       }

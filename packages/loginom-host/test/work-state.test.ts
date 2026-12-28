@@ -89,7 +89,10 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
         appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ placed: chat, bounds: message.input }) + '\\n');
         send('placed');
       }
+      if (work?.silent && ['work', 'interrupt', 'signOut', 'packageAction'].includes(message.operation)) return;
       if (message.operation === 'work') send(work);
+      if (message.operation === 'interrupt') { work = work?.stopped ?? work; send(true); }
+      if (message.operation === 'signOut') { appendFileSync(${JSON.stringify(viewerEvents)}, 'signed out\\n'); send(true); }
       if (message.operation === 'packageState')
         send(quit.inventoryUnreadable ? null : { open: true, path: '/user/package.lgp', modified: true, modifiedDetectedAt: 101, lastSave: null });
       if (message.operation === 'preparePackageQuit') {
@@ -105,7 +108,7 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0) {
         send(quit.locked);
       }
       if (message.operation === 'packageAction')
-        send({ status: message.input?.close && (
+        send({ status: message.input?.close && !work?.unsettledWork && !work?.dispatching && (
           message.input.decision === 'clean' && message.input.path === null && emptyWindow ||
           message.input.decision === 'discard' && message.input.path === '/user/package.lgp'
             && message.input.targetId === 'open-package'
@@ -284,6 +287,44 @@ test("package inventory reads only existing conversation runtimes, and explicit 
     await f.close()
   }
 })
+
+const idle = { activeWork: false, unsettledWork: false, dispatching: false }
+test.each([
+  ["a step that nobody can settle", { ...idle, unsettledWork: true }, true, "unresolved-step"],
+  ["a call whose outcome is unknown", { ...idle, unsettledWork: true }, true, "uncertain"],
+  ["a running call that leaves its step open", { ...idle, dispatching: true, stopped: { ...idle, unsettledWork: true } }, true, undefined],
+  ["a running call that ends in good order", { ...idle, dispatching: true, stopped: idle }, false, undefined],
+  ["a runtime that does not answer", { ...idle, silent: true }, true, undefined],
+] as const)("closing without saving ends the window with %s, any other decision keeps it", async (_, work, abandoned, cause) => {
+  const f = await fixture(true)
+  const sessionID = SessionID.make("ses_unfinished")
+  const chat = createHash("sha256").update(sessionID).digest("hex")
+  const input = { sessionID, path: "/user/package.lgp", close: true, targetId: "open-package" }
+  try {
+    const runtime = await f.host.runtime(1, chat, sessionID)
+    await runtime.request("fixture.window", { openedAt: 1, state: "open", package: null })
+    await runtime.request("fixture.state", work)
+    if (work.unsettledWork) {
+      f.host.markRuntimeStale(chat, cause)
+      expect(await f.host.packageState(sessionID)).toMatchObject({ open: null, unfinished: true })
+      expect(await f.host.packageInventory([sessionID])).toEqual([{ sessionID, state: null }])
+      expect(await f.host.listWindows()).toHaveLength(1)
+      expect(await f.host.showWindow(sessionID, { generation: 1, openedAt: 1 })).toBe("focused")
+    }
+    if (!("silent" in work)) expect(await f.host.packageAction({ ...input, decision: "clean" })).toEqual({ status: "blocked" })
+    expect(await f.host.packageAction({ ...input, decision: "discard" })).toEqual({ status: "closed" })
+    await runtime.exited
+    expect(f.host.hasRuntime(1, chat)).toBe(false)
+    expect(await f.host.listWindows()).toEqual([])
+    expect(await readFile(f.viewerEvents, "utf8").catch(() => "")).toBe(abandoned && !("silent" in work) ? "signed out\n" : "")
+    // The next call opens a new window, and its first answer says what is gone.
+    expect(await f.host.runtime(1, chat, sessionID)).not.toBe(runtime)
+    expect(f.host.takeWindowRestart(chat)).toBe(abandoned)
+    expect(await f.host.packageAction({ sessionID, path: input.path, close: true, decision: "discard" })).toEqual({ status: "blocked" })
+  } finally {
+    await f.close()
+  }
+}, 40_000)
 
 test("closing an empty Loginom window preserves a replacement in the same conversation", async () => {
   const f = await fixture(true)

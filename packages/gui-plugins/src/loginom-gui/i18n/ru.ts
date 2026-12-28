@@ -319,6 +319,8 @@ export default {
   "close.title": "Закрыть разговор?",
   "close.windowTitle": "Закрыть окно Loginom?",
   "close.message": "Пакет «{{package}}» в разговоре «{{conversation}}» не сохранён.",
+  "close.unfinished":
+    "В разговоре «{{conversation}}» остался незаконченный шаг. Он пропадёт вместе с изменениями пакета после последнего сохранения.",
   "close.untitledPackage": "Пакет без названия",
   "close.untitledConversation": "Новый разговор",
   "close.save": "Сохранить в Loginom",
