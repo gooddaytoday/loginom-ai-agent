@@ -1167,7 +1167,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(graph.readBefore ? { graphBefore: true } : {}),
               ...(packageArtifact ? { packageArtifact } : {}),
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
-              ...(input.name === "dock_action_run" && "keptResult" in input ? { keptResult: input.keptResult } : {}),
+              ...(input.name === "dock_action_run" && "keptResults" in input ? { keptResults: input.keptResults } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
               ...(invocation ? { invocation } : {}),
               ...(write ? { writeReceipt: {

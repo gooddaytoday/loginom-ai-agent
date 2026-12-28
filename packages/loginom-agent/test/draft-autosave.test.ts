@@ -35,11 +35,11 @@ async function build(options: {
   /** The files the agent saved before the app was restarted, as the history tells: before the person's last message or after it. */
   history?: Record<string, "earlier" | "now">
 } = {}) {
-  const calls: { name: string; args: Json; kept?: string }[] = []
+  const calls: { name: string; args: Json; kept?: string[] }[] = []
   /** The saves the agent asked for itself, by the message of the person they answer. */
   const own: { turn: string; path: string; done: boolean }[] = []
   const state = { turn: "msg_1", document: "doc-1", package: { path: null, persisted: false, read_only: false } as Json, copy: undefined as Json | undefined, asked: 0 }
-  const answer = (name: string, args: Json, kept?: string): Reply => {
+  const answer = (name: string, args: Json, kept?: string[]): Reply => {
     if (name === "dock_prepare")
       return {
         prepared: true, workspace: { document_id: state.document, package_ref: state.package },
@@ -47,11 +47,11 @@ async function build(options: {
       }
     if (name === "dock_action_run") {
       // The runtime leaves the result in the agent copy as it is and names the next copy.
-      if (kept?.includes("правка агента") && args.parameters.path !== nextCopy(kept))
+      if (state.copy && kept?.includes(state.copy.path) && args.parameters.path !== nextCopy(state.copy.path))
         return {
           action_key: args.action_key, operation_id: args.operation_id,
           status: "NOT_APPLIED", effect_possible: false, cleanup_complete: true, output: {}, error: { code: "RESULT_KEPT", message: "?" },
-          next_step: { tool: name, arguments: { action_key: "package.save_checkpoint", parameters: { path: nextCopy(kept), conflict_policy: "fail" } } },
+          next_step: { tool: name, arguments: { action_key: "package.save_checkpoint", parameters: { path: nextCopy(state.copy.path), conflict_policy: "fail" } } },
         }
       const index = calls.filter((call) => call.name === name).length
       return { action_key: args.action_key, operation_id: args.operation_id, ...(options.save?.(args, index) ?? saved(args.parameters.path)) }
@@ -72,9 +72,10 @@ async function build(options: {
     }),
     planReadExports: async () => [],
     call: async (name: string, args: Json, ...rest: unknown[]) => {
-      const kept = rest[9] as string | undefined
+      const kept = rest[9] as string[] | undefined
       const body = answer(name, args, kept)
       if (body instanceof Error || body.error?.code !== "RESULT_KEPT") calls.push({ name, args, kept })
+      if (state.copy && !(body instanceof Error) && body.output?.package_ref) state.copy = { ...state.copy, path: body.output.package_ref.active_identity }
       if (name === "dock_action_run" && !args.operation_id.startsWith("autosave:"))
         own.push({ turn: state.turn, path: args.parameters.path, done: !(body instanceof Error) && body.status === "SUCCEEDED" })
       if (body instanceof Error) throw body
@@ -108,11 +109,11 @@ async function build(options: {
     recordExport: () => undefined,
     refusal: () => undefined,
     savesFreely: async () => options.allowed ?? true,
-    agentSave: async (_, path) => {
-      const saves = own.filter((save) => save.path === path)
-      if (saves.some(({ turn, done }) => done && turn === state.turn)) return "now"
-      return saves.some(({ turn }) => turn !== state.turn) ? "earlier" : options.history?.[path]
-    },
+    agentSaves: async () => new Map([
+      ...Object.entries(options.history ?? {}),
+      ...own.filter(({ turn }) => turn !== state.turn).map(({ path }) => [path, "earlier"] as const),
+      ...own.filter(({ turn, done }) => done && turn === state.turn).map(({ path }) => [path, "now"] as const),
+    ]),
     wrap: (tool) => tool,
   })
   const sessionID = Session.ID.create()
@@ -268,7 +269,7 @@ test("after a result in the agent copy the work goes on in the next copy, kept f
   await app.nodes(..."defghi")
   await app.saveResult(second)
   expect(app.saves().slice(2)).toEqual([{ path: second, conflict_policy: "replace" }, { path: second, conflict_policy: "replace" }])
-  expect(app.calls.at(-1)?.kept).toBeUndefined()
+  expect(app.calls.at(-1)?.kept).toEqual([copy])
   // The agent's own first save of a turn is told apart the same way.
   app.message()
   await app.nodes("j")

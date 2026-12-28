@@ -33,6 +33,7 @@ import type { Model } from "@opencode/schema/model"
 import type { SessionID } from "@opencode/schema/session-id"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
+import { isRecord } from "@opencode/util/record"
 import { Option, Schema } from "effect"
 import { ReadExports, runsChain } from "@loginom-ai-agent/loginom-host/node-read-exports"
 import { local, type Profile } from "./access"
@@ -104,8 +105,8 @@ export async function dockTools(input: {
   recordExport: ReturnType<typeof exportReceipts>["record"]
   /** Whether a package is saved without a question in this conversation. */
   savesFreely: (call: ToolContext) => Promise<boolean>
-  /** Whether the agent itself saved this file since the person's last message, or only before it. */
-  agentSave: (sessionID: string, path: string) => Promise<"now" | "earlier" | undefined>
+  /** The files the agent itself saved: since the person's last message, or only before it. */
+  agentSaves: (sessionID: string) => Promise<ReadonlyMap<string, "now" | "earlier">>
   wrap: (tool: Info) => Info
 }) {
   const plugin = input.plugin
@@ -121,10 +122,10 @@ export async function dockTools(input: {
   const agreed = new Map<string, typeof ReadExports.Type>()
   // The copies the user has allowed, by their operation: «not ready yet» is answered by the same call, not by a new copy.
   const copies = new Map<string, Set<string>>()
-  const drafts = draftAutosave({
+  const keepDraft = draftAutosave({
     allowed: input.savesFreely,
     turn: input.task,
-    agentSave: input.agentSave,
+    agentSaves: input.agentSaves,
     title: async (sessionID) => (await plugin.session.get({ sessionID })).title,
   })
   const agree = (sessionID: string, exports: typeof ReadExports.Type) =>
@@ -455,7 +456,12 @@ export async function dockTools(input: {
       ? forwarded.operation_id
       : prepareOperationId(call.id)
     let confirmedUpload: ReturnType<typeof decodeLoginomMetadata>
-    const kept = savePackage ? await drafts.kept(call.sessionID) : undefined
+    // The results of earlier turns. Which file is open only the runtime knows for sure: a reload of this Location keeps the window.
+    const results = (path: unknown) => input.agentSaves(call.sessionID).then(
+      (saves) => [...saves].flatMap(([path, when]) => (when === "earlier" ? [path] : [])),
+      () => (typeof path === "string" ? [path] : []),
+    )
+    const kept = savePackage ? await results(targetPath) : undefined
     const send = async (repeatOutside?: true) => lease
       .call(
         name,
@@ -495,8 +501,9 @@ export async function dockTools(input: {
         repeatOutside,
         kept,
       )
-    const follow = (reply?: typeof DockReply.Type) => drafts.keep(name, forwarded, reply, call, async (tool, request, result) =>
-      decodeReply(await lease.call(tool, request, task, signal, undefined, undefined, undefined, undefined, undefined, undefined, undefined, result)),
+    const follow = (reply?: typeof DockReply.Type) => keepDraft(name, forwarded, reply, call, async (tool, request) =>
+      decodeReply(await lease.call(tool, request, task, signal, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        isRecord(request.parameters) ? await results(request.parameters.path) : undefined)),
     ).catch(() => undefined)
     const result = await send()
       .catch(async (error) => {

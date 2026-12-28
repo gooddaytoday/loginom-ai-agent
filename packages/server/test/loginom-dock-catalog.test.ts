@@ -3013,61 +3013,135 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
     timeout,
   )
 
+  // Loginom's side of a save, as the runtime answers it (`bridge.mjs`). The agent copy whose file holds a result of an
+  // earlier turn (`keptResults`) is not written: its next copy is named, or, with nothing changed, there is nothing to save.
+  const packages = () => {
+    const copy = (index: number) => `/user/Отчёт — правка агента${index > 1 ? ` ${index}` : ""}.lgp`
+    const state = { copy: 1, document: "", open: undefined as string | undefined, changed: false }
+    const written: string[] = []
+    const answer = (request: Record<string, unknown>) => {
+      const { operation_id, intent, package_path, copy_for_edit, parameters } = request.args as {
+        operation_id: string; intent?: string; package_path?: string; copy_for_edit?: boolean; parameters?: { path: string; conflict_policy: string }
+      }
+      if (request.name === "dock_prepare") {
+        const path = intent === "open_package" ? (copy_for_edit ? copy(state.copy) : package_path) : undefined
+        Object.assign(state, { document: operation_id, open: path, changed: false })
+        return {
+          prepared: true, storage_directories: { packages: "/user" },
+          workspace: { document_id: operation_id, package_ref: { path: path ?? null, persisted: path !== undefined } },
+          ...(copy_for_edit && { agent_copy: { path } }),
+        }
+      }
+      if (!parameters) {
+        state.changed = true
+        return {
+          operation_id, action_key: "node.apply", status: "SUCCEEDED", cleanup_complete: true, effect_possible: true,
+          node: { document_id: state.document, node_id: operation_id },
+        }
+      }
+      const { path, conflict_policy } = parameters
+      const reply = { operation_id, action_key: "package.save_checkpoint", cleanup_complete: true }
+      if (state.open === copy(state.copy) && (request.keptResults as string[] | undefined)?.includes(state.open)) {
+        const next = { path: copy(state.copy + 1), conflict_policy: "fail" }
+        const moves = state.changed && path === next.path && conflict_policy === "fail"
+        if (!moves)
+          return {
+            ...reply, status: "NOT_APPLIED", effect_possible: false, output: {}, error: { code: "RESULT_KEPT", message: `The file ${state.open} holds the result of an earlier turn` },
+            ...(state.changed && { next_step: { tool: "dock_action_run", arguments: { action_key: "package.save_checkpoint", parameters: next } } }),
+          }
+        state.copy++
+      }
+      Object.assign(state, { open: path, changed: false })
+      written.push(`${operation_id.replace(/:.*/, "")} ${conflict_policy} ${path}`)
+      return { ...reply, status: "SUCCEEDED", effect_possible: true, output: { package_ref: { path, active_identity: path } } }
+    }
+    const host = scriptedHost({
+      prepared: true,
+      catalog: () => ["dock_prepare", "dock_node_apply", "dock_action_run"].map((name) => tool(name, {})),
+      call: (request) => ({ content: [{ type: "text", text: JSON.stringify(answer(request)) }] }),
+    })
+    return { host, written, copy }
+  }
+  const draft = { tool: "loginom_dock_prepare", input: { intent: "new_draft", operation_id: "draft" } }
+  const nodes = (prefix: string, count = 6) => Array.from({ length: count }, (_, index) => ({
+    tool: "loginom_dock_node_apply",
+    input: { operation_id: `${prefix}${index + 1}`, target: { kind: "new", type: "transform.calculator", label: `${prefix}${index + 1}` } },
+  }))
+  const saveAs = (operation_id: string, path: string, conflict_policy = "replace") => ({
+    tool: save.tool, input: { action_key: "package.save_checkpoint", operation_id, parameters: { path, conflict_policy } },
+  })
+
   it.live(
-    "the autosave goes on after the agent's own save within the turn, also past a reminder, and leaves that file alone once the person has written again",
+    "the autosave goes on after the agent's own save within the turn, also past a reminder, and once the person has written again the work goes on in the next copy",
     () =>
       Effect.gen(function* () {
-        const copy = "/user/Отчёт — правка агента.lgp"
-        const host = scriptedHost({
-          prepared: true,
-          catalog: () => ["dock_prepare", "dock_node_apply", "dock_action_run"].map((name) => tool(name, {})),
-          call: ({ name, args }) => {
-            const { operation_id, intent } = args as { operation_id: string; intent?: string }
-            const opened = intent === "open_package"
-            const body = name === "dock_prepare"
-              ? { prepared: true, workspace: { document_id: opened ? "copy" : "draft", package_ref: { path: opened ? copy : null, persisted: opened } }, storage_directories: { packages: "/user" }, ...(opened && { agent_copy: { path: copy } }) }
-              : { operation_id, status: "SUCCEEDED", cleanup_complete: true, effect_possible: true, ...(name === "dock_action_run"
-                  ? { action_key: "package.save_checkpoint", output: { package_ref: { path: copy, active_identity: copy } } }
-                  : { action_key: "node.apply", node: { document_id: "copy", node_id: operation_id } }) }
-            return { content: [{ type: "text", text: JSON.stringify(body) }] }
-          },
-        })
+        const { host, written, copy } = packages()
         const test = yield* boot(host, undefined, { permissions: settingRules("save", "allow") })
         const id = yield* test.create("Правка отчёта", true)
         const open = (operation_id: string) => ({ tool: "loginom_dock_prepare", input: { intent: "open_package", package_path: "/user/Отчёт.lgp", copy_for_edit: true, operation_id } })
-        const nodes = (prefix: string) => [1, 2, 3, 4, 5, 6].map((n) => ({
-          tool: "loginom_dock_node_apply", input: { operation_id: prefix + n, target: { kind: "new", type: "transform.calculator", label: prefix + n } },
-        }))
-        const result = { tool: save.tool, input: { action_key: "package.save_checkpoint", operation_id: "result", parameters: { path: copy, conflict_policy: "replace" } } }
         const todos = (status: string) => ({ tool: "todowrite", input: { todos: [{ content: "Сверка", status }] } })
-        const saves = () => host.requests("call").filter(({ name }) => name === "dock_action_run").map(({ args }) => (args as { operation_id: string }).operation_id.replace(/:.*/, ""))
+        /** What a turn wrote. */
+        const turn = Effect.fnUntraced(function* (...steps: Parameters<typeof script>) {
+          const before = written.length
+          yield* test.wizard(id, script(...steps, { text: "Готово" }))
+          return written.slice(before)
+        })
         // The open step makes the product remind the agent, which goes on in the same turn.
-        yield* test.wizard(id, script(open("first"), ...nodes("a"), result, todos("in_progress"), { text: "Пока всё" }, ...nodes("b"), todos("completed"), { text: "Готово" }))
+        expect(yield* turn(open("first"), ...nodes("a"), saveAs("result", copy(1)), todos("in_progress"), { text: "Пока всё" }, ...nodes("b"), todos("completed")))
+          .toEqual([`autosave replace ${copy(1)}`, `result replace ${copy(1)}`, `autosave replace ${copy(1)}`])
         expect((yield* test.sessions.messages({ sessionID: id })).filter(({ type }) => type === "synthetic")).toHaveLength(1)
-        expect(saves()).toEqual(["autosave", "result", "autosave"])
 
-        yield* test.wizard(id, script(...nodes("c"), { text: "Готово" }))
-        expect(saves()).toHaveLength(3)
-        const replies = (yield* test.calls(id)).flatMap(({ name, state }) => name === "loginom_dock_node_apply" ? [JSON.stringify(state)] : [])
-        expect(replies.map((reply) => reply.includes("результат, сохранённый до этого сообщения пользователя"))).toEqual(
-          Array.from({ length: 18 }, (_, index) => index === 12),
-        )
-
+        expect(yield* turn(...nodes("c"), saveAs("second", copy(2)))).toEqual([`autosave fail ${copy(2)}`, `second replace ${copy(2)}`])
         // The draft in between makes the product forget the copy, as a restart does: the history still knows.
-        const draft = { tool: "loginom_dock_prepare", input: { intent: "new_draft", operation_id: "draft" } }
-        yield* test.wizard(id, script(draft, open("again"), ...nodes("d"), { text: "Готово" }))
-        expect(saves()).toHaveLength(3)
-        yield* test.wizard(id, script({ ...result, input: { ...result.input, operation_id: "second" } }, draft, open("third"), ...nodes("e"), { text: "Готово" }))
-        expect(saves().slice(3)).toEqual(["second", "autosave"])
+        expect(yield* turn(draft, open("again"), ...nodes("d"))).toEqual([`autosave fail ${copy(3)}`])
+        expect(yield* turn(saveAs("third", copy(3)), draft, open("within"), ...nodes("e"))).toEqual([`third replace ${copy(3)}`, `autosave replace ${copy(3)}`])
+        // A save with nothing changed is refused and does not make the result work of this turn, in the history either.
+        expect(yield* turn(open("idle"), saveAs("nothing", copy(3)), draft, open("idle again"), ...nodes("f"))).toEqual([`autosave fail ${copy(4)}`])
 
         // A message typed into the running work: what was saved before it is a result, though the work never stopped.
-        yield* test.wizard(id, script({ ...result, input: { ...result.input, operation_id: "third" } }, { tool: "hold" }, { text: "Готово" }), false)
+        const before = written.length
+        yield* test.wizard(id, script(saveAs("fourth", copy(4)), { tool: "hold" }, { text: "Готово" }), false)
         yield* until(() => Effect.succeed(test.holding.length || undefined))
-        yield* test.sessions.prompt({ sessionID: id, text: script(...nodes("f"), { text: "Готово" }) })
+        yield* test.sessions.prompt({ sessionID: id, text: script(...nodes("g"), saveAs("fifth", copy(5)), { text: "Готово" }) })
         yield* test.release
         yield* test.sessions.wait(id)
-        expect(host.requests("call").filter(({ name }) => name === "dock_node_apply")).toHaveLength(36)
-        expect(saves().slice(5)).toEqual(["third"])
+        expect(written.slice(before)).toEqual([`fourth replace ${copy(4)}`, `autosave fail ${copy(5)}`, `fifth replace ${copy(5)}`])
+
+        // The agent's own save over a result is refused too, and goes where the refusal sends it.
+        expect(yield* turn(...nodes("h", 1), saveAs("over", copy(5)), saveAs("moved", copy(6), "fail"))).toEqual([`moved fail ${copy(6)}`])
+
+        // A reload drops what the product remembers of the open package, which stays open in Loginom.
+        expect((yield* test.call("/api/location/reload", {})).status).toBe(204)
+        expect(yield* turn(...nodes("i", 1), saveAs("named", "/user/Декабрь.lgp", "fail"), saveAs("reloaded", copy(6)), saveAs("onward", copy(7), "fail")))
+          .toEqual([`onward fail ${copy(7)}`])
+
+        const replies = (yield* test.calls(id)).map(({ state }) => ({ id: (state.input as { operation_id?: string }).operation_id, status: state.status, text: JSON.stringify(state) }))
+        expect(replies.filter(({ status }) => status !== "completed").map(({ id, text }) => [id, text.includes("RESULT_KEPT")])).toEqual([["nothing", true], ["over", true], ["named", true], ["reloaded", true]])
+        // Each move is told once: the new file and the result that stayed.
+        expect(replies.flatMap(({ id, text }) => {
+          const [, now, result] = /в новый файл: (.+?\.lgp)\. Прежний результат (.+?\.lgp) остался как был/.exec(text) ?? []
+          return now ? [[id, now, result]] : []
+        })).toEqual([["c3", copy(2), copy(1)], ["d3", copy(3), copy(2)], ["f3", copy(4), copy(3)], ["g3", copy(5), copy(4)]])
+        expect(replies.filter(({ text }) => text.includes("автосохранение его не переписывает"))).toEqual([])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a file the agent created itself has no next copy: the autosave leaves the result alone and says so, the agent's own save goes there",
+    () =>
+      Effect.gen(function* () {
+        const { host, written } = packages()
+        const test = yield* boot(host, undefined, { permissions: settingRules("save", "allow") })
+        const id = yield* test.create("Новый отчёт", true)
+        const file = "/user/Итог.lgp"
+        yield* test.wizard(id, script(draft, ...nodes("a", 2), saveAs("result", file, "fail"), { text: "Готово" }))
+        yield* test.wizard(id, script(...nodes("b"), saveAs("second", file), { text: "Готово" }))
+        yield* test.wizard(id, script(draft, { tool: "loginom_dock_prepare", input: { intent: "open_package", package_path: file, operation_id: "again" } }, ...nodes("c"), { text: "Готово" }))
+        expect(written).toEqual([`result fail ${file}`, `second replace ${file}`])
+        expect(host.requests("call").filter(({ name }) => name === "dock_action_run").map(({ keptResults }) => keptResults)).toEqual([undefined, [file]])
+        const told = (yield* test.calls(id)).filter(({ state }) => JSON.stringify(state).includes("автосохранение его не переписывает"))
+        expect(told.map(({ state }) => (state.input as { operation_id: string }).operation_id)).toEqual(["b1"])
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

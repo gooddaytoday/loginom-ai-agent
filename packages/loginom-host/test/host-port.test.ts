@@ -1202,7 +1202,7 @@ async function lostReplies(run: (input: {
       if (operation !== 'call') return;
       if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
       const operationId = input.arguments.operation_id;
-      appendFileSync(${JSON.stringify(log)}, operationId + (input.keptResult ? ' keeps ' + input.keptResult : '') + '\\n');
+      appendFileSync(${JSON.stringify(log)}, operationId + (input.keptResults ? ' keeps ' + input.keptResults : '') + '\\n');
       if (operationId === 'runs') { send({result:{operation_id:operationId,state:'running'},recoveryPending:false,activeWork:true}); return process.disconnect(); }
       if (operationId.startsWith('lost')) return process.exit(1);
       const stuck = operationId.startsWith('stuck') && input.name !== 'dock_operation_inspect';
@@ -1267,7 +1267,7 @@ test("after a lost reply the model is told to look, and its next step in the sam
       _meta: { loginomFields: { operationId: "next-node", step: { outcome: "completed" } } },
     })
     await expect(call("dock_action_run", { operation_id: "save", action_key: "package.save_checkpoint",
-      parameters: { path: "/user/report.lgp" } }, { keptResult: "/user/report.lgp" })).resolves.toHaveProperty("_meta")
+      parameters: { path: "/user/report.lgp" } }, { keptResults: ["/user/report.lgp"] })).resolves.toHaveProperty("_meta")
     // The runtime learns from the save itself that the file holds a result of an earlier turn.
     expect(await calls()).toEqual(["lost-node", "next-node", "save keeps /user/report.lgp"])
   }), 15000)

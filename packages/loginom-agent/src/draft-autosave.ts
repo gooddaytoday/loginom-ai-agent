@@ -40,7 +40,7 @@ type Draft = {
   /** The model knows that it does. */
   warned?: boolean
 }
-type Send = (name: string, args: Record<string, unknown>, keptResult?: string) => Promise<typeof DockReply.Type>
+type Send = (name: string, args: Record<string, unknown>) => Promise<typeof DockReply.Type>
 
 const receipt = (reply: typeof DockReply.Type): Record<string, unknown> => {
   try {
@@ -99,8 +99,8 @@ export function draftAutosave(options: {
   title: (sessionID: string) => Promise<string | undefined>
   /** The person's last message. The product's own reminders are none. */
   turn: (sessionID: string) => Promise<string>
-  /** Whether the agent itself saved this file since that message, or only before it. */
-  agentSave: (sessionID: string, path: string) => Promise<"now" | "earlier" | undefined>
+  /** The files the agent itself saved: since that message, or only before it. */
+  agentSaves: (sessionID: string) => Promise<ReadonlyMap<string, "now" | "earlier">>
 }) {
   const drafts = new Map<string, Draft>()
 
@@ -113,7 +113,7 @@ export function draftAutosave(options: {
       const path = next ?? draft.path ?? draftPath(draft.folder, title, index)
       const operation_id = `autosave:${randomUUID()}`
       const parameters = { path, conflict_policy: draft.path && !next ? "replace" : "fail" }
-      let result = await ask("dock_action_run", { action_key: "package.save_checkpoint", operation_id, parameters }, kept)
+      let result = await ask("dock_action_run", { action_key: "package.save_checkpoint", operation_id, parameters })
       if (record(result.output).conflict === true && !draft.path) continue
       if (!next && record(result.error).code === "RESULT_KEPT") {
         next = text(record(record(record(result.next_step).arguments).parameters).path)
@@ -154,7 +154,7 @@ export function draftAutosave(options: {
   const enter = async (draft: Draft, sessionID: string) => {
     const turn = await options.turn(sessionID).catch(() => draft.turn)
     if (draft.turn !== undefined && draft.turn === turn) return
-    const saved = draft.path === undefined ? undefined : await options.agentSave(sessionID, draft.path).catch(() => "earlier")
+    const saved = draft.path === undefined ? undefined : await options.agentSaves(sessionID).then((saves) => saves.get(draft.path!), () => "earlier")
     Object.assign(draft, { turn, held: saved === "earlier", warned: false })
   }
 
@@ -176,7 +176,7 @@ export function draftAutosave(options: {
       const copy = path !== undefined && record(result.agent_copy).path === path
       const same = path !== undefined && draft?.path === path ? draft : undefined
       const own = path === undefined ? persisted !== true
-        : copy || same?.off === false || (await options.agentSave(call.sessionID, path).catch(() => undefined)) === "now"
+        : copy || same?.off === false || (await options.agentSaves(call.sessionID).catch(() => undefined))?.get(path) === "now"
       drafts.set(call.sessionID, {
         document: workspace.document_id, folder: folder ?? "", path, nodes: new Set(),
         kind: copy ? "copy" : path === undefined ? "draft" : same?.kind ?? "package",
@@ -210,15 +210,8 @@ export function draftAutosave(options: {
     return saveWhenDue(draft, call, send)
   }
 
-  /** The open file, while it holds a result that a save of this turn must leave as it is. */
-  const kept = async (sessionID: string) => {
-    const draft = drafts.get(sessionID)
-    if (draft) await enter(draft, sessionID)
-    return draft?.held ? draft.path : undefined
-  }
-
   /** Follows a call and, when the build has grown enough, saves its draft. Returns what the model is told. Without a reply the call was lost. */
-  const keep = async (...[name, args, reply, call, send]: Parameters<typeof follow>) => {
+  return async (...[name, args, reply, call, send]: Parameters<typeof follow>) => {
     const open = drafts.get(call.sessionID)
     if (open) await enter(open, call.sessionID)
     const said = await follow(name, args, reply, call, send)
@@ -229,20 +222,23 @@ export function draftAutosave(options: {
     draft.warned = true
     return (await options.allowed(call)) ? heldNote(draft) : undefined
   }
-  return { keep, kept }
 }
 
 type History = readonly (SessionMessage.MediaInfo | SessionMessage.Info)[]
 
 /**
- * When the agent itself saved this file, by the messages since the person's last one and those before it. The product's own
- * saves are no calls of the conversation. Before that message a save that failed counts too: it may have been carried out.
+ * The files the agent itself saved, by the messages since the person's last one and those before it. The product's own saves
+ * are no calls of the conversation. Before that message a save that failed counts too: it may have been carried out.
  */
-export async function agentSave(turn: History, earlier: AsyncIterable<History>, path: string) {
-  const asked = (messages: History, done: boolean) => messages.some((message) =>
-    message.type === "assistant" && message.content.some((part) =>
-      part.type === "tool" && part.name === "loginom_dock_action_run" && part.state.status !== "streaming" &&
-      (!done || part.state.status === "completed") && record(part.state.input.parameters).path === path))
-  if (asked(turn, true)) return "now" as const
-  for await (const messages of earlier) if (asked(messages, false)) return "earlier" as const
+export async function agentSaves(turn: History, earlier: AsyncIterable<History>) {
+  const paths = (messages: History, done: boolean) => messages.flatMap((message) =>
+    message.type !== "assistant" ? [] : message.content.flatMap((part) => {
+      if (part.type !== "tool" || part.name !== "loginom_dock_action_run" || part.state.status === "streaming") return []
+      const path = text(record(part.state.input.parameters).path)
+      return path === undefined || done && part.state.status !== "completed" ? [] : [path]
+    }))
+  const saves = new Map<string, "now" | "earlier">()
+  for await (const messages of earlier) for (const path of paths(messages, false)) saves.set(path, "earlier")
+  for (const path of paths(turn, true)) saves.set(path, "now")
+  return saves
 }

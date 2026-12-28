@@ -1478,7 +1478,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 const created = access === 'created' || access === 'created_version';
                 // The agent layer knows that the file of the open copy holds a result the person has read about. The work
                 // after it goes on in the next copy, which a checkpoint under that name writes: the scenario stays open and calculated.
-                if (access === 'draft' && packageCopy.keptResult?.() === active) {
+                if (access === 'draft' && packageCopy.keptResults?.()?.includes(active)) {
                   const changed = (await copyStorage.workspace(active))?.modified !== false;
                   const next = changed && await copies.nextCopy(destination);
                   nextCopy = destination === next && args.parameters?.conflict_policy === 'fail';

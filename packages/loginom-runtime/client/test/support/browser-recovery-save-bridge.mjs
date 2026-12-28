@@ -1285,7 +1285,7 @@ test(kept?'the result of an earlier turn stays: the first save after it goes to 
   const files=new Map([[shared,'shared original']]);
   f.copy={files,opened:[],active:null,opening:null};
   let modified=true;
-  let result;
+  const results=[];
   const directory=await mkdtemp(join(tmpdir(),'package-copy-rename-bridge-'));
   t.after(async()=>{delete f.copy;await rm(directory,{recursive:true,force:true});});
   const resources=await createBundledSkillFixture(t);
@@ -1313,7 +1313,7 @@ test(kept?'the result of an earlier turn stays: the first save after it goes to 
     actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
     endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
     storageDirectories:{inputs:'/test-2/inputs',packages:'/test-2/packages',exports:'/test-2/exports'}},session,{
-    browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root:'/test-2/packages',storage,keptResult:()=>result},
+    browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root:'/test-2/packages',storage,keptResults:()=>results},
     presentCopyReview:()=>{},
     presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})}),
   });
@@ -1334,7 +1334,7 @@ test(kept?'the result of an earlier turn stays: the first save after it goes to 
       // The first turn saves its result, the person accepts it, and the second turn has changed the open scenario.
       assert.equal((await save('package.save_checkpoint',ownPath,'replace')).status,'SUCCEEDED');
       const accepted=files.get(ownPath);
-      result=ownPath;
+      results.push(ownPath);
       f.copy.content='second turn';
       f.boundWorkflow={...reopenedWorkflow,navigation_path:['Server','Packages','Shared','Module','Workflow']
         .map((label,index)=>({tid:'MF;TF-2;b.s_'+index,label}))};
@@ -1359,7 +1359,7 @@ test(kept?'the result of an earlier turn stays: the first save after it goes to 
       assert.deepEqual([ownPath,next,renamed].map(file=>files.get(file)),[accepted,'second turn, more','second turn, more']);
       assert.equal(files.get(shared),'shared original');
       // With nothing changed there is nothing to save. A save that went through would make the file work of this turn.
-      result=next;
+      results.push(next);
       f.copy.content='nothing may write this';
       const idle=await save('package.save_checkpoint',next,'replace');
       assert.deepEqual([idle.error?.code,idle.next_step],['RESULT_KEPT',undefined],JSON.stringify(idle));
