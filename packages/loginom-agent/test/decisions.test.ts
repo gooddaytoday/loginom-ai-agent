@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { changedTotals, decisionLines, readDecisions, validateDecisions, type DecisionsReport } from "../src/decisions-contract"
+import { changedTotals, decisionLines, readDecisions, sameValue, validateDecisions, type DecisionsReport } from "../src/decisions-contract"
 
 const report = (change: Partial<DecisionsReport> = {}): DecisionsReport => ({
   version: 1,
@@ -115,6 +115,58 @@ describe("what changed since the earlier report", () => {
         ],
       ),
     ).toEqual([{ name: "Потери, руб.", before: "4 351 855,15", after: "4 683 099,30" }])
+  })
+
+  test("the same number written another way asks for no conclusion", () => {
+    const earlier = [{ name: "Долг", value: "8 275 000 ₽" }]
+    const now = (value: string) => report({ totals: [{ name: "Долг", value }] })
+    expect(changedTotals(earlier, now("8275000,00 ₽").totals)).toEqual([])
+    expect(validateDecisions(now("8275000,00 ₽"), [], earlier)).toBeUndefined()
+    expect(validateDecisions(now("8275000,01 ₽"), [], earlier)).toContain("conclusion is missing")
+  })
+
+  test.each([
+    ["8 275 000", "8275000,00"],
+    ["8\u00a0275\u202f000", "8 275 000"],
+    ["12,4 %", "12.40%"],
+    ["-15,5", "\u221215.5"],
+    ["0,125", "0.1250"],
+    ["0,000", "0"],
+    // A group of digits before it, or four in a row, leave only one way to read the comma.
+    ["1 234,500 кг", "1234,5 кг"],
+    ["8 275,0 тыс. руб.", "8 275 тыс.\u00a0руб."],
+    ["123456789012345678901,10", "123 456 789 012 345 678 901,1"],
+    // Not a number, but the same text: spaces aside, as before.
+    ["от 5 до 7", "от 5 до\u00a07"],
+    ["12 / 15", "12/15"],
+    ["1,234", "1,234"],
+  ])("%s and %s are the same", (one, other) => {
+    expect([sameValue(one, other), sameValue(other, one)]).toEqual([true, true])
+  })
+
+  test.each([
+    ["12,4 %", "12,39 %"],
+    ["123456789012345678901", "123456789012345678902"],
+    ["15", "-15"],
+    ["100 ₽", "100 %"],
+    ["100 ₽", "100"],
+    ["100 тыс. руб.", "100 руб."],
+    // A thousand or a fraction: a number called changed for nothing is better than a change nobody is told of.
+    ["1,234", "1234"],
+    ["1,230", "1,23"],
+    ["100.000 ₽", "100 ₽"],
+    ["1.234.567", "1234567"],
+    ["1,234.50", "1234,5"],
+    ["12/15", "12"],
+    ["12/15", "12,0/15"],
+    ["01.10.2026", "1.1.2026"],
+    ["12.10.2026", "12.1.2026"],
+    ["от 5 до 7", "от 5,0 до 7"],
+    ["3 ч 20 мин", "3,0 ч 20 мин"],
+    ["007", "7"],
+    ["12 34,0", "12 34"],
+  ])("%s and %s are not", (one, other) => {
+    expect([sameValue(one, other), sameValue(other, one)]).toEqual([false, false])
   })
 })
 

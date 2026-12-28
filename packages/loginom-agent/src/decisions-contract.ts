@@ -53,8 +53,25 @@ const decode = Schema.decodeUnknownOption(DecisionsRecord)
 /** The record of an accepted report, or nothing. */
 export const readDecisions = (input: unknown) => Option.getOrUndefined(decode(input))
 
-/** Whether two values are the same number: the spaces between its digits are no difference. */
-export const sameValue = (one: string, other: string) => one.replace(/\s/g, "") === other.replace(/\s/g, "")
+// One number and its unit, which has no digits: not «12/15», a date or «3 ч 20 мин». A lone separator before three digits,
+// as in «1,234», parts a thousand or a fraction, so such a value is not read.
+const oneNumber = /^([-−]?)(?![1-9]\d{0,2}[.,]\d{3}(?!\d))(0|[1-9]\d*|[1-9]\d{0,2}(?:\s\d{3})+)(?:[.,](\d+))?(\D*)$/
+const compact = (value: string) => value.replace(/\s/g, "")
+
+/** The number as digits, so that a long one loses nothing, or undefined when the value has another way to be read. */
+function readNumber(value: string) {
+  const [, sign, whole, fraction = "", unit] = oneNumber.exec(value.trim()) ?? []
+  return whole === undefined ? undefined : [sign && "-", compact(whole), fraction.replace(/0+$/, ""), compact(unit!)].join("|")
+}
+
+/**
+ * Whether two values are the same: one number with one unit, however it is written, or else the same text, spaces aside.
+ * In doubt they differ: a change that nobody is told of is worse than one told for nothing.
+ */
+export function sameValue(one: string, other: string) {
+  const number = readNumber(one)
+  return compact(one) === compact(other) || (number !== undefined && number === readNumber(other))
+}
 
 /** The totals whose value is another one now. */
 export function changedTotals(before: Totals, after: Totals) {
