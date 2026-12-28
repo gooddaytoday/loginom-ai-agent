@@ -1254,7 +1254,7 @@ const copyGaps = {
     original_changed: "Не могу показать «было → стало»: исходный пакет изменился после создания копии. Откройте копию в Loginom и проверьте правки.",
     original_missing: "Не могу показать «было → стало»: исходного пакета больше нет на прежнем месте. Откройте копию в Loginom и проверьте правки.",
     copy_missing: "Не могу показать «было → стало»: файла копии больше нет на прежнем месте. Посмотрите в Loginom, не переместили ли его.",
-    copy_unsaved: "Не могу показать «было → стало»: в копии остались несохранённые изменения. Попросите агента сохранить её ещё раз.",
+    copy_unsaved: "Не могу показать «было → стало»: Loginom считает копию несохранённой. Попросите агента сохранить её ещё раз.",
     copy_not_open: "Не могу показать «было → стало»: после сохранения копия не была открыта у агента. Откройте её в Loginom и проверьте правки.",
     too_large: "Не могу показать «было → стало»: файл больше 2 МБ. Откройте копию в Loginom и проверьте правки.",
     busy: "Не могу показать «было → стало»: копия была занята другим действием. Откройте её в Loginom и проверьте правки.",
@@ -1270,7 +1270,7 @@ const copyGaps = {
     original_changed: "Can't show before → after: the original package changed after the copy was made. Open the copy in Loginom and check the edits.",
     original_missing: "Can't show before → after: the original package is no longer where it was. Open the copy in Loginom and check the edits.",
     copy_missing: "Can't show before → after: the copy's file is no longer where it was. Look in Loginom whether it was moved.",
-    copy_unsaved: "Can't show before → after: the copy still has unsaved changes. Ask the agent to save it again.",
+    copy_unsaved: "Can't show before → after: Loginom calls the copy unsaved. Ask the agent to save it again.",
     copy_not_open: "Can't show before → after: the agent did not have the copy open after saving it. Open it in Loginom and check the edits.",
     too_large: "Can't show before → after: the file is larger than 2 MB. Open the copy in Loginom and check the edits.",
     busy: "Can't show before → after: the copy was busy with another action. Open it in Loginom and check the edits.",
@@ -1296,7 +1296,7 @@ const again = "Сравнить ещё раз"
 
 const comparing = "Сравниваю копию с исходным пакетом. Это может занять несколько минут."
 
-const unsavedLeft = "В копии могли остаться несохранённые изменения, здесь их нет. Попросите агента сохранить её ещё раз."
+const unsavedLeft = "Loginom считал копию несохранённой. Если в ней остались новые правки, здесь их нет. Попросите агента сохранить её ещё раз."
 
 const gapLine = /«было → стало»|before → after|^Сравнения нет|^There is no comparison|Подключения не сравниваются|Connections are not/
 
@@ -1659,7 +1659,7 @@ test("files that the runtime has not compared yet can only be looked at, until t
   const button = page.getByRole("button", { name: again })
   await button.click()
   await expect(page.getByRole("status").filter({ hasText: "Это сравнение только для просмотра" })).toHaveText(
-    "Это сравнение только для просмотра: сохранить, заменить исходный или отменить изменения отсюда нельзя. Попросите агента открыть копию и сравните ещё раз.",
+    "Это сравнение только для просмотра: сохранить, заменить исходный или отменить изменения отсюда нельзя. Попросите агента открыть копию и сохранить её: сравнение будет под его ответом. Если сохранять окажется нечего, сравните ещё раз.",
   )
   await expect(card).toHaveAttribute("aria-busy", "false")
   await expect(card.getByRole("button", { name: /^(Сохранить новой версией|Заменить исходный…|Отменить изменения)$/ })).toHaveCount(0)
@@ -1701,7 +1701,7 @@ test("a copy saved again after its comparison keeps its actions when it is compa
 })
 
 for (const [unsaved, words] of [
-  [true, "В копии есть несохранённые изменения: здесь их нет, и пока копия не сохранена, действия с ней недоступны. Попросите агента сохранить её и сравните ещё раз."],
+  [true, "Loginom считает копию несохранённой, поэтому действия с ней пока недоступны. Если в ней есть новые правки, здесь их нет. Попросите агента сохранить её: сравнение будет под его ответом."],
   [undefined, unsavedLeft],
   [false, undefined],
 ] as const)
@@ -1713,7 +1713,7 @@ for (const [unsaved, words] of [
 
     await page.getByRole("button", { name: again }).click()
     await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toBeEnabled()
-    await expect(page.getByRole("status").filter({ hasText: /несохранённые изменения/ })).toHaveText(words ? [words] : [])
+    await expect(page.getByRole("status").filter({ hasText: /несохранённой/ })).toHaveText(words ? [words] : [])
     await expect(card.getByRole("button", { name: /^(Сохранить новой версией|Заменить исходный…|Отменить изменения)$/ })).toHaveCount(unsaved ? 0 : 3)
     await expect(page.getByRole("button", { name: again })).toHaveCount(unsaved === false ? 0 : 1)
     await page.screenshot({ path: testInfo.outputPath(`again-unsaved-${unsaved ?? "unknown"}.png`), animations: "disabled" })
