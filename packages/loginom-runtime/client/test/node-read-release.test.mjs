@@ -15,7 +15,9 @@ const request=()=>buildNodeReadRequest({operation_id:'read-ru',source_operation_
 const refused={operation_id:'read-ru:n19',action_key:'ui.act',status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,
  cleanup_complete:true,error:{code:'GRAPH_EXECUTION_CONTEXT_CHANGED'},trace:[{event:'ui_observation_started'}]};
 
-async function fixture(fault,phase='finish'){
+// A step that was refused before the act is released by the operation itself, with the same proof. An unclear receipt still needs a release by hand.
+const unclear={...refused,status:'AMBIGUOUS',effect_possible:true};
+async function fixture(fault,phase='finish',receipt=refused){
  const page=new Page();page.addNode('Report',104,104,[]);const calls=[],records=[];let operation,reads=0;
  const graph=()=>({complete:true,document_id:'doc',workflow_ref:workflow,nodes:[{ref:node,type:'transform.sorting',label:'Report',inputs:[],outputs:[0]}],
   links:fault==='graph-drift'&&reads++%2===1?[{source:'other',target:'sorting',output:0,input:0}]:[],foreign_links:[]});
@@ -35,9 +37,9 @@ async function fixture(fault,phase='finish'){
      calls.push('read');
      if(fault?.startsWith('second-')&&port===0){operation.portReadCleanupComplete=operation.cleanupConfirmed=true;return {output:{port,port_guid:'p0',
       fresh:true,execution_id:'fresh',freshness_basis:'completed_execution_port_source',schema,row_count:0,sample_rows:0,sample_complete:true,sample:[]}};}
-     if(['unstarted','second-unstarted'].includes(fault))throw Object.assign(Error('Read refused before dispatch'),{receipt:refused});
+     if(['unstarted','second-unstarted'].includes(fault))throw Object.assign(Error('Read refused before dispatch'),{receipt});
      operation.portReadCleanupComplete=operation.cleanupConfirmed=!['port-cleanup','second-port-cleanup'].includes(fault);operation.transportUncertain=fault==='transport';
-     throw Object.assign(Error('The owned port read was refused after cleanup'),{receipt:refused});
+     throw Object.assign(Error('The owned port read was refused after cleanup'),{receipt});
     }};
    const create=vm.runInNewContext('('+createNodeReadDrivers.toString()+')',{
     createNodeProcedure:()=>channel,createNodeExecutionProcedure:()=>({async prepare(){},async waitCompleted(){return {
@@ -60,9 +62,10 @@ async function fixture(fault,phase='finish'){
  const planned=request();
  if(fault?.startsWith('second-')){planned.read.ports=[0,1];planned.parameters.schemas.push({port:1,schema});}
  f.startNodeApply(planned);const job=await f.waitNodeApply('read-ru',{timeoutMs:1000});
- assert.equal(job.outcome?.status,'AMBIGUOUS',JSON.stringify(job));
- assert.equal(job.outcome.output.pending_phase,phase);
- return {f,page,operation,calls,records};
+ const settled=phase==='read'&&receipt===refused&&[undefined,'unstarted','second-unstarted'].includes(fault);
+ assert.equal(job.outcome?.status,settled?'FAILED':'AMBIGUOUS',JSON.stringify(job));
+ assert.equal(job.outcome.output.pending_phase,settled?null:phase);
+ return {f,page,operation,calls,records,outcome:job.outcome};
 }
 
 test('a refused read finish exposes release, retains its source and admits an actual save without replay',async()=>{
@@ -94,25 +97,32 @@ for(const fault of ['transport','unsettled','cleanup','foreign-node','graph-drif
  const save=await f.run('package.save_checkpoint',{path:'/user/data/packages/unsafe.lgp',conflict_policy:'fail'},{operationId:'unsafe-save'});
  assert.equal(save.status,'AMBIGUOUS');assert.equal(save.operation_id,'read-ru');assert.equal(page.storage.size,0);
 });
-test('a settled refused read releases after its own cleanup and the same quiet graph without replay',async()=>{
- const {f,operation,calls}=await fixture(undefined,'read');
- assert.equal(operation.cleanupConfirmed,false,'Executor overwrites phase cleanup before release');
- const settledRelease=await f.recover('read-ru',{strategy:'abandon_operation',recoveryOperationId:'release-read'});
- assert.equal(settledRelease.status,'SUCCEEDED',JSON.stringify(settledRelease));
- assert.equal(settledRelease.output.original_outcome.output.cleanup_complete,true);
- assert.equal(settledRelease.output.original_outcome.output.execution.status,'completed');
+for(const receipt of [refused,unclear])test('a settled refused read releases after its own cleanup and the same quiet graph without replay: '+receipt.status,async()=>{
+ const {f,operation,calls,outcome}=await fixture(undefined,'read',receipt);let result=outcome;
+ if(receipt===unclear){
+  assert.equal(operation.cleanupConfirmed,false,'Executor overwrites phase cleanup before release');
+  const settledRelease=await f.recover('read-ru',{strategy:'abandon_operation',recoveryOperationId:'release-read'});
+  assert.equal(settledRelease.status,'SUCCEEDED',JSON.stringify(settledRelease));result=settledRelease.output.original_outcome;
+ }
+ assert.equal(operation.portReadCleanupComplete,true);
+ assert.ok(calls.includes('receipt:read-ru:n19'),'the receipt of the last step is read');assert.ok(calls.filter(c=>c==='observe').length>=2,'the quiet graph is looked at twice');
+ assert.equal(result.output.cleanup_complete,true);
+ assert.equal(result.output.execution.status,'completed');assert.equal(result.output.next_step.tool,'dock_node_read');
  assert.equal(operation.nodeApply.pending,null);assert.equal(f.hasUnsettledWork(),false);
  assert.deepEqual(calls.filter(c=>['read','finish'].includes(c)),['finish','read']);
+ if(receipt===refused)return;
  const before=calls.filter(c=>c==='finish').length;
  await f.recover('read-ru',{strategy:'abandon_operation',recoveryOperationId:'release-read'});
  const repeatedExecuteCount=calls.filter(c=>c==='finish').length-before;
  assert.equal(repeatedExecuteCount,0);
 });
-for(const fault of ['unstarted','second-unstarted'])test('reread release accepts a stopped attempt before dispatch: '+fault,async()=>{
- const {f,operation,calls}=await fixture(fault,'read');
- const result=await f.recover('read-ru',{strategy:'abandon_operation',recoveryOperationId:'release-unstarted'});
- assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
- assert.equal(result.output.original_outcome.output.execution.status,'completed');
+for(const fault of ['unstarted','second-unstarted'])for(const receipt of [refused,unclear])test('reread release accepts a stopped attempt before dispatch: '+fault+', '+receipt.status,async()=>{
+ const {f,operation,calls,outcome}=await fixture(fault,'read',receipt);let result=outcome;
+ if(receipt===unclear){
+  const released=await f.recover('read-ru',{strategy:'abandon_operation',recoveryOperationId:'release-unstarted'});
+  assert.equal(released.status,'SUCCEEDED',JSON.stringify(released));result=released.output.original_outcome;
+ }
+ assert.equal(result.output.execution.status,'completed');
  assert.equal(operation.nodeApply.pending,null);assert.equal(f.hasUnsettledWork(),false);
  assert.equal(calls.filter(c=>c==='finish').length,1);
  assert.equal(calls.filter(c=>c==='read').length,fault==='unstarted'?1:2);
@@ -126,11 +136,11 @@ for(const fault of ['transport','unsettled','cleanup','port-cleanup','second-por
  if(fault.startsWith('second-'))assert.equal(calls.filter(c=>c==='read').length,2);
 });
 test('browser recovery read release also requires the last actual port cleanup',async()=>{
- const settled=await fixture(undefined,'read');
+ const settled=await fixture(undefined,'read',unclear);
  const proof=await settled.operation.nodeApplyDrivers.recoveryReleasePending(settled.operation.nodeApply);
  assert.equal(proof.cleanup_complete,true);assert.equal(settled.calls.filter(c=>c==='finish').length,1);
  for(const fault of ['unstarted','second-unstarted']){
-  const unstarted=await fixture(fault,'read');
+  const unstarted=await fixture(fault,'read',unclear);
   const proof=await unstarted.operation.nodeApplyDrivers.recoveryReleasePending(unstarted.operation.nodeApply);
   assert.equal(proof.cleanup_complete,true);
   assert.equal(unstarted.calls.filter(c=>c==='finish').length,1);

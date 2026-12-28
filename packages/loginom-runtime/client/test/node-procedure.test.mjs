@@ -572,15 +572,19 @@ test('a step covered a second time ends with that refusal',async()=>{
 });
 // Run 05c: Loginom redrew the control while it was about to be pressed. Nothing was done with the old one, so the new one is pressed once.
 const redrawn={error:{code:'UI_REFERENCE_STALE',message:'Observed control is detached, hidden, disabled, or replaced'}};
-for(const [name,options,mutations,reasons] of [['it is back at once',{freeAt:0,receipts:[redrawn]},2,['control_redrawn']],['it is back under a cover',{receipts:[redrawn]},2,['control_redrawn']],
- ['a changed epoch comes first',{freeAt:0,receipts:[{error:{code:'UI_EPOCH_CHANGED'}},redrawn]},3,[undefined,'control_redrawn']]])
+const nativeNode=(native={status:'non_script',identity:['ui-node','ui-cell'],node_id:'node-guid'},rest={})=>({...rest,signature:{tag:'g',native_graph:native}});
+for(const [name,options,mutations,reasons] of [['it is back at once',{freeAt:0,element:()=>nativeNode(),receipts:[redrawn]},2,['control_redrawn']],['it is back under a cover',{element:()=>nativeNode(),receipts:[redrawn]},2,['control_redrawn']],
+ ['a changed epoch comes first',{freeAt:0,element:()=>nativeNode(),receipts:[{error:{code:'UI_EPOCH_CHANGED'}},redrawn]},3,[undefined,'control_redrawn']]])
 test('a control that was redrawn before the gesture is pressed again: '+name,async()=>{
  const f=coveredFixture(options);await f.perform();assert.equal(f.mutations,mutations);assert.deepEqual(f.reasons(),reasons);
 });
-for(const [name,options] of [['it is redrawn a second time',{freeAt:0,receipts:[redrawn,redrawn,redrawn]}],['another control is there',{freeAt:0,receipts:[redrawn],element:n=>n?{label:'Другая'}:{}}],
- ['it acted',{freeAt:0,receipts:[{...redrawn,effect_possible:true}]}],['the gesture was applied',{freeAt:0,receipts:[{...redrawn,trace:[{event:'ui_gesture_applied'}]}]}]])
+for(const [name,options] of [['it is redrawn a second time',{freeAt:0,element:()=>nativeNode(),receipts:[redrawn,redrawn,redrawn]}],['another control is there',{freeAt:0,receipts:[redrawn],element:n=>nativeNode(undefined,n?{label:'Другая'}:{})}],
+ ['another node stands there under the same name',{freeAt:0,receipts:[redrawn],element:n=>nativeNode({status:'non_script',identity:[n?'ui-other':'ui-node','ui-cell'],node_id:n?'other-guid':'node-guid'})}],
+ ['the native node behind it is not known',{freeAt:0,receipts:[redrawn]}],['its native node is not confirmed',{freeAt:0,receipts:[redrawn],element:()=>nativeNode({status:'unconfirmed'})}],
+ ['it acted',{freeAt:0,element:()=>nativeNode(),receipts:[{...redrawn,effect_possible:true}]}],['the gesture was applied',{freeAt:0,element:()=>nativeNode(),receipts:[{...redrawn,trace:[{event:'ui_gesture_applied'}]}]}]])
 test('a redrawn control keeps its refusal when '+name,async()=>{
  const f=coveredFixture(options);await assert.rejects(f.perform(),/detached/);assert.equal(f.mutations,name==='it is redrawn a second time'?2:1);
+ if(name.includes('not known')||name.includes('not confirmed'))assert.deepEqual(f.reasons(),[]);
 });
 test('a refused step whose goal is already on the page ends without another gesture',async()=>{
  const f=coveredFixture({receipts:[redrawn],reached:s=>s.ui.elements.length===1}),r=await f.perform();

@@ -377,18 +377,19 @@ for(const fault of ['same-body','foreign-guid','foreign-document','foreign-workf
 
 // Run 05c: the click before had already selected the node, and Loginom drew its controls while the second click was about to act.
 test('a selection refused because the node is already selected opens the settings at once',async()=>{
- for(const selected of [true,false]){
+ for(const [selected,foreign] of [[true,false],[false,false],[true,true]]){
   const f=graphEdgeFixture({x:700}),perform=f.channel.perform;let refused=0;
   f.channel.perform=async options=>{
    if(refused++)return perform(options);
    if(selected)await perform(options);
    const output=await f.channel.observe({condition:'page after the refusal',ready:()=>true});
+   if(foreign)output.prepared_node_context.node_id='foreign';
    const receipt={status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,phase:'preconditions',trace:[],output,error:{code:'UI_REFERENCE_STALE',message:'Observed control is detached, hidden, disabled, or replaced'}};
    if(options.reached?.(output))return receipt;
    throw Object.assign(Error('refused'),{receipt});
   };
-  if(selected)assert.equal((await openPreparedWizard(f.channel)).verified,true);else await assert.rejects(openPreparedWizard(f.channel),/refused/);
-  assert.equal(f.calls.includes('begin_wizard ;Setting'),selected);
+  if(selected&&!foreign)assert.equal((await openPreparedWizard(f.channel)).verified,true);else await assert.rejects(openPreparedWizard(f.channel),/refused/);
+  assert.equal(f.calls.includes('begin_wizard ;Setting'),selected&&!foreign);
  }
 });
 // LAB-1619: #1095 cold :33-:35. A cancelled wizard leaves Loginom redrawing the

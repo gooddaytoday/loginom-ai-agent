@@ -78,7 +78,7 @@ export async function selectPreparedGraphNode(channel, initialObservation, condi
   initialObservation=await showCutNode(channel,initialObservation,()=>channel.observe({condition:condition+' after revealing the node',
     ready:s=>same(s)&&s.ui.elements.some(e=>(e.tid===node.tid&&e.graph_node?.part==='body'||e.tid===node.tid+';Label;Label'&&e.graph_node?.part==='label')
       &&e.interaction?.state==='point_observed')}));
-  let receipt=await channel.perform({condition,initialObservation,ready:same,identity:()=>node,...refresh,...(reached?{reached}:{}),resolve:s=>{
+  let receipt=await channel.perform({condition,initialObservation,ready:same,identity:()=>node,...refresh,...(reached?{reached:s=>same(s)&&reached(s)}:{}),resolve:s=>{
     const action=preparedGraphSelection(s);
     selection={observation:structuredClone(s),action};
     label=s.ui.elements.find(e=>e.ref===action.ref)?.graph_node?.part==='label';

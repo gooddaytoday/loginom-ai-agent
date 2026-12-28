@@ -1690,7 +1690,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             &&refreshReplacedBody({receipt:r,observation:observed,action})===true;
           const launchGeometryRefusal=stale&&action.verb==='execute_graph_node'&&r.error.message==='Observed control geometry changed';
           // Loginom redrew the control before the act: the same look finds it again, once and with the same proof as a covered one.
-          const redrawn=stale&&!bodyRefusal&&!bodyRefreshes&&!launchGeometryRefusal&&!launchGeometryRefreshed;
+          // A new element under the old name may be another node's, so only the known native object behind it proves that it is the same.
+          const native=controls(observed,action).every(e=>e?.signature?.native_graph?.identity?.length>0&&typeof e.signature.native_graph.node_id==='string');
+          const redrawn=stale&&native&&!bodyRefusal&&!bodyRefreshes&&!launchGeometryRefusal&&!launchGeometryRefreshed;
           const coveredRefusal=(redrawn||r?.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_OBSCURED')&&!coveredLooks&&own.length>0&&!own.includes(null)&&!away;
           if (launchGeometryRefreshed&&!coveredRefusal || r?.status !== 'NOT_APPLIED'
             || r.effect_possible !== false || r.cleanup_complete !== true
