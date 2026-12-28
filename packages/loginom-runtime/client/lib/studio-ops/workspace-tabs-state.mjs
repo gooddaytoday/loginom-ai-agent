@@ -5,8 +5,8 @@ export function workspaceTabsState(ui, task) {
   const tabPattern = /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(-[1-9][0-9]*)?$/;
   const tid = el => el?.getAttribute('data-tid') ?? null;
   const allTid = root => [...root.querySelectorAll('[data-tid]')];
-  const pathOf = pkg => pkg?.PackageFileName
-    ? '/' + pkg.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') : null;
+  const normalizePath = value => value ? '/' + value.replaceAll('\\', '/').replace(/^\/+/, '') : null;
+  const pathOf = pkg => normalizePath(pkg?.PackageFileName);
 
   const prep = globalThis.__loginomDockPreparationV1;
   const app = globalThis.bg?.app;
@@ -120,5 +120,5 @@ export function workspaceTabsState(ui, task) {
     }};
   };
   guard();
-  return {read, prep, source, map, conn};
+  return {read, guard, prep, source, map, conn, normalizePath};
 }

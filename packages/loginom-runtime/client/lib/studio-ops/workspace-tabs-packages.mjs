@@ -1,0 +1,63 @@
+export async function activateWorkspacePackage({ui, input, before, state, wait, dispatch, sameWorkspace, sameEntry, sameList, samePackages}) {
+  const {need} = ui;
+  const surface = before.grid;
+  const index = surface?.kind === 'packages' ? surface.values.findIndex(row => row.id === input.row_id) : -1;
+  need(index >= 0, 'WORKSPACE_PACKAGE_ROW_UNAVAILABLE');
+  const {package_index: packageIndex, name} = surface.values[index];
+  const record = surface.records[index];
+  const pkg = before.packages[packageIndex];
+  const selection = surface.grid.getSelectionModel();
+  const view = surface.grid.getView?.();
+  const row = view?.getNode?.(record);
+  const prefix = before.active.output.form_tid + ';colName_';
+  const cell = row && ui.one(ui.all('[data-tid]', row).filter(element =>
+    element.getAttribute('data-tid').startsWith(prefix)), 'Packages name cell');
+  const ownsRow = () => ui.visible(row) && surface.element.contains(row) && view.getRecord(row) === record
+    && cell && row.contains(cell) && ui.text(cell) === name && record.data.PackageNode === pkg;
+  const isSelected = () => {
+    const selected = selection.getSelection();
+    return selected.length === 1 && selected[0] === record;
+  };
+  need(ownsRow() && ui.hitPoint(cell), 'WORKSPACE_PACKAGE_ROW_UNVERIFIED');
+  const checkSelected = next => {
+    need(sameWorkspace(before, next) && ownsRow() && isSelected()
+      && next.grid?.grid === surface.grid && JSON.stringify(next.grid.values) === JSON.stringify(surface.values),
+    'WORKSPACE_PACKAGE_LIST_CHANGED');
+  };
+  const doubleClick = input.gesture === 'double_click';
+  const modifiers = {
+    ctrl_enter: {ctrlKey: true}, alt_enter: {altKey: true}, shift_enter: {shiftKey: true},
+  }[input.gesture];
+  dispatch(() => {
+    if (!isSelected()) selection.select(record);
+    if (!doubleClick) {
+      const column = ui.one((surface.grid.getColumns?.() ?? []).filter(candidate => candidate.dataIndex === 'Name'));
+      if (column) surface.grid.getNavigationModel?.()?.setPosition?.(record, column);
+      if (!row.contains(document.activeElement)) cell.focus({preventScroll: true});
+    }
+    const next = state.read();
+    checkSelected(next);
+    need(!next.output.blocked && (doubleClick || row.contains(document.activeElement)), 'WORKSPACE_PACKAGE_LIST_CHANGED');
+    if (doubleClick) cell.dispatchEvent(new MouseEvent('dblclick', {detail: 2, bubbles: true, cancelable: true}));
+    else document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true, ...modifiers,
+    }));
+  });
+  const settlesAt = Date.now() + 75;
+  const after = await wait(next => {
+    const survivors = next.entries.filter(entry => before.entries.some(old => old.card === entry.card));
+    const added = next.entries.filter(entry => !survivors.includes(entry));
+    const records = surface.readRows();
+    need(samePackages(before, next) && sameList(before.entries, survivors, sameEntry)
+      && added.length <= (modifiers ? 0 : 1) && added.every(entry => entry.pkg === pkg)
+      && (!added.length || next.active === added[0]) && !next.overlays.dialogs.length && !next.overlays.menus.length
+      && (sameEntry(next.active, before.active) || !modifiers && next.active?.pkg === pkg)
+      && surface.element.isConnected && records.complete && sameList(surface.records, records.items, (a, b) => a === b)
+      && isSelected() && record.data.PackageNode === pkg, 'WORKSPACE_PACKAGE_LIST_CHANGED');
+    if (next.output.blocked) return false;
+    return modifiers ? Date.now() >= settlesAt : next.active?.pkg === pkg && !!next.active.output.form_tid;
+  }, 'WORKSPACE_PACKAGE_LIST_ACTIVATION_UNCONFIRMED');
+  return {after, packageListResult: {
+    row_id: input.row_id, list_tab_tid: before.active.output.tab_tid, package_index: packageIndex, activated: !modifiers,
+  }};
+}

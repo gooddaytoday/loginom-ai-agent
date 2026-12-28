@@ -1,4 +1,4 @@
-export async function workspaceTabsInStudio(ui, task, createState, parseShareUrl, sharePatterns, closeTab, navigate) {
+export async function* workspaceTabsInStudio(ui, task, createState, parseShareUrl, sharePatterns, closeTab, navigate, homeAction, readGrid, activatePackage) {
   const {need} = ui;
   const input = task.parameters;
   let effectPossible = false;
@@ -10,8 +10,11 @@ export async function workspaceTabsInStudio(ui, task, createState, parseShareUrl
   const samePackages = (a, b) => sameList(a.packages, b.packages, (x, y) => x === y)
     && JSON.stringify(a.output.packages) === JSON.stringify(b.output.packages);
   const sameTabs = (a, b) => a.root === b.root && sameList(a.entries, b.entries, sameEntry);
-  const sameSnapshot = (a, b) => sameTabs(a, b) && samePackages(a, b) && sameEntry(a.active, b.active)
+  const sameWorkspace = (a, b) => sameTabs(a, b) && samePackages(a, b) && sameEntry(a.active, b.active)
     && a.hash === b.hash && a.output.document_title === b.output.document_title;
+  const sameGrid = (a, b) => a?.grid === b?.grid && sameList(a?.records ?? [], b?.records ?? [], (x, y) => x === y)
+    && JSON.stringify(a?.values) === JSON.stringify(b?.values) && JSON.stringify(a?.output) === JSON.stringify(b?.output);
+  const sameSnapshot = (a, b) => sameWorkspace(a, b) && sameGrid(a.grid, b.grid);
   const clear = state => {
     need(!state.output.blocked, 'WORKSPACE_UI_BLOCKED');
     need(!ui.all('.mxCellEditor').length, 'WORKSPACE_LABEL_EDIT_ACTIVE');
@@ -33,8 +36,16 @@ export async function workspaceTabsInStudio(ui, task, createState, parseShareUrl
     return true;
   };
   try {
-    const state = createState(ui, task);
-    const {read, prep, source} = state;
+    const base = createState(ui, task);
+    const read = () => {
+      const current = base.read();
+      current.grid = readGrid(ui, task, current, base.normalizePath);
+      if (current.grid?.kind === 'recent') current.output.recent = current.grid.output;
+      if (current.grid?.kind === 'packages') current.output.package_list = current.grid.output;
+      return current;
+    };
+    const state = {...base, read};
+    const {prep, source} = state;
     const before = read();
     const beforeRoute = await routeMatches(before);
     need(sameSnapshot(before, read()), 'WORKSPACE_TAB_CHANGED');
@@ -42,6 +53,7 @@ export async function workspaceTabsInStudio(ui, task, createState, parseShareUrl
     const observed = prep[key];
     let after = before;
     let closeResult;
+    let packageListResult;
     if (task.verifyOnly) {
       need(observed?.id === task.operationId && observed.source === source && sameSnapshot(observed.state, before)
         && observed.state.output.blocked === before.output.blocked && observed.receipt.output.route_consistent === beforeRoute,
@@ -73,7 +85,21 @@ export async function workspaceTabsInStudio(ui, task, createState, parseShareUrl
       need(observed?.source === source && !observed.state.output.blocked && observed.id === input.observation_id
         && sameSnapshot(observed.state, before), 'WORKSPACE_TAB_OBSERVATION_STALE');
       const target = before.entries.find(entry => entry.output.tab_tid === input.tab_tid);
-      if (['home', 'about', 'scroll', 'history', 'breadcrumb', 'return_parent', 'tab_key'].includes(input.command)) {
+      if (['home_dialog_cancel', 'home_create_draft', 'home_open_file', 'recent_open', 'recent_remove',
+        'package_list_open_cancel'].includes(input.command)) {
+        // E020: a failed Ctrl gesture can affect the next Home transition.
+        need(!['plain', 'context'].includes(input.modifier) || !prep.workspaceTabsFailedCtrl, 'WORKSPACE_HOME_MODIFIER_UNSETTLED');
+        try {
+          after = yield* homeAction({ui, input, before, state, wait, dispatch, sameSnapshot, sameWorkspace, sameEntry, sameList});
+        } catch (error) {
+          if (effectPossible && input.modifier === 'ctrl') prep.workspaceTabsFailedCtrl = true;
+          throw error;
+        }
+      } else if (input.command === 'package_list_activate') {
+        ({after, packageListResult} = await activatePackage({
+          ui, input, before, state, wait, dispatch, sameWorkspace, sameEntry, sameList, samePackages,
+        }));
+      } else if (['home', 'about', 'scroll', 'history', 'breadcrumb', 'return_parent', 'tab_key', 'packages'].includes(input.command)) {
         after = await navigate({ui, input, before, state, wait, dispatch, sameSnapshot, sameEntry, sameList, samePackages});
       } else {
         need(target && target.output.form_tid && !target.tab.disabled, 'WORKSPACE_TAB_TARGET_UNAVAILABLE');
@@ -100,6 +126,8 @@ export async function workspaceTabsInStudio(ui, task, createState, parseShareUrl
       document_id: task.documentId, workflow_id: task.workflowRef.workflow_id ?? null, command: input.command,
       observation_id: task.operationId, ...after.output, route_consistent: route,
       ...(closeResult ? {close_result: closeResult} : {}),
+      ...(input.command === 'recent_remove' ? {file_unchanged: true} : {}),
+      ...(packageListResult ? {package_list_result: packageListResult} : {}),
     }};
     prep[key] = {id: task.operationId, source, state: after, receipt};
     return receipt;

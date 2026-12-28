@@ -60,9 +60,11 @@ function workspaceFixture(packagePath = '/analyst/demo.lgp') {
   };
   tab.click = () => activate(card);
   f.globals.setTimeout = setTimeout;
-  f.globals.KeyboardEvent = class {
-    constructor(type, options) { Object.assign(this, {type}, options); }
-  };
+  for (const kind of ['KeyboardEvent', 'MouseEvent']) {
+    f.globals[kind] = class {
+      constructor(type, options) { Object.assign(this, {type}, options); }
+    };
+  }
   return {...f, items, root, workspace, activate, addTab};
 }
 
@@ -72,9 +74,20 @@ async function invoke(f, command, extra = {}) {
   const request = {command, operation_id: command, document_id: 'doc-1', workflow_id: 'wf-1', ...extra};
   const {browserTask} = op.prepare(request, f.workspaceContext);
   const run = runInNewContext(`async page => ${op.browserCode({
-    ...browserTask, operationId: request.operation_id, deadline: Date.now() + 100,
+    ...browserTask, operationId: request.operation_id, deadline: Date.now() + 250,
   })}`);
-  const result = await run({evaluate: async code => structuredClone(await runInNewContext(code, f.globals))});
+  const context = f.globals;
+  const result = await run({
+    evaluate: async code => structuredClone(await runInNewContext(code, context)),
+    mouse: {click: async (x, y, options) => {
+      const cell = f.document.elementFromPoint(x, y);
+      if (options.button === 'middle') cell.middleClick();
+      else {
+        assert.equal(options.button, 'right');
+        cell.dispatchEvent({type: 'contextmenu'});
+      }
+    }},
+  });
   op.validateReceipt({parameters: request}, result);
   return result;
 }
@@ -430,4 +443,431 @@ test('actionRuntime can inspect a prepared package page that has no workflow ref
   });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.workflow_id, null);
+});
+
+test('cancelling the Home create and open pickers with either modifier preserves the exact Home card', async () => {
+  for (const dialog of ['create', 'open']) {
+    for (const modifier of ['plain', 'ctrl']) {
+      const f = workspaceFixture();
+      const home = f.addTab('', 'Начало', 'homepage');
+      f.activate(home);
+      const opening = dialog === 'open';
+      const root = home.Controller.FController.FView.el.dom;
+      const button = opening ? 'btnOpenPackage' : 'btnCreatePackage';
+      const control = f.addElement(root, 'button', {tid: 'MF;TF;HomePage;' + button, ext: {}});
+      let cancelled = false;
+      const launch = () => {
+        const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+        const tid = opening ? 'OpenDialogForm' : 'SaveDialogForm';
+        const picker = f.addElement(f.document.body, 'div', {
+          tid, className: 'x-window', ext: {modal: true, $className: 'bg.filedialog.view.OpenDialogForm'},
+        });
+        if (!opening) {
+          f.addElement(picker, 'button', {tid: tid + ';btnOpen', text: 'Сохранить', ext: {disabled: true}});
+        }
+        const cancel = f.addElement(picker, 'button', {tid: tid + ';btnCancel', text: 'Отмена', ext: {}});
+        cancel.click = () => {
+          picker.remove();
+          mask.remove();
+          cancelled = true;
+        };
+      };
+      control.click = () => {
+        assert.equal(modifier, 'plain');
+        launch();
+      };
+      control.dispatchEvent = event => {
+        assert.equal(event.type, 'click');
+        assert.equal(event.ctrlKey, true);
+        assert.equal(modifier, 'ctrl');
+        launch();
+      };
+      const before = await invoke(f, 'inspect');
+      const result = await invoke(f, 'home_dialog_cancel', {observation_id: before.output.observation_id, dialog, modifier});
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(cancelled, true);
+      assert.deepEqual(result.output.tabs, before.output.tabs);
+      assert.deepEqual(result.output.packages, before.output.packages);
+    }
+  }
+});
+
+test('Ctrl-create from Home opens a new unsaved scenario while keeping the original Home in the background', async () => {
+  const f = workspaceFixture();
+  const home = f.addTab('', 'Начало', 'homepage');
+  f.activate(home);
+  const control = f.addElement(home.Controller.FController.FView.el.dom, 'button', {
+    tid: 'MF;TF;HomePage;btnCreateUnsavedPackage', ext: {},
+  });
+  control.dispatchEvent = event => {
+    assert.equal(event.ctrlKey, true);
+    const draft = Object.assign(new f.globals.bg.app.PackageTreeNode(), {PackageName: 'Package1', ReadOnly: false});
+    f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, draft][index]};
+    f.activate(f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: draft}));
+  };
+  const before = await invoke(f, 'inspect');
+  const result = await invoke(f, 'home_create_draft', {observation_id: before.output.observation_id, modifier: 'ctrl'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.active_tab_tid, barTid + ';tb-3');
+  assert.equal(result.output.tabs.find(tab => tab.card_tid === 'MF;TF').active, false);
+  assert.deepEqual(result.output.packages[1], {name: 'Package1', path: null, read_only: false});
+  assert.equal(result.output.package_saved, false);
+});
+
+function recentFixture() {
+  const f = workspaceFixture();
+  const home = f.addTab('', 'Начало', 'homepage');
+  f.activate(home);
+  const recent = ['/analyst/demo.lgp', '/analyst/copy.lgp'].map((path, index) => ({data: {
+    id: 'recent-' + index, UserName: 'analyst', Favorite: false, PackageName: 'demo',
+    FilePath: path, OpenDate: '2026-01-01T10:00:00Z',
+  }}));
+  const store = {
+    isLoaded: () => true, getCount: () => recent.length, getData: () => ({items: recent}),
+  };
+  const root = home.Controller.FController.FView.el.dom;
+  const grid = f.addElement(root, 'div', {tid: 'MF;TF;HomePage;grdRecentPackages', ext: {
+    $className: 'Ext.grid.Panel',
+    getStore: () => ({...store, $className: 'Ext.data.ChainedStore', getSource: () => store, getRange: () => recent}),
+    getView: () => view,
+    getSelectionModel: () => ({getSelection: () => selected}),
+  }});
+  const rows = new Map(recent.map((record, index) => {
+    const row = f.addElement(grid, 'table');
+    const cell = f.addElement(row, 'td', {tid: 'MF;TF;HomePage;colPackageName_' + index,
+      text: record.data.PackageName, attrs: {'data-qtip': record.data.FilePath}});
+    cell.rect = {x: 400, y: 170 + index * 30, width: 100, height: 20};
+    return [record, {row, cell}];
+  }));
+  const view = {
+    getNode: record => rows.get(record)?.row,
+    getRecord: row => recent.find(record => rows.get(record).row === row),
+  };
+  let selected = [];
+  const file = {Size: 1024, Time: new Date('2026-01-01T10:00:00Z')};
+  const files = {FileExists: async () => true, GetFileInfo: async () => file,
+    OpenFile: async () => ({ReadBuffer: async bytes => bytes.fill(7)}),
+  };
+  f.globals.bg.TBGFileOpenMode = {fomRead: 0};
+  f.globals.bg.TBGShareFileMode = {sfmShareDenyWrite: 1};
+  f.prepReceipt.stepSession.nativeSession.get_FileStorage = async () => files;
+  f.globals.ReleaseObject = async () => {};
+  f.workspaceContext.getStorageBinding = () => ({
+    document_id: 'doc-1', session_id: f.workspaceContext.studioWorkspace.metadata.sessionId,
+    origin: f.globals.location.origin, loginom_account: 'analyst', loginom_build: '7.4.2',
+    directories: {packages: '/analyst', inputs: '/analyst/input', exports: '/analyst/output'},
+  });
+  return {...f, home, recent, rows, files, select: record => { selected = [record]; }};
+}
+
+test('Ctrl-open a recent package reuses the already open scenario by exact path and keeps Home', async () => {
+  const f = recentFixture();
+  f.rows.get(f.recent[0]).cell.dispatchEvent = event => {
+    assert.equal(event.ctrlKey, true);
+    f.activate(f.card);
+  };
+  const before = await invoke(f, 'inspect');
+  const result = await invoke(f, 'recent_open', {
+    observation_id: before.output.observation_id, modifier: 'ctrl',
+    package_path: '/analyst/demo.lgp', row_id: 'recent-0',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.active_tab_tid, scenarioTid);
+  assert.equal(result.output.tabs.find(tab => tab.card_tid === 'MF;TF').active, false);
+  assert.equal(result.output.packages.length, 1);
+  assert.equal(result.output.tabs.length, 2);
+});
+
+test('remove one recent record through its owned menu and preserve its file and the other record', async () => {
+  const f = recentFixture();
+  const record = f.recent[0];
+  const checked = [];
+  const fileInfo = f.files.GetFileInfo;
+  f.files.GetFileInfo = async path => {
+    checked.push(path);
+    return fileInfo(path);
+  };
+  f.rows.get(record).cell.dispatchEvent = event => {
+    assert.equal(event.type, 'contextmenu');
+    f.select(record);
+    const menu = f.addElement(f.document.body, 'div', {tid: 'mnRecentPackages', className: 'x-menu', ext: {}});
+    const remove = f.addElement(menu, 'button', {tid: 'mnRecentPackages;mniRemoveRecord', ext: {}});
+    remove.click = () => {
+      f.recent.splice(0, 1);
+      f.rows.get(record).row.remove();
+      f.rows.delete(record);
+      menu.remove();
+    };
+  };
+  const before = await invoke(f, 'inspect');
+  const result = await invoke(f, 'recent_remove', {
+    observation_id: before.output.observation_id, package_path: '/analyst/demo.lgp', row_id: 'recent-0',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.recent, before.output.recent.slice(1));
+  assert.deepEqual(result.output.tabs, before.output.tabs);
+  assert.deepEqual(checked, ['/analyst/demo.lgp', '/analyst/demo.lgp']);
+  assert.equal(result.output.file_unchanged, true);
+});
+
+test('plain Home picker opens the exact assigned file and replaces Home with its scenario', async () => {
+  const f = recentFixture();
+  const root = f.home.Controller.FController.FView.el.dom;
+  const openButton = f.addElement(root, 'button', {tid: 'MF;TF;HomePage;btnOpenPackage', ext: {}});
+  const path = '/analyst/copy.lgp';
+  openButton.click = () => {
+    const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+    const picker = f.addElement(f.document.body, 'div', {
+      tid: 'OpenDialogForm', className: 'x-window', ext: {
+        modal: true, $className: 'bg.filedialog.view.OpenDialogForm',
+      },
+    });
+    let field;
+    const fieldHost = f.addElement(picker, 'div', {tid: 'OpenDialogForm;edtFileName', ext: {
+      setValue: value => { field.value = value; }, getValue: () => field.value,
+    }});
+    field = f.addElement(fieldHost, 'input');
+    const open = f.addElement(picker, 'button', {tid: 'OpenDialogForm;btnOpen', text: 'Открыть', ext: {}});
+    open.click = () => {
+      assert.equal(field.value, path);
+      picker.remove();
+      mask.remove();
+      f.home.tab.el.dom.remove();
+      f.home.el.dom.remove();
+      f.items.splice(f.items.indexOf(f.home.tab), 1);
+      const pkg = Object.assign(new f.globals.bg.app.PackageTreeNode(), {
+        PackageName: 'copy', PackageFileName: path, ReadOnly: false,
+      });
+      f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, pkg][index]};
+      f.activate(f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: pkg}));
+    };
+  };
+  const observed = await invoke(f, 'inspect');
+  const result = await invoke(f, 'home_open_file', {
+    observation_id: observed.output.observation_id, modifier: 'plain', package_path: path,
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.tabs.find(tab => tab.active).package_path, path);
+  assert.equal(result.output.tabs.some(tab => tab.form_tid.endsWith(';HomePage')), false);
+});
+
+function addPackagesList(f, records) {
+  const tab = f.addTab('-8', 'Пакеты', 'packages', null, 'PackagesListForm');
+  const root = tab.Controller.FController.FView.el.dom;
+  const store = {$className: 'Ext.data.Store', isLoading: () => false, isLoaded: () => false,
+    getRange: () => records, getCount: () => records.length, getData: () => ({items: records}),
+  };
+  const rows = new Map();
+  const view = {getNode: record => rows.get(record), getRecord: row => records.find(record => rows.get(record) === row)};
+  let selected = [];
+  const selection = {getSelection: () => selected, select: record => { selected = [record]; }};
+  const grid = f.addElement(root, 'div', {tid: 'MF;TF-8;PackagesListForm;grdPackagesList', ext: {
+    $className: 'Ext.grid.Panel', getStore: () => store, getView: () => view, getSelectionModel: () => selection,
+  }});
+  for (const [index, record] of records.entries()) {
+    const row = f.addElement(grid, 'table');
+    const cell = f.addElement(row, 'td', {tid: 'MF;TF-8;PackagesListForm;colName_' + index, text: record.data.Name});
+    cell.rect = {x: 400, y: 170 + index * 30, width: 100, height: 20};
+    rows.set(record, row);
+  }
+  for (const name of ['btnCreate', 'btnOpen', 'btnAutoSave', 'btnSave', 'btnSaveAll', 'btnEdit', 'btnClose', 'btnCloseAll']) {
+    f.addElement(root, 'button', {tid: 'MF;TF-8;PackagesListForm;' + name,
+      ext: {disabled: !['btnCreate', 'btnOpen', 'btnAutoSave'].includes(name)}});
+  }
+  return {tab, grid, rows, selection};
+}
+
+test('Packages reports the empty grid, no selection and the actual available commands', async () => {
+  const f = workspaceFixture();
+  f.main.FMapTree.PackageNodes = {Count: 0, Items: () => null};
+  const originalIndex = f.items.indexOf(f.card.tab);
+  f.items.splice(originalIndex, 1);
+  f.tab.remove();
+  f.card.el.dom.remove();
+  const {tab} = addPackagesList(f, []);
+  f.activate(tab);
+  const page = {evaluate: async code => structuredClone(await runInNewContext(code, f.globals))};
+  const runtime = createActionRuntime({
+    pinned: {actions: new Map(), selectors: new Map()}, ...f.workspaceContext,
+    execute: code => runInNewContext(code)(page),
+  });
+  const result = await runtime.runStudioOp(findStudioOp('dock_workspace_tabs'), {
+    command: 'inspect', operation_id: 'empty-packages', document_id: 'doc-1', workflow_id: 'wf-1',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(result.output.package_list.rows, []);
+  assert.deepEqual(result.output.package_list.selected_ids, []);
+  assert.equal(result.output.package_list.controls.btnOpen, true);
+  assert.equal(result.output.package_list.controls.btnAutoSave, true);
+  assert.equal(result.output.package_list.controls.btnSave, false);
+  assert.equal(result.output.package_list.controls.btnClose, false);
+});
+
+test('double-clicking a Packages row activates its native owner and retains the list card and selection', async () => {
+  const f = workspaceFixture();
+  const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp',
+    Version: '1.0.0', Locale: 'ru-RU', Published: false, PackageNode: f.pkg}};
+  const {tab, rows, selection} = addPackagesList(f, [record]);
+  f.activate(tab);
+  rows.get(record).querySelectorAll('td')[0].dispatchEvent = event => {
+    assert.equal(event.type, 'dblclick');
+    assert.equal(selection.getSelection()[0], record);
+    f.activate(f.card);
+  };
+  const observed = await invoke(f, 'inspect');
+  const result = await invoke(f, 'package_list_activate', {
+    observation_id: observed.output.observation_id, row_id: 'row-1', gesture: 'double_click',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.active_tab_tid, scenarioTid);
+  assert.equal(result.output.tabs.find(entry => entry.card_tid === 'MF;TF-8').active, false);
+  assert.equal(selection.getSelection()[0], record);
+});
+
+test('Packages is opened through its navigator route and repeated entry reuses the same list', async () => {
+  const f = workspaceFixture();
+  const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp', PackageNode: f.pkg}};
+  const toggle = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
+  let navigated = 0;
+  let list;
+  toggle.click = () => {
+    const panel = f.addElement(f.document.body, 'div', {tid: 'MF;MapTreeForm', className: 'x-layer'});
+    const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+    const tree = f.addElement(panel, 'div', {tid: 'MF;MapTreeForm;tree'});
+    const link = f.addElement(tree, 'span', {tid: 'MF;MapTreeForm;colNavigation_Сервер>Пакеты;TreeText', text: 'Пакеты'});
+    link.rect = {x: 340, y: 170, width: 100, height: 20};
+    link.dispatchEvent = event => {
+      assert.equal(event.ctrlKey, true);
+      navigated++;
+      if (!list) list = addPackagesList(f, [record]).tab;
+      f.activate(list);
+      panel.remove();
+      mask.remove();
+    };
+  };
+  const observed = await invoke(f, 'inspect');
+  const first = await invoke(f, 'packages', {observation_id: observed.output.observation_id, modifier: 'ctrl'});
+  assert.equal(first.status, 'SUCCEEDED', JSON.stringify(first.error));
+  f.activate(f.card);
+  const reopened = await invoke(f, 'inspect', {operation_id: 'observe-again'});
+  const second = await invoke(f, 'packages', {
+    operation_id: 'packages-again', observation_id: reopened.output.observation_id, modifier: 'ctrl',
+  });
+  assert.equal(second.status, 'SUCCEEDED', JSON.stringify(second.error));
+  assert.equal(first.output.active_tab_tid, second.output.active_tab_tid);
+  assert.equal(second.output.package_list.rows[0].package_index, 0);
+  assert.equal(navigated, 2);
+});
+
+test('middle-clicking a recent row sends one native middle click and retains Home behind the scenario', async () => {
+  const f = recentFixture();
+  const cell = f.rows.get(f.recent[0]).cell;
+  let clicks = 0;
+  cell.middleClick = () => {
+    clicks++;
+    f.activate(f.card);
+  };
+  const observed = await invoke(f, 'inspect');
+  const result = await invoke(f, 'recent_open', {
+    observation_id: observed.output.observation_id, modifier: 'middle',
+    package_path: '/analyst/demo.lgp', row_id: 'recent-0',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.active_tab_tid, scenarioTid);
+  assert.equal(result.output.tabs.find(tab => tab.card_tid === 'MF;TF').active, false);
+  assert.equal(clicks, 1);
+});
+
+test('a failed Ctrl-open leaves ordinary recent opening blocked in the same Home session', async () => {
+  const f = recentFixture();
+  const cell = f.rows.get(f.recent[0]).cell;
+  let error;
+  cell.dispatchEvent = () => {
+    error = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box'});
+  };
+  cell.click = () => assert.fail('The ordinary retry must stop before dispatch');
+  const observed = await invoke(f, 'inspect');
+  const target = {package_path: '/analyst/demo.lgp', row_id: 'recent-0'};
+  const first = await invoke(f, 'recent_open', {...target, observation_id: observed.output.observation_id, modifier: 'ctrl'});
+  assert.equal(first.status, 'AMBIGUOUS');
+  error.remove();
+  const fresh = await invoke(f, 'inspect', {operation_id: 'after-error'});
+  const second = await invoke(f, 'recent_open', {
+    ...target, operation_id: 'ordinary', observation_id: fresh.output.observation_id, modifier: 'plain',
+  });
+  assert.equal(second.status, 'NOT_APPLIED', JSON.stringify(second.error));
+  assert.equal(second.error.code, 'WORKSPACE_HOME_MODIFIER_UNSETTLED');
+});
+
+test('modified Enter on a selected Packages row keeps Packages active', async () => {
+  const f = workspaceFixture();
+  const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp', PackageNode: f.pkg}};
+  const {tab, rows} = addPackagesList(f, [record]);
+  f.activate(tab);
+  const cell = rows.get(record).querySelectorAll('td')[0];
+  let delivered = false;
+  cell.focus = () => { f.document.activeElement = cell; };
+  cell.dispatchEvent = event => {
+    assert.equal(event.key, 'Enter');
+    assert.equal(event.ctrlKey, true);
+    delivered = true;
+  };
+  const observed = await invoke(f, 'inspect');
+  const result = await invoke(f, 'package_list_activate', {
+    observation_id: observed.output.observation_id, row_id: 'row-1', gesture: 'ctrl_enter',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(delivered, true);
+  assert.equal(result.output.active_tab_tid, observed.output.active_tab_tid);
+  assert.equal(result.output.package_list_result.activated, false);
+});
+
+test('Open from Packages reaches its own file picker and cancellation returns to the same list', async () => {
+  const f = workspaceFixture();
+  const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp', PackageNode: f.pkg}};
+  const {tab} = addPackagesList(f, [record]);
+  f.activate(tab);
+  const root = tab.Controller.FController.FView.el.dom;
+  const open = root.querySelectorAll('button').find(el => el.getAttribute('data-tid').endsWith(';btnOpen'));
+  let cancelled = false;
+  open.click = () => {
+    const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+    const form = f.addElement(f.document.body, 'div', {
+      tid: 'OpenDialogForm', className: 'x-window', ext: {
+        modal: true, $className: 'bg.filedialog.view.OpenDialogForm',
+      },
+    });
+    const cancel = f.addElement(form, 'button', {tid: 'OpenDialogForm;btnCancel', text: 'Отмена', ext: {}});
+    cancel.click = () => {
+      cancelled = true;
+      form.remove();
+      mask.remove();
+    };
+  };
+  const observed = await invoke(f, 'inspect');
+  const result = await invoke(f, 'package_list_open_cancel', {observation_id: observed.output.observation_id});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.active_tab_tid, observed.output.active_tab_tid);
+  assert.deepEqual(result.output.package_list, observed.output.package_list);
+  assert.equal(cancelled, true);
+});
+
+test('a recent file missing from storage reactivates its existing in-memory scenario only', async () => {
+  const f = recentFixture();
+  f.files.FileExists = async () => false;
+  const target = {package_path: '/analyst/copy.lgp', row_id: 'recent-1', modifier: 'ctrl'};
+  f.rows.get(f.recent[1]).cell.dispatchEvent = () => assert.fail('A missing and unloaded file must stop before Ctrl');
+  const observed = await invoke(f, 'inspect');
+  const missing = await invoke(f, 'recent_open', {...target, observation_id: observed.output.observation_id});
+  assert.equal(missing.status, 'NOT_APPLIED', JSON.stringify(missing.error));
+  assert.equal(missing.error.code, 'WORKSPACE_RECENT_FILE_UNAVAILABLE');
+
+  f.rows.get(f.recent[0]).cell.dispatchEvent = () => f.activate(f.card);
+  const reopened = await invoke(f, 'recent_open', {
+    operation_id: 'in-memory', observation_id: observed.output.observation_id,
+    package_path: '/analyst/demo.lgp', row_id: 'recent-0', modifier: 'ctrl',
+  });
+  assert.equal(reopened.status, 'SUCCEEDED', JSON.stringify(reopened.error));
+  assert.equal(reopened.output.active_tab_tid, scenarioTid);
+  assert.equal(reopened.output.packages.length, 1);
 });

@@ -3,6 +3,56 @@ export async function navigateWorkspaceTabs(ctx) {
   const {need} = ui;
   const homeTab = entry => entry?.output.icon === 'maptree-icon-homepage'
     && entry.output.form_tid?.endsWith(';HomePage') && !entry.pkg;
+  if (input.command === 'packages') {
+    const isList = entry => entry?.output.form_tid?.endsWith(';PackagesListForm')
+      && entry.output.icon === 'maptree-icon-packages' && !entry.pkg;
+    const existing = ui.one(before.entries.filter(isList), 'Packages list tab');
+    if (existing && existing === before.active) {
+      need(before.grid?.kind === 'packages', 'WORKSPACE_PACKAGE_LIST_UNVERIFIED');
+      return before;
+    }
+    const panelTid = 'MF;MapTreeForm';
+    need(!ui.exact(panelTid).length, 'WORKSPACE_NAVIGATOR_ALREADY_OPEN');
+    const toggle = ui.control(document, 'MF;cntMain;tlbMainToolbar;btnNavigator');
+    let panel;
+    dispatch(() => toggle.click());
+    const panelOpen = await wait(next => {
+      need(sameSnapshot(before, next), 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
+      panel = ui.one(ui.exact(panelTid));
+      return !!panel;
+    }, 'WORKSPACE_NAVIGATOR_UNAVAILABLE');
+    const quiet = () => {
+      const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: panel});
+      return !overlays.foreignDialogs.length && !overlays.blockingMasks.length
+        && overlays.menus.every(element => panel.contains(element));
+    };
+    const tree = ui.inside(panel, panelTid + ';tree');
+    const link = ui.inside(tree, panelTid + ';colNavigation_Сервер>Пакеты;TreeText');
+    need(link && ui.text(link) === 'Пакеты' && ui.hitPoint(link)
+      && quiet() && sameSnapshot(panelOpen, state.read()), 'WORKSPACE_PACKAGE_LIST_ROUTE_UNAVAILABLE');
+    if (input.modifier === 'ctrl') link.dispatchEvent(new MouseEvent('click', {
+      ctrlKey: true, bubbles: true, cancelable: true,
+    }));
+    else link.click();
+    const reached = await wait(next => {
+      const beforeWithoutHome = before.entries.filter(entry => !homeTab(entry));
+      const survivors = next.entries.filter(entry => beforeWithoutHome.some(old => old.card === entry.card));
+      const added = next.entries.filter(entry => !before.entries.some(old => sameEntry(old, entry)));
+      need(samePackages(before, next) && sameList(beforeWithoutHome, survivors, sameEntry)
+        && added.length <= (existing ? 0 : 1) && added.every(isList)
+        && quiet() && (sameEntry(next.active, before.active) || isList(next.active)),
+      'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
+      return isList(next.active) && (existing ? sameEntry(next.active, existing) : next.active === added[0])
+        && next.grid?.kind === 'packages';
+    }, 'WORKSPACE_PACKAGE_LIST_UNCONFIRMED');
+    if (!ui.visible(panel)) return reached;
+    need(quiet() && sameSnapshot(reached, state.read()), 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
+    toggle.click();
+    return wait(next => {
+      need(sameSnapshot(reached, next), 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
+      return !ui.visible(panel) && !next.output.blocked;
+    }, 'WORKSPACE_NAVIGATOR_CLOSE_UNCONFIRMED');
+  }
   const sendKey = (element, key, keyCode, ctrlKey = false) => {
     dispatch(() => {
       element.focus({preventScroll: true});

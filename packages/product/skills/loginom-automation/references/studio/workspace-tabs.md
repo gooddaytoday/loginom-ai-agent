@@ -13,6 +13,15 @@ Use `dock_workspace_tabs` in a prepared Studio 7.4.2 document. Pass its `documen
 
 Only `inspect` runs without `observation_id`. Movement and close operations stop on a blocker, an active text editor such as F2, or a stale or mismatched package route. `route_consistent: null` means the address had no package hash to compare. For Share links use `dock_package_open_url` and verify the resulting card. Changing the browser hash can leave the prior package displayed.
 
+## Home and Packages
+
+- On active Home, use `home_create_draft`, `home_open_file` with an assigned `package_path`, or `home_dialog_cancel` with `dialog: "create" | "open"`. Pass `modifier: "plain" | "ctrl"`. Ctrl retains Home behind the scenario on success. Use `dock_prepare` for a managed draft intended for editing and saving.
+- `inspect` returns `recent` for the assigned packages directory on Home. Use its exact `row_id` (the row's `id`) and `package_path` with `recent_open`. Use `plain`, `ctrl`, `middle` or `context` as `modifier`. Ctrl and middle retain Home. A failed Ctrl opening can affect the next ordinary opening in that document (E020).
+- `recent_remove` takes the same row ID and path. It verifies all other history rows and compares the existing file's bytes and metadata up to 8 MiB.
+- `packages` opens the Packages list in the navigator with `modifier: "plain" | "ctrl"`. An active list returns `package_list` with owners, selected IDs and command availability. `package_list_activate` takes an observed `row_id` and `gesture: "double_click" | "enter" | "ctrl_enter" | "alt_enter" | "shift_enter"`. A modified Enter keeps the list active.
+- If a grid result is absent, re-observe the active form. A row gesture requires the exact rendered row.
+- `package_list_open_cancel` opens the Packages toolbar file picker and cancels it, preserving the original list.
+
 ## Close
 
 - `close` takes the observed `tab_tid` and clicks its own cross. The default `keep_package` answers «Нет» if Studio asks whether to unload the package. A closed header and a package still in memory are recorded separately.

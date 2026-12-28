@@ -6,6 +6,10 @@ import {workspaceTabsState} from './workspace-tabs-state.mjs';
 import {workspaceTabsInStudio} from './workspace-tabs-browser.mjs';
 import {closeWorkspaceTab} from './workspace-tabs-close.mjs';
 import {navigateWorkspaceTabs} from './workspace-tabs-navigation.mjs';
+import {workspaceHomeAction} from './workspace-tabs-home.mjs';
+import {readWorkspaceGrid} from './workspace-tabs-grid.mjs';
+import {activateWorkspacePackage} from './workspace-tabs-packages.mjs';
+import {requireStorageDestination, storageDirectories} from '../storage-policy.mjs';
 import {parseShareUrl, shareTargetPatterns} from './package-open-url.mjs';
 
 const actionKey = 'workspace.tabs';
@@ -14,9 +18,11 @@ const bool = {type: 'boolean'};
 const integer = {type: 'integer', minimum: 0};
 const nullable = schema => ({anyOf: [schema, {type: 'null'}]});
 const list = items => ({type: 'array', items});
+const scalar = {type: ['string', 'number', 'boolean', 'null']};
 const identity = {document_id: STUDIO_ID_SCHEMA, workflow_id: STUDIO_ID_SCHEMA,
   command: {enum: ['inspect', 'select', 'close', 'close_package', 'home', 'about',
-    'scroll', 'history', 'breadcrumb', 'return_parent', 'tab_key']}};
+    'scroll', 'history', 'breadcrumb', 'return_parent', 'tab_key', 'home_dialog_cancel', 'home_create_draft',
+    'home_open_file', 'recent_open', 'recent_remove', 'packages', 'package_list_activate', 'package_list_open_cancel']}};
 const tabId = {type: 'string', pattern: '^MF;cntMain;cntWorkspace;Workspace;t\\.br;tb(?:-[1-9][0-9]*)?$'};
 const snapshot = {
   observation_id: STUDIO_ID_SCHEMA,
@@ -35,17 +41,47 @@ const snapshot = {
   route_consistent: nullable(bool),
 };
 
-async function runWorkspaceTabs(page, task, runtime, _poll, _evaluate, state, browser, receipt, parseShare, sharePatterns, closeTab, navigate) {
+async function runWorkspaceTabs(page, task, runtime, _poll, _evaluate, state, browser, receipt, parseShare, sharePatterns, closeTab, navigate, homeAction, readGrid, activatePackage) {
   const serialized = JSON.stringify(task);
-  const result = await page.evaluate(
-    `(${browser})((${runtime})(${serialized}), ${serialized}, ${state}, ${parseShare}, ${JSON.stringify(sharePatterns)}, ${closeTab}, ${navigate})`,
-  );
-  return receipt(task, {actionKey: task.actionKey, ...result});
+  const first = await page.evaluate(`(async () => {
+    const prep = globalThis.__loginomDockPreparationV1;
+    const iterator = (${browser})((${runtime})(${serialized}), ${serialized}, ${state}, ${parseShare},
+      ${JSON.stringify(sharePatterns)}, ${closeTab}, ${navigate}, ${homeAction}, ${readGrid}, ${activatePackage});
+    const next = await iterator.next();
+    if (!next.done) {
+      prep.workspaceTabsGesture = {id: ${JSON.stringify(task.operationId)}, iterator};
+    }
+    return next;
+  })()`);
+  if (first.done) return receipt(task, {actionKey: task.actionKey, ...first.value});
+
+  let clicked = false;
+  try {
+    const {x, y, button} = first.value;
+    if (Date.now() < task.deadline) {
+      await page.mouse.click(x, y, {button});
+      clicked = true;
+    }
+  } catch {
+    // Let the browser settle the failed gesture with effect_possible set.
+  }
+  const next = await page.evaluate(`(async () => {
+    const prep = globalThis.__loginomDockPreparationV1;
+    const pending = prep?.workspaceTabsGesture;
+    if (pending?.id !== ${JSON.stringify(task.operationId)}) return null;
+    delete prep.workspaceTabsGesture;
+    return pending.iterator.next(${clicked});
+  })()`);
+  if (next?.done) return receipt(task, {actionKey: task.actionKey, ...next.value});
+  return receipt(task, {actionKey: task.actionKey, status: 'AMBIGUOUS', effectPossible: true,
+    cleanupComplete: false, code: 'WORKSPACE_RECENT_GESTURE_UNCONFIRMED'});
 }
 
 const browserArgs = [workspaceTabsState, workspaceTabsInStudio, makeStudioReceipt,
-  parseShareUrl, shareTargetPatterns, closeWorkspaceTab, navigateWorkspaceTabs];
+  parseShareUrl, shareTargetPatterns, closeWorkspaceTab, navigateWorkspaceTabs, workspaceHomeAction, readWorkspaceGrid,
+  activateWorkspacePackage];
 const closeModes = ['keep_package', 'close_clean_package', 'cancel_package_close', 'dismiss_save_prompt', 'discard_package'];
+const packageGestures = ['double_click', 'enter', 'ctrl_enter', 'alt_enter', 'shift_enter'];
 
 export const workspaceTabsOp = {
   mutates_package: false,
@@ -59,6 +95,11 @@ export const workspaceTabsOp = {
       close_mode: {enum: closeModes}, confirm_discard: {const: true},
       direction: {enum: ['left', 'right', 'back', 'forward', 'up']},
       crumb_tid: {type: 'string', maxLength: 2048},
+      dialog: {enum: ['create', 'open']},
+      modifier: {enum: ['plain', 'ctrl', 'middle', 'context']},
+      package_path: {type: 'string', maxLength: 1024},
+      row_id: {type: 'string', minLength: 1, maxLength: 1024},
+      gesture: {enum: packageGestures},
     }, ['operation_id', 'document_id', 'command']),
     annotations: {readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false},
   },
@@ -66,6 +107,18 @@ export const workspaceTabsOp = {
     action_key: actionKey, revision: '1', capability: actionKey, timeout_ms: 15_000,
     output_schema: studioObjectSchema({...identity, workflow_id: nullable(STUDIO_ID_SCHEMA), ...snapshot, package_saved: {const: false},
       close_result: {enum: ['tab_closed', 'package_retained', 'package_unloaded']},
+      recent: list(studioObjectSchema({id: text, path: text, name: text, favorite: bool, opened_at: text})),
+      package_list: studioObjectSchema({
+        rows: list(studioObjectSchema({id: text, package_index: integer, path: nullable(text), name: text,
+          index: {type: 'integer'}, version: scalar, locale: scalar, published: scalar})),
+        selected_ids: list(text),
+        controls: studioObjectSchema({
+          btnCreate: nullable(bool), btnOpen: nullable(bool), btnAutoSave: nullable(bool), btnPublish: nullable(bool),
+          btnEdit: nullable(bool), btnSave: nullable(bool), btnSaveAll: nullable(bool), btnClose: nullable(bool), btnCloseAll: nullable(bool),
+        }),
+      }),
+      file_unchanged: {const: true},
+      package_list_result: studioObjectSchema({row_id: text, list_tab_tid: tabId, package_index: integer, activated: bool}),
     }, [...Object.keys(identity), ...Object.keys(snapshot), 'package_saved']),
   },
   prepare(request, context) {
@@ -81,6 +134,25 @@ export const workspaceTabsOp = {
     if ((request.command === 'breadcrumb') !== Boolean(request.crumb_tid)) {
       throw Error('Breadcrumb requires an observed crumb_tid');
     }
+    const cancelsPicker = request.command === 'home_dialog_cancel';
+    const opensRecent = request.command === 'recent_open';
+    const targetsRecent = opensRecent || request.command === 'recent_remove';
+    const opensFile = request.command === 'home_open_file';
+    const activatesPackage = request.command === 'package_list_activate';
+    const modifiesClick = cancelsPicker || opensRecent || opensFile || ['home_create_draft', 'packages'].includes(request.command);
+    const modifiers = opensRecent ? ['plain', 'ctrl', 'middle', 'context'] : ['plain', 'ctrl'];
+    if (cancelsPicker !== Object.hasOwn(request, 'dialog')
+      || (cancelsPicker && !['create', 'open'].includes(request.dialog))
+      || (modifiesClick ? !modifiers.includes(request.modifier) : Object.hasOwn(request, 'modifier'))) {
+      throw Error('Choose a click modifier, and a dialog for Home picker cancellation');
+    }
+    if ((targetsRecent || opensFile) !== Boolean(request.package_path)
+      || (targetsRecent || activatesPackage) !== Boolean(request.row_id)) {
+      throw Error('Use the exact package_path for a file and an observed row_id for a grid action');
+    }
+    if (activatesPackage !== packageGestures.includes(request.gesture)) {
+      throw Error('Package list activation requires a row gesture');
+    }
     if (Object.hasOwn(request, 'close_mode') && (request.command !== 'close' || !closeModes.includes(request.close_mode))
       || (request.close_mode === 'discard_package') !== (request.confirm_discard === true)) {
       throw Error('An explicit close mode is required for package unload; discard requires confirm_discard:true');
@@ -88,31 +160,53 @@ export const workspaceTabsOp = {
     const {metadata, loginomUrl} = context.studioWorkspace;
     const preparation = metadata.workspacePreparation;
     const state = preparation?.state;
+    const {origin, pathname} = new URL(loginomUrl);
+    const binding = context.getStorageBinding?.();
+    const directories = binding && binding.document_id === request.document_id
+      && binding.session_id === metadata.sessionId && binding.origin === origin
+      && binding.loginom_build === state?.target?.loginom_build && binding.loginom_account === state?.loginom_account
+      ? storageDirectories(binding.directories) : null;
+    if (targetsRecent || opensFile) requireStorageDestination(request.package_path, directories, 'packages');
+    const extraTask = {actionKey, packagesRoot: directories?.packages ?? null};
     if (state?.workflow_ref || request.workflow_id) {
-      return prepareStudioScenario(request, context, {writable: false, extraTask: {actionKey}});
+      return prepareStudioScenario(request, context, {writable: false, extraTask});
     }
     if (metadata.workspaceReady !== true || state?.status !== 'READY' || state.document_id !== request.document_id
       || state.target?.loginom_build !== '7.4.2' || !state.loginom_account || !metadata.sessionId || !preparation.operation_id) {
       throw Error('A matching prepared Studio document is required');
     }
     // Share may prepare a package page without issuing a graph reference.
-    const {origin, pathname} = new URL(loginomUrl);
     const checkpoint = {origin, pathname, documentId: state.document_id, workflowRef: {},
       account: state.loginom_account, sessionId: metadata.sessionId, sourceOperation: preparation.operation_id,
       build: state.target.loginom_build};
     const {operation_id: _operationId, ...parameters} = request;
-    return {parameters, checkpoint, browserTask: {...checkpoint, parameters, actionKey}};
+    return {parameters, checkpoint, browserTask: {...checkpoint, parameters, ...extraTask}};
   },
   browserCode: task => makeStudioBrowserCode(runWorkspaceTabs, task, ...browserArgs),
   verifyCode: task => makeStudioVerifyCode(runWorkspaceTabs, task, ...browserArgs),
   validateReceipt({parameters}, result) {
     if (result.status !== 'SUCCEEDED') return;
     const {output} = result;
+    const listResult = output.package_list_result;
+    const activates = ['double_click', 'enter'].includes(parameters.gesture);
     if (Object.keys(identity).some(key => (parameters[key] ?? null) !== output[key])
       || output.package_saved !== false || (parameters.command === 'inspect' && result.effect_possible)
       || (parameters.command === 'select' && output.active_tab_tid !== parameters.tab_tid)
       || (parameters.command === 'home' && !output.tabs.find(tab => tab.active)?.form_tid?.endsWith(';HomePage'))
       || (parameters.command === 'about' && !output.tabs.find(tab => tab.active)?.form_tid?.endsWith(';About'))
+      || (['packages', 'package_list_open_cancel'].includes(parameters.command)
+        && (!output.package_list || !output.tabs.find(tab => tab.active)?.form_tid?.endsWith(';PackagesListForm')))
+      || (parameters.command === 'recent_remove' && (!result.effect_possible || output.file_unchanged !== true
+        || !output.recent || output.recent.some(row => row.id === parameters.row_id)))
+      || (parameters.command === 'package_list_activate'
+        && (!result.effect_possible || listResult?.row_id !== parameters.row_id || listResult.activated !== activates
+          || !output.tabs.some(tab => tab.tab_tid === listResult.list_tab_tid && tab.form_tid?.endsWith(';PackagesListForm'))
+          || (activates ? output.tabs.find(tab => tab.active)?.package_index !== listResult.package_index
+            : output.active_tab_tid !== listResult.list_tab_tid)))
+
+      || (['home_create_draft', 'home_open_file', 'recent_open'].includes(parameters.command)
+        && (!result.effect_possible || output.tabs.find(tab => tab.active)?.package_path !== (parameters.package_path ?? null)
+          || output.tabs.some(tab => tab.form_tid?.endsWith(';HomePage')) !== ['ctrl', 'middle'].includes(parameters.modifier)))
       || (parameters.command === 'close' && (!result.effect_possible || !output.close_result
         || output.tabs.some(tab => tab.tab_tid === parameters.tab_tid)))
       || (parameters.command === 'close_package' && (!result.effect_possible || output.close_result !== 'package_unloaded'
