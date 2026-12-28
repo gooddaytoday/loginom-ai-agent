@@ -1625,6 +1625,54 @@ test("files that the runtime has not compared yet can only be looked at, until t
   await expect(button).toHaveCount(0)
 })
 
+test("a copy saved again after its comparison keeps its actions when it is compared again", async ({ page }) => {
+  const asked: unknown[] = []
+  const connection = loginomSettingsFixture()
+
+  const { card, calls, revision, filesSince, sessionID } = await setupPackageChanges(page, {
+    newTimeline: true, review: "changes", laterSave: { loginomCopyReviewDeferred: true }, compare: () => comparedAgain({ savedSince: true }),
+    onRpc(request) {
+      if (request.rpcID === "loginom.package-copy" && request.method === "status") asked.push(request.body)
+
+      return connection.onRpc?.(request)
+    },
+  })
+
+  await page.getByRole("button", { name: again }).click()
+  const save = card.getByRole("button", { name: "Сохранить новой версией" })
+  await expect(page.getByRole("status").filter({ hasText: gapLine })).toHaveCount(0)
+  await expect(save).toBeEnabled()
+  await expect(card.getByRole("button", { name: "Заменить исходный…" })).toBeEnabled()
+
+  // The journal knows the card by the first revision; the second one binds the files that the person sees.
+  await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+  await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+  await expect(save).toBeEnabled()
+  expect(JSON.stringify(asked)).not.toContain(filesSince)
+  await save.click()
+  await expect(card.getByRole("status")).toHaveAttribute("title", "/analyst/Продажи — v2.lgp")
+  expect(calls.at(-1)).toEqual({ method: "save-version", input: { sessionID, revision, fingerprint: filesSince } })
+})
+
+for (const [unsaved, words] of [
+  [true, "В копии есть несохранённые изменения: здесь их нет, и пока копия не сохранена, действия с ней недоступны. Попросите агента сохранить её и сравните ещё раз."],
+  [undefined, unsavedLeft],
+  [false, undefined],
+] as const)
+  test(`unsaved changes of the copy are not lost by comparing it again: ${unsaved ?? "not known"}`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, {
+      newTimeline: true, lostSave: { loginomCopyReviewSkipped: "copy_unsaved" }, onRpc: loginomSettingsFixture().onRpc,
+      compare: () => comparedAgain({ ...(unsaved !== undefined && { unsaved }) }),
+    })
+
+    await page.getByRole("button", { name: again }).click()
+    await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toBeEnabled()
+    await expect(page.getByRole("status").filter({ hasText: /несохранённые изменения/ })).toHaveText(words ? [words] : [])
+    await expect(card.getByRole("button", { name: /^(Сохранить новой версией|Заменить исходный…|Отменить изменения)$/ })).toHaveCount(unsaved ? 0 : 3)
+    await expect(page.getByRole("button", { name: again })).toHaveCount(unsaved === false ? 0 : 1)
+    await page.screenshot({ path: testInfo.outputPath(`again-unsaved-${unsaved ?? "unknown"}.png`), animations: "disabled" })
+  })
+
 test("an old conversation gets the card of its copy, and what else a new comparison says", async ({ page }) => {
   const answers = [
     { output: { kind: "skipped", reason: "other_connection" } },

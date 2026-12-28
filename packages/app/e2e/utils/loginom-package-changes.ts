@@ -33,6 +33,9 @@ const backup = "/analyst/Продажи — до правки.lgp"
 
 const revision = "9".repeat(64)
 
+/** The files of the copy after one more save. */
+const filesSince = "7".repeat(64)
+
 const savedFingerprint = "a".repeat(64)
 
 const savedRecordID = String(1).padStart(64, "0")
@@ -95,17 +98,22 @@ function publishedReview(scenario: Case) {
   return { ...changes, edits: [], schemas: { ...changes.schemas, after: changes.schemas.before } }
 }
 
-/** What the service answers when it compares the saved files again: nothing in it names the conversation or a run. */
-export function comparedAgain(notes: { viewOnly?: true; originalChanged?: true } = {}) {
+/**
+ * What the service answers when it compares the saved files again: nothing in it names the conversation or a run.
+ * `savedSince`: the copy was saved once more after the runtime had compared it, so the card and its files have two revisions.
+ */
+export function comparedAgain(
+  { savedSince, ...notes }: { viewOnly?: true; originalChanged?: true; unsaved?: boolean; savedSince?: true } = {},
+) {
   const review = publishedReview("changes")
 
   if (!review?.schemaPair) throw Error("Expected a comparison with its diagrams")
   const { v, sessionID, turnID, comparison, ...value } = review
-  // The journal does not know the revision of files that the runtime has not reviewed.
-  const known = notes.viewOnly ? "7".repeat(64) : revision
+  const files = notes.viewOnly || savedSince ? filesSince : revision
 
   return { output: {
-    kind: "changed", value: { ...value, revision: known, schemaPair: { ...review.schemaPair, revision: known } }, ...notes,
+    kind: "changed", value: { ...value, revision: files, schemaPair: { ...review.schemaPair, revision: files } },
+    ...(!notes.viewOnly && { review: revision }), ...notes,
   } }
 }
 
@@ -624,6 +632,7 @@ export async function setupPackageChanges(
     backup,
     copy,
     revision,
+    filesSince,
     savedFingerprint,
     savedRecordID,
     backupRecordID,

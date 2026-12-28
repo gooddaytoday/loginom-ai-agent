@@ -20,7 +20,7 @@ const metadata = Schema.Struct({
 type ComparedAgain = {
   /** The last answer of the conversation at that moment: the actions of the card need it to be the last one still. */
   seen: string
-  /** The runtime has not reviewed these files and refuses every action by their revision. */
+  /** The runtime refuses every action: it has not reviewed these files, or the open copy has changes that they do not have. */
   viewOnly?: true
 }
 

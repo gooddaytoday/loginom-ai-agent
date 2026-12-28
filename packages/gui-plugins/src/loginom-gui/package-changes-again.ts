@@ -50,13 +50,15 @@ export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof defini
     if (state?.kind !== "compared" || state.found.kind === "skipped") return
 
     if (state.found.kind === "unchanged") return { key: undefined, review: undefined }
-    const { value, viewOnly, originalChanged } = state.found
+    const { value, review = value.revision, viewOnly, originalChanged, unsaved } = state.found
 
     return {
       key: JSON.stringify([stepKey(session, step), value.revision]),
       review: {
-        ...value, v: 1, sessionID: session.id, turnID: step.messageID,
-        again: { seen: state.seen, ...(viewOnly && { viewOnly }) }, ...(originalChanged && { originalChanged }),
+        ...value, revision: review, v: 1, sessionID: session.id, turnID: step.messageID,
+        // Until the unsaved changes are saved too, the runtime refuses every action.
+        again: { seen: state.seen, ...((viewOnly || unsaved) && { viewOnly: true }) },
+        ...(review !== value.revision && { fresh: value }), ...(originalChanged && { originalChanged }),
       } satisfies PackageChanges,
     }
   }

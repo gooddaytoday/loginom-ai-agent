@@ -20,6 +20,7 @@ export const lineText = {
   unanswered: "changes.again.unanswered",
   originalEdits: "changes.again.originalEdits",
   viewOnly: "changes.again.viewOnly",
+  unsaved: "changes.again.unsaved",
   unsavedLeft: "changes.again.unsavedLeft",
   notCompared: "changes.notCompared",
   earlierBelow: "changes.earlierBelow",
@@ -52,14 +53,16 @@ export function copyLine(
 
   if (answer?.kind === "compared" && answer.found.kind !== "skipped") {
     const { found } = answer
-    // Only the saved files were compared: what the runtime saw in the window can still be there.
-    const unsaved: Line[] = reason === "copy_unsaved" ? ["unsavedLeft"] : []
+    // Only the saved files were compared. What the runtime saw in the window can still be there, unless the service has looked.
+    const left: Line[] = found.unsaved ?? reason === "copy_unsaved" ? ["unsavedLeft"] : []
 
-    if (found.kind === "unchanged") return ["unchanged", ...unsaved]
+    if (found.kind === "unchanged") return ["unchanged", ...left]
 
-    if (found.originalChanged) return ["originalEdits", ...unsaved]
+    if (found.originalChanged) return ["originalEdits", ...left]
 
-    return [...(found.viewOnly ? ["viewOnly" as const] : []), ...unsaved]
+    if (found.unsaved) return ["unsaved"]
+
+    return [...(found.viewOnly ? ["viewOnly" as const] : []), ...left]
   }
 
   const why = answer?.kind === "compared" && answer.found.kind === "skipped" ? answer.found.reason : reason

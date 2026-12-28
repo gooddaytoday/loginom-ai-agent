@@ -32,6 +32,12 @@ test("a comparison asked for again has the last word, except on what is not in t
   expect(copyLine("deferred", compared({ kind: "skipped", reason: "busy" }), "earlier")).toEqual(["busy", "earlierBelow"])
   expect(copyLine("copy_unsaved", compared({ kind: "changed", value }))).toEqual(["unsavedLeft"])
   expect(copyLine("copy_unsaved", compared({ kind: "unchanged" }))).toEqual(["unchanged", "unsavedLeft"])
+  // The service has looked into the window.
+  expect(copyLine("copy_unsaved", compared({ kind: "changed", value, unsaved: false }))).toEqual([])
+  expect(copyLine("copy_unsaved", compared({ kind: "unchanged", unsaved: false }))).toEqual(["unchanged"])
+  expect(copyLine("deferred", compared({ kind: "changed", value, unsaved: true }))).toEqual(["unsaved"])
+  expect(copyLine("deferred", compared({ kind: "changed", value, viewOnly: true, unsaved: true }))).toEqual(["unsaved"])
+  expect(copyLine("deferred", compared({ kind: "changed", value, viewOnly: true, originalChanged: true, unsaved: true }))).toEqual(["originalEdits", "unsavedLeft"])
 })
 
 test("another comparison is offered where it can tell more", () => {
