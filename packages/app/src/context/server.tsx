@@ -9,7 +9,8 @@ import { ServerScope } from "@/utils/server-scope"
 import { type Platform, usePlatform } from "./platform"
 
 type StoredProject = { worktree: string; expanded: boolean }
-type StoredServer = string | (ServerConnection.HttpBase & { requiresAuth?: boolean }) | ServerConnection.Http
+type StoredHttpServer = ServerConnection.Http & { sessionAuthOnly?: true }
+type StoredServer = string | (ServerConnection.HttpBase & { requiresAuth?: boolean }) | StoredHttpServer
 type ServerProjectState = {
   projects: Record<string, StoredProject[]>
   lastProject: Record<string, string>
@@ -390,6 +391,8 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
             if (!isRecord(entry) || entry.requiresAuth !== true) continue
             const url = isRecord(entry.http) ? entry.http.url : entry.url
             if (typeof url !== "string") continue
+            // Older profiles may already have stripped credentials. Their cache provenance is unknown.
+            if (entry.sessionAuthOnly === true && !migratedUrls.has(url)) continue
             scopes.add(url)
             scopes.add(ServerScope.fromServerKey(ServerConnection.Key.make(url), props.canonicalLocalServer))
           }
@@ -426,7 +429,8 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       const url_ = normalizeServerUrl(input.http.url)
       if (!url_) return
       const liveConn: ServerConnection.Http = { ...input, authToken: undefined, http: { ...input.http, url: url_ } }
-      const persistedConn = stripServerPassword(liveConn)
+      const persistedConn: StoredHttpServer = stripServerPassword(liveConn)
+      if (liveConn.http.password) persistedConn.sessionAuthOnly = true
       const key = ServerConnection.key(persistedConn)
       const override: SessionCredentials = {}
       if (input.http.username) override.username = input.http.username

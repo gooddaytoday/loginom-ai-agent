@@ -1285,9 +1285,10 @@ describe("server sync auth isolation", () => {
     }
   })
 
-  test("never restores unlisted worktrees or legacy caches after migration, password removal and restart", async () => {
+  test("after restart restores open-connection caches and excludes pre-migration caches", async () => {
     const url = ServerConnection.Key.make("https://migrated.example.test")
     const remote = ServerConnection.Key.make("https://remote.example.test")
+    const open = ServerConnection.Key.make("https://open.example.test")
     const other = ServerScope.fromServerKey(ServerConnection.Key.make("https://other.example.test"))
     const stores = new Map<string, SyncStorage>()
     const storage = (name = "default.dat") => {
@@ -1306,6 +1307,9 @@ describe("server sync auth isolation", () => {
     storage(terminal.storage).setItem(terminal.key, '{"value":"old title"}')
     const hidden = Persist.serverWorkspace(ServerScope.local, "/hidden", "vcs")
     const untouched = Persist.serverWorkspace(other, "/hidden", "vcs")
+    const openScope = ServerScope.fromServerKey(open)
+    const openVcs = Persist.serverWorkspace(openScope, "/repo", "vcs")
+    const openTerminal = Persist.serverWorkspace(openScope, "dir", "terminal")
     storage(hidden.storage).setItem(hidden.key, '{"value":"old branch"}')
     storage(untouched.storage).setItem(untouched.key, '{"value":"other branch"}')
     storage().setItem("vcs.v1", '{"value":"legacy branch"}')
@@ -1337,6 +1341,16 @@ describe("server sync auth isolation", () => {
       try {
         const app = await started.promise
         if (first) {
+          app.add({ type: "http", http: { url: open } })
+          await createRoot(async (dispose) => {
+            const [, setVcs, vcsReady] = persisted(openVcs, createStore({ value: "" }), platform)
+            const [, setTerminal, terminalReady] = persisted(openTerminal, createStore({ value: "" }), platform)
+            await Promise.all([vcsReady, terminalReady])
+            setVcs("value", "open branch")
+            setTerminal("value", "open terminal")
+            dispose()
+          })
+          app.add({ type: "http", http: { url: open, password: "synthetic-only" } })
           app.add({ type: "http", http: { url: remote } })
           app.add({ type: "http", http: { url } })
         }
@@ -1350,6 +1364,10 @@ describe("server sync auth isolation", () => {
           })
         }
         const scope = app.scope()
+        if (!first) {
+          app.add({ type: "http", http: { url: open } })
+          expect(await Promise.all([read(openVcs), read(openTerminal)])).toEqual(["open branch", "open terminal"])
+        }
         return await Promise.all([
           read(hidden),
           read(terminal),
@@ -1533,7 +1551,7 @@ describe("server sync auth isolation", () => {
       dispose,
       rename: createSessionTabRename({
         session: () => sessionA,
-        active: () => true,
+        onCurrentServer: () => true,
         serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (unmounted)",
         onError: (toast) => toasts.push(toast),
@@ -1552,7 +1570,7 @@ describe("server sync auth isolation", () => {
       dispose,
       rename: createSessionTabRename({
         session: () => (activeCtx1() === ctxA ? sessionA : sessionB),
-        active: () => true,
+        onCurrentServer: () => true,
         serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (switched)",
         onError: (toast) => toasts.push(toast),
@@ -1572,7 +1590,7 @@ describe("server sync auth isolation", () => {
       dispose,
       rename: createSessionTabRename({
         session: () => sessionA,
-        active: () => true,
+        onCurrentServer: () => true,
         serverCtx: activeCtx3 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (cancelled)",
         onError: (toast) => toasts.push(toast),
@@ -1586,13 +1604,13 @@ describe("server sync auth isolation", () => {
 
     // Case (d): genuine failure while still mounted and active rolls back A and reports error.
     const [activeCtx4] = createSignal(ctxA)
-    const [selected, select] = createSignal("a")
+    const [activeServer, setActiveServer] = createSignal("a")
     rememberedA.length = 0
     const mounted4 = createRoot((dispose) => ({
       dispose,
       rename: createSessionTabRename({
         session: () => sessionA,
-        active: () => selected() === "a",
+        onCurrentServer: () => activeServer() === "a",
         serverCtx: activeCtx4 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (active)",
         onError: (toast) => toasts.push(toast),
@@ -1604,11 +1622,11 @@ describe("server sync auth isolation", () => {
     expect(rememberedA).toEqual(["Updated A4", "Original A"])
     expect(toasts).toEqual([{ title: "Rename failed (active)", description: "boom" }])
 
-    // Selecting an existing tab leaves A mounted with its original server context.
+    // Selecting a tab on server B leaves A mounted with its original server context.
     rememberedA.length = 0
     toasts.length = 0
     const pending = mounted4.rename("Background A")
-    select("b")
+    setActiveServer("b")
     rejectRenameA(new Error("late failure on A"))
     await pending
     expect(rememberedA).toEqual(["Background A", "Original A"])

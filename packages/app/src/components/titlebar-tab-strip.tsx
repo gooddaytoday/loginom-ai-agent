@@ -12,6 +12,7 @@ import { tabHref, tabKey, type SessionTab, type Tab } from "@/context/tabs"
 import { ServerConnection } from "@/context/server"
 import { DraftTabItem, TabNavItem } from "@/components/titlebar-tab-nav"
 import { useGlobal, type ServerCtx } from "@/context/global"
+import { useLayout } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { useCommand } from "@/context/command"
 import { useTabs } from "@/context/tabs"
@@ -81,7 +82,7 @@ export function resolveTabFallbackTitle(input: {
 }
 
 export function createSessionTabRename(input: {
-  active: () => boolean
+  onCurrentServer: () => boolean
   session: () => Session | undefined
   serverCtx: () => Pick<ServerCtx, "sdk" | "sync"> | undefined
   requestFailedTitle: () => string
@@ -96,6 +97,8 @@ export function createSessionTabRename(input: {
     const value = input.session()
     const ctx = input.serverCtx()
     if (!value || !ctx) return
+    const previousTitle = value.title
+    const startedOnCurrentServer = input.onCurrentServer()
 
     ctx.sync.session.remember({ ...value, title })
     try {
@@ -103,8 +106,8 @@ export function createSessionTabRename(input: {
     } catch (err) {
       if (disposed || input.serverCtx() !== ctx || isCancelledError(err)) return
       const current = input.session()
-      if (current && current.id === value.id) ctx.sync.session.remember({ ...current, title: value.title })
-      if (!input.active()) return
+      if (current && current.id === value.id) ctx.sync.session.remember({ ...current, title: previousTitle })
+      if (!startedOnCurrentServer || !input.onCurrentServer()) return
       const toast = {
         title: input.requestFailedTitle(),
         description: err instanceof Error ? err.message : undefined,
@@ -155,6 +158,7 @@ function SessionTabEntry(props: {
   onClose: () => void
 }) {
   const tabs = useTabs()
+  const layout = useLayout()
   const language = useLanguage()
   const sdk = createMemo(() => props.serverCtx()?.sdk ?? null)
   const persisted = createMemo(() => tabs.info[props.id])
@@ -166,7 +170,10 @@ function SessionTabEntry(props: {
   let prefetchedCtx: ServerCtx | undefined
 
   const rename = createSessionTabRename({
-    active: props.active,
+    onCurrentServer: () => {
+      const route = layout.route()
+      return route.type !== "home" && route.server === props.tab.server
+    },
     session,
     serverCtx: props.serverCtx,
     requestFailedTitle: () => language.t("common.requestFailed"),
