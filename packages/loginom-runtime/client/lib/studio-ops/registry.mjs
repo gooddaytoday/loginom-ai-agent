@@ -11,6 +11,7 @@ import {canvasNodesLayoutOp} from './canvas-nodes-layout.mjs';
 import {canvasNodesViewportOp} from './canvas-nodes-viewport.mjs';
 import {nodesPaletteItemOp} from './nodes-palette-item.mjs';
 import {nodesPaletteNavigationOp} from './nodes-palette-navigation.mjs';
+import {nodesPaletteSourceOp} from './nodes-palette-source.mjs';
 import {nodesPaletteOp} from './nodes-palette.mjs';
 import {canvasNodesPaletteOp} from './canvas-nodes-palette.mjs';
 import {canvasNodesLabelOp} from './canvas-nodes-label.mjs';
@@ -113,7 +114,7 @@ export const STUDIO_OPS = Object.freeze([
   canvasNodesViewOp,
   canvasNodesLayoutOp,
   canvasNodesViewportOp,
-  canvasNodesPaletteOp, nodesPaletteOp, nodesPaletteItemOp, nodesPaletteNavigationOp,
+  canvasNodesPaletteOp, nodesPaletteOp, nodesPaletteItemOp, nodesPaletteNavigationOp, nodesPaletteSourceOp,
   canvasNodesLabelOp,
   canvasNodesSetupOp,
   canvasNodesLabelEditOp,

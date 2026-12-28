@@ -191,7 +191,7 @@ async function runPalettePanel(page, task, runtime, poll, _evaluate, surface, re
   }
 }
 
-function palettePanel(rt, task, surface, {sections, fields, apply, target: value}, readTree, rowRecord) {
+async function palettePanel(rt, task, surface, {sections, fields, apply, target: value}, readTree, rowRecord) {
   const state = surface(rt, task);
   if (!state) return null;
   const button = state.control('btnShowVendors');
@@ -229,7 +229,7 @@ function palettePanel(rt, task, surface, {sections, fields, apply, target: value
   }
   const query = field?.getValue?.() ?? null;
   const view = current && (rt.native(current.tree)?.getView?.() ?? rt.native(state.control(sections[current.name] + ';tree')));
-  const items = current ? readTree(rt, current.tree, view, rowRecord) : [];
+  const items = current ? await readTree(rt, current.tree, view, rowRecord, current.name) : [];
   if (!items) return null;
   const path = task.parameters.path && JSON.stringify(task.parameters.path);
   const targetBranch = path && rt.one(items.filter(({row}) => !row.leaf && JSON.stringify(row.path) === path), 'palette branch');
@@ -253,7 +253,7 @@ export function paletteRowRecord(view, element) {
   return (table && view?.getRecord?.(table)) ?? (row ? view?.getRecord?.(row) : null);
 }
 
-export function readPaletteTree(rt, tree, view, rowRecord) {
+export function readPaletteTree(rt, tree, view, rowRecord, section) {
   const store = rt.native(tree)?.getStore?.();
   const root = store?.getRoot?.();
   if (!Array.isArray(root?.childNodes) || store.isLoading?.() || root.isLoading?.() || root.data?.loading)
@@ -269,12 +269,29 @@ export function readPaletteTree(rt, tree, view, rowRecord) {
     rt.need(items.length < 500 && path.length <= 32, 'The palette tree exceeds the inspection limit');
     const leaf = (record.isLeaf?.() ?? data.leaf) === true;
     items.push({record, row: {
-      path, guid: (data.vendorGuid ?? data.guid)?.toString() ?? null, leaf,
+      path, guid: section ? null : (data.vendorGuid ?? data.guid)?.toString() ?? null, leaf,
       expanded: (record.isExpanded?.() ?? data.expanded) === true,
       loaded: leaf || (record.isLoaded?.() ?? data.loaded) === true,
       visible: data.visible !== false, rendered: rendered.has(record),
     }});
     return (record.childNodes ?? []).every(child => visit(child, path));
   };
-  return root.childNodes.every(record => visit(record, [])) ? items : null;
+  if (!root.childNodes.every(record => visit(record, []))) return null;
+  if (!section) return items;
+  return Promise.all(items.map(async ({record, row}) => {
+    const data = record.data;
+    let guid;
+    if (section === 'connections') {
+      const node = await (data.modelNode ?? data.node ?? data.Node ?? data.Data);
+      guid = (await node?.Guid) ?? (await data.guid) ?? (await data.Guid) ?? (await data.connectionGuid);
+    } else {
+      guid = await data.vendorGuid;
+      if (section === 'derived' && guid == null) {
+        const definition = await data.Data;
+        guid = (await definition?.VendorGuid) ?? (await definition?.Guid);
+      }
+      guid ??= await data.guid;
+    }
+    row.guid = guid?.toString() ?? null;
+  })).then(() => rt.visible(tree) && store.getRoot() === root && !store.isLoading?.() ? items : null);
 }

@@ -69,7 +69,7 @@ async function runPaletteItem(page, task, runtime, poll, _evaluate, surface, rec
       await page.mouse.click(menu.add.x, menu.add.y);
       added = await poll(page, task.deadline, () => read('added', source.graph), {label: 'one new node from the selected component'});
     } else {
-      await poll(page, task.deadline, () => read('close'), {label: 'closing the owned palette row menu'});
+      await poll(page, task.deadline, () => read('close', menu.tid), {label: 'closing the owned palette row menu'});
       await poll(page, task.deadline, () => read('row'), {label: 'the palette after closing the menu'});
       if (action === 'add') {
         return receipt(task, {actionKey: task.key, status: 'NOT_APPLIED', code: 'CANVAS_NODES_PREFLIGHT',
@@ -88,7 +88,8 @@ async function runPaletteItem(page, task, runtime, poll, _evaluate, surface, rec
 }
 
 async function paletteItem(rt, {task, phase, baseline, commands, placements}, surface, readTree, rowRecord, commandState, inventory) {
-  const state = surface(rt, task, {allowMenus: ['menu', 'close'].includes(phase)});
+  const allowMenus = ['menu', 'close'].includes(phase);
+  const state = surface(rt, task, {allowMenus});
   if (!state) return null;
   const {action, section, path, guid, mode} = task.parameters;
   if (action === 'add') rt.need(state.view === 'graph' && !state.readOnly, 'A writable scenario graph is required');
@@ -101,8 +102,9 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
   const nativeTree = rt.native(tree);
   const view = nativeTree?.getView?.() ?? rt.native(state.control(treeName + ';tree'));
   const normalize = value => String(value ?? '').replace(/^\{|\}$/g, '').toLowerCase();
-  const items = readTree(rt, tree, view, rowRecord);
-  if (!items) return null;
+  const items = await readTree(rt, tree, view, rowRecord, section);
+  const currentSurface = surface(rt, task, {allowMenus});
+  if (!items || currentSurface?.model !== state.model || currentSurface.control(treeName) !== tree) return null;
   const match = rt.one(items.filter(({row}) => JSON.stringify(path) === JSON.stringify(row.path) &&
     (!guid || normalize(row.guid) === normalize(guid))), 'palette row identity');
   if (!match) return null;
@@ -156,13 +158,14 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
     };
   }
 
-  const menu = rt.one(state.overlays.menus, 'palette row menu');
+  const menu = rt.one(currentSurface.overlays.menus, 'palette row menu');
   if (!menu) return phase === 'close' ? true : null;
   rt.need(selected, 'The menu no longer belongs to the selected palette row');
-  const prefix = section === 'standard' ? 'mnComponentsContextMenu' : 'mn';
-  const defined = commands[section].map(id => ({id, element: rt.inside(menu, prefix + ';' + id)}));
-  rt.need(defined.some(({element}) => element) && (section !== 'standard' ||
-    menu.getAttribute('data-tid') === prefix), 'A different Studio context menu is visible');
+  const tid = menu.getAttribute('data-tid');
+  rt.need((section === 'standard' ? tid === 'mnComponentsContextMenu' : /^mn(?:-\d+)?$/.test(tid))
+    && (phase !== 'close' || tid === baseline), 'A different Studio context menu is visible');
+  const defined = commands[section].map(id => ({id, element: rt.inside(menu, tid + ';' + id)}));
+  rt.need(defined.some(({element}) => element), 'A different Studio context menu is visible');
   const cmp = rt.native(menu);
   const owner = cmp?.ownerCmp?.el?.dom;
   rt.need(!owner || tree.contains(owner) || owner.contains(tree), 'The context menu belongs to another Studio control');
@@ -179,7 +182,7 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
   const command = mode ? placements[mode] : 'mniAddNewNode';
   const addControl = available.some(({id, state}) => id === command && state === 'available')
     ? defined.find(({id}) => id === command)?.element : null;
-  return {commands: available, add: action === 'add' ? rt.hitPoint(addControl) : null};
+  return {tid, commands: available, add: action === 'add' ? rt.hitPoint(addControl) : null};
 }
 
 export function graphInventory(rt, model) {
