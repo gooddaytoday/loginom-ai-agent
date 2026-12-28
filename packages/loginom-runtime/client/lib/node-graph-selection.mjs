@@ -65,7 +65,7 @@ export async function showCutSource(channel,state,observe) {
   }
 }
 
-export async function selectPreparedGraphNode(channel, initialObservation, condition, {refreshReplacedBody=false,settleGraph=false}={}) {
+export async function selectPreparedGraphNode(channel, initialObservation, condition, {refreshReplacedBody=false,settleGraph=false,reached}={}) {
   const node=initialObservation.prepared_node_context;
   const same=s=>s.prepared_node_context?.verified===true&&s.prepared_node_context.surface==='graph'
     &&['document_id','workflow_id','node_id','tid'].every(k=>s.prepared_node_context[k]===node[k]);
@@ -78,13 +78,13 @@ export async function selectPreparedGraphNode(channel, initialObservation, condi
   initialObservation=await showCutNode(channel,initialObservation,()=>channel.observe({condition:condition+' after revealing the node',
     ready:s=>same(s)&&s.ui.elements.some(e=>(e.tid===node.tid&&e.graph_node?.part==='body'||e.tid===node.tid+';Label;Label'&&e.graph_node?.part==='label')
       &&e.interaction?.state==='point_observed')}));
-  let receipt=await channel.perform({condition,initialObservation,ready:same,identity:()=>node,...refresh,resolve:s=>{
+  let receipt=await channel.perform({condition,initialObservation,ready:same,identity:()=>node,...refresh,...(reached?{reached}:{}),resolve:s=>{
     const action=preparedGraphSelection(s);
     selection={observation:structuredClone(s),action};
     label=s.ui.elements.find(e=>e.ref===action.ref)?.graph_node?.part==='label';
     return action;
   }});
-  if(label) {
+  if(label&&receipt?.status!=='NOT_APPLIED') {
     // Moving to the label dismisses Loginom's hover overlay. A fresh body click
     // then exposes the settings controls just as in the ordinary path.
     const restored=await channel.observe({condition:'prepared body visible after leaving hover controls',ready:s=>same(s)

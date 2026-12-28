@@ -3022,6 +3022,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
     // D60: recent step references let a stopped release prove that no gesture after its own console menu right click changed the menu.
     operation.sourceCheck?.steps.add(key);
+    (operation.stepKeys??=new Set()).add(key);
     operation.receiptTrail = [...operation.receiptTrail ?? [], operation.lastReceipt].slice(-24);
     return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
       ...(retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(key)&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
@@ -6138,6 +6139,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             }finally{operation.deadline=overallDeadline;}
             if(result.status!=='SUCCEEDED'){
               const error=Object.assign(new Error(result.error??'Node target is not verified'),{code:result.error_code});
+              if(result.status==='AMBIGUOUS'&&result.cleanup_complete===true&&!operation.targetPhase?.pending&&error.message.startsWith('Graph gesture refused before effect'))error.refusedStep=true;
               if(result.status==='FAILED'&&result.cleanup_complete===true&&operation.targetPhase?.move_mismatch&&!operation.targetPhase.pending)
                 error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,
                   settings_unchanged:true,verification:'node_move_position_mismatch'};
@@ -6169,7 +6171,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         operations.set(operation.id,operation);pending=operation;observations.clear();
         let result;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
-          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,
+          record:onRecord,signal,stopSignal,now,resume,releaseStoppedTarget:()=>earlyRelease(operation,signal)?.(),deadlineAt:admissionDeadline,admissionUncertainty,
           nextReceiptSequence:receiptSequence?.next});}
         catch(error){
           // Keep the claimed ID even if the first phase could not be started.

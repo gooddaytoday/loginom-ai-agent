@@ -10,6 +10,7 @@ import {verifiedJavascriptExistingSchemaRefusal} from './javascript-existing-sch
 import {verifiedJavascriptWizardRefusal} from './javascript-wizard-recovery.mjs';
 import {verifiedJavascriptSourcePolicyRefusal,verifiedJavascriptEffectsSourceRefusal,JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT} from './javascript-source-policy-refusal.mjs';
 import {plainPageError} from './page-error.mjs';
+import {releaseGraph} from './node-pending-release.mjs';
 import {NODE_ADD_ONLY_MODE, NODE_CONTRACT_REVISION, nodeFieldNamePattern, validateNodeTargetRequest} from './node-contracts.mjs';
 import {NODE_READ_MODE,nodeReadHandler,isUnchangedTextImportExecution,isUnchangedTransformExecution,captionOnlyRename} from './node-read-contract.mjs';
 
@@ -225,7 +226,7 @@ export async function reconcileNodeWorkflow({operation,adapter,record,now=Date.n
   return true;
 }
 
-export async function applyNode({request, operation, handlers, drivers, record,
+export async function applyNode({request, operation, handlers, drivers, record, releaseStoppedTarget,
   signal, stopSignal, now=Date.now, resume=false, deadlineAt=Infinity, admissionUncertainty, nextReceiptSequence}) {
   request=structuredClone(request);
   const {graph,handler}=validateNodeApplyRequest(request,handlers);
@@ -793,14 +794,15 @@ export async function applyNode({request, operation, handlers, drivers, record,
       await acknowledge({phase:'node_draft_cleanup_required',signature,receipt});
       state.node=node;state.pending=receipt;state.cleanup_complete=false;
     }
-    // No free point for the control, so the gesture was refused before the act: this step did nothing, and all before it is confirmed.
-    const refused=error.receipt?.status==='NOT_APPLIED'&&error.receipt.effect_possible===false&&error.receipt.cleanup_complete===true;
-    const covered=refused&&error.receipt.phase==='preconditions'&&error.receipt.error?.code==='UI_REFERENCE_OBSCURED';
-    // The whole read of variables is one browser call. Refused before its first gesture, it opened nothing either.
+    // The gesture was refused before the act: this step did nothing, and all before it is confirmed. The receipt is of the last step.
+    const refused=error.receipt?.status==='NOT_APPLIED'&&(!operation.lastReceipt?.operation_id||error.receipt.operation_id===operation.lastReceipt.operation_id)
+      &&error.receipt.effect_possible===false&&error.receipt.cleanup_complete===true
+      &&!error.receipt.trace?.some(e=>['ui_preconditions_verified','ui_gesture_applied'].includes(e.event));
     const unread=refused&&state.pending?.phase==='read'&&error.receipt.action_key==='node.variables.variable_output.internal';
+    const looked=refused&&onlyLooked(operation,state,request);
     const releaseNow=failure=>{
       const release=()=>releaseNodeApply({operation,handlers,drivers,record,signal,failure,
-        launchRefused:covered&&['execute_graph_node','execute_wizard'].includes(error.verb)});
+        releaseBeforeTarget:releaseStoppedTarget,launchRefused:refused&&(['execute_graph_node','execute_wizard'].includes(error.verb)||stepsLooked(operation,state)),looked});
       return operation.releaseOwnDraft?operation.releaseOwnDraft(release):release();
     };
     if(calculatorVariableMappingRefusal(operation,error.receipt)||restVariableMappingNoEffectRefusal(operation,error.receipt)||unionWizardOpeningRefusal(operation,error.receipt)
@@ -831,13 +833,18 @@ export async function applyNode({request, operation, handlers, drivers, record,
     // draft at once, so the answer is the reason and the next request.
     // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection, and so do an
     // export, whose release cannot tell whether a file was written, and JavaScript, which proves its own refusals.
-    if(['input_mapping','open','configure','output_mapping','read',...(covered?['node_finish','finish']:[])].includes(state.pending?.phase)&&!operation.transportUncertain
-      &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED'||covered||unread)
+    if((looked||['input_mapping','open','configure','output_mapping','read',...(refused?['node_finish','finish']:[])].includes(state.pending?.phase))&&!operation.transportUncertain
+      &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED'||refused)
       &&!signal?.aborted&&now()<(state.pending.phase==='read'?state.deadline:draftDeadline)
-      &&!state.output_mapping_refusal&&!['exports.text','exports.excel','exports.lgd','programming.javascript'].includes(request.target.type)){
-      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:(covered?'The control of this step had no free place to press, so the gesture was not made: '+error.receipt.error.message
-        :unread?'The variables were not read, and nothing was opened: '+error.receipt.error?.message:String(error.message)).slice(0,1000)});}
+      &&!state.output_mapping_refusal&&(looked||!['exports.text','exports.excel','exports.lgd','programming.javascript'].includes(request.target.type))){
+      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:(unread?'The variables were not read, and nothing was opened: '+error.receipt.error?.message
+        :refused?'The step stopped at a gesture that was refused before it acted: '+(error.receipt.error?.message??error.message):String(error.message)).slice(0,1000),...(refused?refusalCause(error):{})});}
       catch { /* Without the proof of a quiet node the phase stays pending. */ }
+    }
+    // A later gesture on the scheme was refused before the act. What was made before it stands and is named at once.
+    if(error.refusedStep===true&&state.pending?.phase==='target'&&!state.node&&releaseStoppedTarget&&!operation.transportUncertain&&!signal?.aborted){
+      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)});}
+      catch { /* Without the proof of the scheme the phase stays pending. */ }
     }
     // A cancelled output reread has no unresolved launch. Release only after
     // its driver proves settled browser cleanup and the same quiet graph.
@@ -925,8 +932,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
       pending_phase:state.pending?.phase??null,error:state.output_mapping_refusal??(state.javascript_wizard_refusal&&state.verified_refusal
         ?{code:'JAVASCRIPT_WIZARD_SOURCE_REJECTED',message:String(error.message).slice(0,1000),native:state.javascript_wizard_refusal.native}
         :error.nodeExecutionFailure??{code:treeSeparatorRefused?'REQUEST_REJECTED':state.existing_read_refusal||error.code==='NODE_GRAPH_CONFLICT'?error.code:state.javascript_declared_output_required?JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT:/^(BINDING_PARAMETER_UNSUPPORTED|BINDING_CONFLICT|BINDING_VARIABLE_MISSING|BINDING_TYPE_MISMATCH|BINDING_NULL_UNSUPPORTED|BINDING_VALUE_INVALID|BINDING_PORT_MISMATCH|BINDING_SOURCE_UNVERIFIED|UNION_AUTO_MATCH_AMBIGUOUS|LOGINOM_IMPORT_SCHEMA_CHANGED|LOGINOM_ROW_COUNT_MISMATCH|LOGINOM_ROW_COUNT_UNAVAILABLE|LOGINOM_FILE_CHANGED|NODE_LABEL_NOT_PRESERVED|LINK_REMOVAL_REFUSED):/.exec(String(error.message))?.[1]??'NODE_APPLY_STOPPED',message:plainPageError(error.message).slice(0,1000),
-        ...(typeof error.receipt?.error?.code==='string'&&typeof error.receipt.error.message==='string'?{cause:{code:error.receipt.error.code.slice(0,120),
-          message:String(error.receipt.error.message??'').slice(0,240)}}:{})})};
+        ...refusalCause(error)})};
   }
 }
 
@@ -934,7 +940,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
  * release proof clears the phase; verified phases keep their facts, while an
  * unverified commit or launch is reported as unknown rather than inferred.
  */
-export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,editedDraft=false,cancelledRead=false,launchRefused=false}) {
+export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,editedDraft=false,cancelledRead=false,launchRefused=false,looked=false}) {
   const state=operation.nodeApply,pending=state?.pending??(!state?.node&&state?.target_reconciled?{phase:'target'}:null),request=state?.request;
   requireValue(!cancelledRead||pending?.phase==='read'&&request?.mode===NODE_READ_MODE
     &&request.target.type==='programming.javascript','Only a stopped JavaScript output reread can complete as cancelled');
@@ -948,7 +954,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
       phases:state.phases.map(({value,...p})=>p),node:proof.node,execution:state.execution,output:state.output,
       package_saved:false,cleanup_complete:true,configuration:{status:request.mode===NODE_ADD_ONLY_MODE&&proof.node?'unknown':'not_requested'},warnings:proof.warnings??[],
       checkpoint_kind:'local_node_released',persisted_package_verified:false,pending_phase:null,released_phase:pending.phase,
-      error:{code:'NODE_OPERATION_RELEASED',message:'Early node phase released after confirmed browser completion and a quiet original graph; the stopped phase was not repeated.'},
+      error:failure??{code:'NODE_OPERATION_RELEASED',message:'Early node phase released after confirmed browser completion and a quiet original graph; the stopped phase was not repeated.'},
       next_step:request.mode===NODE_READ_MODE?{tool:'dock_node_read',original_operation_id:operation.id,
         instruction:'The early read was released without reading output. Call dock_node_read with a NEW operation_id and source_operation_id:'
           +JSON.stringify(request.parameters.source_operation_id)+'. Do not reconfigure or recreate its existing node.'}
@@ -993,7 +999,8 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   // A released reread keeps its source unless that schema was observed stale.
   const readSource=readingOnly&&!state.read_schema_changed?request.parameters.source_operation_id
     :pending.phase==='read'&&execution.status==='completed'&&configuration.readback?operation.id:null;
-  const nothingDone=launchRefused&&readingOnly&&state.phases.every(p=>p.effect_possible===false);
+  const untouched=looked&&proof.effect_possible===false&&!!proof.graph&&hash(releaseGraph(operation.targetPhase.final_graph))===hash(proof.graph);
+  const nothingDone=untouched||launchRefused&&readingOnly&&state.phases.every(p=>p.effect_possible===false);
   const result={operation_id:operation.id,status:nothingDone?'NOT_APPLIED':'FAILED',effect_possible:!nothingDone,phases:state.phases.map(({value,...p})=>p),
     node:nodeRemoved?null:state.node,execution,output:state.output,package_saved:false,cleanup_complete:true,
     warnings:[...(proof.cleanup.wizard_closed?['The unsaved wizard draft of this node was cancelled during release.']:[]),
@@ -1035,6 +1042,11 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
             +' complete group_by and measures with one explicit input zero naming the observed source/output (the existing link stays); the input fields are then checked before any launch'
           :' and inputs:[] (existing links stay), supplying the complete intended settings for an existing node of this type')
         +'; choose finish:"execute" when output is needed. Saving the package and work on other nodes are allowed now.'}};
+  if(untouched){
+    const instruction='Nothing was created or changed, so no inspection or release is needed. Repeat this request with a NEW operation_id.';
+    Object.assign(result,{warnings:[],execution:state.execution,configuration:{status:'not_requested'},error:{...result.error,message:result.error.message+'. The scheme is unchanged. '+instruction},
+      next_step:{tool:request.mode===NODE_READ_MODE?'dock_node_read':'dock_node_apply',original_operation_id:operation.id,instruction}});
+  }
   const event={operation_id:operation.id,action_key:'node.apply',action_revision:NODE_CONTRACT_REVISION,
     phase:'node_operation_released',signature:state.signature,receipt:{...pending,proof},result};
   const saved=await record(event);
@@ -1044,6 +1056,14 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
 }
 
 // The receipt names each removed link by its public endpoints only.
+// Every step so far only selected a node, moved the view or read the scenario variables, and the target phase only found the existing node.
+const LOOKS=new Set(['ui.act','node.viewport.reveal.internal','node.variables.user_runtime_read.internal']);
+const stepsLooked=(operation,state)=>operation.stepKeys instanceof Set&&[...operation.stepKeys].every(key=>LOOKS.has(key))&&operation.nodeChangePossible!==true
+  &&state.phases.every(p=>['workflow','target'].includes(p.phase)||p.effect_possible===false);
+const onlyLooked=(operation,state,request)=>stepsLooked(operation,state)&&request.target.kind==='existing'&&state.target_preflight_effect_possible!==true
+  &&state.execution.status==='not_requested'&&state.phases.some(p=>p.phase==='target'&&p.effect_possible===false)
+  &&!!operation.targetPhase?.final_graph&&!operation.targetPhase.pending&&!operation.targetPhase.receipts?.length;
+const refusalCause=error=>typeof error.receipt?.error?.code==='string'&&typeof error.receipt.error.message==='string'?{cause:{code:error.receipt.error.code.slice(0,120),message:String(error.receipt.error.message??'').slice(0,240)}}:{};
 const targetWarnings=state=>state.phases.find(p=>p.phase==='target')?.value?.target?.warnings??[];
 const removedLinks=target=>target.target?.removed_links?.length
   ?{removed_links:target.target.removed_links.map(link=>Object.fromEntries(['source','output','target','input'].map(f=>[f,link[f]])))}:{};

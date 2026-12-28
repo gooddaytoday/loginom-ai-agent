@@ -1455,6 +1455,10 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if (preparedSteps.length > 512) { preparedSteps.shift(); preparedStepsTrimmed = true; }
       signal?.throwIfAborted();
       if (now() >= operation.deadline) throw new Error('Node procedure deadline elapsed before mutation');
+      // To select a node or to move the view changes nothing in the scenario. Everything else might, and a lost reply leaves the mark.
+      const changedBefore=operation.nodeChangePossible===true;
+      if(!['scroll','scroll_horizontal'].includes(action.verb)
+        &&!(action.verb==='click'&&['body','label'].includes(before.ui.elements.find(e=>e.ref===action.ref)?.graph_node?.part)))operation.nodeChangePossible=true;
       // A dispatched visualizers opening replaces the graph asynchronously,
       // just like a wizard opening. Settle it once within the original budget.
       const openingWait=preparedNodeContext&&['open_wizard','begin_wizard','confirm_wizard_deactivation','wizard_step','open_node_views'].includes(action.verb)
@@ -1502,6 +1506,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         throw new Error('Node procedure receipt identity differs; inspect the original browser receipt');
       }
       operation.cleanupConfirmed = result.cleanup_complete === true;
+      if(result.effect_possible===false&&result.cleanup_complete===true)operation.nodeChangePossible=changedBefore;
       operation.nodeEffectPossible ||= result.effect_possible === true;
       if(result.effect_possible===true
         &&['confirm_wizard_deactivation','finish_wizard','execute_wizard','deactivate_graph_node','execute_graph_node'].includes(action.verb))
@@ -1537,7 +1542,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
     // input never contains a resolver or a recipe. Only a durably recorded,
     // strictly pre-gesture epoch/scan refusal, owned busy mask or proved body replacement
     // permits a new local attempt with unchanged identity and intent.
-    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, processControl, settleProcessConsole, launchedProcessGesture=false, consoleMenuGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false }) {
+    async perform({ condition, ready, resolve, identity, confirmIdentity, timeoutMs = 15000, initialObservation, refreshReplacedBody, processControl, settleProcessConsole, launchedProcessGesture=false, consoleMenuGesture=false, preserveJoinMapping=false, variablesUnionInputChange=false, reached }) {
       if (typeof resolve !== 'function' || typeof identity !== 'function') {
         throw new Error('A bound action resolver and domain identity are required');
       }
@@ -1675,14 +1680,24 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           // toolbar being redrawn passes by itself: look until this same control is free, then act once more. What lies past
           // the window does not come by waiting.
           const controls=(s,a)=>[a.ref,a.source_ref,a.target_ref,...(a.fields??[]).map(f=>f.ref)].filter(Boolean).map(ref=>s.ui.elements.find(e=>e.ref===ref));
-          const name=e=>e?digest(canonical([e.tid,e.identity,e.kind,e.role,e.label,e.graph_execution?.node_id,e.graph_execution?.mode])):null;
+          const name=e=>e?digest(canonical([e.tid,e.identity,e.kind,e.role,e.label,e.graph_execution?.node_id,e.graph_execution?.mode,e.signature?.native_graph])):null;
           const own=controls(observed,action).map(name),away=r?.output?.ui?.elements?.some(e=>own.includes(name(e))
             &&(e.interaction?.state==='outside_viewport'||e.interaction?.beyond_diagram===true&&!r.output.ui.masks?.length));
-          const coveredRefusal=r?.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_OBSCURED'&&!coveredLooks&&own.length>0&&!own.includes(null)&&!away;
+          const stale=r?.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_STALE';
+          // Only an opting-in source selector can prove a replaced native body.
+          // This remains a new observation and bound attempt, never a raw retry.
+          const bodyRefusal=stale&&bodyRefreshes===0&&typeof refreshReplacedBody==='function'
+            &&refreshReplacedBody({receipt:r,observation:observed,action})===true;
+          const launchGeometryRefusal=stale&&action.verb==='execute_graph_node'&&r.error.message==='Observed control geometry changed';
+          // Loginom redrew the control before the act: the same look finds it again, once and with the same proof as a covered one.
+          const redrawn=stale&&!bodyRefusal&&!bodyRefreshes&&!launchGeometryRefusal&&!launchGeometryRefreshed;
+          const coveredRefusal=(redrawn||r?.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_OBSCURED')&&!coveredLooks&&own.length>0&&!own.includes(null)&&!away;
           if (launchGeometryRefreshed&&!coveredRefusal || r?.status !== 'NOT_APPLIED'
             || r.effect_possible !== false || r.cleanup_complete !== true
             || r.trace?.some(e => ['ui_preconditions_verified','ui_gesture_applied'].includes(e.event))
             || !Array.isArray(r.trace)) throw error;
+          // What the gesture was for is already on the page, so there is nothing left to press.
+          if(r.output?.ui&&reached?.(r.output)===true)return structuredClone(r);
           const epochRefusal=r.phase==='preconditions'&&r.error?.code==='UI_EPOCH_CHANGED'
             ||r.phase==='observing'&&r.error?.code==='UI_ROOT_STALE';
           const consoleEpochRefusal=quietConsole&&epochRefusal&&r.error?.code==='UI_EPOCH_CHANGED';
@@ -1696,8 +1711,6 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           const scanRefusal=timeScanRefusal(r,'ui.act');
           const graphRefusal=action.verb==='execute_graph_node'&&r.phase==='preconditions'
             &&r.error?.code==='GRAPH_EXECUTION_CONTEXT_CHANGED';
-          const launchGeometryRefusal=action.verb==='execute_graph_node'&&r.phase==='preconditions'
-            &&r.error?.code==='UI_REFERENCE_STALE'&&r.error.message==='Observed control geometry changed';
           const nodeChanges=r.trace.filter(e=>['prepared_node_context_changed_before_gesture','prepared_node_surface_mismatch'].includes(e.event));
           const before=nodeChanges[0]?.before,after=nodeChanges[0]?.after;
           // The strict pre-gesture guard did not dispatch. Only a lock-only
@@ -1715,16 +1728,11 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             &&typeof before.locked==='boolean'&&typeof after.locked==='boolean'&&before.locked!==after.locked
             &&JSON.stringify(canonical({...before,locked:false}))===JSON.stringify(canonical({...after,locked:false}))
             &&JSON.stringify(canonical({...before,locked:false}))===JSON.stringify(canonical({...observed.prepared_node_context,locked:false}));
-          // Only an opting-in source selector can prove a replaced native body.
-          // This remains a new observation and bound attempt, never a raw retry.
-          const bodyRefusal=r.phase==='preconditions'&&r.error?.code==='UI_REFERENCE_STALE'
-            &&bodyRefreshes===0&&typeof refreshReplacedBody==='function'
-            &&refreshReplacedBody({receipt:r,observation:observed,action})===true;
           if(!epochRefusal&&!bodyRefusal&&!scanRefusal&&!graphRefusal&&!launchGeometryRefusal&&!nodeLockRefusal&&!coveredRefusal)throw error;
           if(coveredRefusal){
             coveredLooks++;
             covered={error,free:s=>{let next;try{next=resolve(s);}catch{return false;}
-              const now=controls(s,next);return next.verb===action.verb&&JSON.stringify(now.map(name))===JSON.stringify(own)&&now.every(e=>e.interaction?.state==='point_observed');}};
+              const now=controls(s,next);return next.verb===action.verb&&!now.includes(undefined)&&JSON.stringify(now.map(name))===JSON.stringify(own)&&now.every(e=>e.interaction?.state==='point_observed');}};
           }
           if(bodyRefusal)bodyRefreshes++;
           launchGeometryRefreshed=launchGeometryRefusal;
@@ -1742,7 +1750,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             ...(processEpochRefusal?{reason:'launched_process_epoch_changed'}:{}),
             ...(menuEpochRefusal?{reason:'process_console_menu_epoch_changed'}:{}),
             ...(processLockRefusal?{reason:'launched_process_lock_changed'}:{}),
-            ...(coveredRefusal?{reason:'control_covered'}:{}),
+            ...(coveredRefusal?{reason:redrawn?'control_redrawn':'control_covered'}:{}),
           });
           if (event?.rejected_operation_id !== r.operation_id || event.retry !== attempt + 1
             || event.binding_sha256 !== binding || event.intent_sha256 !== intent) {

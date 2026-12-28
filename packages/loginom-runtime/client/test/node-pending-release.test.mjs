@@ -697,6 +697,11 @@ for(const foreign of [false,true])test('abandon_operation after '+type+' input '
  };
  const r=request();r.target.type=type;f.runtime.startNodeApply(r);
  const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+ // Run 05c: a menu closed without a choice is settled at once, a foreign wizard on the page keeps the phase.
+ if(clean&&!foreign){
+  assert.deepEqual([job.outcome.status,job.outcome.output.pending_phase,job.outcome.output.cleanup_complete],['FAILED',null,true]);
+  assert.equal(f.runtime.hasUnsettledWork(),false);f.runtime.assertPreparationAllowed();assert.deepEqual(ui.gestures,[]);return;
+ }
  assert.equal(job.outcome.output.pending_phase,'input_mapping');assert.equal(job.outcome.status,'AMBIGUOUS');
  const released=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-input'});
  if(foreign){
@@ -823,9 +828,14 @@ for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu',
   throw new NodeProcedureStepError(receipt);
  };
  const apply=request();apply.target.type=type;f.runtime.startNodeApply(apply);
- assert.equal((await f.runtime.waitNodeApply('apply',{timeoutMs:1000})).outcome.output.pending_phase,'input_mapping');
+ const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+ if(stage==='menu'){
+  // Run 05c: the refused opening is settled at once by the same proof that a release by hand would use.
+  assert.deepEqual([outcome.status,outcome.output.pending_phase,outcome.output.cleanup_complete],['FAILED',null,true]);
+  assert.deepEqual(ui.gestures,[]);
+ }else assert.equal(outcome.output.pending_phase,'input_mapping');
  if(closedInput||reopenedInput)assert.deepEqual((await f.runtime.inspect({operationId:'apply'})).output.recovery_options,['abandon_operation']);
- const result=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-sort'});
+ const result=stage==='menu'?undefined:await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-sort'});
  if(reopenedInput){
   assert.equal(result.error?.code,'NODE_RELEASE_REFUSED',JSON.stringify(result));
   assert.equal(native.card.Controller.FController,editedWizard);
@@ -842,7 +852,7 @@ for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu',
   return;
  }
  if(closedInput)assert.deepEqual(ui.gestures,[]);
- assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ if(result)assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
  assert.equal(f.runtime.hasUnsettledWork(),false);
  f.runtime.assertPreparationAllowed();
  assert.equal(original.phase,'released');
@@ -1041,8 +1051,10 @@ for(const fault of [
   throw Error('MCP error -32001: Request timed out');
  };
  const r=request();r.target.type='programming.python';f.runtime.startNodeApply(r);
- assert.equal((await f.runtime.waitNodeApply('apply',{timeoutMs:1000})).outcome.output.pending_phase,'input_mapping');
- if(['running','missing','foreign-receipt','wrong-receipt-owner','wrong-receipt-opening','wrong-receipt-status','incomplete-cleanup'].includes(fault)){
+ const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000}),settled=fault==='refused-before-click';
+ assert.equal(outcome.output.pending_phase,settled?null:'input_mapping');
+ if(settled)assert.deepEqual([outcome.status,rebinds],['FAILED',0]);
+ else  if(['running','missing','foreign-receipt','wrong-receipt-owner','wrong-receipt-opening','wrong-receipt-status','incomplete-cleanup'].includes(fault)){
   const inspected=await f.runtime.inspect({operationId:'apply'});
   assert.deepEqual(inspected.output.recovery_options,[]);
   await assert.rejects(f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-python'}),/Release proof unavailable/);

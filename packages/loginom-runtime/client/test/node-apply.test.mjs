@@ -1,3 +1,4 @@
+import {releaseGraph} from '../lib/node-pending-release.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyNode,releaseNodeApply,validateNodeApplyRequest} from '../lib/node-apply.mjs';
@@ -1141,13 +1142,15 @@ for(const code of ['BINDING_TYPE_MISMATCH','BINDING_NULL_UNSUPPORTED'])test('bin
  const r=await f.run();assert.equal(r.error.code,code);assert.equal(r.status,'NOT_APPLIED');assert.equal(r.effect_possible,false);
 });
 // LAB-1963: a REST variable-port refusal before any gesture keeps no draft; release the node through the same proof.
-for(const fault of [null,'other-node','transport','receipt','effect','phase','journal'])test('REST no-effect variable mapping refusal is released through guarded release: '+fault,async()=>{
+// Run 05c: so does every refusal before the act, whatever node or step it belongs to.
+for(let fault of [null,'other-node','transport','receipt','effect','phase','journal'])test('REST no-effect variable mapping refusal is released through guarded release: '+fault,async()=>{
  const f=fixture({failJournal:fault==='journal'?'node_operation_released':undefined}),p=request();p.target.type=fault==='other-node'?'imports.text':'integration.rest_request';p.mode='request';f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['request']});
  f.drivers.mapPorts=async()=>{f.operation.lastReceipt={id:'apply1:n8',operation_id:'apply1:n8',action_key:'node.variables.variable_mapping.internal'};
   if(fault==='transport')f.operation.transportUncertain=true;
   const effect=fault==='effect';
   throw Object.assign(Error('Port opening blocked'),{receipt:{operation_id:fault==='receipt'?'other':'apply1:n8',action_key:'node.variables.variable_mapping.internal',phase:fault==='phase'?'variable_mapping_read':'variable_mapping',status:effect?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effect,cleanup_complete:!effect,output:{status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect,error:'page.evaluate: Error: Port opening blocked'},error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:'page.evaluate: Error: Port opening blocked'}}});};
  f.drivers.releasePending=async()=>{f.calls.push('release-rest-variable-refusal');return {verified:true,cleanup_complete:true,node_context:{document_id:'doc',workflow_id:'workflow',node_id:'node1'},cleanup:{wizard_closed:false}};};
+ const general=['other-node','phase'].includes(fault);if(general)fault=null;
  const r=await f.run(p);assert.equal(r.status,fault?'AMBIGUOUS':'FAILED',JSON.stringify(r.error));assert.equal(r.cleanup_complete,!fault);assert.equal(r.pending_phase,fault?'input_mapping':null);assert.equal(r.error.code,'NODE_APPLY_STOPPED');
  assert.equal(f.calls.includes('release-rest-variable-refusal'),!fault||fault==='journal');assert.ok(!f.calls.includes('configure')&&!f.calls.includes('execute'));
 });
@@ -1177,11 +1180,52 @@ test('a covered control after the launch leaves the execution unknown',async()=>
  const r=await stopping('finish',covered('click'),{unchanged:true});
  assert.deepEqual([r.status,r.effect_possible,r.execution.status],['FAILED',true,'unknown'],JSON.stringify(r.error));
 });
-for(const [name,receipt,options] of [['another refusal',{error:{code:'UI_CONTEXT_CHANGED',message:'changed'}}],['an unknown act',{status:'AMBIGUOUS',effect_possible:true}],
+for(const [name,receipt,options] of [['an applied gesture',{trace:[{event:'ui_gesture_applied'}]}],['an unknown act',{status:'AMBIGUOUS',effect_possible:true}],
  ['an unfinished cleanup',{cleanup_complete:false}],['a node that is not proved quiet',{},{unproved:true}]])
 test('a stopped step keeps its phase for the inspection: '+name,async()=>{
  const r=await stopping('finish',covered('execute_graph_node',receipt),options);
  assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],['AMBIGUOUS',false,'finish'],JSON.stringify(r.error));
+});
+// Run 05c: every gesture before the refused one only selected a node, yet the step called its outcome unknown and had to be released by hand.
+const graph05c={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:{workflow_id:'workflow'},links:[],foreign_links:[],
+ nodes:[{ref:{document_id:'doc',workflow_id:'workflow',node_id:'node1'},type:'imports.text',label:'Чеки',position:{x:8,y:8},inputs:[],outputs:[0],locked:false,dom_epoch:3}]};
+const looking=async(phase,{verb='click',kind='existing',type='imports.text',keys=['ui.act','node.viewport.reveal.internal','node.variables.user_runtime_read.internal'],changed=false,graph=graph05c,receipts=[],closed=false}={})=>{
+ const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ if(kind==='existing')Object.assign(p,{target:{kind,type,ref:node},inputs:[]});
+ f.drivers.prepareTarget=async()=>({verified:true,cleanup_complete:true,effect_possible:kind==='new',node});
+ Object.assign(f.operation,{stepKeys:new Set(keys),nodeChangePossible:changed,targetPhase:{pending:null,receipts,final_graph:graph05c}});
+ const stop=async()=>{throw covered(verb,{error:{code:'UI_REFERENCE_STALE',message:'Observed control is detached'}});};
+ if(phase==='configure')f.handlers.get('imports.text').configure=stop;else f.drivers[{input_mapping:'mapPorts',open:'openWizard',finish:'finish'}[phase]]=stop;
+ f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:node,graph:releaseGraph(graph),effect_possible:closed,cleanup:{wizard_closed:closed}});
+ return f.run(p);
+};
+for(const phase of ['input_mapping','open'])test('a gesture refused before anything changed ends as not applied: '+phase,async()=>{
+ const r=await looking(phase);
+ assert.deepEqual([r.status,r.effect_possible,r.cleanup_complete,r.pending_phase,r.configuration.status],['NOT_APPLIED',false,true,null,'not_requested'],JSON.stringify(r.error));
+ assert.match(r.error.message,/refused before it acted: Observed control is detached\. The scheme is unchanged\. Nothing was created or changed, so no inspection or release is needed\. Repeat this request with a NEW operation_id\./);
+ assert.equal(r.next_step.tool,'dock_node_apply');assert.match(r.next_step.instruction,/Repeat this request/);assert.equal(r.error.cause.code,'UI_REFERENCE_STALE');
+});
+for(const [name,options] of [['a node was created',{kind:'new',receipts:[{kind:'create',verified:true}]}],['a wizard was opened',{changed:true}],['a step of another kind ran',{keys:['ui.act','node.rest.configure.internal']}],
+ ['the release closed a wizard',{closed:true}],['the scheme differs',{graph:{...graph05c,links:[{source:'a',output:0,target:'b',input:0}]}}]])
+test('a refused gesture names what stands when '+name,async()=>{
+ const r=await looking('open',options);
+ assert.deepEqual([r.status,r.effect_possible,r.cleanup_complete,r.pending_phase],['FAILED',true,true,null],JSON.stringify(r.error));
+ assert.equal(r.node.node_id,'node1');assert.match(r.error.message,/refused before it acted: Observed control is detached/);
+});
+test('a run that never came to its launch says so',async()=>{
+ const renamed=await looking('finish',{receipts:[{kind:'rename',verified:true}]});
+ assert.deepEqual([renamed.status,renamed.execution.status],['FAILED','not_requested'],JSON.stringify(renamed.error));
+ const later=await looking('finish',{receipts:[{kind:'rename',verified:true}],changed:true});
+ assert.deepEqual([later.status,later.execution.status],['FAILED','unknown']);
+});
+test('a new node stays named when a later gesture on the scheme was refused',async()=>{
+ const f=fixture(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ for(const settled of [true,false]){
+  const g=fixture();g.drivers.prepareTarget=async()=>{throw Object.assign(Error('Graph gesture refused before effect: the ports do not fit'),settled?{refusedStep:true}:{});};
+  const r=await g.run(request(),{releaseStoppedTarget:async()=>({verified:true,cleanup_complete:true,target_state:'found',node,warnings:['no link']})});
+  assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],settled?['FAILED',true,null]:['AMBIGUOUS',false,'target'],JSON.stringify(r.error));
+  if(settled){assert.equal(r.node.node_id,'node1');assert.match(r.error.message,/ports do not fit/);assert.deepEqual(r.warnings,['no link']);assert.match(r.next_step.instruction,/node1/);}
+ }
 });
 // Run 08b: a new node may stand past the requested place, and the reply says so.
 test('a warning of the target phase reaches the reply',async()=>{
@@ -1197,10 +1241,10 @@ test('a read of variables that '+name,async()=>{
  f.drivers.readOutput=async()=>{f.operation.cleanupConfirmed=receipt.cleanup_complete??true;throw Object.assign(Error('Node procedure step did not confirm completion; inspect before retry: port gone'),{name:'NodeProcedureStepError',
   receipt:{operation_id:'apply1:n8',action_key:'node.variables.variable_output.internal',phase:'variable_output',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:{code:'X',message:'port gone'},...receipt}});};
  f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:{document_id:'doc',workflow_id:'workflow',node_id:'node1'},cleanup:{wizard_closed:false}});
- const out=await f.run(r),settled=name==='refused before the first gesture';
+ const out=await f.run(r),settled=name!=='opened its preview';
  assert.deepEqual([out.status,out.cleanup_complete,out.pending_phase],settled?['FAILED',true,null]:['AMBIGUOUS',false,'read'],JSON.stringify(out.error));
  assert.match(out.error.message,/port gone/);assert.equal(out.execution.status,'completed');
- if(settled)assert.match(out.error.message,/variables were not read/);
+ if(settled)assert.match(out.error.message,name==='another step'?/refused before it acted/:/variables were not read/);
 });
 for(const field of ['created','configured','executed','unconnected_verified'])test('add_only needs verified '+field+' in the target receipt',async()=>{
  const f=fixture(),prepare=f.drivers.prepareTarget;

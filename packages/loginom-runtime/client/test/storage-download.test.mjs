@@ -222,8 +222,8 @@ for(const list of [false,true])for(const change of ['unchanged','bytes','mtime']
  f.runtime.startNodeApply(request);
  const first=await f.runtime.waitNodeApply(request.operation_id,{timeoutMs:10000});
  assert.equal(first.outcome.error?.cause?.code,'UI_REFERENCE_STALE',JSON.stringify(first));
- const released=await f.runtime.recover(request.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release-import'});
- assert.equal(released.status,'SUCCEEDED');
+ // Run 05c: a refusal before the act is released by the step itself.
+ assert.deepEqual([first.outcome.status,first.outcome.output.pending_phase],['FAILED',null]);assert.equal(f.runtime.hasUnsettledWork(),false);
  if(change==='bytes')f.native.bytes++;
  if(change==='mtime')f.native.mtime='replaced';
  const deadline=f.page.clock+request.budgets.total_ms,click=f.page.click;

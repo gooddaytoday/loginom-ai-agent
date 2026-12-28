@@ -570,13 +570,17 @@ for(const transport of [false,true])test('LAB-506 mask refusal releases settled 
   }
   const result=await mutate(effect);f.state.graph.nodes.find(n=>n.ref.node_id==='created').inputs=[0];return result;
  };
- await stop(f);
+ let settled;
+ if(transport)await stop(f);
+ else {f.runtime.startNodeApply(f.request);settled=(await f.runtime.waitNodeApply('apply',{timeoutMs:1000})).outcome;}
  assert.equal(f.calls.filter(k=>k==='create').length,1);assert.equal(f.state.graph.links.length,0);
  const target=f.state.operation.targetPhase;
  if(transport){assert.equal(target.pending.kind,'connect');assert.equal((await release(f)).error.code,'NODE_RELEASE_REFUSED');}
  else{
   assert.equal(target.pending,null);assert.equal(target.refusals.length,3);
-  const result=await release(f);assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  // Run 05c: nobody has to release it by hand. The answer names the node that stands and the link that is not there.
+  assert.deepEqual([settled.status,settled.output.pending_phase,settled.output.node.node_id],['FAILED',null,'created'],JSON.stringify(settled));
+  assert.match(settled.output.error.message,/MODELFORM_MASK_CONTEXT_CHANGED/);assert.ok(settled.output.warnings.some(w=>w.includes('no link from output 0 of «Source»')));
   f.runtime.assertPreparationAllowed();
  }
 });
@@ -613,14 +617,14 @@ test('an unreachable replacement is a plain refusal that keeps the link and bloc
   assert.deepEqual(f.calls,[]);assert.deepEqual(f.state.graph,before);
   assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
 });
-test('a connect refused after a verified removal can be abandoned',async()=>{
+test('a connect refused after a verified removal is settled at once',async()=>{
   const f=relinkFixture({reachable:true});
   f.runtime.startNodeApply(f.request);
   const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
   assert.notEqual(job.outcome.status,'SUCCEEDED');assert.match(JSON.stringify(job.outcome),/ports are unreachable/);
   assert.equal(f.state.operation.targetPhase.pending,null);
-  const result=await release(f);
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.deepEqual([job.outcome.status,job.outcome.output.pending_phase,job.outcome.output.node.node_id],['FAILED',null,'target']);
+  assert.ok(job.outcome.output.warnings.some(w=>w.includes('no link from output 0 of «Filter»')),JSON.stringify(job.outcome.output.warnings));
   assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
   // 2.4: the proved refusal also tried once to reconnect the removed link.
   assert.deepEqual(f.calls,['remove_link','connect','connect']);

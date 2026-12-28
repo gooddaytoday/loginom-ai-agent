@@ -120,7 +120,7 @@ export async function openPreparedWizard(channel) {
  // The selection draws the settings control, so only then is it known whether the edge of the diagram cuts it: the second
  // round shows the whole node and selects it again.
  for(let round=0;!settings(s)||round<2&&isPreparedNodeCut(s);round++) {
-  const selection=await selectPreparedGraphNode(channel,s,'select prepared node before reopening settings',{refreshReplacedBody:true});
+  const selection=await selectPreparedGraphNode(channel,s,'select prepared node before reopening settings',{refreshReplacedBody:true,reached:settings});
   const now=()=>channel.now?.()??Date.now(),deadline=now()+15000;
   // A succeeded click can precede Loginom's asynchronous SVG replacement.
   // Only a proved new body of the same GUID permits one fresh selection.
@@ -130,7 +130,7 @@ export async function openPreparedWizard(channel) {
   s=await channel.observe({condition:'prepared node settings available',ready:s=>settings(s)||replaced(s)});
   if(!settings(s)) {
    requireValue(now()<deadline,'Prepared node settings deadline elapsed');
-   await selectPreparedGraphNode(channel,s,'select replaced prepared body before reopening settings');
+   await selectPreparedGraphNode(channel,s,'select replaced prepared body before reopening settings',{reached:settings});
    requireValue(now()<deadline,'Prepared node settings deadline elapsed');
    s=await channel.observe({condition:'prepared node settings available',timeoutMs:Math.min(15000,deadline-now()),ready:settings});
   }

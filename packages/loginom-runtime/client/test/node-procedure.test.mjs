@@ -524,8 +524,8 @@ test('recovery journal failure prevents a second gesture',async()=>{
 
 // Three runs of one day: the hint of a port lay over the port, a source lay past the window, and Loginom moved «Выполнить» while
 // it was about to be pressed. The refusal says only that the control had no free point then, so any step looks again and acts once more.
-function coveredFixture({freeAt=6000,free=()=>true,deadline=60000,after,receipts=[{}],element=()=>({}),over={},signal,onLook,verb='click'}={}){
- let clock=1000,mutations=0,reads=0;const records=[],refs=[];
+function coveredFixture({freeAt=6000,free=()=>true,deadline=60000,after,receipts=[{}],element=()=>({}),over={},signal,onLook,verb='click',reached}={}){
+ let clock=1000,mutations=0,reads=0,lostReply=false;const records=[],refs=[];
  const operation={id:'covered',action:{action_key:'node.apply',revision:'1'},deadline,checkpoint:{document_id:'doc',workflow_ref:{prefix:'MF;TF-1',tab_tid:'tab'}}};
  const output=()=>({origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:{tab_tid:'tab',prefix:'MF;TF-1'},dom_epoch:{document:'doc',revision:mutations},
   scan:{complete:true},wizard:{status:'absent'},binding:{node:'node-guid'},ui:{masks:[],dialogs:[],...(mutations&&clock<freeAt?over:{}),truncated:{masks:false,dialogs:false},elements:[{ref:'ui-'+mutations,tid:'MF;TF-1;ModelForm;btnRun',
@@ -534,13 +534,14 @@ function coveredFixture({freeAt=6000,free=()=>true,deadline=60000,after,receipts
  const channel=createNodeProcedure({operation,signal,now:()=>clock,monotonicNow:()=>clock,wait:async ms=>{clock+=ms;},maxSteps:400,targetOrigin:'http://example.test',targetBuild:'7.4.2',
   record:async e=>{records.push(e);return structuredClone(e);},wrapMutation:(code,reference)=>({reference}),execute:async code=>{
    if(typeof code==='string'){reads++;onLook?.(mutations);return {status:'SUCCEEDED',output:output()};}
+   if(lostReply)throw Error('reply lost');
    const refused=receipts[mutations++];refs.push(records.filter(e=>e.phase==='node_step_prepared').at(-1).action.ref);
    const seen=output();if(after)Object.assign(seen.ui.elements[0],after);
    return {operation_id:code.reference.id,action_key:'ui.act',cleanup_complete:true,effect_possible:!refused,status:refused?'NOT_APPLIED':'SUCCEEDED',phase:refused?'preconditions':'completed',
     error:refused?{code:'UI_REFERENCE_OBSCURED',message:'no free point'}:null,trace:[],output:seen,...refused};
   }});
- const perform=()=>channel.perform({condition:'run the node',ready:()=>true,identity:s=>s.binding,resolve:s=>({verb,ref:s.ui.elements[0].ref})});
- return {perform,records,refs,clock:()=>clock,get mutations(){return mutations;},reasons:()=>records.filter(e=>e.phase==='node_step_refresh_authorized').map(e=>e.reason)};
+ const perform=()=>channel.perform({condition:'run the node',ready:()=>true,...(reached?{reached}:{}),identity:s=>s.binding,resolve:s=>({verb,ref:s.ui.elements[0].ref})});
+ return {perform,records,refs,operation,lose:()=>{lostReply=true;},clock:()=>clock,get mutations(){return mutations;},reasons:()=>records.filter(e=>e.phase==='node_step_refresh_authorized').map(e=>e.reason)};
 }
 for(const [name,options,from,to] of [['a hint that leaves after five seconds',{},6000,8000],['a toolbar that was moving',{freeAt:0},1000,2500],
  ['the loading mask of the scheme',{over:{masks:[{kind:'busy',target_tid:'MF;TF-1;ModelForm',dialog_ref:null}]}},6000,8000],
@@ -568,6 +569,30 @@ test('a covered step whose act may have happened is never repeated: '+name,async
 });
 test('a step covered a second time ends with that refusal',async()=>{
  const f=coveredFixture({receipts:[{},{},{}]});await assert.rejects(f.perform(),/no free point/);assert.equal(f.mutations,2);
+});
+// Run 05c: Loginom redrew the control while it was about to be pressed. Nothing was done with the old one, so the new one is pressed once.
+const redrawn={error:{code:'UI_REFERENCE_STALE',message:'Observed control is detached, hidden, disabled, or replaced'}};
+for(const [name,options,mutations,reasons] of [['it is back at once',{freeAt:0,receipts:[redrawn]},2,['control_redrawn']],['it is back under a cover',{receipts:[redrawn]},2,['control_redrawn']],
+ ['a changed epoch comes first',{freeAt:0,receipts:[{error:{code:'UI_EPOCH_CHANGED'}},redrawn]},3,[undefined,'control_redrawn']]])
+test('a control that was redrawn before the gesture is pressed again: '+name,async()=>{
+ const f=coveredFixture(options);await f.perform();assert.equal(f.mutations,mutations);assert.deepEqual(f.reasons(),reasons);
+});
+for(const [name,options] of [['it is redrawn a second time',{freeAt:0,receipts:[redrawn,redrawn,redrawn]}],['another control is there',{freeAt:0,receipts:[redrawn],element:n=>n?{label:'Другая'}:{}}],
+ ['it acted',{freeAt:0,receipts:[{...redrawn,effect_possible:true}]}],['the gesture was applied',{freeAt:0,receipts:[{...redrawn,trace:[{event:'ui_gesture_applied'}]}]}]])
+test('a redrawn control keeps its refusal when '+name,async()=>{
+ const f=coveredFixture(options);await assert.rejects(f.perform(),/detached/);assert.equal(f.mutations,name==='it is redrawn a second time'?2:1);
+});
+test('a refused step whose goal is already on the page ends without another gesture',async()=>{
+ const f=coveredFixture({receipts:[redrawn],reached:s=>s.ui.elements.length===1}),r=await f.perform();
+ assert.equal(f.mutations,1);assert.equal(r.status,'NOT_APPLIED');assert.deepEqual(f.reasons(),[]);
+ const acted=coveredFixture({receipts:[{...redrawn,effect_possible:true}],reached:()=>true});await assert.rejects(acted.perform());
+});
+test('a gesture that may have changed something leaves its mark even when its reply is lost',async()=>{
+ const lost=coveredFixture({receipts:[]}),acted=coveredFixture({receipts:[]}),refused=coveredFixture({freeAt:0,receipts:[redrawn,redrawn]}),looked=coveredFixture({receipts:[],element:()=>({graph_node:{part:'body'}})});
+ lost.lose();await assert.rejects(lost.perform(),/reply lost/);assert.equal(lost.operation.nodeChangePossible,true);
+ await acted.perform();assert.equal(acted.operation.nodeChangePossible,true);
+ await assert.rejects(refused.perform());assert.equal(refused.operation.nodeChangePossible,false);
+ await looked.perform();assert.notEqual(looked.operation.nodeChangePossible,true);
 });
 test('a cancelled step does not wait for a cover to leave',async()=>{
  const controller=new AbortController(),f=coveredFixture({free:()=>false,signal:controller.signal,onLook:n=>{if(n)controller.abort(Error('stopped by the user'));}});

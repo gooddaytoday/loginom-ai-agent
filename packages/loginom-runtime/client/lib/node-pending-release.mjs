@@ -559,6 +559,7 @@ async function readReleaseGraph(operation,node,deadline,now) {
  requireValue(now()<deadline,'Original release graph deadline elapsed');
  requireValue(g?.complete===true&&g.document_id===node.document_id&&g.workflow_ref?.workflow_id===node.workflow_id,
   'A complete graph of the released node is required');
- return {nodes:g.nodes.map(({ref,type,label,position,inputs,outputs})=>({ref,type,label,position,inputs,outputs})),
-  links:g.links,foreign_links:g.foreign_links};
+ return releaseGraph(g);
 }
+export const releaseGraph=g=>({nodes:g.nodes.map(({ref,type,label,position,inputs,outputs})=>({ref,type,label,position,inputs,outputs})),
+ links:g.links,foreign_links:g.foreign_links});
