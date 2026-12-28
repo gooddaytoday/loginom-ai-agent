@@ -72,10 +72,11 @@ test('two-stage union resets reserved automatic destinations for each joined tab
  assert.deepEqual(mappings[1],{...mappings[0],port:2});
 });
 
-// Hunt finding 110: Loginom keeps every field of the main table in the output. The request was refused only after the settings had gone in.
-test('excluding a field of the main table is refused before anything is changed, a field of another table is not',()=>{
- const main=schemas[0][0].name,run=(name,key)=>validateUnionSchemas({...request,parameters:valid(),mappings:[{direction:'output',port:0,changes:[{source:{kind:'configured_field',name},[key]:true}]}]},schemas);
- assert.throws(()=>run(main,'excluded'),error=>error.message.includes(main)&&/main table/.test(error.message));
- const extra=unionOutputFields({input_fields:schemas,mappings:resolveUnionTables(valid(),schemas),prefixes:valid().prefixes}).map(f=>f.name).find(name=>!schemas[0].some(f=>f.name===name));
- assert.ok(extra);assert.doesNotThrow(()=>run(extra,'excluded'));
+// Hunt finding 110: Loginom keeps a main field that a field of another table is joined to. The request was refused only after the
+// settings had gone in. A main field that nothing is joined to can be excluded (measured on 7.4.2, 27.12.2026).
+test('excluding a main field that is joined is refused before anything is changed, any other field can be excluded',()=>{
+ const parameters=valid();parameters.tables[0].fields.find(f=>f.main==='Note').main=null;
+ const run=(...names)=>validateUnionSchemas({...request,parameters,mappings:[{direction:'output',port:0,changes:names.map(name=>({source:{kind:'configured_field',name},excluded:true}))}]},schemas);
+ assert.throws(()=>run('Code','Note'),error=>/Code cannot be excluded/.test(error.message)&&/main table/.test(error.message)&&!/Note/.test(error.message));
+ assert.doesNotThrow(()=>run('Note','Memo','Extra'));
 });
