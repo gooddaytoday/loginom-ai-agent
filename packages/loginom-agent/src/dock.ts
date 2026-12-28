@@ -48,7 +48,7 @@ import { copyQuestion, exportsQuestion, repeatQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 import { copyStateCheckCode } from "./step-attempts"
-import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
+import { CopyReviewSkip, PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 
 type Lease = ServiceHost.Lease
 type ManualEditProgress = Extract<DockProgress, { loginomFields: object }>["loginomFields"]
@@ -71,6 +71,7 @@ const decodeExport = Schema.decodeUnknownOption(ExportMetadata)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepFields)
 const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
+const decodeCopyReviewSkip = Schema.decodeUnknownSync(CopyReviewSkip)
 
 // The product's own tools that serve a delivery to Loginom, offered only beside a prepared Dock: the catalog then
 // describes Dock actions. The profile and the scan only read a local file. Hidden until then, they left a model that looks
@@ -704,9 +705,6 @@ export async function dockToolResult(
         : content || "LOGINOM_TOOL_FAILED",
       metadata: { ...metadata, isError: true, ...(copyCheck && { loginomCopyError: copyStateCheckCode }) },
     })
-  const review = feed?.packageReview && state !== "pending"
-    ? Option.getOrUndefined(decodePackageReview(result._meta?.packageCopyReview))
-    : undefined
   // Session forks copy the completed step, even when the export journal cannot be opened.
   const destination = loginom?.omitted?.["export.destination"] !== undefined ? feed?.agent?.export?.destination : undefined
   const images = result.content.flatMap((block) =>
@@ -719,10 +717,7 @@ export async function dockToolResult(
     metadata: {
       ...metadata,
       ...(windowRestarted && { loginomWindowRestarted: true }),
-      ...(review ? { loginomPackageChanges: { v: 1, ...feed?.packageReview, ...review } } : {}),
-      ...(state === "completed" && result._meta?.packageCopyUnchanged === true && { loginomPackageUnchanged: true }),
-      ...(feed?.packageReview && state === "completed" && result._meta?.loginomCopyReviewDeferred === true &&
-        { loginomCopyReviewDeferred: true }),
+      ...(feed?.packageReview && state === "completed" && copyComparison(result._meta ?? {}, feed.packageReview)),
       ...(destination && { [fullExportDestination]: destination }),
       ...(feed?.missingExport ? { [missingExportReceipt]: feed.missingExport } : {}),
       ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
@@ -731,6 +726,16 @@ export async function dockToolResult(
       ...(state === "pending" ? { loginomPending: true } : {}),
     },
   }
+}
+
+// One answer for a saved copy. None at all means that the card from before an undone save still stands.
+function copyComparison(meta: Record<string, unknown>, owner: { sessionID: string; turnID: string }) {
+  const review = Option.getOrUndefined(decodePackageReview(meta.packageCopyReview))
+  if (review) return { loginomPackageChanges: { v: 1, ...owner, ...review } }
+  const skipped = meta.packageCopyReview === undefined ? meta.loginomCopyReviewSkipped : "unreadable"
+  if (meta.packageCopyUnchanged === true || skipped === "unchanged") return { loginomPackageUnchanged: true }
+  if (meta.loginomCopyReviewDeferred === true) return { loginomCopyReviewDeferred: true }
+  if (skipped !== undefined) return { loginomCopyReviewSkipped: decodeCopyReviewSkip(skipped) }
 }
 
 function oversized(text: string) {

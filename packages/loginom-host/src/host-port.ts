@@ -1302,7 +1302,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const packageAccess = Schema.is(PackageRecheck)(candidate)
             ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
             : undefined
-          const packageReview = "packageCopyReview" in result
+          const compares = "packageCopyReview" in result
+          const packageReview = compares
             ? await import("./package-review-project")
               .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview, true))
               .catch(() => undefined)
@@ -1329,7 +1330,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               loginomReceiptId(body))
               ? pendingEdits
               : undefined
-          if ((packageAccess || manualEdits || packageReview) && body && typeof body === "object") {
+          if ((packageAccess || manualEdits || compares) && body && typeof body === "object") {
             const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
             const fields =
               "loginomFields" in meta && meta.loginomFields && typeof meta.loginomFields === "object"
@@ -1342,6 +1343,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 // An unchanged copy has no card, but the agent must not take «compared and equal» for «not compared».
                 ...(packageReview?.edits.length ? { packageCopyReview: packageReview } : {}),
                 ...(packageReview?.edits.length === 0 ? { packageCopyUnchanged: true } : {}),
+                ...(compares && !packageReview ? { loginomCopyReviewSkipped: "unreadable" } : {}),
                 loginomFields: {
                   ...fields,
                   ...(packageAccess ? { packageAccess } : {}),

@@ -81,6 +81,7 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   expect(unchanged.metadata?.loginomPackageChanges).toBeUndefined()
   // Compared and equal is not the same as not compared: a fix that changed nothing is told by it.
   expect(unchanged.metadata?.loginomPackageUnchanged).toBeUndefined()
+  expect(unchanged.metadata?.loginomCopyReviewSkipped).toBeUndefined()
   expect((await projectPackageReview({ ...packageCopyReview, copy: original }, true))?.edits).toEqual([])
   const equal = await dockToolResult(
     { content: [{ type: "text", text: "Saved again" }], _meta: { packageCopyUnchanged: true } },
@@ -102,6 +103,37 @@ test("keeps the comparison deadline notice on a confirmed Save in the timeline",
   expect(reply.content).toBe(JSON.stringify(receipt))
   expect(reply.metadata?.loginomCopyReviewDeferred).toBe(true)
   expect(reply.metadata?.loginomPackageChanges).toBeUndefined()
+})
+
+test("a saved copy leaves exactly one answer about its comparison on the step", async () => {
+  const review = {
+    packageName: "Продажи.lgp", copyPath: "/user/Продажи — правка агента.lgp", originalPath: "/user/Продажи.lgp",
+    revision: "c".repeat(64), edits: [{ kind: "node_configured", guid: "filter", label: "Фильтр" }],
+  }
+  const answer = async (_meta: Record<string, unknown>) => {
+    const { metadata } = await dockToolResult(
+      { content: [{ type: "text", text: JSON.stringify({ operation_id: "save-copy", status: "SUCCEEDED" }) }], _meta },
+      1,
+      { toolCallId: "call_save", packageReview: { sessionID: "ses_review", turnID: "msg_save" } },
+    )
+    const { generation, loginom, ...rest } = metadata ?? {}
+    return rest
+  }
+
+  expect(Object.keys(await answer({ packageCopyReview: review }))).toEqual(["loginomPackageChanges"])
+  // The Host's record that this version cannot read is a lost comparison too.
+  expect(await answer({ packageCopyReview: { ...review, edits: [{ kind: "node_split", guid: "filter" }] } }))
+    .toEqual({ loginomCopyReviewSkipped: "unreadable" })
+  expect(await answer({ packageCopyReview: null })).toEqual({ loginomCopyReviewSkipped: "unreadable" })
+  expect(await answer({ packageCopyUnchanged: true })).toEqual({ loginomPackageUnchanged: true })
+  expect(await answer({ loginomCopyReviewSkipped: "unchanged" })).toEqual({ loginomPackageUnchanged: true })
+  expect(await answer({ loginomCopyReviewDeferred: true })).toEqual({ loginomCopyReviewDeferred: true })
+  for (const reason of ["original_changed", "copy_unsaved", "copy_not_open", "too_large", "unreadable"])
+    expect(await answer({ loginomCopyReviewSkipped: reason })).toEqual({ loginomCopyReviewSkipped: reason })
+  // A reason of another runtime version is still a missing comparison.
+  expect(await answer({ loginomCopyReviewSkipped: "moon_phase" })).toEqual({ loginomCopyReviewSkipped: "failed" })
+  // The card from before an undone save still stands, and the step says nothing.
+  expect(await answer({})).toEqual({})
 })
 
 test("publishes the review for the pair of archives that exceeded the MCP response budget", async () => {
