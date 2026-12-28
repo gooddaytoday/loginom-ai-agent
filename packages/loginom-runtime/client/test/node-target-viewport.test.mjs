@@ -344,8 +344,9 @@ for(const placement of ['offscreen source','distant target','minimum zoom','LAB-
 });
 for(const [fault,expected] of [
  ['same_position','SUCCEEDED'],
- ['missing_move','AMBIGUOUS'],
- ['scroll_changed','AMBIGUOUS'],
+ // Run 08b: the unchanged scheme says that the node was not moved. The drag is repeated once, and nothing stays unknown.
+ ['missing_move','NOT_APPLIED'],
+ ['scroll_changed','NOT_APPLIED'],
 ])test('LAB-2693: native-grid move with unchanged position and '+fault,async t=>{
  t.mock.timers.enable({apis:['Date'],now:10000});
  const f=fixture('move','native_grid_'+fault,undefined,()=>t.mock.timers.tick(15000));
@@ -354,16 +355,16 @@ for(const [fault,expected] of [
   target:{kind:'existing',type:'transform.sorting',...f.effect.parameters}};
  const operation={id:'native-grid-move',deadline:25000};
  let receipt;
- const adapter={preflight:async()=>{},observe:f.read,positionMatches:browserAdapter.positionMatches,
+ const adapter={preflight:async()=>{},observe:f.read,positionMatches:browserAdapter.positionMatches,wait:async()=>{},
   mutate:async effect=>{receipt=await f.run(effect);return receipt;}};
  const result=await prepareNodeTarget({request,operation,adapter,record:async event=>event,now:()=>10000});
- assert.deepEqual(f.order,['reveal','move']);
+ assert.deepEqual(f.order,expected==='SUCCEEDED'?['reveal','move']:['reveal','move','reveal','move']);
  assert.deepEqual((await f.read()).nodes[0].position,{x:936,y:80});
  assert.equal(result.status,expected,JSON.stringify({browser_error:receipt?.error,operation_error:result.error,pending:result.pending}));
  if(expected==='SUCCEEDED'){
   assert.equal(operation.targetPhase.pending,null);
   assert.deepEqual(result.effects.map(({kind,verified})=>[kind,verified]),[['move',true]]);
  }else{
-  assert.equal(operation.targetPhase.pending.kind,'move');
+  assert.equal(operation.targetPhase.pending,null);assert.match(result.error,/refused before effect/);
  }
 });

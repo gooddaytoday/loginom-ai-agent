@@ -1183,6 +1183,12 @@ test('a stopped step keeps its phase for the inspection: '+name,async()=>{
  const r=await stopping('finish',covered('execute_graph_node',receipt),options);
  assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],['AMBIGUOUS',false,'finish'],JSON.stringify(r.error));
 });
+// Run 08b: a new node may stand past the requested place, and the reply says so.
+test('a warning of the target phase reaches the reply',async()=>{
+ const f=fixture(),prepare=f.drivers.prepareTarget;
+ f.drivers.prepareTarget=async(...args)=>{const v=await prepare(...args);return {...v,target:{...v.target,warnings:['The new node stands elsewhere.']}};};
+ const r=await f.run();assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));assert.ok(r.warnings.includes('The new node stands elsewhere.'),JSON.stringify(r.warnings));
+});
 // Run 03c: a read of variables that was refused before its first gesture opened nothing, so only its reason is left.
 for(const [name,receipt] of [['refused before the first gesture',{}],['opened its preview',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false}],['another step',{action_key:'node.variables.user_values.internal'}]])
 test('a read of variables that '+name,async()=>{

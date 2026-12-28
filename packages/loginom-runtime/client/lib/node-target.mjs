@@ -92,20 +92,27 @@ const finishedLinkDrag=(effect,receipt)=>effect.kind==='connect'&&receipt?.statu
  &&receipt.operation_id===effect.id&&receipt.phase==='applying'&&receipt.cleanup_complete===true
  &&!receipt.output?.added_links?.length&&!receipt.output?.added_ports?.length
  &&!!receipt.trace?.some(e=>e.event==='mouse_released');
+// Every other gesture waits until its effect is on the scheme. When it waited to the end in vain, the scheme decides as well.
+const waitedInVain=(effect,receipt)=>!submodelPress[effect.kind]&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true
+ &&String(receipt.error).startsWith('Readiness timeout: graph_effect_visible_and_drag_idle');
+// The drag of a node changes only its place, so the scheme at rest tells its whole outcome, whatever stopped the gesture.
+const finishedMove=(effect,receipt)=>effect.kind==='move'&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true;
+const finishedGesture=(effect,receipt)=>finishedLinkDrag(effect,receipt)||finishedMove(effect,receipt)||waitedInVain(effect,receipt);
 async function settleAttempt(effect,receipt,graph,adapter,look){
  let refused=unchangedAttempt(effect,receipt,effect.before,graph);
- if(refused||!finishedLinkDrag(effect,receipt))return {refused,graph};
+ if(refused||!finishedGesture(effect,receipt))return {refused,graph};
  const wait=adapter.wait??(ms=>new Promise(resolve=>setTimeout(resolve,ms)));
- for(let looks=0,unchanged=0;looks<8&&sameDomainGraph(effect.before,graph);looks++){
-  unchanged=graph.complete===true&&graph.interaction_ready===true?unchanged+1:0;
-  if(unchanged===3){refused={...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'};break;}
+ const moving=finishedMove(effect,receipt),unchanged=g=>sameDomainGraph(effect.before,g);
+ for(let looks=0,still=0,last=effect.before;looks<8&&(moving?!verifyNodeTargetEffect(effect,graph,adapter.positionMatches):unchanged(graph));looks++){
+  still=graph.complete!==true||graph.interaction_ready!==true?0:sameDomainGraph(last,graph)?still+1:1;last=graph;
+  if(still===3){if(unchanged(graph))refused={...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'};break;}
   await wait(700);graph=await look();
  }
  return {refused,graph};
 }
 const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed===true&&recovery.cleanup_complete===true
  &&receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
- &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&['connect',...Object.keys(submodelPress)].includes(effect.kind))
+ &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&receipt.refusal_proof==='complete_unchanged_graph')
  &&sameDomainGraph(effect.before,graph);
 
 const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='connect'
@@ -292,19 +299,29 @@ function nativeRestServiceEdge(graph,edge){
     &&[source[0],target[0]].every(n=>n.ref.document_id===graph.document_id&&n.ref.workflow_id===graph.workflow_ref.workflow_id);
 }
 
+// Two drawings of 88 by 104 model units, a node with its ports and one line of caption, must not lie on each other.
+const nodeUnder=(graph,current)=>graph.nodes.find(n=>n!==current&&Number.isFinite(n.position?.x)&&Number.isFinite(n.position?.y)
+  &&Math.abs(n.position.x-current.position.x)<88&&Math.abs(n.position.y-current.position.y)<104);
+const placeWarning=place=>'The new node stands at '+JSON.stringify(place.observed)+' instead of the requested '+JSON.stringify(place.requested)
+  +'. Its place changes nothing in the calculation, and it covers no other node.';
 // A completed drag can miss the requested grid point. Settle only that known
 // effect: no other graph change and no unknown browser cleanup may be released.
+// The place of a node made by this step is cosmetic: it stays where it landed ('accepted') unless it lies on another node.
 async function settleMoveMismatch({operation,state,effect,receipt,graph,adapter,record}){
-  if(effect.kind!=='move'||receipt?.status!=='SUCCEEDED'||receipt.cleanup_complete!==true
+  const made=effect.kind==='move'&&effect.parameters.ref.node_id===state.targetId&&state.receipts.some(r=>r.verified&&r.kind==='create');
+  if(effect.kind!=='move'||!(receipt?.status==='SUCCEEDED'||receipt?.status==='AMBIGUOUS'&&graph.interaction_ready===true)||receipt.cleanup_complete!==true
     ||!verifyNodeTargetEffect(effect,graph,()=>true))return false;
   const current=node(graph,effect.parameters.ref.node_id),original=node(effect.before,current.ref.node_id);
   if(!Number.isFinite(current.position?.x)||!Number.isFinite(current.position?.y)
+    ||receipt.status==='AMBIGUOUS'&&same(current.position,original.position)
     ||adapter.positionMatches(current,effect.parameters.position,{...effect,receipt})
     ||!sameDomainGraph(effect.before,{...graph,nodes:graph.nodes.map(n=>n===current?{...n,position:original.position}:n)}))return false;
+  const under=made&&nodeUnder(graph,current);
+  if(made&&!under){state.place={requested:structuredClone(effect.parameters.position),observed:structuredClone(current.position)};return 'accepted';}
   const mismatch={id:effect.id,requested_position:structuredClone(effect.parameters.position),observed_position:structuredClone(current.position),receipt:structuredClone(receipt)};
   const settled={...structuredClone(state),pending:null,last_graph:structuredClone(graph),move_mismatch:mismatch,
     result:{status:'FAILED',phase:'target_incomplete',error:'Completed node move position mismatch: requested '+JSON.stringify(mismatch.requested_position)
-      +', observed '+JSON.stringify(mismatch.observed_position)+'; gesture will not be repeated',
+      +', observed '+JSON.stringify(mismatch.observed_position)+(under?', where it covers «'+under.label+'»':'')+'; gesture will not be repeated',
       node_id:state.targetId,partial_effect:true,cleanup_complete:true,pending:null,
       effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false}};
   const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:settled};
@@ -479,7 +496,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       let receipt;
       try { receipt = normalizeGraphRefusal(effect,await adapter.mutate(effect, operation.deadline, signal)); }
       catch (error) { await commit(); throw error; }
-      if(releasedWithoutLink(effect,receipt)||unansweredPress(effect,receipt)||finishedLinkDrag(effect,receipt)){
+      if(releasedWithoutLink(effect,receipt)||unansweredPress(effect,receipt)||finishedGesture(effect,receipt)){
         state.pending.receipt=structuredClone(receipt);await commit();
         receipt=(await settleAttempt(effect,receipt,await observe(),adapter,()=>{budget();return observe();})).refused??receipt;
       }
@@ -502,7 +519,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // is allowed unless this exact gesture was proved not dispatched.
         // A refused deletion or collapse is reported, never re-dispatched under a new receipt.
         // Unreachable ports repeat the same navigation result; do not retry.
-        if(refresh<2&&!['delete_node',...Object.keys(submodelPress)].includes(kind)&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
+        // A gesture that acted and changed nothing repeats only where a second one can do no harm.
+        const repeats=receipt.native_status!=='AMBIGUOUS'||['connect','rename'].includes(kind)?2:kind==='move'?1:0;
+        if(refresh<repeats&&!['delete_node',...Object.keys(submodelPress)].includes(kind)&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
         throw Object.assign(new Error('Graph gesture refused before effect: '+plainPageError((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition')),
           releasedOffTarget(effect,receipt)?{graph_refusal:'link_target_covered'}:{},
           receipt.placement_refusal?.suggested_position?{suggested_position:structuredClone(receipt.placement_refusal.suggested_position)}:{});
@@ -510,10 +529,10 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       state.pending.receipt = structuredClone(receipt);
       await commit();
       const after = await observe();
-      if(await settleMoveMismatch({operation,state,effect,receipt,graph:after,adapter,record})
-        ||await settleGroupMismatch({operation,state,effect,receipt,graph:after,record}))throw Error(state.result.error);
-      const proof=verifyPreparedTargetEffect({...effect,receipt},after,adapter.positionMatches,request,state);
-      if (receipt?.cleanup_complete !== true || !proof || !verify(before, after, effect,proof)) {
+      const landed=await settleMoveMismatch({operation,state,effect,receipt,graph:after,adapter,record}),accepted=landed==='accepted';
+      if(!accepted&&(landed||await settleGroupMismatch({operation,state,effect,receipt,graph:after,record})))throw Error(state.result.error);
+      const proof=accepted?{}:verifyPreparedTargetEffect({...effect,receipt},after,adapter.positionMatches,request,state);
+      if (receipt?.cleanup_complete !== true || !proof || !accepted&&!verify(before, after, effect,proof)) {
         if(kind==='connect'&&receipt?.error?.message==='Validated link target is no longer ready'){
           // Omit user captions and foreign tids; hashes still expose changes.
           const snapshot=g=>({complete:g.complete,document_id:g.document_id,workflow_id:g.workflow_ref.workflow_id,dom_epoch:g.dom_epoch,
@@ -554,11 +573,11 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     if (state.pending) {
       // Adapter reads the receipt; it is never allowed to reissue the gesture.
       const recovery = await reconcileTargetEffect(adapter,state.pending,graph,operation.deadline,signal);
-      if(recovery?.completed===true&&recovery.cleanup_complete===true
-        &&(await settleMoveMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,adapter,record})
-          ||await settleGroupMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,record})))return structuredClone(state.result);
       const settled=await settleAttempt(state.pending,recovery?.receipt,graph,adapter,()=>{budget();return observe();});
       graph=settled.graph;
+      const finished=recovery?.completed===true&&recovery.cleanup_complete===true;
+      const landed=finished&&await settleMoveMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,adapter,record}),accepted=landed==='accepted';
+      if(finished&&!accepted&&(landed||await settleGroupMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,record})))return structuredClone(state.result);
       const refused=settled.refused??normalizeGraphRefusal(state.pending,recovery?.receipt);
       if(settledGraphRefusal(state.pending,recovery,refused,graph)){
         await save('node_target_refusal_observed',{refusal:{effect:state.pending,receipt:structuredClone(refused),after_graph:graph}});
@@ -566,7 +585,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         state.pending=null;state.last_graph=structuredClone(graph);state.effect_possible=state.receipts.length>0;
         await commit();graph=await observe();
       }else{
-      const proof=verifyPreparedTargetEffect({...state.pending,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
+      const proof=accepted?{}:verifyPreparedTargetEffect({...state.pending,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
       if (!recovery?.verified || recovery.cleanup_complete !== true || !proof) throw new Error('Pending graph effect is unresolved');
       state.receipts.push({ id: state.pending.id, kind: state.pending.kind, parameters: state.pending.parameters, verified: true, receipt: recovery,...(keepBefore(state.pending,request)?{before:state.pending.before}:{}) });
       if (state.pending.kind === 'create') rememberCreatedTarget(state,proof);
@@ -791,7 +810,17 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
     });
     const wanted=state.newPosition??request.target.position;
     const moved=state.receipts.findLast(r=>r.kind==='move'&&same(r.parameters.ref,target.ref)&&same(r.parameters.position,wanted));
-    if (wanted && !adapter.positionMatches(target, wanted,moved?{...moved,receipt:moved.receipt.receipt??moved.receipt}:undefined))graph = await moveTarget(wanted);
+    if (wanted && !same(state.place?.requested,wanted) && !adapter.positionMatches(target, wanted,moved?{...moved,receipt:moved.receipt.receipt??moved.receipt}:undefined)){
+      try{graph = await moveTarget(wanted);}
+      catch(error){
+        // Nothing was moved, and the node made by this step stands complete on the unchanged scheme: go on where it stands.
+        if(request.target.kind!=='new'||state.pending||state.move_mismatch||!String(error.message).startsWith('Graph gesture refused before effect'))throw error;
+        const still=await observe(),current=node(still,state.targetId),under=nodeUnder(still,current);
+        if(!sameDomainGraph(state.last_graph,still))throw error;
+        if(under)throw Error(error.message+'; the new node stands at '+JSON.stringify(current.position)+', where it covers «'+under.label+'»');
+        state.place={requested:structuredClone(wanted),observed:structuredClone(current.position)};await commit();graph=still;
+      }
+    }
     const desired = request.inputs.map(i => ({ source: i.source.node_id, output: i.output, target: state.targetId, input: i.input }));
     // Deleting a pre-existing link first is irreversible here: refuse while it
     // remains if its new pair cannot share the canvas even at minimum zoom.
@@ -937,6 +966,7 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       created: request.target.kind === 'new', links: desired,...(variableDesired.length?{variable_links:graph.variable_links.filter(e=>variableDesired.some(d=>edgeKey(d)===edgeKey(e)))}:{}), auto_created_links: state.auto_created_links ?? [],
       ...((state.replacements??[]).length?{replaced_links:structuredClone(state.replacements)}:{}),
       ...((state.removals??[]).length?{removed_links:structuredClone(state.removals)}:{}),
+      ...(state.place?{warnings:[placeWarning(state.place)]}:{}),
       effects: state.receipts.map(({ id, kind, verified }) => ({ id, kind, verified })), ...(addOnly?{unconnected_verified:true}:{}), configured: false, executed: false, package_saved: false };
     await commit(); return structuredClone(state.result);
   } catch (error) {
@@ -997,19 +1027,19 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   if(state.pending){
     const effect=state.pending;
     const recovery=await reconcileTargetEffect(adapter,effect,graph,deadline,signal);
-    if(recovery.completed===true&&recovery.cleanup_complete===true
-      &&(await settleMoveMismatch({operation,state,effect,receipt:recovery.receipt,graph,adapter,record})
-        ||await settleGroupMismatch({operation,state,effect,receipt:recovery.receipt,graph,record}))){
-      operation.targetPhase=state;return structuredClone(state.result);
-    }
     const settled=await settleAttempt(effect,recovery.receipt,graph,adapter,()=>{signal?.throwIfAborted();return adapter.observe(request,deadline,signal);});
     graph=settled.graph;
+    const finished=recovery.completed===true&&recovery.cleanup_complete===true;
+    const landed=finished&&await settleMoveMismatch({operation,state,effect,receipt:recovery.receipt,graph,adapter,record}),accepted=landed==='accepted';
+    if(finished&&!accepted&&(landed||await settleGroupMismatch({operation,state,effect,receipt:recovery.receipt,graph,record}))){
+      operation.targetPhase=state;return structuredClone(state.result);
+    }
     const refused=settled.refused??normalizeGraphRefusal(effect,recovery.receipt);
     if(settledGraphRefusal(effect,recovery,refused,graph)){
       (state.refusals??=[]).push({id:effect.id,kind:effect.kind,receipt:structuredClone(refused)});
       state.pending=null;state.last_graph=structuredClone(graph);state.effect_possible=state.receipts.length>0;
     }else{
-    const proof=verifyPreparedTargetEffect({...effect,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
+    const proof=accepted?{}:verifyPreparedTargetEffect({...effect,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
     if(!recovery.verified || recovery.cleanup_complete!==true || !proof)return {status:'AMBIGUOUS',phase:'target_incomplete',cleanup_complete:recovery.cleanup_complete===true,pending:effect.id};
     if(effect.kind==='create')rememberCreatedTarget(state,proof);
     state.receipts.push({id:effect.id,kind:effect.kind,parameters:effect.parameters,verified:true,receipt:recovery,...(keepBefore(effect,request)?{before:effect.before}:{})});
@@ -1138,7 +1168,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   const absent=matches.length&&target?requested.filter(i=>!linked(i))
     .map(i=>'The scheme has no link from output '+i.output+' of «'+(second.nodes.find(n=>n.ref.node_id===i.source.node_id)?.label??'')+'» ('+i.source.node_id+') to '+(i.kind?i.kind+' ':'')+'input '+i.input+' of this node.'):[];
   return {verified:true,cleanup_complete:true,node:matches[0]?.ref??null,graph:second,...(childCleanup?{child_cleanup:childCleanup}:{}),
-    target_state:id?'found':'not_created',warnings:[...operation.preTargetWarnings??[],...absent],cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}};
+    target_state:id?'found':'not_created',warnings:[...operation.preTargetWarnings??[],...target?.place?[placeWarning(target.place)]:[],...absent],cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}};
 }
 
 // Activation uses its own browser ledger, not operation.lastReceipt. A visible

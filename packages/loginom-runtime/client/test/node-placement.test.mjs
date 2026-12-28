@@ -367,6 +367,38 @@ function fixture({visible=false,stuck=false,changed=false,ambiguous=false,wrongT
 test('outline is awaited after opening; another workflow cannot provide the control',async()=>{
  const f=fixture({delayed:true});assert.equal((await revealNodePlacement(f.args)).fully_visible,true);assert.equal(f.state().open,false);
 });
+// Runs 08b and 08c: a node was selected, so Loginom changed the scale and left the canvas at the size of the previous one.
+// The canvas shrank during the drag and took the scheme along with the pointer: the node came back to its own place.
+test('after a zoom with a selected node the canvas has the size of the new scale before any gesture is planned',{
+ skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:20000,
+},async()=>{
+ const {chromium}=await import('playwright-core');
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
+ try{
+  const page=await browser.newPage({viewport:{width:1512,height:862}});
+  await page.setContent(`<style>html,body{margin:0;overflow:hidden}#graph{position:absolute;left:324px;top:100px;width:1182px;height:756px;overflow:auto;scrollbar-width:none}
+    svg{display:block;width:100%;height:100%}#node{position:absolute}#outline{position:absolute;left:1200px;top:150px}</style>
+   <button data-tid="MF;TF;ModelForm;btnShowOutline" onclick="outline.hidden=!outline.hidden">map</button>
+   <div style="width:1512px;height:862px" data-tid="MF;TF;ModelForm;cntDiagram"><div id="graph" data-tid="MF;TF;ModelForm;cmpDiagram"><svg></svg><div id="node" data-tid="MF;TF;Graph;New"></div></div>
+   <div id="outline" hidden class="bg-workflow-outline-toolbar"><button data-tid="cnt;tlb;b" data-qtip="Уменьшить масштаб">-</button></div></div>`);
+  await page.evaluate(()=>{
+   const canvas=document.querySelector('#graph'),svg=canvas.querySelector('svg'),body=document.querySelector('#node'),view={scale:1/1.1/1.1,translate:{x:0,y:0},getState:()=>({shape:{node:body}})};
+   const draw=()=>{body.style.left=2664*view.scale+'px';body.style.top=1119*view.scale+'px';body.style.width=87*view.scale+'px';body.style.height=131*view.scale+'px';};
+   const g=globalThis.testGraph={container:canvas,view,sizeDidChange(){svg.style.minWidth=Math.ceil(2903*view.scale)+'px';svg.style.minHeight=Math.ceil(1395*view.scale)+'px';}};
+   document.querySelector('[data-qtip]').addEventListener('click',()=>{view.scale/=1.1;draw();});
+   draw();g.sizeDidChange();canvas.scrollLeft=canvas.scrollTop=10000;
+   globalThis.bg={app:{Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:{FDiagram:{FNodes:{FCollection:[{FGuid:'new',FCell:{}}]},FmxGraph:g}}}})}}}}}}};
+  });
+  const root=page.locator('#graph'),scroll=()=>root.evaluate(e=>({x:e.scrollLeft,y:e.scrollTop,width:e.scrollWidth,height:e.scrollHeight}));
+  assert.deepEqual(await scroll(),{x:1218,y:397,width:2400,height:1153});
+  const r=await revealNodePlacement({page,root,position:{x:2680,y:1144},destination:{x:2968,y:1288},nodeId:'new',scrollNode:true,prefix:'MF;TF',guard:async()=>{},remaining:()=>10000,
+   readViewport:nodePlacementViewport,project:nodePlacementPoint});
+  assert.ok(r.zoom_steps>=1);
+  // The next change of the model gives the canvas its size: nothing may move under a planned drag then.
+  const planned=await scroll();await page.evaluate(()=>globalThis.testGraph.sizeDidChange());
+  assert.deepEqual(await scroll(),planned);assert.deepEqual(r.view.scroll,{x:planned.x,y:planned.y});
+ }finally{await browser.close();}
+});
 test('ambiguous controls and wrong zoom direction never receive a zoom gesture',async()=>{
  for(const options of [{ambiguous:true},{wrongTip:true}]){
   const f=fixture(options);await assert.rejects(revealNodePlacement(f.args),/zoom-out control/);assert.equal(f.state().clicks,0);assert.equal(f.state().open,false);
@@ -392,7 +424,8 @@ test('distant positions stop after the bounded number of zoom steps',async()=>{
 // A valid drop point does not guarantee that the node's lower data port fits.
 test('created node zoom uses its full rendered footprint, not only the drop point',async()=>{
  const f=fixture();f.args.position={x:400,y:900};f.args.nodeId='created';
- f.args.root.evaluate=async(_fn,id)=>{
+ f.args.root.evaluate=async(fn,id)=>{
+  if(fn!==f.args.readViewport)return;
   assert.equal(id,'created');const v=f.state().v;
   return {...structuredClone(v),node_bounds:{x:v.x+386*v.scale,y:v.y+870*v.scale,width:88*v.scale,height:142*v.scale}};
  };

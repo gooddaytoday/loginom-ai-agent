@@ -592,7 +592,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
           root_id:execution.root_id,group_id:execution.group_id,group_record_id:execution.group_record_id};
         const result={operation_id:operation.id,status:'FAILED',effect_possible:state.effect_possible,
           phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
-          package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:readingOnly?'not_requested':'applied'},
+          package_saved:false,cleanup_complete:true,warnings:targetWarnings(state),configuration:{status:readingOnly?'not_requested':'applied'},
           checkpoint_kind:'local_node_failed',persisted_package_verified:false,error:execution.error,
           next_step:correctNodeRequest(request,state.node)};
         await acknowledge({phase:'node_checkpoint',signature,result});state.result=structuredClone(result);
@@ -602,7 +602,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.execution={status:'cancelled',execution_id:execution.execution_id,stop_verified:true};
         const result={operation_id:operation.id,status:'FAILED',effect_possible:state.effect_possible,
           phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
-          package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:readingOnly?'not_requested':'applied'},
+          package_saved:false,cleanup_complete:true,warnings:targetWarnings(state),configuration:{status:readingOnly?'not_requested':'applied'},
           checkpoint_kind:'local_node_stopped',persisted_package_verified:false,
           error:{code:'NODE_EXECUTION_CANCELLED',message:'The identified server execution was cancelled; configured node retained'}};
         await acknowledge({phase:'node_checkpoint',signature,result});state.result=structuredClone(result);
@@ -636,7 +636,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
     if(request.mode===NODE_ADD_ONLY_MODE||captionOnlyRename(request)||request.remove_inputs?.length){
       const result={operation_id:operation.id,status:'SUCCEEDED',effect_possible:state.effect_possible,
         phases:state.phases.map(({value,...p})=>p),node:state.node,...removedLinks(target),execution:state.execution,output:state.output,
-        package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'not_requested'},
+        package_saved:false,cleanup_complete:true,warnings:targetWarnings(state),configuration:{status:'not_requested'},
         checkpoint_kind:'local_node_checkpoint',persisted_package_verified:false};
       await acknowledge({phase:'node_checkpoint',signature,result});
       state.result=structuredClone(result);
@@ -743,13 +743,13 @@ export async function applyNode({request, operation, handlers, drivers, record,
       ...(target.target?.replaced_links?.length?{replaced_links:target.target.replaced_links.map(r=>Object.fromEntries(['removed','created'].map(k=>[k,
         Object.fromEntries(['source','output','target','input'].map(f=>[f,r[k][f]]))])))}:{}),...removedLinks(target),
       execution:state.execution,output:state.output,package_saved:false,cleanup_complete:true,
-      warnings:request.target.type==='imports.text'&&typeof finish.node_label==='string'
+      warnings:[...targetWarnings(state),...request.target.type==='imports.text'&&typeof finish.node_label==='string'
         ?['Import node '+JSON.stringify(state.node)+' has observed caption '+JSON.stringify(finish.node_label)+' after Finish.'
           +(request.target.label!==undefined&&finish.node_label!==request.target.label&&request.parameters.settings?.node_title===undefined
           ?' If the user requested a different caption, '
           +'use a NEW dock_node_apply operation_id on this SAME existing node with target.label set to the requested caption, '
           +'parameters:{settings:{}}, inputs:[], mappings:[], finish:"execute" and read.ports:[0]. This preserves the saved import configuration without uploading again.'
-          :'')]:[],
+          :'')]:[]],
       configuration:{status:readingOnly?'not_requested':request.finish==='close'?'discarded':'applied'},
       checkpoint_kind:request.finish==='close'?'local_node_cancellation':'local_node_checkpoint',persisted_package_verified:false};
     if(request.target.kind==='new'&&request.parameters.preview_only===true&&state.output?.server_profile)result.next_step={
@@ -1044,6 +1044,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
 }
 
 // The receipt names each removed link by its public endpoints only.
+const targetWarnings=state=>state.phases.find(p=>p.phase==='target')?.value?.target?.warnings??[];
 const removedLinks=target=>target.target?.removed_links?.length
   ?{removed_links:target.target.removed_links.map(link=>Object.fromEntries(['source','output','target','input'].map(f=>[f,link[f]])))}:{};
 

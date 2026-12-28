@@ -210,6 +210,14 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
     await gesture(()=>zoom.click({timeout:remaining()}),grow?'zoom_in':'zoom_out');steps++;
     const end=Math.min(Date.now()+1500,Date.now()+remaining());
     do {view=await root.evaluate(readViewport,nodeId);if(view.scale!==old)break;await page.waitForTimeout(Math.min(50,Math.max(0,end-Date.now())));}while(Date.now()<end);
+    // While a node is selected, the native zoom redraws the scheme but leaves the canvas at the size of the previous scale.
+    // The next change of the model, often in the middle of a drag, corrects that size and shifts the scheme under the pointer.
+    // Only the view is touched here: the same native call that Loginom itself makes after a zoom without a selection.
+    await root.evaluate(element=>{
+     const g=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram?.FmxGraph;
+     if(g?.container===element)g.sizeDidChange?.();
+    });
+    view=await root.evaluate(readViewport,nodeId);
     await guard();
     navigationSteps[navigationSteps.length-1].after=view;
     if(!(grow?view.scale>old:view.scale<old)){

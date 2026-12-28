@@ -666,6 +666,88 @@ test('a release names an absent variable link and never one that is drawn or run
  assert.equal(missing.length,1,JSON.stringify(missing));assert.match(missing[0],/no link from output 4 of «Source» \(source\) to control input 0 of this node/);
  assert.deepEqual(await release({drawn:['variables','control'],rest:true}),[]);
 });
+// Run 08b: a new node dropped past its place in the corner of a large scheme. The drag that had to correct it changed nothing,
+// the step called its outcome unknown and the conversation was locked for good. The place of a node is cosmetic.
+const wantedPlace={x:2968,y:1288},droppedAt={x:2680,y:1144};
+const idleDrag={status:'AMBIGUOUS',effect_possible:true,error:'Readiness timeout: graph_effect_visible_and_drag_idle',cleanup_complete:true,
+ move_geometry:{before:{scale:0.7513148009015777,grid_size:8,grid_enabled:true,scale_grid:false,translate:{x:0,y:0},scroll:{x:1217,y:397}},
+  after:{scale:0.7513148009015777,grid_size:8,grid_enabled:true,scale_grid:false,translate:{x:0,y:0},scroll:{x:999,y:293}}}};
+function misplacedNode(fault){
+ const f=fixture(),mutate=f.adapter.mutate,waits=[],observe=f.adapter.observe;let moves=0,pendingPlace;
+ f.graph.interaction_ready=true;f.graph.nodes[0].locked=false;
+ f.graph.nodes.push({ref:ref('other'),type:'imports.text',label:'Other',position:fault==='never_covering'?{x:2720,y:1160}:{x:2300,y:900},inputs:[],outputs:[0],locked:false});
+ const target=()=>f.graph.nodes.find(n=>n.ref.node_id==='target');
+ f.adapter.wait=async ms=>{waits.push(ms);if(pendingPlace&&waits.length===1)target().position=pendingPlace;};
+ f.adapter.positionMatches=(n,p)=>Math.abs(n.position.x-p.x)<0.1&&Math.abs(n.position.y-p.y)<0.1;
+ f.adapter.mutate=async effect=>{
+  const p=effect.parameters;
+  if(effect.kind==='create'){f.calls.push('create');f.graph.nodes.push({ref:ref('target'),type:p.type,label:'Union',position:droppedAt,inputs:[0,1],outputs:[0],locked:false});return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};}
+  if(effect.kind==='rename'){f.calls.push('rename');target().label=p.label;return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};}
+  if(effect.kind!=='move')return mutate(effect);
+  f.calls.push('move');moves++;
+  if(fault==='unreachable')return {status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:'Requested position and the target node do not fit the reachable canvas',placement_refusal:{kind:'unreachable_move_destination',suggested_position:{x:2800,y:1200}}};
+  if(fault==='once'&&moves===2||fault==='completed'){target().position=p.position;return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};}
+  if(fault.startsWith('elsewhere'))target().position={x:2840,y:1200};
+  if(fault==='covering')target().position={x:2340,y:930};
+  if(fault==='late')pendingPlace=p.position;
+  if(fault==='foreign')f.graph.nodes[0].label='Changed by a person';
+  if(fault==='not_ready')f.graph.interaction_ready=false;
+  if(fault==='elsewhere_completed')return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+  return {...structuredClone(idleDrag),...(fault==='cleanup_missing'?{cleanup_complete:false}:{})};
+ };
+ const r={...request(),target:{kind:'new',type:'transform.union_data',label:'Target',position:wantedPlace},inputs:[{source:ref('source'),output:0,input:0}]};
+ return {f,r,waits,target,observe};
+}
+const placeWarning=(from,to)=>'The new node stands at '+JSON.stringify(from)+' instead of the requested '+JSON.stringify(to)+'. Its place changes nothing in the calculation, and it covers no other node.';
+for(const [fault,moves,place] of [['completed',1,wantedPlace],['once',2,wantedPlace],['late',1,wantedPlace],['never',2,droppedAt],['unreachable',1,droppedAt],
+ ['elsewhere',1,{x:2840,y:1200}],['elsewhere_completed',1,{x:2840,y:1200}]])
+test('a finished drag of a new node never stops the step: '+fault,async()=>{
+ const {f,r,target}=misplacedNode(fault),result=await f.run(r);
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['create','rename',...Array(moves).fill('move'),'connect']);
+ assert.deepEqual(target().position,place);assert.equal(f.operation.targetPhase.pending,null);assert.equal(result.node.label,'Target');
+ assert.deepEqual(result.warnings??[],place===wantedPlace?[]:[placeWarning(place,wantedPlace)]);
+ // The saved state remembers the accepted place: the same request again presses nothing.
+ assert.equal((await f.run(r)).replayed,true);assert.equal(f.calls.filter(c=>c==='move').length,moves);
+});
+for(const fault of ['covering','never_covering'])test('a new node over another node is named, and nothing stays pending: '+fault,async()=>{
+ const {f,r}=misplacedNode(fault),result=await f.run(r);
+ assert.notEqual(result.status,'SUCCEEDED');assert.equal(result.pending,null);assert.equal(result.cleanup_complete,true);assert.equal(result.node_id,'target');
+ assert.match(result.error,/covers «Other»/);assert.ok(!f.calls.includes('connect'));
+});
+for(const fault of ['foreign','not_ready','cleanup_missing'])test('a drag whose scheme cannot be trusted stays unknown: '+fault,async()=>{
+ const {f,r}=misplacedNode(fault),result=await f.run(r);
+ assert.equal(result.status,'AMBIGUOUS');assert.equal(f.operation.targetPhase.pending?.kind,'move');assert.equal(f.calls.filter(c=>c==='move').length,1);
+});
+for(const fault of ['never','elsewhere','foreign'])test('inspection and release settle a stopped drag of a new node: '+fault,async()=>{
+ const {f,r}=misplacedNode(fault),mutate=f.adapter.mutate;let kept;
+ f.adapter.mutate=async effect=>{const receipt=await mutate(effect);if(effect.kind!=='move')return receipt;kept=receipt;throw Error('lost reply');};
+ assert.equal((await f.run(r)).status,'AMBIGUOUS');assert.equal(f.operation.targetPhase.pending.kind,'move');
+ f.adapter.reconcile=async()=>({completed:true,verified:true,cleanup_complete:true,receipt:kept});
+ f.adapter.verifyWorkflow=async()=>({verified:true,status:'SUCCEEDED',cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref:workflow});
+ f.operation.nodeApply={request:r,phases:[],pending:{phase:'target'}};
+ const release=()=>releaseNodeTarget({operation:f.operation,adapter:f.adapter,record:async e=>e,deadline:Date.now()+10000});
+ if(fault==='foreign'){await assert.rejects(release(),/remains unresolved/);return;}
+ const proof=await release();
+ assert.equal(proof.node.node_id,'target');assert.equal(f.operation.targetPhase.pending,null);assert.equal(f.calls.filter(c=>c==='move').length,1);
+ assert.ok(proof.warnings.some(w=>w.includes('no link from output 0')),JSON.stringify(proof.warnings));
+});
+// The other gestures wait for their effect in the same way. An unchanged scheme after that wait says that nothing happened.
+for(const [kind,times] of [['create',1],['rename',3],['remove_link',1],['add_input',1],['delete_node',1],['reveal_control',1]])test('a gesture that waited in vain leaves nothing unknown: '+kind,async()=>{
+ const f=fixture(),mutate=f.adapter.mutate,waits=[];f.graph.interaction_ready=true;f.adapter.wait=async ms=>{waits.push(ms);};
+ const run=()=>{f.adapter.mutate=async effect=>{if(effect.kind!==kind)return mutate(effect);f.calls.push(effect.kind);
+  return {status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,error:'Readiness timeout: graph_effect_visible_and_drag_idle'};};};
+ let r=request();
+ if(kind==='remove_link'){f.graph.nodes.push({ref:ref('old'),type:'imports.text',label:'Old',position:{x:8,y:400},inputs:[],outputs:[0]},{ref:ref('target'),type:'transform.union_data',label:'Target',position:{x:160,y:160},inputs:[0,1],outputs:[0]});
+  f.graph.nodes.splice(1,2,f.graph.nodes[2],f.graph.nodes[1]);f.graph.links.push({source:'old',output:0,target:'target',input:0});
+  r={...r,target:{kind:'existing',type:'transform.union_data',ref:ref('target')},inputs:[{source:ref('source'),output:0,input:0,replace_existing:true}]};}
+ if(kind==='delete_node'){f.graph.nodes[0].locked=false;r={document_id:'doc',workflow_ref:workflow,target:{kind:'delete',ref:ref('source')},inputs:[]};}
+ if(kind==='reveal_control'){f.graph.nodes[0].variable_outputs=[{kind:'variables',port:4,port_guid:'source-var'}];
+  r={...r,target:{kind:'new',type:'transform.union_data',position:{x:160,y:160}},inputs:[],variable_inputs:[{source:ref('source'),output:4,input:0,kind:'control'}]};}
+ run();const result=await f.run(r);
+ assert.notEqual(result.status,'SUCCEEDED');assert.equal(f.operation.targetPhase.pending,null,result.error);assert.match(result.error,/refused before effect/);
+ assert.equal(f.calls.filter(c=>c===kind).length,times);
+});
 // D74 (the owner's «Факт по дням» step): a new node drawn over the input port of the next one. The held link found no
 // native target, was released over none and changed nothing, yet it stayed unresolved and closed the chat for writes.
 const offTarget=(effect,native_target=false)=>({action_key:'link.create',operation_id:effect.id,status:'AMBIGUOUS',phase:'applying',effect_possible:true,cleanup_complete:true,
