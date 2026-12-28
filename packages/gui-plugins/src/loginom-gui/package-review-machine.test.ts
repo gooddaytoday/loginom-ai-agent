@@ -118,6 +118,7 @@ const many = (count: number, finding: PackageReviewReport["findings"][number]) =
   Array.from({ length: count }, (_, index) => ({ ...finding, id: `${finding.id}-${index}` }))
 
 const keep = { id: "keep", label: "Оставить как есть", description: "Не менять." }
+
 const question = (id: string, title: string) =>
   ({ ...decision, id, title, approaches: [decision.approaches[0]!, keep] }) satisfies PackageReviewReport["findings"][number]
 
@@ -171,10 +172,12 @@ test("questions come one at a time, only those that change numbers, and never bl
 
 test("every finding is in one list by what becomes of it, with who chose it", () => {
   const all = { ...report, findings: [error, decision, note, advice] } satisfies PackageReviewReport
+
   const named = (state: Parameters<typeof reviewLists>[1]) =>
     Object.fromEntries(Object.entries(reviewLists(all, state)).map(([list, rows]) => [
       list, rows.map((row) => [row.finding.id, row.approach?.id, row.by]),
     ]))
+
   const start = initialReviewSelectionState(all)
   expect(named(start)).toEqual({
     fix: [["input", "check", undefined], ["period", "days", "agent"]],
@@ -187,6 +190,7 @@ test("every finding is in one list by what becomes of it, with who chose it", ()
     (state: typeof start) => chooseApproach(state, decision, "days"),
     (state: typeof start) => chooseApproach(state, advice, proposedApproach(advice)?.id),
   ].reduce((state, step) => step(state), start)
+
   expect(named(chosen)).toEqual({
     fix: [["period", "days", "person"], ["priority", "describe", "added"]],
     leave: [["input", undefined, "removed"]],
@@ -254,7 +258,7 @@ test("a plan saved by an earlier version still decodes", () => {
   expect(readPackageReviewPlan(earlier)).toEqual(earlier)
 })
 
-const part = (input: unknown, status = "completed") => ({
+const part = (input: Omit<PackageReviewReport, "findings"> & { findings: readonly { id: string }[] }, status = "completed") => ({
   type: "tool",
   id: "call",
   name: "loginom_package_review_report",
@@ -282,8 +286,10 @@ test("the request tells the person's answer from the agent's advice", () => {
 })
 
 const submission = buildReviewSubmission(kinds, "msg_review", initialReviewSelectionState(kinds))
+
 const sent = (id: string, plan = submission.plan) =>
   ({ id, type: "user" as const, metadata: { [packageReviewPlanMarker]: plan } })
+
 const result = (id: string, ...items: (typeof PackageFixItem.Type)[]) => ({
   id,
   type: "assistant" as const,
@@ -291,8 +297,11 @@ const result = (id: string, ...items: (typeof PackageFixItem.Type)[]) => ({
     [packageFixMarker]: { version: 1, reviewTurnID: "msg_review", packagePath: report.packagePath, items },
   } } }],
 })
+
 const said = (id: string) => ({ id, type: "assistant" as const, content: [{ type: "text", text: "Готово" }] })
+
 const done = { findingId: "input", status: "fixed" as const, text: "900 строк до и после", checkedBy: "op" }
+
 const half = { findingId: "period", status: "unchecked" as const, text: "в данных нет 31.10" }
 
 test("the outcome of a finding has the agent's words for what was and what is, when the record has them", () => {
@@ -304,6 +313,7 @@ test("the outcome of a finding has the agent's words for what was and what is, w
 test("rounds follow the review, keep the agent's latest report and forget what was undone", () => {
   const messages = [said("msg_review"), sent("fix_1"), said("work"), result("told", done, half), { id: "ask", type: "user" as const },
     said("reply"), sent("fix_2"), said("again")]
+
   const rounds = reviewRounds(messages, "msg_review")
   expect(rounds.map(({ promptID, last, begun, record }) => [promptID, last, begun, record?.items.length])).toEqual([
     ["fix_1", false, true, 2],
@@ -318,6 +328,7 @@ test("rounds follow the review, keep the agent's latest report and forget what w
   expect(reviewRounds(messages.slice(2), "msg_review").map((round) => round.promptID)).toEqual(["fix_2"])
   expect(reviewOf(messages.slice(2), "fix_1", [result("told", done, half)])).toBe("msg_review")
   // Another review's plan and a broken one are not its rounds.
+  // SAFETY: a version that the type does not have is the point here.
   expect(reviewRounds([said("msg_review"), sent("other", { ...submission.plan, reviewTurnID: "x" }),
     sent("broken", { ...submission.plan, version: 2 as 1 })], "msg_review")).toEqual([])
 })
@@ -355,6 +366,7 @@ const tidy = {
   nodes: [{ label: "Узел14", guid: "guid-14", module: "Продажи" }, { label: "Фильтр 1", guid: "guid-1" }],
   approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
 } satisfies PackageReviewReport["findings"][number]
+
 const offered = { ...kinds, findings: [tidy, ...kinds.findings] } satisfies PackageReviewReport
 
 test("the offer to tidy the diagram is apart from the findings and waits for the person", () => {
@@ -392,8 +404,10 @@ test("the offer is one item of the plan, after the fixes, and outside the number
 test("a result counts the findings, and an unfinished offer goes on in the next round", () => {
   const { plan } = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(offered), tidy, "names"))
   const names = { findingId: "tidy-scheme", status: "unchecked" as const, text: "переименовал 9 узлов из 14" }
+
   const outcome = reviewOutcome(reviewRounds(
     [said("msg_review"), sent("fix_1", plan), result("told", done, { ...half, status: "fixed", checkedBy: "op" }, names)], "msg_review"))
+
   expect(outcome).toMatchObject({ fixed: 2, total: 2, reported: true })
   expect(outcome.items.map((entry) => entry.item.findingId)).toEqual(["input", "period", "tidy-scheme"])
 
@@ -408,11 +422,14 @@ test("a result counts the findings, and an unfinished offer goes on in the next 
 
 test("names that cannot be given are not offered again after every round", () => {
   const { plan } = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(offered), tidy, "names"))
+
   const left = (status: "failed" | "unchecked") => {
     const names = { findingId: "tidy-scheme", status, text: "узлы лежат в другом модуле" }
     const outcome = reviewOutcome(reviewRounds([said("msg_review"), sent("fix_1", plan), result("told", done, half, names)], "msg_review"))
+
     return Object.keys(retrySelectionState(offered, outcome).selected)
   }
+
   expect(left("failed")).toEqual(["period"])
   expect(left("unchecked")).toEqual(["period", "tidy-scheme"])
 })
@@ -431,8 +448,10 @@ const blocks = {
   ],
   approaches: [{ id: "blocks", label: "Собрать шаги в блоки", description: "Каждый блок станет подмоделью с этим названием." }],
 } satisfies PackageReviewReport["findings"][number]
+
 // The report may hold them in any order and between the findings.
 const both = { ...kinds, findings: [blocks, ...kinds.findings, tidy] } satisfies PackageReviewReport
+
 const chosen = (state: ReturnType<typeof initialReviewSelectionState>) =>
   chooseApproach(chooseApproach(state, blocks, "blocks"), tidy, "names")
 
@@ -473,21 +492,25 @@ test("a request with nothing but the offer counts no fixes and promises about th
   const alone = buildReviewSubmission(both, "msg_review", chooseApproach(start, blocks, "blocks"))
   expect(alone.plan.selected.map((item) => item.findingId)).toEqual(["group-blocks"])
   expect(alone.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
+
   for (const { prompt } of [alone, buildReviewSubmission(both, "msg_review", chosen(start))]) {
     expect(prompt).not.toMatch(/Исправил N из|проверь результат каждого|Результат отчёта прочитай/)
     // Gathering resets the calculation, and one harmless run at the end may be made.
     expect(prompt).not.toContain("расчёт не запускал")
     expect(prompt).toContain("«Навёл порядок в схеме, ваш пакет не тронут»")
   }
+
   expect(alone.prompt).not.toMatch(/Ради названий|Было → станет/)
 })
 
 test("each part of the offer has its own result and goes on by itself", () => {
   const { plan } = buildReviewSubmission(both, "msg_review", chosen(initialReviewSelectionState(both)))
   const names = { findingId: "tidy-scheme", status: "fixed" as const, text: "2 узла получили понятные названия", checkedBy: "op" }
+
   const after = (status: "unchecked" | "failed", text: string) =>
     reviewOutcome(reviewRounds([said("msg_review"), sent("fix_1", plan),
       result("told", done, { ...half, status: "fixed", checkedBy: "op" }, names, { findingId: "group-blocks", status, text })], "msg_review"))
+
   const broken = after("unchecked", "собрал 1 блок из 2, дальше связь с Loginom прервалась")
   expect(broken).toMatchObject({ fixed: 2, total: 2 })
   const again = buildReviewSubmission(both, "msg_review", retrySelectionState(both, broken), broken)
@@ -508,13 +531,16 @@ test("the names that nodes got are taken from the steps, over all rounds, and no
       metadata: { loginom: { v: 1, operationId: id, state: "settled", status } },
     },
   })
+
   const turn = (id: string, ...content: ReturnType<typeof rename>[]) => ({ id, type: "assistant" as const, content })
   const { plan } = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(), tidy, "names"))
+
   const outcome = reviewOutcome(reviewRounds([
     said("msg_review"),
     sent("fix_1", plan), turn("work_1", rename("a", "GUID-14", "Выручка по городам"), rename("b", "guid-1", "Продажи", "FAILED")),
     sent("fix_2", plan), turn("work_2", rename("c", "guid-7", "Не из списка")),
   ], "msg_review"))
+
   expect(outcome.names.get("guid-14")).toBe("Выручка по городам")
   expect(outcome.names.has("guid-1")).toBe(false)
   expect(outcome.names.size).toBe(2)
@@ -550,6 +576,7 @@ test("the top line states a number only from a calculation, and says so when the
 
 test("the card names an uploaded file without the server's upload prefix, and the request keeps the node's name", () => {
   const stored = `${"af7924d8".repeat(8)}-0-Продажи.csv`
+
   const uploaded = {
     ...report,
     summary: `Импорт ${stored}.`,
@@ -557,6 +584,7 @@ test("the card names an uploaded file without the server's upload prefix, and th
     findings: [{ ...error, title: `Файл ${stored}`, evidence: `Узел «${stored}».`, nodes: [{ label: stored }],
       approaches: [{ id: "a", label: `Заменить ${stored}`, description: `Прочитать ${stored}.` }] }],
   } satisfies PackageReviewReport
+
   const shown = readableReport(uploaded)
 
   expect(JSON.stringify(shown)).not.toContain("af7924d8")

@@ -22,9 +22,13 @@ import { Option, Schema } from "effect"
 import { uploadName } from "./import-source-label"
 
 type Finding = typeof PackageReviewFinding.Type
+
 type Approach = Finding["approaches"][number]
+
 type FindingSelection = { approachId: string; note: string }
+
 type Parts = Parameters<typeof findReview>[0][number]["content"]
+
 type ReviewHistoryMessage = Pick<SessionMessageInfo, "id" | "type"> & Pick<SessionMessageUser, "metadata"> & {
   readonly content?: Parts
 }
@@ -44,7 +48,9 @@ export type ReviewSelectionState = {
 // Reports saved before `group`: only a defect the inspection itself confirmed is said to distort the total.
 export function findingGroup(finding: Finding) {
   if (finding.group) return finding.group
+
   if (finding.category === "readability") return "reading"
+
   return finding.category === "error" && (finding.kind ?? "fix") === "fix" ? "total" : "future"
 }
 
@@ -54,6 +60,7 @@ export function findingGroup(finding: Finding) {
  */
 export function splitOffer(report: PackageReviewReport) {
   const offer = offerFindingIds.flatMap((id) => report.findings.filter((finding) => finding.id === id))
+
   return { rest: offer.length ? { ...report, findings: report.findings.filter((finding) => !isOffer(finding.id)) } : report, offer }
 }
 
@@ -64,18 +71,24 @@ export const onlyOffer = (findingIDs: readonly string[]) => findingIDs.length > 
 export const blockList = (finding: Finding) =>
   finding.evidence.split("\n").filter((line) => line.trim()).map((line) => {
     const [name, ...steps] = line.split(" ← ")
+
     return { name: name.trim(), steps: steps.join(" ← ").trim() }
   })
 
 /** The card's top line. `priced: false` means that numbers could change and nobody has calculated how much. */
 export function reviewHeadline(report: PackageReviewReport) {
   const errors = report.findings.filter((finding) => finding.confirmed).length
+
   if (!report.findings.length) return { kind: "clean" as const, priced: false }
+
   if (report.impact && errors) return { kind: "impact" as const, text: report.impact, priced: true }
+
   const priced = !report.findings.some(
     (finding) => findingGroup(finding) === "total" || (finding.kind === "decision" && findingGroup(finding) !== "reading"),
   )
+
   if (errors) return { kind: "errors" as const, count: errors, priced }
+
   return { kind: "findings" as const, count: report.findings.length, priced }
 }
 
@@ -96,6 +109,7 @@ export function retrySelectionState(report: PackageReviewReport, outcome: Review
       outcome.items.flatMap(({ item, status }) => {
         const finding = report.findings.find((finding) => finding.id === item.findingId)
         const approachId = item.approachId ?? (finding && proposedApproach(finding)?.id)
+
         return !unfinished({ item, status }) || !approachId ? [] : [[item.findingId, { approachId, note: item.note ?? "" }] as const]
       }),
     ),
@@ -118,7 +132,9 @@ export function reviewDraftState(report: PackageReviewReport, rounds: readonly R
 
 function advised(finding: Finding) {
   const approach = finding.approaches.find((item) => item.recommended) ?? finding.approaches[0]
+
   if (finding.kind === "note" || !approach || keeps(approach)) return []
+
   return [[finding.id, { approachId: approach.id, note: "" }] as const]
 }
 
@@ -130,6 +146,7 @@ export function keeps(approach: Approach) {
 /** What the agent would do with a finding, unless it only has advice for the person or «leave as is». */
 export function proposedApproach(finding: Finding) {
   const edits = finding.approaches.filter((approach) => !keeps(approach))
+
   return edits.find((approach) => approach.recommended) ?? edits[0]
 }
 
@@ -145,6 +162,7 @@ export function chooseApproach(
 ): ReviewSelectionState {
   const approach = finding.approaches.find((item) => item.id === approachId)
   const selected = { ...state.selected }
+
   if (!approach || keeps(approach)) delete selected[finding.id]
   else
     Object.defineProperty(selected, finding.id, {
@@ -153,6 +171,7 @@ export function chooseApproach(
       configurable: true,
       writable: true,
     })
+
   return { ...state, selected, answered: { ...state.answered, [finding.id]: true }, asking: undefined }
 }
 
@@ -160,6 +179,7 @@ export function chooseApproach(
 export function askAgain(state: ReviewSelectionState, finding: Finding): ReviewSelectionState {
   const { [finding.id]: _selected, ...selected } = state.selected
   const { [finding.id]: _answered, ...answered } = state.answered
+
   return { ...state, selected: { ...selected, ...Object.fromEntries(advised(finding)) }, answered, asking: finding.id }
 }
 
@@ -171,6 +191,7 @@ export function reviewQuestion(report: Pick<PackageReviewReport, "findings">, st
   const questions = report.findings.filter((finding) => asked(finding) || finding.id === state.asking)
   const open = questions.filter((finding) => !Object.hasOwn(state.answered, finding.id))
   const finding = open.find((finding) => finding.id === state.asking) ?? open[0]
+
   return finding && { finding, index: questions.indexOf(finding) + 1, total: questions.length }
 }
 
@@ -184,10 +205,12 @@ export type ReviewRow = {
 /** Every finding once, by what becomes of it, so the lists add up to the number on top. */
 export function reviewLists(report: PackageReviewReport, state: ReviewSelectionState) {
   const lists: Record<"fix" | "leave" | "note", ReviewRow[]> = { fix: [], leave: [], note: [] }
+
   for (const finding of report.findings) {
     const selection = getFindingSelection(state, finding.id)
     const answered = Object.hasOwn(state.answered, finding.id)
     const decided = finding.kind === "decision" ? (answered ? "person" : "agent") : undefined
+
     if (selection)
       lists.fix.push({
         finding,
@@ -197,6 +220,7 @@ export function reviewLists(report: PackageReviewReport, state: ReviewSelectionS
     else if (finding.kind === "note") lists.note.push({ finding, approach: proposedApproach(finding) })
     else lists.leave.push({ finding, by: decided ?? "removed" })
   }
+
   return lists
 }
 
@@ -228,7 +252,9 @@ export function readableReport(report: PackageReviewReport): PackageReviewReport
 
 export function setFindingNote(state: ReviewSelectionState, findingId: string, note: string): ReviewSelectionState {
   const selection = getFindingSelection(state, findingId)
+
   if (!selection) return state
+
   return { ...state, selected: { ...state.selected, [findingId]: { ...selection, note } } }
 }
 
@@ -244,6 +270,7 @@ export function findReview(
       readonly type: string
       readonly id?: string
       readonly name?: string
+      // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- SAFETY: every reader decodes its own value by schema.
       readonly state?: { readonly status: string; readonly metadata?: Readonly<Record<string, unknown>> }
     }[]
   }[],
@@ -252,6 +279,7 @@ export function findReview(
     for (const part of message.content.toReversed()) {
       if (part.type !== "tool" || part.name !== packageReviewReportTool || part.state?.status !== "completed") continue
       const report = readPackageReviewReport(part.state.metadata?.[packageReviewMarker])
+
       if (report) return { messageID: message.id, partID: part.id, report }
     }
   }
@@ -264,13 +292,16 @@ export function buildReviewSubmission(
   outcome?: ReviewOutcome,
 ) {
   const { rest, offer } = splitOffer(report)
+
   // Names come after the fixes, so that they describe what the nodes do in the end.
   const selected = [...rest.findings, ...offer].flatMap<PackageReviewPlan["selected"][number]>((finding) => {
     const selection = getFindingSelection(state, finding.id)
+
     if (!selection) return []
 
     const note = selection.note.trim()
     const approach = finding.approaches.find((approach) => approach.id === selection.approachId)
+
     return [{
       findingId: finding.id,
       title: finding.title,
@@ -301,6 +332,7 @@ export function formatReviewSubmission(
   const gathered = plan.selected.some((item) => item.findingId === groupBlocksFindingId)
   const tidied = named || gathered
   const fixes = plan.selected.filter((item) => !isOffer(item.findingId)).length + plan.customItems.length
+
   const prompt = [
     `Внеси выбранные улучшения в пакет «${plan.packageName}» по пути «${plan.packagePath}».`,
     "Активируй навык workflow-refactor и работай на рабочей копии пакета. Решение о сохранении, замене или отмене оставь аналитику.",
@@ -330,40 +362,52 @@ export function formatReviewSubmission(
     const findings = plan.selected.map((item, index) => {
       const finding = report.findings.find((finding) => finding.id === item.findingId)
       const offer = isOffer(item.findingId)
+
       // Default captions repeat, so only the GUID tells such nodes apart.
       const nodes = finding?.nodes.map(
         (node) => (node.module ? `${node.module} → ${node.label}` : node.label) + (offer && node.guid ? ` (${node.guid})` : ""),
       )
+
       const approach = finding?.approaches.find((approach) => approach.id === item.approachId)
       const approachLabel = item.approachLabel ?? item.approachId
       const lines = [`${index + 1}. ${item.title}`, `   findingId: ${item.findingId}`]
 
       if (nodes?.length) lines.push(`   Узлы: ${nodes.join(", ")}.`)
+
       if (offer && finding) {
         const heading =
           finding.id === groupBlocksFindingId ? "Блок ← его узлы, подряд из списка выше, подписи до переименования" : "Было → станет"
+
         lines.push(`   ${heading}:\n${finding.evidence.replace(/^/gm, "   ")}`)
       }
+
       const before = outcome?.items.find((entry) => entry.item.findingId === item.findingId)
+
       // Who chose the answer of an earlier round is not kept, so a further round does not say.
       const approachTitle =
         finding?.kind !== "decision" ? "Подход"
         : before ? "Выбранный ответ"
         : Object.hasOwn(answered, item.findingId) ? "Решение аналитика"
         : "Аналитик не ответил, действуй по своему совету"
+
       if (approachLabel) lines.push(`   ${approachTitle}: ${approachLabel}${approach ? ` — ${approach.description}` : ""}`)
+
       if (item.note) {
         const noteLabel = item.customMode
           ? "Свой вариант пользователя (имеет приоритет над подходами из отчёта)"
           : "Уточнение пользователя (имеет приоритет над выбранным подходом)"
+
         lines.push(`   ${noteLabel}: ${item.note}`)
       }
+
       if (before?.status === "unchecked")
         lines.push(`   В прошлый раз ${offer ? "сделано не всё" : "изменено, но не проверено"}: ${before.text}`)
+
       if (before?.status === "failed") lines.push(`   В прошлый раз не вышло: ${before.text}`)
 
       return lines.join("\n")
     })
+
     prompt.push(`Выбранные замечания из проверки:\n${findings.join("\n")}`)
   }
 
@@ -377,8 +421,10 @@ export function formatReviewSubmission(
     : gathered
       ? "«Навёл порядок в схеме, ваш пакет не тронут» и добавь, пересчитывал ли результат, а если вышло не всё, скажи, что готово и что осталось"
       : "«Навёл порядок в схеме, расчёт не запускал, ваш пакет не тронут», а если вышло не со всеми узлами, скажи, сколько названий готово и сколько осталось"
+
   const rows =
     ` Результат отчёта прочитай на копии до первой правки и после последней${gathered ? ", но раньше сборки блоков" : ""}; если числа изменились, сразу после этой строки дай таблицу «Было» и «Стало» по строкам отчёта. Ничего ради неё не складывай и не пересчитывай: только прочитанные значения.`
+
   prompt.push(
     `Итог по каждому findingId сдай через ${packageFixReportTool}: карточка покажет его по пунктам. В чате напиши одной строкой ${told}.${fixes ? rows : ""}`,
   )
@@ -407,6 +453,7 @@ export type ReviewRound = {
 /** What is left of a conversation after an undo. */
 function kept(messages: readonly ReviewHistoryMessage[], revertID: string | undefined) {
   const end = revertID ? messages.findIndex((message) => message.id === revertID) : -1
+
   return end < 0 ? messages : messages.slice(0, end)
 }
 
@@ -415,20 +462,26 @@ export function reviewRounds(messages: readonly ReviewHistoryMessage[], reviewTu
   const rounds: ReviewRound[] = []
   const turns = new Map<ReviewRound, ReviewHistoryMessage[]>()
   let current: ReviewRound | undefined
+
   for (const message of kept(messages, revertID)) {
     if (message.type === "user") {
       if (current) current.last = false
       const plan = readPackageReviewPlan(message.metadata?.[packageReviewPlanMarker])
       current = plan?.reviewTurnID === reviewTurnID ? { promptID: message.id, plan, last: true, begun: false, names: new Map() } : undefined
+
       if (current) rounds.push(current)
     }
+
     if (message.type !== "assistant" || !current || !message.content?.length) continue
     current.begun = true
     current.record = fixRecord(message.content) ?? current.record
+
     if (current.plan.selected.some((item) => item.findingId === tidySchemeFindingId))
       turns.set(current, [...(turns.get(current) ?? []), message])
   }
+
   for (const [round, turn] of turns) round.names = givenNames(turn)
+
   return rounds
 }
 
@@ -440,12 +493,15 @@ const decodeRename = Schema.decodeUnknownOption(
 )
 
 function givenNames(turn: readonly ReviewHistoryMessage[]) {
+  // SAFETY: only messages with content come here, and stepShown reads nothing but their tool parts.
   const steps = turn as Parameters<typeof stepShown>[0]
+
   return new Map(
     turn.flatMap((message) =>
       (message.content ?? []).flatMap((part) => {
         if (part.type !== "tool" || part.name !== "loginom_dock_node_apply" || !part.state || !("input" in part.state)) return []
         const step = Option.getOrUndefined(decodeRename(part.state.input))
+
         return step && stepShown(steps, step.operation_id)
           ? [[step.target.ref.node_id.toLowerCase(), step.target.label] as const]
           : []
@@ -461,6 +517,7 @@ export function reviewOf(
   turn: readonly { readonly content: Parts }[] = [],
 ) {
   const prompt = messages.find((message) => message.id === promptID && message.type === "user")
+
   return (
     readPackageReviewPlan(prompt?.metadata?.[packageReviewPlanMarker])?.reviewTurnID ??
     turn.map((message) => fixRecord(message.content)).findLast((record) => record !== undefined)?.reviewTurnID
@@ -471,11 +528,13 @@ function fixRecord(content: Parts) {
   for (const part of content.toReversed()) {
     if (part.type !== "tool" || part.name !== packageFixReportTool || part.state?.status !== "completed") continue
     const record = readPackageFixRecord(part.state.metadata?.[packageFixMarker])
+
     if (record) return record
   }
 }
 
 type Sent = PackageReviewPlan["selected"][number]
+
 export type ReviewOutcome = {
   /** Every finding ever sent, once, with its latest result; without one the agent did not say. */
   items: { item: Sent; status?: PackageFixRecord["items"][number]["status"]; text?: string; before?: string; after?: string }[]
@@ -496,13 +555,16 @@ export const unfinished = ({ item, status }: ReviewOutcome["items"][number]) =>
 
 export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
   const items = new Map<string, ReviewOutcome["items"][number]>()
+
   for (const { plan, record } of rounds)
     for (const item of plan.selected) {
       const result = record?.items.find((entry) => entry.findingId === item.findingId)
       items.set(item.findingId, { item, status: result?.status, text: result?.text, before: result?.before, after: result?.after })
     }
+
   const all = [...items.values()]
   const findings = all.filter((entry) => !isOffer(entry.item.findingId))
+
   return {
     items: all,
     fixed: findings.filter((entry) => entry.status === "fixed").length,
@@ -516,6 +578,7 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
 /** The agent writes the account's own folder as `/user`, and the copy's card has the folder's real name. */
 function samePackage(told: string, stored: string) {
   const inFolder = (path: string) => path.replace(/^\/[^/]+/, "")
+
   return told === stored || ([told, stored].some((path) => path.startsWith("/user/")) && inFolder(told) === inFolder(stored))
 }
 
@@ -523,15 +586,19 @@ function samePackage(told: string, stored: string) {
 export function uncheckedEdits(messages: readonly ReviewHistoryMessage[], packagePath: string, revertID?: string) {
   const titles = new Map<string, string>()
   const open = new Map<string, string>()
+
   for (const message of kept(messages, revertID)) {
     if (message.type === "user")
       for (const item of readPackageReviewPlan(message.metadata?.[packageReviewPlanMarker])?.selected ?? [])
         titles.set(item.findingId, item.title)
     const record = message.type === "assistant" && message.content ? fixRecord(message.content) : undefined
+
     if (!record || !samePackage(record.packagePath, packagePath)) continue
+
     for (const item of record.items)
       if (item.status === "unchecked" && !isOffer(item.findingId)) open.set(item.findingId, titles.get(item.findingId) ?? item.text)
       else open.delete(item.findingId)
   }
+
   return [...open.values()]
 }
