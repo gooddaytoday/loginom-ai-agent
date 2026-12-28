@@ -1496,7 +1496,7 @@ export default {
   "changes.again.originalEdits": "Some of the differences are edits made in the original package after the copy was created. This comparison is only to look at: from here the copy cannot be saved, replace the original or be discarded.",
   "changes.again.viewOnly": "This comparison is only to look at: from here the copy cannot be saved, replace the original or be discarded. Ask the agent to open the copy, then compare again.",
   "changes.again.unsavedLeft": "The copy may still have unsaved changes; they are not shown here. Ask the agent to save it again.",
-  "changes.skipped.otherConnection": "Can't show before → after: the copy was made under another Loginom user. Connect as that user and compare again.",
+  "changes.skipped.otherConnection": "Can't show before → after: this conversation has no record of the copy. That happens in a fork of the conversation and under another Loginom user. Open the copy in Loginom and check the edits.",
   "changes.notCompared": "The last save of the copy could not be compared.",
   "changes.originalChanged": "The original package changed after the copy was made, so it cannot be replaced from here.",
   "changes.earlierBelow": "The earlier comparison is shown below.",
