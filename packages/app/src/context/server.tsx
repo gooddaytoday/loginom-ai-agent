@@ -376,13 +376,26 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const [store, setStore, _, ready] = persisted(
       {
         ...Persist.global("server", ["server.v3"]),
-        migrate: (value) =>
-          stripPersistedServerPasswords(
+        migrate: (value) => {
+          const next = stripPersistedServerPasswords(
             migrateCanonicalLocalServerState(value, props.canonicalLocalServer),
             (urls) => {
               for (const entry of urls) migratedUrls.add(entry)
             },
-          ),
+          )
+          if (!isRecord(next) || !Array.isArray(next.list)) return next
+          // Keep the marker outside the connection so removing credentials or the server cannot reset it.
+          const scopes = new Set<string>(Array.isArray(next.cacheScopesV2) ? next.cacheScopesV2 : [])
+          for (const entry of next.list) {
+            if (!isRecord(entry) || entry.requiresAuth !== true) continue
+            const url = isRecord(entry.http) ? entry.http.url : entry.url
+            if (typeof url !== "string") continue
+            scopes.add(url)
+            scopes.add(ServerScope.fromServerKey(ServerConnection.Key.make(url), props.canonicalLocalServer))
+          }
+          Persist.isolateServerCaches(platform, scopes)
+          return { ...next, cacheScopesV2: [...scopes] }
+        },
       },
       createStore({
         list: [] as StoredServer[],

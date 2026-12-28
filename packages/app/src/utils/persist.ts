@@ -16,6 +16,7 @@ type PersistedWithReady<T> = [
 
 type PersistTarget = {
   draft?: boolean
+  cacheScope?: ServerScopeValue
   storage?: string
   scope?: "window"
   legacyStorageNames?: string[]
@@ -488,7 +489,12 @@ export const PersistTesting = {
   workspaceStorage,
 }
 
+const isolatedCaches = new WeakMap<Platform, Set<string>>()
+
 export const Persist = {
+  isolateServerCaches(platform: Platform, scopes: Set<string>) {
+    isolatedCaches.set(platform, scopes)
+  },
   global(key: string, legacy?: string[]): PersistTarget {
     return { storage: GLOBAL_STORAGE, key, legacy }
   },
@@ -503,10 +509,12 @@ export const Persist = {
     return { storage: GLOBAL_STORAGE, key: ScopedKey.from(scope, key) }
   },
   workspace(dir: string, key: string, legacy?: string[]): PersistTarget {
-    return serverWorkspaceTarget(ServerScope.local, dir, `workspace:${key}`, legacy)
+    return Persist.serverWorkspace(ServerScope.local, dir, key, legacy)
   },
   serverWorkspace(scope: ServerScopeValue, dir: string, key: string, legacy?: string[]): PersistTarget {
-    return serverWorkspaceTarget(scope, dir, `workspace:${key}`, legacy)
+    const target = serverWorkspaceTarget(scope, dir, `workspace:${key}`, legacy)
+    if (key === "vcs" || key === "terminal") target.cacheScope = scope
+    return target
   },
   session(dir: string, session: string, key: string, legacy?: string[]): PersistTarget {
     return serverWorkspaceTarget(ServerScope.local, dir, `session:${session}:${key}`, legacy)
@@ -528,6 +536,10 @@ export const Persist = {
 }
 
 function resolveTarget(target: PersistTarget, platform: Platform): PersistTarget {
+  if (target.cacheScope && isolatedCaches.get(platform)?.has(target.cacheScope)) {
+    // Pre-migration workspaces cannot be enumerated. Never import their old keys into this generation.
+    return { ...target, key: `${target.key}:v2`, legacy: undefined, legacyStorageNames: undefined }
+  }
   if (target.scope !== "window") return target
   if (platform.platform === "desktop" && !platform.windowID) return { ...target, storage: GLOBAL_STORAGE }
   const windowID = platform.platform === "desktop" ? (platform.windowID ?? "browser") : "browser"
@@ -538,9 +550,13 @@ function resolveTarget(target: PersistTarget, platform: Platform): PersistTarget
 }
 
 export function removePersisted(
-  target: { draft?: boolean; storage?: string; legacyStorageNames?: string[]; key: string },
+  target: PersistTarget,
   platform?: Platform,
 ) {
+  if (target.cacheScope && platform) {
+    const current = resolveTarget(target, platform)
+    if (current.key !== target.key) removePersisted({ ...current, cacheScope: undefined }, platform)
+  }
   if (target.draft && platform?.draftStore) {
     void platform.draftStore.removeItem(`${target.storage ?? "default"}:${target.key}`)
   }

@@ -7,12 +7,13 @@ import { render } from "solid-js/web"
 import { createFileController } from "@/context/file"
 import { createServerContextRegistry, createServerQueryClient, evictServerQueries } from "@/context/global"
 import { createHomeSessionIndexCache } from "@/context/global-sync/home-session-index"
-import type { Platform } from "@/context/platform"
+import { PlatformProvider, type Platform } from "@/context/platform"
 import type { DirectorySDK } from "@/context/sdk"
-import { ServerConnection } from "@/context/server"
+import { ServerConnection, ServerProvider, useServer } from "@/context/server"
 import type { ServerSDK } from "@/context/server-sdk"
 import { createServerSyncContext } from "@/context/server-sync"
 import { createHomeSessionQueries } from "@/pages/home/home-session-queries"
+import { getLegacyTerminalStorageKeys } from "@/context/terminal"
 import { createTabInfoStore } from "@/context/tab-info"
 import { tabKey, type SessionTab, type TabInfo } from "@/context/tabs"
 import {
@@ -20,8 +21,9 @@ import {
   createSessionTabRename,
   resolveTabFallbackTitle,
 } from "@/components/titlebar-tab-strip"
-import { Persist } from "@/utils/persist"
-import { serverCredentialFingerprint } from "@/utils/server-health"
+import { Persist, persisted } from "@/utils/persist"
+import { getTerminalHandoff, setTerminalHandoff } from "@/pages/session/handoff"
+import { serverCredentialFingerprint, serverIdentityKey } from "@/utils/server-health"
 import { createServerQuery } from "@/utils/server-query"
 import { ServerScope } from "@/utils/server-scope"
 import { createStore } from "solid-js/store"
@@ -1283,6 +1285,89 @@ describe("server sync auth isolation", () => {
     }
   })
 
+  test("never restores unlisted worktrees or legacy caches after migration, password removal and restart", async () => {
+    const url = ServerConnection.Key.make("https://migrated.example.test")
+    const remote = ServerConnection.Key.make("https://remote.example.test")
+    const other = ServerScope.fromServerKey(ServerConnection.Key.make("https://other.example.test"))
+    const stores = new Map<string, SyncStorage>()
+    const storage = (name = "default.dat") => {
+      const existing = stores.get(name)
+      if (existing) return existing
+      const next = makeMemoryStorage()
+      stores.set(name, next)
+      return next
+    }
+    const server = Persist.global("server")
+    storage(server.storage).setItem(
+      server.key,
+      JSON.stringify({ list: [url, remote].map((url) => ({ url, password: "synthetic-only" })) }),
+    )
+    const terminal = Persist.serverWorkspace(ServerScope.fromServerKey(remote), "dir", "terminal")
+    storage(terminal.storage).setItem(terminal.key, '{"value":"old title"}')
+    const hidden = Persist.serverWorkspace(ServerScope.local, "/hidden", "vcs")
+    const untouched = Persist.serverWorkspace(other, "/hidden", "vcs")
+    storage(hidden.storage).setItem(hidden.key, '{"value":"old branch"}')
+    storage(untouched.storage).setItem(untouched.key, '{"value":"other branch"}')
+    storage().setItem("vcs.v1", '{"value":"legacy branch"}')
+    storage().setItem("dir/terminal/ses_1.v1", '{"value":"legacy title"}')
+    const launch = async (first: boolean) => {
+      const platform: Platform = {
+        platform: "desktop",
+        openDirectoryPickerDialog: async () => null,
+        openExternal: () => undefined,
+        restart: async () => undefined,
+        notify: async () => undefined,
+        storage,
+      }
+      const started = Promise.withResolvers<ReturnType<typeof useServer>>()
+      const dispose = render(
+        () => createComponent(PlatformProvider, {
+          value: platform,
+          get children() {
+            return createComponent(ServerProvider, {
+              defaultServer: url,
+              canonicalLocalServer: url,
+              get children() {
+                started.resolve(useServer())
+                return null
+              },
+            })
+          },
+        }),
+        document.createElement("div"),
+      )
+      try {
+        const app = await started.promise
+        if (first) {
+          app.add({ type: "http", http: { url: remote } })
+          app.add({ type: "http", http: { url } })
+        }
+        expect(app.current).toEqual({ type: "http", http: { url } })
+        const read = async (target: ReturnType<typeof Persist.serverWorkspace>) => {
+          return createRoot(async (dispose) => {
+            const [data, , init] = persisted(target, createStore({ value: "" }), platform)
+            await init
+            dispose()
+            return data.value
+          })
+        }
+        const scope = app.scope()
+        return await Promise.all([
+          read(hidden),
+          read(terminal),
+          read(Persist.serverWorkspace(scope, "/another", "vcs", ["vcs.v1"])),
+          read(Persist.serverWorkspace(scope, "dir", "terminal", getLegacyTerminalStorageKeys("dir", "ses_1"))),
+          read(untouched),
+        ])
+      } finally {
+        dispose()
+      }
+    }
+    const initial = await launch(true)
+    const restarted = await launch(false)
+    expect([initial, restarted]).toEqual(Array(2).fill(["", "", "", "", "other branch"]))
+  })
+
   test("isolates migrated password-only servers without username and never falls back to stale tab title on 401/403", async () => {
     const url = ServerConnection.Key.make("https://migrated-pw-only.example.test")
     const scope = ServerScope.fromServerKey(url)
@@ -1379,6 +1464,34 @@ describe("server sync auth isolation", () => {
     }
   })
 
+  test("isolates pending terminal titles and forgets them on credential change and server teardown", () => {
+    const url = "https://handoff.example.test"
+    const a: ServerConnection.Http = { type: "http", http: { url, password: "synthetic-a" } }
+    const b: ServerConnection.Http = { type: "http", http: { url, password: "synthetic-b" } }
+    const open: ServerConnection.Http = { type: "http", http: { url } }
+    const workspace = url + "\0dir"
+    const registry = createRoot((dispose) => ({
+      dispose,
+      servers: createServerContextRegistry({ owner: getOwner(), create: serverIdentityKey }),
+    }))
+    try {
+      const first = registry.servers.ensure(a)
+      setTerminalHandoff(workspace, ["Private title"], first)
+      const pending = [a, b, open].map((conn) => getTerminalHandoff(workspace, serverIdentityKey(conn)))
+      const second = registry.servers.ensure(b)
+      const retired = getTerminalHandoff(workspace, first)
+      setTerminalHandoff(workspace, ["B title"], second)
+      registry.servers.prune([])
+      expect({ pending, retired, removed: getTerminalHandoff(workspace, second) }).toEqual({
+        pending: [["Private title"], undefined, undefined],
+        retired: undefined,
+        removed: undefined,
+      })
+    } finally {
+      registry.dispose()
+    }
+  })
+
   test("suppresses late rename rollback and error toasts after unmount, context switch, or cancellation", async () => {
     const toasts: Array<{ title: string; description?: string }> = []
     const rememberedA: string[] = []
@@ -1422,6 +1535,7 @@ describe("server sync auth isolation", () => {
       dispose,
       rename: createSessionTabRename({
         session: () => sessionA,
+        active: () => true,
         serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (unmounted)",
         onError: (toast) => toasts.push(toast),
@@ -1440,6 +1554,7 @@ describe("server sync auth isolation", () => {
       dispose,
       rename: createSessionTabRename({
         session: () => (activeCtx1() === ctxA ? sessionA : sessionB),
+        active: () => true,
         serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (switched)",
         onError: (toast) => toasts.push(toast),
@@ -1459,6 +1574,7 @@ describe("server sync auth isolation", () => {
       dispose,
       rename: createSessionTabRename({
         session: () => sessionA,
+        active: () => true,
         serverCtx: activeCtx3 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (cancelled)",
         onError: (toast) => toasts.push(toast),
@@ -1472,11 +1588,13 @@ describe("server sync auth isolation", () => {
 
     // Case (d): genuine failure while still mounted and active rolls back A and reports error.
     const [activeCtx4] = createSignal(ctxA)
+    const [selected, select] = createSignal("a")
     rememberedA.length = 0
     const mounted4 = createRoot((dispose) => ({
       dispose,
       rename: createSessionTabRename({
         session: () => sessionA,
+        active: () => selected() === "a",
         serverCtx: activeCtx4 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (active)",
         onError: (toast) => toasts.push(toast),
@@ -1487,6 +1605,17 @@ describe("server sync auth isolation", () => {
     await p4
     expect(rememberedA).toEqual(["Updated A4", "Original A"])
     expect(toasts).toEqual([{ title: "Rename failed (active)", description: "boom" }])
+
+    // Selecting an existing tab leaves A mounted with its original server context.
+    rememberedA.length = 0
+    toasts.length = 0
+    const pending = mounted4.rename("Background A")
+    select("b")
+    rejectRenameA(new Error("late failure on A"))
+    await pending
+    expect(rememberedA).toEqual(["Background A", "Original A"])
+    expect(rememberedB).toEqual([])
+    expect(toasts).toEqual([])
     mounted4.dispose()
   })
 })

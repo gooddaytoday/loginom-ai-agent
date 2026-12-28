@@ -6,6 +6,7 @@ import { pathKey } from "@/utils/path-key"
 import { serverAuthIsolationKey, serverIdentityKey, useServerHealth } from "@/utils/server-health"
 import { createServerSdkContext } from "./server-sdk"
 import { createServerSyncContext } from "./server-sync"
+import { clearTerminalHandoff } from "@/pages/session/handoff"
 import { clearTerminalAuthState } from "./terminal"
 import { QueryClient } from "@tanstack/solid-query"
 import type { ServerScope } from "@/utils/server-scope"
@@ -20,6 +21,7 @@ export function createServerContextRegistry<T>(input: {
     const existing = entries.get(key)
     if (!existing) return
     entries.delete(key)
+    clearTerminalHandoff(existing.auth)
     existing.dispose()
   }
 

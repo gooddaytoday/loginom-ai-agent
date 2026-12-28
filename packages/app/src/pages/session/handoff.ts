@@ -29,8 +29,14 @@ export const setSessionHandoff = (key: string, patch: Partial<HandoffSession>) =
 
 export const getSessionHandoff = (key: string) => store.session.get(key)
 
-export const setTerminalHandoff = (key: string, value: string[]) => {
-  touch(store.terminal, key, value)
+export const setTerminalHandoff = (key: string, value: string[], identity: string) => {
+  touch(store.terminal, `${identity}\0${key}`, value)
 }
 
-export const getTerminalHandoff = (key: string) => store.terminal.get(key)
+export const getTerminalHandoff = (key: string, identity: string) => store.terminal.get(`${identity}\0${key}`)
+
+export function clearTerminalHandoff(identity: string) {
+  for (const key of store.terminal.keys()) {
+    if (key.startsWith(`${identity}\0`)) store.terminal.delete(key)
+  }
+}

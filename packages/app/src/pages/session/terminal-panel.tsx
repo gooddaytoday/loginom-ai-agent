@@ -20,7 +20,6 @@ import { useSDK } from "@/context/sdk"
 import { terminalTabLabel } from "@/pages/session/terminal-label"
 import { sdkInstanceId, terminalIdFromMountKey, terminalMountKey } from "@/pages/session/terminal-mount-key"
 import { createSizing, focusTerminalById } from "@/pages/session/helpers"
-import { getTerminalHandoff, setTerminalHandoff } from "@/pages/session/handoff"
 import { useSessionLayout } from "@/pages/session/session-layout"
 
 export function TerminalPanel() {
@@ -31,7 +30,7 @@ export function TerminalPanel() {
   const language = useLanguage()
   const command = useCommand()
   const settings = useSettings()
-  const { workspaceKey, view } = useSessionLayout()
+  const { terminalHandoff, view } = useSessionLayout()
 
   const opened = createMemo(() => view().terminal.opened())
   const size = createSizing()
@@ -132,8 +131,7 @@ export function TerminalPanel() {
     if (!terminal.ready()) return
     language.locale()
 
-    setTerminalHandoff(
-      workspaceKey(),
+    terminalHandoff.set(
       terminal.all().map((pty) =>
         terminalTabLabel({
           title: pty.title,
@@ -147,7 +145,7 @@ export function TerminalPanel() {
   const handoff = createMemo(() => {
     const dir = sdk().directory
     if (!dir) return []
-    return getTerminalHandoff(workspaceKey()) ?? []
+    return terminalHandoff.get() ?? []
   })
 
   const all = terminal.all
