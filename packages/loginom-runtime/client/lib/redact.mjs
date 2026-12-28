@@ -13,25 +13,26 @@ export function createTextRedactor(known = new Set()) {
   const headerName = `(?:proxy-)?authorization|(?:set-)?cookie|api[_-]?key|x-amz-(?:credential|signature)|` +
     `(?:${httpToken}{0,127}-)?(?:api-?key|token|secret|password|auth)(?:-${httpToken}{0,127})?`;
   const sensitiveHeader = new RegExp(`^(?:${headerName})$`, 'i');
-  const credentialParam = /(?:^|[_-])(?:auth|key|sig|signature|credential|code)(?:$|[_-])/i;
-  const sensitiveUrlParameter = key => secretField(key) || sensitiveHeader.test(key)
+  const credentialParam = /(?:^|[_-])(?:auth|key|sig|signature|credential|pwd)(?:$|[_-])/i;
+  const sensitiveUrlParameter = key => /^(?:oauth[_-]?)?code$/i.test(key) || secretField(key) || sensitiveHeader.test(key)
     || credentialParam.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
   // Diagnostics can qualify the header with a dotted field path.
   const headerStart = String.raw`(?:(?<!${httpToken})|(?<=\.))`;
   const header = String.raw`${headerStart}(?:${headerName})[ \t]*:[ \t]*[^\r\n]+`;
   // Treat URLs as units so a free-text replacement cannot split their query.
-  const url = /https?:\/\/[^\s<>"'`]+/i;
+  const url = /https?:\/\/(?:[^\s<>"/?#`]*@)?[^\s<>"'`]+/i;
   const labeledHeader = String.raw`(?:${headerStart}|(?<=[&']))(?:${headerName})["']?`;
   const odbcKey = /(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*(?![ \t])/.source;
   // A doubled delimiter is data. If no single closing delimiter remains, hide the rest of the line.
   const braced = /\{(?:[^}\r\n]|\}\})*\}(?!\})/.source;
   const quoted = /"(?:\\.|""|[^"\\\r\n])*"(?!")|'(?:\\.|''|[^'\\\r\n])*'(?!')/.source;
   const delimited = String.raw`${braced}|${quoted}|["'{][^\r\n]*`;
-  // At a field boundary the last value need not end in a semicolon. In prose preserve
-  // separate assignments such as password=one pwd="two".
+  const plain = /(?:[^\s,;}&]|&(?![\w.-]+=))/.source;
   const odbc = String.raw`(?:^|[;\r\n])[ \t]*${odbcKey}(?:${delimited}|[^;\r\n]+)` +
-    String.raw`|(?<![\w-])${odbcKey}(?:${delimited}|[^;\r\n]+(?=;)|[^;=\r\n]+["'][^;\r\n]*)`;
-  const credential = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]\s*(?:\{(?:[^}\r\n]|\}\})*\}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:[^\s,;}&]|&(?![\w.-]+=))+)`;
+    String.raw`|(?<![\w-])${odbcKey}(?:${delimited}|(${plain}*))`;
+  const fieldEnd = /[;\r\n]/g;
+  const nextBoundary = new RegExp(String.raw`[;"'\r\n]|[^\w-](?=${odbcKey})`, 'gi');
+  const credential = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]\s*(?:\{(?:[^}\r\n]|\}\})*\}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|${plain}+)`;
   const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
   const diagnosticParts = new RegExp(`(${url.source})|(${header}|${odbc}|${credential})|${binary.source}`, 'gi');
   const connectionDiagnostic = /\bREST(?:[ _-]+(?:connection|reference|сервис)|\s*:)|\bconnection[._ -]ref(?:erence)?\b|;Graph;https?:\/\/|;pnlConnections[;_]/i;
@@ -54,37 +55,57 @@ export function createTextRedactor(known = new Set()) {
       .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.~-]+/gi, marker);
     // Every diagnosticParts alternative requires a colon or equals sign.
     if (!value.includes(':') && !value.includes('=')) return value;
-    return value.replace(diagnosticParts, (match,urlText,field)=>{
-      if (field) return match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker);
-      if (!urlText) return '[binary omitted]';
-      try {
-        const url = new URL(urlText);
-        for (const part of url.pathname.split('/')) {
-          if (secretField(decodeURIComponent(part))) return url.origin+'/';
-          for (const [, key] of part.matchAll(/;([^;=]+)=/g)) {
-            if (sensitiveUrlParameter(decodeURIComponent(key))) return url.origin+'/';
-          }
+    let cursor = 0, result = '';
+    diagnosticParts.lastIndex = 0;
+    for (let part; (part = diagnosticParts.exec(value));) {
+      const [match, urlText, field, unquoted] = part;
+      result += value.slice(cursor, part.index);
+      if (unquoted !== undefined) {
+        // Stop looking for a semicolon or embedded quote at the next assignment.
+        // This keeps password=one pwd="two;three" separate and scans each gap once.
+        nextBoundary.lastIndex = diagnosticParts.lastIndex;
+        const boundary = nextBoundary.exec(value);
+        if (/["']/.test(unquoted) || /^["']/.test(boundary?.[0] ?? '')) {
+          fieldEnd.lastIndex = diagnosticParts.lastIndex;
+          diagnosticParts.lastIndex = fieldEnd.exec(value)?.index ?? value.length;
+        } else if (boundary && !/[\r\n]/.test(boundary[0])) {
+          diagnosticParts.lastIndex = boundary.index;
         }
-        if (url.username || url.password) { url.username = ''; url.password = ''; }
-        const entries = [...url.searchParams.entries()];
-        const updated = entries.map(([key, item]) => {
-          if (sensitiveUrlParameter(key)) return [key, marker];
-          return [key, item.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi, marker)];
-        });
-        if (updated.some(([, item], index) => item !== entries[index][1])) {
-          // Mutate url.searchParams directly so createTextRedactor does not require global URLSearchParams.
-          for (const [key] of entries) url.searchParams.delete(key);
-          for (const [key, item] of updated) url.searchParams.append(key, item);
+      }
+      result += field ? match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker)
+        : urlText ? redactUrl(urlText) : '[binary omitted]';
+      cursor = diagnosticParts.lastIndex;
+    }
+    return result + value.slice(cursor);
+  }
+  function redactUrl(urlText) {
+    try {
+      const url = new URL(urlText);
+      for (const part of url.pathname.split('/')) {
+        if (secretField(decodeURIComponent(part))) return url.origin+'/';
+        for (const [, key] of part.matchAll(/;([^;=]+)=/g)) {
+          if (sensitiveUrlParameter(decodeURIComponent(key))) return url.origin+'/';
         }
-        if (url.hash) {
-          let fragment = url.hash;
-          try { fragment = decodeURIComponent(url.hash); } catch { /* Keep raw fragment when percent-encoding is invalid. */ }
-          if (/(?:token|password|passwd|secret|key|auth|sig|credential|cookie)/i.test(fragment)
-            || /\b(?:Bearer|Basic)(?:\s|%20)+[^\s,;&}#]+/i.test(fragment)) url.hash = marker;
-        }
-        return url.href;
-      } catch { return '[URL omitted: invalid]'; }
-    });
+      }
+      if (url.username || url.password) { url.username = ''; url.password = ''; }
+      const entries = [...url.searchParams.entries()];
+      const updated = entries.map(([key, item]) => {
+        if (sensitiveUrlParameter(key)) return [key, marker];
+        return [key, item.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi, marker)];
+      });
+      if (updated.some(([, item], index) => item !== entries[index][1])) {
+        // Mutate url.searchParams directly so createTextRedactor does not require global URLSearchParams.
+        for (const [key] of entries) url.searchParams.delete(key);
+        for (const [key, item] of updated) url.searchParams.append(key, item);
+      }
+      if (url.hash) {
+        let fragment = url.hash;
+        try { fragment = decodeURIComponent(url.hash); } catch { /* Keep raw fragment when percent-encoding is invalid. */ }
+        if (fragment.split(/[^\w-]+/).some(sensitiveUrlParameter)
+          || /\b(?:Bearer|Basic)(?:\s|%20)+[^\s,;&}#]+/i.test(fragment)) url.hash = marker;
+      }
+      return url.href;
+    } catch { return '[URL omitted: invalid]'; }
   }
   return {text, secretField};
 }

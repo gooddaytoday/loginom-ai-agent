@@ -95,14 +95,14 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
     .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])(?![ \t]*%5Bredacted%5D)[ \t]*(?:\[redacted\]|(?:[^\s"'&,;)}\]]|&(?![\w.-]+=))+)/gi,
       '$1$2 [redacted]')
     .replace(/(["'])(?:file:\/\/|\/|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi,'$1[redacted-path]$1')
-    .replace(/(?<![\w./\\%-])(?:file:\/\/(?:\/[a-z]:)?|(?<!:)\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\(?:\?\\[a-z]:)?)(?!\s)([^\r\n"'<>|\],;:]+)/gi,
+    .replace(/(?<![\w./\\%-])(?:file:\/\/(?:\/[a-z]:)?|(?<!:)\/\/|\/(?!\/)|[a-z]:[\\/]|\\\\(?:\?\\[a-z]:)?)(?!\s)((?:[^\r\n"'<>|\],;:]|,(?![ \t]*(?:file:|[a-z]:|[/\\])))+)/gi,
       (_,tail)=>{
         // Only the final segment can have a filename followed by inline diagnostic text.
         const filename=tail.slice(Math.max(tail.lastIndexOf('/'),tail.lastIndexOf('\\'))+1);
         // Keep the conservative redaction for filenames containing Unicode line separators.
         let filenameEnd;
         if (!/[\u2028\u2029]/.test(filename)){
-          for (const extension of filename.matchAll(/\.[\p{L}\d_-]+(?=[ \t]|\.(?=[ \t]|$)(?![ \t]+\([^()]*\)\.[\p{L}\d_-])|\)+(?=[ \t.]|$)|$)/gu)){
+          for (const extension of filename.matchAll(/\.[\p{L}\d_-]+(?=,?[ \t]|\.(?=[ \t]|$)(?![ \t]+\([^()]*\)\.[\p{L}\d_-])|\)+(?=[ \t.]|$)|$)/gu)){
             filenameEnd=extension.index+extension[0].length;
             if (filename[filenameEnd]==='.') break;
           }

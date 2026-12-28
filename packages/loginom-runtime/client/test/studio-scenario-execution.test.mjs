@@ -1248,6 +1248,9 @@ test('SCN-42 redacts ODBC pwd/password values and forward-slash UNC paths withou
     'Cannot open //host/share/dir/secret.lgp now',
     'Cannot open "//host/share/dir/secret.lgp" now',
     'http://example.invalid/a https://example.invalid/a file:///tmp/a',
+    'Cannot open //example.invalid/share/Finance,2026/report.lgp now',
+    'Open /srv/report,2026.csv, /srv/next.csv, check permissions',
+    'Open C:\\Finance, 2026\\report.lgp now',
   ];
   node.data.GetLastActivateExceptionInfo=async ref=>{
     ref.$={ExceptionClass:'OdbcException',Message:lines.join('\n')};
@@ -1264,6 +1267,9 @@ test('SCN-42 redacts ODBC pwd/password values and forward-slash UNC paths withou
   assert.equal(out[5],'Cannot open [redacted-path] now');
   assert.equal(out[6],'Cannot open "[redacted-path]" now');
   assert.equal(out[7],'http://example.invalid/a https://example.invalid/a [redacted-path]');
+  assert.equal(out[8],'Cannot open [redacted-path] now');
+  assert.equal(out[9],'Open [redacted-path], [redacted-path], check permissions');
+  assert.equal(out[10],'Open [redacted-path] now');
   assert.deepEqual(calls,[]);
 });
 

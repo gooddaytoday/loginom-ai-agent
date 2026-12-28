@@ -36,6 +36,8 @@ test('redacts a braced ODBC password after whitespace through the closing brace'
 
 test('redacts quoted ODBC values with doubled quotes and embedded semicolons', () => {
   const {text} = createTextRedactor();
+  assert.equal(text('options password=one phrase pwd="two;fixture"'), 'options password= [redacted] pwd= [redacted]');
+  assert.equal(text('options password=one pwd="two;fixture"'), 'options password= [redacted] pwd= [redacted]');
   assert.equal(text('Pwd = "abc"";fixture";Server=db'), 'Pwd = [redacted];Server=db');
   assert.equal(text("Password=\t'abc'';fixture';Server=db"), 'Password= [redacted];Server=db');
 });
@@ -81,4 +83,63 @@ test('redacts URL matrix params, camelCase/snake_case credential params, and enc
 
   const safe = 'https://example.invalid/items?page=1&format=demo#section-2';
   assert.equal(redactor.text(safe), safe);
+});
+
+test('inline ODBC passwords can contain equals signs before an embedded quote', () => {
+  const {text} = createTextRedactor();
+  assert.equal(text('ODBC: PWD = x=y"fixture tail'), 'ODBC: PWD = [redacted]');
+  assert.equal(text('ODBC: PWD = x=pwd=y"fixture tail'), 'ODBC: PWD = [redacted]');
+  assert.equal(text("details passwd=x=y'fixture,tail\nstatus=500"), 'details passwd= [redacted]\nstatus=500');
+});
+
+test('repeated inline Pwd assignments without semicolons stay fast', t => {
+  const {text} = createTextRedactor();
+  text('log Pwd=x '.repeat(100));
+  const times = [9000, 18000, 36000].map(length => {
+    const input = 'log ' + 'Pwd=x '.repeat(length / 6);
+    const samples = Array.from({length: 3}, () => {
+      const start = performance.now();
+      const cleaned = text(input);
+      const elapsed = performance.now() - start;
+      assert.doesNotMatch(cleaned, /Pwd=x/);
+      return elapsed;
+    });
+    const median = samples.sort((a, b) => a - b)[1];
+    t.diagnostic(length + ' characters: ' + median.toFixed(2) + ' ms');
+    return median;
+  });
+  assert.ok(times[2] < 100 && times[2] < 8 * times[0] + 10);
+});
+
+test('pwd is sensitive in URL queries, matrix parameters and fragments', () => {
+  const {text} = createTextRedactor();
+  const base = 'https://example.invalid/login';
+  assert.equal(text(base + '?pwd=fixture&page=1'), base + '?pwd=%5Bredacted%5D&page=1');
+  assert.equal(text(base + ';PWD=fixture'), 'https://example.invalid/');
+  assert.equal(text(base + '#pwd=fixture'), base + '#[redacted]');
+});
+
+test('URL redaction distinguishes credential names from harmless word fragments', () => {
+  const {text} = createTextRedactor();
+  const base = 'https://example.invalid/view';
+  for (const suffix of ['?country_code=FI#design', ';country_code=FI#monkey', '?design=1#assignment']) {
+    assert.equal(text(base + suffix), base + suffix);
+  }
+  for (const name of ['token', 'password', 'passwd', 'secret', 'key', 'auth', 'sig', 'signature',
+    'credential', 'cookie', 'code', 'accessToken', 'auth_code', 'X-Amz-Signature']) {
+    assert.equal(text(base + '?'+name+'=fixture'), base + '?'+name+'=%5Bredacted%5D');
+    assert.equal(text(base + ';'+name+'=fixture'), 'https://example.invalid/');
+    assert.equal(text(base + '#/login?'+name+'=fixture'), base + '#[redacted]');
+  }
+});
+
+test('apostrophes in URL userinfo do not expose credentials or consume surrounding quotes', () => {
+  const {text} = createTextRedactor();
+  const safe = 'https://example.invalid/view';
+  for (const userinfo of ["demo:ab'cd", "o'brien:a!$&'()*+,;=b", 'demo:ab%27cd']) {
+    const input = 'https://' + userinfo + '@example.invalid/view';
+    assert.equal(text(input), safe);
+    assert.equal(text("open '" + input + "' now"), "open '" + safe + "' now");
+  }
+  assert.equal(text("'" + safe + "?pwd=fixture'"), "'" + safe + "?pwd=%5Bredacted%5D'");
 });
