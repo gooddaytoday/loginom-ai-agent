@@ -595,7 +595,11 @@ test('create ignores a targets warning from an earlier Apply',async()=>{
   assert.deepEqual(f.gestures,['select','derive','apply']);
 });
 
-function definitionFixture({nested=false,innerModule=false,warning,deletion,usedCount,box='msgbox',recreate=false,paletteCommand,referringReadback=false,menuId='mn',twoVendors=false,asyncGuid=false,asyncRadios=false,asyncReload=false,externalPalette=false,siblingPalette=false}={}) {
+function definitionFixture({
+  nested=false,innerModule=false,warning,deletion,usedCount,box='msgbox',recreate=false,paletteCommand,
+  referringReadback=false,menuId='mn',twoVendors=false,asyncGuid=false,asyncRadios=false,asyncReload=false,
+  externalPalette=false,siblingPalette=false,displayName='Definition',editorPrefix,editorGuid,
+}={}) {
   const f=createStudioFixture({documentId:'doc',workflowId:'wf'});
   const model=f.controller.FController;
   const {metadata}=f.workspaceContext.studioWorkspace;
@@ -608,7 +612,7 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,used
   vendors.ParentNode=unit;
   f.workflow.ParentNode=nested?{ParentNode:unit}:unit;
 
-  const item={VendorGuid:'vendor',DisplayName:'Definition',Visibility:3,Description:'Original',
+  const item={VendorGuid:'vendor',DisplayName:displayName,Visibility:3,Description:'Original',
     Vendor:{Targets:1,BaseComponent:{ParentNode:{Guid:'base'}}}};
   if (usedCount!==undefined) item.Vendor.GetDerivedNodesList=async()=>({Count:Promise.resolve(usedCount)});
   const items=externalPalette?[]:[item];
@@ -642,16 +646,16 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,used
   const addWarning=()=>f.addElement(f.document.body,'div',{className:warningClass,text:targetsWarning});
   if (warning==='stale') addWarning();
   const editorEvents=[];
-  const openEditor=()=>{
+  const openEditor=owner=>{
     editorEvents.push(['open',item.DisplayName,item.Description]);
     let displayName=item.DisplayName, description=item.Description;
     let visibility=item.Visibility;
     let guidReads=0;
-    const fields={edtGUID:{getValue:()=>asyncGuid && ++guidReads===1?'':item.VendorGuid},fldDisplayName:{
+    const fields={edtGUID:{getValue:()=>asyncGuid && ++guidReads===1?'':editorGuid??item.VendorGuid},fldDisplayName:{
       getValue:()=>displayName,setValue:value=>{displayName=value;editorEvents.push(['name',value]);}},
       txtDescription:{getValue:()=>description,setValue:value=>{description=value;editorEvents.push(['description',value]);}},
       chbAllowExecNode:{getValue:()=>true},chbAllowDerivedNode:{getValue:()=>false}};
-    const editor=f.addElement(f.document.body,'div',{tid:prefix+';ModelForm;ConfigureDerivedVendorForm',className:'x-window',ext:{
+    const editor=f.addElement(f.document.body,'div',{tid:(editorPrefix??prefix)+';'+owner+';ConfigureDerivedVendorForm',className:'x-window',ext:{
       itemId:'frmConfigureDerivedVendorForm',modal:true,down:key=>fields[key.slice(1)],
     }});
     const addRadios=()=>{
@@ -692,7 +696,7 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,used
     });
     button(editor,'btnCancel',()=>{editorEvents.push(['cancel']);editor.remove();});
   };
-  button(root,'btnSetup',openEditor);
+  button(root,'btnSetup',()=>openEditor('VendorsListForm'));
   const refuseDelete=()=>{
     const notice=f.addElement(f.document.body,'div',{className:'x-window',ext:{modal:true}});
     f.addElement(notice,'div',{tid:'msgbox;cnt;cnt;cmp',text:'Компонент используется узлами.'});
@@ -722,8 +726,9 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,used
       ? 'В открытых пакетах найдено 3 узлов, которые ссылаются на данный компонент.'
       : deletion==='public' ? 'Данный компонент имеет модификатор доступа Открытый и может использоваться в других пакетах.'
         : 'На данный компонент не ссылается ни одного узла.';
+    const target=deletion==='foreign-prompt'?'Other definition':item.DisplayName;
     f.addElement(dialog,'div',{tid:box+';cnt;cnt;cmp',
-      text:notice+'\nВы действительно хотите удалить компонент "Definition"?'});
+      text:notice+'\nВы действительно хотите удалить компонент "'+target+'"?'});
     button(dialog,box+';tlb;no',()=>{
       deleteDeclines++;
       root.className='';
@@ -773,7 +778,7 @@ function definitionFixture({nested=false,innerModule=false,warning,deletion,used
       const menu=f.addElement(f.document.body,'div',{tid:menuId,className:'x-menu'});
       button(menu,menuId+';'+(paletteCommand??'mniReCreateNodeForVendor'),()=>{
         menu.remove();
-        if (paletteCommand==='mniTuneDerivedVendor') return openEditor();
+        if (paletteCommand==='mniTuneDerivedVendor') return openEditor('ModelForm');
         if (paletteCommand==='mniDeleteDerivedVendor') return deleteButton.click();
         const node={FGuid:'restored-base'};
         if (referringReadback) {
@@ -931,6 +936,40 @@ test('delete_vendor confirms the public warning for an unused definition',async(
   assert.equal(f.items.length,0);
 });
 
+test('PAL-114 declines palette deletion and confirms list deletion for an empty label',async()=>{
+  const f=definitionFixture({displayName:'',paletteCommand:'mniDeleteDerivedVendor',usedCount:0,box:'msgbox-1'});
+  const decline=await f.run({kind:'delete_vendor',vendor_id:'vendor',via:'palette',confirm_delete:false},'decline-empty');
+  assert.equal(decline.status,'SUCCEEDED',JSON.stringify(decline));
+  assert.equal(decline.output.cancelled,true);
+  assert.equal(f.deleteDeclines,1);
+  assert.equal(f.deleteConfirmations,0);
+  assert.deepEqual(f.items,[f.item]);
+
+  const remove=await f.run({kind:'delete_vendor',vendor_id:'vendor',confirm_delete:true},'delete-empty');
+  assert.equal(remove.status,'SUCCEEDED',JSON.stringify(remove));
+  assert.equal(remove.output.vendor_id,'vendor');
+  assert.equal(remove.output.deleted,true);
+  assert.equal(f.deleteConfirmations,1);
+  assert.deepEqual(f.items,[]);
+  assert.deepEqual(f.nav,[f.vendors,f.workflow]);
+});
+
+test('PAL-114 leaves a deletion question for another definition untouched',async t=>{
+  for (const [via,confirm_delete] of [['list',true],['palette',false]]) {
+    await t.test(via,async()=>{
+      const f=definitionFixture({displayName:'',deletion:'foreign-prompt',paletteCommand:'mniDeleteDerivedVendor',usedCount:0});
+      const result=await f.run({kind:'delete_vendor',vendor_id:'vendor',confirm_delete,...(via==='palette'?{via}:{})});
+      assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+      assert.equal(result.error.code,'DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      assert.equal(result.cleanup_complete,false);
+      assert.equal(f.deleteClicks,1);
+      assert.equal(f.deleteDeclines,0);
+      assert.equal(f.deleteConfirmations,0);
+      assert.deepEqual(f.items,[f.item]);
+    });
+  }
+});
+
 test('PAL-128/129/130 declines the palette delete question and verifies the original definition',async t=>{
   for (const [deletion,usedCount] of [['unused',0],['public',0],['used-prompt',3]]) {
     await t.test(deletion,async()=>{
@@ -1028,6 +1067,20 @@ test('configure waits for the selected vendor GUID to arrive',async()=>{
   assert.equal(result.output.vendor.display_name,'Updated');
 });
 
+test('configure leaves an editor from another tab or definition untouched',async t=>{
+  for (const [reason,options] of [['tab',{editorPrefix:'MF;TF-99'}],['definition',{editorGuid:'other-vendor'}]]) {
+    await t.test(reason,async()=>{
+      const f=definitionFixture(options);
+      const result=await f.run(renameDefinition);
+      assert.equal(result.status,'AMBIGUOUS',JSON.stringify(result));
+      assert.equal(result.error.code,'DERIVED_VENDOR_DIALOG_UNVERIFIED');
+      assert.equal(result.cleanup_complete,false);
+      assert.deepEqual(f.editorEvents,[['open','Definition','Original']]);
+      assert.equal(f.item.DisplayName,'Definition');
+    });
+  }
+});
+
 test('PAL-114 configures an empty label and confirms the same definition by GUID',async()=>{
   const f=definitionFixture();
   const result=await f.run({kind:'configure',vendor_id:'vendor',display_name:''});
@@ -1037,12 +1090,15 @@ test('PAL-114 configures an empty label and confirms the same definition by GUID
   assert.equal(f.item.DisplayName,'');
 });
 
-test('PAL-112 cancels palette edits and verifies the original fields by reopening the editor',async()=>{
+test('PAL-112 cancels palette edits and verifies the original fields by reopening from the component list',async()=>{
   const f=definitionFixture({paletteCommand:'mniTuneDerivedVendor'});
   const result=await f.run({kind:'configure',vendor_id:'vendor',display_name:'Proposed',description:'Proposed description',cancel:true});
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
   assert.equal(result.output.cancelled,true);
   assert.equal(result.output.applied,false);
+  assert.equal(result.output.vendor.vendor_id,'vendor');
+  assert.equal(result.output.vendor.display_name,'Definition');
+  assert.equal(result.output.vendor.description,'Original');
   assert.deepEqual(f.editorEvents,[
     ['open','Definition','Original'],['name','Proposed'],['description','Proposed description'],
     ['cancel'],['open','Definition','Original'],['cancel'],

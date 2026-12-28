@@ -163,8 +163,9 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
       || path[0] === 'Текущий модуль' || items.length !== 2 ||
       rt.native(currentSurface.control('txtConnectionFilterField'))?.getValue?.() !== '') return false;
     const {pkg,prefix} = rt.requireSession({writable:false});
+    const packageSegment = path[0].replace(/\s/g, '_').replaceAll(',', '');
     return pkg.DisplayName === path[0] &&
-      text?.getAttribute('data-tid') === prefix + ';ModelForm;pnlConnections;headercontainer;text_Root>' + path[0] + ';TreeText' &&
+      text?.getAttribute('data-tid') === prefix + ';ModelForm;pnlConnections;headercontainer;text_Root>' + packageSegment + ';TreeText' &&
       items.some(({row}) => !row.leaf && row.path.length === 1 && row.path[0] === 'Текущий модуль');
   };
   if (phase === 'row') {
