@@ -71,6 +71,9 @@ export type PackageReviewDraft = {
   signal: AbortSignal
 }
 
+/** `told`: what came of comparing the last save stands right under this card, so the card does not repeat it. */
+export type ShownReviewChanges = ReviewChanges & { told?: boolean }
+
 /**
  * One review, wherever its latest news is: under the review itself until a fix ends, then under the agent's answer to
  * that fix. `current` is false for the places it has left; there it names what was sent and points down.
@@ -83,7 +86,7 @@ export function PackageReviewCard(props: {
   current?: boolean
   running?: boolean
   /** What the two files say about the fixes, once a fix has ended. */
-  changes?: ReviewChanges
+  changes?: ShownReviewChanges
   /** Tells the diagram's button of this place from the others, to give the focus back to it. */
   openerID?: string
   openComparison?(changes: ChangesWithSchema, button: HTMLButtonElement): void
@@ -285,7 +288,7 @@ export function PackageReviewCard(props: {
         <Show when={!props.running && outcome()} fallback={<ReviewHeadline report={split().rest} lists={lists()} running={props.running} />}>
           {(value) => (
             <>
-              <OutcomeHeadline outcome={value()} same={sameScenario(props.changes)} />
+              <OutcomeHeadline outcome={value()} changes={props.changes} />
               <ReviewNumbers outcome={value()} />
             </>
           )}
@@ -458,9 +461,9 @@ function ReviewHeadline(props: { report: PackageReviewReport; lists: ReturnType<
 }
 
 /** Whether the latest save was compared and has no edit at all. */
-const sameScenario = (changes: ReviewChanges | undefined) => !!changes?.unchanged && !changes.deferred
+const sameScenario = (changes: ShownReviewChanges | undefined) => !!changes?.unchanged && !changes.deferred
 
-function OutcomeHeadline(props: { outcome: ReviewOutcome; same: boolean }) {
+function OutcomeHeadline(props: { outcome: ReviewOutcome; changes?: ShownReviewChanges }) {
   const ctx = usePlugin<typeof definition>()
   const some = (status: ReviewOutcome["items"][number]["status"]) => props.outcome.items.some((entry) => entry.status === status)
 
@@ -486,7 +489,7 @@ function OutcomeHeadline(props: { outcome: ReviewOutcome; same: boolean }) {
   return (
     <Headline title={title()}>
       {ctx.t(
-        props.same ? "changes.unchanged"
+        sameScenario(props.changes) ? (props.changes?.told ? "packageReview.sameHint" : "changes.unchanged")
         : !props.outcome.reported ? "packageReview.silentHint"
         : props.outcome.items.some((entry) => entry.status === "unchecked" && !isOffer(entry.item.findingId))
           ? "packageReview.uncheckedHint"
@@ -565,7 +568,7 @@ function PairLabel(props: { name: "facts.before" | "facts.after" }) {
 const tone = { fixed: "text-v2-state-fg-success", unchecked: "text-v2-state-fg-warning", failed: "text-v2-state-fg-danger" }
 
 /** What came of everything that was sent, in the words the agent handed in. */
-function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewReport; running?: boolean; changes?: ReviewChanges }) {
+function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewReport; running?: boolean; changes?: ShownReviewChanges }) {
   const ctx = usePlugin<typeof definition>()
   const headingID = createUniqueId()
 
@@ -632,7 +635,9 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
   return (
     <>
       <Show when={props.changes?.deferred && split()}>
-        <p role="note" class="min-w-0 text-12-regular text-v2-state-fg-warning wrap-anywhere">{ctx.t("packageReview.olderChanges")}</p>
+        <p role="note" class="min-w-0 text-12-regular text-v2-state-fg-warning wrap-anywhere">
+          {ctx.t(props.changes?.told ? "packageReview.olderSettings" : "packageReview.olderChanges")}
+        </p>
       </Show>
       <Show when={props.outcome.total}>
         <section aria-labelledby={headingID} class="flex min-w-0 flex-col">

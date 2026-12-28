@@ -938,19 +938,29 @@ const compareAgain = (page: Page) => page.getByRole("button", { name: "Срав�
 test("the settings of an earlier comparison are not passed off as the present ones", async ({ page }) => {
   await fixedCopy(page, [source, totals], { review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed] })
   const card = resultCard(page)
-  await expect(card.getByRole("note")).toHaveText("Последнее сохранение копии сравнить не удалось. Настройки ниже показаны по прежнему сравнению.")
-  await expect(finding(card, "source").getByRole("button", { name: "Что изменилось в узле «Импорт продаж»" })).toBeVisible()
+  await expect(card.getByRole("note")).toHaveText("Настройки ниже показаны по прежнему сравнению.")
+  await expect(finding(card, "source").getByRole("button", importChanged)).toBeVisible()
   // What a later save did to the other nodes is not known.
   await expect(card.getByText(/узлы этого пункта не изменились/)).toHaveCount(0)
+  // Why there is no newer one is said once, beside the button that compares again.
+  await expect(page.getByText(/сравнение не закончилось|сравнить не удалось/)).toHaveCount(1)
+  await expect(page.getByRole("status").filter({ hasText: "сравнение не закончилось" })).toBeVisible()
 })
 
-test("a comparison without a single edit says what it compared, and not that the files are the same", async ({ page }) => {
+test("a comparison without a single edit is told once, and the card does not speak of edits in the copy", async ({ page }) => {
   await fixedCopy(page, [source, unnamed], { review: "changes", reviewUnchanged: true, items: [sourceUnchecked, unnamedFixed] })
   const card = resultCard(page)
-  await expect(card.getByText("Узлы, связи и настройки сценария те же, что в исходном пакете. Подключения не сравниваются.", { exact: true })).toBeVisible()
+  await expect(page.getByText(sameFiles, { exact: true })).toHaveCount(1)
+  await expect(page.getByRole("status").filter({ hasText: sameFiles })).toBeVisible()
+  await expect(card.getByText("Сравнение файлов этих исправлений не нашло, подробности ниже.", { exact: true })).toBeVisible()
   await expect(card.getByText("Правки в рабочей копии", { exact: false })).toHaveCount(0)
   await expect(card.getByText("В файле копии узлы этого пункта не изменились.")).toHaveCount(2)
   await expect(card.getByRole("button", { name: /Что изменилось|Другие изменения/ })).toHaveCount(0)
+})
+
+test("a comparison told under an earlier round is told by the card itself", async ({ page }) => {
+  const { cards } = await open(page, [...review, ...fix({ items, saved: { loginomPackageUnchanged: true } }), ...fix({ round: 3, items })])
+  await expect(cards.last().getByText(sameFiles, { exact: true })).toBeVisible()
 })
 
 test("a comparison made again reaches the findings, and the diagram opens that very one", async ({ page }) => {
@@ -1013,7 +1023,7 @@ test("a new comparison that finds no edits takes the earlier ones off the review
   const card = resultCard(page)
   await expect(card.getByRole("button", { name: /^Другие изменения в копии/ })).toBeVisible()
   await compareAgain(page).click()
-  await expect(page.getByRole("status").filter({ hasText: sameFiles })).toBeVisible()
+  await expect(page.getByText(sameFiles, { exact: true })).toHaveCount(1)
   await expect(card.getByRole("button", { name: /Что изменилось|Другие изменения/ })).toHaveCount(0)
   await expect(card.getByRole("note")).toHaveCount(0)
   await expect(card.getByRole("button", compareOnSchema)).toHaveCount(0)

@@ -1459,6 +1459,8 @@ export default {
   "packageReview.hiddenSetting": "Настройка изменена, показать её значения не могу.",
   "packageReview.others": "Другие изменения в копии ({{count}})",
   "packageReview.otherDifferences": "Другие отличия от исходного пакета ({{count}})",
+  "packageReview.sameHint": "Сравнение файлов этих исправлений не нашло, подробности ниже.",
+  "packageReview.olderSettings": "Настройки ниже показаны по прежнему сравнению.",
   "packageReview.olderChanges": "Последнее сохранение копии сравнить не удалось. Настройки ниже показаны по прежнему сравнению.",
   "packageReview.movedDown": "Отправлено на исправление: {{count}}. Итог ниже, под ответом агента.",
   "packageReview.showReport": "Показать замечания",

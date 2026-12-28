@@ -65,11 +65,11 @@ export function createCopyComparisons(ctx: Parameters<Plugin.Setup<typeof defini
     answer,
     /** The card of the copy as its files are now, or none where they are the same. Undefined while there is no such answer. */
     card,
-    /** That card for the last Save that these messages tell something of. A later Save has its own word. */
+    /** The last Save that these messages tell something of, with that card. A later Save has its own word. */
     latest(session: MountedSession, messages: readonly SessionMessageInfo[]) {
       const last = steps(messages).findLast((step) => card(session, step) || outcome(step.metadata))
 
-      return last && card(session, last)
+      return last && { messageID: last.messageID, card: card(session, last) }
     },
     async compare(session: MountedSession, step: Step, copyPath: string) {
       const key = stepKey(session, step)

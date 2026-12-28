@@ -1444,6 +1444,8 @@ export default {
   "packageReview.hiddenSetting": "The setting changed; its values cannot be shown.",
   "packageReview.others": "Other changes in the copy ({{count}})",
   "packageReview.otherDifferences": "Other differences from the original package ({{count}})",
+  "packageReview.sameHint": "Comparing the files did not find these fixes; see below.",
+  "packageReview.olderSettings": "The settings below come from the earlier comparison.",
   "packageReview.olderChanges": "The last save of the copy could not be compared. The settings below come from the comparison before it.",
   "packageReview.movedDown": "Sent for fixing: {{count}}. The result is below, under the agent's answer.",
   "packageReview.showReport": "Show findings",
