@@ -107,12 +107,12 @@ const closeFields = {
 }
 const closeTarget = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
 
-// Without a target only a window with an unfinished step closes, and only by «discard».
+// Saving names its window. A «discard» without one closes only a window with an unfinished step: the Host decides.
 export const ClosePackageInput = Schema.Struct({
   ...closeFields,
   decision: Schema.Literals(["clean", "cancel", "save", "discard"]),
   targetId: Schema.optionalKey(closeTarget),
-})
+}).check(Schema.makeFilter((input) => input.decision !== "save" || input.targetId !== undefined))
 
 export const packageStateRpc = Rpc.define({
   id: "loginom.package-state",

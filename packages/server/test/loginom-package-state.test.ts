@@ -139,8 +139,10 @@ it.live("serves package state only for a conversation in the requested Location"
     expect(yield* request("save", { ...save, targetId: "original" }))
       .toEqual({ status: 200, body: { output: { status: "not_attempted" } } })
 
+    // Without a target the Host decides: only a window with an unfinished step closes. Saving always names its window.
+    expect((yield* request("close", { ...save, decision: "save" })).body).toMatchObject({ type: "rpc.invalid_input" })
     const ownDiscard = { ...save, decision: "discard" }
-    expect((yield* request("close", ownDiscard)).status).not.toBe(200)
+    expect((yield* request("close", ownDiscard)).status).toBe(200)
     expect(yield* request("close", { ...ownDiscard, targetId: snapshot.targetId })).toEqual({
       status: 200,
       body: { output: { status: "closed" } },
@@ -225,7 +227,7 @@ it.live("serves package state only for a conversation in the requested Location"
     const discard = { ...target, decision: "discard" }
     expect((yield* request("save", target)).body).toMatchObject({ type: "invalid_session" })
     expect((yield* request("close", discard)).body).toMatchObject({ type: "invalid_session" })
-    expect((yield* request("close", { ...discard, workspaceID, targetId: undefined })).status).not.toBe(200)
+    expect((yield* request("close", { ...discard, workspaceID, targetId: "" })).body).toMatchObject({ type: "rpc.invalid_input" })
     expect((yield* request("close", { ...discard, workspaceID: otherWorkspace.workspaceID })).body).toMatchObject({ type: "invalid_session" })
     expect(yield* request("save", { ...target, workspaceID })).toEqual({ status: 200, body: { output: {
       status: "saved",
@@ -262,6 +264,7 @@ it.live("serves package state only for a conversation in the requested Location"
     expect(calls.splice(0)).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
       { method: "package.action", input: { ...save, decision: "save", close: false, targetId: "original" } },
+      { method: "package.action", input: { ...ownDiscard, close: true, targetId: undefined } },
       { method: "package.action", input: { ...ownDiscard, close: true, targetId: snapshot.targetId } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
