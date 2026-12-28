@@ -248,6 +248,43 @@ test('no worker, new window, hint, datagram or open socket of a restricted windo
   }
 });
 
+// Finding 118, 27.12.2026: Chromium holds a new window, but not its first request. The rule for the window came in time only while
+// the process of the window was quick: under load a request reached a foreign server, one window of several hundred.
+test('a new window sends nothing even while its process is too busy to hear of it', {skip: !executablePath || !address}, async () => {
+  const {chromium} = await import('playwright-core');
+  const {own, foreign, hits, close} = await servers();
+  const profile = await mkdtemp(join(tmpdir(), 'browser-network-'));
+  await prepareBrowserProfile(profile);
+  const context = await chromium.launchPersistentContext(profile, {
+    executablePath, chromiumSandbox, headless: true, args: browserNetworkArguments(undefined)});
+  try {
+    const page = context.pages()[0];
+    await page.goto(own.origin + '/page');
+    await page.evaluate(() => { globalThis.unsaved = 'work'; });
+    await restrictBrowser(context, {allowed: [own.origin]});
+    const transport = context._connection.toImpl(context)._browser._connection._transport, receive = transport.onmessage;
+    transport.onmessage = message => message.method === 'Target.attachedToTarget' && message.params.targetInfo.type === 'page'
+      ? void setTimeout(() => receive(message), 150) : receive(message);
+    hits.length = 0;
+    for (let round = 0; round < 3; round++) {
+      await page.evaluate(([origin, round]) => {
+        for (let index = 0; index < 6; index++) open(`${origin}/popup-${round}-${index}`, '_blank', index % 2 ? 'noopener' : '');
+        open('about:blank')?.location.replace(`${origin}/later-${round}`);
+      }, [foreign.origin, round]);
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+    assert.deepEqual(hits.filter(hit => hit.startsWith('foreign')), []);
+    assert.equal(context.pages().length, 1);
+    // The page with the unsaved work goes on, and so do its own documents.
+    assert.equal(await page.evaluate(() => globalThis.unsaved), 'work');
+    assert.equal(await page.evaluate(url => new Promise(resolve => {
+      const frame = Object.assign(document.createElement('iframe'), {src: url, onload: () => resolve(frame.contentDocument.body.textContent)});
+      document.body.append(frame);
+    }), own.origin + '/frame'), 'ok');
+    assert.equal((await page.goto(own.origin + '/page')).status(), 200);
+  } finally { await context.close(); await rm(profile, {recursive: true, force: true}); await close(); }
+});
+
 test('a page that did not take the rules fails the restriction, and the next attempt closes it', {skip: !executablePath || !address}, async () => {
   const {chromium} = await import('playwright-core');
   const {own, foreign, hits, close} = await servers();
