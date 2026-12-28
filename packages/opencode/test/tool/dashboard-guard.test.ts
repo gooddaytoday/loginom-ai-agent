@@ -1,4 +1,5 @@
 import { afterEach, expect } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -518,6 +519,88 @@ it.live("dashboard read refuses an absolute symlink followed by parent traversal
         )
         expect(asks).toEqual([])
       }
+    }).pipe(provideInstance(dirs.work))
+  }),
+)
+
+it.live("dashboard read and grep block a revoked sample.json until refreshed to a new snapshot", () =>
+  Effect.gen(function* () {
+    const dirs = yield* folder
+    const bindingFile = path.join(dirs.root, "control", "binding.json")
+    const revokedFile = path.join(dirs.root, "control", "revoked-snapshot.json")
+    const sampleFile = path.join(dirs.work, "sample.json")
+    const sourceFile = path.join(dirs.work, "src", "main.tsx")
+    const peekLink = path.join(dirs.work, "src", "peek.json")
+    const activeId = (yield* Effect.promise(() => Bun.file(bindingFile).json())).snapshotId as string
+    const nextId = crypto.randomUUID()
+    yield* Effect.promise(async () => {
+      await Bun.write(sampleFile, '{"rows":[["REVOKED_SAMPLE_TOKEN"]]}')
+      await Bun.write(sourceFile, "export const value = 'ACTIVE_SOURCE_TOKEN'")
+      await symlink("../sample.json", peekLink)
+    })
+
+    const verifyBlocked = Effect.gen(function* () {
+      const readInfo = yield* ReadTool
+      const read = yield* readInfo.init()
+      const grepInfo = yield* GrepTool
+      const grep = yield* grepInfo.init()
+      const asks: string[] = []
+      for (const target of [
+        { filePath: sampleFile, extra: undefined },
+        { filePath: "src/../sample.json", extra: undefined },
+        { filePath: peekLink, extra: undefined },
+        { filePath: sampleFile, extra: { bypassCwdCheck: true } },
+      ]) {
+        asks.length = 0
+        const exit = yield* read.execute({ filePath: target.filePath }, { ...context(asks), ...(target.extra ? { extra: target.extra } : {}) }).pipe(Effect.exit)
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(PermissionV1.DeniedError)
+        expect(asks).toEqual([])
+      }
+      asks.length = 0
+      const directGrep = yield* grep.execute({ path: sampleFile, pattern: "REVOKED_SAMPLE_TOKEN" }, context(asks)).pipe(Effect.exit)
+      expect(Exit.isFailure(directGrep)).toBe(true)
+      if (Exit.isFailure(directGrep)) expect(Cause.squash(directGrep.cause)).toBeInstanceOf(PermissionV1.DeniedError)
+      expect(asks).toEqual([])
+
+      const dirGrep = yield* grep.execute({ path: dirs.work, pattern: "REVOKED_SAMPLE_TOKEN" }, context(asks))
+      expect(dirGrep.output).toBe("No files found")
+      const sourceGrep = yield* grep.execute({ path: dirs.work, pattern: "ACTIVE_SOURCE_TOKEN" }, context(asks))
+      expect(sourceGrep.output).toContain("ACTIVE_SOURCE_TOKEN")
+      const sourceRead = yield* read.execute({ filePath: "src/main.tsx" }, context(asks))
+      expect(sourceRead.output).toContain("ACTIVE_SOURCE_TOKEN")
+    })
+
+    yield* Effect.gen(function* () {
+      // 1. Revoked via control/revoked-snapshot.json
+      yield* Effect.promise(() => Bun.write(revokedFile, JSON.stringify({ snapshotId: activeId })))
+      yield* verifyBlocked
+
+      // 2. Revoked via .snapshot.sqlite fallback
+      yield* Effect.promise(async () => {
+        await rm(revokedFile)
+        const dbPath = path.join(path.dirname(dirs.root), "." + path.basename(dirs.root) + ".snapshot.sqlite")
+        const db = new Database(dbPath, { create: true })
+        try {
+          db.exec("CREATE TABLE IF NOT EXISTS revoked_snapshots (snapshot_id TEXT PRIMARY KEY)")
+          const stmt = db.prepare("INSERT OR IGNORE INTO revoked_snapshots (snapshot_id) VALUES (?)")
+          try {
+            stmt.run(activeId)
+          } finally {
+            stmt.finalize()
+          }
+        } finally {
+          db.close()
+        }
+      })
+      yield* verifyBlocked
+
+      // 3. Refresh to a new snapshotId re-allows reading sample.json
+      yield* Effect.promise(() => Bun.write(bindingFile, JSON.stringify({ snapshotId: nextId })))
+      const readInfo = yield* ReadTool
+      const read = yield* readInfo.init()
+      const refreshed = yield* read.execute({ filePath: "sample.json" }, context([]))
+      expect(refreshed.output).toContain("REVOKED_SAMPLE_TOKEN")
     }).pipe(provideInstance(dirs.work))
   }),
 )

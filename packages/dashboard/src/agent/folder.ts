@@ -26,6 +26,7 @@ const RevokedSnapshot = Schema.Struct({
   snapshotId: Schema.String.check(Schema.makeFilter(value => uuid.test(value))),
 })
 const decodeRevokedSnapshot = Schema.decodeUnknownOption(Schema.fromJsonString(RevokedSnapshot), { onExcessProperty: "error" })
+const decodeMinimalBinding = Schema.decodeUnknownOption(Schema.fromJsonString(RevokedSnapshot))
 type SnapshotDatabase = ReturnType<typeof open>
 export type SampleCleanupResult = { removed: boolean; persisted: boolean }
 export type ControlBinding = typeof Control.Type
@@ -176,12 +177,16 @@ function withSnapshotDb<T>(work: string, body: (work: string, control: string, d
   const directory = realpathSync(work)
   const folder = dirname(directory)
   const db = open(join(dirname(folder), "." + basename(target ?? folder) + ".snapshot.sqlite"))
+  let inTransaction = false
   try {
     db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE")
+    inTransaction = true
     const result = body(directory, join(folder, "control"), db)
     db.exec("COMMIT")
+    inTransaction = false
     return result
   } finally {
+    if (inTransaction) try { db.exec("ROLLBACK") } catch {}
     db.close()
   }
 }
@@ -190,8 +195,18 @@ export function withSnapshot<T>(work: string, body: (work: string, control: stri
   return withSnapshotDb(work, (directory, control) => body(directory, control), target)
 }
 
+function runQuery<T>(db: SnapshotDatabase, sql: string, apply: (statement: ReturnType<SnapshotDatabase["prepare"]>) => T): T {
+  const statement = db.prepare(sql)
+  try {
+    return apply(statement)
+  } finally {
+    // Bun leaves unfinalized statements locking a rolled-back transaction until GC.
+    if ("finalize" in statement && typeof statement.finalize === "function") statement.finalize()
+  }
+}
+
 function writeRevokedSnapshot(control: string, snapshotId: string) {
-  const tmp = join(control, REVOKED_FILE + ".tmp")
+  const tmp = join(control, REVOKED_FILE + "." + randomUUID() + ".tmp")
   try {
     writeFileSync(tmp, JSON.stringify({ snapshotId }, null, 2) + "\n", { mode: 0o600 })
     renameSync(tmp, join(control, REVOKED_FILE))
@@ -203,7 +218,9 @@ function writeRevokedSnapshot(control: string, snapshotId: string) {
 
 function recordRevokedSnapshotInDb(db: SnapshotDatabase, snapshotId: string) {
   db.exec("CREATE TABLE IF NOT EXISTS revoked_snapshots (snapshot_id TEXT PRIMARY KEY)")
-  db.prepare("INSERT OR IGNORE INTO revoked_snapshots (snapshot_id) VALUES (?)").run(snapshotId)
+  runQuery(db, "INSERT OR IGNORE INTO revoked_snapshots (snapshot_id) VALUES (?)", statement => {
+    statement.run(snapshotId)
+  })
 }
 
 function isFileRevoked(control: string, snapshotId: string) {
@@ -228,9 +245,9 @@ function isFileRevoked(control: string, snapshotId: string) {
 
 function isDbRevoked(db: SnapshotDatabase, snapshotId: string) {
   try {
-    const table = db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'revoked_snapshots'").get()
+    const table = runQuery(db, "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'revoked_snapshots'", statement => statement.get())
     if (!table) return false
-    return Boolean(db.prepare("SELECT 1 AS found FROM revoked_snapshots WHERE snapshot_id = ?").get(snapshotId))
+    return Boolean(runQuery(db, "SELECT 1 AS found FROM revoked_snapshots WHERE snapshot_id = ?", statement => statement.get(snapshotId)))
   } catch {
     return true
   }
@@ -238,6 +255,44 @@ function isDbRevoked(db: SnapshotDatabase, snapshotId: string) {
 
 function isSnapshotRevoked(control: string, snapshotId: string, db: SnapshotDatabase) {
   return isFileRevoked(control, snapshotId) || isDbRevoked(db, snapshotId)
+}
+
+export function isDashboardSampleRevoked(work: string) {
+  let directory
+  try {
+    directory = realpathSync(work)
+  } catch {
+    return true
+  }
+  const folder = dirname(directory)
+  const control = join(folder, "control")
+  let decoded
+  try {
+    decoded = decodeMinimalBinding(readFileSync(join(control, "binding.json"), "utf8"))
+  } catch {
+    return true
+  }
+  if (Option.isNone(decoded)) return true
+  if (isFileRevoked(control, decoded.value.snapshotId)) return true
+  const dbPath = join(dirname(folder), "." + basename(folder) + ".snapshot.sqlite")
+  let entry
+  try {
+    entry = lstatSync(dbPath, { throwIfNoEntry: false })
+  } catch {
+    return true
+  }
+  if (!entry) return false
+  if (!entry.isFile()) return true
+  let db
+  try {
+    db = open(dbPath)
+    db.exec("PRAGMA busy_timeout = 5000")
+    return isDbRevoked(db, decoded.value.snapshotId)
+  } catch {
+    return true
+  } finally {
+    db?.close()
+  }
 }
 
 export function isSampleMissing(work: string) {
@@ -314,24 +369,27 @@ export function removeDashboard(work: string, dashboards: string, captured: Cont
       rmSync(detached, { recursive: true })
     } catch (error) {
       // Restore enough of this same snapshot for the chat to retry local cleanup.
-      mkdirSync(join(detached, "work"), { recursive: true, mode: 0o700 })
       const detachedControl = join(detached, "control")
-      mkdirSync(detachedControl, { recursive: true, mode: 0o700 })
-      const file = join(detachedControl, "binding.json")
-      if (!existsSync(file)) writeFileSync(file, JSON.stringify(current), { mode: 0o600, flag: "wx" })
       let commitRevocation = false
-      if (revoked && !isSnapshotRevoked(detachedControl, current.snapshotId, db)) {
-        try {
-          writeRevokedSnapshot(detachedControl, current.snapshotId)
-        } catch {
+      try {
+        try { mkdirSync(join(detached, "work"), { recursive: true, mode: 0o700 }) } catch {}
+        try { mkdirSync(detachedControl, { recursive: true, mode: 0o700 }) } catch {}
+        const file = join(detachedControl, "binding.json")
+        if (!existsSync(file)) try { writeFileSync(file, JSON.stringify(current), { mode: 0o600, flag: "wx" }) } catch {}
+        if (revoked && !isSnapshotRevoked(detachedControl, current.snapshotId, db)) {
           try {
-            recordRevokedSnapshotInDb(db, current.snapshotId)
-            commitRevocation = true
-          } catch {}
+            writeRevokedSnapshot(detachedControl, current.snapshotId)
+          } catch {
+            try {
+              recordRevokedSnapshotInDb(db, current.snapshotId)
+              commitRevocation = true
+            } catch {}
+          }
         }
+      } finally {
+        renameSync(detached, folder)
+        if (commitRevocation) try { db.exec("COMMIT") } catch {}
       }
-      renameSync(detached, folder)
-      if (commitRevocation) try { db.exec("COMMIT") } catch {}
       throw error
     }
   })
@@ -385,33 +443,48 @@ export function withActiveSnapshot<T>(work: string, expected: Pick<ControlBindin
   })
 }
 
-export function removePublishedSample(work: string, snapshotId: string): SampleCleanupResult {
-  return withSnapshotDb(work, (directory, control, db) => {
-    const decoded = decodeControl(readFileSync(join(control, "binding.json"), "utf8"))
-    if (Option.isNone(decoded)) throw Error("DASHBOARD_BINDING_CONFLICT")
-    if (decoded.value.snapshotId !== snapshotId) return { removed: true, persisted: true }
-    let persisted = false
+function revokePublishedSampleInDir(directory: string, control: string, snapshotId: string, db?: SnapshotDatabase): SampleCleanupResult {
+  const decoded = decodeControl(readFileSync(join(control, "binding.json"), "utf8"))
+  if (Option.isNone(decoded)) throw Error("DASHBOARD_BINDING_CONFLICT")
+  if (decoded.value.snapshotId !== snapshotId) return { removed: true, persisted: true }
+  let persisted = false
+  try {
+    writeRevokedSnapshot(control, snapshotId)
+    persisted = true
+  } catch {}
+  if (!persisted && db) {
     try {
-      writeRevokedSnapshot(control, snapshotId)
+      recordRevokedSnapshotInDb(db, snapshotId)
       persisted = true
     } catch {}
-    if (!persisted) {
-      try {
-        recordRevokedSnapshotInDb(db, snapshotId)
-        persisted = true
-      } catch {}
+  }
+  const latest = decodeControl(readFileSync(join(control, "binding.json"), "utf8"))
+  if (Option.isNone(latest) || latest.value.snapshotId !== snapshotId) return { removed: true, persisted: true }
+  const file = join(directory, "sample.json")
+  let removed = true
+  if (existsSync(file)) {
+    try {
+      unlinkSync(file)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") removed = false
     }
-    const file = join(directory, "sample.json")
-    let removed = true
-    if (existsSync(file)) {
-      try {
-        unlinkSync(file)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") removed = false
-      }
-    }
-    return { removed, persisted }
-  })
+  }
+  return { removed, persisted }
+}
+
+export function removePublishedSample(work: string, snapshotId: string): SampleCleanupResult {
+  const directory = realpathSync(work)
+  const control = join(dirname(directory), "control")
+  let ran = false
+  try {
+    return withSnapshotDb(directory, (lockedDir, lockedControl, db) => {
+      ran = true
+      return revokePublishedSampleInDir(lockedDir, lockedControl, snapshotId, db)
+    })
+  } catch (error) {
+    if (ran) throw error
+    return revokePublishedSampleInDir(directory, control, snapshotId)
+  }
 }
 
 export function updatePublicationBase(work: string, captured: ControlBinding, version: PublicationVersion) {

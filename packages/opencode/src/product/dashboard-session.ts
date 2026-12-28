@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs"
 import { dirname, join, parse, relative, resolve, sep } from "node:path"
 import { DASHBOARD_SESSION_MARKER, dashboardSessionMarker, isDashboardWorkDirectory } from "@loginom-ai-agent/product/dashboard-root"
-import { readDashboardDraftId } from "@loginom-ai-agent/dashboard/agent/folder"
+import { isDashboardSampleRevoked, readDashboardDraftId } from "@loginom-ai-agent/dashboard/agent/folder"
 import { Global } from "@opencode-ai/core/global"
 import type { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import type { TaskScope } from "@/session/task-scope"
@@ -41,6 +41,15 @@ export function dashboardPathError(directory: string, target: string, write = fa
     return "Сессия dashboard: путь ведёт в недоступную ссылку"
   const real = join(realpathSync(existing), relative(existing, normalized))
   if (real !== allowed && !real.startsWith(allowed + sep)) return denied
+  if (!write && isDashboardSamplePath(work, real) && isDashboardSampleRevoked(work))
+    return "Сессия dashboard: образец данных отозван после публикации"
+}
+
+function isDashboardSamplePath(work: string, real: string) {
+  const rel = relative(work, real)
+  if (!rel || rel.startsWith("..") || rel === ".") return false
+  const first = rel.split(/[\\/]/)[0] ?? ""
+  return (process.platform === "win32" || process.platform === "darwin" ? first.toLowerCase() : first) === "sample.json"
 }
 
 export const baseProfile = (directory: string): TaskScope.Profile =>

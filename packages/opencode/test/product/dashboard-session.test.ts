@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { tmpdir } from "../fixture/fixture"
 import { Global } from "@opencode-ai/core/global"
 import { dashboardDataRoot } from "@loginom-ai-agent/product/dashboard-root"
@@ -131,4 +132,82 @@ test("dashboard publication requires confirmation after user rules are merged", 
   expect(DashboardSession.dashboardRules("default")).toEqual([])
   const rules = Permission.merge(Permission.fromConfig({ "*": "allow" }), DashboardSession.dashboardRules("loginom-dashboard"))
   expect(Permission.evaluate("dashboard_publish", "orders", rules).action).toBe("ask")
+})
+
+test("revoked sample.json is denied for reads until refreshed to a new snapshot", async () => {
+  await using folder = await dashboardFolder()
+  await using outside = await tmpdir()
+  const control = join(folder.root, "control")
+  const activeId = crypto.randomUUID()
+  const nextId = crypto.randomUUID()
+  await mkdir(join(folder.work, "src"), { recursive: true })
+  await mkdir(control, { recursive: true })
+  await Bun.write(join(control, "binding.json"), JSON.stringify({ snapshotId: activeId }))
+  await Bun.write(join(folder.work, "sample.json"), "secret-sample")
+  await Bun.write(join(folder.work, "snapshot.json"), "snapshot-meta")
+  await Bun.write(join(folder.work, "src", "main.tsx"), "source-code")
+  await Bun.write(join(folder.work, "src", "sample.json"), "src-fixture")
+  await symlink("../sample.json", join(folder.work, "src", "peek.json"))
+  const alias = join(outside.path, "dashboard-alias")
+  await symlink(folder.work, alias, process.platform === "win32" ? "junction" : "dir")
+
+  const revokedMsg = "Сессия dashboard: образец данных отозван после публикации"
+  expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json"))).toBeUndefined()
+
+  const deniedTargets = [
+    join(folder.work, "sample.json"),
+    resolve(folder.work, "src/../sample.json"),
+    join(folder.work, "src/peek.json"),
+    join(alias, "sample.json"),
+  ]
+  const allowedTargets = [
+    join(folder.work, "src/main.tsx"),
+    join(folder.work, "src/sample.json"),
+    join(folder.work, "snapshot.json"),
+  ]
+  const revokedPath = join(control, "revoked-snapshot.json")
+
+  // 1. Valid revoked-snapshot.json
+  await Bun.write(revokedPath, JSON.stringify({ snapshotId: activeId }))
+  for (const target of deniedTargets)
+    expect(DashboardSession.dashboardPathError(folder.work, target)).toBe(revokedMsg)
+  for (const target of allowedTargets)
+    expect(DashboardSession.dashboardPathError(folder.work, target)).toBeUndefined()
+
+  // 2. Corrupt revoked-snapshot.json fails closed
+  await Bun.write(revokedPath, "{broken")
+  expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json"))).toBe(revokedMsg)
+  await rm(revokedPath)
+
+  // 3. Invalid binding.json fails closed
+  await Bun.write(join(control, "binding.json"), "{broken")
+  expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json"))).toBe(revokedMsg)
+  await Bun.write(join(control, "binding.json"), JSON.stringify({ snapshotId: activeId }))
+
+  // 4. SQLite fallback revocation
+  const dbPath = join(dirname(folder.root), "." + basename(folder.root) + ".snapshot.sqlite")
+  const db = new Database(dbPath, { create: true })
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS revoked_snapshots (snapshot_id TEXT PRIMARY KEY)")
+    const stmt = db.prepare("INSERT OR IGNORE INTO revoked_snapshots (snapshot_id) VALUES (?)")
+    try {
+      stmt.run(activeId)
+    } finally {
+      stmt.finalize()
+    }
+  } finally {
+    db.close()
+  }
+  expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json"))).toBe(revokedMsg)
+
+  // 5. Directory sample.json/preserved is also denied while revoked
+  await rm(join(folder.work, "sample.json"))
+  await mkdir(join(folder.work, "sample.json"))
+  await Bun.write(join(folder.work, "sample.json/preserved"), "preserved-sample")
+  expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json/preserved"))).toBe(revokedMsg)
+
+  // 6. Refresh to new snapshotId re-allows sample.json
+  await Bun.write(join(control, "binding.json"), JSON.stringify({ snapshotId: nextId }))
+  expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json"))).toBeUndefined()
+  expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json/preserved"))).toBeUndefined()
 })

@@ -4,6 +4,7 @@ import { InstanceState } from "@/effect/instance-state"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
 import { assertExternalDirectoryEffect } from "./external-directory"
+import { DashboardSession } from "@/product/dashboard-session"
 import DESCRIPTION from "./grep.txt"
 import * as Tool from "./tool"
 
@@ -68,14 +69,17 @@ export const GrepTool = Tool.define(
           })
           if (result.length === 0) return empty
 
-          const rows = result.map((item) => ({
-            path: path.resolve(
-              requestedInfo?.type === "Directory" ? requested : path.dirname(requested),
-              item.entry.path,
-            ),
-            line: item.line,
-            text: item.text,
-          }))
+          const dashboardDir = ctx.dashboardWork?.directory ?? ins.directory
+          const rows = result
+            .map((item) => ({
+              path: path.resolve(
+                requestedInfo?.type === "Directory" ? requested : path.dirname(requested),
+                item.entry.path,
+              ),
+              line: item.line,
+              text: item.text,
+            }))
+            .filter((item) => !DashboardSession.dashboardPathError(dashboardDir, item.path, false, ctx.dashboardWork !== undefined))
 
           const limit = 100
           const truncated = rows.length === limit
