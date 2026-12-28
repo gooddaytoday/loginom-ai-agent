@@ -1,9 +1,10 @@
 import { afterEach, expect } from "bun:test"
 import { Database } from "bun:sqlite"
+import { removePublishedSample } from "@loginom-ai-agent/dashboard/agent/folder"
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { Cause, Effect, Exit, Layer } from "effect"
+import { Cause, Effect, Exit, Layer, Stream } from "effect"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
@@ -527,12 +528,12 @@ it.live("dashboard read and grep block a revoked sample.json until refreshed to 
   Effect.gen(function* () {
     const dirs = yield* folder
     const bindingFile = path.join(dirs.root, "control", "binding.json")
-    const revokedFile = path.join(dirs.root, "control", "revoked-snapshot.json")
     const sampleFile = path.join(dirs.work, "sample.json")
     const sourceFile = path.join(dirs.work, "src", "main.tsx")
     const srcSampleFile = path.join(dirs.work, "src", "sample.json")
     const peekLink = path.join(dirs.work, "src", "peek.json")
     const activeId = (yield* Effect.promise(() => Bun.file(bindingFile).json())).snapshotId as string
+    const revokedFile = path.join(dirs.root, "control", "revoked", activeId.toLowerCase() + ".json")
     const nextId = crypto.randomUUID()
     yield* Effect.promise(async () => {
       await Bun.write(
@@ -584,8 +585,11 @@ it.live("dashboard read and grep block a revoked sample.json until refreshed to 
     })
 
     yield* Effect.gen(function* () {
-      // 1. Revoked via control/revoked-snapshot.json
-      yield* Effect.promise(() => Bun.write(revokedFile, JSON.stringify({ snapshotId: activeId })))
+      // 1. Revoked via per-snapshot marker control/revoked/<snapshotId>.json
+      yield* Effect.promise(async () => {
+        await mkdir(path.dirname(revokedFile), { recursive: true })
+        await Bun.write(revokedFile, JSON.stringify({ snapshotId: activeId }))
+      })
       yield* verifyBlocked
 
       // 2. Revoked via .snapshot.sqlite fallback
@@ -614,5 +618,185 @@ it.live("dashboard read and grep block a revoked sample.json until refreshed to 
       const refreshed = yield* read.execute({ filePath: "sample.json" }, context([]))
       expect(refreshed.output).toContain("REVOKED_SAMPLE_TOKEN")
     }).pipe(provideInstance(dirs.work))
+  }),
+)
+
+function writeFullBinding(root: string, snapshotId: string) {
+  const key = "a".repeat(64)
+  return Bun.write(
+    path.join(root, "control", "binding.json"),
+    JSON.stringify({
+      snapshotId,
+      binding: {
+        packagePath: "/fixture/orders.lgp",
+        workflowGuid: "27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7",
+        nodeGuid: "77c145b1-6ce3-458f-aa36-e6afdab2a930",
+      },
+      nodeName: "Заказы",
+      origin: "http://127.0.0.1:8100",
+      key,
+      base: null,
+    }),
+  )
+}
+
+function revokeKeepingSample(root: string, work: string, snapshotId: string) {
+  const dbPath = path.join(path.dirname(root), "." + path.basename(root) + ".snapshot.sqlite")
+  const lock = new Database(dbPath, { create: true })
+  lock.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE")
+  try {
+    const cleaned = removePublishedSample(work, snapshotId)
+    expect(cleaned).toEqual({ removed: false, persisted: true })
+  } finally {
+    try {
+      lock.exec("ROLLBACK")
+    } catch {}
+    lock.close()
+  }
+}
+
+it.live("TOCTOU: read denies sample.json if revoked during ask or read stream", () =>
+  Effect.gen(function* () {
+    const dirs = yield* folder
+    const sampleFile = path.join(dirs.work, "sample.json")
+    const sourceFile = path.join(dirs.work, "src", "main.tsx")
+    const realFs = yield* FSUtil.Service
+    const s1 = crypto.randomUUID()
+    const s3 = crypto.randomUUID()
+    const s4 = crypto.randomUUID()
+
+    yield* Effect.promise(async () => {
+      await Bun.write(sampleFile, '{"rows":[["TOCTOU_SAMPLE_SECRET","TOCTOU_SHARED_TOKEN"]]}')
+      await Bun.write(sourceFile, "export const value = 'TOCTOU_SHARED_TOKEN'")
+    })
+
+    // 1a. Revoked during ctx.ask in ReadTool
+    yield* Effect.promise(() => writeFullBinding(dirs.root, s1))
+    const askRevokeRead = yield* Effect.gen(function* () {
+      const readInfo = yield* ReadTool
+      const read = yield* readInfo.init()
+      return yield* read.execute(
+        { filePath: "sample.json" },
+        {
+          ...context([]),
+          ask: () => Effect.sync(() => revokeKeepingSample(dirs.root, dirs.work, s1)),
+        },
+      )
+    }).pipe(provideInstance(dirs.work), Effect.exit)
+    expect(Exit.isFailure(askRevokeRead)).toBe(true)
+    if (Exit.isFailure(askRevokeRead)) expect(Cause.squash(askRevokeRead.cause)).toBeInstanceOf(PermissionV1.DeniedError)
+
+    // 1b. Revoked mid-stream during ReadTool (both without and with refresh to a new snapshot)
+    for (const [oldId, nextId] of [
+      [s3, undefined],
+      [s4, crypto.randomUUID()],
+    ] as const) {
+      yield* Effect.promise(() => writeFullBinding(dirs.root, oldId))
+      const streamRevokeRead = yield* Effect.gen(function* () {
+        const readInfo = yield* ReadTool
+        const read = yield* readInfo.init()
+        return yield* read.execute({ filePath: "sample.json" }, context([]))
+      }).pipe(
+        Effect.provideService(FSUtil.Service, {
+          ...realFs,
+          stream: (target) => {
+            const source = realFs.stream(target)
+            if (path.resolve(target) !== sampleFile) return source
+            return source.pipe(
+              Stream.ensuring(
+                Effect.promise(async () => {
+                  revokeKeepingSample(dirs.root, dirs.work, oldId)
+                  if (nextId) await writeFullBinding(dirs.root, nextId)
+                }),
+              ),
+            )
+          },
+        }),
+        provideInstance(dirs.work),
+        Effect.exit,
+      )
+      expect(Exit.isFailure(streamRevokeRead)).toBe(true)
+      if (Exit.isFailure(streamRevokeRead))
+        expect(Cause.squash(streamRevokeRead.cause)).toBeInstanceOf(PermissionV1.DeniedError)
+    }
+  }),
+)
+
+it.live("TOCTOU: grep denies sample.json if revoked during ask or refreshed during ripgrep", () =>
+  Effect.gen(function* () {
+    const dirs = yield* folder
+    const sampleFile = path.join(dirs.work, "sample.json")
+    const sourceFile = path.join(dirs.work, "src", "main.tsx")
+    const realRipgrep = yield* Ripgrep.Service
+    const s2 = crypto.randomUUID()
+    const s5 = crypto.randomUUID()
+
+    yield* Effect.promise(async () => {
+      await Bun.write(sampleFile, '{"rows":[["TOCTOU_SAMPLE_SECRET","TOCTOU_SHARED_TOKEN"]]}')
+      await Bun.write(sourceFile, "export const value = 'TOCTOU_SHARED_TOKEN'")
+    })
+
+    // 2a. Revoked during ctx.ask in GrepTool
+    yield* Effect.promise(() => writeFullBinding(dirs.root, s2))
+    let grepCalled = false
+    const askRevokeGrep = yield* Effect.gen(function* () {
+      const grepInfo = yield* GrepTool
+      const grep = yield* grepInfo.init()
+      return yield* grep.execute(
+        { path: "sample.json", pattern: "TOCTOU_SAMPLE_SECRET" },
+        {
+          ...context([]),
+          ask: () => Effect.sync(() => revokeKeepingSample(dirs.root, dirs.work, s2)),
+        },
+      )
+    }).pipe(
+      Effect.provideService(Ripgrep.Service, {
+        ...realRipgrep,
+        grep: (input) => {
+          grepCalled = true
+          return realRipgrep.grep(input)
+        },
+      }),
+      provideInstance(dirs.work),
+      Effect.exit,
+    )
+    expect(Exit.isFailure(askRevokeGrep)).toBe(true)
+    if (Exit.isFailure(askRevokeGrep)) expect(Cause.squash(askRevokeGrep.cause)).toBeInstanceOf(PermissionV1.DeniedError)
+    expect(grepCalled).toBe(false)
+
+    // 2b. Revoked and refreshed to a new active snapshot during ripgrep.grep
+    for (const [pattern, mode] of [
+      ["TOCTOU_SAMPLE_SECRET", "secret"],
+      ["TOCTOU_SHARED_TOKEN", "shared"],
+    ] as const) {
+      const oldId = mode === "secret" ? s5 : crypto.randomUUID()
+      const refreshedId = crypto.randomUUID()
+      yield* Effect.promise(() => writeFullBinding(dirs.root, oldId))
+      const found = yield* Effect.gen(function* () {
+        const grepInfo = yield* GrepTool
+        const grep = yield* grepInfo.init()
+        return yield* grep.execute({ path: dirs.work, pattern }, context([]))
+      }).pipe(
+        Effect.provideService(Ripgrep.Service, {
+          ...realRipgrep,
+          grep: (input) =>
+            realRipgrep.grep(input).pipe(
+              Effect.tap(() =>
+                Effect.promise(async () => {
+                  revokeKeepingSample(dirs.root, dirs.work, oldId)
+                  await writeFullBinding(dirs.root, refreshedId)
+                }),
+              ),
+            ),
+        }),
+        provideInstance(dirs.work),
+      )
+      if (mode === "secret") expect(found.output).toBe("No files found")
+      if (mode === "shared") {
+        expect(found.output).toContain(sourceFile)
+        expect(found.output).not.toContain("TOCTOU_SAMPLE_SECRET")
+        expect(found.output).not.toContain("sample.json")
+      }
+    }
   }),
 )

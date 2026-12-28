@@ -6,7 +6,8 @@ import { FSUtil } from "@opencode-ai/core/fs-util"
 import { LSP } from "@/lsp/lsp"
 import DESCRIPTION from "./read.txt"
 import { InstanceState } from "@/effect/instance-state"
-import { assertExternalDirectoryEffect } from "./external-directory"
+import { assertDashboardPathEffect, assertExternalDirectoryEffect } from "./external-directory"
+import { DashboardSession } from "@/product/dashboard-session"
 import { Instruction } from "../session/instruction"
 import { isPdfAttachment, sniffAttachmentMime } from "@/util/media"
 
@@ -259,10 +260,15 @@ export const ReadTool = Tool.define<
         metadata: {},
       })
 
+      const dashboardDir = ctx.dashboardWork?.directory ?? instance.directory
+      const sampleAccess = DashboardSession.captureSampleAccess(dashboardDir)
+      yield* assertDashboardPathEffect(ctx, filepath, { sample: sampleAccess })
+
       if (!stat) return yield* miss(filepath)
 
       if (stat.type === "Directory") {
         const items = yield* list(filepath)
+        yield* assertDashboardPathEffect(ctx, filepath, { sample: sampleAccess })
         const limit = params.limit ?? DEFAULT_READ_LIMIT
         const offset = params.offset || 1
         const start = offset - 1
@@ -305,6 +311,7 @@ export const ReadTool = Tool.define<
 
       if (isImage || isPdfAttachment(mime)) {
         const bytes = yield* fs.readFile(filepath)
+        yield* assertDashboardPathEffect(ctx, filepath, { sample: sampleAccess })
         const msg = isPdfAttachment(mime) ? "PDF read successfully" : "Image read successfully"
         return {
           title,
@@ -329,6 +336,7 @@ export const ReadTool = Tool.define<
       }
 
       const file = yield* lines(filepath, { limit: params.limit ?? DEFAULT_READ_LIMIT, offset: params.offset || 1 })
+      yield* assertDashboardPathEffect(ctx, filepath, { sample: sampleAccess })
       if (file.count < file.offset && !(file.count === 0 && file.offset === 1)) {
         return yield* Effect.fail(
           new Error(`Offset ${file.offset} is out of range for this file (${file.count} lines)`),

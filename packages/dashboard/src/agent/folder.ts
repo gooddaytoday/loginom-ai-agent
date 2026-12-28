@@ -21,12 +21,11 @@ const Control = Schema.Struct({
   base: Schema.optional(Schema.NullOr(PublicationVersion)),
 })
 const decodeControl = Schema.decodeUnknownOption(Schema.fromJsonString(Control), { onExcessProperty: "error" })
-const REVOKED_FILE = "revoked-snapshot.json"
-const RevokedSnapshot = Schema.Struct({
+const REVOKED_DIR = "revoked"
+const SnapshotId = Schema.Struct({
   snapshotId: Schema.String.check(Schema.makeFilter(value => uuid.test(value))),
 })
-const decodeRevokedSnapshot = Schema.decodeUnknownOption(Schema.fromJsonString(RevokedSnapshot), { onExcessProperty: "error" })
-const decodeMinimalBinding = Schema.decodeUnknownOption(Schema.fromJsonString(RevokedSnapshot))
+const decodeMinimalBinding = Schema.decodeUnknownOption(Schema.fromJsonString(SnapshotId))
 type SnapshotDatabase = ReturnType<typeof open>
 export type SampleCleanupResult = { removed: boolean; persisted: boolean }
 export type ControlBinding = typeof Control.Type
@@ -130,8 +129,9 @@ export async function prepareDashboard(input: {
         renameSync(join(directory, "snapshot.json.tmp"), join(directory, "snapshot.json"))
         renameSync(file + ".tmp", file)
         renameSync(join(directory, "sample.json.tmp"), join(directory, "sample.json"))
-        const revoked = join(control, REVOKED_FILE)
-        if (lstatSync(revoked, { throwIfNoEntry: false })) rmSync(revoked, { recursive: true, force: true })
+        const revoked = join(control, REVOKED_DIR)
+        const revokedStat = lstatSync(revoked, { throwIfNoEntry: false })
+        if (revokedStat && !revokedStat.isDirectory()) rmSync(revoked, { recursive: true, force: true })
         if (staging) renameSync(staging, folder)
         return fresh
       }, folder)
@@ -205,11 +205,19 @@ function runQuery<T>(db: SnapshotDatabase, sql: string, apply: (statement: Retur
   }
 }
 
+function revokedMarkerPath(control: string, snapshotId: string) {
+  if (!uuid.test(snapshotId)) throw Error("DASHBOARD_SNAPSHOT_INVALID")
+  return join(control, REVOKED_DIR, snapshotId.toLowerCase() + ".json")
+}
+
 function writeRevokedSnapshot(control: string, snapshotId: string) {
-  const tmp = join(control, REVOKED_FILE + "." + randomUUID() + ".tmp")
+  const target = revokedMarkerPath(control, snapshotId)
+  const dir = dirname(target)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const tmp = join(dir, "." + snapshotId.toLowerCase() + "." + randomUUID() + ".tmp")
   try {
     writeFileSync(tmp, JSON.stringify({ snapshotId }, null, 2) + "\n", { mode: 0o600 })
-    renameSync(tmp, join(control, REVOKED_FILE))
+    renameSync(tmp, target)
   } catch (error) {
     try { rmSync(tmp, { force: true }) } catch {}
     throw error
@@ -224,20 +232,20 @@ function recordRevokedSnapshotInDb(db: SnapshotDatabase, snapshotId: string) {
 }
 
 function isFileRevoked(control: string, snapshotId: string) {
-  const file = join(control, REVOKED_FILE)
-  const entry = (() => {
+  if (!uuid.test(snapshotId)) return true
+  const dir = join(control, REVOKED_DIR)
+  const dirEntry = (() => {
     try {
-      return { ok: true as const, stat: lstatSync(file, { throwIfNoEntry: false }) }
+      return { ok: true as const, stat: lstatSync(dir, { throwIfNoEntry: false }) }
     } catch {
       return { ok: false as const }
     }
   })()
-  if (!entry.ok) return true
-  if (!entry.stat) return false
-  if (!entry.stat.isFile()) return true
+  if (!dirEntry.ok) return true
+  if (!dirEntry.stat) return false
+  if (!dirEntry.stat.isDirectory()) return true
   try {
-    const decoded = decodeRevokedSnapshot(readFileSync(file, "utf8"))
-    return Option.isNone(decoded) || decoded.value.snapshotId === snapshotId
+    return lstatSync(revokedMarkerPath(control, snapshotId), { throwIfNoEntry: false }) !== undefined
   } catch {
     return true
   }
@@ -257,7 +265,17 @@ function isSnapshotRevoked(control: string, snapshotId: string, db: SnapshotData
   return isFileRevoked(control, snapshotId) || isDbRevoked(db, snapshotId)
 }
 
-export function isDashboardSampleRevoked(work: string) {
+export function readDashboardSnapshotId(work: string) {
+  try {
+    const control = join(dirname(realpathSync(work)), "control")
+    const decoded = decodeMinimalBinding(readFileSync(join(control, "binding.json"), "utf8"))
+    return Option.isSome(decoded) ? decoded.value.snapshotId : undefined
+  } catch {
+    return
+  }
+}
+
+export function isDashboardSampleRevoked(work: string, snapshotId?: string) {
   let directory
   try {
     directory = realpathSync(work)
@@ -266,14 +284,9 @@ export function isDashboardSampleRevoked(work: string) {
   }
   const folder = dirname(directory)
   const control = join(folder, "control")
-  let decoded
-  try {
-    decoded = decodeMinimalBinding(readFileSync(join(control, "binding.json"), "utf8"))
-  } catch {
-    return true
-  }
-  if (Option.isNone(decoded)) return true
-  if (isFileRevoked(control, decoded.value.snapshotId)) return true
+  const target = snapshotId ?? readDashboardSnapshotId(directory)
+  if (!target || !uuid.test(target)) return true
+  if (isFileRevoked(control, target)) return true
   const dbPath = join(dirname(folder), "." + basename(folder) + ".snapshot.sqlite")
   let entry
   try {
@@ -287,7 +300,7 @@ export function isDashboardSampleRevoked(work: string) {
   try {
     db = open(dbPath)
     db.exec("PRAGMA busy_timeout = 5000")
-    return isDbRevoked(db, decoded.value.snapshotId)
+    return isDbRevoked(db, target)
   } catch {
     return true
   } finally {

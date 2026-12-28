@@ -650,7 +650,7 @@ test("revoked snapshot stays blocked in fresh processes when sample.json remains
   t.after(() => revokeDashboardDraft(prepared.control.key))
   const draft = await startDraft(t, input.work, input.resources)
   const samplePath = join(input.work, "sample.json")
-  const revokedPath = join(input.work, "../control/revoked-snapshot.json")
+  const revokedPath = join(input.work, "../control/revoked", prepared.control.snapshotId.toLowerCase() + ".json")
   const page = join(dirname(input.work), "draft.js")
   const selfcheck = join(dirname(input.work), "selfcheck.mjs")
   const originalUnlink = fsSync.unlinkSync
@@ -722,16 +722,22 @@ test("corrupt or non-file revocation marker fails closed until refresh", { timeo
   const selfcheck = join(dirname(input.work), "selfcheck.mjs")
   await writeFile(page, "fixture-draft-script")
   await writeFile(selfcheck, 'console.log(JSON.stringify({ ok: true, state: "ready", errors: [] }))')
-  const revokedPath = join(input.work, "../control/revoked-snapshot.json")
-  const validUuid = crypto.randomUUID()
-  for (const content of ["{", "{}", JSON.stringify({ snapshotId: "not-a-uuid" }), JSON.stringify({ snapshotId: validUuid, extra: true })]) {
-    await rm(revokedPath, { recursive: true, force: true })
+  const revokedDir = join(input.work, "../control/revoked")
+  const revokedPath = join(revokedDir, prepared.control.snapshotId.toLowerCase() + ".json")
+  for (const content of ["{", "{}", JSON.stringify({ snapshotId: "not-a-uuid" })]) {
+    await rm(revokedDir, { recursive: true, force: true })
+    await mkdir(revokedDir, { recursive: true })
     await writeFile(revokedPath, content)
     assert.equal(readDashboardSnapshot(input.work), undefined)
     assert.equal(await draftDashboard({ work: input.work, resources: { ...input.resources, page, selfcheck } }), NO_SAMPLE)
   }
-  await rm(revokedPath, { recursive: true, force: true })
-  await mkdir(revokedPath)
+  await rm(revokedDir, { recursive: true, force: true })
+  await mkdir(revokedPath, { recursive: true })
+  assert.equal(readDashboardSnapshot(input.work), undefined)
+  assert.equal(await draftDashboard({ work: input.work, resources: { ...input.resources, page, selfcheck } }), NO_SAMPLE)
+  // A non-directory control/revoked file fails closed until refresh replaces it.
+  await rm(revokedDir, { recursive: true, force: true })
+  await writeFile(revokedDir, "{")
   assert.equal(readDashboardSnapshot(input.work), undefined)
   assert.equal(await draftDashboard({ work: input.work, resources: { ...input.resources, page, selfcheck } }), NO_SAMPLE)
 

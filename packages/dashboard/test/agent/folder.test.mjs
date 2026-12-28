@@ -10,7 +10,7 @@ import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } fro
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import test from "node:test"
-import { folderName, prepareDashboard, readDashboardBinding, readDashboardSnapshot, removeDashboard, removePublishedSample } from "../../src/agent/folder.ts"
+import { folderName, isDashboardSampleRevoked, prepareDashboard, readDashboardBinding, readDashboardSnapshot, removeDashboard, removePublishedSample } from "../../src/agent/folder.ts"
 import { bindingKey } from "../../src/contract/snapshot.ts"
 import { dashboardServer } from "../../src/web/server.ts"
 
@@ -553,7 +553,7 @@ test("partial removeDashboard rollback preserves revocation marker for leftover 
   await mkdir(samplePath)
   await writeFile(join(samplePath, "preserved"), sample)
   removePublishedSample(target.directory, captured.snapshotId)
-  const revokedPath = join(target.directory, "../control/revoked-snapshot.json")
+  const revokedPath = join(target.directory, "../control/revoked", captured.snapshotId.toLowerCase() + ".json")
   assert.deepEqual(JSON.parse(await readFile(revokedPath, "utf8")), { snapshotId: captured.snapshotId })
   const blocked = "control/draft"
   const path = join(target.directory, "..", blocked)
@@ -661,7 +661,7 @@ test("removePublishedSample persists revocation marker without unlinking under S
     const target = await prepareDashboard(await app.create())
     const captured = await readDashboardBinding(target.directory, app.dashboards)
     const samplePath = join(target.directory, "sample.json")
-    const revokedPath = join(target.directory, "../control/revoked-snapshot.json")
+    const revokedPath = join(target.directory, "../control/revoked", captured.snapshotId.toLowerCase() + ".json")
     if (blockUnlink) {
       const sample = await readFile(samplePath)
       await rm(samplePath)
@@ -728,4 +728,56 @@ test("removeDashboard restores detached folder even when recreating work fails d
   } finally {
     await restore()
   }
+})
+
+test("delayed stale SQLITE_BUSY revocation write cannot overwrite a newer snapshot revocation", {
+  timeout: 20_000,
+}, async t => {
+  const app = await fixture(t)
+  const first = await prepareDashboard(await app.create())
+  const s1 = await readDashboardBinding(first.directory, app.dashboards)
+  const folder = dirname(first.directory)
+  const lockDb = join(dirname(folder), "." + basename(folder) + ".snapshot.sqlite")
+  const originalRename = fsSync.renameSync
+  let deferred
+  fsSync.renameSync = (from, to, ...rest) => {
+    if (!deferred && typeof from === "string" && from.includes("revoked") && from.endsWith(".tmp")) {
+      deferred = { from, to }
+      return
+    }
+    return originalRename(from, to, ...rest)
+  }
+  syncBuiltinESMExports()
+  t.after(() => {
+    fsSync.renameSync = originalRename
+    syncBuiltinESMExports()
+  })
+
+  const lock = open(lockDb)
+  lock.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE")
+  try {
+    removePublishedSample(first.directory, s1.snapshotId)
+  } finally {
+    try { lock.exec("ROLLBACK") } catch {}
+    lock.close()
+  }
+  assert.ok(deferred, "expected deferred S1 revocation rename")
+
+  await prepareDashboard(await app.create())
+  const s2 = await readDashboardBinding(first.directory, app.dashboards)
+  assert.notEqual(s2.snapshotId, s1.snapshotId)
+  const samplePath = join(first.directory, "sample.json")
+  const sample = await readFile(samplePath)
+  await rm(samplePath)
+  await mkdir(samplePath)
+  await writeFile(join(samplePath, "preserved"), sample)
+  assert.deepEqual(removePublishedSample(first.directory, s2.snapshotId), { removed: false, persisted: true })
+  assert.equal(readDashboardSnapshot(first.directory), undefined)
+
+  // Replay the delayed S1 marker rename after S2 has already been revoked.
+  originalRename(deferred.from, deferred.to)
+  assert.equal(readDashboardSnapshot(first.directory), undefined)
+  assert.equal(isDashboardSampleRevoked(first.directory), true)
+  assert.equal(isDashboardSampleRevoked(first.directory, s1.snapshotId), true)
+  assert.equal(isDashboardSampleRevoked(first.directory, s2.snapshotId), true)
 })

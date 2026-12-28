@@ -165,16 +165,17 @@ test("revoked sample.json is denied for reads until refreshed to a new snapshot"
     join(folder.work, "src/sample.json"),
     join(folder.work, "snapshot.json"),
   ]
-  const revokedPath = join(control, "revoked-snapshot.json")
+  const revokedPath = join(control, "revoked", activeId.toLowerCase() + ".json")
 
-  // 1. Valid revoked-snapshot.json
+  // 1. Valid per-snapshot marker
+  await mkdir(dirname(revokedPath), { recursive: true })
   await Bun.write(revokedPath, JSON.stringify({ snapshotId: activeId }))
   for (const target of deniedTargets)
     expect(DashboardSession.dashboardPathError(folder.work, target)).toBe(revokedMsg)
   for (const target of allowedTargets)
     expect(DashboardSession.dashboardPathError(folder.work, target)).toBeUndefined()
 
-  // 2. Corrupt revoked-snapshot.json fails closed
+  // 2. Corrupt per-snapshot marker fails closed
   await Bun.write(revokedPath, "{broken")
   expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json"))).toBe(revokedMsg)
   await rm(revokedPath)

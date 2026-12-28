@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Ripgrep } from "@opencode-ai/core/ripgrep"
-import { assertExternalDirectoryEffect } from "./external-directory"
+import { assertDashboardPathEffect, assertExternalDirectoryEffect } from "./external-directory"
 import { DashboardSession } from "@/product/dashboard-session"
 import DESCRIPTION from "./grep.txt"
 import * as Tool from "./tool"
@@ -58,15 +58,18 @@ export const GrepTool = Tool.define(
             },
           })
 
+          const dashboardDir = ctx.dashboardWork?.directory ?? ins.directory
+          const sampleAccess = DashboardSession.captureSampleAccess(dashboardDir)
+          yield* assertDashboardPathEffect(ctx, requested, { sample: sampleAccess })
+
           const search = FSUtil.resolve(requested)
           const info = yield* fs.stat(search).pipe(Effect.catch(() => Effect.succeed(undefined)))
           const cwd = info?.type === "Directory" ? search : path.dirname(search)
-          const dashboardDir = ctx.dashboardWork?.directory ?? ins.directory
           const result = yield* ripgrep.grep({
             cwd,
             pattern: params.pattern,
             include: params.include,
-            exclude: DashboardSession.grepExcludes(dashboardDir, cwd),
+            exclude: DashboardSession.grepExcludes(dashboardDir, cwd, sampleAccess),
             limit: 100,
           })
           if (result.length === 0) return empty
@@ -80,7 +83,7 @@ export const GrepTool = Tool.define(
               line: item.line,
               text: item.text,
             }))
-            .filter((item) => !DashboardSession.dashboardPathError(dashboardDir, item.path, false, ctx.dashboardWork !== undefined))
+            .filter((item) => !DashboardSession.dashboardPathError(dashboardDir, item.path, false, ctx.dashboardWork !== undefined, sampleAccess))
 
           const limit = 100
           const truncated = rows.length === limit
