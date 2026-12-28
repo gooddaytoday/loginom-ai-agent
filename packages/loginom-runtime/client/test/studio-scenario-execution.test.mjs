@@ -1266,3 +1266,27 @@ test('SCN-42 redacts ODBC pwd/password values and forward-slash UNC paths withou
   assert.equal(out[7],'http://example.invalid/a https://example.invalid/a [redacted-path]');
   assert.deepEqual(calls,[]);
 });
+
+test('SCN-42 hides ODBC password tails without consuming the next field or line',async()=>{
+  const {run,addNode}=fixture();
+  const node=addNode('odbc','odbcexport','ODBC',3);
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={ExceptionClass:'OdbcException',Message:[
+      'PWD = {abc}};fixture};Server=db',
+      'Uid=sa;Password=ab"fixture;Server=db',
+      "Password=ab cd'fixture",
+      'Pwd = "abc;fixture',
+      'status=500',
+    ].join('\n')};
+    return true;
+  };
+  const receipt=await run('read_error',{node_id:'odbc'});
+  assert.equal(receipt.status,'SUCCEEDED');
+  assert.equal(receipt.output.diagnostic,[
+    'PWD = [redacted];Server=db',
+    'Uid=sa;Password= [redacted];Server=db',
+    'Password= [redacted]',
+    'Pwd = [redacted]',
+    'status=500',
+  ].join('\n'));
+});

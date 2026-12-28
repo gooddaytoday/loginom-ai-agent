@@ -92,10 +92,6 @@ async function executeScenario(task,redact,consolePageSize,consoleLineLength) {
   const redactText=raw=>redact(raw.replace(/\bBearer\s+(?:\[redacted\]|[^\s"'&,;)}\]]+)/gi,'[redacted]'))
     .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])(?![ \t]*%5Bredacted%5D)[ \t]*(?:\[redacted\]|\{(?:[^}\r\n]|\}\})*\}|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')/gi,
       '$1$2 [redacted]')
-    .replace(/(?<![\w-])(password|passwd|pwd)(["']?[ \t]*[:=])(?![ \t]*%5Bredacted%5D)[ \t]*(?!["'{]|\[redacted\])[^;"'\r\n]+(?=[ \t]*;)/gi,
-      '$1$2 [redacted]')
-    .replace(/(;[ \t]*)(password|passwd|pwd)(["']?[ \t]*[:=])(?![ \t]*%5Bredacted%5D)[ \t]*(?!["'{]|\[redacted\])[^;"'\r\n]+/gi,
-      '$1$2$3 [redacted]')
     .replace(/(?<![\w-])(password|passwd|pwd|secret|token|api[_-]?key|authorization)(["']?[ \t]*[:=])(?![ \t]*%5Bredacted%5D)[ \t]*(?:\[redacted\]|(?:[^\s"'&,;)}\]]|&(?![\w.-]+=))+)/gi,
       '$1$2 [redacted]')
     .replace(/(["'])(?:file:\/\/|\/|[a-z]:[\\/]|\\\\)(?:(?!\1)[^\r\n])+\1/gi,'$1[redacted-path]$1')

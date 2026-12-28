@@ -61,6 +61,18 @@ test('operation evidence is durable, ordered and redacted independently of trans
   if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
 });
 
+test('journal hides embedded quotes and the rest of unquoted ODBC passwords', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: {} });
+  const detail = 'Driver=db;Password=ab"fixture;Server=db\nUid=sa;Pwd = ab\'fixture tail\nPasswd=ab"fixture';
+  const saved = await record({ phase: 'completed', detail });
+  const persisted = JSON.parse(await readFile(join(directory, 'execution-events.jsonl'), 'utf8'));
+  const expected = 'Driver=db;Password= [redacted];Server=db\nUid=sa;Pwd = [redacted]\nPasswd= [redacted]';
+  assert.equal(saved.detail, expected);
+  assert.equal(persisted.detail, expected);
+});
+
 test('journal masks a sensitive URL path parameter outside REST diagnostics', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

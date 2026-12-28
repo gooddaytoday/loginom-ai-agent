@@ -28,6 +28,37 @@ test('redacts ODBC braced and unquoted pwd/password values without leaking tails
   );
 });
 
+test('redacts a braced ODBC password after whitespace through the closing brace', () => {
+  const {text} = createTextRedactor();
+  assert.equal(text('Password= {abc;fixture};Server=db'), 'Password= [redacted];Server=db');
+  assert.equal(text('Uid=sa;PWD = {abc}};fixture};Server=db'), 'Uid=sa;PWD = [redacted];Server=db');
+});
+
+test('redacts quoted ODBC values with doubled quotes and embedded semicolons', () => {
+  const {text} = createTextRedactor();
+  assert.equal(text('Pwd = "abc"";fixture";Server=db'), 'Pwd = [redacted];Server=db');
+  assert.equal(text("Password=\t'abc'';fixture';Server=db"), 'Password= [redacted];Server=db');
+});
+
+test('unterminated ODBC values hide the rest of their line, including escaped delimiters', () => {
+  const {text} = createTextRedactor();
+  for (const value of ['{abc;fixture', '{abc}};fixture', '"abc;fixture', "'abc;fixture", '"abc"";fixture']) {
+    assert.equal(text('Uid=sa;Pwd = ' + value + '\r\nstatus=500'), 'Uid=sa;Pwd = [redacted]\r\nstatus=500');
+  }
+});
+
+test('an embedded quote never ends an unquoted ODBC value at a space or comma', () => {
+  const {text} = createTextRedactor();
+  assert.equal(text('Password=ab"cd tail'), 'Password= [redacted]');
+  assert.equal(text("ODBC: PWD = ab cd'fixture"), 'ODBC: PWD = [redacted]');
+  assert.equal(text("ODBC: PWD = ab'cd,tail"), 'ODBC: PWD = [redacted]');
+});
+
+test('masking a known prefix does not expose the rest of an ODBC value', () => {
+  const {text} = createTextRedactor(new Set(['example']));
+  assert.equal(text("Uid=sa;Pwd=example a'b;Server=db"), 'Uid=sa;Pwd= [redacted];Server=db');
+});
+
 test('redacts URL matrix params, camelCase/snake_case credential params, and encoded Bearer/Basic tokens', () => {
   const redactor = createTextRedactor();
   const matrix = redactor.text('https://example.invalid/v1;authKey=fixture-val/items');

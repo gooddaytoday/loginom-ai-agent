@@ -22,11 +22,18 @@ export function createTextRedactor(known = new Set()) {
   // Treat URLs as units so a free-text replacement cannot split their query.
   const url = /https?:\/\/[^\s<>"'`]+/i;
   const labeledHeader = String.raw`(?:${headerStart}|(?<=[&']))(?:${headerName})["']?`;
-  const odbcKey = String.raw`(?:password|passwd|pwd)["']?`;
-  const odbcSemicolon = String.raw`(?:(?<![\w-])${odbcKey}[ \t]*[:=][ \t]*(?!["'{]|\[redacted\])[^;"'\r\n]+(?=[ \t]*;)|;[ \t]*${odbcKey}[ \t]*[:=][ \t]*(?!["'{]|\[redacted\])[^;"'\r\n]+)`;
+  const odbcKey = /(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*(?![ \t])/.source;
+  // A doubled delimiter is data. If no single closing delimiter remains, hide the rest of the line.
+  const braced = /\{(?:[^}\r\n]|\}\})*\}(?!\})/.source;
+  const quoted = /"(?:\\.|""|[^"\\\r\n])*"(?!")|'(?:\\.|''|[^'\\\r\n])*'(?!')/.source;
+  const delimited = String.raw`${braced}|${quoted}|["'{][^\r\n]*`;
+  // At a field boundary the last value need not end in a semicolon. In prose preserve
+  // separate assignments such as password=one pwd="two".
+  const odbc = String.raw`(?:^|[;\r\n])[ \t]*${odbcKey}(?:${delimited}|[^;\r\n]+)` +
+    String.raw`|(?<![\w-])${odbcKey}(?:${delimited}|[^;\r\n]+(?=;)|[^;=\r\n]+["'][^;\r\n]*)`;
   const credential = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]\s*(?:\{(?:[^}\r\n]|\}\})*\}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:[^\s,;}&]|&(?![\w.-]+=))+)`;
   const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
-  const diagnosticParts = new RegExp(`(${url.source})|(${header}|${odbcSemicolon}|${credential})|${binary.source}`, 'gi');
+  const diagnosticParts = new RegExp(`(${url.source})|(${header}|${odbc}|${credential})|${binary.source}`, 'gi');
   const connectionDiagnostic = /\bREST(?:[ _-]+(?:connection|reference|сервис)|\s*:)|\bconnection[._ -]ref(?:erence)?\b|;Graph;https?:\/\/|;pnlConnections[;_]/i;
   function text(raw, connection = false) {
     let value = raw;
