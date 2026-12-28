@@ -6,7 +6,7 @@ import { Option } from "effect"
 import { fileURLToPath } from "node:url"
 import { guid } from "../../../loginom-agent/test/fixture/collapsed-package"
 import { decodePackageChanges, latestChanges, nodeRows, type PackageChanges } from "./package-changes-data"
-import { reviewChanges, splitRows } from "./package-review-changes"
+import { cutRows, reviewChanges, sameSettings, splitRows } from "./package-review-changes"
 import { buildReviewSubmission, chooseApproach, initialReviewSelectionState, reviewOutcome, reviewRounds } from "./package-review-machine"
 
 const session = { id: "ses_sales", key: "sidecar\nses_sales", directory: "/repo" }
@@ -128,7 +128,7 @@ test("only a comparison of this package in the turns of this review's fixes coun
   expect(reviewChanges(session, [sent("msg_fix"), turn("msg_first", {})], review)).toEqual({ unchanged: false, deferred: false })
 })
 
-test("a comparison is not the latest word when a later save made the copy equal again or was not compared", () => {
+test("a comparison is not the latest word when a later save has no edit any more or was not compared", () => {
   const equal = turn("msg_equal", { loginomPackageUnchanged: true })
   const skipped = turn("msg_skipped", { loginomCopyReviewDeferred: true })
 
@@ -228,4 +228,25 @@ test("nothing is said of a finding whose nodes the review did not identify", () 
   const partly = { ...finding("partly", "import"), nodes: [{ label: "Импорт продаж", guid: "import" }, { label: "Отчёт" }] }
 
   expect(split(first.changes, [unknown, finding("structure"), partly]).findings).toEqual({ partly: ["Импорт продаж"] })
+})
+
+test("a new name or place is no change of what a node does, and anything else is", () => {
+  const rows = (changes: PackageChanges) => nodeRows(changes, (key) => key)
+
+  expect(sameSettings(rows(renamed.changes))).toBe(true)
+  expect(sameSettings([])).toBe(true)
+  // A setting, a link and a new node, each alone.
+  expect(rows(first.changes).map((row) => sameSettings([row]))).toEqual([false, false, false, false, false])
+  expect(sameSettings([...rows(renamed.changes), ...rows(second.changes)])).toBe(false)
+})
+
+test("the first lines are cut inside a node, and no line is lost or told twice", () => {
+  const rows = nodeRows(first.changes, (key) => key).map((row) => ({ ...row, facts: row.facts.filter((fact) => !fact.same) }))
+  const lines = (part: ReturnType<typeof cutRows>["shown"]) => part.flatMap((row) => row.facts.map((fact) => `${row.label}: ${fact.label}`))
+  const { shown, more } = cutRows(rows, 3)
+
+  expect(lines(shown)).toHaveLength(3)
+  expect([...lines(shown), ...lines(more)]).toEqual(lines(rows))
+  expect(shown.at(-1)?.label).toBe(more[0].label)
+  expect(cutRows(rows.slice(0, 1), 3).more).toEqual([])
 })

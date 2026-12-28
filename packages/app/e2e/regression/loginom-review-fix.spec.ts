@@ -118,13 +118,13 @@ const reviewOf = (published: PackageReviewReport) => [
 
 const review = reviewOf(report)
 
-const plan = (...ids: string[]): PackageReviewPlan => ({
+const plan = (ids: string[], reviewed = { ...report, findings: [...report.findings, tidy, gather] }, turnID = reviewID): PackageReviewPlan => ({
   version: 1,
-  reviewTurnID: reviewID,
+  reviewTurnID: turnID,
   packagePath: report.packagePath,
   packageName: report.packageName,
   mode: "batch",
-  selected: [...report.findings, tidy, gather].flatMap((finding) => (ids.includes(finding.id) ? [{
+  selected: reviewed.findings.flatMap((finding) => (ids.includes(finding.id) ? [{
     findingId: finding.id,
     title: finding.title,
     approachId: finding.approaches[0]!.id,
@@ -138,7 +138,7 @@ const fix = (
 ): SessionMessageInfo[] => [
   {
     ...userMessage([userText("Внеси выбранные улучшения")], { id: "msg_2000_fix", created: 1700000100000 }),
-    metadata: { [packageReviewPlanMarker]: plan(...(options.sent ?? ["period", "returns", "name"])), displayText: "Внести выбранные улучшения (3): Продажи.lgp" },
+    metadata: { [packageReviewPlanMarker]: plan(options.sent ?? ["period", "returns", "name"]), displayText: "Внести выбранные улучшения (3): Продажи.lgp" },
   },
   assistantMessage(
     [
@@ -653,3 +653,213 @@ test("the copy's card has no warning when every edit is checked", async ({ page 
   await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
   await expect(card.getByRole("note")).toHaveCount(0)
 })
+
+/** A finding about these nodes of the compared package, as the review names them. */
+const about = (id: string, title: string, ...nodes: PackageReviewReport["findings"][number]["nodes"]): PackageReviewReport["findings"][number] => ({
+  id,
+  category: "error",
+  kind: "fix",
+  group: "total",
+  severity: "high",
+  title,
+  evidence: `Почему это ошибка: ${title.toLowerCase()}.`,
+  nodes,
+  approaches: [{ id: "fix", label: "Исправить", description: "Внести правку в узел.", recommended: true }],
+})
+
+const empty = about("empty", "Продажи без цены попадают в итог", { label: "Фильтр по дате", guid: "filter" })
+
+const source = about("source", "Столбцы файла читаются не по той запятой", { label: "Импорт продаж", guid: "import" })
+
+const totals = about("totals", "Итог считается по старым ставкам", { label: "Ставки", guid: "rates" })
+
+const unnamed = about("unnamed", "Возвраты складываются с продажами", { label: "Выручка" })
+
+const comparedID = "msg_0901_review"
+
+/** The turn of a fix with the copy that it saved. The review says `/user`, and the comparison has the folder's own name. */
+function fixedCopy(
+  page: Page,
+  findings: PackageReviewReport["findings"],
+  { items, sent = findings.map((finding) => finding.id), ...options }: Omit<NonNullable<Parameters<typeof setupPackageChanges>[1]>, "fixed" | "reviewed"> & {
+    items?: (typeof PackageFixItem.Type)[]
+    sent?: string[]
+  },
+) {
+  const published = { ...report, findings }
+
+  return setupPackageChanges(page, {
+    ...options,
+    fixed: items,
+    reviewed: {
+      turnID: comparedID,
+      messages: [
+        userMessage([userText("Проверь пакет «Продажи»")], { id: "msg_0900_ask", created: 1699999990000 }),
+        assistantMessage(
+          [
+            toolPart("prt_review", packageReviewReportTool, "completed", {}, { output: "ok", metadata: { [packageReviewMarker]: published } }),
+            textPart("prt_review_text", "Проверил пакет.", comparedID),
+          ],
+          { id: comparedID, parentID: "msg_0900_ask", created: 1699999991000 },
+        ),
+        {
+          ...userMessage([userText("Внеси выбранные улучшения")]),
+          metadata: { [packageReviewPlanMarker]: plan(sent, published, comparedID), displayText: "Внести выбранные улучшения: Продажи.lgp" },
+        },
+      ],
+    },
+  })
+}
+
+/** The card under the fix, not the one under the review itself. */
+const resultCard = (page: Page) => page.locator("[data-loginom-package-review]").last()
+
+const emptyFixed = {
+  findingId: "empty", status: "fixed" as const, text: "120 строк было, 108 стало", checkedBy: "op-1",
+  before: "считались все продажи", after: "продажи без цены отброшены",
+}
+
+const sourceUnchecked = {
+  findingId: "source", status: "unchecked" as const, text: "Loginom не дал перечитать файл",
+  before: "столбцы делила точка с запятой", after: "столбцы делит запятая",
+}
+
+const totalsFixed = {
+  findingId: "totals", status: "fixed" as const, text: "итог пересчитан", checkedBy: "op-2",
+  before: "ставки 2024 года", after: "ставки 2025 года",
+}
+
+const unnamedFixed = {
+  findingId: "unnamed", status: "fixed" as const, text: "возвраты вычтены", checkedBy: "op-3",
+  before: "возвраты прибавлялись", after: "возвраты вычитаются",
+}
+
+for (const width of [1440, 390])
+  test(`each finding says what was and what is, and the settings are one press below at ${width}px`, async ({ page }) => {
+    await fixedCopy(page, [empty, source, totals, unnamed], {
+      review: "changes", width, items: [emptyFixed, sourceUnchecked, totalsFixed, unnamedFixed],
+    })
+    const card = resultCard(page)
+    await expect(card.getByRole("heading", { name: "Исправил 3 из 4, ещё 1 без проверки" })).toBeVisible()
+    // What came of the fix, and only then what to do with the copy.
+    await expect(page.locator("[data-loginom-package-review], [aria-label=\"Изменения пакета\"]").last()).toHaveAccessibleName("Изменения пакета")
+
+    for (const { findingId, before, after } of [emptyFixed, sourceUnchecked, totalsFixed, unnamedFixed]) {
+      await expect(finding(card, findingId).getByRole("term")).toHaveText(["Было", "Стало"])
+      await expect(finding(card, findingId).getByRole("definition")).toHaveText([before, after])
+      // One place to open, not a list inside a list.
+      await expect(finding(card, findingId).getByRole("button")).toHaveCount(1)
+    }
+
+    await expect(finding(card, "source")).toContainText("Изменено, но не проверено: Loginom не дал перечитать файл")
+    await expect(card.getByRole("table")).toHaveCount(0)
+
+    const setting = finding(card, "source").getByRole("button", { name: "Что изменилось в узле «Импорт продаж»" })
+    await expect(setting).toHaveAccessibleDescription(source.title)
+    await setting.press("Enter")
+    await expect(setting).toHaveAttribute("aria-expanded", "true")
+    await expect(setting).toBeFocused()
+    // Only what changed, from the two files, and the facts of the review after it.
+    const row = finding(card, "source").getByRole("row", { name: /^Разделитель столбцов/ })
+    await expect(row.getByRole("cell")).toHaveText(
+      width === 390 ? ["Было: точка с запятой (;)", "Стало: запятая (,)"] : ["точка с запятой (;)", "запятая (,)"], { useInnerText: true })
+    await expect(finding(card, "source").getByText("не менялось")).toHaveCount(0)
+    await expect(finding(card, "source").getByText(source.evidence)).toBeVisible()
+
+    await finding(card, "empty").getByRole("button", { name: "Что изменилось в узлах · 2" }).click()
+    await expect(finding(card, "empty").getByRole("listitem")).toContainText(["Проверка пустых значений", "Фильтр по дате"])
+
+    // The files answer for the agent: this node is what it was, and nothing is claimed of a node without a GUID.
+    const same = "В файле копии узлы этого пункта не изменились."
+    await expect(finding(card, "totals")).toContainText(same)
+    await expect(card.getByText(same)).toHaveCount(1)
+    await expect(finding(card, "totals").getByRole("button", { name: "Подробности замечания" })).toHaveAttribute("aria-expanded", "false")
+
+    const others = card.getByRole("button", { name: "Другие изменения в копии (2)" })
+    await expect(others).toHaveAttribute("aria-expanded", "false")
+    await others.click()
+    await expect(card.getByRole("list", { name: "Другие изменения в копии" }).getByRole("listitem"))
+      .toContainText(["Промежуточная выгрузка", "Выручка по регионам"])
+    await fits(card)
+  })
+
+test("a record without the agent's words shows the settings themselves, three lines at once", async ({ page }) => {
+  const { before: _before, after: _after, ...old } = emptyFixed
+  await fixedCopy(page, [empty, source], { review: "changes", items: [old, { ...sourceUnchecked, before: "", after: " " }] })
+  const card = resultCard(page)
+  await expect(card.getByRole("term")).toHaveCount(0)
+  // The second finding has one line in all, so nothing is left for the button but the facts of the review.
+  await expect(finding(card, "source").getByRole("row", { name: /^Разделитель столбцов/ })).toBeVisible()
+  await expect(finding(card, "source").getByRole("button", { name: "Подробности замечания" })).toBeVisible()
+
+  const lines = finding(card, "empty").getByRole("rowheader")
+  await expect(lines).toHaveText(["Имя", "Условие", "Вход «Входной источник данных»"])
+  await finding(card, "empty").getByRole("button", { name: "Остальные изменения" }).click()
+  await expect(lines).toHaveText([
+    "Имя", "Условие", "Вход «Входной источник данных»",
+    "Выход «Соответствуют условию»", "Выход «Не соответствуют условию»", "Выход «Соответствуют условию»",
+  ])
+})
+
+test("a new name alone does not pass for a fix, unless the name was the finding", async ({ page }) => {
+  const node = { label: "Все товарные строки", guid: "fb12eb1c-3a45-42b6-9bd2-2b3dea38de4e" }
+  const wrong = about("rows", "Строки считаются дважды", node)
+  const name = { ...about("caption", "Название не говорит, какие это строки", node), category: "readability" as const, group: "reading" as const }
+  await fixedCopy(page, [wrong, name], {
+    review: "union", items: [{ ...totalsFixed, findingId: "rows" }, { ...totalsFixed, findingId: "caption" }],
+  })
+  const card = resultCard(page)
+  const same = "В файле копии изменились только названия или место узлов этого пункта, настройки прежние."
+  await expect(finding(card, "rows")).toContainText(same)
+  await expect(finding(card, "caption")).toBeVisible()
+  await expect(card.getByText(same)).toHaveCount(1)
+})
+
+test("a changed setting whose values cannot be shown is still called changed", async ({ page }) => {
+  await fixedCopy(page, [{ ...source, nodes: [{ label: "Импорт продаж", guid: "fc23ee66-98eb-4909-97f6-ec3cf3ccb07d" }] }], {
+    review: "encoding", items: [sourceUnchecked],
+  })
+  const row = finding(resultCard(page), "source")
+  await row.getByRole("button", { name: "Что изменилось в узле «Импорт продаж»" }).click()
+  await expect(row.getByText("Настройка изменена, показать её значения не могу.")).toBeVisible()
+  await expect(row).not.toContainText("не изменились")
+})
+
+test("the settings of an earlier comparison are not passed off as the present ones", async ({ page }) => {
+  await fixedCopy(page, [source, totals], { review: "changes", reviewDeferred: true, items: [sourceUnchecked, totalsFixed] })
+  const card = resultCard(page)
+  await expect(card.getByRole("note")).toHaveText("Последнее сохранение копии сравнить не удалось. Настройки ниже показаны по прежнему сравнению.")
+  await expect(finding(card, "source").getByRole("button", { name: "Что изменилось в узле «Импорт продаж»" })).toBeVisible()
+  // What a later save did to the other nodes is not known.
+  await expect(card.getByText(/узлы этого пункта не изменились/)).toHaveCount(0)
+})
+
+test("a comparison without a single edit says what it compared, and not that the files are the same", async ({ page }) => {
+  await fixedCopy(page, [source, unnamed], { review: "changes", reviewUnchanged: true, items: [sourceUnchecked, unnamedFixed] })
+  const card = resultCard(page)
+  await expect(card.getByText("Узлы, связи и настройки сценария те же, что в исходном пакете. Подключения не сравниваются.", { exact: true })).toBeVisible()
+  await expect(card.getByText("Правки в рабочей копии", { exact: false })).toHaveCount(0)
+  await expect(card.getByText("В файле копии узлы этого пункта не изменились.")).toHaveCount(2)
+  await expect(card.getByRole("button", { name: /Что изменилось|Другие изменения/ })).toHaveCount(0)
+})
+
+const long = `Сумма_${"просроченной_задолженности_".repeat(5)}`
+
+const formula = `If(IsNull(${"Просроченная_задолженность_по_договору".repeat(4)}), 0, Amount * Price)`
+
+for (const [name, guid, setting, options] of [
+  ["formula", "00000000-0000-4000-8000-000000000002", formula,
+    { review: "collapsed", rewrite: { "Amount * Price": formula } }],
+  ["name", "import", "запятая (,)", { review: "changes", rewrite: { "Импорт продаж": long } }],
+] as const)
+  test(`a long ${name} stays inside a narrow card`, async ({ page }) => {
+    await fixedCopy(page, [about("long", "Просрочка считалась не от той даты", { label: "Сумма", guid })], {
+      ...options, width: 390,
+      items: [{ ...totalsFixed, findingId: "long", before: "от даты отгрузки ".repeat(7), after: "от_срока_оплаты".repeat(8) }],
+    })
+    const card = resultCard(page)
+    await finding(card, "long").getByRole("button", { name: name === "name" ? `Что изменилось в узле «${long}»` : /^Что изменилось/ }).click()
+    await expect(finding(card, "long").getByRole("cell").filter({ hasText: setting })).toBeVisible()
+    await fits(card)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+  })

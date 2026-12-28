@@ -13,6 +13,7 @@ import {
   assistantID,
   assistantMessage,
   setupTimeline,
+  type TimelineMessage,
   sessionID,
   executionInterrupted,
   textPart,
@@ -129,6 +130,14 @@ export async function setupPackageChanges(
     reviewDeferred?: boolean
     // The agent's result per finding, handed in after the save.
     fixed?: PackageFixRecord["items"]
+    // What the turn answers instead of a plain request: a review and, last, the plan of the fix sent from it.
+    reviewed?: { turnID: string; messages: TimelineMessage[] }
+    // The Save has no comparison; `prepared` keeps the receipt that names the copy and its original.
+    notCompared?: "prepared" | "unknown"
+    // A later Save was compared and had no edit.
+    reviewUnchanged?: boolean
+    // Another text for a setting or a caption of the published pair.
+    rewrite?: Record<string, string>
     wrongSchemaRevision?: boolean
     schemaLinkCounts?: boolean
     state?: ReturnType<typeof packageChangesState>
@@ -193,7 +202,10 @@ export async function setupPackageChanges(
     Object.assign(defaultReview, { schemaUrl: "https://loginom.example/agent-copy/schema" })
 
   if (options.truncated) Object.assign(defaultReview, { summary: { added: 1, changed: 148, removed: 1 } })
-  const review = options.review ? publishedReview(options.review) : defaultReview
+  const published = options.review ? publishedReview(options.review) : defaultReview
+
+  const review: typeof published = Object.entries(options.rewrite ?? {}).reduce(
+    (review, [from, to]) => JSON.parse(JSON.stringify(review).replaceAll(from, to)), published)
 
   if (options.schemaLinkCounts) {
     const pair = review && "schemaPair" in review ? review.schemaPair : undefined
@@ -233,8 +245,13 @@ export async function setupPackageChanges(
   })
 
   const messages = [
-    userMessage([userText("Внеси улучшения в сценарий продаж.")]),
+    ...(options.reviewed?.messages ?? [userMessage([userText("Внеси улучшения в сценарий продаж.")])]),
     assistantMessage([
+      ...(options.notCompared === "prepared" ? [toolPart("prt_loginom_prepare", "loginom_dock_prepare", "completed",
+        { intent: "open_package", package_path: original.replace("/analyst/", "/user/"), copy_for_edit: true },
+        { output: "", metadata: { loginom: {
+          v: 1, operationId: "prepare", state: "settled", status: "SUCCEEDED", agentCopy: { originalPath: original, path: copy },
+        } } })] : []),
       toolPart(
         "prt_loginom_package_changes",
         "loginom_dock_action_run",
@@ -243,7 +260,7 @@ export async function setupPackageChanges(
         {
           output: "",
           metadata: {
-            ...(review && { loginomPackageChanges: review }),
+            ...(review && !options.notCompared && { loginomPackageChanges: review }),
             ...(options.reviewDeferred && { loginom: savedReceipt("prior-save") }),
           },
         },
@@ -255,10 +272,17 @@ export async function setupPackageChanges(
         { action_key: "package.save_checkpoint", parameters: { path: copy } },
         { output: "", metadata: { loginom: savedReceipt("deferred-save"), loginomCopyReviewDeferred: true } },
       )] : []),
+      ...(options.reviewUnchanged ? [toolPart(
+        "prt_loginom_saved_equal",
+        "loginom_dock_action_run",
+        "completed",
+        { action_key: "package.save_checkpoint", parameters: { path: copy } },
+        { output: "", metadata: { loginom: savedReceipt("equal-save"), loginomPackageUnchanged: true } },
+      )] : []),
       ...(options.fixed ? [toolPart("prt_loginom_fix_report", packageFixReportTool, "completed", {}, {
         output: "", metadata: { [packageFixMarker]: {
           // The agent's name for the same file: `/user` stands for the account's own folder.
-          version: 1, reviewTurnID: "msg_loginom_review", packagePath: original.replace("/analyst/", "/user/"), items: options.fixed.map((item) => ({ ...item })),
+          version: 1, reviewTurnID: options.reviewed?.turnID ?? "msg_loginom_review", packagePath: original.replace("/analyst/", "/user/"), items: options.fixed.map((item) => ({ ...item })),
         } },
       })] : []),
     ]),

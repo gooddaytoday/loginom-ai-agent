@@ -12,10 +12,12 @@ import { kept, samePackage, type ReviewOutcome } from "./package-review-machine"
 
 type Row = ReturnType<typeof nodeRows>[number]
 
+export type ReviewChanges = ReturnType<typeof reviewChanges>
+
 /**
  * What the fixes of a review changed in the copy: the latest comparison of the reviewed package in their turns. Every
  * comparison is with the original package, so the one of a further round holds the changes of the rounds before it.
- * `unchanged`: the copy was compared and is the same as the package.
+ * `unchanged`: the latest comparison has no edit. It reads the scenario alone: a file with another connection differs too.
  */
 export function reviewChanges(
   session: Parameters<typeof latestChanges>[0],
@@ -32,7 +34,7 @@ export function reviewChanges(
     return fixing && message.type === "assistant" ? [message] : []
   })
 
-  // A Save that made the copy equal to the package again took back whatever the comparisons before it tell.
+  // A Save compared without a single edit took back whatever the comparisons before it tell.
   const equal = turns.findLastIndex(({ content }) =>
     content.some((part) =>
       part.type === "tool" && part.state.status === "completed" && part.state.metadata?.loginomPackageUnchanged === true))
@@ -91,4 +93,32 @@ export function splitRows(rows: readonly Row[], changes: PackageChanges, report:
   const others = rows.filter((row) => !placed.has(row))
 
   return { findings, offer: others.filter(offered), rest: others.filter((row) => !offered(row)) }
+}
+
+/** Whether the nodes of these rows still do what they did: a new name or place is no change of that. */
+export const sameSettings = (rows: readonly Row[]) =>
+  rows.every((row) => row.kind === "changed" && row.reasons.every(({ kind }) => kind === "renamed" || kind === "moved"))
+
+/** The first lines of these rows and the lines left over. A node with lines on both sides is in both. */
+export function cutRows(rows: readonly Row[], limit: number) {
+  const shown: Row[] = []
+  const more: Row[] = []
+  let room = limit
+
+  for (const row of rows) {
+    if (!room) {
+      more.push(row)
+      continue
+    }
+
+    const facts = row.facts.slice(0, room)
+    const linkChanges = row.linkChanges.slice(0, room - facts.length)
+    const left = { facts: row.facts.slice(facts.length), linkChanges: row.linkChanges.slice(linkChanges.length) }
+    shown.push({ ...row, facts, linkChanges })
+
+    if (left.facts.length || left.linkChanges.length) more.push({ ...row, ...left, settingsUnavailable: false })
+    room -= Math.max(1, facts.length + linkChanges.length)
+  }
+
+  return { shown, more }
 }

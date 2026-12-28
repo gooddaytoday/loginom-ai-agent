@@ -13,12 +13,16 @@ import { Collapsible } from "@opencode/ui/collapsible"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, type JSX, type Signal } from "solid-js"
 import type definition from "./index"
+import { nodeRows } from "./package-changes-data"
+import { ChangedNode, type ChangedRow } from "./package-changes-rows"
+import { cutRows, sameSettings, splitRows, type ReviewChanges } from "./package-review-changes"
 import {
   askAgain,
   asked,
   blockList,
   buildReviewSubmission,
   chooseApproach,
+  findingGroup,
   getFindingSelection,
   keeps,
   onlyOffer,
@@ -76,6 +80,8 @@ export function PackageReviewCard(props: {
   rounds?: readonly ReviewRound[]
   current?: boolean
   running?: boolean
+  /** What the two files say about the fixes, once a fix has ended. */
+  changes?: ReviewChanges
   openStoredSchema?: PackageSchemaNavigation["openPackage"]
   draft?: PackageReviewDraft
 }) {
@@ -233,7 +239,7 @@ export function PackageReviewCard(props: {
             <Collapsible variant="ghost">
               <Disclosure label={ctx.t("packageReview.showReport")} />
               <Collapsible.Content class="flex min-w-0 flex-col gap-3 pt-2">
-                <Show when={outcome()}>{(value) => <ReviewResults outcome={value()} report={shown()} />}</Show>
+                <Show when={outcome()}>{(value) => <ReviewResults outcome={value()} report={shown()} changes={props.changes} />}</Show>
                 <ReviewList list="leave" rows={lists().leave} />
                 <ReviewList list="note" rows={lists().note} />
                 <ReviewChecked report={shown()} />
@@ -243,7 +249,7 @@ export function PackageReviewCard(props: {
         </>
       }>
         <Show when={!props.running && outcome()} fallback={<ReviewHeadline report={split().rest} lists={lists()} running={props.running} />}>
-          {(value) => <OutcomeHeadline outcome={value()} />}
+          {(value) => <OutcomeHeadline outcome={value()} same={sameScenario(props.changes)} />}
         </Show>
 
         <Show when={question()}>
@@ -311,7 +317,9 @@ export function PackageReviewCard(props: {
           </div>
         </Show>
 
-        <Show when={outcome()}>{(value) => <ReviewResults outcome={value()} report={shown()} running={props.running} />}</Show>
+        <Show when={outcome()}>
+          {(value) => <ReviewResults outcome={value()} report={shown()} running={props.running} changes={props.changes} />}
+        </Show>
         <ReviewList list="fix" rows={lists().fix} editor={edit()} />
         <ReviewList list="leave" rows={lists().leave} editor={edit()} />
         <ReviewList list={lists().fix.length || lists().leave.length || outcome() ? "more" : "note"} rows={lists().note} editor={edit()} />
@@ -335,9 +343,9 @@ export function PackageReviewCard(props: {
 /** The offer and its result stand apart from the lists of findings. */
 const ownLine = "min-w-0 border-t border-v2-border-border-muted pt-3"
 
-function Disclosure(props: { label: string; id?: string; class?: string }) {
+function Disclosure(props: { label: string; id?: string; class?: string; describedBy?: string }) {
   return (
-    <Collapsible.Trigger class="group min-w-0 gap-1.5 text-start focus-visible:outline-2 focus-visible:outline-v2-border-border-focus">
+    <Collapsible.Trigger aria-describedby={props.describedBy} class="group min-w-0 gap-1.5 text-start focus-visible:outline-2 focus-visible:outline-v2-border-border-focus">
       <Icon name="outline-chevron-right" class="shrink-0 group-aria-expanded:rotate-90" />
       <span id={props.id} class={`min-w-0 wrap-anywhere ${props.class ?? ""}`}>{props.label}</span>
     </Collapsible.Trigger>
@@ -410,7 +418,10 @@ function ReviewHeadline(props: { report: PackageReviewReport; lists: ReturnType<
   )
 }
 
-function OutcomeHeadline(props: { outcome: ReviewOutcome }) {
+/** Whether the latest save was compared and has no edit at all. */
+const sameScenario = (changes: ReviewChanges | undefined) => !!changes?.unchanged && !changes.deferred
+
+function OutcomeHeadline(props: { outcome: ReviewOutcome; same: boolean }) {
   const ctx = usePlugin<typeof definition>()
   const some = (status: ReviewOutcome["items"][number]["status"]) => props.outcome.items.some((entry) => entry.status === status)
 
@@ -436,7 +447,8 @@ function OutcomeHeadline(props: { outcome: ReviewOutcome }) {
   return (
     <Headline title={title()}>
       {ctx.t(
-        !props.outcome.reported ? "packageReview.silentHint"
+        props.same ? "changes.unchanged"
+        : !props.outcome.reported ? "packageReview.silentHint"
         : props.outcome.items.some((entry) => entry.status === "unchecked" && !isOffer(entry.item.findingId))
           ? "packageReview.uncheckedHint"
         : some("fixed") || some("unchecked") ? "packageReview.copyHint"
@@ -449,9 +461,23 @@ function OutcomeHeadline(props: { outcome: ReviewOutcome }) {
 const tone = { fixed: "text-v2-state-fg-success", unchecked: "text-v2-state-fg-warning", failed: "text-v2-state-fg-danger" }
 
 /** What came of everything that was sent, in the words the agent handed in. */
-function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewReport; running?: boolean }) {
+function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewReport; running?: boolean; changes?: ReviewChanges }) {
   const ctx = usePlugin<typeof definition>()
   const headingID = createUniqueId()
+
+  const rows = createMemo(() => {
+    const review = props.changes?.review
+
+    return review && nodeRows(review, ctx.t, ctx.locale.locale())
+  })
+
+  const split = createMemo(() => {
+    const review = props.changes?.review
+    const all = rows()
+
+    return review && all && splitRows(all, review, props.report, props.outcome)
+  })
+
   // By ID: the conversation re-reads its messages while the agent works, and an opened line must stay open.
   const ids = () => props.outcome.items.map((entry) => entry.item.findingId)
   const findings = () => ids().filter((id) => !isOffer(id))
@@ -495,6 +521,9 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
 
   return (
     <>
+      <Show when={props.changes?.deferred && split()}>
+        <p role="note" class="min-w-0 text-12-regular text-v2-state-fg-warning wrap-anywhere">{ctx.t("packageReview.olderChanges")}</p>
+      </Show>
       <Show when={props.outcome.total}>
         <section aria-labelledby={headingID} class="flex min-w-0 flex-col">
           <h4 id={headingID} class="text-13-regular font-[600]">
@@ -504,7 +533,13 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
             <For each={findings()}>
               {(id) => (
                 <li data-finding-id={id} data-status={entry(id)?.status} class="min-w-0 py-2">
-                  <FindingLine findings={published(id)} title={published(id)[0]?.title ?? entry(id)?.item.title ?? ""} line={result(id)} />
+                  <Show when={props.running ? undefined : entry(id)}
+                    fallback={<FindingLine findings={published(id)} title={published(id)[0]?.title ?? entry(id)?.item.title ?? ""} line={result(id)} />}>
+                    {(sent) => (
+                      <FindingResult finding={published(id)[0]} sent={sent()} result={result(id)}
+                        rows={sameScenario(props.changes) ? [] : split()?.findings.get(id)} older={!!props.changes?.deferred} />
+                    )}
+                  </Show>
                 </li>
               )}
             </For>
@@ -528,7 +563,106 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
           } />
         </div>
       </Show>
+      <Show when={split()?.rest.length}>
+        {(count) => (
+          <Collapsible variant="ghost" class={ownLine}>
+            <Disclosure label={ctx.t("packageReview.others", { count: count() })} />
+            <Collapsible.Content class="pt-1.5 ps-5 text-12-regular">
+              <ul aria-label={ctx.t("packageReview.others", { count: count() })} class="grid min-w-0 gap-2">
+                <For each={split()?.rest}>{(row) => <ChangedNode row={row} />}</For>
+              </ul>
+            </Collapsible.Content>
+          </Collapsible>
+        )}
+      </Show>
     </>
+  )
+}
+
+/**
+ * What came of one finding: the agent's words, and one press below them the settings from the two files and then the
+ * facts of the review. A record without the words shows the first of the settings itself.
+ */
+function FindingResult(props: {
+  finding?: Finding
+  sent: ReviewOutcome["items"][number]
+  result: JSX.Element
+  /** Undefined when nothing is known of the nodes. */
+  rows?: readonly ChangedRow[]
+  /** The rows are of a comparison before the last save. */
+  older: boolean
+}) {
+  const ctx = usePlugin<typeof definition>()
+  const titleID = createUniqueId()
+  const changed = () => props.sent.status === "fixed" || props.sent.status === "unchecked"
+
+  const words = () => {
+    const before = props.sent.before?.trim()
+    const after = props.sent.after?.trim()
+
+    return changed() && before && after ? { before, after } : undefined
+  }
+
+  const lines = createMemo(() => {
+    const rows = (props.rows ?? []).map((row) => ({ ...row, facts: row.facts.filter((fact) => !fact.same) }))
+
+    return words() || props.sent.status === "failed" ? { shown: [], more: rows } : cutRows(rows, 3)
+  })
+
+  // The files answer for the agent. A finding about names asks for nothing but a name.
+  const doubt = () => {
+    if (!changed() || props.older || !props.rows || !sameSettings(props.rows)) return
+
+    if (!props.rows.length) return "packageReview.sameNodes"
+
+    if (!props.finding || findingGroup(props.finding) !== "reading") return "packageReview.sameSettings"
+  }
+
+  const label = () => {
+    const { shown, more } = lines()
+
+    if (!more.length) return ctx.t("packageReview.details")
+
+    if (shown.length) return ctx.t("packageReview.moreChanged")
+
+    return more.length > 1
+      ? ctx.t("packageReview.nodesChanged", { count: more.length })
+      : ctx.t("packageReview.nodeChanged", { name: more[0]?.label ?? "" })
+  }
+
+  const nodes = (rows: readonly ChangedRow[]) => (
+    <Show when={rows.length}>
+      <ul class="grid min-w-0 gap-2 text-12-regular">
+        <For each={rows}>{(row) => <ChangedNode row={row} open />}</For>
+      </ul>
+    </Show>
+  )
+
+  return (
+    <Collapsible variant="ghost">
+      <div class="flex min-w-0 flex-col gap-1">
+        <p id={titleID} class="min-w-0 text-13-medium wrap-anywhere">{props.finding?.title ?? props.sent.item.title}</p>
+        <div class="min-w-0 text-12-regular text-v2-text-text-muted wrap-anywhere">{props.result}</div>
+        <Show when={words()}>
+          {(said) => (
+            <dl class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
+              <dt class="text-v2-text-text-muted">{ctx.t("facts.before")}</dt>
+              <dd class="wrap-anywhere">{said().before}</dd>
+              <dt class="text-v2-text-text-muted">{ctx.t("facts.after")}</dt>
+              <dd class="wrap-anywhere">{said().after}</dd>
+            </dl>
+          )}
+        </Show>
+        <Show when={doubt()}>
+          {(text) => <p class="min-w-0 text-12-regular text-v2-state-fg-warning wrap-anywhere">{ctx.t(text())}</p>}
+        </Show>
+        {nodes(lines().shown)}
+        <Show when={props.finding || lines().more.length}>
+          <Disclosure label={label()} describedBy={titleID} class="text-12-regular text-v2-text-text-muted" />
+        </Show>
+      </div>
+      <FindingDetails findings={props.finding ? [props.finding] : []}>{nodes(lines().more)}</FindingDetails>
+    </Collapsible>
   )
 }
 
@@ -618,7 +752,7 @@ function FindingRow(props: { row: ReviewRow; editor?: Editor }) {
 }
 
 /** Facts for whoever knows the package; for a finding in the fix, also another way to do it and a word of one's own. */
-function FindingDetails(props: { findings: readonly Finding[]; editor?: Editor; names?(finding: Finding): string }) {
+function FindingDetails(props: { findings: readonly Finding[]; editor?: Editor; names?(finding: Finding): string; children?: JSX.Element }) {
   const ctx = usePlugin<typeof definition>()
 
   const facts = (finding: Finding) =>
@@ -633,6 +767,7 @@ function FindingDetails(props: { findings: readonly Finding[]; editor?: Editor; 
 
   return (
     <Collapsible.Content class="flex min-w-0 flex-col gap-2 pt-1.5 ps-5 text-12-regular">
+      {props.children}
       <For each={props.findings}>
         {(finding) => (
           <>

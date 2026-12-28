@@ -7,6 +7,7 @@ import { onIdle, TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import type { PackageReviewDraft } from "./package-review"
+import { reviewChanges, type ReviewChanges } from "./package-review-changes"
 import { findReview, reviewDraftState, reviewOf, reviewRounds, type ReviewRound } from "./package-review-machine"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import type { PackageViewConnection } from "./package-view"
@@ -130,6 +131,18 @@ export function setupPackageReview(
         return last()?.promptID === props.promptID
       }
 
+      // The conversation is read again with every message: only another comparison is news for the card.
+      const changes = createMemo<ReviewChanges | undefined>(
+        () => {
+          const found = review()
+
+          if (found && last()?.begun && !running())
+            return reviewChanges(props.session, history(), { turnID: found.messageID, report: found.report }, reverted())
+        },
+        undefined,
+        { equals: (a, b) => a?.key === b?.key && a?.deferred === b?.deferred && a?.unchanged === b?.unchanged },
+      )
+
       const card = createMemo(() => {
         const found = review()
 
@@ -155,6 +168,7 @@ export function setupPackageReview(
                     rounds={rounds()}
                     current={current()}
                     running={running()}
+                    changes={changes()}
                     openStoredSchema={connection(props.session.server.id) ? schema.openPackage : undefined}
                     draft={draftFor(key, props.session.key, found().report, rounds())}
                   />

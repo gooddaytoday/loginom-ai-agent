@@ -14,8 +14,8 @@ import {
 } from "./package-changes-machine"
 import { createPackageChangeActions, type PackageChangeActions, watchDraftReview } from "./package-changes-model"
 import { comparisonRows, copyLabel, nodeRows, packageChangeDiagram, shownCounts, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
-import type { FactRow } from "./package-changes-facts"
 import type { JournalCheck, ReplacementRequests } from "./package-changes-replacements"
+import { ChangedNode } from "./package-changes-rows"
 import {
   decodeEmpty,
   decodeRestored,
@@ -1007,54 +1007,7 @@ export function PackageChangesCard(props: {
           <Collapsible.Content>
             <ul aria-label={ctx.t("changes.nodes")} class="mt-2 grid gap-2">
               <For each={rows()}>
-                {(row) => (
-                  <li class="flex min-w-0 gap-2 break-words">
-                    <span class="w-3 shrink-0">
-                      <span aria-hidden="true">{{ added: "+", changed: "~", removed: "−" }[row.kind]}</span>
-                      <span class="sr-only">{ctx.t(`facts.status.${row.kind}`)}</span>
-                    </span>
-                    <div class="min-w-0 flex-1">
-                      <span>
-                        <strong class="font-medium">
-                          <Switch fallback={row.label}>
-                            <Match when={row.steps}>
-                              {(count) => ctx.plural(row.kind === "removed" ? "changes.expanded" : "changes.collapsed", count(), { name: row.label })}
-                            </Match>
-                            <Match when={row.kind === "removed"}>
-                              <del>{row.label}</del>
-                            </Match>
-                          </Switch>
-                        </strong>
-                        <Show when={row.reasons.length > 0}>
-                          <span class="text-text-weak">
-                            {" — "}
-                            {row.reasons
-                              .map((reason) =>
-                                reason.kind === "renamed"
-                                  ? ctx.t("changes.renamed", { name: reason.from })
-                                  : ctx.t(`changes.${reason.kind}`),
-                              )
-                              .join("; ")}
-                          </span>
-                        </Show>
-                      </span>
-                      <details class="mt-1">
-                        <summary class="w-fit cursor-pointer text-text-weak">{ctx.t("facts.title")}</summary>
-                        <Show when={row.facts.length}>
-                          <FactsTable facts={row.facts} component={row.component} />
-                        </Show>
-                        <Show when={row.settingsUnavailable}>
-                          <p class="mt-1 text-text-weak">{ctx.t("facts.settingsUnavailable")}</p>
-                        </Show>
-                        <Show when={row.linkChanges.length}>
-                          <ul aria-label={ctx.t("facts.linkChanges")} class="mt-1 grid gap-1">
-                            <For each={row.linkChanges}>{(change) => <li>{change}</li>}</For>
-                          </ul>
-                        </Show>
-                      </details>
-                    </div>
-                  </li>
-                )}
+                {(row) => <ChangedNode row={row} />}
               </For>
             </ul>
             <Show when={card().summary}>
@@ -1064,75 +1017,5 @@ export function PackageChangesCard(props: {
         </Collapsible>
       </Show>
     </section>
-  )
-}
-
-export function FactsTable(props: { facts: FactRow[]; component?: string }) {
-  const { t } = usePlugin<typeof definition>()
-
-  return (
-    <table
-      role="table"
-      aria-label={t("facts.title")}
-      class="mt-1 w-full table-fixed border-collapse text-left max-[560px]:block"
-    >
-      <Show when={props.component}>
-        {(component) => (
-          <caption class="pb-1 text-left text-text-weak max-[560px]:block">
-            {t("facts.component", { name: component() })}
-          </caption>
-        )}
-      </Show>
-      <thead class="max-[560px]:sr-only">
-        <tr>
-          <th scope="col" class="w-1/3 px-2 py-1 font-medium text-text-weak">
-            {t("facts.settingOrPort")}
-          </th>
-          <th scope="col" class="px-2 py-1 font-medium text-text-weak">
-            {t("facts.before")}
-          </th>
-          <th scope="col" class="px-2 py-1 font-medium text-text-weak">
-            {t("facts.after")}
-          </th>
-        </tr>
-      </thead>
-      <tbody role="rowgroup" class="max-[560px]:block">
-        <For each={props.facts}>
-          {(fact) => (
-            <tr
-              role="row"
-              class="border-t border-border-weak-base align-top [overflow-wrap:anywhere] max-[560px]:grid max-[560px]:grid-cols-2"
-            >
-              <th role="rowheader" scope="row" class="px-2 py-1 font-medium text-text-weak max-[560px]:col-span-2">
-                {fact.label}
-              </th>
-              <Show
-                when={fact.same}
-                fallback={
-                  <>
-                    <td role="cell" class="px-2 py-1 text-text-diff-delete-base">
-                      <span aria-hidden="true" class="hidden text-text-weak max-[560px]:inline">
-                        {t("facts.beforeLabel")}{" "}
-                      </span>
-                      {fact.before ?? "—"}
-                    </td>
-                    <td role="cell" class="px-2 py-1 text-text-diff-add-base">
-                      <span aria-hidden="true" class="hidden text-text-weak max-[560px]:inline">
-                        {t("facts.afterLabel")}{" "}
-                      </span>
-                      {fact.after ?? "—"}
-                    </td>
-                  </>
-                }
-              >
-                <td role="cell" colspan={2} class="px-2 py-1 max-[560px]:col-span-2">
-                  {fact.before} <span class="text-text-weak">{t("facts.same")}</span>
-                </td>
-              </Show>
-            </tr>
-          )}
-        </For>
-      </tbody>
-    </table>
   )
 }
