@@ -704,7 +704,7 @@ async function managedDock(
     recordExport: receipts.record,
     refusal: () => undefined,
     savesFreely: async () => false,
-    agentSaved: async () => false,
+    agentSave: async () => undefined,
     wrap: (tool) => tool,
   })
   function tools() {

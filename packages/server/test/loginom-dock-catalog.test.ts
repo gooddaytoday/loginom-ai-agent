@@ -3014,7 +3014,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
   )
 
   it.live(
-    "an agent copy that holds a result saved earlier in the conversation is not written over when it is opened again",
+    "the autosave goes on after the agent's own save within the turn, also past a reminder, and leaves that file alone once the person has written again",
     () =>
       Effect.gen(function* () {
         const copy = "/user/Отчёт — правка агента.lgp"
@@ -3039,11 +3039,35 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           tool: "loginom_dock_node_apply", input: { operation_id: prefix + n, target: { kind: "new", type: "transform.calculator", label: prefix + n } },
         }))
         const result = { tool: save.tool, input: { action_key: "package.save_checkpoint", operation_id: "result", parameters: { path: copy, conflict_policy: "replace" } } }
-        // The draft in between makes the product forget the copy, as a restart does.
+        const todos = (status: string) => ({ tool: "todowrite", input: { todos: [{ content: "Сверка", status }] } })
+        const saves = () => host.requests("call").filter(({ name }) => name === "dock_action_run").map(({ args }) => (args as { operation_id: string }).operation_id.replace(/:.*/, ""))
+        // The open step makes the product remind the agent, which goes on in the same turn.
+        yield* test.wizard(id, script(open("first"), ...nodes("a"), result, todos("in_progress"), { text: "Пока всё" }, ...nodes("b"), todos("completed"), { text: "Готово" }))
+        expect((yield* test.sessions.messages({ sessionID: id })).filter(({ type }) => type === "synthetic")).toHaveLength(1)
+        expect(saves()).toEqual(["autosave", "result", "autosave"])
+
+        yield* test.wizard(id, script(...nodes("c"), { text: "Готово" }))
+        expect(saves()).toHaveLength(3)
+        const replies = (yield* test.calls(id)).flatMap(({ name, state }) => name === "loginom_dock_node_apply" ? [JSON.stringify(state)] : [])
+        expect(replies.map((reply) => reply.includes("результат, сохранённый до этого сообщения пользователя"))).toEqual(
+          Array.from({ length: 18 }, (_, index) => index === 12),
+        )
+
+        // The draft in between makes the product forget the copy, as a restart does: the history still knows.
         const draft = { tool: "loginom_dock_prepare", input: { intent: "new_draft", operation_id: "draft" } }
-        yield* test.wizard(id, script(open("first"), ...nodes("a"), result, draft, open("again"), ...nodes("b"), { text: "end" }))
-        const saves = host.requests("call").filter(({ name }) => name === "dock_action_run").map(({ args }) => (args as { operation_id: string }).operation_id)
-        expect(saves).toEqual([expect.stringMatching(/^autosave:/), "result"])
+        yield* test.wizard(id, script(draft, open("again"), ...nodes("d"), { text: "Готово" }))
+        expect(saves()).toHaveLength(3)
+        yield* test.wizard(id, script({ ...result, input: { ...result.input, operation_id: "second" } }, draft, open("third"), ...nodes("e"), { text: "Готово" }))
+        expect(saves().slice(3)).toEqual(["second", "autosave"])
+
+        // A message typed into the running work: what was saved before it is a result, though the work never stopped.
+        yield* test.wizard(id, script({ ...result, input: { ...result.input, operation_id: "third" } }, { tool: "hold" }, { text: "Готово" }), false)
+        yield* until(() => Effect.succeed(test.holding.length || undefined))
+        yield* test.sessions.prompt({ sessionID: id, text: script(...nodes("f"), { text: "Готово" }) })
+        yield* test.release
+        yield* test.sessions.wait(id)
+        expect(host.requests("call").filter(({ name }) => name === "dock_node_apply")).toHaveLength(36)
+        expect(saves().slice(5)).toEqual(["third"])
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

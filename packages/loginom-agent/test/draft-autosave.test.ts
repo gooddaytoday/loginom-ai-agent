@@ -32,11 +32,13 @@ async function build(options: {
   inspect?: (args: Json) => Reply
   allowed?: boolean
   title?: string
-  /** The files the agent saved earlier in this conversation, as its history tells. */
-  results?: string[]
+  /** The files the agent saved before the app was restarted, as the history tells: before the person's last message or after it. */
+  history?: Record<string, "earlier" | "now">
 } = {}) {
   const calls: { name: string; args: Json }[] = []
-  const state = { document: "doc-1", package: { path: null, persisted: false, read_only: false } as Json, copy: undefined as Json | undefined, asked: 0 }
+  /** The saves the agent asked for itself, by the message of the person they answer. */
+  const own: { turn: string; path: string; done: boolean }[] = []
+  const state = { turn: "msg_1", document: "doc-1", package: { path: null, persisted: false, read_only: false } as Json, copy: undefined as Json | undefined, asked: 0 }
   const answer = (name: string, args: Json): Reply => {
     if (name === "dock_prepare")
       return {
@@ -65,6 +67,8 @@ async function build(options: {
     call: async (name: string, args: Json) => {
       calls.push({ name, args })
       const body = answer(name, args)
+      if (name === "dock_action_run" && !args.operation_id.startsWith("autosave:"))
+        own.push({ turn: state.turn, path: args.parameters.path, done: !(body instanceof Error) && body.status === "SUCCEEDED" })
       if (body instanceof Error) throw body
       return { content: [{ type: "text", text: JSON.stringify(body) }], isError: ["FAILED", "AMBIGUOUS"].includes(body.status) }
     },
@@ -92,11 +96,15 @@ async function build(options: {
     profiles: "/tmp",
     ready: () => true,
     lease: async () => lease,
-    task: async () => "msg_task",
+    task: async () => state.turn,
     recordExport: () => undefined,
     refusal: () => undefined,
     savesFreely: async () => options.allowed ?? true,
-    agentSaved: async (_, path) => options.results?.includes(path) ?? false,
+    agentSave: async (_, path) => {
+      const saves = own.filter((save) => save.path === path)
+      if (saves.some(({ turn, done }) => done && turn === state.turn)) return "now"
+      return saves.some(({ turn }) => turn !== state.turn) ? "earlier" : options.history?.[path]
+    },
     wrap: (tool) => tool,
   })
   const sessionID = Session.ID.create()
@@ -131,7 +139,9 @@ async function build(options: {
     state.copy = { path: copy, originalPath: "/lab/Отчёт.lgp" }
     await open("open_package", { package_path: "/lab/Отчёт.lgp", copy_for_edit: true })
   }
-  return { execute, nodes, open, openCopy, saveResult, saves, calls, state }
+  /** The person writes the next message. */
+  const message = () => { state.turn = `msg_${Number(state.turn.slice(4)) + 1}` }
+  return { execute, nodes, open, openCopy, saveResult, message, saves, calls, state }
 }
 
 const copy = "/lab/Отчёт — правка агента.lgp"
@@ -198,49 +208,88 @@ test("the name comes from the conversation, without what a file name cannot hold
   }
 })
 
-test("the file the person named is saved only when the agent is told to", async () => {
-  const app = await build()
-  await app.open("new_draft")
-  await app.nodes("n1", "n2", "n3")
-  await app.execute("dock_action_run", { action_key: "package.save_checkpoint", operation_id: "result", parameters: { path: "/lab/Итог.lgp", conflict_policy: "fail" } })
-  await app.nodes(..."abcdefghijkl")
-  await app.execute("dock_action_run", { action_key: "package.save_checkpoint", operation_id: "again", parameters: { path: "/lab/Итог.lgp", conflict_policy: "replace" } })
-  await app.nodes(..."abcdefghijkl")
-  expect(app.saves().map(({ path }) => path)).toEqual(["/lab/Опоздания перевозчиков черновик.lgp", "/lab/Итог.lgp", "/lab/Итог.lgp"])
-})
-
-test("a file the agent saved itself holds a result: the autosave never writes over it, whatever its name", async () => {
-  for (const path of [copy, "/lab/Склад черновик.lgp"]) {
+test("within the turn the agent's own save is work in progress: the autosave goes on in that file and counts from it", async () => {
+  for (const [path, policy] of [[copy, "replace"], ["/lab/Итог.lgp", "fail"], ["/lab/Склад черновик.lgp", "fail"]] as const) {
     const app = await build()
     if (path === copy) await app.openCopy()
     else await app.open("new_draft")
     await app.nodes("n1", "n2")
-    await app.saveResult(path)
-    await app.nodes(..."abcdefghijkl")
-    expect(app.saves()).toEqual([{ path, conflict_policy: "replace" }])
+    await app.saveResult(path, policy)
+    await app.nodes(..."abcde")
+    expect(app.saves()).toHaveLength(1)
+    await app.nodes("f")
+    expect(app.saves()).toEqual([{ path, conflict_policy: policy }, { path, conflict_policy: "replace" }])
   }
 })
 
-test("a copy that holds a result stays untouched when it is opened again, also after a restart", async () => {
-  const app = await build({ results: [copy] })
-  await app.openCopy()
-  await app.nodes(..."abcdefghijkl")
-  expect(app.saves()).toEqual([])
-  app.state.document = "doc-2"
-  app.state.package = { path: null, persisted: false, read_only: false }
-  app.state.copy = undefined
-  await app.open("new_draft")
-  await app.nodes("n1", "n2", "n3")
-  expect(app.saves()).toEqual([draft("Опоздания перевозчиков черновик")])
+test("what the agent saved before the person's next message is a result: the autosave never writes over it, whatever its name", async () => {
+  for (const [path, policy] of [[copy, "replace"], ["/lab/Итог.lgp", "fail"], ["/lab/Склад черновик.lgp", "fail"]] as const) {
+    const app = await build()
+    if (path === copy) await app.openCopy()
+    else await app.open("new_draft")
+    await app.nodes("n1", "n2")
+    await app.saveResult(path, policy)
+    app.message()
+    await app.nodes(..."abcdefghijkl")
+    expect(app.saves()).toHaveLength(1)
+    // The agent saves there again: that is the work of this turn.
+    await app.saveResult(path)
+    await app.nodes(..."mnopqr")
+    expect(app.saves()).toHaveLength(3)
+    app.message()
+    await app.nodes(..."abcdefghijkl")
+    expect(app.saves()).toHaveLength(3)
+  }
 })
 
-test("a save of the agent that may have been carried out ends the autosave, a refused one does not", async () => {
-  for (const [answer, more] of [[uncertain, 0], [Error("LOGINOM_RUNTIME_TIMEOUT"), 0], [refused, 1], [conflict, 1]] as const) {
+test("a draft that only the product saved is kept up to date in the next turns too", async () => {
+  const app = await build()
+  await app.open("new_draft")
+  await app.nodes("n1", "n2", "n3")
+  app.message()
+  await app.nodes(..."abcdef")
+  expect(app.saves()).toHaveLength(2)
+})
+
+test("a message typed into the running work makes a result of what was saved before it, not of what is saved after it", async () => {
+  const app = await build()
+  await app.openCopy()
+  await app.nodes("a")
+  await app.saveResult(copy)
+  app.message()
+  await app.nodes(..."bcdefg")
+  expect(app.saves()).toHaveLength(1)
+  await app.saveResult(copy)
+  await app.nodes(..."hijklm")
+  expect(app.saves()).toHaveLength(3)
+})
+
+test("after a restart the history tells a result from the work of this turn", async () => {
+  for (const [when, saves] of [["earlier", 0], ["now", 1]] as const) {
+    const app = await build({ history: { [copy]: when } })
+    await app.openCopy()
+    await app.nodes(..."abcdef")
+    expect(app.saves()).toHaveLength(saves)
+  }
+  // A package of its own, saved and opened again within the turn.
+  const file = "/lab/Итог.lgp"
+  const app = await build({ history: { [file]: "now" } })
+  app.state.package = { path: file, persisted: true, read_only: false }
+  await app.open("open_package", { package_path: file })
+  await app.nodes(..."abcdef")
+  expect(app.saves()).toEqual([{ path: file, conflict_policy: "replace" }])
+})
+
+test("a save of the agent that Loginom did not confirm changes nothing within the turn and is a result after it", async () => {
+  for (const answer of [uncertain, Error("LOGINOM_RUNTIME_TIMEOUT"), refused, conflict]) {
     const app = await build({ save: ({ parameters }, index) => (index ? saved(parameters.path) : answer) })
     await app.openCopy()
     await app.saveResult(copy).catch(() => undefined)
     await app.nodes(..."abcdef")
-    expect(app.saves()).toHaveLength(1 + more)
+    expect(app.saves()).toHaveLength(2)
+    app.message()
+    await app.nodes(..."ghijklmn")
+    expect(app.saves()).toHaveLength(2)
   }
 })
 
@@ -348,17 +397,47 @@ test("the first autosave is explained, the later ones take one line, for a draft
   ])
 })
 
-test("the agent is told once that the autosave ends at its own save", async () => {
+test("the first reply of a turn says that the open file is a result and the changes are not protected", async () => {
   const app = await build()
   await app.openCopy()
   await app.nodes("a")
-  expect(told(await app.saveResult(copy))).toBe(
-    `Автосохранение остановлено: в файле ${copy} теперь результат, сам продукт его не перезапишет. Дальнейшие изменения не сохраняются, пока ты не сохранишь их по просьбе пользователя.`,
-  )
   expect(told(await app.saveResult(copy))).toBe("")
+  app.message()
+  const first = await app.execute("dock_node_wait", { operation_id: "look", reply: { action_key: "node.read" } })
+  expect(told(first)).toBe(
+    `В файле ${copy} результат, сохранённый до этого сообщения пользователя: автосохранение его не переписывает. Новые изменения не защищены, пока ты сам не сохранишь пакет; незаконченное поверх результата не сохраняй.`,
+  )
+  expect((await app.nodes("b", "c")).map(told)).toEqual(["", ""])
+  app.message()
+  expect(told((await app.nodes("d"))[0])).toContain("Новые изменения не защищены")
+
+  const file = "/lab/Итог.lgp"
+  const own = await build()
+  await own.open("new_draft")
+  await own.nodes("a")
+  await own.saveResult(file, "fail")
+  own.message()
+  expect(told((await own.nodes("b"))[0])).toBe(
+    `В файле ${file} результат, сохранённый до этого сообщения пользователя: автосохранение его не переписывает. Новые изменения не защищены, пока ты не откроешь рабочую копию или сам не сохранишь пакет; незаконченное поверх результата не сохраняй.`,
+  )
+
   const asking = await build({ allowed: false })
-  await asking.open("new_draft")
-  expect(told(await asking.saveResult("/lab/Итог.lgp", "fail"))).toBe("")
+  await asking.openCopy()
+  await asking.saveResult(copy)
+  asking.message()
+  expect(told((await asking.nodes("a"))[0])).toBe("")
+})
+
+test("the autosave of a file the agent saved itself does not call it a draft", async () => {
+  const app = await build()
+  await app.open("new_draft")
+  await app.nodes("a")
+  await app.saveResult("/lab/Итог.lgp", "fail")
+  const said = (await app.nodes(..."bcdefghijklm")).map(told).filter(Boolean)
+  expect(said).toEqual([
+    "Пакет сохранён автоматически: /lab/Итог.lgp. Это не итог и не конец работы: document_id, workflow_id и node_id прежние, продолжай со следующего шага. Итог сохраняй как обычно, если пользователь об этом просил.",
+    "Пакет сохранён: /lab/Итог.lgp, узлов с прошлого сохранения: 6.",
+  ])
 })
 
 test("a step that stops and a refused release name the last save and what came after it", async () => {
@@ -414,6 +493,11 @@ test("a stop in a copy that was never saved since it was opened says so", async 
   await unsure.saveResult(copy).catch(() => undefined)
   await unsure.nodes("a")
   expect(await stopped(unsure)).toBe("")
+  const own = await build({ history: { "/lab/Итог.lgp": "now" }, save: () => refused })
+  own.state.package = { path: "/lab/Итог.lgp", persisted: true, read_only: false }
+  await own.open("open_package", { package_path: "/lab/Итог.lgp" })
+  await own.nodes("a")
+  expect(await stopped(own)).toContain("С открытия пакета /lab/Итог.lgp он ни разу не сохранён. Изменено узлов: 1,")
 })
 
 test("a result saved as a separate file leaves the working copy under the autosave", async () => {

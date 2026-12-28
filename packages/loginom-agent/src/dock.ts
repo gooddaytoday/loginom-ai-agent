@@ -104,8 +104,8 @@ export async function dockTools(input: {
   recordExport: ReturnType<typeof exportReceipts>["record"]
   /** Whether a package is saved without a question in this conversation. */
   savesFreely: (call: ToolContext) => Promise<boolean>
-  /** Whether the agent itself saved this file earlier in the conversation. */
-  agentSaved: (sessionID: string, path: string) => Promise<boolean>
+  /** Whether the agent itself saved this file since the person's last message, or only before it. */
+  agentSave: (sessionID: string, path: string) => Promise<"now" | "earlier" | undefined>
   wrap: (tool: Info) => Info
 }) {
   const plugin = input.plugin
@@ -123,7 +123,8 @@ export async function dockTools(input: {
   const copies = new Map<string, Set<string>>()
   const keepDraft = draftAutosave({
     allowed: input.savesFreely,
-    agentSaved: input.agentSaved,
+    turn: input.task,
+    agentSave: input.agentSave,
     title: async (sessionID) => (await plugin.session.get({ sessionID })).title,
   })
   const agree = (sessionID: string, exports: typeof ReadExports.Type) =>

@@ -66,7 +66,7 @@ async function dock(plan: () => Approved, answer: () => Promise<void> = async ()
     recordExport: () => undefined,
     refusal: () => undefined,
     savesFreely: async () => false,
-    agentSaved: async () => false,
+    agentSave: async () => undefined,
     wrap: (tool) => tool,
   })
   const sessionID = Session.ID.create()
