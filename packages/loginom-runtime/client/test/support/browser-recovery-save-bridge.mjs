@@ -1175,7 +1175,7 @@ async function withAgentCopy(t, run) {
     await bridge.server.connect(b);
     await client.connect(a);
     await call('dock_prepare', {intent:'open_package', package_path:draft, operation_id:'prepare-copy'});
-    await run({files, record, reviews, original, draft, audit, call, close: () => bridge.close(),
+    await run({files, record, reviews, original, draft, audit, file, bridge, call, close: () => bridge.close(),
       save: (operation_id, options, parameters = {path:draft, conflict_policy:'replace'}) =>
         call('dock_action_run', {action_key:'package.save_checkpoint', operation_id, parameters}, options)});
   } finally {
@@ -1271,6 +1271,27 @@ test(owned ? 'a confirmed Save says why its copy was not compared: copy_not_open
     assert.deepEqual(reviews.map(review => review.copyPath), [path]);
     await close();
     assert.deepEqual((await comparisonRecords(audit)).map(({status, reason}) => reason ?? status), ['copy_not_open', 'delivered']);
+  }));
+
+test('a copy whose first Save was not compared is reviewed at the person’s request, though it cannot be saved again', {timeout: 6000},
+  t => withAgentCopy(t, async ({files, file, draft, bridge, save}) => {
+    const reviewed = async () => JSON.parse(await readFile(file, 'utf8')).copy.review;
+    const review = () => bridge.packageCopy('review', {path: draft, deadlineAt: Date.now() + 5_000}, new AbortController().signal);
+    files.onRead = () => { throw Error('FileStorage read failed'); };
+    assert.equal((await save('uncompared')).meta.loginomCopyReviewDeferred, true);
+    delete files.onRead;
+    // The next turn: the file is a result that the person has read about, and nothing has changed since.
+    files.kept.push(draft);
+    assert.equal((await save('once-more')).receipt.error?.code, 'RESULT_KEPT');
+    assert.equal(await reviewed(), undefined);
+
+    files.modified = true;
+    assert.deepEqual(await review(), {skipped: 'copy_unsaved'});
+    assert.equal(await reviewed(), undefined);
+    files.modified = false;
+    const {revision} = await review();
+    assert.match(revision, /^[a-f0-9]{64}$/);
+    assert.equal(await reviewed(), revision);
   }));
 
 // The Save reply was lost. The executor then proves the Save by the unmodified package, without the events of the save flow.

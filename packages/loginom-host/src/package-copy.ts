@@ -92,13 +92,16 @@ const SavedCopyReview = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("changed"), value: PackageReview }),
   Schema.Struct({ kind: Schema.Literal("unavailable") }),
 ])
-// `viewOnly`: these are not the files of the runtime's last review. It refuses every action by this revision.
+// `review` names the card in the runtime's record, and `value.revision` binds the files: after one more Save they differ, and
+// the actions need both. `viewOnly` stands instead of it when the runtime refuses every action by this revision.
+// `unsaved`: whether the conversation's window holds changes that the files do not have; absent when nobody could tell.
 export const CopyComparison = Schema.Union([
   Schema.Struct({
-    kind: Schema.Literal("changed"), value: PackageReview,
+    kind: Schema.Literal("changed"), value: PackageReview, review: Schema.optionalKey(CopyRevision),
     originalChanged: Schema.optionalKey(Schema.Literal(true)), viewOnly: Schema.optionalKey(Schema.Literal(true)),
+    unsaved: Schema.optionalKey(Schema.Boolean),
   }),
-  Schema.Struct({ kind: Schema.Literal("unchanged") }),
+  Schema.Struct({ kind: Schema.Literal("unchanged"), unsaved: Schema.optionalKey(Schema.Literal(false)) }),
   Schema.Struct({ kind: Schema.Literal("skipped"), reason: CopyReviewSkip }),
 ])
 const recoveryNotice = { recovered: Schema.optionalKey(CopyRestore) }

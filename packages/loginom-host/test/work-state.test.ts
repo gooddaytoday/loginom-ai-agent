@@ -58,7 +58,7 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0, username = "u
   await Bun.write(
     join(resources, "runtime/src/managed-entry.mjs"),
     `
-    import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
     let work = { activeWork: false, unsettledWork: false, dispatching: false };
     let chat;
     let emptyWindow = false;
@@ -104,6 +104,13 @@ async function fixture(desktopWindow = false, coldReviewDelay = 0, username = "u
       if (message.operation === 'work') send(work);
       if (message.operation === 'interrupt') { work = work?.stopped ?? work; send(true); }
       if (message.operation === 'signOut') { appendFileSync(${JSON.stringify(viewerEvents)}, 'signed out\\n'); send(true); }
+      // The review of a copy: only the runtime writes its record.
+      if (message.operation === 'packageCopy') {
+        if (work?.busyWindow) return process.send({ id: message.id, error: 'LOGINOM_CALL_BUSY' });
+        writeFileSync(work.journal, JSON.stringify(work.reviewed));
+        return send({ output: {} });
+      }
+      if (message.operation === 'packageState' && work?.window) return send(work.window);
       if (message.operation === 'packageState')
         send(quit.inventoryUnreadable ? null : { open: true, path: '/user/package.lgp', modified: true, modifiedDetectedAt: 101, lastSave: null });
       if (message.operation === 'preparePackageQuit') {
@@ -255,10 +262,10 @@ describe("comparing a saved copy once more", () => {
     const compared = { kind: "changed", value: expect.objectContaining({
       packageName: "Продажи.lgp", originalPath, copyPath, revision: record().copy.review, edits: configured,
     }) }
-    expect(await compare(files)).toEqual(compared)
+    expect(await compare(files)).toEqual({ ...compared, review: record().copy.review, unsaved: false })
     expect(await f.host.packageCopyStatus({ sessionID, copyPath, revision: record().copy.review })).toEqual({ kind: "draft" })
     // A step names the same package by the other name of the own folder.
-    expect(await compare(files, record(), { sessionID, copyPath: copyPath.replace("/analyst/", "/user/") })).toEqual(compared)
+    expect(await compare(files, record(), { sessionID, copyPath: copyPath.replace("/analyst/", "/user/") })).toMatchObject(compared)
   })
 
   test("two packages that Loginom saved with a node of another package are compared", async () => {
@@ -276,7 +283,6 @@ describe("comparing a saved copy once more", () => {
     const { createPackageCopy } = await import(new URL("../../loginom-runtime/client/lib/package-copy.mjs", import.meta.url).href)
     const cases: { files: Record<string, Buffer>; journal: object; extra: object }[] = [
       { files: { [originalPath]: person, [copyPath]: agent }, journal: record(), extra: { originalChanged: true } },
-      { files: { [originalPath]: before, [copyPath]: person }, journal: record(), extra: {} },
       // The Save was never compared.
       { files: { [originalPath]: before, [copyPath]: agent }, journal: record({ review: undefined }), extra: {} },
       { files: { [originalPath]: before, [copyPath]: agent }, journal: record({ review: undefined, reviewID: undefined }), extra: {} },
@@ -285,7 +291,7 @@ describe("comparing a saved copy once more", () => {
     ]
     for (const { files, journal, extra } of cases) {
       const result = Schema.decodeUnknownSync(CopyComparison)(await compare(files, JSON.parse(JSON.stringify(journal))))
-      expect<unknown>(result).toEqual({ kind: "changed", viewOnly: true, ...extra, value: expect.objectContaining({ edits: configured }) })
+      expect<unknown>(result).toEqual({ kind: "changed", viewOnly: true, unsaved: false, ...extra, value: expect.objectContaining({ edits: configured }) })
       if (result.kind !== "changed") throw Error("Missing comparison")
 
       const [original, copy] = [files[originalPath], files[copyPath]]
@@ -313,7 +319,8 @@ describe("comparing a saved copy once more", () => {
 
   test("a copy without differences says so", async () => {
     const { before } = ready()
-    expect(await compare({ [originalPath]: before, [copyPath]: before })).toEqual({ kind: "unchanged" })
+    // Nobody has the copy open, so nothing in it can wait for a Save.
+    expect(await compare({ [originalPath]: before, [copyPath]: before })).toEqual({ kind: "unchanged", unsaved: false })
   })
 
   // Four of the cases start a cold package reader, a process for each file.
@@ -344,10 +351,52 @@ describe("comparing a saved copy once more", () => {
     try {
       await compare({})
       await writeFile(f.packages, JSON.stringify({ [originalPath]: before.toString("base64"), [copyPath]: agent.toString("base64") }))
-      expect(await f.host.packageCopyCompare({ sessionID, copyPath }))
-        .toMatchObject({ kind: "changed", value: { revision: record().copy.review, edits: configured } })
+      const result = await f.host.packageCopyCompare({ sessionID, copyPath })
+      expect(result).toMatchObject({ kind: "changed", value: { revision: record().copy.review, edits: configured } })
+      // The person can have changed the copy in that window, and nobody asks it.
+      expect(result).not.toHaveProperty("unsaved")
     } finally {
       await f.host.closeOwnedPackageView(1, copyPath)
+    }
+  })
+
+  test("the living window of the conversation tells about unsaved changes and reviews a copy that has no review yet", async () => {
+    const { f, file, before, agent, person } = ready()
+    const files = { [originalPath]: before, [copyPath]: agent }
+    const runtime = await f.host.runtime(1, digest(sessionID), sessionID)
+    const window = (state: object, rest: object = {}) =>
+      runtime.request("fixture.state", { activeWork: false, unsettledWork: false, dispatching: false, window: { open: true, path: copyPath, modified: false, ...state }, ...rest })
+    const never = JSON.parse(JSON.stringify(record({ review: undefined })))
+    try {
+      await window({ modified: true })
+      expect(await compare(files)).toMatchObject({ kind: "changed", review: record().copy.review, unsaved: true })
+      expect(await compare({ ...files, [copyPath]: before })).toEqual(skipped("copy_unsaved"))
+      // Another package is open there, with changes of its own.
+      await window({ modified: true, path: "/analyst/Другой.lgp" })
+      expect(await compare(files)).toMatchObject({ kind: "changed", unsaved: false })
+      // An answer from memory while a step runs, and a step that nobody settled, do not tell what is in the window now.
+      for (const unknown of [{ modified: null }, { open: null, path: null, modified: null }, { staleForSeconds: 2 }, { unfinished: true }]) {
+        await window(unknown)
+        expect(await compare(files)).not.toHaveProperty("unsaved")
+      }
+
+      // Busy with a step: the comparison is only for reading, and the record stays as it was.
+      await window({}, { busyWindow: true })
+      expect(await compare(files, never)).toMatchObject({ kind: "changed", viewOnly: true, unsaved: false })
+      // The same while the Host itself has a call of the agent on its way there.
+      await window({}, { journal: file, reviewed: record() })
+      const release = f.host.reserveBrowserDispatch(digest(sessionID))
+      expect(await compare(files, never)).toMatchObject({ kind: "changed", viewOnly: true })
+      release?.()
+      await writeFile(file, JSON.stringify(never))
+      const result = await f.host.packageCopyCompare({ sessionID, copyPath })
+      expect(result).toMatchObject({ kind: "changed", review: record().copy.review, value: { revision: record().copy.review }, unsaved: false })
+      expect(result).not.toHaveProperty("viewOnly")
+      // A record with a review is the card's own: another review would take the actions from that card.
+      await window({}, { journal: file, reviewed: record({ review: "0".repeat(64) }) })
+      expect(await compare({ ...files, [copyPath]: person })).toMatchObject({ kind: "changed", review: record().copy.review })
+    } finally {
+      await runtime.close()
     }
   })
 })

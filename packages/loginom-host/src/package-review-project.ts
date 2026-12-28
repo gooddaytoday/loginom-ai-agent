@@ -65,11 +65,18 @@ export async function refreshPackageReview(
   return value ? { kind: "changed" as const, value } : unavailable
 }
 
-/** Compares the saved files of a copy on the person's request, by the copy's record and without changing it. */
+/** Compares the saved files of a copy on the person's request, by the copy's record. Only the runtime writes that record. */
 export async function comparePackageCopy(
   copyPath: string,
   journal: unknown,
-  { home, canonical, read }: { home: string; canonical(path: string): string; read(path: string): Promise<Buffer | null> },
+  { home, canonical, read, review, unsaved }: {
+    home: string
+    canonical(path: string): string
+    read(path: string): Promise<Buffer | null>
+    /** Lets the conversation's open window review the copy, if there is one, and returns the record after it. */
+    review(path: string): Promise<unknown>
+    unsaved(): Promise<boolean | undefined>
+  },
 ): Promise<typeof CopyComparison.Type> {
   const skipped = (reason: typeof CopyReviewSkip.Type) => ({ kind: "skipped" as const, reason })
   const { pending, copy } = Schema.decodeUnknownSync(copyRecord)(journal)
@@ -87,19 +94,25 @@ export async function comparePackageCopy(
   if (Math.max(original.length, saved.length) > maxArchiveBytes) return skipped("too_large")
 
   const files = { originalPath: copy.original, copyPath: copy.path, originalHash: sha256(original), copyHash: sha256(saved) }
-  const revision = replacementFingerprint({ ...files, reviewID: copy.reviewID })
-  const reviewed = revision === copy.review
+  const originalChanged = files.originalHash !== copy.baseline
+  // Another review of a reviewed copy would take the actions from the card that the conversation already has.
+  const record = copy.review || originalChanged ? copy
+    : Schema.decodeUnknownSync(copyRecord)(await review(copy.path)).copy
+  const recorded = originalChanged ? undefined : record?.review
   const value = await projectPackageReview({
     originalPath: copy.original, copyPath: copy.path, original: original.toString("base64"), copy: saved.toString("base64"),
-    // The runtime replaces the original by the revision of the files as they are now, a changed original too. A pair it has
-    // not reviewed gets a revision that it never computes: its own review IDs are random or absent.
-    revision: reviewed ? revision : replacementFingerprint({ ...files, reviewID: "view-only" }),
+    // The runtime replaces the original by the revision of the files as they are now, a changed original too. Where it must
+    // not, the revision is one that it never computes: its own review IDs are random or absent.
+    revision: replacementFingerprint({ ...files, reviewID: recorded ? record?.reviewID : "view-only" }),
   }, true)
   if (!value) return skipped("unreadable")
-  if (!value.edits.length) return { kind: "unchanged" }
+
+  const dirty = await unsaved()
+  if (!value.edits.length) return dirty ? skipped("copy_unsaved") : { kind: "unchanged", ...(dirty === false && { unsaved: dirty }) }
   return {
     kind: "changed", value,
-    ...(!reviewed && { viewOnly: true, ...(files.originalHash !== copy.baseline && { originalChanged: true }) }),
+    ...(recorded ? { review: recorded } : { viewOnly: true, ...(originalChanged && { originalChanged }) }),
+    ...(dirty !== undefined && { unsaved: dirty }),
   }
 }
 const review = Schema.decodeUnknownOption(

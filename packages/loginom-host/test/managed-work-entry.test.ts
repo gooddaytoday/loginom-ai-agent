@@ -375,6 +375,7 @@ async function managedFixture() {
           if (action === 'save-version' && (typeof input.operationId === 'string' || typeof input.revision === 'string')) {
             return JSON.parse(await readFile(packageCopy.file, 'utf8'));
           }
+          if (action === 'review') return { reviewed: input.path };
           if (action !== 'replace-original' || input.confirmed !== true || input.sourcePath !== '/user/Edit.lgp') throw Error('unexpected copy action');
           if (!await packageCopy.storage.exists('/user/Plan.lgp')) throw Error('wrong Loginom window');
           const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp', recordID:'c'.repeat(64) };
@@ -1169,8 +1170,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       activeWork: false,
       writeVerdict: "applied",
     })
-    await expect(runtime.request("packageCopy", { action: "replace-original", confirmed: true }))
-      .rejects.toThrow("LOGINOM_REQUEST_INVALID")
+    for (const invalid of [{ action: "replace-original", confirmed: true }, { action: "review" }, { action: "begin" }])
+      await expect(runtime.request("packageCopy", invalid)).rejects.toThrow("LOGINOM_REQUEST_INVALID")
+    expect(await runtime.request("packageCopy", { action: "review", path: "/user/Edit.lgp" })).toEqual({ output: { reviewed: "/user/Edit.lgp" } })
     expect(await runtime.request("packageCopy", {
       action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp", fingerprint: "a".repeat(64),
     })).toEqual({

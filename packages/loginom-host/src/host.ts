@@ -1196,6 +1196,14 @@ export async function createLoginomHost(options: {
     modified: Schema.NullOr(Schema.Boolean),
     targetId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }))
+  // An answer from memory while a step runs, or with an unsettled step, does not tell what the window holds now.
+  const decodeWindowNow = Schema.decodeUnknownOption(Schema.Struct({
+    open: Schema.NullOr(Schema.Boolean),
+    path: Schema.NullOr(Schema.String),
+    modified: Schema.NullOr(Schema.Boolean),
+    staleForSeconds: Schema.optionalKey(Schema.Null),
+    unfinished: Schema.optionalKey(Schema.Literal(false)),
+  }))
   const emptyPackageState = { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null }
   const unfinishedPackageState = { ...emptyPackageState, open: null, unfinished: true }
   type PackageQuit = {
@@ -1883,8 +1891,29 @@ export async function createLoginomHost(options: {
       if (!selected) return failed
 
       const { comparePackageCopy } = await import("./package-review-project")
+      const files = selected.files()
       const comparison = await readPackageCopyJournal(selected.file)
-        .then((journal) => comparePackageCopy(input.copyPath, journal, selected.files()))
+        .then((journal) => comparePackageCopy(input.copyPath, journal, {
+          ...files,
+          async review(path) {
+            const target = packageChild(selected.generation, selected.chat)
+            const runtime = target && readyRuntimes.get(target.child)
+            // Only a window that is already open and idle: comparing never starts a runtime and never meets a step of the agent.
+            const release = runtime && reserveBrowserDispatch(selected.chat)
+            if (release) await runtime.request("packageCopy", { action: "review", path, deadlineAt: Date.now() + 10_000 }, 15_000)
+              .catch(() => undefined).finally(release)
+            return readPackageCopyJournal(selected.file)
+          },
+          async unsaved() {
+            const window = Option.getOrUndefined(decodeWindowNow(await conversationPackageState(input.sessionID)))
+            if (!window || window.open === null) return
+            const path = files.canonical(input.copyPath)
+            const held = window.open && window.path !== null && files.canonical(window.path) === path
+            if (held && window.modified !== false) return window.modified ?? undefined
+            // A window that the person opened for viewing can have changes too, and it is not asked.
+            return selected.current.packageViews.has(path) ? undefined : false
+          },
+        }))
         .catch(() => failed)
       return (await service.api.status()).generation === selected.generation ? comparison : failed
     },
