@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { createRedactor, createTextRedactor } from '../lib/redact.mjs';
 import { quotedUrlDiagnostics } from './support/quoted-url-diagnostics.mjs';
 
@@ -120,6 +121,39 @@ test('pwd is sensitive in URL queries, matrix parameters and fragments', () => {
   assert.equal(text(base + '#pwd=fixture'), base + '#[redacted]');
 });
 
+test('large queries redact in linear time and preserve every non-sensitive parameter', t => {
+  const {text} = createTextRedactor();
+  const base = 'https://example.invalid/view?';
+  text(base + 'page=1&token=FIXTURE');
+  const times = [5000, 10000].map(count => {
+    const query = Array.from({length: count}, (_, index) => 'p' + index + '=value').join('&');
+    const input = base + query + '&token=FIXTURE';
+    const expected = base + query + '&token=%5Bredacted%5D';
+    const samples = Array.from({length: 3}, () => {
+      const start = performance.now();
+      const cleaned = text(input);
+      const elapsed = performance.now() - start;
+      assert.equal(cleaned, expected);
+      return elapsed;
+    });
+    const median = samples.sort((a, b) => a - b)[1];
+    t.diagnostic(count + ' query parameters: ' + median.toFixed(2) + ' ms');
+    return median;
+  });
+  assert.ok(times.every(time => time < 200) && times[1] < 3 * times[0] + 10);
+});
+
+test('query redaction uses form encoding without a global URLSearchParams', () => {
+  const {text} = runInNewContext('(' + createTextRedactor.toString() + ')()', {URL});
+  const base = 'https://example.invalid/view?';
+  const query = 'q=one%20two%2B%21%27%28%29~*&q=%E2%9C%93&%21~=+&empty&token=FIXTURE&token=FIXTURE2';
+  const expected = new URLSearchParams(query);
+  expected.set('token', '[redacted]');
+  expected.append('token', '[redacted]');
+  assert.equal(text(base + query), base + expected);
+  assert.equal(text(base + 'q=one%20two~&empty'), base + 'q=one%20two~&empty');
+});
+
 test('pwd fields are redacted in objects and serialized JSON', () => {
   assert.equal(createRedactor().redact({pwd: 'HIDDENVALUE'}).pwd, '[redacted]');
   assert.equal(createRedactor().redact('{"pwd":"HIDDENVALUE"}'), '{"pwd":"[redacted]"}');
@@ -176,3 +210,17 @@ for (const [name, input, expected] of quotedUrlDiagnostics) {
     assert.equal(createRedactor().redact({detail: input}).detail, expected);
   });
 }
+
+test('REST diagnostics preserve trailing credential fields for redaction', () => {
+  const {text} = createTextRedactor();
+  for (const [input, expected] of [
+    ["'https://example.invalid/view?page=1';X-Api-Key: FIXTUREVALUE",
+      "'https://example.invalid/';X-Api-Key: [redacted]"],
+    ["https://example.invalid/view?page=1';token=FIXTUREVALUE",
+      "https://example.invalid/';token= [redacted]"],
+  ]) {
+    const label = 'REST connection-ref label: ';
+    assert.equal(text(label + input), label + expected);
+    assert.equal(text(input, true), expected);
+  }
+});

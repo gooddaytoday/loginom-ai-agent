@@ -18,21 +18,26 @@ export function createTextRedactor(known = new Set()) {
     || credentialParam.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
   // Diagnostics can qualify the header with a dotted field path.
   const headerStart = String.raw`(?:(?<!${httpToken})|(?<=\.))`;
-  const header = String.raw`${headerStart}(?:${headerName})[ \t]*:[ \t]*[^\r\n]+`;
+  const headerField = String.raw`${headerStart}(?:${headerName})[ \t]*:`;
+  const header = String.raw`${headerField}[ \t]*[^\r\n]+`;
   // Treat URLs as units so a free-text replacement cannot split their query.
   const url = /https?:\/\/[^\s<>"`]+/i;
   const labeledHeader = String.raw`(?:${headerStart}|(?<=[&']))(?:${headerName})["']?`;
   const odbcKey = /(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*(?![ \t])/.source;
+  const inlineOdbcField = String.raw`(?<![\w-])${odbcKey}`;
   // A doubled delimiter is data. If no single closing delimiter remains, hide the rest of the line.
   const braced = /\{(?:[^}\r\n]|\}\})*\}(?!\})/.source;
   const quoted = /"(?:\\.|""|[^"\\\r\n])*"(?!")|'(?:\\.|''|[^'\\\r\n])*'(?!')/.source;
   const delimited = String.raw`${braced}|${quoted}|["'{][^\r\n]*`;
   const plain = /(?:[^\s,;}&]|&(?![\w.-]+=))/.source;
   const odbc = String.raw`(?:^|[;\r\n])[ \t]*${odbcKey}(?:${delimited}|[^;\r\n]+)` +
-    String.raw`|(?<![\w-])${odbcKey}(?:${delimited}|(${plain}*))`;
+    String.raw`|${inlineOdbcField}(?:${delimited}|(${plain}*))`;
   const fieldEnd = /[;\r\n]/g;
   const nextBoundary = new RegExp(String.raw`[;"'\r\n]|[^\w-](?=${odbcKey})`, 'gi');
-  const credential = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]\s*(?:\{(?:[^}\r\n]|\}\})*\}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|${plain}+)`;
+  const credentialField = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]`;
+  const credential = String.raw`${credentialField}\s*(?:\{(?:[^}\r\n]|\}\})*\}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|${plain}+)`;
+  // Match field names and separators even when whitespace puts the value outside the URL token.
+  const diagnosticField = new RegExp(`${headerField}|${inlineOdbcField}|${credentialField}`, 'i');
   const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
   const diagnosticParts = new RegExp(`(${url.source})|(${header}|${odbc}|${credential})|${binary.source}`, 'gi');
   const connectionDiagnostic = /\bREST(?:[ _-]+(?:connection|reference|сервис)|\s*:)|\bconnection[._ -]ref(?:erence)?\b|;Graph;https?:\/\/|;pnlConnections[;_]/i;
@@ -88,11 +93,22 @@ export function createTextRedactor(known = new Set()) {
   function quotedUrlEnd(urlText, singleQuoted) {
     // Apostrophes inside URL userinfo and parameter values can be literal data.
     const userinfoEnd = /^https?:\/\/[^/?#]*@/i.exec(urlText)?.[0].length ?? 0;
-    const fieldBoundary = /';(?=(?:password|passwd|pwd|access[_-]?token)["']?(?:[:=]|$)|$)/i
-      .exec(urlText.slice(userinfoEnd));
-    if (fieldBoundary) return userinfoEnd + fieldBoundary.index;
-    return (singleQuoted ? /'(?=[.,)\]}]*$)/.exec(urlText)?.index : undefined) ?? urlText.length;
+    const suffix = urlText.slice(userinfoEnd);
+    if (singleQuoted) {
+      // OData key expressions can contain quoted literals followed by commas or parentheses.
+      for (const part of suffix.matchAll(/\((?:[^()'/?#]|'[^()'/?#]*')*\)|(')(?=[;,.)\]}]|$)/g)) {
+        if (part[1]) return userinfoEnd + part.index;
+      }
+      return urlText.length;
+    }
+    const boundary = suffix.indexOf("';");
+    if (boundary < 0) return urlText.length;
+    const tail = suffix.slice(boundary + 1);
+    return tail === ';' || diagnosticField.test(tail) ? userinfoEnd + boundary : urlText.length;
   }
+  // URLSearchParams uses form encoding, including spaces as "+" and escaped "! ' ( ) ~".
+  const formEscapes = {'%20': '+', '!': '%21', "'": '%27', '(': '%28', ')': '%29', '~': '%7E'};
+  const formEncode = value => encodeURIComponent(value).replace(/%20|[!'()~]/g, match => formEscapes[match]);
   function redactUrl(urlText) {
     try {
       const url = new URL(urlText);
@@ -103,16 +119,14 @@ export function createTextRedactor(known = new Set()) {
         }
       }
       if (url.username || url.password) { url.username = ''; url.password = ''; }
-      const entries = [...url.searchParams.entries()];
-      const updated = entries.map(([key, item]) => {
-        if (sensitiveUrlParameter(key)) return [key, marker];
-        return [key, item.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi, marker)];
-      });
-      if (updated.some(([, item], index) => item !== entries[index][1])) {
-        // Mutate url.searchParams directly so createTextRedactor does not require global URLSearchParams.
-        for (const [key] of entries) url.searchParams.delete(key);
-        for (const [key, item] of updated) url.searchParams.append(key, item);
+      const query = [];
+      let changed = false;
+      for (const [key, item] of url.searchParams) {
+        const updated = sensitiveUrlParameter(key) ? marker : item.replace(/\b(?:Bearer|Basic)\s+[^\s,;&}#]+/gi, marker);
+        changed ||= updated !== item;
+        query.push(formEncode(key) + '=' + formEncode(updated));
       }
+      if (changed) url.search = query.join('&');
       if (url.hash) {
         let fragment = url.hash;
         try { fragment = decodeURIComponent(url.hash); } catch { /* Keep raw fragment when percent-encoding is invalid. */ }
