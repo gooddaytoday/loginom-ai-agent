@@ -20,6 +20,13 @@ test('registers wizard preview with the guarded Studio action runtime', () => {
     /WIZARD_PREVIEW_SCENARIO_REQUIRED/);
 });
 
+test('describes index precedence and how to target numeric labels within the Studio tool budget', () => {
+  const description = findStudioOp(toolName).tool.description;
+  assert.match(description, /zero-based string index takes precedence over an exact label/i);
+  assert.match(description, /numeric labels.*own index from the returned columns/i);
+  assert.ok(description.length <= 500);
+});
+
 function makePreview({
   startInWizard = false, active = false, noPreview = false, disabledPreview = false,
   scriptError = false, closeConfirm = false, beforeCloseConfirm, onReadCell, rowText = () => '', sourceRows = 120,
@@ -1068,6 +1075,20 @@ test('rejects invalid column plans before any menu command', async () => {
     assert.throws(() => op.prepare({...request, action: 'columns', columns}, context), /WIZARD_PREVIEW_INVALID/);
   }
   assert.throws(() => op.prepare({...request, columns: {hide: ['ID']}}, context), /WIZARD_PREVIEW_INVALID/);
+});
+
+test('targets a numeric label by its returned index after hiding column zero', async () => {
+  const studio = makePreview({startInWizard: true, labels: ['Col0', '0', '1', '2']});
+  const hide = index => studio.run({action: 'columns', columns: {hide: [index]}, close_preview: false, max_rows: 0});
+  const first = await hide('0');
+  assert.equal(first.status, 'SUCCEEDED');
+  assert.deepEqual(first.output.columns.filter(c => !c.visible).map(c => c.label), ['Col0']);
+
+  const target = first.output.columns.find(c => c.label === '0');
+  assert.equal(target.index, '1');
+  const second = await hide(target.index);
+  assert.equal(second.status, 'SUCCEEDED');
+  assert.deepEqual(second.output.columns.filter(c => c.visible).map(c => c.label), ['1', '2']);
 });
 
 test('resolves numeric column indices before matching labels', async () => {

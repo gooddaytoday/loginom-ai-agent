@@ -17,7 +17,11 @@ The preview supports visibility and pinning. Sorting, filtering, search and form
 
 ## Adjust temporary columns
 
-Use `action: "columns"` with `columns: {hide, show, pin, unpin}`. Each command is an optional array of exact displayed labels or zero-based string indices. Use an unambiguous index when a label is repeated. Keep at least one visible data column on each side (pinned or unpinned) that contains columns. A plan that would hide the last visible column on either side is refused before any column change. Show a hidden column before pinning or unpinning it, either in the same request or in a preceding call. Use unique targets within each list. Hiding and showing, hiding and pinning, and pinning and unpinning the same target are conflicts.
+Use `action: "columns"` with `columns: {hide, show, pin, unpin}`. Each command is an optional array of strings. A zero-based `index` takes precedence over an exact displayed `label`. The tool matches a label only when no index matches.
+
+For a numeric or repeated label, pass the column's own `index` from the returned `columns` array. The array position can change when columns are hidden or pinned. For example, with headers `["Col0", "0", "1", "2"]`, `hide: ["0"]` hides `Col0`. The column labeled `"0"` has `index: "1"`, so use `hide: ["1"]` to hide it.
+
+Keep at least one visible data column on each side (pinned or unpinned) that contains columns. A plan that would hide the last visible column on either side is refused before any column change. Show a hidden column before pinning or unpinning it, either in the same request or in a preceding call. Use unique targets within each list. Hiding and showing, hiding and pinning, and pinning and unpinning the same target are conflicts.
 
 Set `reopen_preview: true` with either action to close and reopen the same preview and read the reset layout. Visibility and pinning changes are temporary and reset on reopening.
 
