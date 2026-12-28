@@ -195,20 +195,33 @@ async function palettePanel(rt, task, surface, {sections, fields, apply, target:
   const state = surface(rt, task);
   if (!state) return null;
   const button = state.control('btnShowVendors');
-  const pressed = rt.native(button)?.pressed;
-  const panel = state.control('pnlVendorsAccordeon');
-  const width = Math.round(panel?.getBoundingClientRect().width ?? 0);
-  if (typeof pressed !== 'boolean' || pressed !== (width > 0)) return null;
-  const panels = Object.entries(sections).map(([name, tree]) => ({
-    name, tree: state.control(tree), container: state.control(tree + 'Container'),
-    header: state.control(tree + 'Container;p.h'),
-  }));
-  const active = panels.filter(({container, tree}) => rt.native(container)?.collapsed === false && tree && panel?.contains(tree));
-  const hasSections = panels.some(({container}) => container && panel?.contains(container));
-  if (pressed && hasSections && (active.length !== 1 || panels.filter(({tree}) => tree && panel.contains(tree)).length !== 1))
+  const ownedElement = (root, name) => {
+    const tid = task.workflowRef.prefix + ';ModelForm;' + name;
+    return rt.one([...root.querySelectorAll(`[data-tid=${JSON.stringify(tid)}]`)], tid);
+  };
+  const panel = ownedElement(state.form, 'pnlVendorsAccordeon');
+  if (!rt.native(button) || !rt.native(panel)) return null;
+  // Studio keeps the hidden accordion mounted with nonzero width.
+  const visible = rt.visible(panel);
+  const bounds = panel.getBoundingClientRect();
+  if (visible && (bounds.width <= 0 || bounds.height <= 0)) return null;
+  const width = visible ? Math.round(bounds.width) : 0;
+  const panels = visible ? Object.entries(sections).map(([name, tree]) => {
+    const container = ownedElement(panel, tree + 'Container');
+    const section = rt.native(container);
+    return {
+      name, tree: state.control(tree), header: state.control(tree + 'Container;p.h'),
+      body: section?.body?.dom, collapsed: section?.collapsed, container,
+    };
+  }) : [];
+  const visibleBodies = panels.filter(({body}) => rt.visible(body) && body.getBoundingClientRect().height > 0);
+  const visibleTrees = panels.filter(({tree}) => tree && panel.contains(tree));
+  const current = visibleBodies[0];
+  if (visible && (panels.some(({container, body}) => !body || !container.contains(body)) ||
+      visibleBodies.length !== 1 || visibleTrees.length !== 1 || visibleTrees[0] !== current ||
+      current.collapsed !== false || !current.body.contains(current.tree)))
     return null;
   const target = panels.find(({name}) => name === task.parameters.section);
-  const current = active[0];
   const fieldElement = current && state.control(fields[current.name]);
   const field = rt.native(fieldElement);
   const canFilter = Boolean(field && panel.contains(fieldElement) && !field.disabled && !field.readOnly &&
@@ -236,14 +249,14 @@ async function palettePanel(rt, task, surface, {sections, fields, apply, target:
   const expander = targetBranch && rt.one(rt.all('[data-tid]', current.tree)
     .filter(element => element.getAttribute('data-tid').endsWith(';TreeExpander') && rowRecord(view, element) === targetBranch.record), 'palette branch expander');
   return {
-    visible: pressed, width, section: current?.name ?? null, view: state.view, query, mode, rows: items.map(({row}) => row), canFilter,
+    visible, width, section: current?.name ?? null, view: state.view, query, mode, rows: items.map(({row}) => row), canFilter,
     focused: Boolean(input && document.activeElement === input), placeholder: input?.getAttribute('placeholder') ?? null,
     modeTrigger: modeHit && fieldElement.contains(modeHit) ? modeTrigger : null,
     input: canFilter ? rt.hitPoint(input) : null,
     clearTrigger: current && rt.hitPoint(state.control(fields[current.name] + ';trg_ClearFilterTrigger')),
     branch: targetBranch?.row ?? null, expander: rt.hitPoint(expander),
     toggle: rt.hitPoint(button),
-    header: pressed && target?.header && panel.contains(target.header) ? rt.hitPoint(target.header) : null,
+    header: target?.header && panel.contains(target.header) ? rt.hitPoint(target.header) : null,
   };
 }
 
