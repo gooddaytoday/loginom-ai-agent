@@ -423,6 +423,138 @@ test('Home waits for its new active card to render and select returns to the ori
   assert.deepEqual(after.output.packages, before.output.packages);
 });
 
+test('actionRuntime waits for the ModelForm mask on return from Home and accepts a fresh inspect', async () => {
+  const f = workspaceFixture(null);
+  const model = f.controller.FController;
+  const form = model.FView.el.dom;
+  const diagram = f.addElement(form, 'div');
+  model.FDiagram = {FmxGraph: {container: diagram}};
+  openHomeFromAvatar(f, () => {
+    const home = f.addTab('-2', 'Начало', 'homepage');
+    addRecentCleanMask(f, home);
+    f.activate(home);
+  });
+  let clicks = 0;
+  const activateScenario = f.tab.click;
+  f.tab.click = () => {
+    clicks++;
+    activateScenario();
+    f.document.activeElement = f.tab;
+    form.classList.add('bg-mask-message');
+  };
+  f.globals.setTimeout = resume => {
+    form.classList.remove('bg-mask-message');
+    f.document.activeElement = diagram;
+    queueMicrotask(resume);
+  };
+
+  const run = workspaceRuntime(f);
+  const before = await run({command: 'inspect', operation_id: 'before-home'});
+  const opened = await run({command: 'home', operation_id: 'home', observation_id: before.output.observation_id});
+  assert.equal(opened.status, 'SUCCEEDED', JSON.stringify(opened.error));
+  const home = await run({command: 'inspect', operation_id: 'observe-home'});
+  assert.equal(home.status, 'SUCCEEDED', JSON.stringify(home.error));
+  assert.equal(home.output.blocked, false);
+  assert.equal(home.output.active_tab_tid, barTid + ';tb-2');
+
+  const request = {command: 'select', operation_id: 'select', observation_id: home.output.observation_id,
+    tab_tid: scenarioTid};
+  const selected = await run(request);
+  assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected.error));
+  assert.equal(selected.output.active_tab_tid, scenarioTid);
+  assert.equal(selected.output.active_focus, 'diagram');
+  assert.equal(selected.output.blocked, false);
+  assert.equal(selected.output.package_saved, false);
+  assert.equal(form.classList.contains('bg-mask-message'), false);
+
+  const after = await run({command: 'inspect', operation_id: 'observe-scenario'});
+  assert.equal(after.status, 'SUCCEEDED', JSON.stringify(after.error));
+  assert.equal(after.output.active_tab_tid, scenarioTid);
+  assert.equal(after.output.active_focus, 'diagram');
+  assert.equal(after.output.blocked, false);
+  assert.deepEqual(after.output.tabs.filter(tab => tab.card_tid !== 'MF;TF-2'), before.output.tabs);
+  assert.deepEqual(after.output.packages, before.output.packages);
+  assert.deepEqual(await run(request), selected);
+  assert.equal(clicks, 1);
+});
+
+test('select only waits for the sole mask on the original ModelForm', async t => {
+  const cases = [
+    ['persistent mask', 'WORKSPACE_TAB_UNCONFIRMED', () => {}],
+    ['mask on a child', 'WORKSPACE_UI_BLOCKED', (f, form) => {
+      form.classList.remove('bg-mask-message');
+      f.addElement(form, 'div', {className: 'bg-mask-message'});
+    }],
+    ['extra mask', 'WORKSPACE_UI_BLOCKED', f => f.addElement(f.document.body, 'div', {className: 'x-mask'})],
+    ['dialog', 'WORKSPACE_UI_BLOCKED', f => f.showErrorDialog()],
+    ['menu', 'WORKSPACE_UI_BLOCKED', f => f.addElement(f.document.body, 'div', {className: 'x-menu'})],
+    ['label editor', 'WORKSPACE_LABEL_EDIT_ACTIVE', (f, form) => {
+      f.addElement(form, 'div', {className: 'mxCellEditor'});
+    }],
+    ['text input', 'WORKSPACE_TEXT_INPUT_ACTIVE', (f, form) => {
+      f.document.activeElement = f.addElement(form, 'input');
+    }],
+    ['replacement card', 'WORKSPACE_UI_BLOCKED', f => {
+      f.card.el.dom.remove();
+      f.tab.remove();
+      f.items.shift();
+      const card = f.addTab('-1', 'Сценарий', 'workflow', f.controller.Node.data.node);
+      f.items.unshift(f.items.pop());
+      f.activate(card);
+      card.Controller.FController.FView.el.dom.classList.add('bg-mask-message');
+    }],
+    ['replacement form', 'WORKSPACE_UI_BLOCKED', (f, form) => {
+      form.remove();
+      f.controller.FController.FView.el.dom = f.addElement(f.card.el.dom, 'div', {
+        tid: form.getAttribute('data-tid'), className: 'bg-mask-message',
+      });
+    }],
+    ['replacement owner', 'WORKSPACE_UI_BLOCKED', f => {
+      f.controller.Node.data.node = {ParentNode: f.pkg};
+    }],
+    ['tab inventory change', 'WORKSPACE_TAB_CHANGED', f => f.addTab('-3', 'О программе', 'about', null, 'About')],
+    ['package inventory change', 'WORKSPACE_TAB_CHANGED', f => {
+      const other = new f.globals.bg.app.PackageTreeNode();
+      f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, other][index]};
+    }],
+    ['route change', 'WORKSPACE_UI_BLOCKED', f => { f.globals.location.hash = '#packages/./unrelated.lgp'; }],
+  ];
+  for (const [name, code, change] of cases) {
+    await t.test(name, async () => {
+      const f = workspaceFixture(null);
+      const home = f.addTab('-2', 'Начало', 'homepage');
+      addRecentCleanMask(f, home);
+      f.activate(home);
+      let clicks = 0;
+      let polls = 0;
+      let browserTime = Date.now();
+      f.globals.Date = {now: () => browserTime};
+      f.globals.setTimeout = (resume, delay) => {
+        polls++;
+        browserTime += delay;
+        queueMicrotask(resume);
+      };
+      const activateScenario = f.tab.click;
+      f.tab.click = () => {
+        clicks++;
+        activateScenario();
+        f.document.activeElement = f.tab;
+        const form = f.controller.FController.FView.el.dom;
+        form.classList.add('bg-mask-message');
+        change(f, form);
+      };
+      const before = await invoke(f, 'inspect');
+      assert.equal(before.output.blocked, false);
+      const selected = await invoke(f, 'select', {observation_id: before.output.observation_id, tab_tid: scenarioTid});
+      assert.equal(selected.status, 'AMBIGUOUS', JSON.stringify(selected.error));
+      assert.equal(selected.error.code, code);
+      assert.equal(selected.cleanup_complete, false);
+      assert.equal(clicks, 1);
+      assert.equal(polls > 0, name === 'persistent mask');
+    });
+  }
+});
+
 test('Home refuses another active tab while the expected card is still rendering', async () => {
   const f = workspaceFixture();
   const neighbor = f.addTab('-4', 'Соседний сценарий', 'workflow', f.controller.Node.data.node);

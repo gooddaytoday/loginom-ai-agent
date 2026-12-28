@@ -107,7 +107,7 @@ export function workspaceTabsState(ui, task) {
       const x = el.getBoundingClientRect();
       const visibility = x.x >= bounds.x + bounds.width || x.x + x.width <= bounds.x ? 'clipped'
         : x.x < bounds.x || x.x + x.width > bounds.x + bounds.width ? 'partial' : 'full';
-      return {tab, el, card, node, pkg, chain, model, output: {
+      return {tab, el, card, node, pkg, chain, model, form, output: {
         tab_tid: tabTid, card_tid: cardTid, title: label.textContent.trim(), icon: icons[0] ?? null, form_tid: formTid,
         active, focused: el.classList.contains('x-tab-focus'),
         closable: !!close, close_label: text(close) || null, visibility,

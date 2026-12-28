@@ -15,8 +15,8 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
   const sameGrid = (a, b) => a?.grid === b?.grid && sameList(a?.records ?? [], b?.records ?? [], (x, y) => x === y)
     && JSON.stringify(a?.values) === JSON.stringify(b?.values) && JSON.stringify(a?.output) === JSON.stringify(b?.output);
   const sameSnapshot = (a, b) => sameWorkspace(a, b) && sameGrid(a.grid, b.grid);
-  const clear = state => {
-    need(!state.output.blocked, 'WORKSPACE_UI_BLOCKED');
+  const clear = (state, waitingForModelMask = false) => {
+    need(!state.output.blocked || waitingForModelMask, 'WORKSPACE_UI_BLOCKED');
     need(!ui.all('.mxCellEditor').length, 'WORKSPACE_LABEL_EDIT_ACTIVE');
     need(!document.activeElement?.closest?.('input,textarea,select,[contenteditable="true"]'),
       'WORKSPACE_TEXT_INPUT_ACTIVE');
@@ -54,6 +54,7 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
     let after = before;
     let closeResult;
     let packageListResult;
+    let selectedModelForm;
     if (task.verifyOnly) {
       need(observed?.id === task.operationId && observed.source === source && sameSnapshot(observed.state, before)
         && observed.state.output.blocked === before.output.blocked && observed.receipt.output.route_consistent === beforeRoute,
@@ -108,13 +109,28 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
           ({after, closeResult} = await closeTab({ui, input, before, state, target, wait, unchanged, dispatch,
             sameEntry, sameList}));
         } else if (target !== before.active) {
+          const returningToModel = before.active?.output.icon === 'maptree-icon-homepage'
+            && before.active.output.form_tid?.endsWith(';HomePage') && !before.active.pkg
+            && target.pkg && target.output.form_tid === target.output.card_tid + ';ModelForm';
           dispatch(() => target.el.click());
           after = await wait(next => {
-            clear(next);
+            const selected = sameEntry(next.active, target);
+            const sameForm = selected && next.active.form === target.form
+              && next.active.output.form_tid === target.output.form_tid;
+            const {blockingMasks, dialogs, menus} = next.overlays;
+            const [mask] = blockingMasks;
+            // Studio can briefly mask the active ModelForm root after hiding Home.
+            const waitingForModelMask = returningToModel && sameForm && next.hash === before.hash
+              && !ui.visible(before.active.card.el.dom) && !dialogs.length && !menus.length
+              && blockingMasks.length === 1 && mask === target.form
+              && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && mask.getAttribute('role') === null;
+            clear(next, waitingForModelMask);
             need(sameTabs(before, next) && samePackages(before, next)
-              && (sameEntry(next.active, before.active) || sameEntry(next.active, target)), 'WORKSPACE_TAB_CHANGED');
-            return sameEntry(next.active, target);
+              && (sameEntry(next.active, before.active) || (selected && (!returningToModel || sameForm))),
+            'WORKSPACE_TAB_CHANGED');
+            return selected && !waitingForModelMask;
           }, 'WORKSPACE_TAB_UNCONFIRMED');
+          if (returningToModel) selectedModelForm = target.form;
         }
       }
     }
@@ -122,6 +138,11 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
     const route = after === before ? beforeRoute : await routeMatches(after);
     const confirmed = read();
     need(sameSnapshot(after, confirmed) && (!effectPossible || !confirmed.output.blocked), 'WORKSPACE_TAB_CHANGED');
+    if (selectedModelForm) {
+      need(confirmed.active.form === selectedModelForm
+        && confirmed.active.output.form_tid === after.active.output.form_tid, 'WORKSPACE_TAB_CHANGED');
+      clear(confirmed);
+    }
     need(!effectPossible || route !== false, 'WORKSPACE_ROUTE_MISMATCH');
     if (after.recentOpenRefused) {
       need(!confirmed.overlays.hasBlockingOverlay, 'WORKSPACE_RECENT_REFUSAL_UNCONFIRMED');
