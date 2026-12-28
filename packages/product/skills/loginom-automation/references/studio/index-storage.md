@@ -12,4 +12,5 @@ Operations for server storage browsing, favorites, file copying, folders, rename
 
 ## File Delivery
 
-For file-only upload/delivery requests, follow the File Delivery Only rules in [SKILL.md](../../SKILL.md#file-delivery-only) (`loginom_file_admit` + `loginom_dock_artifact_deliver`).
+After preparation, use `loginom_file_admit` for the exact local path or use the prepared inline `artifact_id`.
+Call `loginom_dock_artifact_deliver` once with a stable `operation_id`. Poll `loginom_dock_artifact_delivery_status` at most once every 5 seconds until `upload_status:ready`. Reuse the delivery `operation_id` for status and recovery.

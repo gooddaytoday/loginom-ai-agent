@@ -25,15 +25,17 @@ Use Loginom tools to wait. See [action boundaries](references/workflow.md#гра
 
 If the user explicitly asks to upload the complete attachment first, deliver it before sampling. Reuse its receipt.
 
-Recover pending operations first. If unprepared, wait for `loginom_dock_prepare` (`prepared:true`). Use returned context.
+If an operation is pending, follow recovery first. If unprepared, wait for `loginom_dock_prepare` (`prepared:true`). Use its context.
 On `LOGINOM_CONFIG_REQUIRED`/`state=unconfigured`, ask the user to open «Loginom» settings, enter the address, username, and password, and retry. Do not search for configuration or keys. See [setup](references/browser.md#подключение-не-настроено).
 
-Resume via `open_package` with exact requested or saved `package_path`. For local/attached `.lgp`, prepare with `open_package` and `local_package_path`. This opens a separate copy. Use confirmed `workspace.package_ref.path`. Recover failed opening after upload via `next_step` with server path and original `operation_id`.
+To continue a saved package without successful preparation in the current runtime, start
+with `open_package` and the exact path from the request or the confirmed Save.
+For local/attached `.lgp`, `open_package` with `local_package_path` opens a copy. Use confirmed `workspace.package_ref.path`. If opening fails after upload, use `next_step` with server path and original `operation_id`.
 Use `existing_workflow` only with a reference issued by this runtime. Do not reuse one from chat history.
 
 ## File Delivery Only
 
-For data files, use `loginom_file_admit` on the exact path or the prepared inline `artifact_id`. Call `loginom_dock_artifact_deliver` once. Poll `loginom_dock_artifact_delivery_status` at most every 5 seconds for `upload_status:ready`, using the same `operation_id` for polling and recovery. Report confirmed path and size. Skip profiles, samples, node edits and Save.
+Follow [file delivery](references/studio/index-storage.md#file-delivery). Report confirmed path and size. Skip profiling, sampling, edits and Save.
 
 ## Studio Operations
 
@@ -93,10 +95,11 @@ Do not repeat Execute on calculating nodes to read, answer, or export.
 
 Use the specified native nodes and modes below without substituting Calculator («Калькулятор») or JavaScript.
 [Unconnected nodes, REST replacement, deletion](references/chain-run.md#выбор-узлов).
-Before `dock_node_apply`, call `dock_action_describe` with the node type and required `modes`. Follow `guidance` and `parameter_schema`. See [markup](references/nodes/README.md).
+Before `dock_node_apply`, call `dock_action_describe` with the node type and required `modes` (`{node_types:["imports.text"],modes:["delimited"]}`). Follow `guidance` and `parameter_schema`. See [markup](references/nodes/README.md).
 After every `loginom_dock_prepare` (including `open_package`), cards are reset. Call `dock_action_describe` again with the type and `modes` before apply.
-Describe one type and needed modes (`{node_types:["imports.text"],modes:["delimited"]}`). Describe Save separately (`USER_RESPONSE_BUDGET`). Select `action_key` or batch `action_keys`/`node_types`.
-Calculator: formulas/text parsing. Replace: typed lookups. Unsupported modes: «Этот режим пока не поддерживается» in the user's language.
+In `action_describe`, never combine a single `action_key` with `action_keys` or `node_types`.
+Batch example `{"action_keys":["package.save_checkpoint"],"node_types":["imports.text"]}`. Describe Save separately (`USER_RESPONSE_BUDGET`).
+Calculator for formulas/text parsing. Replace for typed lookups. Localize «Этот режим пока не поддерживается» for unsupported modes.
 
 |Request| Node / mode|
 |---| ---|
@@ -174,7 +177,7 @@ Read [workflow](references/workflow.md) before the first node. Use `loginom_dock
 
 ## Ownership
 
-Keep optional `target.label` short and plain. Put formulas/comparisons in `parameters`.
+`target.label` is optional. Use a short label in words without `; | < >`, quotes, backslashes, or control characters. Pass comparisons and formulas only in `parameters`.
 [Browser recovery](references/browser.md) and [node insertion and input replacement](references/canvas.md).
 Use `loginom_dock_browser_recovery` only via `next_step`. Never bypass refusals with Playwright, UI, clipboard, DOM/JS or server.
 Configure nodes and inputs through `loginom_dock_node_apply`. Link existing table ports via [canvas](references/studio/scenario-canvas.md).
