@@ -38,8 +38,8 @@ class RegistryTests(unittest.TestCase):
     def test_current_registry_and_grouped_dispatch_types(self):
         result=self.check()
         self.assertEqual(result['errors'],[])
-        self.assertEqual(result['handler_types'],55)
-        self.assertEqual(result['counts'],{'implemented':53,'backlog':22,'conditional_reserve':3})
+        self.assertEqual(result['handler_types'],56)
+        self.assertEqual(result['counts'],{'implemented':54,'backlog':21,'conditional_reserve':3})
         types={n['handler']['type'] for n in self.data['nodes'] if n['handler']}
         self.assertTrue({'transform.join_data','integration.rest_request','transform.ungroup_data'}<=types)
         self.assertEqual([h['type'] for h in self.data['builtin_handlers']],['variables.user','control.supernode_output'])

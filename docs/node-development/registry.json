@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "kind": "node_readiness_registry",
-  "snapshot_date": "2026-12-27",
+  "snapshot_date": "2026-12-28",
   "source_snapshot": {
     "repository": "loginom-ai-agent",
-    "commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+    "commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
     "branch": "origin/studio-capabilities",
     "method": "static_production_source_and_model_reference_inspection",
     "live_revalidation_performed": false,
@@ -167,7 +167,10 @@
       "v040-python-node",
       "v040-python-parameters",
       "v040-reference-programming.python",
-      "v040-reference-control.supernode_output"
+      "v040-reference-control.supernode_output",
+      "v040-imports-warehouse-node",
+      "v040-imports-warehouse-parameters",
+      "v040-reference-imports.warehouse"
     ]
   },
   "historical_catalog": {
@@ -2646,1434 +2649,1472 @@
     },
     "v040-node-contracts": {
       "path": "../../packages/loginom-runtime/client/lib/node-contracts.mjs",
-      "sha256": "5bec54a367efc8898d31909544e4d55dc9d73ca9b593152e8fa514627c3e57fc",
+      "sha256": "255e27134a8e8870b27f0f12a8b7c7d95826c14db41450bafa2d315632702fb5",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/node-contracts.mjs:1-189; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/node-contracts.mjs:1-190; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-node-support": {
       "path": "../../packages/loginom-runtime/client/lib/node-support.mjs",
-      "sha256": "bc76b3fe3b943fd40bff2ff8a6b19c0f25ea4e9cc4d259fc9e0161586b1091e2",
+      "sha256": "dd3707e70a734dbdb6091d477c9f6d8fc8b4e34bf58eb075421c17401465d3e5",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/node-support.mjs:1-238; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/node-support.mjs:1-244; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-text-import-node": {
       "path": "../../packages/loginom-runtime/client/lib/text-import-node.mjs",
       "sha256": "0684886182be1f52c7b19053ba626fc52db59b359db09d11360470f4b981c8c6",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/text-import-node.mjs:1-897; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/text-import-node.mjs:1-897; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-text-import-procedure": {
       "path": "../../packages/loginom-runtime/client/lib/text-import-procedure.mjs",
       "sha256": "3d30e42b10e5bc233f1c9d60caead114e9d27f7ec82eadf65dc688edcae5f5a9",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/text-import-procedure.mjs:1-1049; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/text-import-procedure.mjs:1-1049; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-imports.text": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/imports.text.md",
       "sha256": "f4e03df2ae0e41218c8fc7a3bfb5d70ed06cfa1c9ee6f8c92903dcdb6ac84e0c",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/imports.text.md:1-81; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/imports.text.md:1-81; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-calculator-node": {
       "path": "../../packages/loginom-runtime/client/lib/calculator-node.mjs",
       "sha256": "595b02e0b7d7cc554faadea12b9930c72bee0ca54bf1fa9fb1bc93e3958d6d1b",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/calculator-node.mjs:1-534; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/calculator-node.mjs:1-534; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-calculator-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/calculator-parameters.mjs",
       "sha256": "0696f2f293b6ed75a7f465e483ec75f4ed86136f5cd9c8bf920957af991d74dd",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/calculator-parameters.mjs:1-132; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/calculator-parameters.mjs:1-132; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.calculator": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.calculator.md",
       "sha256": "b16b65c6789357a6eb22c473f9cc83cd2c6bec8f1d347f1eb5a75dddabe37255",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.calculator.md:1-70; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.calculator.md:1-70; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reform-node": {
       "path": "../../packages/loginom-runtime/client/lib/reform-node.mjs",
       "sha256": "19a07b46c58eb70c5dd3a5d55275738eabbffc9ea6d07a2537637aff1f02e326",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/reform-node.mjs:1-49; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/reform-node.mjs:1-49; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reform-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/reform-parameters.mjs",
       "sha256": "ec9006015d670d7d6dee07cba536fdfb531914c94ba9ed3311d99cf935c8d606",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/reform-parameters.mjs:1-73; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/reform-parameters.mjs:1-73; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.reform_columns": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.reform_columns.md",
       "sha256": "1eb2d0dcc9f33c0e9c494ca1b7f4a88079e6b4d0cbe9c8e402bc4c0e1e06d310",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.reform_columns.md:1-46; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.reform_columns.md:1-46; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-filter-node": {
       "path": "../../packages/loginom-runtime/client/lib/filter-node.mjs",
       "sha256": "37ae4247f735cdad169955449a40e59d732b88fadf58b633f5ffa076a35c5543",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/filter-node.mjs:1-145; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/filter-node.mjs:1-145; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-filter-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/filter-parameters.mjs",
       "sha256": "cb257f86a9b6fdabfbe28c8df646a3ea3d5df3eeff46651953b517c23f4c6565",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/filter-parameters.mjs:1-111; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/filter-parameters.mjs:1-111; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.filter_data": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.filter_data.md",
       "sha256": "e78990d0d02ab7207462ba5cbfa1449c57d7435c6e5837fe17d65ebdb86a1800",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.filter_data.md:1-68; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.filter_data.md:1-68; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-grouping-node": {
       "path": "../../packages/loginom-runtime/client/lib/grouping-node.mjs",
       "sha256": "6e48a35fb47f1a86cc5ca1c78bf3e967dbba19f65cad913a6c965d4196edda00",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/grouping-node.mjs:1-71; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/grouping-node.mjs:1-71; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-grouping-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/grouping-parameters.mjs",
       "sha256": "d7f82b1122b1bcdd737158bcae10a7b06b9779d709535ecdb5f3bcbfafaef383",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/grouping-parameters.mjs:1-70; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/grouping-parameters.mjs:1-70; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.group_data": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.group_data.md",
       "sha256": "a63ef2f9679d9565b64f0ba07867528b0720b160b76fcbb4d275df81ef4b5041",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.group_data.md:1-33; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.group_data.md:1-33; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-sorting-node": {
       "path": "../../packages/loginom-runtime/client/lib/sorting-node.mjs",
       "sha256": "cb655131bc1d977ee126f73acd7685b01000eefb46480fd0202a0ef1d0f144f2",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/sorting-node.mjs:1-40; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/sorting-node.mjs:1-40; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-sorting-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/sorting-parameters.mjs",
       "sha256": "77c4533b4551955257c89a725bd9640d5c3fa8adf1f1b683d36bc1e5091b7b0b",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/sorting-parameters.mjs:1-54; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/sorting-parameters.mjs:1-54; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.sorting": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.sorting.md",
       "sha256": "e2012334413160ea1cca0c311e98f3c41c15c144c3fddb110fc27e5dcb121770",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.sorting.md:1-42; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.sorting.md:1-42; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-join-node": {
       "path": "../../packages/loginom-runtime/client/lib/join-node.mjs",
       "sha256": "cd9c64728002162c75f51a91670534e943036ca286952d4f692071e48f02b7aa",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/join-node.mjs:1-65; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/join-node.mjs:1-65; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-join-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/join-parameters.mjs",
       "sha256": "fb67252369838bde2f204bdeed4cfc647e5a318cf60e97c0b7f706b35e503e42",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/join-parameters.mjs:1-48; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/join-parameters.mjs:1-48; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.join_data": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.join_data.md",
       "sha256": "0d893be3e753820986b6211164983233445a276a3e2a1c409cc81b7c8ef0f6ad",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.join_data.md:1-41; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.join_data.md:1-41; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-union-node": {
       "path": "../../packages/loginom-runtime/client/lib/union-node.mjs",
       "sha256": "8efb006865d6475a2ceb8a7d3e9eccda049929cace0d0a794a601f9e0b36fe71",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/union-node.mjs:1-34; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/union-node.mjs:1-34; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-union-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/union-parameters.mjs",
       "sha256": "8cb3b30feb658d39ac8ab3b18b79ef3860a3db966ebf3f74144d53e4d52f3b2f",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/union-parameters.mjs:1-79; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/union-parameters.mjs:1-79; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.union_data": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.union_data.md",
       "sha256": "7ffee56465ead2cd0948ed70b538a2602bf7654e3814661108cb232c02d6a936",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.union_data.md:1-27; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.union_data.md:1-27; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-replacement-node": {
       "path": "../../packages/loginom-runtime/client/lib/replacement-node.mjs",
       "sha256": "fd1562840ce3c6f888fe54671b01f0db3e7b17f5c16a34b65262c0ea53ab6076",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/replacement-node.mjs:1-31; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/replacement-node.mjs:1-31; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-replacement-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/replacement-parameters.mjs",
       "sha256": "7c9ff77a15c0ff7672ac6361ac211f0ccef08f5fc3079b60a6e6ac6f69bea319",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/replacement-parameters.mjs:1-124; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/replacement-parameters.mjs:1-124; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.replace_columns": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.replace_columns.md",
       "sha256": "22519ff9ca7975fbe81c6efbf077ef4fb83d28edade2283e43f703f014fa9fcb",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.replace_columns.md:1-58; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.replace_columns.md:1-58; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-duplicates-node": {
       "path": "../../packages/loginom-runtime/client/lib/duplicates-node.mjs",
       "sha256": "d6e6a37267de2ac56cb73290bf5eb3b5948b5b1f5fe28b73ca3857495b1d1256",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/duplicates-node.mjs:1-44; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/duplicates-node.mjs:1-44; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-duplicates-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/duplicates-parameters.mjs",
       "sha256": "b8f7b589dad969fff614920b0684cf7ea7ae862c24db82819e9402152da0702e",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/duplicates-parameters.mjs:1-30; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/duplicates-parameters.mjs:1-30; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-research.duplicates": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/research.duplicates.md",
       "sha256": "0c3c81d83948154bed74c3a3849686689207a3e3b93cd5aafa00ed58ba4c3496",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/research.duplicates.md:1-21; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/research.duplicates.md:1-21; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-date-time-node": {
       "path": "../../packages/loginom-runtime/client/lib/date-time-node.mjs",
       "sha256": "17fbdeb7ca6471559cfc762255effabe397dc36b8775066c281784b8d61449f1",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/date-time-node.mjs:1-38; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/date-time-node.mjs:1-38; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-date-time-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/date-time-parameters.mjs",
       "sha256": "f84914f9bf5ee716b7e2fa2b07f5b163bdab0ef2d58d43723368481ffbc7c24d",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/date-time-parameters.mjs:1-56; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/date-time-parameters.mjs:1-56; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.date_time": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.date_time.md",
       "sha256": "3ab1caed4628c8ceeb0ab787bdd1415461a6afd4e8d5b81b3a1c7fd3095d23c7",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.date_time.md:1-44; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.date_time.md:1-44; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-missing-values-node": {
       "path": "../../packages/loginom-runtime/client/lib/missing-values-node.mjs",
       "sha256": "69097e62b14bd8e800fa96ad2e7da0b730cf97f56a804a619694c266a85a689e",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/missing-values-node.mjs:1-22; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/missing-values-node.mjs:1-22; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-missing-values-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/missing-values-parameters.mjs",
       "sha256": "f61a5d10013c3ea790450b634d0c43eb0b81e5e5e1d79c88ff5cfae13695b066",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/missing-values-parameters.mjs:1-60; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/missing-values-parameters.mjs:1-60; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-preprocessing.data_recovery": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/preprocessing.data_recovery.md",
       "sha256": "0d3726d7d6c46780a52a3fa6bafed83b9c8fc8408dc452b1da562433c51ef607",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.data_recovery.md:1-56; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.data_recovery.md:1-56; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-collapse-node": {
       "path": "../../packages/loginom-runtime/client/lib/collapse-node.mjs",
       "sha256": "b5956275f5b878fe9ca7f3e4f727bd5ec2d42190a56846113cfe260ca41b5eb9",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/collapse-node.mjs:1-25; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/collapse-node.mjs:1-25; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-collapse-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/collapse-parameters.mjs",
       "sha256": "0d20be18e1bab02cee2de0a91ff55fff3a48976b55b334700abb495aa70ee000",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/collapse-parameters.mjs:1-32; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/collapse-parameters.mjs:1-32; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.collapse_columns": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.collapse_columns.md",
       "sha256": "8a98b0fe046d8a731df9f30bd02f01300525bba5b573db7ecc8729a307d75c41",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.collapse_columns.md:1-47; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.collapse_columns.md:1-47; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-text-export-node": {
       "path": "../../packages/loginom-runtime/client/lib/text-export-node.mjs",
       "sha256": "53a101f0758e7beee56de678363ec643ccd918db438a05ec25a37f335b62bccc",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/text-export-node.mjs:1-231; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/text-export-node.mjs:1-231; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-text-export-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/text-export-parameters.mjs",
       "sha256": "5048d0c86ef4592e9048ec865d491d019b7903b84c4f9f8a865b02f68f9fd25e",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/text-export-parameters.mjs:1-85; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/text-export-parameters.mjs:1-85; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-exports.text": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/exports.text.md",
       "sha256": "5fcb4cc5361ebd4c42a5829d5f3778ef0963b04e574f14db3a37e24b012dde54",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/exports.text.md:1-52; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/exports.text.md:1-52; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-assn-rules-node": {
       "path": "../../packages/loginom-runtime/client/lib/assn-rules-node.mjs",
       "sha256": "89a677e0d271f1c039c994da5c36b3d242d5f3b8eb3c51eb841f722f18a1a521",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/assn-rules-node.mjs:1-52; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/assn-rules-node.mjs:1-52; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-assn-rules-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/assn-rules-parameters.mjs",
       "sha256": "54282df7f8a5cabfed4eb56e2f1890d00ca83c413efea687246b984ba1e27da4",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/assn-rules-parameters.mjs:1-27; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/assn-rules-parameters.mjs:1-27; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-datamining.assn_rules": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/datamining.assn_rules.md",
       "sha256": "9fa8e735a8460d70c811c978754fdfdf3b686cfa8d336123b016c3acd4ec2452",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/datamining.assn_rules.md:1-54; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/datamining.assn_rules.md:1-54; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-clustering-node": {
       "path": "../../packages/loginom-runtime/client/lib/clustering-node.mjs",
       "sha256": "e484c726455d8ea819db2c382c465245299c163974bac497d325869c728d4aaf",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/clustering-node.mjs:1-48; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/clustering-node.mjs:1-48; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-clustering-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/clustering-parameters.mjs",
       "sha256": "1e8703c9706e5c52e7444dddec5759e28a53f845ee29844e29b7fa184f81a014",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/clustering-parameters.mjs:1-28; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/clustering-parameters.mjs:1-28; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-datamining.clustering": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/datamining.clustering.md",
       "sha256": "89438a21577ceb199ede724711fec79806fd1513070283e0e68df738fe868ca1",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/datamining.clustering.md:1-70; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/datamining.clustering.md:1-70; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-linregression-node": {
       "path": "../../packages/loginom-runtime/client/lib/linregression-node.mjs",
       "sha256": "0f7137e8700846419ccecfef9f7eb335ed479fdc7281b7fd5c55de4694bbac34",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/linregression-node.mjs:1-48; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/linregression-node.mjs:1-48; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-linregression-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/linregression-parameters.mjs",
       "sha256": "5581b33be4522871c4477ceec41ad15194bb20cb3d441a249ef13577f3eba310",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/linregression-parameters.mjs:1-53; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/linregression-parameters.mjs:1-53; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-datamining.lin_regression": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/datamining.lin_regression.md",
       "sha256": "13a1d780133b50f67be32a3b1a61c25b54ddcd6c55712c90eb0986fb57406ed2",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/datamining.lin_regression.md:1-45; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/datamining.lin_regression.md:1-45; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-log-regression-node": {
       "path": "../../packages/loginom-runtime/client/lib/log-regression-node.mjs",
       "sha256": "22b7db8661cef3182902c52caf70faac36e87903571cce7bcb979fe7dbac5520",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/log-regression-node.mjs:1-45; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/log-regression-node.mjs:1-45; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-log-regression-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/log-regression-parameters.mjs",
       "sha256": "90b00cf9e5a1bd1aa4636ec34fedd2613eb36cc73bc2101b63d26d1c027c6cca",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/log-regression-parameters.mjs:1-63; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/log-regression-parameters.mjs:1-63; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-datamining.log_regression": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/datamining.log_regression.md",
       "sha256": "4b21476248cc64a38abb28d1f88a3e07c7b4f2fe3498a005989b839463ae87a9",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/datamining.log_regression.md:1-81; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/datamining.log_regression.md:1-81; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-exports-excel-node": {
       "path": "../../packages/loginom-runtime/client/lib/exports-excel-node.mjs",
       "sha256": "fda7af980736f4a10bbc4640e0fa30cc94869eb172158ab4270a68eab0b3eb24",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/exports-excel-node.mjs:1-184; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/exports-excel-node.mjs:1-184; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-exports-excel-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/exports-excel-parameters.mjs",
       "sha256": "5cac9e14b6f408db0bda7d5bec4da8c851eb0bcbce1d94550e0576e28ad453c3",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/exports-excel-parameters.mjs:1-57; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/exports-excel-parameters.mjs:1-57; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-exports.excel": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/exports.excel.md",
       "sha256": "1e025d058e8b2a74962f7e96566103ecb42028d9f4711565d1a2ebb18a1f8431",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/exports.excel.md:1-37; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/exports.excel.md:1-37; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-lgd-export-node": {
       "path": "../../packages/loginom-runtime/client/lib/lgd-export-node.mjs",
       "sha256": "525149a77cce364b983fd0aefa10cd2a9a3400d23c3e1cf1635b3617d67d1a53",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/lgd-export-node.mjs:1-170; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/lgd-export-node.mjs:1-170; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-lgd-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/lgd-parameters.mjs",
       "sha256": "6ff381b355f9d833d177f09476e15af98e2ed739950ea453a948c0205aec50ef",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/lgd-parameters.mjs:1-59; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/lgd-parameters.mjs:1-59; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-exports.lgd": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/exports.lgd.md",
       "sha256": "4de138fb9b978864399cc2d88c731f8dcb89a9a5d86b8be709e7a40a884eb6eb",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/exports.lgd.md:1-50; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/exports.lgd.md:1-50; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-imports-excel-node": {
       "path": "../../packages/loginom-runtime/client/lib/imports-excel-node.mjs",
       "sha256": "fa32180ce16ce7537b0b7145ac25a921be48eac2dd6dcc32cda2c9fdcc600d8c",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/imports-excel-node.mjs:1-245; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/imports-excel-node.mjs:1-245; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-imports-excel-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/imports-excel-parameters.mjs",
       "sha256": "46ab3c75970884c243aab6edcd5281c800336fe499ce3b686bd6d80ebbd037b1",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/imports-excel-parameters.mjs:1-110; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/imports-excel-parameters.mjs:1-110; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-imports.excel": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/imports.excel.md",
       "sha256": "f5c7f2ad7dc1993d155a2fff1addf0745b082aeeed7132c2f2ec1698f100ca68",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/imports.excel.md:1-73; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/imports.excel.md:1-73; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-lgd-import-node": {
       "path": "../../packages/loginom-runtime/client/lib/lgd-import-node.mjs",
       "sha256": "d53582d4412fd7037d763947c220d4a55ecbbb304c8cf1c4dc116ad96f4136ab",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/lgd-import-node.mjs:1-92; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/lgd-import-node.mjs:1-92; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-imports.lgd": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/imports.lgd.md",
       "sha256": "4de6e5a815acfea55a81a003c89c4f87decd36d6bf169de530a7587cd8baaedf",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/imports.lgd.md:1-41; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/imports.lgd.md:1-41; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-rest-request-node": {
       "path": "../../packages/loginom-runtime/client/lib/rest-request-node.mjs",
       "sha256": "9625439f7a3a4388ffcdb1c7843f18845f576708bcae4987ac4d3de43d94c28e",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/rest-request-node.mjs:1-289; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/rest-request-node.mjs:1-289; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-rest-request-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/rest-request-parameters.mjs",
       "sha256": "dee19babcb27b068d1a2e5e9b6b3ab76783c1539e8e4a6cdc845987e8ac5c49b",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/rest-request-parameters.mjs:1-88; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/rest-request-parameters.mjs:1-88; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-integration.rest_request": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/integration.rest_request.md",
       "sha256": "da15167763c8b3afbf99978de7ab6dcbca9e474764363b0dc2f6a7963982833b",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/integration.rest_request.md:1-80; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/integration.rest_request.md:1-80; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-binning-node": {
       "path": "../../packages/loginom-runtime/client/lib/binning-node.mjs",
       "sha256": "d850740d588e0c09cfafb461ced4b5fcb4ee13d6c3723a8b85263d4e48c9c591",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/binning-node.mjs:1-53; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/binning-node.mjs:1-53; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-binning-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/binning-parameters.mjs",
       "sha256": "11a0aa568dcd0f6ff85870e3601cc9a2f1a95344e367044dc27a3549d6b6ffa8",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/binning-parameters.mjs:1-52; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/binning-parameters.mjs:1-52; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-preprocessing.binning": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/preprocessing.binning.md",
       "sha256": "241c77f5b0b9a320f7948c2242d6c9486685961091acbc60211e671047ccfe46",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.binning.md:1-50; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.binning.md:1-50; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-coarse-classes-node": {
       "path": "../../packages/loginom-runtime/client/lib/coarse-classes-node.mjs",
       "sha256": "f69c3b00487bc132cc40896328269cffc4544ecf7777ac4652d94821e321f990",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/coarse-classes-node.mjs:1-46; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/coarse-classes-node.mjs:1-46; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-coarse-classes-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/coarse-classes-parameters.mjs",
       "sha256": "106af14f91498369eda926cc2437651a1026ea2538143784cb690c65647302b7",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/coarse-classes-parameters.mjs:1-37; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/coarse-classes-parameters.mjs:1-37; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-preprocessing.coarse_classes": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/preprocessing.coarse_classes.md",
       "sha256": "fdd1cf8cb6375307bf820879f8748a440aac0d09cdc1336e223ee16bfb9b7475",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.coarse_classes.md:1-57; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.coarse_classes.md:1-57; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-data-partition-node": {
       "path": "../../packages/loginom-runtime/client/lib/data-partition-node.mjs",
       "sha256": "4db3faab7eb2fea7d787e04b3c7c4daa20183b29cd56e4b30e456505424427df",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/data-partition-node.mjs:1-4; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/data-partition-node.mjs:1-4; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-data-partition-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/data-partition-parameters.mjs",
       "sha256": "f019375cd80b910870f6b4b53fd174adbbd51157903208b4f079f4e83f53e951",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/data-partition-parameters.mjs:1-6; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/data-partition-parameters.mjs:1-6; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-preprocessing.data_partition": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/preprocessing.data_partition.md",
       "sha256": "7c84542a1d7fda8d220e80ed08d93a00322d6d9f79c80873199d17d38da3ea09",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.data_partition.md:1-23; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.data_partition.md:1-23; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-elim-outlier-node": {
       "path": "../../packages/loginom-runtime/client/lib/elim-outlier-node.mjs",
       "sha256": "7f6ec1ee2b25e98b1c5ecc090665f3816237ffa16250e587d2095960f91cc254",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/elim-outlier-node.mjs:1-32; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/elim-outlier-node.mjs:1-32; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-elim-outlier-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/elim-outlier-parameters.mjs",
       "sha256": "f34c70f6dfcfe305130d262ecc320a3fef03384f8f3bd4f3f86c621d15d5a07a",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/elim-outlier-parameters.mjs:1-43; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/elim-outlier-parameters.mjs:1-43; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-preprocessing.elim_outlier": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/preprocessing.elim_outlier.md",
       "sha256": "bf8396fc932c17fd3795374f7b344abee837fb9bae5072d9904696d28d2e6b1a",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.elim_outlier.md:1-44; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.elim_outlier.md:1-44; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-sampling-node": {
       "path": "../../packages/loginom-runtime/client/lib/sampling-node.mjs",
       "sha256": "765eeca99efd991163499b2038d0657cead6e9c794daa7c58545e516a7b0b964",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/sampling-node.mjs:1-34; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/sampling-node.mjs:1-34; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-sampling-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/sampling-parameters.mjs",
       "sha256": "a2dd6306593f06f974aa63d09eb915e645f22c57c082909ef622f0c61696d54b",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/sampling-parameters.mjs:1-37; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/sampling-parameters.mjs:1-37; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-preprocessing.sampling": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/preprocessing.sampling.md",
       "sha256": "60d7de60dc3020502292539370297bea871bbb6e486773caee0b811de844231f",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.sampling.md:1-23; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.sampling.md:1-23; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-smoothing-node": {
       "path": "../../packages/loginom-runtime/client/lib/smoothing-node.mjs",
       "sha256": "129b392f9a628a7c01f2d0c85f70fb72463ed8ada9525dd89ca0e5c9e4622c44",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/smoothing-node.mjs:1-30; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/smoothing-node.mjs:1-30; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-smoothing-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/smoothing-parameters.mjs",
       "sha256": "4d4da88697ba2287d18728fefc1016d901d44b904f299baa9552b0ec80f05b2e",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/smoothing-parameters.mjs:1-37; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/smoothing-parameters.mjs:1-37; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-preprocessing.smoothing": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/preprocessing.smoothing.md",
       "sha256": "7523fd983ddecfcac26046549da07cd33a9a0bfc0a6aec137531c94013af9f69",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.smoothing.md:1-53; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/preprocessing.smoothing.md:1-53; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-javascript-code-node": {
       "path": "../../packages/loginom-runtime/client/lib/javascript-code-node.mjs",
       "sha256": "15fc898ca06094e5e9b66b3bf6d2a6a8e6072d59ce6894082ed2ec26a55c18fe",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/javascript-code-node.mjs:1-565; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/javascript-code-node.mjs:1-565; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-javascript-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/javascript-parameters.mjs",
       "sha256": "1f87e95ee81480e8b33990ae257a05b432f931a48a9f7b66201416d36d8a41fe",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/javascript-parameters.mjs:1-69; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/javascript-parameters.mjs:1-69; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-programming.javascript": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/programming.javascript.md",
       "sha256": "0cc69e8bd58ecff4c6f9d2299c9fc94487c5f790b90965dc1d8afc739e2f63a6",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/programming.javascript.md:1-84; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/programming.javascript.md:1-84; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-auto-correlation-node": {
       "path": "../../packages/loginom-runtime/client/lib/auto-correlation-node.mjs",
       "sha256": "91ad7ecc74c026166321e5416469d4f9419ed5aadb015189096044dff478a4fb",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/auto-correlation-node.mjs:1-23; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/auto-correlation-node.mjs:1-23; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-auto-correlation-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/auto-correlation-parameters.mjs",
       "sha256": "1560f9353000907ad7a0be595c5e95acfb01e85878a5bfaa15bb441594674bdd",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/auto-correlation-parameters.mjs:1-20; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/auto-correlation-parameters.mjs:1-20; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-research.auto_correlation": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/research.auto_correlation.md",
       "sha256": "11880af5a090a37d3220d28acf22960ff2475b898b176ce3c3f09f82d503736b",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/research.auto_correlation.md:1-38; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/research.auto_correlation.md:1-38; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-corr-analysis-node": {
       "path": "../../packages/loginom-runtime/client/lib/corr-analysis-node.mjs",
       "sha256": "161c09a6f92f8ab956bcbb0f33d881f2364561d0ea0ed03c3d228ad619215b88",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/corr-analysis-node.mjs:1-20; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/corr-analysis-node.mjs:1-20; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-corr-analysis-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/corr-analysis-parameters.mjs",
       "sha256": "c2d9147ade8f3cc15672e1c31ea8d457af14cea89106978b7eae0a082029fde5",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/corr-analysis-parameters.mjs:1-20; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/corr-analysis-parameters.mjs:1-20; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-research.corr_analysis": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/research.corr_analysis.md",
       "sha256": "4b8ddd81abab253b25cd9fc184f43d0a72d5be84ff377051ea7f960b7da4a47c",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/research.corr_analysis.md:1-63; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/research.corr_analysis.md:1-63; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-factor-analysis-node": {
       "path": "../../packages/loginom-runtime/client/lib/factor-analysis-node.mjs",
       "sha256": "922cff745d81109b70fdf30a45417a86360209988db8f082816d239762d6575c",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/factor-analysis-node.mjs:1-47; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/factor-analysis-node.mjs:1-47; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-factor-analysis-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/factor-analysis-parameters.mjs",
       "sha256": "6e6019508c6de67c374e8c87bb146ec2c9c1c5ae7b7bd00928b60be8f8cb5dd9",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/factor-analysis-parameters.mjs:1-29; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/factor-analysis-parameters.mjs:1-29; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-research.factor_analysis": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/research.factor_analysis.md",
       "sha256": "f257e5769a3afec3472fa6589e1afe5bf0bf0fb041198371d3a45c4bc10d52b0",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/research.factor_analysis.md:1-48; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/research.factor_analysis.md:1-48; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-quality-node": {
       "path": "../../packages/loginom-runtime/client/lib/quality-node.mjs",
       "sha256": "ad327cc4e27193811c2e7677b592e542ea4c553315a03545c4519a511a06119a",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/quality-node.mjs:1-25; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/quality-node.mjs:1-25; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-quality-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/quality-parameters.mjs",
       "sha256": "a27374b6317300eaeb5947b13ce08f021918c7d09382ff0ea26947245966127b",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/quality-parameters.mjs:1-26; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/quality-parameters.mjs:1-26; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-research.quality": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/research.quality.md",
       "sha256": "13adb6b1cf1eaaaffeae457236d19877929fc1aa9b1fab3e9e13d9defe789717",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/research.quality.md:1-67; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/research.quality.md:1-67; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-col-union-node": {
       "path": "../../packages/loginom-runtime/client/lib/col-union-node.mjs",
       "sha256": "65872a1467d1093d92ac75176d7b37c78bcf13db3dc7693c0270447f642908cd",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/col-union-node.mjs:1-25; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/col-union-node.mjs:1-25; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-col-union-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/col-union-parameters.mjs",
       "sha256": "e034f20d37a816ae8fea96b997af81c6a13114f9dcc420a767904b61af196e7d",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/col-union-parameters.mjs:1-49; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/col-union-parameters.mjs:1-49; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.col_union_data": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.col_union_data.md",
       "sha256": "1b205c3338cd3f7b61f0b6dbafbe2ac3cd0d98e4a8963974e34402e37e2fef94",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.col_union_data.md:1-32; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.col_union_data.md:1-32; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-crosstable-node": {
       "path": "../../packages/loginom-runtime/client/lib/crosstable-node.mjs",
       "sha256": "7e72da63b1f7677391a83bbaad5da81286246ebc8adf740907104f90f2ed9def",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/crosstable-node.mjs:1-86; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/crosstable-node.mjs:1-86; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-crosstable-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/crosstable-parameters.mjs",
       "sha256": "b2caa60c4f18007d507c7ab66f47f71ce3c6b84cb0ea24a819f393c2a0c13ea7",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/crosstable-parameters.mjs:1-61; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/crosstable-parameters.mjs:1-61; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.cross_table": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.cross_table.md",
       "sha256": "935f037feb0e4c3ab5ce072db565a5ea52dfa08406012bc7f5c246d532bfeb1a",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.cross_table.md:1-42; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.cross_table.md:1-42; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-enrich-node": {
       "path": "../../packages/loginom-runtime/client/lib/enrich-node.mjs",
       "sha256": "90854bfe97b7b78c0ce2f3915fd8aebe514c5ddfb1f20e261669e2b150747d1d",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/enrich-node.mjs:1-39; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/enrich-node.mjs:1-39; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-enrich-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/enrich-parameters.mjs",
       "sha256": "dc76a8429da7cece5ee17bf2c16f09c55a2a79d766f3170cf2b8dfa3f8a13ede",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/enrich-parameters.mjs:1-90; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/enrich-parameters.mjs:1-90; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.enrich_data": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.enrich_data.md",
       "sha256": "017d78f8830fc23914f5c800f2c1903950abc5ca9aaa7305359fd3e9f1078431",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.enrich_data.md:1-52; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.enrich_data.md:1-52; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-sliding-window-node": {
       "path": "../../packages/loginom-runtime/client/lib/sliding-window-node.mjs",
       "sha256": "5c75ee07b16ae3e14b22e87eb94c4392c8e613be0d619f9b33b31cb3f247d541",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/sliding-window-node.mjs:1-30; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/sliding-window-node.mjs:1-30; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-sliding-window-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/sliding-window-parameters.mjs",
       "sha256": "ae0c2cee84105396e8b7d8e24742fc8d52b16fa0eb19f0f494094389cbbb5152",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/sliding-window-parameters.mjs:1-35; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/sliding-window-parameters.mjs:1-35; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.sliding_window": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.sliding_window.md",
       "sha256": "42b2f4c78fe86c6c3ae8d8ac1ceb23d176024780a9f1cb080de5fa415c3db6c4",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.sliding_window.md:1-18; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.sliding_window.md:1-18; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-ungroup-node": {
       "path": "../../packages/loginom-runtime/client/lib/ungroup-node.mjs",
       "sha256": "402abd7c4dc2659b2779ee6ace4e74f7d6a4b8cf556bbaba2d7b2243dd75ea70",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/ungroup-node.mjs:1-69; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/ungroup-node.mjs:1-69; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-ungroup-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/ungroup-parameters.mjs",
       "sha256": "83844286413adafc1014b27a08abe965a2b060f0002184949f76dfea7bfbf7fe",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/ungroup-parameters.mjs:1-73; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/ungroup-parameters.mjs:1-73; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-transform.ungroup_data": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/transform.ungroup_data.md",
       "sha256": "51306e6585bd931be68907c7f8eb3091fca1110742c3dacca235c0a30450f065",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.ungroup_data.md:1-24; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/transform.ungroup_data.md:1-24; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-tree-conversion-node": {
       "path": "../../packages/loginom-runtime/client/lib/tree-conversion-node.mjs",
       "sha256": "3c81c896223ba4390f9e04b8a87eaa2483a5ed12b1817bf8509ae9938b953b2c",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/tree-conversion-node.mjs:1-137; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/tree-conversion-node.mjs:1-137; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-tree-conversion-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/tree-conversion-parameters.mjs",
       "sha256": "6415324290f63327302c253d3108c665575cd5539164c48d83a0533ce355ae9a",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/tree-conversion-parameters.mjs:1-53; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/tree-conversion-parameters.mjs:1-53; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-trees.from_table": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/trees.from_table.md",
       "sha256": "5d2b111594f2eb8468e7769330055f6e3c9e85d132fa29bb36b1201818560b40",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/trees.from_table.md:1-27; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/trees.from_table.md:1-27; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-tree-node": {
       "path": "../../packages/loginom-runtime/client/lib/tree-node.mjs",
       "sha256": "2dabe7198e87c4a857a10beae40d412820761ca922bb1a04608c19fd9bf7acf0",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/tree-node.mjs:1-251; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/tree-node.mjs:1-251; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-tree-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/tree-parameters.mjs",
       "sha256": "3c1217ea09bccc7983f6710928cefc9d8a7e8ba13b861d837873edc540c3c359",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/tree-parameters.mjs:1-131; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/tree-parameters.mjs:1-131; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-trees.from_json": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/trees.from_json.md",
       "sha256": "bfef24f32032b169e8a304f2b5b2fdf07171acde79ca76f3b5ad80702c71dd17",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/trees.from_json.md:1-55; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/trees.from_json.md:1-55; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-trees.to_table": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/trees.to_table.md",
       "sha256": "d50fc4a946a45d6e888e800467ca1d29c7fa1fbc850bf1521eb7927654899b44",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/trees.to_table.md:1-51; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/trees.to_table.md:1-51; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-trees.to_json": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/trees.to_json.md",
       "sha256": "483ab02928e26c3b8176e375b5e0b378e5d4ae67f944be6c4969dbdcebfc667b",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/trees.to_json.md:1-27; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/trees.to_json.md:1-27; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-calculator-node": {
       "path": "../../packages/loginom-runtime/client/lib/variables-calculator-node.mjs",
       "sha256": "31466fcbb9dbfbf382e67de032e6256bd4f9a9ea6533e3e3eade1c8b025f8f0c",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-calculator-node.mjs:1-25; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-calculator-node.mjs:1-25; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-calculator-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/variables-calculator-parameters.mjs",
       "sha256": "212dbfd98d7914def12f1c43418a1dab8a982f7236fb8337a242b2a3c82a848d",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-calculator-parameters.mjs:1-69; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-calculator-parameters.mjs:1-69; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-variables.calculator": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/variables.calculator.md",
       "sha256": "91c71ee7333633dd86883bc36556951fb9b8af9253ecd09e7ac03bf1e22742d3",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.calculator.md:1-43; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.calculator.md:1-43; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-coluniondatavar-node": {
       "path": "../../packages/loginom-runtime/client/lib/variables-coluniondatavar-node.mjs",
       "sha256": "a007f53773e3ee9ba1b62649422954fb495c6875e4a4f86b2007f550ea3c981e",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-coluniondatavar-node.mjs:1-96; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-coluniondatavar-node.mjs:1-96; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-coluniondatavar-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/variables-coluniondatavar-parameters.mjs",
       "sha256": "725b25d537181ce1a4cdf3a6a916b4d0a7cf44cf845d10262120136af74c60a1",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-coluniondatavar-parameters.mjs:1-78; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-coluniondatavar-parameters.mjs:1-78; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-variables.column_union": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/variables.column_union.md",
       "sha256": "7e492bca6d768a1b9deeebda0b54a98163f59c93eee5db6fed7b846536d09eb8",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.column_union.md:1-61; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.column_union.md:1-61; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-datatovar-node": {
       "path": "../../packages/loginom-runtime/client/lib/variables-datatovar-node.mjs",
       "sha256": "3e75ceb9b0cec2fe3c7176cf6a01a3ea2bae369a5791b642a795cf5faf0cc8f9",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-datatovar-node.mjs:1-28; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-datatovar-node.mjs:1-28; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-datatovar-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/variables-datatovar-parameters.mjs",
       "sha256": "649970df8ff2a4c5dc76b15512069d57f04a280f19990d87e28312436ac2ecba",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-datatovar-parameters.mjs:1-73; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-datatovar-parameters.mjs:1-73; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-variables.from_table": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/variables.from_table.md",
       "sha256": "d7c1554d7e7585e97741de8cff6ef2daae6d38e77e7bc8afd89301917476365e",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.from_table.md:1-62; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.from_table.md:1-62; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-replace-node": {
       "path": "../../packages/loginom-runtime/client/lib/variables-replace-node.mjs",
       "sha256": "e00c30a5c29a9ce35d2a9214eafab07eab19fab86c0c4a7b40d56ac8288d655e",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-replace-node.mjs:1-17; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-replace-node.mjs:1-17; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-replace-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/variables-replace-parameters.mjs",
       "sha256": "a47b6877229a6c5f08babcff3cefea7a61b44f30c2bfad08cab27f893145a668",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-replace-parameters.mjs:1-46; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-replace-parameters.mjs:1-46; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-variables.replace": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/variables.replace.md",
       "sha256": "cbeaa2b8c1686cdbdffbc79a6e4e842f7b17403c5ba6989be267d386547587bb",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.replace.md:1-63; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.replace.md:1-63; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-vartodata-node": {
       "path": "../../packages/loginom-runtime/client/lib/variables-vartodata-node.mjs",
       "sha256": "331f02216d753b6305f7ac7df9cf8cd92ed38dca80ca2d89cf3273c955504ba7",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-vartodata-node.mjs:1-19; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-vartodata-node.mjs:1-19; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-variables-vartodata-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/variables-vartodata-parameters.mjs",
       "sha256": "29fc7c7f885856145d0e106cb7a07c2a65894f7b4dfafe57f20c43478c3595ac",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/variables-vartodata-parameters.mjs:1-28; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/variables-vartodata-parameters.mjs:1-28; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-variables.to_table": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/variables.to_table.md",
       "sha256": "77bb91aae7202d2fea646f9cfb6d8f0f4b247036c05e4dd02bc04e4b0ce02674",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.to_table.md:1-60; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.to_table.md:1-60; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-crosstable-variables": {
       "path": "../../packages/loginom-runtime/client/lib/crosstable-variables.mjs",
       "sha256": "585de4a91665da0cfb6c40e3fc4c4f7ed72b839c931fdae5687b9e95150c5641",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/crosstable-variables.mjs:1-569; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/crosstable-variables.mjs:1-569; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-variables.user": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/variables.user.md",
       "sha256": "70dd4e2cbc774122388edc844e6c89bdca587c0a227c8a65b545d5e8a2798a61",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.user.md:1-29; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/variables.user.md:1-29; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-control-condition-node": {
       "path": "../../packages/loginom-runtime/client/lib/control-condition-node.mjs",
       "sha256": "28d4bb506a49238ee908f842232350c9a57915e3dbdc2cdfbf81d2e7bff0789f",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/control-condition-node.mjs:1-35; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/control-condition-node.mjs:1-35; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-control-condition-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/control-condition-parameters.mjs",
       "sha256": "271e71e3adb3c6318e808f6af5aaf70ca043b723ef0057cea9cb227e3281f2e6",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/control-condition-parameters.mjs:1-36; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/control-condition-parameters.mjs:1-36; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-control.condition": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/control.condition.md",
       "sha256": "81e122de104a63002dfb1503ee35d5e27aa3ec2bf89eaefda3724c7820f0a858",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/control.condition.md:1-53; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/control.condition.md:1-53; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-loop-node": {
       "path": "../../packages/loginom-runtime/client/lib/loop-node.mjs",
       "sha256": "e81e676d8d5d980c3999d2d255d8f653afc3a53e5f7d6db9c54a9c2e2b30e925",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/loop-node.mjs:1-58; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/loop-node.mjs:1-58; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-loop-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/loop-parameters.mjs",
       "sha256": "81eb23cff3cd69a0137eace20debaa0b8c15371c975e44881c2d1c505e6b379b",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/loop-parameters.mjs:1-20; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/loop-parameters.mjs:1-20; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-control.loop": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/control.loop.md",
       "sha256": "43ee999a6069fbd2d1c9db02f9ad474b2b105b38d80522ecbfbab3137d3a6125",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/control.loop.md:1-67; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/control.loop.md:1-67; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-supernode-node": {
       "path": "../../packages/loginom-runtime/client/lib/supernode-node.mjs",
       "sha256": "e1b000eadf0dbe289c37fe7c2e7b2075324cef64f747a544a656691cfe0d4413",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/supernode-node.mjs:1-65; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/supernode-node.mjs:1-65; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-supernode-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/supernode-parameters.mjs",
       "sha256": "40035d4c91144bde69a811898d637cc9ff6e13c5222c20c4d65188db56c515ab",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/supernode-parameters.mjs:1-24; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/supernode-parameters.mjs:1-24; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-control.supernode": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/control.supernode.md",
       "sha256": "4bcc08828072415da997a6ba26b32871c4ace833dd160a31c29e5c361484c4d1",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/control.supernode.md:1-62; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/control.supernode.md:1-62; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-imports-database-node": {
       "path": "../../packages/loginom-runtime/client/lib/imports-database-node.mjs",
       "sha256": "29bcb2aa258a6bb3cd73fb3f13724d393cdbc39a4ed78d00addf8b708f5caeb9",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/imports-database-node.mjs:1-192; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/imports-database-node.mjs:1-192; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-imports-database-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/imports-database-parameters.mjs",
       "sha256": "f1bd280bdaeeb3318e494ddf38ab8e18ac3fd15cd26e54a7f0e04f8b4916367a",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/imports-database-parameters.mjs:1-85; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/imports-database-parameters.mjs:1-85; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-imports.database": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/imports.database.md",
       "sha256": "689a984129e95bbd8ddf7bda8a858536caf563f9c180372f34b7654b593c7081",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/imports.database.md:1-46; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/imports.database.md:1-46; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-python-node": {
       "path": "../../packages/loginom-runtime/client/lib/python-node.mjs",
       "sha256": "0cc316488c6f2502338a97418fafd544ce0f870cc5d12ab338ea12c731152377",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/python-node.mjs:1-28; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/python-node.mjs:1-28; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-python-parameters": {
       "path": "../../packages/loginom-runtime/client/lib/python-parameters.mjs",
       "sha256": "4d33f41cd430dcb267c07c022fd8e86f40bd4ca6db9e00c40bbbfc055b28d3f6",
       "kind": "source",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/loginom-runtime/client/lib/python-parameters.mjs:1-54; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/loginom-runtime/client/lib/python-parameters.mjs:1-54; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-programming.python": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/programming.python.md",
       "sha256": "d2f97c5e884e16566f74117b7c978bb719a6546a8e66fa46518a2047d2d66aad",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/programming.python.md:1-63; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/programming.python.md:1-63; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
     },
     "v040-reference-control.supernode_output": {
       "path": "../../packages/product/skills/loginom-automation/references/nodes/control.supernode_output.md",
       "sha256": "cb03df91aa925709d2824b80acfe141a7315a2c3ebe9512fd9a375e01b7d6255",
       "kind": "model_reference",
       "availability": "retained_document",
-      "source_commit": "d2532ddeb90f572313f3420f17b37fa3ed2b9be5",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
       "platform": null,
-      "scope": "packages/product/skills/loginom-automation/references/nodes/control.supernode_output.md:1-4; статический срез d2532ddeb90f572313f3420f17b37fa3ed2b9be5, не живая приёмка."
+      "scope": "packages/product/skills/loginom-automation/references/nodes/control.supernode_output.md:1-4; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
+    },
+    "v040-imports-warehouse-node": {
+      "path": "../../packages/loginom-runtime/client/lib/imports-warehouse-node.mjs",
+      "sha256": "69294e871e10182e7cc7e23287dc07d877bfb9ad3946dd2063032242965e9f0b",
+      "kind": "source",
+      "availability": "retained_document",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
+      "platform": null,
+      "scope": "packages/loginom-runtime/client/lib/imports-warehouse-node.mjs:1-88; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
+    },
+    "v040-imports-warehouse-parameters": {
+      "path": "../../packages/loginom-runtime/client/lib/imports-warehouse-parameters.mjs",
+      "sha256": "02ba3a9791a7527b09c73e864ff91914e7f958a9dda617672f4be6f336eb88ac",
+      "kind": "source",
+      "availability": "retained_document",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
+      "platform": null,
+      "scope": "packages/loginom-runtime/client/lib/imports-warehouse-parameters.mjs:1-81; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
+    },
+    "v040-reference-imports.warehouse": {
+      "path": "../../packages/product/skills/loginom-automation/references/nodes/imports.warehouse.md",
+      "sha256": "668f16abc1c5b77f7987f9e13683f4d31f4bb64aa6f1d73279951b2c3b2651ed",
+      "kind": "model_reference",
+      "availability": "retained_document",
+      "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
+      "platform": null,
+      "scope": "packages/product/skills/loginom-automation/references/nodes/imports.warehouse.md:1-44; статический срез db0556f27ca330238b9f7a0cfe3909b13147a047, не живая приёмка."
+    },
+    "lab-8170-independent-acceptance": {
+      "path": null,
+      "sha256": null,
+      "kind": "candidate_acceptance",
+      "availability": "external_report",
+      "source_commit": "9827a628edc40af8191ea192638aa2a1ae165ab7",
+      "runtime": "loginom-7.4.2-linux-chromium-ru",
+      "platform": "linux-x64",
+      "issue_key": "LAB-8170",
+      "scope": "PR #2208 (HEAD 9827a628edc40af8191ea192638aa2a1ae165ab7, MERGE_SHA db0556f27ca330238b9f7a0cfe3909b13147a047): двойная живая приёмка 60/60 PASS (worker 30/30 + reviewer 30/30 по 10 explicit_cases, включая imports-warehouse 6/6 PASS с cold, openai/gpt-6.1-terra/high) и Studio QA Контуры A/B + LGP_UNCHANGED PASS (LAB-8516)."
     }
   },
   "nodes": [
@@ -5878,7 +5919,10 @@
       "queue_class": "implemented",
       "handler": {
         "type": "control.loop",
-        "modes": ["group_rows", "for"],
+        "modes": [
+          "group_rows",
+          "for"
+        ],
         "source": "../../packages/loginom-runtime/client/lib/loop-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/loop-parameters.mjs",
         "source_evidence": [
@@ -7780,13 +7824,35 @@
       "name": "Импорт — Deductor Warehouse",
       "slug": "imports-warehouse",
       "legacy_subplan": null,
-      "queue_class": "backlog",
-      "handler": null,
+      "queue_class": "implemented",
+      "handler": {
+        "type": "imports.warehouse",
+        "modes": [
+          "process",
+          "dimension"
+        ],
+        "source": "../../packages/loginom-runtime/client/lib/imports-warehouse-node.mjs",
+        "parameters_source": "../../packages/loginom-runtime/client/lib/imports-warehouse-parameters.mjs",
+        "capabilities": [
+          "Чтение одного процесса (mode=process) или измерения (mode=dimension) Deductor Warehouse на Firebird 2.5.9 через карточку подключения Firebird DW (W1 DW-CONNECTION, Output_Connection-0 -> Input_Connection-0); выбор листьев/атрибутов, пять агрегаций фактов (sum, min, max, avg, count), явный порядок/имена/метки выходных колонок, readback через dock_node_read и повторный запуск."
+        ],
+        "source_evidence": [
+          "v040-imports-warehouse-node",
+          "v040-imports-warehouse-parameters",
+          "v040-reference-imports.warehouse"
+        ],
+        "source_locations": [
+          "db0556f27ca330238b9f7a0cfe3909b13147a047:packages/loginom-runtime/client/lib/imports-warehouse-node.mjs:1-88",
+          "db0556f27ca330238b9f7a0cfe3909b13147a047:packages/loginom-runtime/client/lib/imports-warehouse-parameters.mjs:1-81",
+          "db0556f27ca330238b9f7a0cfe3909b13147a047:packages/product/skills/loginom-automation/references/nodes/imports.warehouse.md:1-44"
+        ]
+      },
       "card": "nodes/imports-warehouse/README.md",
-      "initial_scope": "Одна доступная схема Deductor Warehouse: чтение выбранных измерений/фактов из выделенного источника.",
-      "scope_basis": "engineering_proposal_requires_live_confirmation",
+      "initial_scope": "Этап 1 (Firebird 2.5.9): чтение одного процесса (mode=process) или измерения (mode=dimension) с выбранными полями, пятью агрегациями фактов и явными выходными колонками через существующую карточку Firebird DW (W1 DW-CONNECTION).",
+      "scope_basis": "live_discovery_and_stage1_contract",
       "limitations": [
-        "Полного зарегистрированного обработчика нет; присутствие в Help/палитре не означает поддержку."
+        "Этап 1 охватывает только Deductor Warehouse на Firebird 2.5.9 с существующей карточкой подключения Firebird DW (создание/изменение карточки — через dock_connection_warehouse).",
+        "Фильтры, фильтрация без вывода поля, привязка входных переменных, учётные данные в параметрах узла и провайдеры MS SQL / Oracle относятся ко 2-му этапу и отклоняются обработчиком."
       ],
       "prerequisites": [
         "accepted_base",
@@ -7802,10 +7868,13 @@
       },
       "readiness": {
         "implementation": {
-          "status": "not_implemented",
+          "status": "implemented",
           "evidence": [
-            "runtime-registry",
-            "historical-roadmap"
+            "v040-node-contracts",
+            "v040-node-support",
+            "v040-imports-warehouse-node",
+            "v040-imports-warehouse-parameters",
+            "v040-reference-imports.warehouse"
           ]
         },
         "historical_acceptance": {
@@ -7813,27 +7882,56 @@
           "evidence": []
         },
         "client_technical_validation": {
-          "status": "not_validated",
-          "evidence": [],
-          "standalone_status": "not_revalidated"
+          "status": "standalone_cli_accepted",
+          "evidence": [
+            "lab-8170-independent-acceptance"
+          ],
+          "standalone_status": "independently_accepted_scoped",
+          "note": "PR #2208 (HEAD 9827a628edc40af8191ea192638aa2a1ae165ab7, MERGE_SHA db0556f27ca330238b9f7a0cfe3909b13147a047): двойная живая приёмка worker 30/30 + reviewer 30/30 (включая imports-warehouse 6/6 PASS с cold) и Studio QA Контуры A+B+LGP_UNCHANGED PASS на чистой Linux CLI сборке."
         },
         "analytical_validation": {
-          "status": "not_revalidated_standalone",
-          "evidence": [],
-          "historical_scope_preserved": false
+          "status": "independent_oracle_pass",
+          "evidence": [
+            "lab-8170-independent-acceptance"
+          ],
+          "historical_scope_preserved": false,
+          "note": "Подтверждено замороженным oracle.py (PR #2206) для этапа 1 (Firebird Sales process + Product dimension); этап 2 (фильтры, переменные, MS SQL/Oracle) не заявлен."
         },
         "integration": {
-          "status": "not_integrated",
-          "evidence": []
+          "status": "present_in_source",
+          "evidence": [
+            "v040-node-contracts",
+            "v040-imports-warehouse-node",
+            "v040-imports-warehouse-parameters"
+          ],
+          "source_commit": "db0556f27ca330238b9f7a0cfe3909b13147a047",
+          "note": "Влито в origin/studio-capabilities (PR #2208, MERGE_SHA db0556f27ca330238b9f7a0cfe3909b13147a047)."
         },
         "release": {
           "status": "not_released",
           "evidence": []
         }
       },
-      "next_action": "Подплан готов к назначению карточкой Multica по разделу 0: сначала этап 0 (живое исследование); общие изменения, перечисленные в подплане, — по решению владельца.",
+      "next_action": "Этап 1 (Firebird process/dimension + W1 DW-CONNECTION) принят и влит в studio-capabilities (PR #2208); этап 2 (фильтры, переменные, MS SQL/Oracle) — отдельным назначением.",
       "plan": "nodes/imports-warehouse/plan.md",
-      "plan_status": "discovery_required"
+      "plan_status": "accepted",
+      "acceptance": {
+        "status": "standalone_cli_accepted",
+        "evidence": [
+          "lab-8170-independent-acceptance"
+        ],
+        "note": "LAB-8170 / PR #2208 (9827a628ed -> db0556f27c): 60/60 PASS (worker 30/30 + reviewer 30/30, imports-warehouse 6/6 PASS с cold, openai/gpt-6.1-terra/high) + Studio QA Контуры A/B и LGP_UNCHANGED PASS (LAB-8516).",
+        "scoped_results": [
+          {
+            "evidence": "lab-8170-independent-acceptance",
+            "issue": "LAB-8170",
+            "source_commit": "9827a628edc40af8191ea192638aa2a1ae165ab7",
+            "status": "standalone_cli_accepted",
+            "result": "imports-warehouse 6/6 PASS (3/3 worker + 3/3 reviewer с cold), регрессия 9 explicit_cases 54/54 PASS, Studio QA Контуры A+B+LGP_UNCHANGED PASS",
+            "limitations": "Этап 1: Firebird 2.5.9 process/dimension без фильтров, переменных и провайдеров MS SQL/Oracle."
+          }
+        ]
+      }
     },
     {
       "component_id": "component.imports.Xml",
