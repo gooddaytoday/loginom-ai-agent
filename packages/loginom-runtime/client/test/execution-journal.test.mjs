@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
+import {quotedUrlDiagnostics} from './support/quoted-url-diagnostics.mjs';
 
 test('JSON business text retains its exact whitespace in durable evidence and ACK',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'dock-json-text-'));
@@ -39,6 +40,8 @@ test('REST redaction consumes the full OData path including RFC 3986 sub-delimit
  assert.equal(redactor.redact({provider:'rest',label:url}).label,'https://example.invalid/');
  assert.equal(redactor.text('REST connection-ref label: '+url),'REST connection-ref label: https://example.invalid/');
   assert.equal(redactor.text("REST connection-ref label: '"+url+"',"),"REST connection-ref label: 'https://example.invalid/',");
+  assert.equal(redactor.text("REST connection-ref label: '"+url+"';PWD=FIXTURE1;Server=db"),
+    "REST connection-ref label: 'https://example.invalid/';PWD= [redacted];Server=db");
 });
 
 test('operation evidence is durable, ordered and redacted independently of transcripts', async t => {
@@ -106,6 +109,18 @@ test('journal masks an OAuth user code in a diagnostic URL', async t => {
   assert.equal(persisted.detail, expected);
   assert.equal(saved.detail, expected);
   assert.equal(redactor.text(detail), expected);
+});
+
+test('JSONL diagnostics redact fields after quoted URLs and preserve punctuation', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: {} });
+  const detail = quotedUrlDiagnostics.map(([, input]) => input).join('\n');
+  const expected = quotedUrlDiagnostics.map(([, , output]) => output).join('\n');
+  const saved = await record({phase: 'completed', detail});
+  const persisted = JSON.parse(await readFile(join(directory, 'execution-events.jsonl'), 'utf8'));
+  assert.equal(persisted.detail, expected);
+  assert.equal(saved.detail, expected);
 });
 
 test('journal fails before mutation when evidence cannot be persisted safely', async t => {

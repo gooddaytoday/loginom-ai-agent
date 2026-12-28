@@ -40,11 +40,11 @@ export function createTextRedactor(known = new Set()) {
     let value = raw;
     if (raw.includes('://') && (connection || connectionDiagnostic.test(raw))) {
       // Consume the whole connection URL before credential patterns can split its path.
-      value = value.replace(new RegExp(url.source, 'gi'), (rawUrl, index) =>
-        redactQuotedUrl(rawUrl, raw[index - 1] === "'", connectionUrl => {
-          try { return new URL(connectionUrl).origin+'/'; }
-          catch { return '[URL omitted: invalid]'; }
-        }));
+      value = value.replace(new RegExp(url.source, 'gi'), (rawUrl, index) => {
+        const end = quotedUrlEnd(rawUrl, raw[index - 1] === "'");
+        try { return new URL(rawUrl.slice(0, end)).origin+'/' + rawUrl.slice(end); }
+        catch { return '[URL omitted: invalid]' + rawUrl.slice(end); }
+      });
     }
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
@@ -73,16 +73,25 @@ export function createTextRedactor(known = new Set()) {
           diagnosticParts.lastIndex = boundary.index;
         }
       }
-      result += field ? match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker)
-        : urlText ? redactQuotedUrl(urlText, value[part.index - 1] === "'", redactUrl) : '[binary omitted]';
+      if (urlText) {
+        const end = quotedUrlEnd(urlText, value[part.index - 1] === "'");
+        result += redactUrl(urlText.slice(0, end));
+        // Resume at the quote so trailing assignments go through the diagnostic scanner.
+        diagnosticParts.lastIndex = part.index + end;
+      } else {
+        result += field ? match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker) : '[binary omitted]';
+      }
       cursor = diagnosticParts.lastIndex;
     }
     return result + value.slice(cursor);
   }
-  function redactQuotedUrl(urlText, singleQuoted, redact) {
-    // Inside single quotes, only a final apostrophe (optionally followed by a period or comma) closes the URL.
-    const closing = singleQuoted ? (/'[.,]*$/.exec(urlText)?.[0] ?? '') : '';
-    return closing ? redact(urlText.slice(0, -closing.length)) + closing : redact(urlText);
+  function quotedUrlEnd(urlText, singleQuoted) {
+    // Apostrophes inside URL userinfo and parameter values can be literal data.
+    const userinfoEnd = /^https?:\/\/[^/?#]*@/i.exec(urlText)?.[0].length ?? 0;
+    const fieldBoundary = /';(?=(?:password|passwd|pwd|access[_-]?token)["']?(?:[:=]|$)|$)/i
+      .exec(urlText.slice(userinfoEnd));
+    if (fieldBoundary) return userinfoEnd + fieldBoundary.index;
+    return (singleQuoted ? /'(?=[.,)\]}]*$)/.exec(urlText)?.index : undefined) ?? urlText.length;
   }
   function redactUrl(urlText) {
     try {

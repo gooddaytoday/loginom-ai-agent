@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRedactor, createTextRedactor } from '../lib/redact.mjs';
+import { quotedUrlDiagnostics } from './support/quoted-url-diagnostics.mjs';
 
 test('redacts ODBC braced and unquoted pwd/password values without leaking tails', () => {
   const redactor = createTextRedactor();
@@ -108,7 +109,7 @@ test('repeated inline Pwd assignments without semicolons stay fast', t => {
     t.diagnostic(length + ' characters: ' + median.toFixed(2) + ' ms');
     return median;
   });
-  assert.ok(times[2] < 100 && times[2] < 8 * times[0] + 10);
+  assert.ok(times.every(time => time < 50) && times[2] < 8 * times[0] + 10);
 });
 
 test('pwd is sensitive in URL queries, matrix parameters and fragments', () => {
@@ -141,7 +142,7 @@ test('URL redaction distinguishes credential names from harmless word fragments'
 test('apostrophes in URL userinfo do not expose credentials or consume surrounding quotes', () => {
   const {text} = createTextRedactor();
   const safe = 'https://example.invalid/view';
-  for (const userinfo of ["demo:ab'cd", "o'brien:a!$&'()*+,;=b", 'demo:ab%27cd']) {
+  for (const userinfo of ["demo:ab'cd", "demo:ab';pwd=fixture", "o'brien:a!$&'()*+,;=b", 'demo:ab%27cd']) {
     const input = 'https://' + userinfo + '@example.invalid/view';
     assert.equal(text(input), safe);
     assert.equal(text("open '" + input + "' now"), "open '" + safe + "' now");
@@ -168,3 +169,10 @@ test('apostrophes in URL parameters do not expose credentials or consume surroun
   assert.equal(text(`open "${login}?pwd=ab'cdEF", then retry`), `open "${redacted}", then retry`);
   assert.equal(text(`open "${login}?pwd=fixture".`), `open "${redacted}".`);
 });
+
+for (const [name, input, expected] of quotedUrlDiagnostics) {
+  test('diagnostic text preserves boundaries: ' + name, () => {
+    assert.equal(createTextRedactor().text(input), expected);
+    assert.equal(createRedactor().redact({detail: input}).detail, expected);
+  });
+}
