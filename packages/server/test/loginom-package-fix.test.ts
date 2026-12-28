@@ -201,7 +201,14 @@ const fixed = (checkedBy: string) => ({ findingId: "period", status: "fixed", te
 // An edit is reported as failed only with the step that Loginom refused.
 const refusedName = read("failed-name")
 const failed = { findingId: "naming", status: "failed", text: "Loginom не принял название", checkedBy: "failed-name" }
-const report = (...items: unknown[]) => ({ tool, input: { version: 1, items } })
+const numbered = (numbers: object, ...items: unknown[]) => ({ tool, input: { version: 1, items, ...numbers } })
+const report = (...items: unknown[]) => numbered({ totalsMissing: "Итог в этой проверке не считали" }, ...items)
+/** A change of the calculation: a step without a target is none. */
+const change = (id: string) => ({
+  tool: "loginom_dock_node_apply",
+  input: { operation_id: id, target: { kind: "existing", type: "transform.calculator", ref: { node_id: "sum" } }, parameters: { formula: id } },
+})
+const totals = (beforeBy: string, afterBy: string) => ({ totals: [{ name: "Выручка", before: "4 118", after: "12 640", beforeBy, afterBy }] })
 const todos = (...statuses: string[]) => ({
   tool: "todowrite",
   input: { todos: statuses.map((status, index) => ({ content: `Шаг ${index + 1}`, status })) },
@@ -316,6 +323,99 @@ describe("the report of a fix", () => {
           { status: "completed", metadata: { loginomPackageFix: { items: [fixed("check"), unchecked] } } },
         ])
         expect(yield* app.reminders(session)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "asks for the numbers of the original in the first request, and takes those that the usual checks have read",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        // The check before the edit and the one after it are the skill's own: nothing here runs for the numbers alone.
+        yield* app.prompt(
+          session,
+          [skill(), refusedName, read("base"), change("edit"), read("check"), numbered(totals("base", "check"), fixed("check"), failed), { text: "Готово." }],
+          plan,
+        )
+        const [first] = yield* app.requests(session)
+        const system = first.system.map((part) => part.text).join("\n")
+        expect(system).toContain("period — Отчёт берёт только прошлый месяц")
+        expect(system).toMatch(/Before the first edit[^]*main numbers of the result[^]*run the copy once for them/)
+        expect(yield* app.calls(session, tool)).toMatchObject([
+          { status: "completed", metadata: { loginomPackageFix: { items: [fixed("check"), failed], ...totals("base", "check") } } },
+        ])
+        expect(yield* app.reminders(session)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "goes back without its numbers or with those of an edited copy for the original, and is taken with the reason",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const missing = { totalsMissing: "Сервис курсов не ответил, прежний итог не посчитан" }
+        yield* app.prompt(
+          session,
+          [
+            skill(),
+            refusedName,
+            change("edit"),
+            // An open finding and a missing part come back in one refusal.
+            numbered({}, { findingId: "period", status: "unchecked", text: "Итог не прочитан", ...words }, failed),
+            read("late"),
+            numbered(totals("late", "late"), fixed("late"), failed),
+            numbered(missing, fixed("late"), failed),
+            { text: "Готово." },
+          ],
+          plan,
+        )
+        expect(yield* app.calls(session, tool)).toMatchObject([
+          { status: "error", error: { message: expect.stringMatching(/^Not finished yet: period\.[^]*totals is missing/) } },
+          { status: "error", error: { message: expect.stringMatching(/not before the first change[^]*totalsMissing[^]*«Выручка» \(late\)/) } },
+          { status: "completed", metadata: { loginomPackageFix: missing } },
+        ])
+        expect(yield* app.reminders(session)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "keeps the words and the numbers of the original for a further round, whose copy no longer has them",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const half = { findingId: "period", status: "unchecked", text: "Итог не прочитан", ...words, checkedBy: "failed-name" }
+        yield* app.prompt(
+          session,
+          [skill(), refusedName, read("base"), change("edit"), read("check"), numbered(totals("base", "check"), half, failed), { text: "Готово." }],
+          plan,
+        )
+        const before = (yield* app.requests(session)).length
+        yield* app.prompt(
+          session,
+          [
+            refusedName,
+            read("late"),
+            change("more"),
+            read("again"),
+            numbered(totals("late", "again"), fixed("again"), failed),
+            numbered(totals("base", "again"), fixed("again"), failed),
+            { text: "Готово." },
+          ],
+          plan,
+        )
+        const system = (yield* app.requests(session))[before].system.map((part) => part.text).join("\n")
+        expect(system).toContain("before, as reported earlier: «за прошлый месяц»")
+        expect(system).toContain("«Выручка» — 4 118 (beforeBy base)")
+        expect((yield* app.calls(session, tool)).slice(1)).toMatchObject([
+          { status: "error", error: { message: expect.stringContaining("«Выручка» (late)") } },
+          { status: "completed", metadata: { loginomPackageFix: totals("base", "again") } },
+        ])
       }),
     timeout,
   )
@@ -480,7 +580,11 @@ describe("the report of a fix", () => {
             [skill(activated), apply("edit"), report(fixed("edit"), failed), { text: "Готово." }],
             metadata,
           )
-          expect((yield* app.requests(session)).filter(offered)).toEqual([])
+          const requests = yield* app.requests(session)
+          expect(requests.filter(offered)).toEqual([])
+          // Planning changes nothing, so it has nothing to compare.
+          const asked = requests.some((request) => request.system.some((part) => part.text.includes("main numbers of the result")))
+          expect(asked && agent === "plan").toBe(false)
           expect(yield* app.calls(session, tool)).toMatchObject([
             { status: "error", error: { message: expect.stringContaining(refusal) } },
           ])

@@ -69,7 +69,6 @@ import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
 import {
-  isOffer,
   type PackageFixRecord,
   PackageFixReport,
   type PackageReviewPlan,
@@ -86,6 +85,7 @@ import {
   validateFixReport,
   inspectedDefaults,
   validateReviewFindings,
+  wrongFindings,
 } from "./package-review-contract"
 import { registerPackageSchema } from "./package-schema"
 import { packageVariablesHandler } from "./package-variables"
@@ -132,7 +132,7 @@ import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
   calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, stepsBeforeDecisions,
   decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  fixNotBegun, fixStartReminder, fixStartSource, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
+  fixNotBegun, fixNote, fixRecords, fixStartReminder, fixStartSource, numbersRead, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
@@ -327,28 +327,37 @@ export default (
       skillDraft: boolean
       // What the review card sent to fix, in the turn it started.
       fixPlan: PackageReviewPlan | undefined
+      // What earlier rounds of this fix reported.
+      fixed: readonly PackageFixRecord[]
       scheduled: boolean
       // The dashboard skill is attached or loaded: it grants no Loginom access of its own.
       dashboardSkill: boolean
     }
     const turns = new Map<string, Promise<DeliveredTurn>>()
+    /** Every answer of the conversation, past any compaction. */
+    const storedMessages = async (sessionID: string) =>
+      (await Array.fromAsync(storedAssistants(Session.ID.make(sessionID)))).flat()
     const turn = (sessionID: string) => {
       const cached = turns.get(sessionID)
       if (cached) return cached
-      const read = ctx.session.experimental.activePrompt({ sessionID }).then(async (active): Promise<DeliveredTurn> => ({
-        task: active.user?.id ?? "",
-        profile: await deliveredProfile(sessionID, active),
-        steering: active.steering,
-        skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
-        fixPlan: active.inherited || active.user?.skills?.length
+      const read = ctx.session.experimental.activePrompt({ sessionID }).then(async (active): Promise<DeliveredTurn> => {
+        const fixPlan = active.inherited || active.user?.skills?.length
           ? undefined
-          : readPackageReviewPlan(active.user?.metadata?.[packageReviewPlanMarker]),
-        inherited: active.inherited,
-        scheduled: active.user?.metadata?.schedule !== undefined,
-        dashboardSkill:
-          active.user?.skills?.some((skill) => skill.id === "loginom-dashboard") === true ||
-          active.tools.some((call) => call.name === "skill" && call.input.id === "loginom-dashboard"),
-      }))
+          : readPackageReviewPlan(active.user?.metadata?.[packageReviewPlanMarker])
+        return {
+          task: active.user?.id ?? "",
+          profile: await deliveredProfile(sessionID, active),
+          steering: active.steering,
+          skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
+          fixPlan,
+          fixed: fixPlan ? fixRecords(await storedMessages(sessionID), fixPlan.reviewTurnID) : [],
+          inherited: active.inherited,
+          scheduled: active.user?.metadata?.schedule !== undefined,
+          dashboardSkill:
+            active.user?.skills?.some((skill) => skill.id === "loginom-dashboard") === true ||
+            active.tools.some((call) => call.name === "skill" && call.input.id === "loginom-dashboard"),
+        }
+      })
       turns.set(sessionID, read)
       // A failed read is not kept, so the next check reads again.
       read.catch(() => turns.get(sessionID) === read && turns.delete(sessionID))
@@ -452,7 +461,7 @@ export default (
     // What the report of this turn starts from. It is read from the whole conversation, past any compaction, so that the
     // note, the reminder and the check name the same.
     const decisionsState = async (sessionID: string, turn: Parameters<typeof decisionsBefore>[1]) => {
-      const stored = (await Array.fromAsync(storedAssistants(Session.ID.make(sessionID)))).flat()
+      const stored = await storedMessages(sessionID)
       const found = dataFacts(stored)
       return { found, ...decisionsBefore(stored, turn, found) }
     }
@@ -927,7 +936,7 @@ export default (
       editor.add({
         name: packageFixReportTool,
         description:
-          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but Loginom refused the step that would show its result. failed: Loginom refused the change itself. Both need checkedBy of that refused step. An edit you have not started or not checked is not reported yet: do it first. text: one phrase. before and after, for fixed and unchecked except tidy-scheme and group-blocks: how the original package calculates it and how the copy does now, as «за прошлый месяц» and «за весь год», at most 120 characters each, no result numbers. All three are in the user's language for a person who did not build the package: no formulas, GUIDs, codes, node internals or column names such as Column8.",
+          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but Loginom refused the step that would show its result. failed: Loginom refused the change itself. Both need checkedBy of that refused step. An edit you have not started or not checked is not reported yet: do it first. text: one phrase. before and after, for fixed and unchecked except tidy-scheme and group-blocks: how the original package calculates it and how the copy does now, as «за прошлый месяц» and «за весь год», at most 120 characters each, no result numbers. totals: when a finding needs those, up to five main numbers of the result, before and after as the answer writes them; beforeBy and afterBy are the operation_ids of the steps that read them before the first and after the last change of the calculation. The application compares them. totalsMissing: instead of totals, one phrase why the numbers before or after were not calculated. All texts are in the user's language for a person who did not build the package: no formulas, GUIDs, codes, node internals or column names such as Column8.",
         input: PackageFixReport,
         options: { codemode: false },
         execute: async (report, call) => {
@@ -936,10 +945,13 @@ export default (
           if (!plan || !promptID)
             throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${packageFixReportTool} is not available in this task` })
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
-          const error =
-            validateFixReport(report, plan, (operationId) => stepShown(messages, operationId)) ??
-            openReport(messages, report, reviewedNodes(await ctx.session.context({ sessionID: call.sessionID })))
-          if (error) throw new Tool.Error({ message: error })
+          const read = numbersRead(await storedMessages(call.sessionID), messages, plan.packagePath)
+          const wrong = validateFixReport(report, plan, (operationId) => stepShown(messages, operationId), read)
+          // Told together: after the work on what is still open one more report is enough.
+          const open = wrongFindings(report, plan)
+            ? undefined
+            : openReport(messages, report, reviewedNodes(await ctx.session.context({ sessionID: call.sessionID })))
+          if (open || wrong) throw new Tool.Error({ message: [open, wrong].filter(Boolean).join("\n") })
           return {
             content: "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer.",
             metadata: {
@@ -948,6 +960,8 @@ export default (
                 reviewTurnID: plan.reviewTurnID,
                 packagePath: plan.packagePath,
                 items: report.items,
+                ...(report.totals?.length && { totals: report.totals }),
+                ...(report.totalsMissing?.trim() && { totalsMissing: report.totalsMissing }),
               } satisfies PackageFixRecord,
             },
           }
@@ -1221,10 +1235,10 @@ export default (
         offered.set(event.sessionID, new Set(Object.keys(event.tools)))
         return
       }
-      if (
+      const starting =
         !current.steering && current.profile === "default" && current.fixPlan && event.tools.skill &&
         skillAllowed("workflow-refactor") && catalog.some((skill) => skill.id === "workflow-refactor")
-      ) {
+      if (starting) {
         event.system.push({
           type: "text",
           text: "The user submitted a package review plan. Use the skill tool to activate workflow-refactor before applying the selected improvements in the user prompt.",
@@ -1241,17 +1255,9 @@ export default (
         })
       }
       // The card's prompt has only the titles, and a compaction can take away the report with the IDs.
-      if (current.fixPlan && event.tools[packageFixReportTool]) {
-        const findings = current.fixPlan.selected.map((item) => `${item.findingId} — ${item.title}`)
-        // After the edit the model may no longer have what the package did. A name or a block has nothing to tell.
-        const words = current.fixPlan.selected.some((item) => !isOffer(item.findingId))
-          ? ["Before the first edit, note in plain words how the original package calculates each of them: the report needs it as before, and the new rule as after."]
-          : []
-        event.system.push({
-          type: "text",
-          text: [`The findings of this fix for ${packageFixReportTool}, as findingId — title:`, ...findings, ...words].join("\n"),
-        })
-      }
+      // From the first request on: once the copy is edited, what the original gave can no longer be read.
+      if (current.fixPlan && (event.tools[packageFixReportTool] || (starting && event.agent !== planner)))
+        event.system.push({ type: "text", text: fixNote(current.fixPlan, current.fixed) })
       // The fallback for a chat without a kept grant, such as one from an earlier version (decision skill-grant-persist-new-client).
       const earlier = !current.steering && !current.inherited && !current.scheduled && current.profile === "default" &&
         !current.fixPlan && event.tools.skill ? activatedSkill(event.messages) : undefined

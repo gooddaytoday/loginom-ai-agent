@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect"
+import { sameValue } from "./decisions-contract"
 
 export const packageInspectTool = "loginom_package_inspect"
 export const packageFindTool = "loginom_package_find"
@@ -111,7 +112,28 @@ export const PackageFixItem = Schema.Struct({
   checkedBy: Schema.optionalKey(Schema.NonEmptyString),
 })
 
-export const PackageFixReport = Schema.Struct({ version: Schema.Literal(1), items: Schema.Array(PackageFixItem) })
+/** A main number of the result as the answer writes it, with the steps that read it: in the original and in the finished copy. */
+export const PackageFixTotal = Schema.Struct({
+  name: Schema.String,
+  before: Schema.String,
+  after: Schema.String,
+  beforeBy: Schema.String,
+  afterBy: Schema.String,
+})
+export type PackageFixTotal = typeof PackageFixTotal.Type
+
+/** Whether the number is another one now. The application says so, not the agent. */
+export const totalChanged = ({ before, after }: Pick<PackageFixTotal, "before" | "after">) => !sameValue(before, after)
+
+// One of the two for a fix that changed something, none in the records of earlier versions. As with the words, an empty
+// value or a sixth number passes here, so that validateFixReport names everything at once.
+const numbers = {
+  totals: Schema.optionalKey(Schema.Array(PackageFixTotal)),
+  // One phrase: why the numbers of the original or of the copy were not calculated.
+  totalsMissing: Schema.optionalKey(Schema.String),
+}
+
+export const PackageFixReport = Schema.Struct({ version: Schema.Literal(1), items: Schema.Array(PackageFixItem), ...numbers })
 export type PackageFixReport = typeof PackageFixReport.Type
 
 /** An accepted report as the conversation keeps it. */
@@ -120,44 +142,103 @@ export const PackageFixRecord = Schema.Struct({
   reviewTurnID: Schema.NonEmptyString,
   packagePath: Schema.NonEmptyString,
   items: Schema.Array(PackageFixItem),
+  ...numbers,
 })
 export type PackageFixRecord = typeof PackageFixRecord.Type
 
 const longestFixText = 240
 const longestFixWords = 120
+const mostTotals = 5
 const decodeFix = Schema.decodeUnknownOption(PackageFixRecord)
 
 export function readPackageFixRecord(input: unknown) {
   return Option.getOrUndefined(decodeFix(input))
 }
 
-/** `shown` tells whether a step of this turn with that operation_id succeeded. */
-export function validateFixReport(
-  report: PackageFixReport,
-  plan: PackageReviewPlan,
-  shown: (operationId: string) => boolean,
-): string | undefined {
+/** What is wrong with the list of findings itself: until each has its item, nothing else in the report can be judged. */
+export function wrongFindings(report: PackageFixReport, plan: PackageReviewPlan) {
   const sent = plan.selected.map((item) => item.findingId)
   const told = report.items.map((item) => item.findingId)
   const missing = sent.filter((id) => !told.includes(id))
   if (missing.length) return `The fix report has no item for: ${missing.join(", ")}. Every finding of the plan needs one, done or not.`
   const unknown = told.filter((id, index) => !sent.includes(id) || told.indexOf(id) !== index)
   if (unknown.length) return `Report each finding of the plan once. Not in the plan or repeated: ${unknown.join(", ")}.`
-  for (const item of report.items) {
-    if (item.text.length > longestFixText)
-      return `Finding ${item.findingId}: text is one phrase of at most ${longestFixText} characters.`
-    if (item.status === "fixed" && (!item.checkedBy || !shown(item.checkedBy)))
-      return `Finding ${item.findingId}: "fixed" needs checkedBy, the operation_id of a successful step of this turn that showed the result. If no step showed it, the status is "unchecked".`
-  }
-  const untold = untoldChanges(report.items)
-  if (untold.length)
-    return `before and after tell a person what the original package did and what the copy does now, such as «за прошлый месяц» and «за весь год»: two different phrases of at most ${longestFixWords} characters. ${untold.join("; ")}. Repair all of this and send the whole report again.`
 }
 
-/** Everything wrong with the words of the changes at once, so that one repair is enough. */
+/** Whether what a step of this fix read is still the original's, and whether it is what the finished copy gives. */
+export type NumbersRead = (operationId: string) => { original: boolean; current: boolean } | undefined
+
+/**
+ * Everything wrong with a report at once, so that one repair is enough. `shown` tells whether a step of this turn with that
+ * operation_id succeeded, `read` where in the fix a step stands.
+ */
+export function validateFixReport(
+  report: PackageFixReport,
+  plan: PackageReviewPlan,
+  shown: (operationId: string) => boolean,
+  read: NumbersRead,
+): string | undefined {
+  const astray = wrongFindings(report, plan)
+  if (astray) return astray
+  const untold = untoldChanges(report.items)
+  const uncounted = wrongTotals(report, read)
+  const faults = [
+    ...report.items.flatMap((item) => [
+      ...(item.text.length > longestFixText
+        ? [`Finding ${item.findingId}: text is one phrase of at most ${longestFixText} characters.`]
+        : []),
+      ...(item.status === "fixed" && (!item.checkedBy || !shown(item.checkedBy))
+        ? [`Finding ${item.findingId}: "fixed" needs checkedBy, the operation_id of a successful step of this turn that showed the result. If no step showed it, the status is "unchecked".`]
+        : []),
+    ]),
+    ...(untold.length
+      ? [`before and after tell a person what the original package did and what the copy does now, such as «за прошлый месяц» and «за весь год»: two different phrases of at most ${longestFixWords} characters. ${untold.join("; ")}.`]
+      : []),
+    ...(uncounted.length ? [`${uncounted.join("; ")}.`] : []),
+  ]
+  if (faults.length) return [...faults, "Repair all of this and send the whole report again."].join(" ")
+}
+
+const plain = (words = "") => words.trim().toLowerCase()
+/** The findings that changed what the copy calculates. A name and a block change nothing there. */
+export const changedFindings = (items: PackageFixReport["items"]) =>
+  items.filter((item) => item.status !== "failed" && !isOffer(item.findingId))
+
+function wrongTotals({ items, totals = [], totalsMissing = "" }: PackageFixReport, read: NumbersRead) {
+  const missing = totalsMissing.trim()
+  if (totals.length && missing) return ["give totals or totalsMissing, not both"]
+  if (missing.length > longestFixText) return [`totalsMissing is one phrase of at most ${longestFixText} characters`]
+  if (!totals.length)
+    return missing || !changedFindings(items).length
+      ? []
+      : [`totals is missing: the main numbers of the result, at most ${mostTotals}, as the original and the finished copy give them. If they were not calculated, give totalsMissing instead, one phrase that says why`]
+  const names = totals.map((total) => plain(total.name))
+  const named = (found: readonly PackageFixTotal[]) => found.map((total) => `«${total.name}»`)
+  const places = new Map([...new Set(totals.flatMap((total) => [total.beforeBy, total.afterBy]))].map((id) => [id, read(id)]))
+  const by = (step: "beforeBy" | "afterBy", wrong: (at: ReturnType<NumbersRead>) => boolean) =>
+    totals.filter((total) => wrong(places.get(total[step]))).map((total) => `«${total.name}» (${total[step]})`)
+  return problems([
+    [`totals has more than ${mostTotals} numbers, leave out`, named(totals.slice(mostTotals))],
+    ["totals has the same name twice", named(totals.filter((_, index) => names.indexOf(names[index]!) !== index))],
+    ["totals without name, before or after", named(totals.filter(({ name, before, after }) => ![name, before, after].every((value) => plain(value))))],
+    [
+      "beforeBy is no successful step of this fix, and one before the review does not count, so if the copy is edited already give totalsMissing instead of totals",
+      by("beforeBy", (at) => !at),
+    ],
+    [
+      "beforeBy is not before the first change of the calculation, and the copy no longer has the numbers of the original, so run nothing for them, name the step that read them earlier or give totalsMissing instead of totals",
+      by("beforeBy", (at) => at?.original === false),
+    ],
+    ["afterBy is no successful step of this fix", by("afterBy", (at) => !at)],
+    [
+      "afterBy is not after the last change of the calculation in this turn, read these numbers again now with a new operation_id",
+      by("afterBy", (at) => at?.current === false),
+    ],
+  ])
+}
+
 function untoldChanges(items: PackageFixReport["items"]) {
-  const plain = (words = "") => words.trim().toLowerCase()
-  const changes = items.filter((item) => item.status !== "failed" && !isOffer(item.findingId))
+  const changes = changedFindings(items)
   const told = changes.filter((item) => plain(item.before) && plain(item.after))
   const ids = (found: PackageFixReport["items"]) => found.map((item) => item.findingId)
   return problems([

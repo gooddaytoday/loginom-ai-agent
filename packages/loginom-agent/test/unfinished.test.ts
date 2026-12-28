@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { decisionsMarker, decisionsReportTool } from "../src/decisions-contract"
-import { packageFixReportTool } from "../src/package-review-contract"
+import { packageFixMarker, packageFixReportTool, packageReviewReportTool } from "../src/package-review-contract"
 import {
-  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportSource, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixRecords, fixReportOwed, fixReportSource, numbersRead, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -332,6 +332,8 @@ test("the turn is reminded of its report again when it was refused since, and no
   expect(owed(answer([apply()]), stops, ...round)).toBe(true)
   expect(owed(answer([apply()]), stops, ...round, ...round)).toBe(true)
   expect(owed(answer([apply()]), stops, ...round, ...round, ...round)).toBe(false)
+  // The same when its words or numbers were missing: the card must not stay without a result.
+  expect(owed(answer([apply()]), stops, asked, answer([report({ status: "error", error: { message: "totals is missing" } })]), stops)).toBe(true)
 })
 
 test("names of nodes and blocks are never sent back for a check: nothing is run for the look of the diagram", () => {
@@ -557,4 +559,97 @@ test("the earlier totals come with their values, in the note and in the reminder
     expect(text(turnOf(), { facts: found })).not.toContain("Прежние итоги")
     expect(text(turnOf(), { facts: found, totals: [] })).not.toContain("Прежние итоги")
   }
+})
+
+const path = "/user/a.lgp"
+const reviewed = { ...answer([call(packageReviewReportTool, { packagePath: path })]), id: "review" }
+/** Where these steps read the numbers of a fix: `turn` is the one that reports, `stored` what the conversation had before. */
+const readBy = (turn: Part[], ...stored: unknown[]) =>
+  numbersRead(stored as Messages, [{ type: "user", id: "ask" }, { ...answer(turn), id: "own" }] as unknown as Messages, path)
+const set = (id: string) => edit(id, { parameters: { formula: id } })
+
+test("the numbers of the original are read before the first change of the fix, and those of the copy after the last", () => {
+  const read = readBy([step("base"), set("first"), step("between"), set("last"), step("check")], reviewed)
+  expect(read("base")).toEqual({ original: true, current: false })
+  expect(read("between")).toEqual({ original: false, current: false })
+  expect(read("check")).toEqual({ original: false, current: true })
+  // A change that calculates at once shows its own result, and never the one from before it.
+  expect(read("first")).toEqual({ original: false, current: false })
+  expect(read("last")).toEqual({ original: false, current: true })
+  // Neither a step that failed nor one of nobody.
+  expect(readBy([step("base", "FAILED")])("base")).toBeUndefined()
+  expect(read("elsewhere")).toBeUndefined()
+  // Read once, before a fix that turned out to change no calculation.
+  expect(readBy([step("base")])("base")).toEqual({ original: true, current: true })
+})
+
+test("a name, a run, blocks and a save do not make the numbers old, and neither does a check node that is gone", () => {
+  const name = edit("name", { target: { kind: "existing", type: "transform.calculator", label: "Выручка", ref: { node_id: "total" } }, parameters: {}, inputs: [] })
+  const run = edit("run", { parameters: { settings: {} }, inputs: [], finish: "execute" })
+  const quiet = [name, run, gather("block", ["parsed", "joined"]), save()]
+  expect(readBy([...quiet, step("base"), set("edit"), step("check"), ...quiet])("base")?.original).toBe(true)
+  expect(readBy([step("base"), set("edit"), step("check"), ...quiet])("check")?.current).toBe(true)
+  // The skill checks a case with a helper node and deletes it after reading.
+  const gone = call("loginom_dock_node_delete", { operation_id: "gone", node: { node_id: "helper" } }, receipt("gone"))
+  const helper = node("helper", "transform.filter_data", ["total"])
+  expect(readBy([step("base"), set("edit"), step("check"), helper, step("case"), gone])("check")?.current).toBe(true)
+  expect(readBy([step("base"), set("edit"), step("check"), helper, step("case")])("check")?.current).toBe(false)
+  const existing = call("loginom_dock_node_delete", { operation_id: "gone", node: { node_id: "joined" } }, receipt("gone"))
+  expect(readBy([step("base"), set("edit"), step("check"), existing])("check")?.current).toBe(false)
+})
+
+test("a further round has the numbers of the original from the first one, and reads those of the copy again", () => {
+  const first = { ...answer([step("base"), set("edit"), step("check")]), id: "first" }
+  const read = readBy([step("late"), set("more"), step("again")], reviewed, first)
+  expect(read("base")).toEqual({ original: true, current: false })
+  // The copy had the edits of the first round by then.
+  expect(read("late")?.original).toBe(false)
+  expect(read("again")?.current).toBe(true)
+  // Nothing changed since, but the person may have worked in Loginom between the turns.
+  expect(readBy([step("look")], reviewed, first)("check")?.current).toBe(false)
+  // What was changed before the review is no part of this fix.
+  expect(readBy([step("base"), set("edit")], { ...answer([set("built")]), id: "chat" }, reviewed)("base")?.original).toBe(true)
+  // A repeated operation_id brings the earlier result back, not the numbers of now.
+  expect(readBy([set("edit"), step("check")], reviewed, first)("check")?.current).toBe(false)
+  // Neither is what was read before it: the person may have changed the package since.
+  expect(readBy([set("edit")], { ...answer([step("base")]), id: "chat" }, reviewed)("base")).toBeUndefined()
+  // A run that began before the edit and was waited for after it shows what was there before.
+  const started = call("loginom_dock_node_read", { operation_id: "long" }, { metadata: { loginom: { v: 1, operationId: "long", state: "running" } } })
+  const waited = call("loginom_dock_node_wait", { operation_id: "long" }, receipt("long"))
+  expect(readBy([started, set("edit"), waited])("long")).toEqual({ original: true, current: false })
+})
+
+test("the note of a fix asks for the numbers of the original once, and names what an earlier round already told", () => {
+  const sent = (...ids: string[]) => ({
+    version: 1 as const, reviewTurnID: "msg_review", packagePath: path, packageName: "a", mode: "batch" as const, customItems: [],
+    selected: ids.map((findingId) => ({ findingId, title: `Пункт ${findingId}` })),
+  })
+  const note = fixNote(sent("period", "tidy-scheme"), [])
+  expect(note).toContain("period — Пункт period\ntidy-scheme — Пункт tidy-scheme\n")
+  expect(note).toMatch(/Before the first edit[^]*main numbers of the result[^]*run the copy once for them[^]*external service/)
+  expect(note).toMatch(/already read[^]*no other run/)
+  // Nothing is calculated for the look of the diagram.
+  expect(fixNote(sent("tidy-scheme", "group-blocks"), [])).not.toMatch(/numbers|Before the first edit/)
+
+  const total = { name: "Выручка", before: "4 118", after: "12 640", beforeBy: "base", afterBy: "check" }
+  const record = {
+    version: 1 as const, reviewTurnID: "msg_review", packagePath: path, totals: [total],
+    items: [{ findingId: "period", status: "unchecked" as const, text: "Не прочитан", before: "за прошлый месяц", after: "за весь год" }],
+  }
+  const further = fixNote(sent("period", "naming"), [record])
+  expect(further).toContain("period — Пункт period; before, as reported earlier: «за прошлый месяц»\nnaming — Пункт naming\n")
+  expect(further).toContain("«Выручка» — 4 118 (beforeBy base)")
+  expect(further).not.toMatch(/run the copy once/)
+
+  // An earlier round changed the copy and told no numbers: a run would call the service again and show nothing of the original.
+  const { totals: _, ...uncounted } = record
+  const late = fixNote(sent("period"), [{ ...uncounted, totalsMissing: "Сервис не ответил" }])
+  expect(late).not.toMatch(/run the copy once/)
+  expect(late).toMatch(/already has edits[^]*run nothing for them[^]*totalsMissing/)
+  // It changed nothing: the copy still is the original.
+  const failed = { findingId: "period", status: "failed" as const, text: "Loginom отказал" }
+  expect(fixNote(sent("period"), [{ ...uncounted, items: [failed] }])).toMatch(/run the copy once/)
+
+  const accepted = (reviewTurnID: string) => answer([report({ metadata: { [packageFixMarker]: { ...record, reviewTurnID } } })])
+  expect(fixRecords([accepted("other"), accepted("msg_review"), answer([report(refused)])] as unknown as Messages, "msg_review")).toEqual([record])
 })

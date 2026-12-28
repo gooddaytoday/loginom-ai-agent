@@ -4,6 +4,7 @@ import {
   packageReviewPlanMarker,
   readPackageReviewPlan,
   type PackageFixItem,
+  type PackageFixRecord,
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import {
@@ -249,6 +250,9 @@ test("the fix works on a copy, keeps the original to the analyst and states how 
   expect(result.prompt).toContain("Итог по каждому findingId сдай через loginom_package_fix_report")
   expect(result.prompt).toContain(`1. ${error.title}\n   findingId: input`)
   expect(result.prompt).toContain("таблицу «Было» и «Стало» по строкам отчёта")
+  expect(result.prompt).toContain("Результат отчёта прочитай на копии до первой правки и после последней")
+  // One run for the numbers of the package may be needed; what the agent must not do is count them itself.
+  expect(result.prompt).toContain("Сам ничего не складывай: только прочитанные значения, их же передай в totals отчёта.")
   expect(result.prompt).not.toContain(readability.title)
 })
 
@@ -290,13 +294,15 @@ const submission = buildReviewSubmission(kinds, "msg_review", initialReviewSelec
 const sent = (id: string, plan = submission.plan) =>
   ({ id, type: "user" as const, metadata: { [packageReviewPlanMarker]: plan } })
 
-const result = (id: string, ...items: (typeof PackageFixItem.Type)[]) => ({
+const numbered = (id: string, numbers: Pick<PackageFixRecord, "totals" | "totalsMissing">, ...items: (typeof PackageFixItem.Type)[]) => ({
   id,
   type: "assistant" as const,
   content: [{ type: "tool", name: "loginom_package_fix_report", state: { status: "completed", metadata: {
-    [packageFixMarker]: { version: 1, reviewTurnID: "msg_review", packagePath: report.packagePath, items },
+    [packageFixMarker]: { version: 1, reviewTurnID: "msg_review", packagePath: report.packagePath, items, ...numbers },
   } } }],
 })
+
+const result = (id: string, ...items: (typeof PackageFixItem.Type)[]) => numbered(id, {}, ...items)
 
 const said = (id: string) => ({ id, type: "assistant" as const, content: [{ type: "text", text: "Готово" }] })
 
@@ -308,6 +314,34 @@ test("the outcome of a finding has the agent's words for what was and what is, w
   const words = { before: "месяц без последнего дня", after: "весь месяц" }
   const { items } = reviewOutcome(reviewRounds([said("msg_review"), sent("fix_1"), result("told", done, { ...half, ...words })], "msg_review"))
   expect(items.map(({ before, after }) => [before, after])).toEqual([[undefined, undefined], [words.before, words.after]])
+})
+
+test("the numbers go from the package as it was to the copy as it is now, over all rounds", () => {
+  const total = (name: string, before: string, after: string) => ({ name, before, after, beforeBy: "first", afterBy: "last" })
+
+  const round = (id: string, numbers: Parameters<typeof numbered>[1]) => [sent(id), numbered(`${id}_told`, numbers, done)]
+
+  const told = (...messages: Parameters<typeof reviewRounds>[0]) => {
+    const { totals, totalsMissing } = reviewOutcome(reviewRounds([said("msg_review"), ...messages], "msg_review"))
+
+    return { totals, totalsMissing }
+  }
+
+  const first = round("fix_1", { totals: [total("Выручка", "100", "200"), total("Возвраты", "7", "8")] })
+  expect(told(...first).totals).toEqual([total("Выручка", "100", "200"), total("Возвраты", "7", "8")])
+
+  // The last round says which numbers there are. The first one that had such a number says what it was in the package.
+  const second = round("fix_2", { totals: [total("Выручка", "200", "300"), total("Скидки", "5", "6")] })
+  expect(told(...first, ...second).totals).toEqual([total("Выручка", "100", "300"), total("Скидки", "5", "6")])
+
+  // Names alone, a round without a report and a record of an earlier version leave the numbers as they were.
+  expect(told(...first, ...round("fix_2", {}), sent("fix_3"), said("again")).totals).toHaveLength(2)
+
+  // After a change that nobody calculated the earlier «after» is not true any more.
+  const unread = { totalsMissing: "Сервис не ответил" }
+  expect(told(...first, ...round("fix_2", unread))).toEqual({ totals: undefined, ...unread })
+  expect(told(...round("fix_1", unread), ...round("fix_2", { totals: [total("Выручка", "100", "300")] })).totalsMissing).toBeUndefined()
+  expect(told(...round("fix_1", {}))).toEqual({ totals: undefined, totalsMissing: undefined })
 })
 
 test("rounds follow the review, keep the agent's latest report and forget what was undone", () => {
@@ -345,6 +379,8 @@ test("a further round takes what is not fixed, tells how it went before and work
   expect(again.plan.selected.map((item) => item.findingId)).toEqual(["period"])
   expect(again.prompt).toContain("работай в той же рабочей копии и сделанное не повторяй")
   expect(again.prompt).toContain("   В прошлый раз изменено, но не проверено: в данных нет 31.10")
+  // The copy is no longer the package, so its numbers before the next edit are not the package's.
+  expect(again.prompt).toContain("Результат отчёта прочитай на копии после последней правки")
   // The first round went out on the agent's advice, and the second does not turn it into the person's decision.
   expect(again.prompt).toContain("   Выбранный ответ: Полные дни")
   expect(again.prompt).not.toContain("Решение аналитика:")

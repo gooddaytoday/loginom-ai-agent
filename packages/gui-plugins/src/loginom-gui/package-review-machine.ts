@@ -423,7 +423,7 @@ export function formatReviewSubmission(
       : "«Навёл порядок в схеме, расчёт не запускал, ваш пакет не тронут», а если вышло не со всеми узлами, скажи, сколько названий готово и сколько осталось"
 
   const rows =
-    ` Результат отчёта прочитай на копии до первой правки и после последней${gathered ? ", но раньше сборки блоков" : ""}; если числа изменились, сразу после этой строки дай таблицу «Было» и «Стало» по строкам отчёта. Ничего ради неё не складывай и не пересчитывай: только прочитанные значения.`
+    ` Результат отчёта прочитай на копии${outcome ? "" : " до первой правки и"} после последней${outcome ? " правки" : ""}${gathered ? ", но раньше сборки блоков" : ""}; если числа изменились, сразу после этой строки дай таблицу «Было» и «Стало» по строкам отчёта. Сам ничего не складывай: только прочитанные значения, их же передай в totals отчёта.`
 
   prompt.push(
     `Итог по каждому findingId сдай через ${packageFixReportTool}: карточка покажет его по пунктам. В чате напиши одной строкой ${told}.${fixes ? rows : ""}`,
@@ -543,6 +543,12 @@ export type ReviewOutcome = {
   /** Findings changed in the copy without a look at the result: they are there, although not among the fixed. */
   unchecked: number
   total: number
+  /**
+   * The main numbers of the result, as the package gave them and as the copy does now. The latest round that says anything
+   * of numbers counts: it names them, or it says in `totalsMissing` why nobody calculated them after its changes.
+   */
+  totals?: PackageFixRecord["totals"]
+  totalsMissing?: string
   /** What the nodes of the offer are called now, by GUID in lower case. */
   names: ReadonlyMap<string, string>
   /** Whether the agent handed in the latest round's result. */
@@ -564,9 +570,20 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
 
   const all = [...items.values()]
   const findings = all.filter((entry) => !isOffer(entry.item.findingId))
+  const numbered = rounds.flatMap(({ record }) => (record?.totals || record?.totalsMissing ? [record] : []))
+  const { totals, totalsMissing } = numbered.at(-1) ?? {}
+
+  /** The first round that had this number read it before anything was changed. */
+  const first = (name: string) => numbered.flatMap((record) => record.totals ?? []).find((total) => total.name === name)
 
   return {
     items: all,
+    totals: totals?.map((total) => {
+      const { before, beforeBy } = first(total.name) ?? total
+
+      return { ...total, before, beforeBy }
+    }),
+    totalsMissing,
     fixed: findings.filter((entry) => entry.status === "fixed").length,
     unchecked: findings.filter((entry) => entry.status === "unchecked").length,
     total: findings.length,

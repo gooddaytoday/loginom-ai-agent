@@ -53,12 +53,14 @@ const decode = Schema.decodeUnknownOption(DecisionsRecord)
 /** The record of an accepted report, or nothing. */
 export const readDecisions = (input: unknown) => Option.getOrUndefined(decode(input))
 
+/** Whether two values are the same number: the spaces between its digits are no difference. */
+export const sameValue = (one: string, other: string) => one.replace(/\s/g, "") === other.replace(/\s/g, "")
+
 /** The totals whose value is another one now. */
 export function changedTotals(before: Totals, after: Totals) {
-  const plain = (value: string) => value.replace(/\s/g, "")
   return before.flatMap(({ name, value }) => {
     const now = after.find((total) => total.name === name)
-    return now && plain(now.value) !== plain(value) ? [{ name, before: value, after: now.value }] : []
+    return now && !sameValue(now.value, value) ? [{ name, before: value, after: now.value }] : []
   })
 }
 
