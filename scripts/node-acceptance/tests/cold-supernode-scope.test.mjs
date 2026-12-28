@@ -16,3 +16,8 @@ test('REST export cold scenario uses ordinary saved-output verification',()=>{
  const rest={...calculator,nodes:[...calculator.nodes,{type:'exports.text'}],outputs:[{...calculator.outputs[0],output_node_type:'export_input'}]};
  assert.equal(audit(rest),false);
 });
+test('cold-check passes expectedPath explicitly to observeSupernodeSaved',()=>{
+ const call=source.match(/observeSupernodeSaved\(\{([\s\S]*?)\}\);/);
+ assert.ok(call,'observeSupernodeSaved call object is present');
+ assert.match(call[1],/\bexpectedPath\s*:\s*args\.expected\b/);
+});

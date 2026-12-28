@@ -1,4 +1,5 @@
-import {readFile,writeFile} from 'node:fs/promises';
+import {readFile,realpath,writeFile} from 'node:fs/promises';
+import {dirname,join,resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -105,7 +106,45 @@ export function checkSupernodeGraph(graph,calculatorId,converterId,restId,encode
  return inspectSupernodeGraph(graph,calculatorId,converterId,restId,encoderIds).topology;
 }
 
-export async function observeSupernodeSaved({execute,adapter,prepared,origin,session,platform,makeWorkspacePrepareCode,record,expected,args,loopFor=false}){
+async function readExternalCaseMode(expectedFile){
+ const stageDir=dirname(resolve(expectedFile));
+ const folderDir=dirname(stageDir);
+ const runDir=dirname(folderDir);
+ if(folderDir===stageDir||runDir===folderDir)return null;
+ let raw;
+ try{raw=await readFile(join(runDir,'request.json'),'utf8');}
+ catch{return null;}
+ let request;
+ try{request=JSON.parse(raw);}
+ catch{return null;}
+ if(!request||typeof request!=='object'||Array.isArray(request))return null;
+ if(request.out!==undefined){
+  if(!nonEmpty(request.out))return null;
+  let requestOut,actualOut;
+  try{[requestOut,actualOut]=await Promise.all([realpath(request.out),realpath(runDir)]);}
+  catch{return null;}
+  if(requestOut!==actualOut)return null;
+ }
+ const hasCases=nonEmpty(request.cases),hasCaseRoot=nonEmpty(request.case_root);
+ if(!hasCases&&!hasCaseRoot)return null;
+ if(hasCases&&hasCaseRoot)return 'cases_and_case_root';
+ return hasCases?'cases':'case_root';
+}
+
+async function readSupernodeMainAudit(expectedFile){
+ const auditPath=join(dirname(resolve(expectedFile)),'supernode-audit.json');
+ let raw;
+ try{raw=await readFile(auditPath,'utf8');}
+ catch(error){
+  if(error?.code!=='ENOENT')throw error;
+  const externalMode=await readExternalCaseMode(expectedFile);
+  need(externalMode,'MAIN_AUDIT_MISSING');
+  return {present:false,externalMode};
+ }
+ return {present:true,main:JSON.parse(raw)};
+}
+
+export async function observeSupernodeSaved({execute,adapter,prepared,origin,session,platform,makeWorkspacePrepareCode,record,expected,expectedPath,args,loopFor=false}){
  const outer=await adapter.observe({document_id:prepared.document_id,workflow_ref:prepared.workflow_ref},Date.now()+30000);
  const nodes=outer.nodes.filter(n=>n.type==='control.supernode');need(nodes.length===1,'ONE_SAVED_CONTAINER');
  const navigate=async(direction,node)=>{
@@ -124,16 +163,26 @@ export async function observeSupernodeSaved({execute,adapter,prepared,origin,ses
  }
  const graph=await navigate('enter',nodes[0].ref),inspected=inspectSupernodeGraph(graph,undefined,undefined,loopFor?graph.nodes.find(n=>n.type==='integration.rest_request')?.ref.node_id:undefined,
   loopFor?graph.nodes.filter(n=>n.type==='programming.javascript').map(n=>n.ref.node_id):[]),topology=inspected.topology;
+ let externalMode;
  if(!loopFor){
-  // run-check puts the main audit next to the stage's --expected file.
-  const path=parseArgs({args,strict:false,options:{expected:{type:'string'}}}).values.expected;
-  const main=JSON.parse(await readFile(new URL('supernode-audit.json',pathToFileURL(path)),'utf8'));
   need(inspected.chainLength===(expected?.supernode_variables?4:3),'UNEXPECTED_NODES');
-  need(main.status==='PASS'&&main.container===id(nodes[0]),'COLD_CONTAINER_CHANGED');
-  need(['input','calculator','output'].every(k=>topology[k]===main.topology[0][k]),'COLD_BOUNDARY_IDENTITY');
-  if(!expected?.supernode_variables)checkExternalLink(outer,main.source,main.container);
+  // run-check puts the main audit next to the stage's --expected file, except external --cases/--case-root runs.
+  const expectedFile=expectedPath!==undefined
+   ?expectedPath
+   :parseArgs({args,strict:false,options:{expected:{type:'string'}}}).values.expected;
+  need(nonEmpty(expectedFile),'EXPECTED_PATH');
+  const audit=await readSupernodeMainAudit(expectedFile);
+  if(audit.present){
+   const main=audit.main;
+   need(main&&typeof main==='object'&&!Array.isArray(main)&&main.status==='PASS'&&main.container===id(nodes[0]),'COLD_CONTAINER_CHANGED');
+   need(Array.isArray(main.topology)&&main.topology.length>0&&['input','calculator','output'].every(k=>topology[k]===main.topology[0]?.[k]),'COLD_BOUNDARY_IDENTITY');
+   if(!expected?.supernode_variables)checkExternalLink(outer,main.source,main.container);
+  }
+  if(!audit.present)externalMode=audit.externalMode;
  }
- await record({phase:'supernode_saved_nested_graph',graph,topology,settings_applied:false});
+ await record({phase:'supernode_saved_nested_graph',graph,topology,
+  ...(externalMode?{main_audit_skipped:true,main_audit_skip_reason:'external_case_run',external_case_mode:externalMode}:{}),
+  settings_applied:false});
  const returned=await navigate('leave');
  need(returned.nodes.some(n=>n.type==='control.supernode'&&n.ref.node_id===nodes[0].ref.node_id),'COLD_CONTAINER_CHANGED');
  return {...returned,...(variables?{supernode_variable_boundary:variables}:{})};

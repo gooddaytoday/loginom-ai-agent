@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {checkSupernodeGraph,checkSupernodeRun,checkLoopForRun,observeSupernodeSaved} from '../supernode-audit.mjs';
@@ -463,4 +463,115 @@ test('duplicate variables.user, extra foreign nodes, collisions, and missing ide
  await assert.rejects(observeSupernodeSaved({args:['--config','config.json','--expected',join(f.directory,'expected.json')],prepared:{document_id:'doc',workflow_ref:{}},
   execute:async()=>({status:'READY',created_draft:false,workflow_ref:{}}),makeWorkspacePrepareCode:()=>'',record:async()=>{},
   adapter:{observe:async()=>graphs.shift()}}),/UNEXPECTED_NODES/);
+});
+
+async function runDirFixture(t,scenario,request){
+ const runDir=await mkdtemp(join(tmpdir(),'supernode-run-'));t.after(()=>rm(runDir,{recursive:true,force:true}));
+ const stageDir=join(runDir,scenario,scenario);
+ await mkdir(stageDir,{recursive:true});
+ const expectedPath=join(stageDir,'expected.json');
+ await writeFile(expectedPath,'{}');
+ if(request!==undefined){
+  const body=typeof request==='string'?request:JSON.stringify(request==='default'?{out:runDir}:typeof request==='function'?request(runDir):request);
+  await writeFile(join(runDir,'request.json'),body);
+ }
+ return {runDir,stageDir,expectedPath};
+}
+
+function runSavedFixture({expectedPath,args,nested,expected={},variableBoundary,root=outerValid}){
+ const graphs=[root,nested,root];
+ const records=[];
+ return {records,promise:observeSupernodeSaved({expectedPath,args,
+  prepared:structuredClone(preparedValid),expected,origin:'http://example.invalid',session:'s',platform:'linux',
+  execute:async code=>code.includes('cold-supernode-vars')
+   ?{status:'SUCCEEDED',cleanup_complete:true,variable_boundary:variableBoundary}
+   :{status:'READY',created_draft:false,workflow_ref:preparedValid.workflow_ref},
+  makeWorkspacePrepareCode:()=>'',record:async entry=>{records.push(entry);},adapter:{observe:async()=>graphs.shift()}})};
+}
+
+test('external --cases and --case-root runs pass without supernode-audit.json while retaining structural guards',async t=>{
+ const dir=new URL('variables/',expectedDirectory);
+ const definitions=JSON.parse(await readFile(new URL('expected.json',dir),'utf8')).supernode_variables;
+ const variableBoundary={port_guid:'vars',native_index:0,kind:'variables',definitions};
+ const varWithVars={...variableGraph,nodes:[...variableGraph.nodes,userVarsObj]};
+ const calcWithVars={...graph,nodes:[...graph.nodes,userVarsObj]};
+ const linkedCalc={...graph,nodes:[...graph.nodes,userVarsObj],links:[...graph.links,{source:'vars',output:0,target:'calc',input:0}]};
+ const dupCalc={...graph,nodes:[...graph.nodes,userVarsObj,{ref:{node_id:'vars-2'},type:'variables.user'}]};
+ for(const [mode,makeRequest] of [
+  ['cases',runDir=>({cases:'/external/cases',case_root:null,out:runDir})],
+  ['case_root',runDir=>({cases:null,case_root:'/external/root',out:runDir})],
+ ]){
+  const varsFix=await runDirFixture(t,'supernode-vars',makeRequest);
+  const varsRun=runSavedFixture({expectedPath:varsFix.expectedPath,nested:varWithVars,expected:{supernode_variables:definitions},variableBoundary});
+  const varsSaved=await varsRun.promise;
+  assert.deepEqual(varsSaved,{...outerValid,supernode_variable_boundary:variableBoundary});
+  assert.deepEqual(varsRun.records.find(r=>r.phase==='supernode_saved_nested_graph'),{
+   phase:'supernode_saved_nested_graph',graph:varWithVars,topology:{input:'input',calculator:'calc',output:'output'},
+   main_audit_skipped:true,main_audit_skip_reason:'external_case_run',external_case_mode:mode,settings_applied:false,
+  });
+  const calcFix=await runDirFixture(t,'supernode-calc',makeRequest);
+  const calcRun=runSavedFixture({expectedPath:calcFix.expectedPath,nested:calcWithVars,expected:{}});
+  assert.deepEqual(await calcRun.promise,outerValid);
+  assert.deepEqual(calcRun.records.find(r=>r.phase==='supernode_saved_nested_graph'),{
+   phase:'supernode_saved_nested_graph',graph:calcWithVars,topology:{input:'input',calculator:'calc',output:'output'},
+   main_audit_skipped:true,main_audit_skip_reason:'external_case_run',external_case_mode:mode,settings_applied:false,
+  });
+  await assert.rejects(runSavedFixture({expectedPath:varsFix.expectedPath,nested:calcWithVars,expected:{supernode_variables:definitions},variableBoundary}).promise,/UNEXPECTED_NODES/);
+  await assert.rejects(runSavedFixture({expectedPath:calcFix.expectedPath,nested:varWithVars,expected:{}}).promise,/UNEXPECTED_NODES/);
+  await assert.rejects(runSavedFixture({expectedPath:calcFix.expectedPath,nested:linkedCalc,expected:{}}).promise,/UNEXPECTED_NODES/);
+  await assert.rejects(runSavedFixture({expectedPath:calcFix.expectedPath,nested:dupCalc,expected:{}}).promise,/UNEXPECTED_NODES/);
+ }
+});
+
+test('missing supernode-audit.json stays fail-closed unless request.json confirms an external run',async t=>{
+ const otherDir=await mkdtemp(join(tmpdir(),'supernode-other-'));t.after(()=>rm(otherDir,{recursive:true,force:true}));
+ const calcWithVars={...graph,nodes:[...graph.nodes,userVarsObj]};
+ const cases=[
+  runDir=>({cases:null,case_root:null,out:runDir}),
+  undefined,
+  '{invalid-json',
+  runDir=>({cases:'',case_root:null,out:runDir}),
+  runDir=>({cases:'   ',case_root:null,out:runDir}),
+  runDir=>({cases:false,case_root:null,out:runDir}),
+  runDir=>({cases:0,case_root:null,out:runDir}),
+  runDir=>({cases:[],case_root:null,out:runDir}),
+  runDir=>({cases:null,case_root:'',out:runDir}),
+  runDir=>({cases:null,case_root:'   ',out:runDir}),
+  runDir=>({cases:null,case_root:false,out:runDir}),
+  runDir=>({cases:null,case_root:0,out:runDir}),
+  runDir=>({cases:null,case_root:[],out:runDir}),
+  ()=>({cases:'/external/cases',case_root:null,out:otherDir}),
+  ()=>({cases:'/external/cases',case_root:null,out:''}),
+ ];
+ for(const req of cases){
+  const fix=await runDirFixture(t,'supernode-calc',req);
+  await assert.rejects(runSavedFixture({expectedPath:fix.expectedPath,nested:calcWithVars,expected:{}}).promise,/SUPERNODE_MAIN_AUDIT_MISSING/);
+ }
+});
+
+test('present supernode-audit.json errors and invalid contents stay fail-closed on external runs',async t=>{
+ const ext=await runDirFixture(t,'supernode-calc',runDir=>({cases:'/external/cases',case_root:null,out:runDir}));
+ const calcWithVars={...graph,nodes:[...graph.nodes,userVarsObj]};
+ await writeFile(join(ext.stageDir,'supernode-audit.json'),'{not-json');
+ await assert.rejects(runSavedFixture({expectedPath:ext.expectedPath,nested:calcWithVars,expected:{}}).promise,SyntaxError);
+ await writeFile(join(ext.stageDir,'supernode-audit.json'),'null');
+ await assert.rejects(runSavedFixture({expectedPath:ext.expectedPath,nested:calcWithVars,expected:{}}).promise,/COLD_CONTAINER_CHANGED/);
+ await writeFile(join(ext.stageDir,'supernode-audit.json'),JSON.stringify({status:'FAIL',container:'parent',source:'import',topology:[{input:'input',calculator:'calc',output:'output'}]}));
+ await assert.rejects(runSavedFixture({expectedPath:ext.expectedPath,nested:calcWithVars,expected:{}}).promise,/COLD_CONTAINER_CHANGED/);
+ await writeFile(join(ext.stageDir,'supernode-audit.json'),JSON.stringify({status:'PASS',container:'wrong',source:'import',topology:[{input:'input',calculator:'calc',output:'output'}]}));
+ await assert.rejects(runSavedFixture({expectedPath:ext.expectedPath,nested:calcWithVars,expected:{}}).promise,/COLD_CONTAINER_CHANGED/);
+ const eisdir=await runDirFixture(t,'supernode-calc',runDir=>({cases:'/external/cases',case_root:null,out:runDir}));
+ await mkdir(join(eisdir.stageDir,'supernode-audit.json'));
+ await assert.rejects(runSavedFixture({expectedPath:eisdir.expectedPath,nested:calcWithVars,expected:{}}).promise,{code:'EISDIR'});
+});
+
+test('explicit expectedPath is required when provided and takes precedence over args',async t=>{
+ const ext=await runDirFixture(t,'supernode-calc',runDir=>({cases:'/external/cases',case_root:null,out:runDir}));
+ const builtin=await runDirFixture(t,'supernode-calc',runDir=>({cases:null,case_root:null,out:runDir}));
+ const calcWithVars={...graph,nodes:[...graph.nodes,userVarsObj]};
+ await assert.rejects(runSavedFixture({expectedPath:'',args:['--expected',ext.expectedPath],nested:calcWithVars,expected:{}}).promise,/SUPERNODE_EXPECTED_PATH/);
+ const run=runSavedFixture({expectedPath:ext.expectedPath,args:['--expected',builtin.expectedPath],nested:calcWithVars,expected:{}});
+ assert.deepEqual(await run.promise,outerValid);
+ assert.equal(run.records.find(r=>r.phase==='supernode_saved_nested_graph')?.main_audit_skipped,true);
+ await assert.rejects(runSavedFixture({expectedPath:builtin.expectedPath,args:['--expected',ext.expectedPath],nested:calcWithVars,expected:{}}).promise,/SUPERNODE_MAIN_AUDIT_MISSING/);
 });
