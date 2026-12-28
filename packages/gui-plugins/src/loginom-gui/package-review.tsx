@@ -130,14 +130,18 @@ export function PackageReviewCard(props: {
   const question = createMemo(() => (props.running ? undefined : reviewQuestion(open(), state())))
   const count = () => selectedCount(state())
   const working = () => rounds().at(-1)?.plan.selected.map((item) => item.findingId) ?? []
+
   // The numbers are those of the lists; the offer is named in words.
   const submitText = () => {
     const tidying = split().offer.filter((finding) => getFindingSelection(state(), finding.id)).length
     const goesOn = outcome()?.items.some(unfinished)
+
     if (tidying && count() === tidying) return ctx.t(goesOn ? "packageReview.tidy.finish" : "packageReview.tidy.offer")
     const text = ctx.t(goesOn ? "packageReview.finish" : "packageReview.submit", { count: count() - tidying })
+
     return tidying ? ctx.t("packageReview.tidy.with", { text }) : text
   }
+
   const edit = () => (props.running ? undefined : editor)
   let asking: HTMLDivElement | undefined
   let actions: HTMLDivElement | undefined
@@ -148,12 +152,15 @@ export function PackageReviewCard(props: {
 
   const about = () => {
     const blocks = offer().find((finding) => finding.id === groupBlocksFindingId)
+
     if (!blocks) return ctx.t("packageReview.tidy.about")
+
     return ctx.t(offer().length > 1 ? "packageReview.tidy.aboutBoth" : "packageReview.tidy.aboutBlocks", {
       steps: ctx.plural("packageReview.tidy.steps", blocks.nodes.length),
       blocks: ctx.plural("packageReview.tidy.blocks", blockList(blocks).length),
     })
   }
+
   // Its parts go into the fix and leave it together.
   const choose = (approach: (finding: Finding) => string | undefined) => {
     const parts = offer()
@@ -163,6 +170,7 @@ export function PackageReviewCard(props: {
   function tidy() {
     const send = atOnce()
     choose((finding) => proposedApproach(finding)?.id)
+
     if (send) void submit()
   }
 
@@ -375,17 +383,21 @@ function Headline(props: { title: string; children: JSX.Element }) {
 function ReviewHeadline(props: { report: PackageReviewReport; lists: ReturnType<typeof reviewLists>; running?: boolean }) {
   const ctx = usePlugin<typeof definition>()
   const headline = createMemo(() => reviewHeadline(props.report))
+
   const title = () => {
     const value = headline()
+
     if (value.kind === "impact") return value.text
+
     if (value.kind === "clean") return ctx.t("packageReview.headline.clean")
+
     return ctx.plural(`packageReview.headline.${value.kind}`, value.count, {})
   }
+
   // The same numbers as over the lists below.
   const split = () =>
     (["fix", "leave", "note"] as const)
-      .filter((list) => props.lists[list].length)
-      .map((list) => ctx.t(`packageReview.split.${list}`, { count: props.lists[list].length }))
+      .flatMap((list) => (props.lists[list].length ? [ctx.t(`packageReview.split.${list}`, { count: props.lists[list].length })] : []))
       .join(", ")
 
   return (
@@ -401,18 +413,23 @@ function ReviewHeadline(props: { report: PackageReviewReport; lists: ReturnType<
 function OutcomeHeadline(props: { outcome: ReviewOutcome }) {
   const ctx = usePlugin<typeof definition>()
   const some = (status: ReviewOutcome["items"][number]["status"]) => props.outcome.items.some((entry) => entry.status === status)
+
   const title = () => {
     if (!props.outcome.reported) return ctx.t("packageReview.silent")
+
     if (onlyOffer(props.outcome.items.map((entry) => entry.item.findingId)))
       return ctx.t(
         props.outcome.items.every((entry) => entry.status === "fixed") ? "packageReview.tidy.fixed"
         : some("fixed") || some("unchecked") ? "packageReview.tidy.unchecked"
         : "packageReview.tidy.failed",
       )
+
     if (!some("fixed") && !some("unchecked")) return ctx.t("packageReview.fixedNone")
+
     // Nothing but the names came out.
     if (!props.outcome.fixed && some("fixed") && !some("unchecked")) return ctx.t("packageReview.tidy.only")
     const { fixed: count, unchecked, total } = props.outcome
+
     return ctx.t(unchecked ? "packageReview.fixedUnchecked" : "packageReview.fixedSome", { count, unchecked, total })
   }
 
@@ -441,19 +458,25 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
   const parts = () => offerFindingIds.filter((id) => ids().includes(id))
   const entry = (id: string) => props.outcome.items.find((entry) => entry.item.findingId === id)
   const published = (id: string) => props.report.findings.filter((finding) => finding.id === id)
+
   // What the nodes are called now; without the steps at hand, the list is what it was before: a promise. Blocks always are.
   const names = (finding: Finding) => {
     if (finding.id === groupBlocksFindingId) return props.running ? "" : ctx.t("packageReview.tidy.promisedBlocks")
+
     if (props.running) return finding.evidence
+
     if (!props.outcome.names.size && entry(finding.id)?.status !== "failed")
       return ctx.t("packageReview.tidy.promised", { list: finding.evidence })
+
     return finding.nodes
       .map((node) => {
         const name = props.outcome.names.get(node.guid?.toLowerCase() ?? "")
+
         return name ? `${node.label} → ${name}` : ctx.t("packageReview.tidy.kept", { name: node.label })
       })
       .join("\n")
   }
+
   const result = (id: string) => {
     // Nothing is calculated for a name, so its result is not called checked.
     const words = { fixed: "packageReview.tidy.done", unchecked: "packageReview.tidy.partly", failed: "packageReview.status.failed" } as const
@@ -556,25 +579,34 @@ function FindingRow(props: { row: ReviewRow; editor?: Editor }) {
   const ctx = usePlugin<typeof definition>()
   const finding = () => props.row.finding
   const chosen = () => !!props.editor && !!getFindingSelection(props.editor.state, finding().id)
+
   const line = () => {
     const by = props.row.by
+
     if (finding().kind === "note" && !props.row.approach)
       return [ctx.t("packageReview.cannot"), finding().approaches.map((item) => item.label).join(". ")].filter(Boolean).join(". ")
+
     return [props.row.approach?.label, by && ctx.t(`packageReview.by.${by}`)].filter(Boolean).join(" · ")
   }
+
   // A question that is not on screen is reached from its line; every other finding goes in or out of the fix there.
   const action = () => {
     const edit = props.editor
+
     if (!edit) return
     const approach = proposedApproach(finding())
+
     // Left as is, a question with one way to do it goes into the fix from here; with more, the person has to say which.
     if (finding().kind === "decision" && (chosen() || finding().approaches.filter((item) => !keeps(item)).length !== 1)) {
       // It waits in the line of questions above.
       if (chosen() && props.row.by === "agent" && (asked(finding()) || edit.state.asking === finding().id)) return
+
       return { label: ctx.t("packageReview.change"), run: () => edit.move((value) => askAgain(value, finding())) }
     }
+
     if (chosen())
       return { label: ctx.t("packageReview.drop"), run: () => edit.move((value) => chooseApproach(value, finding(), undefined)) }
+
     return approach && { label: ctx.t("packageReview.fixToo"), run: () => edit.move((value) => chooseApproach(value, finding(), approach.id)) }
   }
 
@@ -588,11 +620,14 @@ function FindingRow(props: { row: ReviewRow; editor?: Editor }) {
 /** Facts for whoever knows the package; for a finding in the fix, also another way to do it and a word of one's own. */
 function FindingDetails(props: { findings: readonly Finding[]; editor?: Editor; names?(finding: Finding): string }) {
   const ctx = usePlugin<typeof definition>()
+
   const facts = (finding: Finding) =>
     props.names ? props.names(finding) : finding.id === groupBlocksFindingId ? "" : finding.evidence
+
   const chosen = (finding: Finding) => props.editor && getFindingSelection(props.editor.state, finding.id)
   // The parts of the offer are chosen together, share one note and have one way each: the first one speaks for all.
   const selection = () => props.findings.map(chosen)[0]
+
   const ways = () =>
     props.findings.slice(0, 1).flatMap((finding) => (finding.kind === "decision" ? [] : finding.approaches.filter((item) => !keeps(item))))
 

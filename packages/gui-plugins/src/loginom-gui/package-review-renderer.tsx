@@ -24,10 +24,13 @@ async function messagesSince(client: MountedSession["server"]["client"], session
 
   do {
     const page = await client.message.list(cursor ? { sessionID, cursor } : { sessionID, limit: 200, order: "desc" }, { signal })
+
     for (const message of page.data) {
       found.unshift(message)
+
       if (message.id === messageID) return found
     }
+
     cursor = page.cursor.next ?? undefined
   } while (cursor)
 
@@ -73,11 +76,14 @@ export function setupPackageReview(
     render(props) {
       const data = () => props.session.server.data.session
       const [earlier, setEarlier] = createSignal<readonly SessionMessageInfo[]>([])
+
       const history = createMemo(() => {
         const loaded = data().message.list(props.session.id)
         const known = new Set(loaded.map((message) => message.id))
+
         return [...earlier().filter((message) => !known.has(message.id)), ...loaded]
       })
+
       const reverted = () => data().get(props.session.id)?.revert?.messageID
       const own = createMemo(() => findReview(props.messages))
       const fixed = createMemo(() => (own() ? undefined : reviewOf(history(), props.promptID, props.messages)))
@@ -85,6 +91,7 @@ export function setupPackageReview(
       createKeyed(
         () => {
           const id = fixed()
+
           return id && !history().some((message) => message.id === id) ? id : undefined
         },
         (id) => {
@@ -94,29 +101,40 @@ export function setupPackageReview(
           void messagesSince(client, props.session.id, id, abort.signal).then(setEarlier, () => undefined)
         },
       )
+
       // The review this turn made, or the one it was asked to fix.
       const review = createMemo(() => {
         const made = own()
+
         if (made) return { ...made, fix: false }
 
         const message = history().find((message) => message.id === fixed())
         const found = message?.type === "assistant" && findReview([message])
+
         return found ? { ...found, fix: true } : undefined
       })
+
       const rounds = createMemo(() => {
         const found = review()
+
         return found ? reviewRounds(history(), found.messageID, reverted()) : []
       })
+
       const last = () => rounds().at(-1)
       const running = () => !!last()?.last && data().status(props.session.id) === "running"
+
       // The news of a review is in one place: under it while nothing has come of it, then under the latest fix.
       const current = () => {
         if (!last()?.begun || running()) return !review()?.fix
+
         return last()?.promptID === props.promptID
       }
+
       const card = createMemo(() => {
         const found = review()
+
         if (!found || (found.fix && !rounds().some((round) => round.promptID === props.promptID))) return
+
         return {
           key: JSON.stringify([props.session.key, found.messageID, found.partID, found.fix && props.promptID, !!last()?.record]),
           turnID: found.messageID,

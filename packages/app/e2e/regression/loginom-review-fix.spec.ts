@@ -10,6 +10,7 @@ import {
   packageReviewPlanMarker,
   type PackageReviewReport,
   packageReviewReportTool,
+  readPackageReviewPlan,
 } from "../../../loginom-agent/src/package-review-contract"
 import { pageMessagesFrom } from "../utils/app"
 import { setupPackageChanges } from "../utils/loginom-package-changes"
@@ -17,6 +18,7 @@ import { loginomProductPlugin } from "../utils/loginom-settings"
 import { assistantMessage, sessionID, setupTimeline, textPart, toolPart, userMessage, userText } from "../utils/timeline"
 
 const reviewID = "msg_1001_review"
+
 const report: PackageReviewReport = {
   version: 1,
   packagePath: "/user/Продажи.lgp",
@@ -88,6 +90,7 @@ const tidy: PackageReviewReport["findings"][number] = {
 }
 
 const step = (label: string, index: number) => ({ label, guid: `guid-step-${index}`, module: "Продажи" })
+
 const blocks = (...parts: [name: string, ...labels: string[]][]): PackageReviewReport["findings"][number] => ({
   id: "group-blocks",
   category: "structure",
@@ -99,6 +102,7 @@ const blocks = (...parts: [name: string, ...labels: string[]][]): PackageReviewR
   nodes: parts.flatMap(([, ...labels]) => labels).map(step),
   approaches: [{ id: "blocks", label: "Собрать шаги в блоки", description: "Каждый блок станет подмоделью с этим названием." }],
 })
+
 const gather = blocks(["Подготовка продаж", "Фильтр 1", "Город, область", "Слияние 1"], ["Расчёт скидок", "Калькулятор 1", "Калькулятор 2"])
 
 const reviewOf = (published: PackageReviewReport) => [
@@ -111,6 +115,7 @@ const reviewOf = (published: PackageReviewReport) => [
     { id: reviewID, parentID: "msg_1000_ask", created: 1700000001000 },
   ),
 ]
+
 const review = reviewOf(report)
 
 const plan = (...ids: string[]): PackageReviewPlan => ({
@@ -119,14 +124,12 @@ const plan = (...ids: string[]): PackageReviewPlan => ({
   packagePath: report.packagePath,
   packageName: report.packageName,
   mode: "batch",
-  selected: [...report.findings, tidy, gather]
-    .filter((finding) => ids.includes(finding.id))
-    .map((finding) => ({
-      findingId: finding.id,
-      title: finding.title,
-      approachId: finding.approaches[0]!.id,
-      approachLabel: finding.approaches[0]!.label,
-    })),
+  selected: [...report.findings, tidy, gather].flatMap((finding) => (ids.includes(finding.id) ? [{
+    findingId: finding.id,
+    title: finding.title,
+    approachId: finding.approaches[0]!.id,
+    approachLabel: finding.approaches[0]!.label,
+  }] : [])),
   customItems: [],
 })
 
@@ -163,7 +166,7 @@ const items: (typeof PackageFixItem.Type)[] = [
 const sent = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String, metadata: Schema.Record(Schema.String, Schema.Unknown) }))
 
 async function open(page: Page, messages: SessionMessageInfo[], width = 1280) {
-  const prompts: { text: string; metadata: Readonly<Record<string, unknown>> }[] = []
+  const prompts: ReturnType<typeof sent>[] = []
   await setupTimeline(page, {
     sessionMessages: messages,
     // By pages from the end, as the service gives them.
@@ -173,6 +176,7 @@ async function open(page: Page, messages: SessionMessageInfo[], width = 1280) {
     viewport: { width, height: 900 },
     onPrompt: ({ body }) => void prompts.push(sent(body)),
   })
+
   return { prompts, cards: page.locator("[data-loginom-package-review]") }
 }
 
@@ -188,6 +192,7 @@ for (const width of [1280, 390])
     await expect(cards).toHaveCount(1)
     await expect(cards.getByRole("heading", { name: "Нашёл 4 замечания" })).toBeVisible()
     await expect(cards.getByText("Исправлю 2, 2 на заметку.")).toBeVisible()
+
     for (const item of report.findings) await expect(finding(cards, item.id)).toBeVisible()
     await fits(cards)
 
@@ -231,6 +236,7 @@ for (const width of [1280, 390])
 
 test("a question left as is with more than one way to fix it comes back from its line", async ({ page }) => {
   const [period, returns] = report.findings
+
   const branch = {
     ...period!,
     id: "branch",
@@ -241,6 +247,7 @@ test("a question left as is with more than one way to fix it comes back from its
       { id: "other", label: "Считать отдельно", description: "Вывести строкой «Без филиала»." },
     ],
   }
+
   const { cards } = await open(page, reviewOf({ ...report, findings: [returns!, period!, branch] }))
   const question = cards.getByRole("group")
   await expect(question).toContainText("Считать 31 марта целиком?")
@@ -300,7 +307,7 @@ for (const width of [1280, 390])
 
     await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
     await expect.poll(() => prompts.length).toBe(1)
-    const sentPlan = prompts[0]!.metadata[packageReviewPlanMarker] as PackageReviewPlan
+    const sentPlan = readPackageReviewPlan(prompts[0]!.metadata[packageReviewPlanMarker])!
     expect(sentPlan.selected.map((item) => item.findingId)).toEqual(["tidy-scheme"])
     expect(prompts[0]!.metadata.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
     await fits(cards)
@@ -327,16 +334,18 @@ for (const width of [1280, 390])
 
     await cards.getByRole("button", { name: "Исправить 2 и навести порядок" }).click()
     await expect.poll(() => prompts.length).toBe(1)
-    const sentPlan = prompts[0]!.metadata[packageReviewPlanMarker] as PackageReviewPlan
+    const sentPlan = readPackageReviewPlan(prompts[0]!.metadata[packageReviewPlanMarker])!
     expect(sentPlan.selected.map((item) => item.findingId)).toEqual(["period", "returns", "tidy-scheme"])
   })
 
 test("the offer waits for an open question instead of sending the plan past it", async ({ page }) => {
   const question = report.findings[0]!
+
   const asked = {
     ...question,
     approaches: question.approaches.map((approach) => ({ ...approach, recommended: approach.keep === true })),
   }
+
   const { prompts, cards } = await open(page, reviewOf({ ...report, findings: [asked, tidy] }))
   await expect(cards.getByText("Вопрос 1 из 1")).toBeVisible()
   await cards.getByRole("button", { name: "Навести порядок в схеме" }).click()
@@ -354,6 +363,7 @@ test("the names have a result line of their own, outside «Исправил N и
     ...reviewOf({ ...report, findings: [...report.findings, tidy] }),
     ...fix({ items: [...items, named], sent: ["period", "returns", "name", "tidy-scheme"] }),
   ])
+
   const card = cards.filter({ has: page.getByText("Отправлено · 3") })
   await expect(card.getByRole("heading", { name: "Исправил 1 из 3" })).toBeVisible()
   // Nothing was calculated for the names, so the line does not call them checked.
@@ -366,10 +376,12 @@ test("the names have a result line of their own, outside «Исправил N и
 
 test("the opened result shows the names that nodes have now, not the promised ones", async ({ page }) => {
   const text = "1 из 2 узлов получил понятное название, «Фильтр 1» остался прежним: Loginom не дал его сменить."
+
   const { cards } = await open(page, [
     ...reviewOf({ ...report, findings: [tidy] }),
     ...fix({ items: [{ ...named, text }], sent: ["tidy-scheme"], names: { "guid-14": "Выручка по городам" } }),
   ])
+
   const card = cards.last()
   await expect(finding(card, "tidy-scheme")).toContainText(text)
   await card.getByRole("button", { name: "Порядок в схеме", exact: true }).click()
@@ -383,15 +395,18 @@ test("a fix that is not checked still holds the copy back beside the names", asy
     ...reviewOf({ ...report, findings: [...report.findings, tidy] }),
     ...fix({ items: [items[0]!, items[1]!, named], sent: ["period", "returns", "tidy-scheme"] }),
   ])
+
   await expect(cards.last().getByText("Не всё проверено: заменять исходный пакет рано.")).toBeVisible()
 })
 
 test("the top line names the names when nothing else came out", async ({ page }) => {
   const failed = ["period", "returns"].map((findingId) => ({ findingId, status: "failed" as const, text: "Loginom не принял правку" }))
+
   const { cards } = await open(page, [
     ...reviewOf({ ...report, findings: [...report.findings, tidy] }),
     ...fix({ items: [...failed, named], sent: ["period", "returns", "tidy-scheme"] }),
   ])
+
   const card = cards.last()
   await expect(card.getByRole("heading", { name: "Навёл порядок в схеме, остальное не вышло" })).toBeVisible()
   await expect(card.getByText("Правки в рабочей копии.", { exact: true })).toBeVisible()
@@ -403,6 +418,7 @@ test("the numbers agree while the fixes and the names are in work", async ({ pag
     ...reviewOf({ ...report, findings: [...report.findings, tidy] }),
     ...fix({ completed: false, sent: ["period", "returns", "tidy-scheme"] }),
   ])
+
   await expect(cards.getByText("Исправляю 2 в копии. Ваш пакет не изменится.")).toBeVisible()
   await expect(cards.getByText("В работе · 2")).toBeVisible()
   await expect(finding(cards, "tidy-scheme")).toContainText("Дать узлам понятные названия")
@@ -419,6 +435,7 @@ for (const [status, text, heading, hint] of [
       ...reviewOf({ ...report, findings: [tidy] }),
       ...fix({ items: [{ ...named, status, text }], sent: ["tidy-scheme"] }),
     ])
+
     const card = cards.last()
     await expect(card.getByRole("heading", { name: heading })).toBeVisible()
     await expect(card.getByText(hint, { exact: true })).toBeVisible()
@@ -427,6 +444,7 @@ for (const [status, text, heading, hint] of [
     const above = cards.filter({ hasText: "Отправлено: навести порядок в схеме. Итог ниже, под ответом агента." })
     await expect(above).toBeVisible()
     await expect(above.getByRole("button", { name: "Показать замечания" })).toHaveCount(0)
+
     // Names that cannot be given do not come back as work to finish.
     if (status !== "unchecked") return void (await expect(card.getByRole("button", { name: /Доделать|Исправить|Навести/ })).toHaveCount(0))
     await card.getByRole("button", { name: "Доделать порядок в схеме" }).click()
@@ -502,10 +520,12 @@ const gathered = { findingId: "group-blocks", status: "fixed" as const, text: "5
 
 test("names and blocks have a result each, and only the unfinished one goes on", async ({ page }) => {
   const text = "собрал 1 блок из 2, дальше связь с Loginom прервалась"
+
   const { prompts, cards } = await open(page, [
     ...reviewOf({ ...report, findings: [tidy, gather] }),
     ...fix({ items: [named, { ...gathered, status: "unchecked", text }], sent: ["tidy-scheme", "group-blocks"], names: { "guid-14": "Выручка по городам" } }),
   ])
+
   const card = cards.last()
   await expect(card.getByRole("heading", { name: "Навёл порядок не до конца" })).toBeVisible()
   await expect(card.getByText("Правки в рабочей копии.", { exact: true })).toBeVisible()
@@ -532,6 +552,7 @@ test("blocks that Loginom refused are told beside the fixes and do not come back
       sent: ["period", "returns", "tidy-scheme", "group-blocks"],
     }),
   ])
+
   const card = cards.last()
   await expect(card.getByRole("heading", { name: "Исправил 2 из 2" })).toBeVisible()
   await expect(finding(card, "group-blocks")).toHaveText("Блоки · Не вышло: на границе блока больше четырёх связей")
@@ -543,6 +564,7 @@ test("the top line does not call the diagram tidy when only the names came out",
     ...reviewOf({ ...report, findings: [tidy, gather] }),
     ...fix({ items: [named, { ...gathered, status: "failed", text: "на границе блока больше четырёх связей" }], sent: ["tidy-scheme", "group-blocks"] }),
   ])
+
   const card = cards.last()
   await expect(card.getByRole("heading", { name: "Навёл порядок не до конца" })).toBeVisible()
   await expect(card.getByRole("button", { name: /Доделать|Навести/ })).toHaveCount(0)
@@ -553,6 +575,7 @@ test("the numbers leave the names and the blocks out while they are in work", as
     ...reviewOf({ ...report, findings: [...report.findings, tidy, gather] }),
     ...fix({ completed: false, sent: ["period", "returns", "tidy-scheme", "group-blocks"] }),
   ])
+
   await expect(cards.getByText("Исправляю 2 в копии. Ваш пакет не изменится.")).toBeVisible()
   await expect(cards.getByText("В работе · 2")).toBeVisible()
   await expect(finding(cards, "tidy-scheme")).toHaveText("Дать узлам понятные названия")
@@ -597,11 +620,13 @@ test("review card keeps its result in a long conversation loaded from its end", 
     const asked = `msg_15${String(index).padStart(2, "0")}_ask`
     const answered = `msg_15${String(index).padStart(2, "0")}_told`
     const created = 1700000010000 + index * 10
+
     return [
       userMessage([userText(`Вопрос ${index}`)], { id: asked, created }),
       assistantMessage([textPart(`prt_talk_${index}`, "Подробный ответ. ".repeat(60), answered)], { id: answered, parentID: asked, created: created + 1 }),
     ]
   }).flat()
+
   const { cards } = await open(page, [...review, ...talk, ...fix({ items })])
   await expect(cards.last().getByRole("heading", { name: "Исправил 1 из 3" })).toBeVisible()
   await expect(finding(cards.last(), "folder")).toBeVisible()
@@ -609,9 +634,11 @@ test("review card keeps its result in a long conversation loaded from its end", 
 
 test("the copy's card names an edit the agent has not checked before the copy is saved", async ({ page }) => {
   const checked = { findingId: "period", status: "fixed" as const, text: "4 118 строк до и после", checkedBy: "op-1" }
+
   const { card } = await setupPackageChanges(page, {
     fixed: [checked, { findingId: "returns", status: "unchecked", text: "вычитание возвратов" }],
   })
+
   await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
   await expect(card.getByRole("note")).toHaveText(
     "Агент изменил, но не проверил: «вычитание возвратов». Проверьте это в копии, прежде чем заменять исходный пакет.",
@@ -622,6 +649,7 @@ test("the copy's card has no warning when every edit is checked", async ({ page 
   const { card } = await setupPackageChanges(page, {
     fixed: [{ findingId: "period", status: "fixed", text: "4 118 строк до и после", checkedBy: "op-1" }],
   })
+
   await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
   await expect(card.getByRole("note")).toHaveCount(0)
 })
