@@ -222,6 +222,7 @@ export function PackageChangesCard(props: {
   })
 
   onMount(() => {
+    send({ kind: "shown" })
     const mountedState = state()
 
     if (mountedState.kind === "working" || mountedState.kind === "opening") send({ kind: "refresh" })

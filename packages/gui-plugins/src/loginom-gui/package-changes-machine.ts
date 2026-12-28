@@ -30,6 +30,7 @@ export type State = { outcome: Outcome; openFailed?: boolean } & (
 )
 
 export type Event =
+  | { kind: "shown" }
   | { kind: "start"; action: Action }
   | { kind: "confirmed" }
   | { kind: "cancel" }
@@ -102,6 +103,10 @@ export function canRecover(outcome: Outcome, action?: Action) {
 }
 
 export function transition(state: State, event: Event): State {
+  // The state outlives its card. What an ended action was refused for may be over; an unconfirmed one is still in doubt.
+  if (event.kind === "shown")
+    return state.kind === "ready" && state.failure !== "unconfirmed" ? { kind: "ready", outcome: state.outcome } : state
+
   if (event.kind === "refresh") {
     // A status read can precede admission of a write whose response was lost.
     if (

@@ -171,3 +171,17 @@ test.each(writes.filter((write) => write.action === "replace" || write.action ==
     })
   },
 )
+
+test("a card shown anew forgets a refusal, and nothing that is still under way or in doubt", () => {
+  const working = transition(ready({ kind: "draft" }), { kind: "start", action: "discard" })
+
+  expect(transition(transition(working, { kind: "failure", failure: "stale" }), { kind: "shown" })).toEqual({ kind: "ready", outcome: { kind: "draft" } })
+  expect(transition(working, { kind: "shown" })).toBe(working)
+
+  const doubtful = transition(working, { kind: "failure", failure: "unconfirmed" })
+  expect(transition(doubtful, { kind: "shown" })).toBe(doubtful)
+
+  const confirming = transition(ready({ kind: "draft" }), { kind: "start", action: "replace" })
+  expect(transition(confirming, { kind: "shown" })).toBe(confirming)
+  expect(transition(initial, { kind: "shown" })).toBe(initial)
+})

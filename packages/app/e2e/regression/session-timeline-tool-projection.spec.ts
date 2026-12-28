@@ -1585,6 +1585,29 @@ test("without a connection to Loginom a copy cannot be compared again", async ({
   await expect(page.getByRole("button", { name: again })).toBeDisabled()
 })
 
+test("a refused action can be tried again once the person comes back to the conversation", async ({ page }) => {
+  const options = { newTimeline: true, review: "changes" as const, changed: true, onRpc: loginomSettingsFixture().onRpc }
+  const { card, calls } = await setupPackageChanges(page, options)
+  const replace = card.getByRole("button", { name: "Заменить исходный…" })
+  const confirm = page.getByRole("dialog").getByRole("button", { name: "Заменить", exact: true })
+  await replace.click()
+  await confirm.click()
+  await expect(card.getByRole("alert")).toHaveText("Карточка больше не соответствует текущему пакету. Пакет не изменён.")
+  await expect(replace).toBeDisabled()
+
+  await page.getByRole("button", { name: "Каталог", exact: true }).click()
+  await expect(card).toHaveCount(0)
+  // What the refusal was about is over by then.
+  options.changed = false
+  await page.goBack()
+  await expect(replace).toBeEnabled()
+  await expect(card.getByRole("alert")).toHaveCount(0)
+  await replace.click()
+  await confirm.click()
+  await expect(card.getByText(/^Исходный пакет заменён/)).toBeVisible()
+  expect(calls.map(({ method }) => method)).toEqual(["replace-original", "replace-original"])
+})
+
 test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {
   const { card } = await setupPackageChanges(page, { review: "changes" })
   await page.setViewportSize({ width: 1280, height: 1080 })
