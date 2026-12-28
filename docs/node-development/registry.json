@@ -4114,7 +4114,8 @@
       "runtime": "loginom-7.4.2-linux-chromium-ru",
       "platform": "linux-x64",
       "issue_key": "LAB-8170",
-      "scope": "PR #2208 (HEAD 9827a628edc40af8191ea192638aa2a1ae165ab7, MERGE_SHA db0556f27ca330238b9f7a0cfe3909b13147a047): двойная живая приёмка 60/60 PASS (worker 30/30 + reviewer 30/30 по 10 explicit_cases, включая imports-warehouse 6/6 PASS с cold, openai/gpt-6.1-terra/high) и Studio QA Контуры A/B + LGP_UNCHANGED PASS (LAB-8516)."
+      "scope": "PR #2208 (HEAD 9827a628edc40af8191ea192638aa2a1ae165ab7, MERGE_SHA db0556f27ca330238b9f7a0cfe3909b13147a047): двойная живая приёмка 60/60 PASS (worker 30/30 + reviewer 30/30 по 10 explicit_cases, включая imports-warehouse 6/6 PASS с cold, openai/gpt-6.1-terra/high) и Studio QA Контуры A/B + LGP_UNCHANGED PASS (LAB-8516).",
+      "url": "https://github.com/gooddaytoday/loginom-ai-agent/pull/2208"
     }
   },
   "nodes": [

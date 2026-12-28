@@ -8,7 +8,7 @@
 > - Обычный PR узла после полного гейта сливает `Merge Marshal` (по команде старта пилота). `docs/node-development/registry.json` обновляется отдельным PR после слияния.
 
 Статус: `accepted` (Этап 0 `PR #2206` и Этап 1 + W1 `PR #2208` `MERGE_SHA=db0556f27ca330238b9f7a0cfe3909b13147a047` приняты и влиты; Этап 2 — отдельное назначение). Редакция 1 от 2026-10-05, автор — переработка подпланов в ветке `node-coverage-plans`.
-Component ID: `component.imports.Warehouse`, slug `imports-warehouse`. Runtime type и режим: `imports.warehouse` / `process` — предложение до конца этапа 0.
+Component ID: `component.imports.Warehouse`, slug `imports-warehouse`. Runtime type и режимы: `imports.warehouse` / `process`, `dimension` (подтверждены и приняты на этапах 0–1, PR #2206 и PR #2208).
 База назначения: ветка задания из карточки; исследованы исходники `loginom@dada8010e`. Loginom: ожидается 7.4.2, фактические версию/редакцию и ОС сервера записать на этапе 0; платформа исполнителя — Linux x64.
 
 Шаблон — [node-plan](../../templates/node-plan.md), образец нового узла — [ARIMAX](../datamining-arimax/plan.md). Общий порядок — [RUNBOOK](../../RUNBOOK.md) и [CLI-приёмка](../../workflow/acceptance-cli.md). [Карточка](README.md) · [реестр](../../registry.json).
