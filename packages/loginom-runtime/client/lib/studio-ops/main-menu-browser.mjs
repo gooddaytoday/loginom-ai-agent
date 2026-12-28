@@ -3,10 +3,25 @@ export async function runMainMenu(page, task, runtime, _poll, _evaluate, receipt
   const external = task.parameters.command === 'external' && !task.verifyOnly;
   const popup = external ? page.waitForEvent('popup', {timeout: 5000}).then(() => true, () => false) : null;
   let result = await page.evaluate(`(${surface})((${runtime})(${input}),${input},${drivers.map(driver => driver.toString()).join(',')})`);
+  const step = (method, value) => page.evaluate(({operation, method, value}) =>
+    globalThis.__loginomDockPreparationV1?.mainMenuReceipts?.get(operation)?.[method]?.(value),
+  {operation: task.operationId, method, value});
+  if (result.keyboard) {
+    let sent = false;
+    try {
+      const key = await step('beginKey');
+      if (key) {
+        await page.keyboard.press(key);
+        sent = true;
+      }
+    } catch {
+      sent = false;
+    }
+    result = await step('finishKey', sent).catch(() => null) ?? {
+      status: 'AMBIGUOUS', effectPossible: true, cleanupComplete: false, code: 'MAIN_MENU_KEY_UNCONFIRMED',
+    };
+  }
   if (result.resize) {
-    const step = method => page.evaluate(({operation, method}) =>
-      globalThis.__loginomDockPreparationV1?.mainMenuReceipts?.get(operation)?.[method]?.(),
-    {operation: task.operationId, method});
     const point = await step('beginDrag');
     if (!point) return receipt(task, {actionKey: task.actionKey, status: 'NOT_APPLIED', code: 'MAIN_MENU_SPLITTER_UNAVAILABLE'});
     const uncertain = {status: 'AMBIGUOUS', effectPossible: true, cleanupComplete: false, code: 'MAIN_MENU_RESIZE_UNCONFIRMED'};
@@ -76,6 +91,8 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
   let signature;
   let phaseStarted = false;
   let effectPossible = task.verifyOnly === true;
+  let requestKeyboard;
+  const keyboardRequest = new Promise(resolve => { requestKeyboard = resolve; });
   const guard = () => {
     need(Date.now() < task.deadline && prep?.document === document && prep.id === task.documentId
       && globalThis.__loginomDockPreparationV1 === prep && prep.receipts.get(task.sourceOperation) === prepared
@@ -111,12 +128,22 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
     const nav = inside(bar, prefix + ';NavigationBar;NavigationPanel');
     const crumbPrefix = prefix + ';cnrNaviMode;b.s_';
     const crumbs = nav ? all('[data-tid]', nav).filter(el => tid(el).startsWith(crumbPrefix)) : [];
-    const progress = ['ConsoleForm;ProgressForm', 'MF;ConsoleForm;ProgressForm'].some(id => pick(id));
+    const consoles = ['ConsoleForm', 'MF;ConsoleForm'].flatMap(id => exact(id))
+      .filter(el => !el.closest('.x-hidden-offsets'));
+    if (consoles.length > 1) return null;
+    const consoleForm = consoles[0];
+    const docked = tid(consoleForm) === 'MF;ConsoleForm';
+    if (consoleForm && (native(consoleForm)?.$className !== 'bg.app.view.ConsoleForm'
+      || consoleForm.classList.contains('x-docked-bottom') !== docked)) return null;
+    const consoleMode = consoleForm ? docked ? 'docked' : 'floating' : null;
+    const toolbarButton = name => inside(toolbar, toolbarTid + ';' + name);
+    const progress = toolbarButton('btnProgress');
     return {
-      card, tab, tabTid, prefix, toolbar, panel, panelRoot, crumbs, crumbPrefix, progress, bar,
+      card, tab, tabTid, prefix, toolbar, panel, panelRoot, crumbs, crumbPrefix, consoleMode, bar,
+      consoleVerified: Boolean(native(progress)) && pressed(progress) === Boolean(consoleMode),
       addressButton: suffix => inside(bar, prefix + ';' + suffix),
       node: card.Controller?.Node?.data?.node,
-      toolbarButton: name => inside(toolbar, toolbarTid + ';' + name),
+      toolbarButton,
       panelButton: name => panelRoot ? inside(panelRoot, panels[panel][1] + ';' + name) : null,
     };
   }
@@ -173,7 +200,7 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
       toolbar_width: Math.round(current.toolbar.getBoundingClientRect().width),
       splitter_width: Math.round(pick('MF;cntMain;bordersplitter')?.getBoundingClientRect().width ?? 0),
       toolbar: toolbarNames.map(name => control(name, current.toolbarButton(name))),
-      panel: current.panel, console_open: current.progress,
+      panel: current.panel, console_open: Boolean(current.consoleMode),
       menu: (menuNames[current.panel] ?? []).map(name => control(name, current.panelButton(name))),
       breadcrumbs: current.crumbs.map(crumbText),
       history: ['up', 'back', 'forward'].map(name => control(name, current.addressButton(name))),
@@ -204,6 +231,38 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
     el.click();
   }
 
+  async function pressKey(el, key, ownsFocus) {
+    const ready = () => {
+      const current = state();
+      return current && ownsFocus(current) && document.activeElement === el && ui.hitPoint(el);
+    };
+    need(ready(), 'MAIN_MENU_KEY_UNCONFIRMED');
+    markGesture();
+    const confirmed = await new Promise(resolve => {
+      const record = records.get(task.operationId);
+      record.beginKey = () => Date.now() < task.deadline - 300 && ready() ? key : null;
+      record.finishKey = sent => {
+        delete record.beginKey;
+        delete record.finishKey;
+        resolve(sent);
+        return work;
+      };
+      requestKeyboard({keyboard: true});
+    });
+    need(confirmed, 'MAIN_MENU_KEY_UNCONFIRMED');
+  }
+
+  async function backspaceAtEnd(el, ownsEditor) {
+    const value = el.value;
+    const last = [...new Intl.Segmenter().segment(value)].at(-1);
+    need(last, 'MAIN_MENU_KEY_UNCONFIRMED');
+    el.setSelectionRange(value.length, value.length);
+    await pressKey(el, 'Backspace', current => ownsEditor(current) && el.value === value
+      && el.selectionStart === value.length && el.selectionEnd === value.length);
+    await wait(current => ownsEditor(current) && document.activeElement === el
+      && el.value === value.slice(0, last.index));
+  }
+
   async function wait(read) {
     while (Date.now() < task.deadline - 300) {
       const current = state();
@@ -230,63 +289,69 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
     return {status: 'SUCCEEDED', output, effectPossible};
   };
 
-  try {
-    const before = state();
-    need(before, 'MAIN_MENU_ACTIVE_TAB_UNVERIFIED');
-    records = (prep.mainMenuReceipts ??= new Map());
-    signature = JSON.stringify(input);
-    if (task.verifyOnly) {
-      const record = records.get(task.operationId);
-      need(record?.prepared === prepared && record.signature === signature && record.read,
-        'MAIN_MENU_UNCONFIRMED');
-      const output = record.read(before);
-      need(output && JSON.stringify(output) === JSON.stringify(record.output), 'MAIN_MENU_UNCONFIRMED');
-      if (input.command === 'external') {
-        need(record.popupSeen === true, 'MAIN_MENU_POPUP_UNCONFIRMED');
-        output.popup_opened = true;
+  const work = run();
+  return Promise.race([work, keyboardRequest]);
+
+  async function run() {
+    try {
+      const before = state();
+      need(before, 'MAIN_MENU_ACTIVE_TAB_UNVERIFIED');
+      records = (prep.mainMenuReceipts ??= new Map());
+      signature = JSON.stringify(input);
+      if (task.verifyOnly) {
+        const record = records.get(task.operationId);
+        need(record?.prepared === prepared && record.signature === signature && record.read,
+          'MAIN_MENU_UNCONFIRMED');
+        const output = record.read(before);
+        need(output && JSON.stringify(output) === JSON.stringify(record.output), 'MAIN_MENU_UNCONFIRMED');
+        if (input.command === 'external') {
+          need(record.popupSeen === true, 'MAIN_MENU_POPUP_UNCONFIRMED');
+          output.popup_opened = true;
+        }
+        return {status: 'SUCCEEDED', output, effectPossible: record.effectPossible};
       }
-      return {status: 'SUCCEEDED', output, effectPossible: record.effectPossible};
-    }
-    need(before.tabTid === input.tab_tid && !records.has(task.operationId)
-      && ![...records.values()].some(entry => entry.pending), 'MAIN_MENU_ACTIVE_TAB_UNVERIFIED');
-    need(clear(before) && !pick('LockForm'), 'MAIN_MENU_BLOCKED');
-    const sameView = current => current.card === before.card && current.node === before.node;
-    const unchanged = current => sameView(current) && clear(current);
-    const ctx = {ui, before, input, task, pick, tid, panelIds: panels, expanded, click, wait, clear,
-      snapshot, crumbText, prepared, app, main, conn, sameView, unchanged, state, pressed, disabled, guard, markGesture, findDriver, packageDriver};
-    let read = current => unchanged(current) && {...snapshot(current), ...toolbarPreference()};
-    if (input.command !== 'inspect') {
-      read = null;
-      for (const driver of [toolbarDriver, addressDriver, treeDriver, packageDriver]) {
-        read = await driver(ctx);
-        if (read) break;
+      need(before.tabTid === input.tab_tid && !records.has(task.operationId)
+        && ![...records.values()].some(entry => entry.pending), 'MAIN_MENU_ACTIVE_TAB_UNVERIFIED');
+      need(clear(before) && !pick('LockForm'), 'MAIN_MENU_BLOCKED');
+      const sameView = current => current.card === before.card && current.node === before.node;
+      const unchanged = current => sameView(current) && clear(current);
+      const ctx = {ui, before, input, task, pick, tid, panelIds: panels, expanded, click, wait, clear,
+        snapshot, crumbText, prepared, app, main, conn, sameView, unchanged, state, disabled, guard, markGesture,
+        pressKey, backspaceAtEnd, findDriver, packageDriver};
+      let read = current => unchanged(current) && current.consoleVerified && {...snapshot(current), ...toolbarPreference()};
+      if (input.command !== 'inspect') {
+        read = null;
+        for (const driver of [toolbarDriver, addressDriver, treeDriver, packageDriver]) {
+          read = await driver(ctx);
+          if (read) break;
+        }
+        need(read, 'MAIN_MENU_UNKNOWN_COMMAND');
       }
-      need(read, 'MAIN_MENU_UNKNOWN_COMMAND');
-    }
-    if (input.command === 'toolbar_resize') {
-      const plan = read;
-      records.set(task.operationId, {
-        prepared, signature, pending: true,
-        beginDrag() {
-          try {
-            const point = plan.beginDrag(state());
-            if (!point) {
+      if (input.command === 'toolbar_resize') {
+        const plan = read;
+        records.set(task.operationId, {
+          prepared, signature, pending: true,
+          beginDrag() {
+            try {
+              const point = plan.beginDrag(state());
+              if (!point) {
+                records.delete(task.operationId);
+                return null;
+              }
+              markGesture();
+              records.get(task.operationId).finishDrag = () => complete(plan.read).catch(fail);
+              return point;
+            } catch {
               records.delete(task.operationId);
               return null;
             }
-            markGesture();
-            records.get(task.operationId).finishDrag = () => complete(plan.read).catch(fail);
-            return point;
-          } catch {
-            records.delete(task.operationId);
-            return null;
-          }
-        },
-      });
-      return {resize: true};
+          },
+        });
+        return {resize: true};
+      }
+      return await complete(read);
+    } catch (error) {
+      return fail(error);
     }
-    return await complete(read);
-  } catch (error) {
-    return fail(error);
   }
 }

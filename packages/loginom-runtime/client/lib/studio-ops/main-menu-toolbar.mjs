@@ -1,6 +1,6 @@
 export async function mainMenuToolbar(ctx) {
   const {
-    ui, before, input, pick, panelIds, expanded, click, wait, clear, snapshot, sameView, unchanged, pressed,
+    ui, before, input, pick, panelIds, expanded, click, wait, clear, snapshot, sameView, unchanged,
   } = ctx;
   const {need, inside, text} = ui;
   const changePanel = (current, panel, open) => {
@@ -14,11 +14,13 @@ export async function mainMenuToolbar(ctx) {
     return current => unchanged(current) && expanded(current) === input.expanded && snapshot(current);
   }
   if (input.command === 'toolbar_resize') {
+    need(before.consoleVerified && before.consoleMode !== 'docked', 'MAIN_MENU_CONSOLE_UNVERIFIED');
     const id = 'MF;cntMain;bordersplitter';
     const splitter = pick(id);
     return {
       beginDrag(current) {
-        if (!current || !unchanged(current) || current.panel !== before.panel
+        if (!current || !unchanged(current) || current.panelRoot !== before.panelRoot
+          || !current.consoleVerified || current.consoleMode !== before.consoleMode
           || expanded(current) !== true || splitter !== pick(id)
           || !splitter?.classList.contains('x-splitter-vertical')
           || ui.native(splitter)?.getXType?.() !== 'bordersplitter') return null;
@@ -28,7 +30,8 @@ export async function mainMenuToolbar(ctx) {
         return point && delta && targetX > 0 && targetX < globalThis.innerWidth ? {...point, targetX} : null;
       },
       read(current) {
-        if (!unchanged(current) || current.panel !== before.panel || expanded(current) !== true || current.progress) return false;
+        if (!unchanged(current) || current.panelRoot !== before.panelRoot || expanded(current) !== true
+          || !current.consoleVerified || current.consoleMode) return false;
         const result = snapshot(current);
         return result.toolbar_width === input.width_px && result;
       },
@@ -41,10 +44,10 @@ export async function mainMenuToolbar(ctx) {
   }
   if (input.command === 'processes') {
     const button = before.toolbarButton('btnProgress');
-    need(button && pressed(button) === before.progress, 'MAIN_MENU_CONSOLE_UNVERIFIED');
-    if (before.progress !== input.open) click(button);
-    return current => unchanged(current) && current.progress === input.open
-      && pressed(current.toolbarButton('btnProgress')) === input.open && snapshot(current);
+    need(before.consoleVerified, 'MAIN_MENU_CONSOLE_UNVERIFIED');
+    if (Boolean(before.consoleMode) !== input.open) click(button);
+    return current => unchanged(current) && current.consoleVerified
+      && Boolean(current.consoleMode) === input.open && snapshot(current);
   }
   const about = current => pick(current.prefix + ';About');
   if (input.command === 'section') {

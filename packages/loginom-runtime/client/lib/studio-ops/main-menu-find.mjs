@@ -1,5 +1,5 @@
 export async function mainMenuFind(ctx, tree) {
-  const {ui, input, pick, click, wait, clear, snapshot, unchanged, guard, markGesture, disabled} = ctx;
+  const {ui, before, input, pick, click, wait, clear, snapshot, guard, markGesture, disabled} = ctx;
   const {item, owned, selected, record, recordPath, samePath} = tree;
   const {need, inside, native, text, one, all, visible} = ui;
   const id = 'MF;FindNodeForm';
@@ -9,17 +9,48 @@ export async function mainMenuFind(ctx, tree) {
   const field = name => inside(modal, id + ';' + name);
   const component = name => native(field(name));
   const active = current => owned(current) && selected() === record && pick(id) === modal && clear(current, {modal});
+  const originalPath = before.crumbs.map(ctx.crumbText);
   const apply = () => field('btnApply');
+  const editable = name => {
+    const editor = component(name)?.inputEl?.dom;
+    return field(name)?.contains(editor) && editor.tagName === 'INPUT' && editor.type === 'text'
+      && !editor.readOnly && !editor.disabled && ui.hitPoint(editor) ? editor : null;
+  };
   const cancel = () => {
     const current = ctx.state();
     need(current && active(current) && text(field('btnCancel')) === 'Отмена', 'MAIN_MENU_DIALOG_UNVERIFIED');
     click(field('btnCancel'));
   };
+  const finishCancel = search_result => current => owned(current) && clear(current) && !pick(id) && selected() === record
+    && samePath(current.crumbs.map(ctx.crumbText), originalPath)
+    && {...snapshot(current), search_result};
+  function writeQuery(editor, name, query) {
+    guard();
+    need(active(ctx.state()) && editable(name) === editor && editor, 'MAIN_MENU_SEARCH_UNVERIFIED');
+    editor.focus();
+    need(document.activeElement === editor, 'MAIN_MENU_SEARCH_UNVERIFIED');
+    markGesture();
+    editor.value = query;
+    editor.dispatchEvent(new Event('input', {bubbles: true}));
+  }
   if (input.command === 'tree_find_cancel') {
-    need(apply() && disabled(apply()), 'MAIN_MENU_SEARCH_NOT_EMPTY');
+    const editor = editable('edtLabel');
+    const empty = current => active(current) && editable('edtLabel') === editor && editor.value === ''
+      && apply() && disabled(apply());
+    need(editor && empty(ctx.state()), 'MAIN_MENU_SEARCH_NOT_EMPTY');
+    editor.focus();
+    await ctx.pressKey(editor, 'Enter', empty);
+    await wait(empty);
     cancel();
-    return current => unchanged(current) && !pick(id) && selected() === record
-      && {...snapshot(current), search_result: 'cancelled'};
+    return finishCancel('cancelled');
+  }
+  if (input.command === 'tree_find_backspace') {
+    const editor = editable('edtLabel');
+    writeQuery(editor, 'edtLabel', input.query);
+    need(editor.value === input.query, 'MAIN_MENU_SEARCH_UNVERIFIED');
+    await ctx.backspaceAtEnd(editor, current => active(current) && editable('edtLabel') === editor);
+    cancel();
+    return finishCancel('backspace_verified');
   }
 
   const types = {
@@ -46,16 +77,20 @@ export async function mainMenuFind(ctx, tree) {
     await wait(next => active(next) && match(name, option) && !visible(picker));
   };
   if (input.command === 'tree_find_reset') {
-    const initial = input.node_type === 'all' ? types.scenario : types.all;
-    await choose('cbxNodeType', initial);
+    const target = types[input.node_type];
+    const resetType = target[0] < 2 ? types.derived : target;
+    await choose('cbxNodeType', types.all);
     await choose('cbxSearchBy', criteria.name);
-    await choose('cbxNodeType', types[input.node_type]);
+    await choose('cbxNodeType', resetType);
+    await wait(current => active(current) && match('cbxSearchBy', criteria.label));
+    await choose('cbxNodeType', target);
     await wait(current => active(current) && match('cbxSearchBy', criteria.label));
     await choose('cbxSearchBy', criteria[input.criterion]);
     cancel();
-    return current => unchanged(current) && !pick(id) && selected() === record && {
-      ...snapshot(current), search_result: 'criterion_reset', criterion_after_reset: 'label',
-      criterion_after_choice: input.criterion,
+    const finished = finishCancel('criterion_reset');
+    return current => {
+      const output = finished(current);
+      return output && {...output, criterion_after_reset: 'label', criterion_after_choice: input.criterion};
     };
   }
   await choose('cbxNodeType', types[input.node_type]);
@@ -71,15 +106,8 @@ export async function mainMenuFind(ctx, tree) {
   }
 
   const name = {label: 'edtLabel', name: 'edtName', guid: 'edtGUID'}[input.criterion];
-  const editor = component(name)?.inputEl?.dom;
-  guard();
-  need(active(ctx.state()) && field(name)?.contains(editor) && ui.hitPoint(editor)
-    && !editor.readOnly && !editor.disabled, 'MAIN_MENU_SEARCH_UNVERIFIED');
-  editor.focus();
-  need(document.activeElement === editor, 'MAIN_MENU_SEARCH_UNVERIFIED');
-  markGesture();
-  editor.value = input.query;
-  editor.dispatchEvent(new Event('input', {bubbles: true}));
+  const editor = editable(name);
+  writeQuery(editor, name, input.query);
   const button = await wait(current => active(current) && editor.value === input.query && !disabled(apply()) && apply());
   const noMatch = () => one(all('[data-tid]').filter(el => /^toast(?:-\d+)?$/.test(ctx.tid(el) ?? '')
     && text(el).includes('Ничего не найдено.') && native(el)?.$className === 'Ext.window.Toast'));
@@ -87,11 +115,12 @@ export async function mainMenuFind(ctx, tree) {
   click(button);
   if (input.command === 'tree_find_miss') {
     await wait(current => owned(current) && pick(id) === modal && selected() === record && noMatch());
-    // The form's own Cancel is safe once its native notice no longer intercepts it.
-    await wait(active);
+    await wait(current => active(current) && editable(name) === editor && editor.value === input.query);
+    writeQuery(editor, name, '');
+    await wait(current => active(current) && editable(name) === editor && editor.value === ''
+      && apply() && disabled(apply()));
     cancel();
-    return current => unchanged(current) && !pick(id) && selected() === record
-      && {...snapshot(current), search_result: 'miss'};
+    return finishCancel('miss');
   }
   return current => owned(current) && clear(current) && !pick(id)
     && samePath(recordPath(selected()), input.destination) && {

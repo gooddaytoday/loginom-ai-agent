@@ -16,6 +16,19 @@ export async function mainMenuAddress(ctx) {
   const atPath = path => current => clear(current) && !current.panel
     && isPath(current, path) && snapshot(current);
 
+  if (input.command === 'backspace_outside') {
+    const path = labels(before);
+    const url = location.href;
+    const safe = current => unchanged(current) && current.panelRoot === before.panelRoot
+      && !current.addressButton('cnrEditMode') && ctx.disabled(current.addressButton('back'))
+      && isPath(current, path) && location.href === url && document.activeElement === document.body
+      && globalThis.history?.length === 1 && globalThis.navigation?.canGoBack === false;
+    need((!before.panel || before.panel === 'packages') && path.length === 2 && path[0] === 'Сервер'
+      && ['Начало', 'Пакеты'].includes(path[1]) && safe(before), 'MAIN_MENU_BACKSPACE_UNVERIFIED');
+    await ctx.pressKey(document.body, 'Backspace', safe);
+    return current => safe(current) && {...snapshot(current), backspace_unchanged: true};
+  }
+
   if (input.command === 'history' || input.command === 'breadcrumb') {
     need(!before.panel && !before.addressButton('cnrEditMode'), 'MAIN_MENU_ADDRESS_BLOCKED');
     if (input.command === 'history') click(before.addressButton(input.direction));
@@ -46,7 +59,9 @@ export async function mainMenuAddress(ctx) {
     return atPath([...input.path, input.child]);
   }
 
-  if (!['address_edit', 'address_apply', 'address_reject', 'address_empty'].includes(input.command)) return null;
+  const backspace = input.command === 'address_backspace';
+  const cancelTyped = backspace || input.command === 'address_cancel';
+  if (!cancelTyped && !['address_edit', 'address_apply', 'address_reject', 'address_empty'].includes(input.command)) return null;
   need(!before.panel && before.bar, 'MAIN_MENU_ADDRESS_BLOCKED');
   const field = current => {
     const editor = current.addressButton('cnrEditMode');
@@ -56,6 +71,19 @@ export async function mainMenuAddress(ctx) {
       ? el : null;
   };
   const editorOpen = current => Boolean(current.addressButton('cnrEditMode'));
+  const cursorControl = current => {
+    const model = current.card.Controller?.FController?.FView?.el?.dom;
+    return one([current.prefix + ';ModelForm;btnCursor', 'ModelForm;btnCursor']
+      .map(id => inside(model, id)).filter(Boolean));
+  };
+  const cursor = cancelTyped && input.cancel_with === 'cursor' ? cursorControl(before) : null;
+  const priorPath = cancelTyped ? labels(before) : null;
+  const priorHistory = cancelTyped ? JSON.stringify(snapshot(before).history) : null;
+  if (cancelTyped) {
+    need(!editorOpen(before) && before.crumbs.length && (input.cancel_with !== 'cursor'
+      || cursor && ui.hitPoint(cursor) && typeof native(cursor)?.focus === 'function'),
+    'MAIN_MENU_ADDRESS_BLOCKED');
+  }
   if (!editorOpen(before)) click(before.addressButton('cnrNaviMode;b-3'));
   const el = await wait(current => unchanged(current) && field(current));
   const original = el.value;
@@ -79,6 +107,7 @@ export async function mainMenuAddress(ctx) {
   }
 
   const address = input.command === 'address_empty' ? '' : input.address;
+  if (cancelTyped) need(el.tagName === 'INPUT' && el.type === 'text', 'MAIN_MENU_ADDRESS_BLOCKED');
   need(ui.hitPoint(el), 'MAIN_MENU_ADDRESS_FOCUS_UNVERIFIED');
   guard();
   el.focus();
@@ -86,6 +115,26 @@ export async function mainMenuAddress(ctx) {
   markGesture();
   el.value = address;
   el.dispatchEvent(new Event('input', {bubbles: true}));
+  if (cancelTyped) {
+    const ownsEditor = current => unchanged(current) && field(current) === el
+      && el.tagName === 'INPUT' && el.type === 'text';
+    if (backspace) {
+      need(el.value === address, 'MAIN_MENU_ADDRESS_BLOCKED');
+      await ctx.backspaceAtEnd(el, ownsEditor);
+      key('Escape');
+    } else if (cursor) {
+      const current = ctx.state();
+      need(current && ownsEditor(current) && el.value === address && document.activeElement === el
+        && cursorControl(current) === cursor && ui.hitPoint(cursor), 'MAIN_MENU_ADDRESS_FOCUS_UNVERIFIED');
+      native(cursor).focus();
+    } else {
+      await ctx.pressKey(el, 'Escape', current => ownsEditor(current) && el.value === address);
+    }
+    return current => unchanged(current) && !editorOpen(current) && isPath(current, priorPath)
+      && (!cursor || cursorControl(current) === cursor && cursor.contains(document.activeElement))
+      && JSON.stringify(snapshot(current).history) === priorHistory
+      && {...snapshot(current), editor_open: false, address_result: backspace ? 'backspace_verified' : 'cancelled'};
+  }
   key('Enter');
 
   if (input.command === 'address_apply') return current => !editorOpen(current) && atPath(input.path)(current)

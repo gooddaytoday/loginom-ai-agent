@@ -40,7 +40,10 @@ const menuCommands = {
   history: {direction: choice(['up', 'back', 'forward']), path},
   breadcrumb: {path},
   breadcrumb_child: {path, child: choice(['Сценарий', 'Подключения', 'Компоненты'])},
+  backspace_outside: {},
   address_edit: {mode: choice(['read', 'cancel'])},
+  address_cancel: {address: text, cancel_with: choice(['escape', 'cursor'])},
+  address_backspace: {address: text},
   address_apply: {address: text, path},
   address_reject: {address: text},
   address_empty: {},
@@ -49,6 +52,7 @@ const menuCommands = {
   tree_context: {path},
   tree_find: {path, destination: path, ...searchOptions},
   tree_find_miss: {path, ...searchOptions},
+  tree_find_backspace: {path, query: searchOptions.query},
   tree_find_reset: {path, ...findOptions},
   tree_find_cancel: {path},
   tree_route: {path, destination: path, route: choice(['show', 'configure', 'views'])},
@@ -59,6 +63,7 @@ const menuCommands = {
   ])},
   package_close: cancelClose,
   tree_close: {path, ...cancelClose},
+  packages_close_all_cancel: {package_paths: {type: 'array', minItems: 2, maxItems: 2, uniqueItems: true, items: packagePath}},
   package_dialog_cancel: {dialog: choice(['create', 'open', 'save_as', 'address_save_as'])},
 };
 const lifecycleCommands = {
@@ -95,12 +100,16 @@ function createMainMenuOperation({key, name, description, fields, enabled, destr
         menu: {type: 'array', items: control}, breadcrumbs: {type: 'array', items: text},
         draft_created: {const: true},
         close_result: choice(['closed', 'cancelled', 'discarded']),
+        close_all_cancelled: {const: true},
         popup_opened: {const: true}, locked: {const: true}, console_open: bool, dialog_cancelled: menuCommands.package_dialog_cancel.dialog,
         edition: text, version: text, locale: studioObjectSchema({code: text, label: text}), object_guid: text, editor_path: text, editor_open: bool,
-        address_result: choice(['applied', 'rejected', 'empty', 'cancelled']),
-        search_result: choice(['found', 'miss', 'cancelled', 'criterion_reset']),
+        address_result: choice(['applied', 'rejected', 'empty', 'cancelled', 'backspace_verified']),
+        backspace_unchanged: {const: true},
+        search_result: choice(['found', 'miss', 'cancelled', 'criterion_reset', 'backspace_verified']),
         criterion_after_reset: findOptions.criterion, criterion_after_choice: findOptions.criterion,
-        scheduler_denied: bool, expanded: bool, selection: path, ports: bool, form_cancelled: menuCommands.tree_form_cancel.form,
+        scheduler_denied: bool, scheduler_result: choice(['save_required', 'editor_not_observed']),
+        publish_result: {const: 'save_required'},
+        expanded: bool, selection: path, ports: bool, form_cancelled: menuCommands.tree_form_cancel.form,
         tree_rows: {type: 'array', items: studioObjectSchema({path, expanded: bool, leaf: bool})},
         context_menu: {type: 'array', items: studioObjectSchema({name: text, label: text, enabled: bool, checked: bool})},
         history: {type: 'array', items: control}, save_control: control, share_control: control,
@@ -114,6 +123,9 @@ function createMainMenuOperation({key, name, description, fields, enabled, destr
         || Object.keys(request).some(name => !common.includes(name) && !expected.includes(name))) {
         throw Error('Provide exactly the fields required by the main menu command');
       }
+      if (request.command === 'lock' && context.studioWorkspace.metadata.browserWindowMode !== 'maximized') {
+        throw Error('Lock requires an interactive Studio window');
+      }
       if ([...(request.path ?? []), ...(request.destination ?? [])].some(segment => /[>\x00-\x1f\x7f]/.test(segment))
         || request.address !== undefined
           && (!request.address.startsWith('\\') || /[\x00-\x1f\x7f]/.test(request.address))) {
@@ -124,10 +136,12 @@ function createMainMenuOperation({key, name, description, fields, enabled, destr
           && !/^(?:\{[0-9a-f-]{36}\}|[0-9a-f-]{36})$/i.test(request.query))) {
         throw Error('Provide a nonempty exact Studio search value or a GUID');
       }
-      const closesPackage = ['package_close', 'tree_close'].includes(request.command);
+      const closesPackage = ['package_close', 'tree_close', 'packages_close_all_cancel'].includes(request.command);
       const prepared = prepareStudioScenario(request, context, {writable: closesPackage, extraTask: {actionKey: key}});
       if (closesPackage) {
-        storagePath(request.package_path);
+        const paths = request.package_paths ?? [request.package_path];
+        paths.forEach(storagePath);
+        if (new Set(paths).size !== paths.length) throw Error('Provide two distinct package paths');
         const binding = context.getStorageBinding?.();
         if (context.studioWorkspace.requireStorageBinding || binding) {
           const {checkpoint} = prepared;
@@ -136,7 +150,7 @@ function createMainMenuOperation({key, name, description, fields, enabled, destr
             || binding.origin !== checkpoint.origin) {
             throw Error('A matching selected Loginom package directory is required');
           }
-          requireStorageDestination(request.package_path, binding.directories, 'packages');
+          for (const path of paths) requireStorageDestination(path, binding.directories, 'packages');
         }
       }
       return prepared;
@@ -160,7 +174,10 @@ function createMainMenuOperation({key, name, description, fields, enabled, destr
         history: {breadcrumbs: q.path},
         breadcrumb: {breadcrumbs: q.path},
         breadcrumb_child: {breadcrumbs: q.path ? [...q.path, q.child] : null},
+        backspace_outside: {backspace_unchanged: true},
         address_edit: {editor_open: false, address_result: 'cancelled'},
+        address_cancel: {editor_open: false, address_result: 'cancelled'},
+        address_backspace: {editor_open: false, address_result: 'backspace_verified'},
         address_apply: {editor_open: false, address_result: 'applied', breadcrumbs: q.path},
         address_reject: {editor_open: true, address_result: 'rejected'},
         address_empty: {editor_open: false, address_result: 'empty', breadcrumbs: ['']},
@@ -170,6 +187,7 @@ function createMainMenuOperation({key, name, description, fields, enabled, destr
         tree_ports: {ports: q.open},
         tree_find: {selection: q.destination, search_result: 'found'},
         tree_find_miss: {search_result: 'miss'},
+        tree_find_backspace: {search_result: 'backspace_verified'},
         tree_find_cancel: {search_result: 'cancelled'},
         tree_find_reset: {search_result: 'criterion_reset', criterion_after_reset: 'label',
           criterion_after_choice: q.criterion},
@@ -178,6 +196,7 @@ function createMainMenuOperation({key, name, description, fields, enabled, destr
         package_dialog_cancel: {dialog_cancelled: q.dialog},
         package_close: {close_result: {clean: 'closed', cancel: 'cancelled', discard: 'discarded'}[q.close_mode]},
         tree_close: {close_result: {clean: 'closed', cancel: 'cancelled', discard: 'discarded'}[q.close_mode]},
+        packages_close_all_cancel: {close_all_cancelled: true},
       };
       if (output.command !== q.command || output.document_id !== checkpoint.documentId
         || sameTab && output.tab_tid !== q.tab_tid || output.package_saved !== false || !result.cleanup_complete
@@ -187,7 +206,9 @@ function createMainMenuOperation({key, name, description, fields, enabled, destr
         || q.command === 'tree_context' && !Array.isArray(output.context_menu)
         || q.command === 'tree_inspect' && !Array.isArray(output.tree_rows)
         || q.command === 'tree_form_cancel' && output.form_cancelled !== q.form
-          && !(['package_job', 'node_job'].includes(q.form) && output.scheduler_denied === true)
+          && !(q.form === 'publish' && output.publish_result === 'save_required')
+          && !(['package_job', 'node_job'].includes(q.form)
+            && (output.scheduler_denied === true || output.scheduler_result))
         || Object.entries(proofs[q.command] ?? {}).some(([field, value]) => value === undefined
           || JSON.stringify(output[field]) !== JSON.stringify(value))) {
         throw Error('Main menu receipt differs from the admitted request');
