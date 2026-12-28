@@ -1327,7 +1327,8 @@ for (const locale of ["ru", "en"] as const) {
 
       for (const [reason, text] of lines) {
         const prompt = await page.getByText(`Правка ${reason}`, { exact: true }).boundingBox()
-        const line = await shown.filter({ hasText: text }).nth(reason === "failed" ? 1 : 0).boundingBox()
+        // The line together with its button.
+        const line = await shown.filter({ hasText: text }).nth(reason === "failed" ? 1 : 0).locator("xpath=..").boundingBox()
 
         if (!prompt || !line) throw Error("Expected the turn and its line on the page")
         const top = Math.max(0, prompt.y - 24)
