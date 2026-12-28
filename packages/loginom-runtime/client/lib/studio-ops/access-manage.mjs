@@ -11,29 +11,34 @@ const value = {type:'string',maxLength:4096};
 const bool = {type:'boolean'};
 const visibility = {enum:['private','internal','public']};
 const base = {operation_id:id,document_id:id,workflow_id:id};
-const moduleSelector = {module_id:{type:'string',pattern:'^(?:Unit[0-9]+|\\{?[0-9a-fA-F-]{36}\\}?)$'},module_label:text};
-const linkSelector = {name:text,hint_path:value};
-const deletion = {confirm_delete:{const:true}};
+const moduleSelector = {
+  module_id:{type:'string',pattern:'^(?:Unit[0-9]+|\\{?[0-9a-fA-F-]{36}\\}?)$',
+    description:'Module Unit ID or GUID (mutually exclusive with module_label).'},
+  module_label:text,
+};
+const linkSelector = {
+  name:{...text,description:'Reference name (mutually exclusive with hint_path).'},
+  hint_path:value,
+};
+const deletion = {confirm_delete:{const:true,description:'Required for module_delete and reference_delete.'}};
 const properties = {locale:text,use_base_package_file_storage:bool};
 const types = {enum:['node','connection','component']};
 const criteria = {enum:['label','name','guid']};
-const variant = (action, fields={}, required=Object.keys(fields)) =>
-  studioObjectSchema({...base,action:{const:action},...fields},['operation_id','document_id','action',...required]);
-const selected = (action, selector, fields) => Object.keys(selector).map(field =>
-  variant(action,{[field]:selector[field],...fields}));
-const inputs = [
-  variant('module_list'), variant('module_create'),
-  ...selected('module_set_visibility',moduleSelector,{visibility:{enum:[...visibility.enum,'protected','published']}}),
-  ...selected('module_rename',moduleSelector,{new_label:text}),
-  ...selected('module_delete',moduleSelector,deletion),
-  variant('reference_list'), variant('reference_add',{package_path:{...value,minLength:1}}),
-  variant('reference_add',{open_package_name:text}),
-  ...selected('reference_set_version',linkSelector,{version_mask:value}),
-  ...selected('reference_delete',linkSelector,deletion),
-  variant('find_object',{object_type:types,search_by:criteria,query:text}),
-  variant('package_properties_read'),
-  {...variant('package_properties_set',properties,[]),minProperties:4},
-];
+const actionSpecs = {
+  module_list:{},
+  module_create:{},
+  module_set_visibility:{xor:['module_id','module_label'],required:['visibility']},
+  module_rename:{xor:['module_id','module_label'],required:['new_label']},
+  module_delete:{xor:['module_id','module_label'],required:['confirm_delete']},
+  reference_list:{},
+  reference_add:{xor:['package_path','open_package_name']},
+  reference_set_version:{xor:['name','hint_path'],required:['version_mask']},
+  reference_delete:{xor:['name','hint_path'],required:['confirm_delete']},
+  find_object:{required:['object_type','search_by','query']},
+  package_properties_read:{},
+  package_properties_set:{optional:['locale','use_base_package_file_storage']},
+};
+const actions = Object.keys(actionSpecs);
 const packageActions = new Set([
   'module_list','module_create','reference_list','reference_add','reference_set_version',
   'reference_delete','find_object','package_properties_read','package_properties_set',
@@ -55,10 +60,17 @@ const actionKey = 'access.manage';
 export const accessManageOp = {
   tool:{name:'dock_access_manage',
     description:'List and manage modules and package references, find objects in Studio navigation, and read or set package properties. Use the prepared document and workflow IDs. Omit the workflow ID for package actions after deleting the last module. Changes are in memory. See references/studio/access-modifiers.md.',
-    inputSchema:{type:'object',oneOf:inputs},
+    inputSchema:studioObjectSchema({
+      ...base,action:{enum:actions},...moduleSelector,
+      visibility:{enum:[...visibility.enum,'protected','published']},
+      new_label:text,...deletion,
+      package_path:{...value,minLength:1,description:'Package path for reference_add (mutually exclusive with open_package_name).'},
+      open_package_name:text,...linkSelector,version_mask:value,
+      object_type:types,search_by:criteria,query:text,...properties,
+    },['operation_id','document_id','action']),
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:false}},
   action:{action_key:actionKey,capability:actionKey,revision:'1',timeout_ms:30_000,
-    output_schema:studioObjectSchema({document_id:id,workflow_id:id,action:{enum:[...new Set(inputs.map(s=>s.properties.action.const))]},
+    output_schema:studioObjectSchema({document_id:id,workflow_id:id,action:{enum:actions},
       applied:bool,package_saved:{const:false},modules:{type:'array',items:moduleResult},module:moduleResult,
       references:{type:'array',items:linkResult},reference:linkResult,module_id:id,label:value,visibility,deleted:bool,
       remaining_modules:{type:'integer',minimum:0},active_scenario_removed:bool,confirmation_text:value,workflow_ref:workflowRef,
@@ -67,6 +79,22 @@ export const accessManageOp = {
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
   prepare(request,context) {
+    if (!Object.hasOwn(actionSpecs,request.action))
+      throw Error(`Unknown action: ${request.action}`);
+    const spec=actionSpecs[request.action];
+    const allowed=new Set([
+      'operation_id','document_id','workflow_id','action',
+      ...(spec.xor??[]),...(spec.required??[]),...(spec.optional??[]),
+    ]);
+    const unexpected=Object.keys(request).filter(key=>request[key]!==undefined && !allowed.has(key));
+    if (unexpected.length)
+      throw Error(`Unexpected parameter(s) for ${request.action}: ${unexpected.join(', ')}`);
+    if (spec.xor && spec.xor.filter(key=>request[key]!==undefined).length!==1)
+      throw Error(`Provide exactly one of: ${spec.xor.join(', ')}`);
+    for (const key of spec.required??[]) {
+      if (request[key]===undefined) throw Error(`Missing required parameter: ${key}`);
+      if (key==='confirm_delete' && request[key]!==true) throw Error('confirm_delete must be true');
+    }
     if (request.action==='module_set_visibility' && !visibility.enum.includes(request.visibility))
       throw Error('ACCESS_MODULE_VISIBILITY_UNSUPPORTED');
     if (request.action==='package_properties_set' && request.locale===undefined && request.use_base_package_file_storage===undefined)

@@ -39,7 +39,7 @@ const schedule = studioObjectSchema({start_time: date, end_time: date, repeat: b
   period_type: {...integer(1, 7),
     description: '1=milliseconds (min period_count 10), 2=seconds, 3=minutes, 4=hours, 5=days, 6=weeks, 7=months.'},
   filters}, []);
-const pair = {predecessor_guid: guid, statuses: {...unique({enum: [3, 4, 5]}, 3, 1),
+const pair = {predecessor_guid: guid, statuses: {...unique(integer(3, 5), 3, 1),
   description: 'Completion statuses: 3=completed, 4=cancelled/timed out, 5=error.'}};
 const edit = (name, keys, required = Object.keys(keys)) => studioObjectSchema({op: {const: name}, ...keys}, ['op', ...required]);
 const moves = ['move_up', 'move_down', 'remove'];

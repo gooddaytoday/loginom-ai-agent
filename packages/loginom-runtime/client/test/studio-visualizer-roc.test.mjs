@@ -9,7 +9,12 @@ test('Dock exposes binary classification with all nine charts and eight cutoff r
   assert.equal(typeof op.verifyCode, 'function');
   assert.ok(op.enabled({userProfile:true}));
   assert.ok(Buffer.byteLength(op.tool.description) <= 1024);
-  assert.deepEqual(op.tool.inputSchema.properties.cutoff_type.oneOf[0].enum, [0,1,2,3,5,6,7,8]);
+  assert.deepEqual(op.tool.inputSchema.properties.cutoff_type.oneOf[0], {
+    type: 'integer',
+    minimum: 0,
+    maximum: 8,
+    description: 'Cutoff code: 0, 1, 2, 3, 5, 6, 7, or 8 (4 is unused).',
+  });
   assert.equal(op.tool.inputSchema.properties.chart_type.oneOf[1].enum.length, 9);
 });
 
@@ -192,6 +197,7 @@ test('configures ranges, count/fraction units, panels and legend visibility', as
     const report = await roc(ui, {action: 'configure', chart_type: 'lift', bins});
     assert.equal(report.bins, bins);
   }
+  await assert.rejects(ui.run({action: 'configure', chart_type: 'lift', bins: 15}), /bins must be 10, 20, or 50/);
   const compressed = await roc(ui, {action: 'configure', cumulative: true, confusion_units: 'count',
     recognition_units: 'fraction', show_ratings: false, show_settings: false, legend: {series_index: 0, visible: false}});
   assert.equal(compressed.cumulative, true);

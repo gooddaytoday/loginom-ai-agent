@@ -6,6 +6,18 @@ import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 const absolute = 'https://studio.example.invalid/app/#packages/analyst/demo.lgp/Unit2/workflow';
+
+test('collaboration share exposes mutates_package on top level and omits allOf/if/then', () => {
+  const op = findStudioOp('dock_collaboration_share');
+  assert.ok(op);
+  assert.equal(op.mutates_package, false);
+  assert.equal(op.action.mutates_package, undefined);
+  assert.equal(op.tool.inputSchema.allOf, undefined);
+  assert.match(op.tool.inputSchema.properties.link_kind.description ?? '', /copy/i);
+  assert.throws(() => op.prepare({
+    operation_id: 'share-no-kind', document_id: 'doc-1', workflow_id: 'wf-1', command: 'copy',
+  }, createStudioFixture().workspaceContext), /link_kind/);
+});
 const relative = 'https://studio.example.invalid/app/#packages/./demo.lgp/Unit2/workflow';
 const command = {operation_id:'share-1', document_id:'doc-1', workflow_id:'wf-1', command:'read'};
 

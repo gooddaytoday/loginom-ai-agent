@@ -20,12 +20,18 @@ export const visualizerRocOp = modelVisualizerOp({
   fields: {
     show_settings: bool,
     show_ratings: bool,
-    chart_type: {oneOf: [{enum: charts.map((_, code) => code)}, {enum: charts}]},
+    chart_type: {oneOf: [
+      {type: 'integer', minimum: 0, maximum: charts.length - 1, description: 'Chart code 0..8.'},
+      {type: 'string', enum: charts},
+    ]},
     train: bool,
     test: bool,
     cumulative: bool,
-    bins: {enum: [10, 20, 50]},
-    cutoff_type: {oneOf: [{enum: Object.keys(cutoffs).map(Number)}, {enum: Object.values(cutoffs)}]},
+    bins: {type: 'integer', minimum: 10, maximum: 50, description: 'Number of bins: 10, 20, or 50.'},
+    cutoff_type: {oneOf: [
+      {type: 'integer', minimum: 0, maximum: 8, description: 'Cutoff code: 0, 1, 2, 3, 5, 6, 7, or 8 (4 is unused).'},
+      {type: 'string', enum: Object.values(cutoffs)},
+    ]},
     manual_cutoff: {type: 'number', minimum: 0, maximum: 1},
     probability_correction: bool,
     confusion_units: {enum: ['count', 'percent']},
@@ -33,6 +39,9 @@ export const visualizerRocOp = modelVisualizerOp({
     legend: studioObjectSchema({series_index: {type: 'integer', minimum: 0, maximum: 23}, visible: bool}),
   },
   validate(q) {
+    if (q.bins !== undefined && ![10, 20, 50].includes(q.bins)) throw Error('bins must be 10, 20, or 50.');
+    if (typeof q.cutoff_type === 'number' && !Object.hasOwn(cutoffs, q.cutoff_type))
+      throw Error('cutoff_type enum code must be 0, 1, 2, 3, 5, 6, 7, or 8.');
     if (q.manual_cutoff !== undefined && q.cutoff_type !== undefined && !['manual', 1].includes(q.cutoff_type))
       throw Error('manual_cutoff requires the manual cutoff rule.');
     if (q.cumulative && q.bins !== undefined) throw Error('bins requires cumulative mode to be off.');

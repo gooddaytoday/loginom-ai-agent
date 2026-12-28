@@ -1,4 +1,5 @@
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
+import { isDockBootstrapTool } from "@loginom-ai-agent/loginom-host/dock-catalog"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import { Cause, Effect } from "effect"
 import type { Agent } from "@/agent/agent"
@@ -279,15 +280,20 @@ const acquireRun = Effect.fnUntraced(function* (input: AcquireInput) {
       activation = { ...source, grant }
     })
 
-  // Browser loginom_dock_* join the catalog only after this run's preparation (host-port catalog).
-  const unprepared = (tools: readonly string[]) =>
-    tools.includes("loginom_dock_prepare") &&
-    !tools.some(
-      (name) =>
-        name.startsWith("loginom_dock_") && name !== "loginom_dock_prepare" && name !== "loginom_dock_diagnostics",
-    )
+  // Browser loginom_dock_* only have stub descriptions until this run's preparation finishes.
+  type SystemTools = readonly string[] | Readonly<Record<string, { description?: string }>>
+  const isBrowserDockTool = (name: string) =>
+    name.startsWith("loginom_dock_") && name !== "loginom_dock_prepare" && name !== "loginom_dock_diagnostics"
+  const unprepared = (tools: SystemTools) => {
+    if (Array.isArray(tools)) return tools.includes("loginom_dock_prepare") && !tools.some(isBrowserDockTool)
+    const map = tools as Readonly<Record<string, { description?: string }>>
+    if (!Object.hasOwn(map, "loginom_dock_prepare")) return false
+    return Object.entries(map)
+      .filter(([name]) => isBrowserDockTool(name))
+      .every(([, tool]) => isDockBootstrapTool(tool))
+  }
 
-  const system = (tools: readonly string[] = []): string[] =>
+  const system = (tools: SystemTools = []): string[] =>
     status.failure
       ? [
           "Loginom tools are currently unavailable (" +

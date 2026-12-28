@@ -28,7 +28,17 @@ const workspaceToolNames = [
   "dock_workspace_observe",
 ]
 
+export const DOCK_BOOTSTRAP_DESCRIPTION = "Call dock_prepare."
+
+export function isDockBootstrapTool(tool: { description?: string } | undefined) {
+  return tool?.description === DOCK_BOOTSTRAP_DESCRIPTION
+}
+
 export function dockBootstrapTools(browserRecovery: boolean) {
   const names = browserRecovery ? [...workspaceToolNames, browserRecoveryToolName] : workspaceToolNames
-  return names.map((name) => ({ name, description: "Call dock_prepare.", inputSchema: { type: "object" as const } }))
+  return names.map((name) => ({
+    name,
+    description: DOCK_BOOTSTRAP_DESCRIPTION,
+    inputSchema: { type: "object" as const },
+  }))
 }

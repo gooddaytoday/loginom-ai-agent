@@ -1574,7 +1574,9 @@ function sanitizeOpenAISchema(value: unknown): unknown {
   if (inferredTypes.length === 0) return {}
 
   result.type = inferredTypes.length === 1 ? inferredTypes[0] : inferredTypes
-  if (inferredTypes.includes("object") && !("properties" in result)) result.properties = {}
+  if (inferredTypes.includes("object") && !("properties" in result) && !compositionKeys.some((key) => key in result)) {
+    result.properties = {}
+  }
   if (inferredTypes.includes("array") && !("items" in result)) {
     const items = Array.isArray(result.enum) ? result.enum.flatMap((item) => (Array.isArray(item) ? item : [])) : []
     result.items = items.length ? sanitizeOpenAISchema({ enum: items }) : { type: "string" }
@@ -1663,6 +1665,60 @@ export function schema(model: Provider.Model, schema: JSONSchema7): JSONSchema7 
       ].some((key) => key in node)
     }
 
+    const schemaMapKeys = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"])
+    const literalKeys = new Set(["const", "enum", "default", "examples"])
+
+    const schemaFromConstValue = (literal: unknown): Record<string, any> => {
+      if (literal === null) return { type: "null" }
+      if (typeof literal === "string") return { type: "string", enum: [literal] }
+      if (typeof literal === "boolean") return { type: "boolean" }
+      if (typeof literal === "number") return { type: Number.isInteger(literal) ? "integer" : "number" }
+      if (Array.isArray(literal)) {
+        const base: Record<string, any> = { type: "array", minItems: literal.length, maxItems: literal.length }
+        if (literal.length === 0) {
+          base.items = { type: "string" }
+          return base
+        }
+        if (literal.every((item) => typeof item === "string")) {
+          base.items = { type: "string", enum: [...new Set(literal)] }
+          return base
+        }
+        const seen = new Set<string>()
+        const itemSchemas: Record<string, any>[] = []
+        for (const item of literal) {
+          const itemSchema = schemaFromConstValue(item)
+          const key = JSON.stringify(itemSchema)
+          if (seen.has(key)) continue
+          seen.add(key)
+          itemSchemas.push(itemSchema)
+        }
+        base.items = itemSchemas.length === 1 ? itemSchemas[0] : { anyOf: itemSchemas }
+        return base
+      }
+      if (isPlainObject(literal)) {
+        const entries = Object.entries(literal)
+        const properties = Object.fromEntries(entries.map(([key, val]) => [key, schemaFromConstValue(val)]))
+        return entries.length > 0
+          ? { type: "object", properties, required: entries.map(([key]) => key) }
+          : { type: "object", properties: {} }
+      }
+      return { type: "string" }
+    }
+
+    const normalizeGeminiConst = (node: Record<string, any>) => {
+      if (!("const" in node)) return
+      const literal = node.const
+      delete node.const
+      const derived = schemaFromConstValue(literal)
+      if (node.type === undefined || Array.isArray(node.type)) node.type = derived.type
+      for (const [key, value] of Object.entries(derived)) {
+        if (key !== "type" && node[key] === undefined) node[key] = value
+      }
+    }
+
+    const sanitizeSchemaMap = (map: Record<string, any>) =>
+      Object.fromEntries(Object.entries(map).map(([key, value]) => [key, isPlainObject(value) ? sanitizeGemini(value) : value]))
+
     const sanitizeGemini = (obj: any): any => {
       if (obj === null || typeof obj !== "object") {
         return obj
@@ -1674,18 +1730,58 @@ export function schema(model: Provider.Model, schema: JSONSchema7): JSONSchema7 
 
       const result: any = {}
       for (const [key, value] of Object.entries(obj)) {
-        if (key === "enum" && Array.isArray(value)) {
-          // Convert all enum values to strings
-          result[key] = value.map((v) => String(v))
-          // If we have integer type with enum, change type to string
-          if (result.type === "integer" || result.type === "number") {
+        if (literalKeys.has(key)) {
+          result[key] = value
+          continue
+        }
+        if (schemaMapKeys.has(key) && isPlainObject(value)) {
+          result[key] = sanitizeSchemaMap(value)
+          continue
+        }
+        if (key === "dependencies" && isPlainObject(value)) {
+          result[key] = sanitizeSchemaMap(value)
+          continue
+        }
+        if (typeof value === "object" && value !== null) {
+          result[key] = sanitizeGemini(value)
+          continue
+        }
+        result[key] = value
+      }
+
+      normalizeGeminiConst(result)
+
+      if (Array.isArray(result.enum)) {
+        const typeHasNull = Array.isArray(result.type) && result.type.includes("null")
+        const hasNull = result.enum.some((v: unknown) => v === null) || typeHasNull
+        const nonNull = result.enum.filter((v: unknown) => v !== null)
+        if (hasNull) result.nullable = true
+        if (nonNull.length > 0) {
+          result.enum = nonNull.map((v: unknown) => String(v))
+          if (
+            result.type === "integer" ||
+            result.type === "number" ||
+            result.type === undefined ||
+            Array.isArray(result.type)
+          ) {
             result.type = "string"
           }
-        } else if (typeof value === "object" && value !== null) {
-          result[key] = sanitizeGemini(value)
-        } else {
-          result[key] = value
         }
+        if (nonNull.length === 0) {
+          delete result.enum
+          if (hasNull && (result.type === undefined || Array.isArray(result.type))) result.type = "null"
+        }
+      }
+
+      if (
+        Array.isArray(result.oneOf) &&
+        result.oneOf.some(
+          (branch: unknown) =>
+            isPlainObject(branch) && branch.type === "null" && !("enum" in branch) && !("properties" in branch),
+        )
+      ) {
+        result.anyOf = result.oneOf
+        delete result.oneOf
       }
 
       // Gemini requires a single `type`, not a JSON Schema type array such as

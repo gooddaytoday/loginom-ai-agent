@@ -1871,6 +1871,227 @@ describe("ProviderTransform.schema - gemini non-object properties removal", () =
   })
 })
 
+describe("ProviderTransform.schema - gemini enum normalization", () => {
+  const geminiModel = {
+    providerID: "google",
+    api: {
+      id: "gemini-3-pro",
+    },
+  } as any
+
+  test("lifts null enum values to nullable instead of stringifying null", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        property: { enum: [null, "a", "b"] },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.property).toEqual({
+      type: "string",
+      enum: ["a", "b"],
+      nullable: true,
+    })
+  })
+
+  test("converts integer enums to string type regardless of property key order", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        code: { enum: [1, 2], type: "integer" },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.code).toEqual({
+      type: "string",
+      enum: ["1", "2"],
+    })
+  })
+
+  test("handles null-only enum without stringifying null", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        empty: { enum: [null] },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.empty).toEqual({
+      type: "null",
+      nullable: true,
+    })
+  })
+
+  test("normalizes enum combined with nullable type arrays without emitting anyOf", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        code: { type: ["integer", "null"], enum: [1, 2, null] },
+        label: { type: ["string", "null"], enum: ["a", "b"] },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.code).toEqual({
+      type: "string",
+      enum: ["1", "2"],
+      nullable: true,
+    })
+    expect(result.properties.label).toEqual({
+      type: "string",
+      enum: ["a", "b"],
+      nullable: true,
+    })
+  })
+
+  test("keeps the four P1-1 studio-ops round-trip compatible with validateActionParameters on Gemini and OpenAI", async () => {
+    const { findStudioOp } = await import("../../../loginom-runtime/client/lib/studio-ops/registry.mjs")
+    const { validateActionParameters } = await import("../../../loginom-runtime/client/lib/action-catalog.mjs")
+    const openaiModel = { providerID: "openai", api: { id: "gpt-4.1", npm: "@ai-sdk/openai" } } as any
+    const checkEnums = (original: any, lowered: any, path: string) => {
+      if (!original || typeof original !== "object" || !lowered || typeof lowered !== "object") return
+      if (Array.isArray(lowered.enum)) {
+        for (const value of lowered.enum) {
+          expect(() => validateActionParameters(original, value, path)).not.toThrow()
+        }
+      }
+      if (original.properties && lowered.properties) {
+        for (const [key, child] of Object.entries(lowered.properties)) {
+          checkEnums(original.properties[key], child, `${path}.${key}`)
+        }
+      }
+      if (original.items && lowered.items) checkEnums(original.items, lowered.items, `${path}[]`)
+      for (const combiner of ["oneOf", "anyOf", "allOf"]) {
+        if (Array.isArray(original[combiner]) && Array.isArray(lowered[combiner])) {
+          lowered[combiner].forEach((branch: any, index: number) =>
+            checkEnums(original[combiner][index], branch, `${path}.${combiner}[${index}]`),
+          )
+        }
+      }
+    }
+    for (const name of [
+      "dock_soap_request",
+      "dock_scheduler_sessions",
+      "dock_scheduler_triggers",
+      "dock_visualizer_binary_classification",
+    ]) {
+      const op = findStudioOp(name)!
+      for (const model of [geminiModel, openaiModel]) {
+        const lowered = ProviderTransform.schema(model, op.tool.inputSchema as any)
+        checkEnums(op.tool.inputSchema, lowered, name)
+      }
+    }
+  })
+})
+
+describe("ProviderTransform.schema - gemini const normalization", () => {
+  const geminiModel = {
+    providerID: "google",
+    api: {
+      id: "gemini-3-pro",
+    },
+  } as any
+
+  test("preserves tool parameters and definitions literally named const, enum, or type", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        const: { type: "string" },
+        enum: { type: "integer", enum: [1, 2] },
+        type: { const: "x" },
+      },
+      required: ["const", "enum", "type"],
+      $defs: {
+        const: { type: "string" },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.const).toEqual({ type: "string" })
+    expect(result.required).toEqual(["const", "enum", "type"])
+    expect(result.$defs.const).toEqual({ type: "string" })
+    expect(result.properties.enum).toEqual({ type: "string", enum: ["1", "2"] })
+    expect(result.properties.type).toEqual({ type: "string", enum: ["x"] })
+  })
+
+  test("preserves structured array and object const literals including uiActionSchema", async () => {
+    const schema = {
+      type: "object",
+      properties: {
+        stages: { const: ["output_mapping", "done"] },
+        empty_arr: { const: [] },
+        obj: { const: { mode: "exact", count: 2, flag: true } },
+        empty_obj: { const: {} },
+        nested_const_key: { const: { const: "inner" } },
+      },
+    } as any
+
+    const result = ProviderTransform.schema(geminiModel, schema) as any
+
+    expect(result.properties.stages).toEqual({
+      type: "array",
+      minItems: 2,
+      maxItems: 2,
+      items: { type: "string", enum: ["output_mapping", "done"] },
+    })
+    expect(result.properties.empty_arr).toEqual({
+      type: "array",
+      minItems: 0,
+      maxItems: 0,
+      items: { type: "string" },
+    })
+    expect(result.properties.obj).toEqual({
+      type: "object",
+      properties: {
+        mode: { type: "string", enum: ["exact"] },
+        count: { type: "integer" },
+        flag: { type: "boolean" },
+      },
+      required: ["mode", "count", "flag"],
+    })
+    expect(result.properties.empty_obj).toEqual({
+      type: "object",
+      properties: {},
+    })
+    expect(result.properties.nested_const_key).toEqual({
+      type: "object",
+      properties: {
+        const: { type: "string", enum: ["inner"] },
+      },
+      required: ["const"],
+    })
+
+    const { uiActionSchema } = await import("../../../loginom-runtime/client/lib/workspace-ui.mjs")
+    const lowered = ProviderTransform.schema(geminiModel, uiActionSchema as any) as any
+    const branches = lowered.properties.expected_stage.oneOf as Record<string, any>[]
+    expect(branches.length).toBe(3)
+    for (const branch of branches) {
+      expect(typeof branch.type).toBe("string")
+      expect(branch.type.length).toBeGreaterThan(0)
+    }
+    expect(branches[1]).toEqual({
+      type: "array",
+      minItems: 2,
+      maxItems: 2,
+      items: { type: "string", enum: ["output_mapping", "done"] },
+    })
+    expect(branches[2]).toEqual({
+      type: "array",
+      minItems: 2,
+      maxItems: 2,
+      items: { type: "string", enum: ["tree_output_mapping", "done"] },
+    })
+  })
+})
+
 describe("ProviderTransform.schema - openai supported schema subset", () => {
   const openaiModel = {
     providerID: "openai",

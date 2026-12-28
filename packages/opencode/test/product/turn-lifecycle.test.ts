@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { dockBootstrapTools } from "@loginom-ai-agent/loginom-host/dock-catalog"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { DashboardSession } from "@/product/dashboard-session"
 import { Cause, Effect, Exit } from "effect"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import type { SessionV1 } from "@opencode-ai/core/v1/session"
+import type { Tool as AITool } from "ai"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import type { Skill } from "@/skill"
+import type { Provider } from "@/provider/provider"
+import { toolContributor, type ContributeInput } from "../../src/product/tool-contributor"
 import { turnLifecycle } from "../../src/product/turn-lifecycle"
 
 const sessionID = SessionID.make("ses_turn_lifecycle")
@@ -112,16 +116,65 @@ describe("turnLifecycle", () => {
     expect(prompt).toContain("other than quality assessment or linting, always activate package-docs")
   })
 
-  test("only a catalog with loginom_dock_prepare but no browser Dock tools tells the model to prepare first", async () => {
+  test("a catalog with dockBootstrapTools stubs still tells the model to prepare first until real Dock tools appear", async () => {
     connect()
     const { run } = acquire()
     const line =
       "Для работы со сценарием начни с loginom_dock_prepare: остальные loginom_dock_* появятся после подготовки; из истории их не вызывай."
+    const stubMap = (browserRecovery: boolean) => ({
+      read: { description: "read" },
+      loginom_find: { description: "find" },
+      loginom_dock_diagnostics: { description: "diagnostics" },
+      loginom_dock_prepare: { description: "Prepare Loginom." },
+      ...Object.fromEntries(dockBootstrapTools(browserRecovery).map((tool) => [`loginom_${tool.name}`, tool])),
+    })
+    const contribute = async (
+      catalog: { name: string; description: string; inputSchema: { type: "object" } }[],
+    ) => {
+      const tools: Record<string, AITool> = {}
+      await Effect.runPromise(
+        toolContributor.contribute({
+          tools,
+          loginom: {
+            generation: 4,
+            async tools() {
+              return { tools: catalog }
+            },
+            async call() {
+              return { content: [] }
+            },
+          },
+          model: { api: { id: "m" }, providerID: "test", capabilities: { input: { image: false } } } as Provider.Model,
+          history: [],
+          task: { sessionID, taskMessageID, profile: "loginom-automation" },
+          profile: "loginom-automation",
+          plugin: { trigger: () => Effect.void },
+          run: { promise: Effect.runPromise },
+          truncate: { output: (content: string) => Effect.succeed({ content, truncated: false }) },
+          context: () => ({ sessionID, messageID: taskMessageID, callID: "x", ask: () => Effect.void }),
+          processor: { message: { id: taskMessageID } },
+        } as unknown as ContributeInput),
+      )
+      return tools
+    }
+    const base = [
+      { name: "dock_prepare", description: "Prepare Loginom.", inputSchema: { type: "object" as const } },
+      { name: "dock_diagnostics", description: "Diagnostics.", inputSchema: { type: "object" as const } },
+    ]
+    const contributedBootstrap = await contribute([...base, ...dockBootstrapTools(true)])
+    const contributedPrepared = await contribute([
+      ...base,
+      { name: "dock_action_describe", description: "Describe admitted actions.", inputSchema: { type: "object" as const } },
+    ])
     const systems = await Effect.runPromise(
       Effect.scoped(
         run.pipe(
           Effect.map((turn) => [
             turn.system(["read", "loginom_find", "loginom_dock_diagnostics", "loginom_dock_prepare"]),
+            turn.system(stubMap(false)),
+            turn.system(stubMap(true)),
+            turn.system(contributedBootstrap),
+            turn.system(contributedPrepared),
             turn.system(["loginom_dock_diagnostics", "loginom_dock_prepare", "loginom_dock_action_describe"]),
             turn.system(["read", "skill", "loginom_find", "loginom_dock_diagnostics"]),
             turn.system(),
@@ -129,7 +182,7 @@ describe("turnLifecycle", () => {
         ),
       ),
     )
-    expect(systems.map((system) => system.includes(line))).toEqual([true, false, false, false])
+    expect(systems.map((system) => system.includes(line))).toEqual([true, true, true, true, false, false, false, false])
     LoginomHost.disconnect()
     const { run: offline } = acquire()
     expect(

@@ -122,15 +122,11 @@ const contribute = Effect.fnUntraced(function* (input: ContributeInput) {
         tools[key] = tool({
           description: definition.description,
           inputSchema: jsonSchema(
-            ProviderTransform.schema(input.model, {
-              ...definition.inputSchema,
-              properties: {
-                ...Object.fromEntries(
-                  Object.entries(definition.inputSchema.properties ?? {}).filter(
-                    ([name]) => name !== "host_context_token",
-                  ),
-                ),
-                ...(definition.name === "dock_prepare"
+            ProviderTransform.schema(
+              input.model,
+              stripHostContextToken(
+                definition.inputSchema as JSONSchema7,
+                definition.name === "dock_prepare"
                   ? {
                       local_package_path: {
                         type: "string",
@@ -139,10 +135,9 @@ const contribute = Effect.fnUntraced(function* (input: ContributeInput) {
                           "Local .lgp path for intent open_package, instead of server package_path; incompatible with workflow_ref. The backend authorizes and snapshots the file.",
                       },
                     }
-                  : {}),
-              },
-              required: definition.inputSchema.required?.filter((name) => name !== "host_context_token"),
-            } as JSONSchema7),
+                  : undefined,
+              ),
+            ),
           ),
           execute(args, options) {
             return run.promise(
@@ -319,3 +314,33 @@ const definitions = Effect.fnUntraced(function* (profile: TaskScope.Profile) {
 })
 
 export const toolContributor = { contribute, definitions }
+
+function stripHostContextToken(schema: JSONSchema7, extraProperties?: Record<string, JSONSchema7>): JSONSchema7 {
+  const next: JSONSchema7 = { ...schema }
+  const hasCombiner = Array.isArray(schema.oneOf) || Array.isArray(schema.anyOf) || Array.isArray(schema.allOf)
+
+  for (const combiner of ["oneOf", "anyOf", "allOf"] as const) {
+    const branches = schema[combiner]
+    if (!Array.isArray(branches)) continue
+    next[combiner] = branches.map((branch) =>
+      isRecord(branch) ? stripHostContextToken(branch as JSONSchema7) : branch,
+    )
+  }
+
+  delete next.properties
+  if (schema.properties || extraProperties || (!hasCombiner && schema.type === "object")) {
+    const merged = {
+      ...Object.fromEntries(Object.entries(schema.properties ?? {}).filter(([name]) => name !== "host_context_token")),
+      ...extraProperties,
+    }
+    if (Object.keys(merged).length > 0 || !hasCombiner) next.properties = merged
+  }
+
+  delete next.required
+  if (Array.isArray(schema.required)) {
+    const filtered = schema.required.filter((name) => name !== "host_context_token")
+    if (filtered.length > 0 || !hasCombiner) next.required = filtered
+  }
+
+  return next
+}

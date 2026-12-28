@@ -29,21 +29,21 @@ const browserSurface = `(rt,args)=>(${shareSurface})(rt,args,${parseShareUrl},${
 const browserArgs = [browserSurface,makeStudioReceipt];
 
 export const collaborationShareOp = {
+  mutates_package:false,
   tool:{
     name:'dock_collaboration_share',
     description:'Read or copy Studio 7.4.2 Share links for the active package object or a selected target. inspect_context checks the active tab’s Share button. Works with read-only packages. Copy requires an isolated headless CLI and a link_kind. By default returns to the original tab and node. Never saves the package.',
-    inputSchema:{
-      ...shape({
-        operation_id:STUDIO_ID_SCHEMA, document_id:STUDIO_ID_SCHEMA, workflow_id:STUDIO_ID_SCHEMA,
-        command:{enum:['read','copy','inspect_context']},target:{enum:['current',...Object.keys(targets)],default:'current'},
-        module_id:{type:'string',pattern:'^Unit[0-9]+$'},link_kind:{enum:linkKinds},return_to_scenario:{...bool,default:true},
-      },['operation_id','document_id','command']),
-      allOf:[{if:{properties:{command:{const:'copy'}}},then:{required:['link_kind']}}],
-    },
+    inputSchema:shape({
+      operation_id:STUDIO_ID_SCHEMA, document_id:STUDIO_ID_SCHEMA, workflow_id:STUDIO_ID_SCHEMA,
+      command:{enum:['read','copy','inspect_context']},target:{enum:['current',...Object.keys(targets)],default:'current'},
+      module_id:{type:'string',pattern:'^Unit[0-9]+$'},
+      link_kind:{enum:linkKinds,description:'Required when command is "copy".'},
+      return_to_scenario:{...bool,default:true},
+    },['operation_id','document_id','command']),
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false},
   },
   action:{
-    action_key:key, revision:'1',capability:key,timeout_ms:30_000,mutates_package:false,
+    action_key:key, revision:'1',capability:key,timeout_ms:30_000,
     output_schema:{oneOf:[
       shape(links),
       shape({...links,copied_url:str,clipboard_verified:bool,panel_remained_open:{const:true}}),
