@@ -8,6 +8,7 @@ import { render } from "solid-js/web"
 import { createFileController } from "@/context/file"
 import { createServerContextRegistry, createServerQueryClient, evictServerQueries } from "@/context/global"
 import { createHomeSessionIndexCache } from "@/context/global-sync/home-session-index"
+import { currentRoute, type LayoutRoute } from "@/context/layout"
 import type { Platform } from "@/context/platform"
 import type { DirectorySDK } from "@/context/sdk"
 import { ServerConnection, ServerProvider, useServer } from "@/context/server"
@@ -1595,6 +1596,62 @@ describe("server sync auth isolation", () => {
     }
   })
 
+  test.each([
+    { change: "stays on Home", rollsBack: true, showsToast: true },
+    {
+      change: "opens a session on the tab's server",
+      path: `/server/${base64Encode("a")}/session/ses_2`,
+      rollsBack: true,
+    },
+    { change: "opens another server", path: `/server/${base64Encode("b")}/session/ses_2`, rollsBack: true },
+    { change: "replaces the server context", context: "replaced", rollsBack: false },
+    { change: "removes the server context", context: "removed", rollsBack: false },
+  ])("handles a failed rename from Home when the user $change", async ({ path, context, rollsBack, showsToast }) => {
+    const [route, setRoute] = createSignal<LayoutRoute>(currentRoute("/", ""))
+    const [session, setSession] = createSignal({ id: "ses_1", title: "Original A", directory: "/repo" } as Session)
+    const toasts: Array<{ title: string; description?: string }> = []
+    let rejectRename!: (error: Error) => void
+    const ctx = {
+      sdk: {
+        api: {
+          session: {
+            rename: () =>
+              new Promise<void>((_resolve, reject) => {
+                rejectRename = reject
+              }),
+          },
+        },
+      },
+      sync: { session: { remember: (value: Session) => void setSession(value) } },
+    }
+    const rememberReplacement = spyOn({ remember: (_session: Session) => {} }, "remember")
+    const [serverCtx, setServerCtx] = createSignal<typeof ctx | undefined>(ctx)
+    const mounted = createRoot((dispose) => ({
+      dispose,
+      rename: createSessionTabRename({
+        route,
+        session,
+        serverCtx: serverCtx as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
+        requestFailedTitle: () => "Rename failed",
+        onError: (toast) => toasts.push(toast),
+      }),
+    }))
+    try {
+      const pending = mounted.rename("Updated A")
+      expect(session().title).toBe("Updated A")
+      if (path) setRoute(currentRoute(path, ""))
+      if (context === "replaced") setServerCtx({ ...ctx, sync: { session: { remember: rememberReplacement } } })
+      if (context === "removed") setServerCtx(undefined)
+      rejectRename(new Error("boom"))
+      await pending
+      expect(session().title).toBe(rollsBack ? "Original A" : "Updated A")
+      expect(rememberReplacement).not.toHaveBeenCalled()
+      expect(toasts).toEqual(showsToast ? [{ title: "Rename failed", description: "boom" }] : [])
+    } finally {
+      mounted.dispose()
+    }
+  })
+
   test("suppresses late rename rollback and error toasts after unmount, context switch, or cancellation", async () => {
     const toasts: Array<{ title: string; description?: string }> = []
     const rememberedA: string[] = []
@@ -1631,6 +1688,7 @@ describe("server sync auth isolation", () => {
       rejectRenameA = fn
     })
     const ctxB = makeCtx("b", () => {})
+    const routeA = currentRoute(`/server/${base64Encode("a")}/session/ses_2`, "")
 
     // Case (a): unmount while rename is in flight.
     const [activeCtx1, setActiveCtx1] = createSignal(ctxA)
@@ -1638,7 +1696,7 @@ describe("server sync auth isolation", () => {
       dispose,
       rename: createSessionTabRename({
         session: () => sessionA,
-        onCurrentServer: () => true,
+        route: () => routeA,
         serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (unmounted)",
         onError: (toast) => toasts.push(toast),
@@ -1657,7 +1715,7 @@ describe("server sync auth isolation", () => {
       dispose,
       rename: createSessionTabRename({
         session: () => (activeCtx1() === ctxA ? sessionA : sessionB),
-        onCurrentServer: () => true,
+        route: () => routeA,
         serverCtx: activeCtx1 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (switched)",
         onError: (toast) => toasts.push(toast),
@@ -1677,7 +1735,7 @@ describe("server sync auth isolation", () => {
       dispose,
       rename: createSessionTabRename({
         session: () => sessionA,
-        onCurrentServer: () => true,
+        route: () => routeA,
         serverCtx: activeCtx3 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (cancelled)",
         onError: (toast) => toasts.push(toast),
@@ -1691,13 +1749,13 @@ describe("server sync auth isolation", () => {
 
     // Case (d): genuine failure while still mounted and active rolls back A and reports error.
     const [activeCtx4] = createSignal(ctxA)
-    const [activeServer, setActiveServer] = createSignal("a")
+    const [route, setRoute] = createSignal(routeA)
     rememberedA.length = 0
     const mounted4 = createRoot((dispose) => ({
       dispose,
       rename: createSessionTabRename({
         session: () => sessionA,
-        onCurrentServer: () => activeServer() === "a",
+        route,
         serverCtx: activeCtx4 as unknown as Parameters<typeof createSessionTabRename>[0]["serverCtx"],
         requestFailedTitle: () => "Rename failed (active)",
         onError: (toast) => toasts.push(toast),
@@ -1709,16 +1767,19 @@ describe("server sync auth isolation", () => {
     expect(rememberedA).toEqual(["Updated A4", "Original A"])
     expect(toasts).toEqual([{ title: "Rename failed (active)", description: "boom" }])
 
-    // Selecting a tab on server B leaves A mounted with its original server context.
-    rememberedA.length = 0
-    toasts.length = 0
-    const pending = mounted4.rename("Background A")
-    setActiveServer("b")
-    rejectRenameA(new Error("late failure on A"))
-    await pending
-    expect(rememberedA).toEqual(["Background A", "Original A"])
-    expect(rememberedB).toEqual([])
-    expect(toasts).toEqual([])
+    // Navigating to Home or server B leaves A mounted with its original server context.
+    for (const path of ["/", `/server/${base64Encode("b")}/session/ses_2`]) {
+      rememberedA.length = 0
+      toasts.length = 0
+      setRoute(routeA)
+      const pending = mounted4.rename("Background A")
+      setRoute(currentRoute(path, ""))
+      rejectRenameA(new Error("late failure on A"))
+      await pending
+      expect(rememberedA).toEqual(["Background A", "Original A"])
+      expect(rememberedB).toEqual([])
+      expect(toasts).toEqual([])
+    }
     mounted4.dispose()
   })
 })

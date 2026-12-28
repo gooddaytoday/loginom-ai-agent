@@ -12,7 +12,7 @@ import { tabHref, tabKey, type SessionTab, type Tab } from "@/context/tabs"
 import { ServerConnection } from "@/context/server"
 import { DraftTabItem, TabNavItem } from "@/components/titlebar-tab-nav"
 import { useGlobal, type ServerCtx } from "@/context/global"
-import { useLayout } from "@/context/layout"
+import { useLayout, type LayoutRoute } from "@/context/layout"
 import { useLanguage } from "@/context/language"
 import { useCommand } from "@/context/command"
 import { useTabs } from "@/context/tabs"
@@ -82,7 +82,7 @@ export function resolveTabFallbackTitle(input: {
 }
 
 export function createSessionTabRename(input: {
-  onCurrentServer: () => boolean
+  route: () => LayoutRoute
   session: () => Session | undefined
   serverCtx: () => Pick<ServerCtx, "sdk" | "sync"> | undefined
   requestFailedTitle: () => string
@@ -98,7 +98,7 @@ export function createSessionTabRename(input: {
     const ctx = input.serverCtx()
     if (!value || !ctx) return
     const previousTitle = value.title
-    const startedOnCurrentServer = input.onCurrentServer()
+    const route = input.route()
 
     ctx.sync.session.remember({ ...value, title })
     try {
@@ -107,7 +107,7 @@ export function createSessionTabRename(input: {
       if (disposed || input.serverCtx() !== ctx || isCancelledError(err)) return
       const current = input.session()
       if (current && current.id === value.id) ctx.sync.session.remember({ ...current, title: previousTitle })
-      if (!startedOnCurrentServer || !input.onCurrentServer()) return
+      if (input.route() !== route) return
       const toast = {
         title: input.requestFailedTitle(),
         description: err instanceof Error ? err.message : undefined,
@@ -170,10 +170,7 @@ function SessionTabEntry(props: {
   let prefetchedCtx: ServerCtx | undefined
 
   const rename = createSessionTabRename({
-    onCurrentServer: () => {
-      const route = layout.route()
-      return route.type !== "home" && route.server === props.tab.server
-    },
+    route: layout.route,
     session,
     serverCtx: props.serverCtx,
     requestFailedTitle: () => language.t("common.requestFailed"),
