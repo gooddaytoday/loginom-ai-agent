@@ -10,17 +10,17 @@ export function mappingLinksView(state,stage){
 
 // The view switch is technical UI state. Preserve the complete native mapping
 // and its owner; never infer that a missing table means missing output fields.
-export async function ensureMappingTableView(channel,initial){
+// admitted: a mapping that is not verified as a whole, but whose gap the caller has explained.
+export async function ensureMappingTableView(channel,initial,admitted=()=>false){
+ const proved=m=>m?.inventory_complete===true&&(m.verified===true&&m.source_identity_verified===true||admitted(m));
  const before=initial.node_mapping,root=initial.wizard?.root_ref;
  const base=initial.wizard?.root_tid+';'+before?.mapping_wizard+';';
  const radios=(s,key)=>s.ui.elements.filter(e=>e.tid===base+key+';DisplayEl');
  const table=radios(initial,'rbTable'),links=radios(initial,'rbLinks');
  if(table.length===0&&links.length===0)return initial;
  const bound=s=>s.wizard?.root_ref===root&&s.wizard?.root_tid===initial.wizard.root_tid&&s.wizard?.stage===initial.wizard.stage
-  &&s.node_mapping?.verified===true&&s.node_mapping.inventory_complete===true&&s.node_mapping.source_identity_verified===true
-  &&same(s.node_mapping.node_context,before.node_context);
- need(before?.verified===true&&before.inventory_complete===true&&before.source_identity_verified===true
-  &&table.length===1&&links.length===1&&bound(initial),'Owned complete mapping required to select table view');
+  &&proved(s.node_mapping)&&same(s.node_mapping.node_context,before.node_context);
+ need(proved(before)&&table.length===1&&links.length===1&&bound(initial),'Owned complete mapping required to select table view');
  if(checked(table[0])===true&&checked(links[0])===false)return initial;
  need(checked(table[0])===false&&checked(links[0])===true,'Mapping view selection is ambiguous');
  const unchanged=s=>bound(s)&&['mapping_wizard','autosync','produce_mode','source_fields','target_fields'].every(k=>same(s.node_mapping[k],before[k]));

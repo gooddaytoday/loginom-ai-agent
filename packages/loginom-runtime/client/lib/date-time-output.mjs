@@ -1,6 +1,6 @@
 import {DATE_TIME_OPERATIONS} from './date-time-parameters.mjs';
 import {expandOutputChanges} from './output-mapping-changes.mjs';
-import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
+import {openDerivedOutput} from './derived-output-page.mjs';
 import {configureOutputFields,configureOutputAutosync,configureRequestedOutputAutosync,requestedOutputAutosync,reorderOutputFields} from './port-mapping-procedure.mjs';
 import {ensureDateTimeRequestedOutputs} from './date-time-output-additions.mjs';
 import {removeDateTimeOrphans} from './date-time-removal.mjs';
@@ -37,11 +37,13 @@ export function resolveDateTimeOutput(c,p,native,mapping={}){
 }
 export async function configureDateTimeOutput(channel,c,p,mapping={},options={}){
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
- let initial=await channel.observe({condition:'date/time output mapping',readMappings:true,ready});initial=await ensureGroupingOutputSources(channel,initial);
+ // Only a column of the input can be excluded here; the generated ones are required.
+ const opened=await openDerivedOutput(channel,'date/time output mapping',m=>c.input_fields.every(f=>m.source_fields.some(s=>s.name===f.name)&&!m.absent_excluded_sources.includes(f.name)));
+ let initial=opened.state;
  const originalAutosync=initial.node_mapping.autosync;
  const removal=await removeDateTimeOrphans(channel,initial,options.removed??[]);initial=removal.state;
  const addition=await ensureDateTimeRequestedOutputs(channel,initial,c,p,resolveDateTimeGeneratedSource);initial=addition.state;
- const planned=resolveDateTimeOutput(c,p,initial.node_mapping,mapping),changes=[];
+ const planned=resolveDateTimeOutput(c,p,initial.node_mapping,mapping),changes=[...opened.changes];
  if(p.fields!==undefined||mapping.fields||mapping.changes){
   changes.push(await configureOutputFields(channel,{direction:'output',port:0,fields:planned.map(f=>({source:{kind:'configured_field',name:f.source.name},...(f.excluded?{}:{name:f.name,label:f.label}),excluded:f.excluded}))},initial.node_mapping.source_fields.map(f=>({...f,used:true}))));
   const edited=(await channel.observe({condition:'date/time mapped source identities',readMappings:true,ready})).node_mapping;

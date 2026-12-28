@@ -1,4 +1,4 @@
-import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
+import {openDerivedOutput} from './derived-output-page.mjs';
 import {expandOutputChanges} from './output-mapping-changes.mjs';
 import {GROUPING_FUNCTIONS,supportedGroupingMeasure} from './grouping-parameters.mjs';
 import {configureOutputFields,reorderOutputFields,configureRequestedOutputAutosync,excludeOutputField} from './port-mapping-procedure.mjs';
@@ -62,9 +62,8 @@ export function resolveGroupingOutput(configuration,parameters,native,mapping={}
 }
 export async function configureGroupingOutput(channel,configuration,parameters,mapping={}){
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
- let initial=await channel.observe({condition:'grouping output inventory',readMappings:true,ready});
- initial=await ensureGroupingOutputSources(channel,initial);
- const planned=resolveGroupingOutput(configuration,parameters,initial.node_mapping,mapping),changes=[];
+ const {state:initial,changes}=await openDerivedOutput(channel,'grouping output inventory',m=>m.source_fields.length===groupingOutputDefinitions(configuration).length);
+ const planned=resolveGroupingOutput(configuration,parameters,initial.node_mapping,mapping);
  // The requested measure names and labels are part of the output layout.
  const namedMeasures=parameters.measures?.some(measure=>measure.name!==undefined||measure.label!==undefined);
  await configureRequestedOutputAutosync(channel,mapping,changes,namedMeasures);

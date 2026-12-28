@@ -110,8 +110,9 @@ test('Sorting synchronization refuses source, retained output, ownership and aut
 // Live 2026-12-27, the same stop as in the table of variables (hunt run 03d): a column was excluded, then it went away above the node.
 // Filter, Missing values and Duplicates write their output with this driver too.
 const names=['Place','Balance','StartN','TurnoverN'];
-const gonePage=({incomplete,...options}={})=>{const f=derivedOutputPage({sources:names,active:['Place','Balance','StartN'],excluded:['Balance_Null'],...options});
- return {...f,run:(input=names)=>configureSortingOutput(f.channel,{input_fields:input.map(name=>({name,label:'Метка '+name,type:'real'})),...(incomplete?{input_incomplete:true}:{})},{},{},{target:{kind:'existing'}})};};
+const gonePage=({incomplete=false,...options}={})=>{const f=derivedOutputPage({sources:names,active:['Place','Balance','StartN'],excluded:['Balance_Null'],...options});
+ f.channel.inputIncomplete=incomplete;
+ return {...f,run:(input=names)=>configureSortingOutput(f.channel,{input_fields:input.map(name=>({name,label:'Метка '+name,type:'real'}))},{},{},{target:{kind:'existing'}})};};
 for(const fetched of [true,false])test('an excluded column that the input no longer has goes away, and nothing else changes (sources already listed: '+fetched+')',async()=>{
  const f=gonePage({fetched}),r=await f.run();
  assert.deepEqual(f.deleted(),['Balance_Null']);assert.equal(r.effect_possible,true);assert.equal(r.native_mapping.autosync,false);

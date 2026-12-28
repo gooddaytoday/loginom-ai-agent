@@ -1,5 +1,5 @@
 import {configureSortingOutput} from './sorting-output.mjs';
-import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
+import {openDerivedOutput} from './derived-output-page.mjs';
 const need=(v,m)=>{if(!v)throw Error('Sliding window output: '+m);};
 export function slidingWindowOutputOrigins(configuration,sources){
  const fields=configuration.fields;
@@ -19,12 +19,11 @@ export function slidingWindowOutputOrigins(configuration,sources){
  });
 }
 export async function configureSlidingWindowOutput(channel,c,p,mapping={},request){
- let s=await channel.observe({condition:'sliding window output inventory',readMappings:true,ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true});
- s=await ensureGroupingOutputSources(channel,s);
+ const {state:s,changes}=await openDerivedOutput(channel,'sliding window output inventory',m=>m.source_fields.length===c.fields.reduce((n,f)=>n+1+f.history+f.horizon,0));
  need(s.node_mapping.source_identity_verified===true,'verified native source identity required');
  const origins=slidingWindowOutputOrigins(c,s.node_mapping.source_fields);
  // The native output inventory owns column order, including existing nodes.
- return configureSortingOutput(channel,{input_fields:origins},p,mapping,request);
+ return configureSortingOutput(channel,{input_fields:origins},p,mapping,request,changes);
 }
 // The conditional output page of an edited window: outputs whose lag is gone are removed, new lags get their output.
 export function slidingWindowInlineSources(configuration,native){

@@ -1,5 +1,6 @@
 import {configureSortingOutput} from './sorting-output.mjs';
-import {ensureGroupingOutputSources,verifyGroupingSourceFetch} from './grouping-output-sources.mjs';
+import {verifyGroupingSourceFetch} from './grouping-output-sources.mjs';
+import {openDerivedOutput} from './derived-output-page.mjs';
 import {configureDerivedInlineMapping} from './grouping-inline-mapping.mjs';
 const need=(v,m)=>{if(!v)throw Error('Smoothing output: '+m);};
 export function smoothingOutputOrigins(configuration,sources){
@@ -31,10 +32,10 @@ export function verifySmoothingSourceFetch(c,before,after){
  return verifyGroupingSourceFetch(pick(before),pick(after));
 }
 export async function configureSmoothingOutput(channel,c,p,mapping={},request){
- let s=await channel.observe({condition:'smoothing output inventory',readMappings:true,ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true});
- s=await ensureGroupingOutputSources(channel,s,{verify:(before,after)=>verifySmoothingSourceFetch(c,before,after)});
- // The column of a new field can be listed a moment after the page opens.
  const wanted=c.input_fields.length+c.fields.filter(f=>f.used).length;
+ const opened=await openDerivedOutput(channel,'smoothing output inventory',m=>m.source_fields.length===wanted,{verify:(before,after)=>verifySmoothingSourceFetch(c,before,after)});
+ let s=opened.state;
+ // The column of a new field can be listed a moment after the page opens.
  if(s.node_mapping.source_fields.length!==wanted)s=await channel.observe({condition:'smoothing output columns of the saved rules',readMappings:true,
   ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true&&s.node_mapping.source_fields.length===wanted}).catch(()=>s);
  need(s.node_mapping.source_identity_verified===true,'verified native source identity required');
@@ -42,6 +43,6 @@ export async function configureSmoothingOutput(channel,c,p,mapping={},request){
  // A renamed output turns autosync off: the output of a removed field goes away here and a new column gets its own.
  if(native.autosync===false&&(native.target_fields.some(lost)||native.source_fields.length>native.target_fields.length))
   await configureDerivedInlineMapping(channel,c,(_,m)=>m.target_fields.filter(lost),undefined,{mappingWizard:native.mapping_wizard,nextStage:null});
- return configureSortingOutput(channel,{input_fields:origins},p,mapping,request);
+ return configureSortingOutput(channel,{input_fields:origins},p,mapping,request,opened.changes);
 }
 const lost=f=>!f.source&&!f.exclusion_source;

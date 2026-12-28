@@ -1,6 +1,7 @@
 import {journalCopy} from './execution-journal.mjs';
 import {outputMappingOrigin,outputMappingState,outputRecoveryCalculatorState,verifyOutputMappingFinish,outputRecoveryBoundary,sameOutputRecovery} from './node-output-mapping-recovery.mjs';
 import {readCalculatorOutputMapping} from './calculator-output-source.mjs';
+import {openCalculatorOutput} from './derived-output-page.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
 import {inputMappingOrigin,inputMappingState,inputMappingGraph,verifyInputMappingFinish,inputRecoveryBoundary,sameInputRecovery} from './node-input-mapping-recovery.mjs';
 import {verifyCalculatorInlineSync} from './calculator-inline-mapping.mjs';
@@ -338,9 +339,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       ...(materialization?{input_materialization:materialization}:{})});
     }
     enter(ctx);requireValue(configured,'Configured calculator missing');
-    // A source that was not run may give only a part of its fields, so nothing missing in the input is proved to be gone.
-    const outputConfiguration=operation.skippedSource?{...configured,input_incomplete:true}:configured;
-    if(implementation?.configureAllOutputs){multipleOutputs=await implementation.configureAllOutputs(channel,outputConfiguration,operation.nodeApply.request.parameters,mappings,finishWizard);return multipleOutputs;}
+    if(implementation?.configureAllOutputs){multipleOutputs=await implementation.configureAllOutputs(channel,configured,operation.nodeApply.request.parameters,mappings,finishWizard);return multipleOutputs;}
     // CrossTable generates its output only on Execute. This internal hook is
     // restricted to that component; all existing handlers keep strict mappings.
     if(implementation?.type==='transform.cross_table'&&implementation.materializedSchema){
@@ -387,16 +386,15 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
     await channel.openOutputPort(0);
     const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
     if(implementation){
-     const result=await implementation.configureOutput(channel,outputConfiguration,operation.nodeApply.request.parameters,mappings[0]??{},operation.nodeApply.request);
+     const result=await implementation.configureOutput(channel,configured,operation.nodeApply.request.parameters,mappings[0]??{},operation.nodeApply.request);
      mapping=result.native_mapping;columns=mapping.target_fields.filter(f=>!f.excluded);
      const definition=await readOutputDefinitionPages(channel,{expectedCount:mapping.target_fields.length});
      requireValue(definition.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===mapping.target_fields[i][k])),'Derived output definition differs');
      const finish=await finishWizard('done',true,definition);return verified({...result,effect_possible:true,definition,finish,source_identity_verified:true});
     }
     const sources=calculatorOutputSources(configured);
-    let s=await readCalculatorOutputMapping(channel);
+    const opened=await openCalculatorOutput(channel,sources),changes=opened.changes;let s=opened.state;
     resolveConfiguredOutputMapping({direction:'output',port:0},sources,s.node_mapping);
-    const changes=[];
     if(mappings.length) {
      const requested=mappings[0],resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
      if(requested.fields||requested.changes)changes.push(await configureOutputFields(channel,requested,sources));

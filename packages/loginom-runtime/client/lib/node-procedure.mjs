@@ -319,6 +319,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
   const channel = {
     // Private cleanup proofs must use the same clock as this procedure's deadline.
     now,
+    // A source of this node was not run: its input, and so its output list, may show only a part of the fields.
+    get inputIncomplete(){return operation.skippedSource===true;},
     nativeErrorText:message=>nativeErrorText(message,operation.nativeErrorRedactor),
     async readExistingProcesses() {
       checkBudget();

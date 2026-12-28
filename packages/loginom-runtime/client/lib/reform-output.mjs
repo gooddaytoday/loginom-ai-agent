@@ -1,4 +1,4 @@
-import {ensureGroupingOutputSources as ensureDerivedOutputSources} from './grouping-output-sources.mjs';
+import {openDerivedOutput} from './derived-output-page.mjs';
 import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields,configureRequestedOutputAutosync} from './port-mapping-procedure.mjs';
 import {verifyCalculatorInlineSync} from './calculator-inline-mapping.mjs';
 const need=(v,m)=>{if(!v)throw Error('Reform output: '+m);};
@@ -31,9 +31,8 @@ export function reformOutputSources(configuration,native){
 }
 export async function configureReformOutput(channel,configuration,parameters,mapping={}){
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
- let s=await channel.observe({condition:'reform output inventory',readMappings:true,ready});
- s=await ensureDerivedOutputSources(channel,s);
- const sources=reformOutputSources(configuration,s.node_mapping),requested={direction:'output',port:0,...mapping},changes=[];
+ const opened=await openDerivedOutput(channel,'reform output inventory',m=>m.source_fields.length===configuration.fields.filter(f=>!f.excluded).length);let s=opened.state;
+ const sources=reformOutputSources(configuration,s.node_mapping),requested={direction:'output',port:0,...mapping},changes=[...opened.changes];
  resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
  if(requested.fields||requested.changes){
   changes.push(await configureOutputFields(channel,requested,sources));

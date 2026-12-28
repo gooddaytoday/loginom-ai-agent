@@ -4,7 +4,7 @@ import {resolveConfiguredOutputMapping,configureOutputFields,reorderOutputFields
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {resolveUngroupFields,ungroupOutputFields,ungroupSecondaryFields} from './ungroup-parameters.mjs';
-import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
+import {openDerivedOutput} from './derived-output-page.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 export const effectiveUngroupInput=(mapping,native)=>{
  const resolved=resolveConfiguredOutputMapping(mapping,native.source_fields.map(f=>({...f,used:true})),native);
@@ -59,8 +59,7 @@ export async function configureUngroupInputs(channel,mappings,ctx,request,finish
 export async function configureUngroupOutput(channel,configuration,parameters,mapping={}){
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
  const expected=ungroupOutputFields({...configuration,ungroup:{...configuration.ungroup,value_field:configuration.ungroup.value_fields[0],item_field:configuration.ungroup.item_fields[0],share_field:configuration.ungroup.share_fields[0]}}),requested={direction:'output',port:0,...mapping},changes=[];
- let s=await channel.observe({condition:'ungroup output inventory',readMappings:true,ready});
- s=await ensureGroupingOutputSources(channel,s);
+ const opened=await openDerivedOutput(channel,'ungroup output inventory',m=>m.source_fields.length===expected.length);let s=opened.state;changes.push(...opened.changes);
  s=await ensureJoinOutputComplete(channel,s);
  need(expected.length===s.node_mapping.source_fields.length&&expected.every(f=>s.node_mapping.source_fields.some(a=>a.name===f.name&&a.type===f.type)),'Ungroup generated output differs');
  const sources=s.node_mapping.source_fields.map(f=>({...f,used:true}));

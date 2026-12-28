@@ -1251,6 +1251,16 @@ test('a warning of the target phase reaches the reply',async()=>{
  f.drivers.prepareTarget=async(...args)=>{const v=await prepare(...args);return {...v,target:{...v.target,warnings:['The new node stands elsewhere.']}};};
  const r=await f.run();assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));assert.ok(r.warnings.includes('The new node stands elsewhere.'),JSON.stringify(r.warnings));
 });
+// Finding 96: an excluded column left the output list because it has no source any more. Filter reports each of its two outputs.
+for(const [name,value,said] of [['one output',{changes:[{gone_columns:['Old']},{verified:true}]},/without a source: «Old»\./],
+ ['two outputs',{ports:[{port:0,changes:[{gone_columns:['Old','Older']}]},{port:1,changes:[{gone_columns:['Old']}]}]},/without a source: «Old», «Older»\./],
+ ['the page inside the wizard',{inline_mapping:{gone_columns:['Old']}},/without a source: «Old»\./],
+ ['nothing gone',{inline_mapping:{gone_columns:[]},changes:[{verified:true}],ports:[{port:0,changes:[]}]},null]])
+test('the reply names an excluded column that lost its source: '+name,async()=>{
+ const f=fixture(),map=f.drivers.mapPorts;f.drivers.mapPorts=async(...args)=>({...await map(...args),...value});
+ const r=await f.run();assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));
+ if(said)assert.match(r.warnings.join(' '),said);else assert.deepEqual(r.warnings,[]);
+});
 // Run 03c: a read of variables that was refused before its first gesture opened nothing, so only its reason is left.
 for(const [name,receipt] of [['refused before the first gesture',{}],['opened its preview',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false}],['another step',{action_key:'node.variables.user_values.internal'}]])
 test('a read of variables that '+name,async()=>{
