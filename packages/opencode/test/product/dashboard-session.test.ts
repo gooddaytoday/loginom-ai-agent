@@ -212,3 +212,22 @@ test("revoked sample.json is denied for reads until refreshed to a new snapshot"
   expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json"))).toBeUndefined()
   expect(DashboardSession.dashboardPathError(folder.work, join(folder.work, "sample.json/preserved"))).toBeUndefined()
 })
+
+test("grepExcludes excludes root sample.json when snapshotId changes after captureSampleAccess", async () => {
+  await using folder = await dashboardFolder()
+  const control = join(folder.root, "control")
+  const s1 = crypto.randomUUID()
+  const s2 = crypto.randomUUID()
+  await mkdir(control, { recursive: true })
+  await Bun.write(join(control, "binding.json"), JSON.stringify({ snapshotId: s1 }))
+
+  const captured = DashboardSession.captureSampleAccess(folder.work)
+  expect(captured).toEqual({ snapshotId: s1, revoked: false })
+  expect(DashboardSession.grepExcludes(folder.work, folder.work, captured)).toBeUndefined()
+
+  await Bun.write(join(control, "binding.json"), JSON.stringify({ snapshotId: s2 }))
+  expect(DashboardSession.grepExcludes(folder.work, folder.work, captured)).toEqual([
+    "/sample.json",
+    "/sample.json/**",
+  ])
+})

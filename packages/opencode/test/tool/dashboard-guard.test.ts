@@ -800,3 +800,78 @@ it.live("TOCTOU: grep denies sample.json if revoked during ask or refreshed duri
     }
   }),
 )
+
+it.live("TOCTOU: grep excludes root sample.json before ripgrep limit when snapshot changes during stat", () =>
+  Effect.gen(function* () {
+    const dirs = yield* folder
+    const sampleFile = path.join(dirs.work, "sample.json")
+    const srcSampleFile = path.join(dirs.work, "src", "sample.json")
+    const sourceFile = path.join(dirs.work, "src", "main.tsx")
+    const realFs = yield* FSUtil.Service
+    const realRipgrep = yield* Ripgrep.Service
+
+    yield* Effect.promise(async () => {
+      await Bun.write(
+        sampleFile,
+        Array.from({ length: 150 }, () => '["STAT_SWAP_ONLY_SAMPLE","STAT_SWAP_SHARED_TOKEN"]').join("\n"),
+      )
+      await Bun.write(srcSampleFile, '{"token":"STAT_SWAP_SHARED_TOKEN"}')
+      await Bun.write(sourceFile, "export const token = 'STAT_SWAP_SHARED_TOKEN'")
+    })
+
+    const cases = [
+      { name: "refresh", revoke: false, include: undefined },
+      { name: "revoke-refresh-all", revoke: true, include: undefined },
+      { name: "revoke-refresh-json", revoke: true, include: "*.json" },
+    ] as const
+
+    for (const item of cases) {
+      const oldId = crypto.randomUUID()
+      const nextId = crypto.randomUUID()
+      const revokedFile = path.join(dirs.root, "control", "revoked", oldId.toLowerCase() + ".json")
+      yield* Effect.promise(() => writeFullBinding(dirs.root, oldId))
+      let statCalls = 0
+      let seenExclude: readonly string[] | undefined
+      const found = yield* Effect.gen(function* () {
+        const grepInfo = yield* GrepTool
+        const grep = yield* grepInfo.init()
+        return yield* grep.execute(
+          { path: dirs.work, pattern: "STAT_SWAP_SHARED_TOKEN", ...(item.include ? { include: item.include } : {}) },
+          context([]),
+        )
+      }).pipe(
+        Effect.provideService(FSUtil.Service, {
+          ...realFs,
+          stat: (target) =>
+            realFs.stat(target).pipe(
+              Effect.tap(() => {
+                statCalls += 1
+                if (statCalls !== 2) return Effect.void
+                return Effect.promise(async () => {
+                  if (item.revoke) {
+                    await mkdir(path.dirname(revokedFile), { recursive: true })
+                    await Bun.write(revokedFile, JSON.stringify({ snapshotId: oldId }))
+                  }
+                  await writeFullBinding(dirs.root, nextId)
+                })
+              }),
+            ),
+        }),
+        Effect.provideService(Ripgrep.Service, {
+          ...realRipgrep,
+          grep: (input) => {
+            seenExclude = input.exclude
+            return realRipgrep.grep(input)
+          },
+        }),
+        provideInstance(dirs.work),
+      )
+      expect(statCalls).toBe(2)
+      expect(seenExclude).toEqual(["/sample.json", "/sample.json/**"])
+      expect(found.output).toContain(srcSampleFile)
+      if (!item.include) expect(found.output).toContain(sourceFile)
+      expect(found.output).not.toContain("STAT_SWAP_ONLY_SAMPLE")
+      expect(found.output).not.toContain(sampleFile)
+    }
+  }),
+)

@@ -86,8 +86,7 @@ export function grepExcludes(directory: string, cwd: string, sample?: SampleAcce
     return
   }
   if (target !== work) return
-  if (sample ? (sample.revoked || !sample.snapshotId || isDashboardSampleRevoked(work)) : isDashboardSampleRevoked(work))
-    return ["/sample.json", "/sample.json/**"]
+  if (isSampleAccessDenied(work, sample)) return ["/sample.json", "/sample.json/**"]
 }
 
 export const baseProfile = (directory: string): TaskScope.Profile =>
