@@ -1261,7 +1261,7 @@ const copyGaps = {
     unreadable: "Не могу показать «было → стало»: сравнить копию с исходным пакетом не получилось. Откройте её в Loginom и проверьте правки.",
     failed: "Не могу показать «было → стало»: сравнить копию с исходным пакетом не получилось. Откройте её в Loginom и проверьте правки.",
     deferred: "Не могу показать «было → стало»: сравнение не закончилось. Сравните ещё раз.",
-    unchanged: "Узлы, связи и настройки сценария те же, что в исходном пакете. Подключения не сравниваются.",
+    unchanged: "Сравнение не нашло правок в узлах, связях и настройках сценария. Подключения не сравниваются.",
     unrecorded: "Сравнения нет, причина не записана. Откройте копию в Loginom и проверьте правки.",
   },
   en: {
@@ -1277,7 +1277,7 @@ const copyGaps = {
     unreadable: "Can't show before → after: the copy could not be compared with the original package. Open it in Loginom and check the edits.",
     failed: "Can't show before → after: the copy could not be compared with the original package. Open it in Loginom and check the edits.",
     deferred: "Can't show before → after: the comparison did not finish. Compare again.",
-    unchanged: "The scenario has the same nodes, links and settings as the original package. Connections are not compared.",
+    unchanged: "The comparison found no edits in the nodes, links and settings of the scenario. Connections are not compared.",
     unrecorded: "There is no comparison, and the reason was not recorded. Open the copy in Loginom and check the edits.",
   },
 }
@@ -1614,7 +1614,7 @@ test("files that the runtime has not compared yet can only be looked at, until t
   const button = page.getByRole("button", { name: again })
   await button.click()
   await expect(page.getByRole("status").filter({ hasText: "Это сравнение только для просмотра" })).toHaveText(
-    "Это сравнение только для просмотра: сохранить, заменить исходный или отменить изменения отсюда нельзя. Попросите агента открыть копию и сравните ещё раз.",
+    "Это сравнение только для просмотра: сохранить, заменить исходный или отменить изменения отсюда нельзя. Откройте копию в окне агента и сравните ещё раз.",
   )
   await expect(card).toHaveAttribute("aria-busy", "false")
   await expect(card.getByRole("button", { name: /^(Сохранить новой версией|Заменить исходный…|Отменить изменения)$/ })).toHaveCount(0)

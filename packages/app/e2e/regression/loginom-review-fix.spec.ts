@@ -832,6 +832,9 @@ const unnamedFixed = {
   before: "возвраты прибавлялись", after: "возвраты вычитаются",
 }
 
+/** The comparison does not read every setting of a node, so it speaks for itself and not of the file. */
+const noEdits = "Сравнение файлов не нашло правок в узлах этого пункта."
+
 for (const width of [1440, 390])
   test(`each finding says what was and what is, and the settings are one press below at ${width}px`, async ({ page }) => {
     await fixedCopy(page, [empty, source, totals, unnamed], {
@@ -868,9 +871,8 @@ for (const width of [1440, 390])
     await expect(finding(card, "empty").getByRole("listitem")).toContainText(["Проверка пустых значений", "Фильтр по дате"])
 
     // The files answer for the agent: this node is what it was, and nothing is claimed of a node without a GUID.
-    const same = "В файле копии узлы этого пункта не изменились."
-    await expect(finding(card, "totals")).toContainText(same)
-    await expect(card.getByText(same)).toHaveCount(1)
+    await expect(finding(card, "totals")).toContainText(noEdits)
+    await expect(card.getByText(noEdits)).toHaveCount(1)
     await expect(finding(card, "totals").getByRole("button", { name: "Подробности замечания" })).toHaveAttribute("aria-expanded", "false")
 
     const others = card.getByRole("button", { name: "Другие изменения в копии (2)" })
@@ -907,7 +909,7 @@ test("a new name alone does not pass for a fix, unless the name was the finding"
     review: "union", items: [{ ...totalsFixed, findingId: "rows" }, { ...totalsFixed, findingId: "caption" }],
   })
   const card = resultCard(page)
-  const same = "В файле копии изменились только названия или место узлов этого пункта, настройки прежние."
+  const same = "Сравнение файлов нашло только новые названия или место узлов этого пункта."
   await expect(finding(card, "rows")).toContainText(same)
   await expect(finding(card, "caption")).toBeVisible()
   await expect(card.getByText(same)).toHaveCount(1)
@@ -920,7 +922,7 @@ test("a changed setting whose values cannot be shown is still called changed", a
   const row = finding(resultCard(page), "source")
   await row.getByRole("button", { name: "Что изменилось в узле «Импорт продаж»" }).click()
   await expect(row.getByText("Настройка изменена, показать её значения не могу.")).toBeVisible()
-  await expect(row).not.toContainText("не изменились")
+  await expect(row).not.toContainText(noEdits)
 })
 
 const compareOnSchema = { name: "Сравнить на схеме", exact: true }
@@ -929,7 +931,7 @@ const back = (page: Page) => page.getByRole("button", { name: "Вернутьс�
 
 const copyCard = (page: Page) => page.getByRole("region", { name: "Изменения пакета" })
 
-const sameFiles = "Узлы, связи и настройки сценария те же, что в исходном пакете. Подключения не сравниваются."
+const sameFiles = "Сравнение не нашло правок в узлах, связях и настройках сценария. Подключения не сравниваются."
 
 const importChanged = { name: "Что изменилось в узле «Импорт продаж»" }
 
@@ -941,7 +943,7 @@ test("the settings of an earlier comparison are not passed off as the present on
   await expect(card.getByRole("note")).toHaveText("Настройки ниже показаны по прежнему сравнению.")
   await expect(finding(card, "source").getByRole("button", importChanged)).toBeVisible()
   // What a later save did to the other nodes is not known.
-  await expect(card.getByText(/узлы этого пункта не изменились/)).toHaveCount(0)
+  await expect(card.getByText(noEdits)).toHaveCount(0)
   // Why there is no newer one is said once, beside the button that compares again.
   await expect(page.getByText(/сравнение не закончилось|сравнить не удалось/)).toHaveCount(1)
   await expect(page.getByRole("status").filter({ hasText: "сравнение не закончилось" })).toBeVisible()
@@ -954,7 +956,7 @@ test("a comparison without a single edit is told once, and the card does not spe
   await expect(page.getByRole("status").filter({ hasText: sameFiles })).toBeVisible()
   await expect(card.getByText("Сравнение файлов этих исправлений не нашло, подробности ниже.", { exact: true })).toBeVisible()
   await expect(card.getByText("Правки в рабочей копии", { exact: false })).toHaveCount(0)
-  await expect(card.getByText("В файле копии узлы этого пункта не изменились.")).toHaveCount(2)
+  await expect(card.getByText(noEdits)).toHaveCount(2)
   await expect(card.getByRole("button", { name: /Что изменилось|Другие изменения/ })).toHaveCount(0)
 })
 
@@ -1004,7 +1006,7 @@ for (const originalChanged of [true, undefined])
     await expect(card.getByRole("note")).toHaveCount(0)
     await expect(finding(card, "source").getByRole("button", importChanged)).toBeVisible()
     // Against another original the files do not tell what became of a finding, nor whose the other differences are.
-    await expect(card.getByText("В файле копии узлы этого пункта не изменились.")).toHaveCount(originalChanged ? 0 : 1)
+    await expect(card.getByText(noEdits)).toHaveCount(originalChanged ? 0 : 1)
     await expect(card.getByRole("button", { name: originalChanged ? /^Другие отличия от исходного пакета/ : /^Другие изменения в копии/ })).toBeVisible()
 
     await card.getByRole("button", compareOnSchema).click()
@@ -1042,7 +1044,7 @@ test("the review follows the copy's card when that compares the saved files itse
   const card = resultCard(page)
   await expect(copyCard(page).getByText(/^Копию сохранили после проверки агента/)).toBeVisible()
   await expect(card.getByRole("note")).toHaveCount(0)
-  await expect(card.getByText("В файле копии узлы этого пункта не изменились.")).toHaveCount(1)
+  await expect(card.getByText(noEdits)).toHaveCount(1)
   await expect(card.getByRole("button", compareOnSchema)).toBeVisible()
 })
 
