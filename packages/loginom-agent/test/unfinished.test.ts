@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
+import { decisionsMarker, decisionsReportTool } from "../src/decisions-contract"
 import { packageFixReportTool } from "../src/package-review-contract"
 import {
-  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportSource, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportSource, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -392,4 +393,168 @@ test("a review that ends on a refused report is reminded of its card, twice at m
   expect(left(refused, review({ status: "completed" }))).toBe(false)
   // Nothing was reported: a missing package or connection ends a review rightly.
   expect(left({ type: "assistant", content: [{ type: "text", text: "Пакет не найден" }] })).toBe(false)
+})
+
+const decided = (state?: Part) => call(decisionsReportTool, { version: 1 }, state)
+const turnOf = (...messages: unknown[]) => [{ type: "user", text: "Посчитай потери" }, ...messages] as Messages
+const owesNote = (...parts: Part[]) => decisionsNoteOwed(turnOf(answer(parts)))
+const receipt = (operationId: string, fields: Part = {}) => ({
+  metadata: { loginom: { v: 1, operationId, state: "settled", status: "SUCCEEDED", ...fields } },
+})
+/** A step on a node that is on the diagram already, by what it asks to change. */
+const edit = (id: string, change: Part, type = "transform.calculator", state: Part = receipt(id)) =>
+  call("loginom_dock_node_apply", { operation_id: id, target: { kind: "existing", type, ref: { node_id: "total" } }, ...change }, state)
+const save = (reply = "Сохранено") =>
+  call("loginom_dock_action_run", { action_key: "package.save_checkpoint", operation_id: "save" }, { content: [{ type: "text", text: reply }], ...receipt("save") })
+
+test("a save asks for the decisions while no report was taken since the calculation changed", () => {
+  expect(owesNote(...built)).toBe(true)
+  expect(owesNote(...built, decided())).toBe(false)
+  expect(owesNote(...built, decided({ status: "error", error: { message: "request is empty" } }))).toBe(true)
+  expect(owesNote(...built, decided(), edit("rule", { parameters: { formula: "a" } }))).toBe(true)
+  expect(owesNote(draft, save())).toBe(false)
+})
+
+test("only what is calculated counts as a change of the calculation", () => {
+  const changed = (...parts: Part[]) => owesNote(...built, decided(), ...parts)
+  expect(changed(edit("unlink", { parameters: {}, inputs: [], remove_inputs: [{ input: 0 }] }))).toBe(true)
+  expect(changed(call("loginom_dock_node_delete", { operation_id: "gone", node: { node_id: "joined" } }, receipt("gone")))).toBe(true)
+  // A step that ran on is confirmed by the call that waited for it; a look at it later is no new change.
+  const started = edit("late", { parameters: { formula: "a" } }, "transform.calculator", receipt("late", { state: "running", status: undefined }))
+  const waited = call("loginom_dock_node_wait", { operation_id: "late" }, receipt("late"))
+  expect(changed(started, waited)).toBe(true)
+  expect(owesNote(...built, started, waited, decided(), waited)).toBe(false)
+  // A name, a run, blocks, a file to write, a save, and what Loginom refused.
+  expect(changed(edit("name", { target: { kind: "existing", type: "transform.calculator", label: "Потери" }, parameters: {}, inputs: [] }))).toBe(false)
+  expect(changed(edit("run", { parameters: { settings: {} }, inputs: [], finish: "execute" }))).toBe(false)
+  expect(changed(gather("block", ["parsed", "joined"]), save())).toBe(false)
+  expect(changed(node("file", "exports.excel", ["total"]))).toBe(false)
+  expect(changed(edit("bad", { parameters: { formula: "a" } }, "transform.calculator", receipt("bad", { status: "FAILED" })))).toBe(false)
+})
+
+const found = [
+  ["Акты о браке:Номер акта:repeated", "41 значение встречается не один раз, всего в 83 строках из 1 848"],
+  ["Акты о браке:rows", "6 строк повторяют другую строку целиком, всего строк 1 854"],
+  ["Заказы 3 квартал:Номер заказа:repeated", "18 значений встречаются не один раз, всего в 36 строках из 960"],
+  ["Акты о браке:Комиссия, количество:empty", "Пусто в 212 строках из 1 848"],
+  ["Цены:Действует до:empty", "Пусто в 37 строках из 412"],
+  ["Цены:Цена за единицу, руб.:empty", "Пусто в 9 строках из 412"],
+  ["Акты о браке:Причина списания:empty", "Пусто в 154 строках из 1 848"],
+  ["Участки:Начальник участка:empty", "Пусто в 3 строках из 24"],
+].map(([id, text]) => ({ id: id!, text: text! }))
+const compacted = { type: "compaction", status: "completed", reason: "auto", summary: "Строю расчёт потерь." }
+
+test("a draft saved on the way asks for nothing, the save before the answer does", () => {
+  // Four saves of one real build: the first three left most of the list open.
+  expect(owesNote(todos("completed", "in_progress", "pending", "pending"), ...built, save())).toBe(false)
+  expect(owesNote(todos("completed", "completed", "in_progress", "pending"), ...built)).toBe(false)
+  // The list as the model last wrote it; the step still open is the saving and the answer.
+  expect(owesNote(todos("in_progress", "pending", "pending"), ...built, save(), todos("completed", "completed", "in_progress"))).toBe(true)
+  expect(owesNote(...built, todos("completed", "cancelled"))).toBe(true)
+  expect(owesNote(...built, todos("pending", "pending"), todos("pending"), call("todowrite", { todos: [] }, { status: "error", error: { message: "bad" } }))).toBe(true)
+})
+
+test("the note at a save names the tool, the questions and every fact, and stays short", () => {
+  const note = decisionsNote(turnOf(answer(built)), { facts: found })
+  expect(note).toContain(decisionsReportTool)
+  expect(note).toMatch(/до итогового ответа/)
+  expect(note).toMatch(/Какие правила ты выбрал сам/)
+  expect(note).toMatch(/Что странно в данных/)
+  for (const { id, text } of found) expect(note).toContain(`\`${id}\` — ${text}`)
+  expect(note.length).toBeLessThanOrEqual(1200)
+  // Nothing was found in the files: no empty list.
+  expect(decisionsNote(turnOf(), { facts: [] })).not.toMatch(/пункт data/)
+  expect(note).not.toContain("Посчитай потери")
+})
+
+test("a compaction in the turn brings the person's request back word for word", () => {
+  const told = (text: string) => decisionsNote([{ type: "user", text }, answer(built), compacted] as unknown as Messages, { facts: [] })
+  const request = "Посчитай потери по участкам за третий квартал.\nВозвраты не считай."
+  expect(told(request)).toContain(request)
+  const long = told("x".repeat(1999) + "yz")
+  expect(long).toContain("x".repeat(1999) + "y")
+  expect(long).not.toContain("z")
+  expect(decisionsReminder([{ type: "user", text: request }, answer(built), compacted] as unknown as Messages, { facts: found })).toContain(request)
+})
+
+test("a turn that changed a calculation and ends without its decisions is asked for them once", () => {
+  const owesReport = (...messages: unknown[]) => decisionsOwed(turnOf(...messages))
+  const done = answer([says("Потери — 4 351 855,15 ₽.")])
+  expect(owesReport(answer(built), done)).toBe(true)
+  expect(owesReport(answer([...built, save(decisionsNote(turnOf(), { facts: [] }))]), done)).toBe(true)
+  expect(owesReport(answer([...built, decided()]), done)).toBe(false)
+  expect(owesReport(answer(built), done, reminded(decisionsSource), done)).toBe(false)
+  // What came after the report is another calculation: its rules are not in the report.
+  expect(owesReport(answer([...built, decided(), edit("rule", { parameters: { formula: "a" } })]), done)).toBe(true)
+  // The person is asked, waits for a connection, or got an answer about a calculation that stayed as it was.
+  expect(owesReport(answer([...built, says("Какой порог взять? ")]))).toBe(false)
+  expect(owesReport(answer([...built, call("loginom_connection_required", {}, { metadata: { connectionRequired: true } }), todos("pending")]), done)).toBe(false)
+  expect(owesReport(answer([draft, call("loginom_dock_node_read", { operation_id: "look" }, receipt("look"))]), done)).toBe(false)
+  // One or two steps of a build that goes step by step: the person looks at each of them. Correcting a step is no other one.
+  const added = (...ids: string[]) => ids.map((id) => node(id, "transform.calculator"))
+  const again = edit("again", { target: { kind: "existing", type: "transform.calculator", ref: { node_id: "a" } }, parameters: { formula: "a" } })
+  const helper = call("loginom_dock_node_delete", { operation_id: "gone", node: { node_id: "b" } }, receipt("gone"))
+  expect(owesReport(answer([...added("a", "b"), again, helper]), done)).toBe(false)
+  expect(owesReport(answer(added("a", "b", "c")), done)).toBe(true)
+  expect(owesReport(answer([...added("a"), save()]), done)).toBe(true)
+  expect(owesReport(answer([...added("a"), { ...save(), state: { status: "error", input: {}, error: { message: "RESULT_KEPT" } } }]), done)).toBe(false)
+  // A failure at the end is no reason to keep the rules of what was built from the person.
+  expect(owesReport(answer([...built, apply({ status: "error", error: { message: "denied" } })]), done)).toBe(true)
+})
+
+test("the report of the decisions is no work of its own", () => {
+  const stops = answer([says("Черновик сохранён.")])
+  // Neither taken nor refused does it send a turn back that has done nothing since, or excuse the open steps.
+  expect(steps(answer(open), stops, sentBack, answer([decided()]), stops)).toBeUndefined()
+  expect(steps(answer([todos("pending"), decided()]), stops)).toBeUndefined()
+  expect(steps(answer([...open, decided({ status: "error", error: { message: "request is empty" } })]), stops)).toEqual(["Шаг 2", "Шаг 3"])
+  expect(steps(answer([...open, decided()]), stops)).toEqual(["Шаг 2", "Шаг 3"])
+})
+
+test("the reminder asks for the report first and for the whole answer last", () => {
+  const text = decisionsReminder(turnOf(answer(built)), { facts: found })
+  expect(text).toStartWith("<system-reminder>")
+  expect(text).toEndWith("</system-reminder>")
+  expect(text.indexOf(decisionsReportTool)).toBeLessThan(text.indexOf("Последним сообщением дай прежний итог целиком"))
+  expect(text).toMatch(/те же таблицы, файлы, пояснения и оговорки/)
+  for (const { id } of found) expect(text).toContain(id)
+})
+
+test("what an earlier turn has answered is not asked again while it reads the same", () => {
+  const [acts, rows, orders] = found as [(typeof found)[number], (typeof found)[number], (typeof found)[number]]
+  const totals = [{ name: "Потери, руб.", value: "4 351 855,15" }]
+  const taken = (id: string, facts: typeof found, value: string) => ({
+    ...answer([
+      decided({
+        metadata: {
+          [decisionsMarker]: { version: 1, request: [], decisions: [], data: [], totals: [{ ...totals[0], value }] },
+          [decisionsFactsMarker]: facts,
+        },
+      }),
+    ]),
+    id,
+  })
+  const before = (stored: unknown[], turn: unknown[], ...now: typeof found) =>
+    decisionsBefore(stored as Messages, [{ type: "user", id: "msg_3", text: "Поправь" }, ...turn] as unknown as Messages, now)
+  const first = taken("msg_1", [rows], "1")
+  const second = taken("msg_2", [acts], "4 351 855,15")
+  expect(before([], [], acts, rows)).toEqual({ facts: [acts, rows] })
+  expect(before([first, second], [], acts, rows, orders)).toEqual({ facts: [orders], totals })
+  // Another file under the same name, or other counts.
+  const newer = { ...acts, text: "43 значения встречаются не один раз, всего в 87 строках из 1 902" }
+  expect(before([first, second], [], newer, rows).facts).toEqual([newer])
+  // The report of this turn is replaced by the next one, so that one answers for everything again and compares with what
+  // the person has read.
+  const own = taken("msg_4", [orders], "9")
+  expect(before([first, second, own], [own], acts, orders)).toEqual({ facts: [orders], totals })
+})
+
+test("the earlier totals come with their values, in the note and in the reminder", () => {
+  const totals = [{ name: "Потери, руб.", value: "4 351 855,15" }, { name: "Участков выше нормы", value: "0" }]
+  const line = "Прежние итоги: «Потери, руб.» — 4 351 855,15; «Участков выше нормы» — 0; дай их в totals под теми же именами."
+  for (const text of [decisionsNote, decisionsReminder]) {
+    expect(text(turnOf(), { facts: found, totals })).toContain(line)
+    expect(text(turnOf(), { facts: found })).not.toContain("Прежние итоги")
+    expect(text(turnOf(), { facts: found, totals: [] })).not.toContain("Прежние итоги")
+  }
 })

@@ -3,11 +3,13 @@
 // the work by it, so the service keeps the same execution working instead of leaving that to the person. A fix from the
 // review card owes one thing more: what came of each finding.
 import type { SessionDomain } from "@opencode/plugin/promise/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { isRecord } from "@opencode/util/record"
 import { looseSteps, type LooseSteps } from "./block-steps"
+import { type DataFact, decisionsMarker, decisionsReportTool, type DecisionsReport, readDecisions } from "./decisions-contract"
 import { isOffer, packageFixReportTool, packageReviewReportTool, type PackageFixReport } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
-import { facts, stepShown, type Attempt } from "./step-attempts"
+import { facts, stepShown, succeeded, type Attempt } from "./step-attempts"
 
 type Messages = Awaited<ReturnType<SessionDomain["turnMessages"]>>
 type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][number], { type: "tool" }>
@@ -19,6 +21,9 @@ export const fixStartSource = "loginom.fix-start"
 export const reviewReportSource = "loginom.review-report"
 export const blocksSource = "loginom.blocks"
 export const blocksLeftSource = "loginom.blocks-left"
+export const decisionsSource = "loginom.decisions"
+/** Metadata of an accepted report, beside its record: the facts that it answered, as they read then. */
+export const decisionsFactsMarker = "loginomDecisionsFacts"
 const mostRounds = 10
 
 /** Whether the agent has a reason to end the turn: a refusal, a failure, or a card that waits for the person. */
@@ -40,6 +45,12 @@ const awaitsConnection = (call: Call) =>
 
 const acceptedReport = (call: Call) => call.name === packageFixReportTool && call.state.status === "completed"
 
+/** So many changed steps are a piece of work of its own. A build that goes step by step shows the person each of them. */
+const manyChanged = 3
+const longestRequest = 2_000
+
+const acceptedDecisions = (call: Call) => call.name === decisionsReportTool && call.state.status === "completed"
+
 const openRefusal = "Not finished yet: "
 /** How often a report comes back while nothing in it moves. Then it is taken: the card must not stay without a result. */
 const idleRefusals = 2
@@ -49,10 +60,27 @@ const mostReminders = 3
 const refusedOpen = (call: Call) =>
   call.name === packageFixReportTool && call.state.status === "error" && call.state.error.message.startsWith(openRefusal)
 
-const callsOf = (messages: Messages) =>
+const callsOf = (messages: readonly SessionMessage.MediaInfo[]) =>
   messages.flatMap((message) =>
     message.type === "assistant" ? message.content.flatMap((part) => (part.type === "tool" ? [part] : [])) : [],
   )
+
+/** The steps of the to-do list in one of these states, as the model last wrote it. */
+function listed(calls: readonly Call[], ...statuses: unknown[]) {
+  const lists = calls.flatMap(({ name, state }): unknown[][] =>
+    name === "todowrite" && state.status === "completed" && Array.isArray(state.input.todos) ? [state.input.todos] : [],
+  )
+  return (lists.at(-1) ?? []).flatMap((todo) =>
+    isRecord(todo) && statuses.includes(todo.status) ? [String(todo.content)] : [],
+  )
+}
+
+/** Whether the last answer ends by asking the person something. */
+function endsWithQuestion(messages: Messages) {
+  const answer = messages.findLast((message) => message.type === "assistant")
+  const said = (answer?.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
+  return said.trimEnd().endsWith("?")
+}
 
 /** Whether Loginom refused this step or it ended without success, in its own reply or in the one that waited for it. */
 const stepRefused = (calls: readonly Call[], operationID: unknown) =>
@@ -211,8 +239,6 @@ export function calledOffSteps(messages: Messages) {
 }
 
 function ending(messages: Messages): { open?: string[]; calledOff?: string[] } | undefined {
-  let steps: string[] = []
-  let calledOff: string[] = []
   let agent: string | undefined
   let last: Call | undefined
   let text = ""
@@ -230,25 +256,17 @@ function ending(messages: Messages): { open?: string[]; calledOff?: string[] } |
     for (const part of message.content) {
       if (part.type !== "tool") continue
       const input = part.state.status === "streaming" || !isRecord(part.state.input) ? {} : part.state.input
-      if (part.name === "todowrite") {
-        if (part.state.status === "completed" && Array.isArray(input.todos)) {
-          const named = (...statuses: unknown[]) =>
-            (input.todos as unknown[]).flatMap((todo) =>
-              isRecord(todo) && statuses.includes(todo.status) ? [String(todo.content)] : [],
-            )
-          steps = named("pending", "in_progress")
-          calledOff = named("cancelled")
-        }
-        continue
-      }
-      // A report ends the work. It changes nothing itself, and its refusal is no reason to stop.
+      if (part.name === "todowrite") continue
+      // The report of a fix ends the work. No report changes anything itself, and its refusal is no reason to stop.
       if (acceptedReport(part)) return
-      if (part.name === packageFixReportTool) continue
+      if (part.name === packageFixReportTool || part.name === decisionsReportTool) continue
       last = part
       if (part.state.status === "completed" && !planningCall(part.name, input)) changed = moved = true
     }
   }
   if (!changed || agent === planner || !last || (blocked(last) && !correctable(last)) || text.trimEnd().endsWith("?")) return
+  const steps = listed(callsOf(messages), "pending", "in_progress")
+  const calledOff = listed(callsOf(messages), "cancelled")
   if (steps.length) return moved && rounds < mostRounds ? { open: steps } : undefined
   return calledOff.length ? { calledOff } : {}
 }
@@ -278,6 +296,72 @@ function lostAnswer(messages: Messages) {
     .at(-1)
 }
 
+/**
+ * The steps that changed what is calculated and succeeded, in their own reply or in the one that waited for them: where
+ * each stands among the calls and which node it changed. A new name, a run, blocks and a file to write leave the
+ * calculation as it was.
+ */
+function changes(calls: readonly Call[]) {
+  const receipts = calls.flatMap((call) => (succeeded(call) ? [facts(call)] : []))
+  return calls.flatMap(({ name, state }, at) => {
+    if (state.status === "streaming") return []
+    const { operation_id, node, target, parameters, inputs, variable_inputs, remove_inputs, mappings, bindings } = state.input
+    const own = receipts.filter((receipt) => receipt?.operationId === operation_id)
+    const deleted = name === "loginom_dock_node_delete" && isRecord(node) ? node : undefined
+    const applied =
+      name === "loginom_dock_node_apply" &&
+      isRecord(target) &&
+      !String(target.type).startsWith("exports.") &&
+      (target.kind === "new" || [parameters, inputs, variable_inputs, remove_inputs, mappings, bindings].some(filled))
+        ? target
+        : undefined
+    if (!own.length || !(deleted || applied)) return []
+    const ref = deleted ?? (isRecord(applied?.ref) ? applied.ref : undefined)
+    const made = own.find((receipt) => receipt?.stepNode)?.stepNode
+    return [{ at, node: plainGuid(ref?.node_id ?? made?.node_id ?? operation_id) }]
+  })
+}
+
+/** Whether the turn changed a calculation and no report of the decisions behind it was taken since. */
+function undecided(messages: Messages) {
+  const calls = callsOf(messages)
+  const last = changes(calls).at(-1)
+  return last !== undefined && !calls.slice(last.at).some(acceptedDecisions)
+}
+
+/**
+ * Whether the reply to a save asks for the report. A long build saves its draft on the way too, hours before the answer:
+ * the save that the answer follows is the one with nothing else left in the to-do list.
+ */
+export const decisionsNoteOwed = (messages: Messages) =>
+  undecided(messages) && listed(callsOf(messages), "pending", "in_progress").length <= 1
+
+type Before = { facts: readonly DataFact[]; totals?: DecisionsReport["totals"] }
+
+/**
+ * What a report of this turn starts from: the facts that no earlier turn has answered as they read now, and the totals the
+ * person was given last. An earlier report of the same turn counts for neither, since the person sees only the last one.
+ */
+export function decisionsBefore(
+  stored: readonly SessionMessage.MediaInfo[],
+  turn: Messages,
+  found: readonly DataFact[],
+): Before {
+  const own = new Set(turn.map(({ id }) => id))
+  const reports = callsOf(stored.filter(({ id }) => !own.has(id))).flatMap((call) =>
+    acceptedDecisions(call) && call.state.status === "completed" ? [call.state.metadata] : [],
+  )
+  const answered = reports.flatMap((report) => {
+    const told = report?.[decisionsFactsMarker]
+    return Array.isArray(told) ? told.filter(isRecord) : []
+  })
+  const last = reports.flatMap((report) => readDecisions(report?.[decisionsMarker]) ?? []).at(-1)
+  return {
+    facts: found.filter((fact) => !answered.some(({ id, text }) => id === fact.id && text === fact.text)),
+    ...(last && { totals: last.totals }),
+  }
+}
+
 /** What the model reads after a second failure of a read, until that read succeeds. The next failure ends the turn. */
 export function repeatedReadReminder(reads: readonly Attempt[]) {
   const names = reads.map(({ call }) => {
@@ -302,6 +386,10 @@ export const calledOffReminder = (steps: readonly string[]) => `<system-reminder
 Остальное доделай сейчас: верни шагу in_progress, выполни недостающее, проверь результат на данных и отметь completed. Если все шаги отменены по праву, повтори итог для пользователя без изменений.
 </system-reminder>`
 
+// The person reads the last message, so a reminder that comes after the answer asks for it again.
+const wholeAnswer =
+  "Последним сообщением дай прежний итог целиком, а не пересказ: те же таблицы, файлы, пояснения и оговорки. Пользователь читает последнее сообщение."
+
 export const blocksReminder = ({ chains, gathered, extended, answer }: LooseSteps & { answer?: string }) => `<system-reminder>
 ${
   gathered
@@ -315,8 +403,58 @@ ${chains.map((chain) => `- ${chain.map(({ guid, label }) => `«${label}» ${guid
 Блок — два и больше связанных шага с одним результатом, который можно назвать словами дела: «Расчёт задолженности», «Оценка дисциплины платежей». Блоки, которые обещал план, собери под теми же названиями. Источники, итоги и выгрузки остаются снаружи. Длинную схему собирай крупными блоками по смыслу работы, а не парами шагов: тогда ход расчёта читается слева направо в десяти–пятнадцати элементах.
 
 Собери блоки прямо сейчас, ничего не спрашивая, и пройди список до конца: каждый шаг либо в блоке, либо не даёт общего результата с соседними. На каждый блок один вызов loginom_dock_node_group, nodes — все его шаги, label — название. Отказ называет узел: исправь выбор и повтори один раз. После последнего блока посмотри recalculation: allowed:true — один раз выполни узлы из results и сверь строки с прочитанными; allowed:false — не выполняй и скажи об этом в итоге. Если в этом ходе ты уже сохранял пакет, сохрани его снова в тот же файл.
-Последним сообщением дай прежний итог целиком, а не пересказ: те же таблицы, файлы, пояснения и оговорки. Пользователь читает последнее сообщение. В самом конце ${gathered ? "вместо прежней фразы о блоках скажи обо всех, считая собранные раньше" : "добавь фразу о блоках"}: «Схема собрана в 2 блока: …». Если связанные шаги остались снаружи, там же одним предложением скажи, сколько их и почему.
+${wholeAnswer} В самом конце ${gathered ? "вместо прежней фразы о блоках скажи обо всех, считая собранные раньше" : "добавь фразу о блоках"}: «Схема собрана в 2 блока: …». Если связанные шаги остались снаружи, там же одним предложением скажи, сколько их и почему.
 Общего результата нет ни у каких двух шагов, пользователь ${gathered ? "сам назвал, что собрать, " : ""}собирает сценарий по шагам или просил без подмоделей — ничего не меняй и повтори итог${gathered ? " с этим предложением" : ""}.${answer ? `\n\nПрежний итог, который ты дал до сборки блоков:\n${answer}` : ""}
+</system-reminder>`
+
+/**
+ * Whether a turn that saved a package or changed several steps ends without the report of its decisions. It is asked for
+ * once, however the work went: a condition that was not met is what the person has to see first. A question ends the turn
+ * rightly, and the connection card continues this same turn, which a reminder would prevent.
+ */
+export function decisionsOwed(messages: Messages) {
+  const calls = callsOf(messages)
+  const last = calls.findLast((call) => call.name !== "todowrite")
+  const saved = calls.some(
+    ({ name, state }) =>
+      name === "loginom_dock_action_run" && state.status === "completed" && String(state.input.action_key).startsWith("package.save"),
+  )
+  return (
+    undecided(messages) &&
+    (saved || new Set(changes(calls).map(({ node }) => node)).size >= manyChanged) &&
+    !messages.some((message) => message.type === "synthetic" && message.metadata?.source === decisionsSource) &&
+    !(last && awaitsConnection(last)) &&
+    !endsWithQuestion(messages)
+  )
+}
+
+/** What the report is about. The facts are the application's own count, so the model answers for each of them. */
+const decisionsAsked = ({ facts, totals }: Before) => `Ответь себе на два вопроса.
+1. Какие правила ты выбрал сам? Какие строки считать, что делать с пустыми и повторами, какой период, единицы, округление.
+2. Что странно в данных?${
+  facts.length
+    ? ` Вот что нашлось в файлах; на каждый факт — пункт data с его id: как он учтён или что на итог не влияет.\n${facts.map(({ id, text }) => `- \`${id}\` — ${text}`).join("\n")}`
+    : ""
+}${
+  totals?.length
+    ? `\nПрежние итоги: ${totals.map(({ name, value }) => `«${name}» — ${value}`).join("; ")}; дай их в totals под теми же именами.`
+    : ""
+}`
+
+/** The person's request, when a compaction has taken its words from the model since. */
+function lostRequest(messages: Messages) {
+  const prompt = messages.find((message) => message.type === "user")
+  if (!prompt || !messages.some((message) => message.type === "compaction")) return ""
+  return `\n\nПросьба пользователя в этом ходе, дословно:\n${prompt.text.slice(0, longestRequest)}`
+}
+
+export const decisionsNote = (messages: Messages, before: Before) =>
+  `Вызови ${decisionsReportTool} прямо сейчас, до итогового ответа: под ним человек увидит, что ты решил за него. ${decisionsAsked(before)}${lostRequest(messages)}`
+
+export const decisionsReminder = (messages: Messages, before: Before) => `<system-reminder>
+Расчёт изменён, а отчёта о решениях нет: человек не видит, что ты решил за него. Вызови ${decisionsReportTool} прямо сейчас, ничего не спрашивая. ${decisionsAsked(before)}
+
+${wholeAnswer} Об отчёте в нём не говори.${lostRequest(messages)}
 </system-reminder>`
 
 /**
@@ -354,13 +492,12 @@ export function fixReportOwed(messages: Messages) {
  */
 export function fixNotBegun(messages: Messages) {
   const answers = messages.flatMap((message) => (message.type === "assistant" ? [message] : []))
-  const said = (answers.at(-1)?.content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
   const calls = callsOf(messages)
   return (
     messages.filter((message) => message.type === "synthetic" && message.metadata?.source === fixStartSource).length < 2 &&
     answers.length > 0 &&
     answers.at(-1)?.agent !== planner &&
-    !said.trimEnd().endsWith("?") &&
+    !endsWithQuestion(messages) &&
     !calls.some(awaitsConnection) &&
     !calls.some(
       (call) =>

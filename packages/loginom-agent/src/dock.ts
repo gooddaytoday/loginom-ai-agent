@@ -107,6 +107,8 @@ export async function dockTools(input: {
   savesFreely: (call: ToolContext) => Promise<boolean>
   /** The files the agent itself saved: since the person's last message, or only before it. */
   agentSaves: (sessionID: string) => Promise<ReadonlyMap<string, "now" | "earlier">>
+  /** What the reply to the agent's own save asks before the answer: the decisions behind the calculation. */
+  decisionsNote: (sessionID: string) => Promise<string | undefined>
   wrap: (tool: Info) => Info
 }) {
   const plugin = input.plugin
@@ -536,10 +538,13 @@ export async function dockTools(input: {
         .catch(() => undefined)
     }
     const saved = await follow(result)
+    const decisions = savePackage && loginomResultState(result) === "completed"
+      ? await input.decisionsNote(call.sessionID).catch(() => undefined)
+      : undefined
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       host,
-      note: saved,
+      note: [saved, decisions].filter(Boolean).join("\n\n"),
       ...(editCopy && { copyOperationId: operationId }),
       ...(file && (recorded === "duplicate" || recorded === "unavailable"
         ? { duplicateArtifactId: file.artifactId }

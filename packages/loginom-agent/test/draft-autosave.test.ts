@@ -34,6 +34,8 @@ async function build(options: {
   title?: string
   /** The files the agent saved before the app was restarted, as the history tells: before the person's last message or after it. */
   history?: Record<string, "earlier" | "now">
+  /** What a save asks about the decisions behind the calculation. */
+  decisions?: string
 } = {}) {
   const calls: { name: string; args: Json; kept?: string[] }[] = []
   /** The saves the agent asked for itself, by the message of the person they answer. */
@@ -117,6 +119,7 @@ async function build(options: {
       ...own.filter(({ turn }) => turn !== state.turn).map(({ path }) => [path, "earlier"] as const),
       ...own.filter(({ turn, done }) => done && turn === state.turn).map(({ path }) => [path, "now"] as const),
     ]),
+    decisionsNote: async () => options.decisions,
     wrap: (tool) => tool,
   })
   const sessionID = Session.ID.create()
@@ -182,6 +185,17 @@ test("a long build saves its draft at the third node and again as it grows", asy
   expect(app.saves()).toHaveLength(1)
   await app.nodes("n9")
   expect(app.saves()[1]).toEqual({ path: "/lab/Опоздания перевозчиков черновик.lgp", conflict_policy: "replace" })
+})
+
+test("only a save that the agent made itself, and that went through, asks for its decisions", async () => {
+  const decisions = "Какие правила ты выбрал сам?"
+  const app = await build({ decisions, save: ({ parameters }) => (parameters.path.includes("Занято") ? conflict : saved(parameters.path)) })
+  await app.open("new_draft")
+  const said = await app.nodes("n1", "n2", "n3")
+  expect(app.saves()).toHaveLength(1)
+  expect(said.join()).not.toContain(decisions)
+  await expect(app.saveResult("/lab/Занято.lgp", "fail")).rejects.toThrow(/^(?!.*Какие правила)/s)
+  expect(await app.saveResult("/lab/Итог.lgp")).toEndWith("\n\n" + decisions)
 })
 
 test("one or two nodes leave no draft, however often they are corrected", async () => {

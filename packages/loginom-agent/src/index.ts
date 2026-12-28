@@ -46,6 +46,7 @@ import { dashboardPageTool } from "./dashboard-page-contract"
 import { dashboardSources } from "./dashboard-sources"
 import { dashboardTools } from "./dashboard-tools"
 import { dataCommandMetadata, dataCommandText, readsDataFile } from "./data-commands"
+import { changedTotals, type DecisionsRecord, DecisionsReport, decisionsMarker, decisionsReportTool, validateDecisions } from "./decisions-contract"
 import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
 import { agentSaves } from "./draft-autosave"
@@ -127,7 +128,8 @@ export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
-  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
+  calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed,
+  decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
   fixNotBegun, fixStartReminder, fixStartSource, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
@@ -144,6 +146,9 @@ export { isModelServerID, modelServerIDFamily } from "@loginom-ai-agent/loginom-
 export { Definition as NetworkConnectionsRpc } from "@loginom-ai-agent/loginom-host/network-connections-rpc"
 export { networkConnections } from "./network-connections"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
+
+// Stands in for `./data-facts` until it is merged.
+const dataFacts = (_: readonly SessionMessage.MediaInfo[]): { id: string; text: string }[] => []
 
 export const instructionsKey = "profile-instructions"
 
@@ -438,6 +443,20 @@ export default (
         ? { text: fixStartReminder(plan.selected.map((item) => item.title)), metadata: { source: fixStartSource } }
         : undefined
     }
+    // Whether this turn says what it settled for the person: it may change a calculation, and the person reads its answer.
+    // A fix from the card has a report of its own.
+    const reportsDecisions = async (sessionID: string) => {
+      if (!permits(await profile(sessionID), decisionsReportTool) || (await turn(sessionID)).fixPlan) return false
+      const session = await ctx.session.get({ sessionID })
+      return session.parentID === undefined && session.agent !== planner
+    }
+    // What the report of this turn starts from. It is read from the whole conversation, past any compaction, so that the
+    // note, the reminder and the check name the same.
+    const decisionsState = async (sessionID: string, turn: Parameters<typeof decisionsBefore>[1]) => {
+      const stored = (await Array.fromAsync(storedAssistants(Session.ID.make(sessionID)))).flat()
+      const found = dataFacts(stored)
+      return { found, ...decisionsBefore(stored, turn, found) }
+    }
     // A dashboard session sees none of its Location's MCP servers: no tools, resources or prompts (0.4 `allowsMcp`).
     await ctx.mcp.transform((editor) => {
       if (dashboard()) editor.list().forEach(([name]) => editor.remove(name))
@@ -583,6 +602,11 @@ export default (
           ? { text: calledOffReminder(calledOff), metadata: { source: calledOffSource } }
           : loose
           ? { text: blocksReminder(loose), metadata: { source: loose.gathered ? blocksLeftSource : blocksSource } }
+          : decisionsOwed(messages) && (await reportsDecisions(event.sessionID))
+            ? {
+                text: decisionsReminder(messages, await decisionsState(event.sessionID, messages)),
+                metadata: { source: decisionsSource },
+              }
           : reviewReportOwed(messages)
             ? { text: reviewReportReminder, metadata: { source: reviewReportSource } }
           : fixReportOwed(messages) && (await fixToReport(event.sessionID))
@@ -930,6 +954,29 @@ export default (
           }
         },
       })
+      editor.add({
+        name: decisionsReportTool,
+        description:
+          "Report what you settled for the user in the calculation of this turn: once, after its last change and before the final answer. The user sees it under the answer. request: every condition of the user's request, one by one; done only when a step showed it. decisions: every rule you chose that the user did not name, such as which rows count, what becomes of empty, repeated and unmatched values, the period, units and rounding, the weightiest first; also what you found strange in the data yourself. effect: result when another choice would change a number or a conclusion, otherwise detail. data: one item for each fact the application listed, with its id in fact: how the calculation treats it; effect none when it does not touch the result. question: at most one, the choice that most needs the user's word; the answer does not wait for it. totals: up to five main numbers of the answer, name and value as the answer writes them; a later report gives them under the same names. conclusion: when a total is no longer what an earlier report said, what that means for the user. Every text: one phrase of at most 200 characters in the user's language and the words of their business, with the number of rows or the sum when you know it, without node names and codes.",
+        input: DecisionsReport,
+        options: { codemode: false },
+        execute: async (report, call) => {
+          const promptID = await task(call.sessionID)
+          if (!promptID || !(await reportsDecisions(call.sessionID)))
+            throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${decisionsReportTool} is not available in this task` })
+          const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
+          const { found, facts, totals } = await decisionsState(call.sessionID, messages)
+          // A fact answered before may be treated another way now: the model is free to say so.
+          const answered = found.filter((fact) => facts.includes(fact) || report.data.some((item) => item.fact === fact.id))
+          const error = validateDecisions(report, answered, totals)
+          if (error) throw new Tool.Error({ message: error })
+          const record: DecisionsRecord = { ...report, ...(totals && { changes: changedTotals(totals, report.totals) }) }
+          return {
+            content: "Decisions accepted: the user sees them under the answer. Do not list them again there; the answer itself stays complete.",
+            metadata: { [decisionsMarker]: record, [decisionsFactsMarker]: answered },
+          }
+        },
+      })
       editor.add(
         repeats.wrap(
           files.admitTool(async (sessionID) => {
@@ -959,6 +1006,12 @@ export default (
         const promptID = await task(sessionID)
         const messages = promptID ? await ctx.session.turnMessages({ sessionID: id, promptID }) : []
         return agentSaves(messages, storedAssistants(id, promptID || undefined))
+      },
+      decisionsNote: async (sessionID) => {
+        const promptID = await task(sessionID)
+        if (!promptID || !(await reportsDecisions(sessionID))) return
+        const messages = await ctx.session.turnMessages({ sessionID: Session.ID.make(sessionID), promptID })
+        return decisionsNoteOwed(messages) ? decisionsNote(messages, await decisionsState(sessionID, messages)) : undefined
       },
       wrap: repeats.wrap,
     })
@@ -1137,6 +1190,7 @@ export default (
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
       if (!(await fixToReport(event.sessionID))) delete event.tools[packageFixReportTool]
+      if (!(await reportsDecisions(event.sessionID))) delete event.tools[decisionsReportTool]
       if (options.networkClosed()) for (const name of ["shell", "webfetch", "websearch"]) delete event.tools[name]
       dock.hide(event)
     }

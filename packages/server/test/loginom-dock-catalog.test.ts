@@ -52,7 +52,7 @@ const timeout = 30_000
 const bundled = ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"]
 const fileTools = ["loginom_file_admit", "loginom_file_profile", "loginom_file_sample", "loginom_file_scan"]
 // What the product itself gives a task with automation, whatever the Host lists.
-const own = ["loginom_file_profile", "loginom_file_scan", "loginom_package_find", "loginom_package_inspect"]
+const own = ["loginom_decisions_report", "loginom_file_profile", "loginom_file_scan", "loginom_package_find", "loginom_package_inspect"]
 
 type PluginContext = Parameters<Parameters<typeof define>[0]["effect"]>[0]
 type Host = ReturnType<typeof scriptedHost>
@@ -548,7 +548,7 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const automation = yield* test.create("automation")
         yield* test.wizard(automation, script({ text: "end" }))
         const [granted] = yield* test.requests(automation)
-        expect(loginom(granted)).toEqual(["loginom_dock_action_describe", ...fileTools, "loginom_find", "loginom_package_find", "loginom_package_inspect"].toSorted())
+        expect(loginom(granted)).toEqual(["loginom_decisions_report", "loginom_dock_action_describe", ...fileTools, "loginom_find", "loginom_package_find", "loginom_package_inspect"].toSorted())
         const ordinary = yield* test.create("default")
         yield* test.prompt(ordinary, script({ text: "end" }))
         const [plain] = yield* test.requests(ordinary)

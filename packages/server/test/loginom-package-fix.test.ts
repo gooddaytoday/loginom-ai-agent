@@ -20,8 +20,9 @@ import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.
 import { createEmbeddedRoutes } from "../src/routes"
 import { scriptedHost } from "./fixture/loginom-dock-host"
 
-// The end of a fix that the review card started: the real tool registry with a scripted Loginom Host and a scripted
-// model. A user message carries its script as `SCRIPT<json>SCRIPT`: one entry per model step.
+// How a turn that worked in Loginom ends: the report of a fix that the review card started, logical blocks, and the
+// decisions behind a calculation. The real tool registry with a scripted Loginom Host and a scripted model. A user
+// message carries its script as `SCRIPT<json>SCRIPT`: one entry per model step.
 
 type Step = { tool: string; input?: unknown } | { text: string }
 const timeout = 30_000
@@ -62,7 +63,7 @@ const boot = Effect.gen(function* () {
   const host = scriptedHost({
     prepared: true,
     catalog: () =>
-      ["dock_prepare", "dock_node_apply", "dock_node_group", "dock_node_read", "dock_node_wait", "dock_operation_inspect"].map((name) => ({
+      ["dock_prepare", "dock_action_run", "dock_node_apply", "dock_node_group", "dock_node_read", "dock_node_wait", "dock_operation_inspect"].map((name) => ({
         name,
         description: `${name} tool`,
         inputSchema: { type: "object", properties: {} },
@@ -122,13 +123,13 @@ const boot = Effect.gen(function* () {
   )
   yield* until(() => ServiceHost.connected() || undefined)
   const sessions = Context.get(context, Session.Service)
-  const create = (agent = "build") =>
+  const create = (agent = "build", parentID?: Session.ID) =>
     sessions
       .create({
         title: agent,
         agent: Agent.ID.make(agent),
         model: model.ref,
-        location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
+        ...(parentID ? { parentID } : { location: Location.Ref.make({ directory: AbsolutePath.make(project) }) }),
       })
       .pipe(
         Effect.tap((session) =>
@@ -174,7 +175,7 @@ const boot = Effect.gen(function* () {
         messages.flatMap((message) => (message.type === "synthetic" ? [message.metadata?.source] : [])),
       ),
     )
-  return { create, prompt, calls, requests, reminders }
+  return { project, create, prompt, calls, requests, reminders }
 })
 
 const plan = {
@@ -203,6 +204,14 @@ const todos = (...statuses: string[]) => ({
   tool: "todowrite",
   input: { todos: statuses.map((status, index) => ({ content: `Шаг ${index + 1}`, status })) },
 })
+const decisions = {
+  version: 1,
+  request: [{ text: "Потери по участкам за третий квартал", status: "done" }],
+  decisions: [{ text: "Акты без решения комиссии браком не считал", effect: "result" }],
+  data: [],
+  totals: [{ name: "Потери, руб.", value: "4 351 855,15" }],
+}
+const decide = (change: object = {}) => ({ tool: "loginom_decisions_report", input: { ...decisions, ...change } })
 const offered = (request: LLMRequest) => request.tools.some((item) => item.name === tool)
 
 describe("the report of a fix", () => {
@@ -500,6 +509,7 @@ describe("a scenario built from nothing", () => {
     node("paid", "transform.filter_data", "sales"),
     node("price", "transform.calculator", "paid"),
     node("total", "transform.group_data", "price"),
+    decide(),
   ]
   const group = { tool: "loginom_dock_node_group", input: { operation_id: "block", label: "Подготовка продаж" } }
   const done = { text: "Готово." }
@@ -528,7 +538,7 @@ describe("a scenario built from nothing", () => {
   )
 
   const names = Array.from({ length: 12 }, (_, index) => `s${index + 1}`)
-  const long = [...build.slice(0, 3), ...names.map((name, index) => node(name, "transform.calculator", names[index - 1] ?? "sales")), node("total", "transform.group_data", "s12")]
+  const long = [...build.slice(0, 3), ...names.map((name, index) => node(name, "transform.calculator", names[index - 1] ?? "sales")), node("total", "transform.group_data", "s12"), decide()]
   const gather = (id: string, from: number, to: number) => ({
     tool: "loginom_dock_node_group",
     input: { operation_id: id, label: id, nodes: names.slice(from - 1, to).map((node_id) => ({ node_id })) },
@@ -565,6 +575,203 @@ describe("a scenario built from nothing", () => {
       }),
     timeout,
   )
+})
+
+describe("the decisions behind a calculation", () => {
+  const name = "loginom_decisions_report"
+  const asked = "loginom.decisions"
+  const rule = (id: string) => ({
+    tool: "loginom_dock_node_apply",
+    input: { operation_id: id, target: { kind: "new", type: "transform.calculator", label: id }, inputs: [] },
+  })
+  const save = (id: string) => ({
+    tool: "loginom_dock_action_run",
+    input: { operation_id: id, action_key: "package.save_checkpoint", parameters: { path: "/user/Потери.lgp" } },
+  })
+  const work = skill("loginom-automation")
+  const answer = { text: "Потери — 4 351 855,15 ₽." }
+  /** What the model has read by this request in the replies to its saves. */
+  const replies = (request: LLMRequest) =>
+    request.messages.flatMap((message) =>
+      message.content.flatMap((part) =>
+        part.type === "tool-result" && part.name === "loginom_dock_action_run" ? [JSON.stringify(part.result)] : [],
+      ),
+    )
+  const offers = (request: LLMRequest) => request.tools.some((item) => item.name === name)
+
+  it.live(
+    "are asked for in the reply to the save before the answer, not to a draft on the way, and are stored with their call",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        yield* app.prompt(session, [
+          work, todos("in_progress", "pending", "pending"), rule("sum"), save("draft"), rule("share"), save("draft-2"),
+          todos("completed", "completed", "in_progress"), save("saved"), decide(), save("again"),
+          todos("completed", "completed", "completed"), answer,
+        ])
+        const requests = yield* app.requests(session)
+        expect(requests.map(offers)).toEqual([false, ...requests.slice(1).map(() => true)])
+        // The request right after the third save: the model reads the note before it answers.
+        const read = replies(requests[8])
+        expect(read.map((reply) => reply.includes(`Вызови ${name} прямо сейчас`))).toEqual([false, false, true])
+        // Nothing was calculated since the report.
+        expect(replies(requests.at(-1)!)[3]).not.toContain(name)
+        expect(yield* app.calls(session, name)).toEqual([
+          expect.objectContaining({ status: "completed", metadata: expect.objectContaining({ loginomDecisions: decisions }) }),
+        ])
+        expect(yield* app.reminders(session)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "are asked for once more at the end when the turn has no report, and the whole answer after it",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        yield* app.prompt(session, [
+          work, rule("sum"), save("saved"), answer, decide({ request: [] }), decide(), answer, rule("never"),
+        ])
+        expect(yield* app.reminders(session)).toEqual([asked])
+        expect(yield* app.calls(session, name)).toMatchObject([
+          { status: "error", error: { message: expect.stringContaining("request is empty") } },
+          { status: "completed" },
+        ])
+        expect(yield* app.calls(session, "loginom_dock_node_apply")).toHaveLength(1)
+        const told = (yield* app.requests(session)).at(-1)!.messages.map(text).join("\n")
+        expect(told).toContain(`Вызови ${name} прямо сейчас, ничего не спрашивая`)
+        expect(told).toContain("Последним сообщением дай прежний итог целиком")
+
+        const silent = yield* app.create()
+        yield* app.prompt(silent, [work, rule("a"), rule("b"), rule("c"), answer, answer, rule("never")])
+        expect(yield* app.reminders(silent)).toEqual([asked])
+
+        // The person looks at each step of a build that goes step by step.
+        const stepwise = yield* app.create()
+        yield* app.prompt(stepwise, [work, rule("a"), rule("b"), answer, rule("never")])
+        expect(yield* app.reminders(stepwise)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "are not asked for after a question, or when nothing was calculated",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        yield* app.prompt(session, [work, rule("sum"), { text: "Какой порог взять?" }])
+        yield* app.prompt(session, [read("rows"), save("saved"), answer])
+        expect(yield* app.reminders(session)).toEqual([])
+        expect(replies((yield* app.requests(session)).at(-1)!)[0]).not.toContain(name)
+      }),
+    timeout,
+  )
+
+  it.live(
+    "come after the open steps and the blocks",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const built = ["paid", "price", "total"].map((id, index, all) => ({
+          tool: "loginom_dock_node_apply",
+          input: {
+            operation_id: id,
+            target: { kind: "new", type: "transform.calculator", label: id },
+            inputs: index ? [{ source: { node_id: all[index - 1] }, output: 0, input: 0 }] : [],
+          },
+        }))
+        const scenario = { tool: "loginom_dock_prepare", input: { operation_id: "draft", intent: "new_draft" } }
+        yield* app.prompt(session, [
+          work, scenario, todos("in_progress"), ...built, answer, todos("completed"), answer, answer, decide(), answer,
+        ])
+        expect(yield* app.reminders(session)).toEqual(["loginom.unfinished", "loginom.blocks", asked])
+      }),
+    timeout,
+  )
+
+  // Waits for `data-facts.ts`: until it is merged nothing counts the oddities of a file, so no fact is asked for.
+  it.live.skip(
+    "answer once for a fact about the data: a later turn is not asked for it, but may say more",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const rows = Array.from({ length: 40 }, (_, index) => `А-${100 + index};${index < 2 ? "" : index + 7}`)
+        yield* Effect.promise(() => Bun.write(path.join(app.project, "acts.csv"), ["Номер акта;Цена", ...rows, ""].join("\n")))
+        const fact = "acts:Цена:empty"
+        const data = [{ fact, text: "Акты без цены в потери не вошли", effect: "result" }]
+        const profile = { tool: "loginom_file_profile", input: { path: path.join(app.project, "acts.csv") } }
+        yield* app.prompt(session, [work, profile, rule("sum"), save("first"), decide(), decide({ data }), answer])
+        yield* app.prompt(session, [rule("fix"), save("second"), decide(), rule("fix-2"), decide({ data }), answer])
+        const read = replies((yield* app.requests(session)).at(-1)!)
+        expect(read.map((reply) => reply.includes(name))).toEqual([true, true])
+        expect(read.map((reply) => reply.includes(fact))).toEqual([true, false])
+        expect(yield* app.calls(session, name)).toMatchObject([
+          { status: "error", error: { message: expect.stringContaining(`data has no item for: ${fact}`) } },
+          { status: "completed", metadata: { loginomDecisions: { data } } },
+          { status: "completed", metadata: { loginomDecisions: { data: [] } } },
+          { status: "completed", metadata: { loginomDecisions: { data } } },
+        ])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "are compared with the totals of the earlier turn, which the model is told again",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const totals = [{ name: "Потери, руб.", value: "4 683 099,30" }]
+        const conclusion = "Сварка теперь выше нормы"
+        yield* app.prompt(session, [work, rule("sum"), save("first"), decide(), answer])
+        yield* app.prompt(session, [
+          rule("fix"), save("second"), decide({ totals: [] }), decide({ totals }), decide({ totals, conclusion }),
+          // The person has not read the numbers of this turn yet.
+          rule("fix-2"), decide({ totals: [{ ...totals[0], value: "4 700 000,00" }], conclusion }), answer,
+        ])
+        const line = "Прежние итоги: «Потери, руб.» — 4 351 855,15; дай их в totals под теми же именами."
+        const read = replies((yield* app.requests(session)).at(-1)!)
+        expect(read.map((reply) => reply.includes(line))).toEqual([false, true])
+        const was = { name: "Потери, руб.", before: "4 351 855,15" }
+        expect(yield* app.calls(session, name)).toMatchObject([
+          { status: "completed" },
+          { status: "error", error: { message: expect.stringContaining("totals has no «Потери, руб.»") } },
+          { status: "error", error: { message: expect.stringContaining("conclusion is missing") } },
+          { status: "completed", metadata: { loginomDecisions: { changes: [{ ...was, after: "4 683 099,30" }] } } },
+          { status: "completed", metadata: { loginomDecisions: { changes: [{ ...was, after: "4 700 000,00" }] } } },
+        ])
+      }),
+    timeout,
+  )
+
+  for (const [where, agent, activated, metadata, refusal] of [
+    ["a fix from the review card", "build", "workflow-refactor", plan, "Tool is not available for this request"],
+    ["a review", "build", "package-review", undefined, "LOGINOM_SCOPE_DENIED"],
+    ["planning", "plan", "loginom-automation", undefined, "Идёт планирование"],
+    ["a conversation that another one started", "build", "loginom-automation", undefined, "Tool is not available for this request"],
+  ] as const)
+    it.live(
+      `are neither asked for nor taken in ${where}`,
+      () =>
+        Effect.gen(function* () {
+          const app = yield* boot
+          const session = yield* app.create(agent, where.startsWith("a conversation") ? yield* app.create() : undefined)
+          yield* app.prompt(session, [skill(activated), rule("sum"), save("saved"), decide(), answer], metadata)
+          const requests = yield* app.requests(session)
+          expect(requests.filter(offers)).toEqual([])
+          expect(replies(requests.at(-1)!).join()).not.toContain(name)
+          expect(yield* app.calls(session, name)).toMatchObject([
+            { status: "error", error: { message: expect.stringContaining(refusal) } },
+          ])
+          expect(yield* app.reminders(session)).not.toContain(asked)
+        }),
+      timeout,
+    )
 })
 
 function respond(request: LLMRequest) {
