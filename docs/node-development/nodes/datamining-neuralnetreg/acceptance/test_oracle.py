@@ -49,6 +49,8 @@ class OracleTests(unittest.TestCase):
                 "holdout": synthetic_table("holdout.csv"),
             },
         }
+        checkpoints = self.actual["checkpoints"]
+        checkpoints["holdout"]["TrainSamples"] = len(checkpoints["initial_train"]["rows"])
 
     def check_actual(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -67,6 +69,21 @@ class OracleTests(unittest.TestCase):
         self.assertEqual(set(metrics), {"initial_train", "holdout", "replacement"})
         for table_metrics in metrics.values():
             self.assertEqual(table_metrics["rmse"], 0)
+
+    def test_rejects_incorrect_holdout_training_sample_count(self):
+        holdout = self.actual["checkpoints"]["holdout"]
+        for count in (len(holdout["rows"]), 40, 42, "41", 41.0, True, None):
+            with self.subTest(count=count):
+                holdout["TrainSamples"] = count
+                result = self.check_actual()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("checkpoints.holdout.TrainSamples", result.stderr)
+
+    def test_requires_holdout_training_sample_count(self):
+        del self.actual["checkpoints"]["holdout"]["TrainSamples"]
+        result = self.check_actual()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("checkpoints.holdout.TrainSamples", result.stderr)
 
     def test_rejects_prediction_column_in_last_position(self):
         columns = self.actual["outputs"][0]["columns"]

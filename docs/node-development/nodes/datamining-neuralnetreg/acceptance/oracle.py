@@ -158,6 +158,10 @@ def main():
                 name: verify_table(actual["checkpoints"][name], reference)
                 for name, reference in expected["checkpoints"].items()
             }
+            train_samples = actual["checkpoints"]["holdout"].get("TrainSamples")
+            expected_train_samples = len(expected["checkpoints"]["initial_train"]["rows"])
+            if type(train_samples) is not int or train_samples != expected_train_samples:
+                raise ValueError(f"checkpoints.holdout.TrainSamples: expected integer {expected_train_samples}")
             metrics["replacement"] = verify_table(actual["outputs"][0], expected["outputs"][0])
             print(json.dumps(metrics, indent=2))
         else:
