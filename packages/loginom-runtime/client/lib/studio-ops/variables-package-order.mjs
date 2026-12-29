@@ -40,6 +40,9 @@ export const packageVariableOrderOp = {
     const script = `(${organize})(${JSON.stringify(task)},${studioBrowserRuntime},${makeStudioReceipt},${JSON.stringify(actionKey)},${maxRows})`;
     return `page.evaluate(${JSON.stringify(script)})`;
   },
+  verifyCode(task) {
+    return `async page=>${this.browserCode({...task,verifyOnly:true})}`;
+  },
   validateReceipt({parameters},{status,output}) {
     if (status==='SUCCEEDED' && ['document_id','workflow_id','mode'].some(key=>output[key]!==parameters[key]))
       throw Error('Verified variable order belongs to a different request');
@@ -60,7 +63,7 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
   const output = {document_id,workflow_id,mode};
   const step = direction==='up' ? -1 : 1;
   let stage = 'session', session, variablesNode, navigated = false, effectPossible = false;
-  let integrityLost = false, restoreView;
+  let integrityLost = false, restoreView, inventory, originalIndexes;
   class Refusal extends Error {}
   const deadline = task.deadline-Math.min(2500,Math.floor((task.deadline-Date.now())/4));
   const require = (condition,message) => {
@@ -135,8 +138,9 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
     await showNode(session.pkg);
     const tile = await wait(() => guard() && active()===session.pkg && ui.visible(root()) &&
       ui.one(ui.exact(session.prefix+';PackageListForm;cntTile;ListView;headercontainer;title_Переменные',root()),'Variables tile'));
-    require(ui.text(tile)==='Переменные','The Variables tile is unavailable');
-    tile.click();
+    require(guard() && active()===session.pkg && root()?.contains(tile) && ui.visible(tile) &&
+      ui.text(tile)==='Переменные','The Variables tile is unavailable');
+    tile.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,detail:2}));
     return wait(view);
   };
   const entries = records => records.map(({data})=>({name:data.Name,index:data.Index}));
@@ -177,6 +181,35 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
   };
   const fingerprint = ({data}) =>
     JSON.stringify([data.DisplayName,data.Description,data.DataType,data.DataValue,data.Hidden,data.Readonly].map(value));
+  const checkInventory = (rows,checkIndexes = false) => {
+    integrityLost = true;
+    integrityLost = rows.length!==inventory.size || !exactNames(entries(rows)) ||
+      rows.some(row=>inventory.get(row.data.Name)!==fingerprint(row) ||
+        checkIndexes && originalIndexes.get(row.data.Name)!==row.data.Index);
+    require(!integrityLost,'Variable data, definitions or indexes changed or could not be verified. Stop and inspect the package.');
+  };
+  const readReopened = async result => {
+    const {grid,store} = await showVariables();
+    const rows = readComplete(store);
+    checkInventory(rows,mode!=='move');
+    const reopened = entries(rows);
+    const reopened_selection = grid.getSelectionModel().getSelection().map(row=>row.data.Name);
+    require(same(reopened,mode==='sort'?result.before:result.restored??result.after) && !reopened_selection.length &&
+      inIndexView(store) && search()?.getValue()==='' && !filters(store).length,
+      'The order or selection after scenario navigation could not be verified');
+    return {reopened,reopened_selection};
+  };
+  const owners = () => ({
+    prep:session.prep,pkg:session.pkg,workflow:session.workflow,card:session.card,controller:session.controller,
+    connection:session.conn,nativeSession:session.conn.Session,remote:session.conn.FRemoteSession,local:session.conn.FSession,
+  });
+  const retainProof = result => {
+    // Keep value fingerprints in the original browser document, outside the receipt and journal.
+    session.prepare.packageVariableOrderProof = {
+      id:task.operationId,request:JSON.stringify(task.parameters),owners:owners(),
+      variablesNode,inventory,originalIndexes,result:{...result},effectPossible,
+    };
+  };
 
   try {
     session = ui.requireSession();
@@ -185,6 +218,19 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
     for (let i=0; ancestor && ancestor!==session.pkg && i<32; i++) ancestor = ancestor.ParentNode;
     require(ancestor===session.pkg,'The scenario belongs to a different package');
 
+    if (task.verifyOnly) {
+      stage = 'recovery';
+      const proof = session.prepare.packageVariableOrderProof;
+      require(proof?.id===task.operationId && proof.request===JSON.stringify(task.parameters) &&
+        Object.entries(owners()).every(([key,owner])=>proof.owners[key]===owner) &&
+        !(task.verifyNoOp && proof.effectPossible),'The original variable order evidence is unavailable');
+      ({variablesNode,inventory,originalIndexes,effectPossible} = proof);
+      const reopened = await readReopened(proof.result);
+      await showScenario();
+      return receipt(task,{actionKey,status:'SUCCEEDED',output:{...proof.result,...reopened},effectPossible});
+    }
+
+    delete session.prepare.packageVariableOrderProof;
     stage = 'preflight';
     const {grid,store} = await showVariables();
     require(search()?.getValue()==='' && filters(store).length===0 && inIndexView(store),
@@ -197,16 +243,9 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
     const estimate = 3*orderBytes + (mode==='selection'?4*nameBytes:mode==='move'?nameBytes:0)
       + (task.parameters.restore?orderBytes:0);
     require(estimate<=18_000,'The full variable evidence exceeds the receipt budget');
-    const inventory = new Map(records.map(row=>[row.data.Name,fingerprint(row)]));
-    const originalIndexes = new Map(before.map(row=>[row.name,row.index]));
+    inventory = new Map(records.map(row=>[row.data.Name,fingerprint(row)]));
+    originalIndexes = new Map(before.map(row=>[row.name,row.index]));
     output.before = before;
-    const checkInventory = (rows,checkIndexes = false) => {
-      integrityLost = true;
-      integrityLost = rows.length!==inventory.size || !exactNames(entries(rows)) ||
-        rows.some(row=>inventory.get(row.data.Name)!==fingerprint(row) ||
-          checkIndexes && originalIndexes.get(row.data.Name)!==row.data.Index);
-      require(!integrityLost,'Variable data, definitions or indexes changed or could not be verified. Stop and inspect the package.');
-    };
 
     if (mode==='sort') {
       stage = 'sort';
@@ -326,6 +365,8 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
           checkInventory(live);
           require(same(entries(live),current) && groupSelected(),'The variable grid changed before dispatch');
           effectPossible = true;
+          // A restored order also matches the starting state, so it needs a verified reverse.
+          if (!task.parameters.restore) retainProof({...output,boundary:false,after:expected});
           button.click();
           const rows = await wait(() => {
             if (view()?.store!==store) return null;
@@ -357,21 +398,16 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
       require(groupSelected(),'The group selection is unavailable before leaving Variables');
     }
     stage = 'reopen';
+    retainProof(output);
     await showScenario();
-    const reopened = await showVariables();
-    const reopenedRows = readComplete(reopened.store);
-    checkInventory(reopenedRows,mode!=='move');
-    output.reopened = entries(reopenedRows);
-    output.reopened_selection = reopened.grid.getSelectionModel().getSelection().map(row=>row.data.Name);
-    require(same(output.reopened,mode==='sort'?before:output.restored??output.after) && !output.reopened_selection.length &&
-      inIndexView(reopened.store) && search()?.getValue()==='' && !filters(reopened.store).length,
-      'The order or selection after scenario navigation could not be verified');
+    Object.assign(output,await readReopened(output));
     stage = 'return';
     await showScenario();
     return receipt(task,{actionKey,status:'SUCCEEDED',output,effectPossible});
   } catch (error) {
     let cleanupComplete = !navigated;
-    if (navigated && !effectPossible && !integrityLost) {
+    if (integrityLost) delete session.prepare.packageVariableOrderProof;
+    if (navigated && (task.verifyOnly || !effectPossible) && !integrityLost) {
       try {
         if (restoreView) await restoreView();
         await showScenario();

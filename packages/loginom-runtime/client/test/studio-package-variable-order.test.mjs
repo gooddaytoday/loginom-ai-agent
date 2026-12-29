@@ -9,7 +9,7 @@ const tool = 'dock_package_variable_order';
 
 function gridFixture(options = {}) {
   const ui = createStudioFixture(options);
-  const {controller, globals, document, pkg, workflow, addElement} = ui;
+  const {controller, globals, document, pkg, workflow, addElement, prep} = ui;
   const {prefix} = ui.workspaceContext.studioWorkspace.metadata.workflowRef;
   const tid = suffix => prefix+';PackageVariablesForm;'+suffix;
   const records = (options.names ?? ['Zulu','Echo','Delta','Alpha','Beta','Gamma','Omega']).map((Name,Index) => ({
@@ -93,7 +93,11 @@ function gridFixture(options = {}) {
   }
   controller.FMapStore = {GetNodeByRef:node=>({data:{node}})};
   controller.DoShowNode = record => show(record.data.node);
-  tile.click = () => show(variables);
+  tile.click = () => {};
+  tile.ondblclick = () => show(variables);
+  tile.dispatchEvent = event => {
+    if (event.type==='dblclick' && event.detail===2 && event.bubbles) tile.ondblclick();
+  };
 
   for (const [command,step] of [['MoveUp',-1],['MoveDown',1]]) {
     const button = addElement(root,'button',{tid:tid('btn'+command),ext:{
@@ -120,19 +124,45 @@ function gridFixture(options = {}) {
   }
   show(workflow);
   detail.length = 0;
-  Object.assign(globals,{Date,setTimeout});
+  Object.assign(globals,{Date,setTimeout,MouseEvent:class extends Event {
+    constructor(type,options) {
+      super(type,options);
+      this.detail = options.detail;
+    }
+  }});
   const page = {evaluate:(fn,args)=>runInNewContext(typeof fn==='string'?fn:`(${fn})(${JSON.stringify(args)})`,globals)};
+  let dropReply = options.dropReply;
   const runtime = createActionRuntime({
     pinned:{actions:new Map(),selectors:new Map()},
     studioWorkspace:ui.workspaceContext.studioWorkspace,
-    execute:code=>runInNewContext(code)(page),
+    execute:async code=>{
+      if (code.includes('function workspaceUiCapability(')) {
+        return {status:'SUCCEEDED',action_key:'workspace.observe',action_revision:'1',
+          phase:'observed',effect_possible:false,error:null,trace:[],output:{
+            authenticated:true,origin:globals.location.origin,loginom_build:globals.bg.app.Version,
+            workflow_ref:ui.workspaceContext.studioWorkspace.metadata.workflowRef,ui:{elements:[]},
+          }};
+      }
+      const result = await runInNewContext(code)(page);
+      if (dropReply && result.action_key==='package.variable.order' && result.status==='SUCCEEDED') {
+        dropReply = false;
+        throw Error('Transport lost the Studio operation reply');
+      }
+      return result;
+    },
   });
   const run = (fields,operation_id='order-1') => {
     const op = findStudioOp(tool);
     assert.ok(op, 'The package variable order tool is registered');
     return runtime.runStudioOp(op,{operation_id,document_id:'doc-1',workflow_id:'wf-1',...fields});
   };
-  return {run,runtime,detail,records,store,controller,workflow,initialSorters,
+  const recover = async () => {
+    const observed = await runtime.observe({scope:'all'});
+    return runtime.recover('order-1',{strategy:'accept_observed_state',
+      recoveryOperationId:'recover-order',observationId:observed.output.observation_id});
+  };
+  return {run,recover,runtime,detail,records,store,controller,workflow,initialSorters,prep,
+    returnToScenario:()=>show(workflow),
     selection:()=>selected,filter:()=>query,
     setFilter(value) {query = value; refresh();}, setSorters:value=>store.setSorters(value)};
 }
@@ -195,6 +225,7 @@ test('VARS-44 sorts the native view by Name, preserves every Index and restores 
   assert.deepEqual([...outcome.output.after].sort((a,b)=>a.index-b.index),outcome.output.before);
   assert.deepEqual(outcome.output.sortable_columns,['DisplayName','Name','Value','Description','Hidden','Readonly']);
   assert.deepEqual(outcome.output.reopened,outcome.output.before);
+  assert.deepEqual(f.detail.filter(event=>!event.startsWith('sort')),['package','variables','scenario','package','variables','scenario']);
   assert.deepEqual(f.store.getSorters().items,f.initialSorters);
   assert.deepEqual(f.detail.filter(event=>event.startsWith('sort')),['sort:Name:ASC']);
 });
@@ -227,6 +258,92 @@ test('reports data corruption and stops before dispatching a reverse move', asyn
   assert.equal(outcome.cleanup_complete,false);
   assert.equal(f.runtime.hasUnsettledWork(),true);
   assert.deepEqual(f.detail,['package','variables','MoveUp']);
+});
+
+test('recovers the exact group order after an unacknowledged native move without repeating it', async () => {
+  const f = gridFixture({afterMove:()=>{ throw Error('Native move acknowledgement lost'); }});
+  const outcome = await f.run({mode:'move',names:['Echo','Alpha'],direction:'up'});
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  f.returnToScenario();
+  const inspected = await f.runtime.inspect({operationId:'order-1'});
+  assert.deepEqual(inspected.output.recovery_options,['accept_observed_state']);
+  const recovered = await f.recover();
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.deepEqual(recovered.output.after.map(row=>row.name),['Echo','Zulu','Alpha','Delta','Beta','Gamma','Omega']);
+  assert.deepEqual(recovered.output.reopened,recovered.output.after);
+  assert.deepEqual(recovered.output.reopened_selection,[]);
+  assert.equal(recovered.output.package_saved,false);
+  assert.equal(f.controller.Node.data.node,f.workflow);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual(f.detail.filter(event=>/^(Move|Save)/.test(event)),['MoveUp']);
+});
+
+test('inspection verifies the original output after a lost transport reply in each mode', async () => {
+  for (const [request,commands] of [
+    [{mode:'move',names:['Echo','Alpha'],direction:'up'},['MoveUp']],
+    [{mode:'move',names:['Echo','Alpha'],direction:'up',restore:true},['MoveUp','MoveDown']],
+    [{mode:'move',names:['Zulu','Delta'],direction:'up'},[]],
+    [{mode:'selection',names:['Echo','Alpha'],filter:'MATCH'},[]],
+    [{mode:'sort'},['sort:Name:ASC']],
+  ]) {
+    const expected = await gridFixture().run(request);
+    assert.equal(expected.status,'SUCCEEDED',JSON.stringify(expected));
+    const f = gridFixture({dropReply:true});
+    const outcome = await f.run(request);
+    assert.equal(outcome.error.code,'PACKAGE_VARIABLE_ORDER_UNCONFIRMED');
+    assert.equal(f.runtime.hasUnsettledWork(),true);
+    const inspected = await f.runtime.inspect({operationId:'order-1'});
+    assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
+    assert.deepEqual(structuredClone(inspected.output.outcome),expected);
+    assert.equal(f.controller.Node.data.node,f.workflow);
+    assert.equal(f.runtime.hasUnsettledWork(),false);
+    assert.deepEqual(f.detail.filter(event=>/^(Move|Save|sort:)/.test(event)),commands);
+  }
+});
+
+test('inspection keeps a lost success reply pending when its order no longer matches', async () => {
+  const f = gridFixture({dropReply:true});
+  const outcome = await f.run({mode:'move',names:['Echo','Alpha'],direction:'up'});
+  assert.equal(outcome.error.code,'PACKAGE_VARIABLE_ORDER_UNCONFIRMED');
+  f.records.forEach((row,index)=>{ row.data.Index = index; });
+  const inspected = await f.runtime.inspect({operationId:'order-1'});
+  assert.equal(inspected.output.state,'pending');
+  assert.equal(f.controller.Node.data.node,f.workflow);
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  assert.deepEqual(f.detail.filter(event=>/^(Move|Save)/.test(event)),['MoveUp']);
+});
+
+for (const [name,change] of [
+  ['different document',f=>{ f.prep.id = 'other-doc'; }],
+  ['changed inventory',f=>f.records.pop()],
+  ['changed variable data',f=>{ f.records[0].data.DataValue = 99n; }],
+  ['unproved order',f=>f.records.forEach((row,index)=>{ row.data.Index = index; })],
+]) {
+  test('keeps recovery pending with '+name, async () => {
+    const f = gridFixture({afterMove:()=>{ throw Error('Native move acknowledgement lost'); }});
+    const outcome = await f.run({mode:'move',names:['Echo','Alpha'],direction:'up'});
+    assert.equal(outcome.status,'AMBIGUOUS');
+    change(f);
+    f.returnToScenario();
+    await assert.rejects(f.recover(),/does not prove/);
+    assert.equal(f.runtime.hasUnsettledWork(),true);
+    assert.deepEqual(f.detail.filter(event=>/^(Move|Save)/.test(event)),['MoveUp']);
+  });
+}
+
+test('an original-looking order cannot prove a restore without its completed reverse evidence', async () => {
+  let dispatched = 0;
+  const f = gridFixture({afterMove:()=>{
+    if (++dispatched===2) throw Error('Native reverse acknowledgement lost');
+  }});
+  const outcome = await f.run({mode:'move',names:['Echo','Alpha'],direction:'up',restore:true});
+  assert.equal(outcome.status,'AMBIGUOUS');
+  f.returnToScenario();
+  assert.deepEqual(f.records.toSorted((a,b)=>a.data.Index-b.data.Index).map(row=>row.data.Name),
+    ['Zulu','Echo','Delta','Alpha','Beta','Gamma','Omega']);
+  await assert.rejects(f.recover(),/does not prove/);
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  assert.deepEqual(f.detail.filter(event=>/^(Move|Save)/.test(event)),['MoveUp','MoveDown']);
 });
 
 test('uses descending Name order when the Index view is already alphabetical', async () => {
