@@ -67,7 +67,11 @@ def table(port, columns, rows):
         "output_port": port,
         "column_order": "exact",
         "ordered": False,
-        "columns": [{"name": name, "type": field_type} for name, field_type in columns],
+        "columns": [
+            {"name": name, "type": field_type, "label": "Номер кластера"}
+            if name == "Cluster" else {"name": name, "type": field_type}
+            for name, field_type in columns
+        ],
         "rows": rows,
     }
 

@@ -14,7 +14,8 @@
       "columns": [
         {
           "name": "Cluster",
-          "type": "integer"
+          "type": "integer",
+          "label": "Номер кластера"
         },
         {
           "name": "Transaction",
@@ -52,7 +53,8 @@
       "columns": [
         {
           "name": "Cluster",
-          "type": "integer"
+          "type": "integer",
+          "label": "Номер кластера"
         },
         {
           "name": "N",
