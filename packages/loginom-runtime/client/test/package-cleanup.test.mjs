@@ -141,6 +141,8 @@ function multiPackageFixture() {
   const {document, __loginomDockPreparationV1:prep} = f.context;
   const map = f.context.bg.app.Application.FInstance.FMainForm.FMapTree;
   const connection = map.FServerConnection;
+  connection.FRemoteSession = {};
+  connection.FSession = {};
   const first = map.PackageNodes.Items(0);
   const second = {...first, PackageFileName:'/test-2/packages/other.lgp', DisplayName:'other', Package:{}};
   const nativePackages = [first, second];
@@ -151,7 +153,8 @@ function multiPackageFixture() {
     prep.receipts.set(operationId, {
       request:JSON.stringify({session:options.sessionId, intent:'open_package', packagePath:node.PackageFileName}),
       packageNode:node, tab, phase:'verified', openSubmitted:true, before:[], packageInventoryBefore:index,
-      stepSession:{account:options.account, connection, nativeSession:connection.Session},
+      stepSession:{account:options.account, connection, nativeSession:connection.Session,
+        remote:connection.FRemoteSession, local:connection.FSession},
     });
     return {operationId, tabTid, packagePath:node.PackageFileName, readOnly:false};
   });
@@ -226,6 +229,38 @@ test('CLI stops before the next Close if the remaining Open binding changes', as
   assert.deepEqual(f.events,['modified-read','close:result','tab-detached']);
 });
 
+for (const handle of ['FRemoteSession','FSession']) {
+  for (const stage of ['last Close','logout menu']) {
+    test(`CLI blocks logout if ${handle} changes at ${stage} with no packages left`, async () => {
+      const f = multiPackageFixture();
+      const map = f.context.bg.app.Application.FInstance.FMainForm.FMapTree;
+      const close = map.ClosePackage;
+      map.ClosePackage = async (...args) => {
+        const closed = await close(...args);
+        if (stage === 'last Close' && f.nativePackages.length === 0) map.FServerConnection[handle] = {};
+        return closed;
+      };
+      const locator = f.page.locator;
+      f.page.locator = query => {
+        const target = locator(query);
+        if (stage === 'logout menu' && query.includes('btnAvatar')) {
+          const click = target.click;
+          target.click = async settings => {
+            await click(settings);
+            map.FServerConnection[handle] = {};
+          };
+        }
+        return target;
+      };
+      const receipt = await f.runMulti();
+      assert.equal(f.nativePackages.length,0);
+      assert.deepEqual(f.events.filter(event => event.startsWith('close:')),['close:result','close:other']);
+      assert.deepEqual([receipt.status,receipt.reason,f.events.filter(event => event === 'logout').length],
+        ['BLOCKED','PACKAGE_INVENTORY_CHANGED',0]);
+    });
+  }
+}
+
 test('multi-package CLI refuses native dirty state or a dialog during Close', async () => {
   const dirty = multiPackageFixture();
   dirty.state.modified = true;
@@ -243,6 +278,21 @@ test('multi-package CLI refuses native dirty state or a dialog during Close', as
   assert.equal(receipt.status,'BLOCKED');
   assert.equal(receipt.reason,'DIALOG_OR_OPERATION_OPEN');
   assert.deepEqual(blocked.events,['modified-read','close-prompt']);
+});
+
+test('multi-package CLI reports a pending second Close independently of the first', async () => {
+  const f = multiPackageFixture();
+  const map = f.context.bg.app.Application.FInstance.FMainForm.FMapTree;
+  const close = map.ClosePackage;
+  map.ClosePackage = async (...args) => {
+    if (f.nativePackages.length === 2) return close(...args);
+    return new Promise(() => {});
+  };
+  const receipt = await f.runMulti();
+  assert.equal(receipt.reason,'CLEANUP_UNCONFIRMED');
+  assert.equal(receipt.stage,'close_wait');
+  assert.equal(receipt.native_close_readback.result,'pending');
+  assert.equal(receipt.native_close_readback.original_tab_attached,true);
 });
 
 test('isolated CLI closes a renamed package with native modified and no edits', async () => {

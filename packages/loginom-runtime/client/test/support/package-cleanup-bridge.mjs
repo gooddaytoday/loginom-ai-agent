@@ -1,5 +1,6 @@
 import vm from 'node:vm';
 import {makePackageCleanupCode} from '../../lib/package-cleanup.mjs';
+import {packageOpenUrlOp} from '../../lib/studio-ops/package-open-url.mjs';
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm,mkdir} from 'node:fs/promises';
@@ -92,6 +93,7 @@ class ExternalClient {
       if(this.f.scenario==='opened-multi'){
         const {operationId,packagePath}=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
         value.operation_id=operationId;
+        value.document_id=this.f.documentId??'own-doc';
         value.package_ref={path:packagePath,persisted:true,read_only:false};
         const tab=packagePath===path?'own-tab':'other-tab';
         value.workflow_ref={...value.workflow_ref,tab_tid:tab,workflow_id:tab};
@@ -156,6 +158,11 @@ class ExternalClient {
       value=await Function('return ('+code+')')()(this.f.page);
     else if(this.f.share && code.includes('function openShareTarget'))
       value=await Function('return ('+code+')')()(this.f.page);
+    else if(this.f.scenario==='opened-multi'&&code.includes("action_key:'workspace.reload_graph'")){
+      value={status:'SUCCEEDED',action_key:'workspace.reload_graph',action_revision:'1',
+        phase:'observed',effect_possible:false,error:null,trace:[],
+        output:{complete:true,document_id:this.f.documentId,package_modified:false}};
+    }
     else if(code.includes('function readSavedPackageState')){
       this.f.events.push('saved-state');
       if(this.f.scenario==='state-unavailable')throw Error('Read response lost');
@@ -218,7 +225,9 @@ class ExternalClient {
       if(this.f.scenario==='foreign-account')value.account='foreign';
       if(this.f.scenario==='discard-receipt')value.unsaved_changes_discarded=true;
       if(options.cliDiscard)value.unsaved_mutations_discarded=false;
-      if(this.f.scenario==='opened-multi'){
+      if(this.f.scenario==='opened-multi'&&this.f.replaced){
+        value.document_id=this.f.documentId??'own-doc';
+      }else if(this.f.scenario==='opened-multi'){
         if(options.ownedPackages?.length===2){
           value.package_path=secondPath;
           value.packages_before=2;
@@ -249,6 +258,10 @@ mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExport
   makeWorkspacePrepareCode:options=>workspace.makeWorkspacePrepareCode({...options,platform:'darwin'})}});
 mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports:{...executor,createActionRuntime:options=>{
   const f=current;
+  if(f.scenario==='opened-multi'){
+    f.reopenNodePackage=options.reopenNodePackage;
+    f.studioWorkspace=options.studioWorkspace;
+  }
   if(f.stoppedNodeType){
     const type=f.stoppedNodeType, imported=type==='imports.text';
     const node={document_id:'own-doc',workflow_id:'own-workflow',node_id:'source'};
@@ -1245,7 +1258,9 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
-test('normal shutdown uses both confirmed Open bindings and accepts the aggregate cleanup receipt',async t=>{
+for(const transition of [null,'reload','draft replacement'])
+test(transition?'normal shutdown drops stale Open bindings after '+transition:
+  'normal shutdown uses both confirmed Open bindings and accepts the aggregate cleanup receipt',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-multi-open-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario:'opened-multi',events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
@@ -1254,7 +1269,9 @@ test('normal shutdown uses both confirmed Open bindings and accepts the aggregat
     artifactStore:{list:()=>[],async releaseUploads(){}}};
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
-    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session);
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true,
+    ...(transition==='reload'?{storageDirectories:{packages:'/test-2',inputs:'/test-2',exports:'/test-2'}}:{})},
+    session,{reauthenticateReload:async()=>true});
   const client=new AgentClient({name:'multi-open-cleanup',version:'1'});
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
@@ -1262,12 +1279,33 @@ test('normal shutdown uses both confirmed Open bindings and accepts the aggregat
       const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',operation_id,package_path}});
       assert.equal(JSON.parse(reply.content[0].text).workspace?.status,'READY',reply.content[0].text);
     }
+    if(transition){
+      f.replaced=true;
+      f.path=secondPath;
+      const state=session.metadata.workspacePreparation.state;
+      if(transition==='reload'){
+        f.documentId='reloaded-doc';
+        const reload=await f.reopenNodePackage({documentId:state.document_id,deadline:Date.now()+5000});
+        assert.equal(reload.ref?.document_id,f.documentId,JSON.stringify(reload));
+        await reload.publish(async()=>{});
+      }else{
+        await packageOpenUrlOp.publish({id:'share-open',
+          checkpoint:{sourceOperation:state.operation_id,documentId:state.document_id}},
+        {output:{workflow_ref:{...state.workflow_ref,tab_tid:'replacement-tab'},package_ref:state.package_ref},
+          trace:[{event:'draft_package_replaced'}]},f.studioWorkspace);
+      }
+    }
     const {package_cleanup}=await bridge.close();
     assert.equal(package_cleanup.status,'SUCCEEDED',package_cleanup.reason);
-    assert.deepEqual(f.cleanupOptions.ownedPackages,[
+    assert.deepEqual(f.cleanupOptions.ownedPackages,transition?undefined:[
       {operationId:'open-first',tabTid:'own-tab',packagePath:path,readOnly:false},
       {operationId:'open-second',tabTid:'other-tab',packagePath:secondPath,readOnly:false},
     ]);
+    if(transition){
+      assert.equal(f.cleanupOptions.packagePath,secondPath);
+      assert.equal(f.cleanupOptions.documentId,f.documentId??'own-doc');
+      assert.equal(f.cleanupOptions.tabTid,transition==='reload'?'other-tab':'replacement-tab');
+    }
     assert.equal(f.saves,0);
     assert.equal(f.events.filter(event=>event==='package-cleanup').length,1);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}

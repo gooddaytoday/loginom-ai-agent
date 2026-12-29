@@ -259,9 +259,13 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if (!m.FServerConnection.Connected) return {reason:'CONNECTION_DISCONNECTED'};
       // Retain the original native handles before any idle-wait. A replacement
       // session with the same account/package is not this cleanup's owner.
-      const state=advance ? (globalThis.__loginomDockCleanupV1={...previous,packageIndex,close_started:false,done:false,closed:false})
+      const state=advance ? (globalThis.__loginomDockCleanupV1={identity,document,packageIndex,
+        connection:previous.connection,serverSession:previous.serverSession,remoteSession:previous.remoteSession,
+        localSession:previous.localSession,bindings:previous.bindings,close_started:false,done:false,closed:false})
         : previous??(globalThis.__loginomDockCleanupV1={identity,document,packageIndex,
-        connection:m.FServerConnection,serverSession:m.FServerConnection.Session,close_started:false,done:false,closed:false});
+        connection:m.FServerConnection,serverSession:m.FServerConnection.Session,
+        remoteSession:m.FServerConnection.FRemoteSession,localSession:m.FServerConnection.FSession,
+        close_started:false,done:false,closed:false});
       const ownerBound=()=>state.connection===m.FServerConnection&&state.serverSession
         &&state.serverSession===m.FServerConnection.Session;
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
@@ -277,13 +281,15 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
             || !r.packageNode || normalized(r.packageNode.PackageFileName) !== entry.packagePath || r.packageNode.ReadOnly !== entry.readOnly
             || r.tab?.getAttribute('data-tid') !== entry.tabTid || !document.contains(r.tab)
             || owner?.account !== o.account || owner.connection !== state.connection || owner.nativeSession !== state.serverSession
-            || owner.remote !== state.connection.FRemoteSession || owner.local !== state.connection.FSession) return null;
+            || owner.remote !== state.remoteSession || owner.local !== state.localSession) return null;
         return r;
       };
       const inventoryBound = index => {
+        // Check the retained owner even when no Open bindings remain.
         if (globalThis.__loginomDockPreparationV1 !== prep || prep.id !== o.documentId
             || globalThis.bg?.app !== app || app.Application?.FInstance?.FMainForm !== f || f.FMapTree !== m
             || !ownerBound() || m.FServerConnection.Connected !== true || m.FServerConnection.UserName !== o.account
+            || state.remoteSession !== state.connection.FRemoteSession || state.localSession !== state.connection.FSession
             || f.FReconnecting || prep.stepActivation || prep.connectionGuard?.get(o.sessionId)?.pending
             || [...prep.receipts.values()].some(r => r.restore?.pending || r.restore?.replaced)) return false;
         const bindings = state.bindings.slice(index);

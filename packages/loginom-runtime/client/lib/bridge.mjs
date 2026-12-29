@@ -483,6 +483,8 @@ export async function createBridge(config, session, { browserTransport: managedB
         throw error;
       }
       lastSavedPackage=null;
+      // The new document was verified with only the reopened package.
+      ownedOpens.clear();
       ownedOpenedPackage=opened;
       reopenedSave=null;
       ownedUnsavedDraft=null;
@@ -516,6 +518,8 @@ export async function createBridge(config, session, { browserTransport: managedB
           remember:state=>userWorkflows.remember(state), save:()=>session.save(catalog),
           onDraftPackageReplaced:state=>{
             if(!normalCleanup)return;
+            // The replacement receipt proves this is the only open package.
+            ownedOpens.clear();
             ownedOpenedPackage=structuredClone(state);
             ownedUnsavedDraft=null;
             lastSavedPackage=null;
