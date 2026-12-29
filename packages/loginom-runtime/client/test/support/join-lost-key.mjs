@@ -11,10 +11,10 @@ const node={document_id:'doc',workflow_id:'wf',node_id:'join'};
 // Loginom 7.4.2 as observed live: a column that a saved key uses stays in the input after its source is gone; while it is there, the
 // node wizard opens on «Настройка входных столбцов». Once no saved key uses it, automatic synchronization drops it when the port opens.
 function fixture({keys=[['Invoice','Invoice'],['Currency','PaymentCurrency']],columns=['Invoice','PaymentCurrency','PaidRub'],upstream=['Invoice','PaidRub'],
- autosync=true,page=()=>{},lostNext=false,mappings=[],again=false,requested=[{left:'Invoice',right:'Invoice'}],
+ autosync=true,page=()=>{},lostNext=false,mappings=[],again=false,replaced=false,requested=[{left:'Invoice',right:'Invoice'}],
  parameters={keys:requested,case_sensitive:true,include_joined_keys:false}}={}){
  const inputs=[{columns:['Invoice','Currency','Amount'],upstream:['Invoice','Currency','Amount']},{columns,upstream}],log=[];
- let view={surface:'graph'},draft;
+ let view={surface:'graph'},draft,synchronize;
  const lost=input=>input.columns.filter(name=>!input.upstream.includes(name));
  const context=()=>({...node,verified:true,surface:view.surface==='graph'?'graph':'wizard',...(view.surface==='graph'?{tid:'G;Join',locked:false}:{tid:'W'}),
   ...(view.port===undefined?{}:{input_port:{direction:'input',port:view.port,native_index:view.port,port_guid:'port-'+view.port,opening_operation_id:'open'}})});
@@ -49,7 +49,8 @@ function fixture({keys=[['Invoice','Invoice'],['Currency','PaymentCurrency']],co
  const channel={
   async openInputPort(port){
    assert.equal(view.surface,'graph');const input=inputs[port],used=keys.map(k=>k[port]);
-   if(autosync)input.columns=input.columns.filter(name=>input.upstream.includes(name)||used.includes(name));
+   synchronize=()=>{if(autosync)input.columns=[...input.columns.filter(name=>input.upstream.includes(name)||used.includes(name)),...input.upstream.filter(name=>!input.columns.includes(name))];};
+   synchronize();
    view={surface:'wizard',stage:'input_mapping',port,opened:(loginom.count=(loginom.count??0)+1)};log.push('open input '+port);
   },
   async observe({ready,condition}){const s=state();if(!ready(s))throw Error('Node procedure readiness timeout: '+condition);return s;},
@@ -62,13 +63,13 @@ function fixture({keys=[['Invoice','Invoice'],['Currency','PaymentCurrency']],co
     view={...view,stage:view.stage==='join'?'done':'join'};assert.ok([action.expected_stage].flat().includes(view.stage));
    }else if(action.verb==='right_click')view={...view,selected:[action.ref.split('_').at(-1)]};
    else if(action.ref==='remove'){draft=draft.filter(k=>k[0]!==view.selected[0]);log.push('remove key '+view.selected[0]);view={...view,selected:undefined};}
-   else if(action.ref.endsWith('btnAutoSyncThroughColumns')){log.push('autosync '+!autosync);autosync=!autosync;}
+   else if(action.ref.endsWith('btnAutoSyncThroughColumns')){log.push('autosync '+!autosync);autosync=!autosync;synchronize();}
    else assert.fail('Unexpected gesture '+JSON.stringify(action));
   },
  };
  const request={document_id:'doc',workflow_ref:{workflow_id:'wf'},target:{kind:'existing',type:'transform.join_data',ref:node},mode:'left',finish:'execute',mappings,
   inputs:again?[]:[{source:{...node,node_id:'paid'},output:0,input:1,replace_existing:true}],read:{ports:[0],sample_rows:5},parameters:structuredClone(parameters)};
- const operation={id:'op',parameters:request,nodeApply:{request,node,phases:[]}};
+ const operation={id:'op',parameters:request,nodeApply:{request,node,phases:[]},...(replaced?{targetPhase:{replacements:[{created:{input:1}}]}}:{})};
  loginom={channel,open(){log.push('open settings');draft=keys;view={surface:'wizard',stage:inputs.some(i=>lost(i).length)?'input_mapping':'join',opened:'main'};}};
  const drivers=createJoinNodeSupport({}).nodeApplyDriverFactory({operation,now:()=>1,onRecord:async e=>e,receiptOptions:()=>({})});
  const ctx=phase=>({receipt_id:'op:'+phase,node,document_id:'doc',workflow_ref:{workflow_id:'wf'},deadline:1e6});
@@ -107,6 +108,20 @@ test('Join input columns that stay without a source are named instead of continu
  const f=fixture({autosync:false});
  await assert.rejects(f.inputs(),/Join input columns still have no source: input 1 "PaymentCurrency" \(automatic synchronization is off\)/);
  assert.equal(f.log.filter(e=>e==='open settings').length,1);
+});
+// Live 28.12 (left aside then): with the option off Loginom adds no column for a new field and keeps those that lost their source, so
+// the request was refused when the link had already been replaced.
+for(const [name,keys] of [['a saved key uses a lost column',undefined],['no key uses the lost column',[['Invoice','Invoice']]]])
+ test('a replaced input without automatic synchronization gets the columns of its new source, and the option stays off: '+name,async()=>{
+  const f=fixture({autosync:false,replaced:true,columns:['Invoice','PaymentCurrency'],keys}),inputs=await f.inputs();
+  assert.deepEqual(f.log.slice(0,3),['open input 1','autosync true','Done 1']);
+  assert.deepEqual(columns(inputs),clean);
+  assert.equal(inputs.ports[1].native_mapping.autosync,false);assert.equal(f.log.filter(e=>e.startsWith('autosync')).at(-1),'autosync false');
+  await f.settings();assert.deepEqual(f.saved(),[['Invoice','Invoice']]);
+ });
+test('a replaced input that already has every column of its new source is only looked at',async()=>{
+ const f=fixture({autosync:false,replaced:true,keys:[['Invoice','Invoice']],columns:['Invoice','PaidRub']});await f.inputs();
+ assert.deepEqual(f.log,['open input 1','close',...commits]);
 });
 test('a Join input-columns page of another owner, port or kind gets no Next',async()=>{
  for(const page of [s=>s.prepared_node_context.node_id='other',s=>s.prepared_node_context.output_port={},s=>s.wizard.title='Другой мастер',s=>s.wizard.owner_context.status='unobserved',

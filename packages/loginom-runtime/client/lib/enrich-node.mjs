@@ -31,8 +31,8 @@ async function configureEnrichSettings(channel,p,{request},refuseDraft){
 export function createEnrichNodeSupport(config){
  const implementation=options=>({
  type:'transform.enrich_data',modes:['left'],revision:'enrich-v1-internal-1',readback:enrichConfigurationReadback,parameterSchema:enrichParametersSchema,
- validate:validateEnrichParameters,preflight:preflightEnrich,configureInputs:(channel,mappings,ctx,request,finishWizard)=>configureLostKeyInputs(channel,{name:'Enrich',finishWizard,
-  configured:()=>configureEnrichInputs(channel,mappings,ctx,request,finishWizard,
+ validate:validateEnrichParameters,preflight:preflightEnrich,configureInputs:(channel,mappings,ctx,request,finishWizard,{replaced})=>configureLostKeyInputs(channel,{name:'Enrich',finishWizard,
+  mappings,replaced,configure:mappings=>configureEnrichInputs(channel,mappings,ctx,request,finishWizard,
    {graph:options.operation.targetPhase?.final_graph,node:options.operation.nodeApply.node}),keys:request.target.kind==='existing'&&request.parameters.enrichment,
   advance:()=>advanceEnrichInputColumns(channel,request),settings:()=>configureEnrichSettings(channel,request.parameters,{request},options.operation.refuseRetainedDraft)}),
  configurationObservation:{condition:'enrich configuration page',readEnrich:true,ready:enrichReady},

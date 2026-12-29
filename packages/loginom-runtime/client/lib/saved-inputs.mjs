@@ -1,4 +1,7 @@
 import {openPreparedWizard} from './node-wizard-open.mjs';
+import {closePreparedWizard} from './node-wizard-close.mjs';
+import {readOutputDefinitionPages} from './import-definition-pages.mjs';
+import {sourcesWithoutOutput} from './output-column-add.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 // Where the fields of one input are read. The saved input shows the fields of its present link, so it answers only while that link
 // stays; for a free input, and for one that this request gives another source, they are read at the source the request names.
@@ -41,9 +44,30 @@ export async function advanceInputColumns(channel,request,{name,stage,read,ready
   resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';btnNext'&&e.allowed_actions.includes('wizard_step'));
    need(es.length===1,'Owned '+name+' input-columns Next unavailable');return {verb:'wizard_step',ref:es[0].ref,expected_stage:stage};}});
 }
+// With automatic synchronization off, an input whose source was replaced gets no column for a new field and keeps those of the old
+// source. Turn the option on: Loginom synchronizes the columns at once. The last commit turns it off again.
+async function takeReplacedColumns(channel,replaced,mappings,finishWizard){
+ const off=[];
+ for(const port of replaced){
+  await channel.openInputPort(port);
+  const ready=s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified&&s.node_mapping.node_context.input_port?.port===port;
+  const state=await channel.observe({condition:'columns of the replaced input '+port,readMappings:true,ready}),native=state.node_mapping;
+  if(native.autosync!==false||!sourcesWithoutOutput(native).length&&native.target_fields.every(f=>f.source)){await closePreparedWizard(channel);continue;}
+  await channel.perform({condition:'synchronize the replaced input '+port,initialObservation:state,ready:s=>ready(s)&&s.node_mapping.autosync===false,
+   identity:s=>s.node_mapping.node_context,resolve:s=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';'+native.mapping_wizard+';btnAutoSyncThroughColumns'&&e.allowed_actions.includes('click'));
+    need(es.length===1,'Synchronization of the replaced input unavailable');return {verb:'click',ref:es[0].ref};}});
+  const {node_mapping:synced}=await channel.observe({condition:'the replaced input '+port+' has the columns of its new source',readMappings:true,
+   ready:s=>ready(s)&&s.node_mapping.autosync===true&&!sourcesWithoutOutput(s.node_mapping).length});
+  await finishWizard('done',true,await readOutputDefinitionPages(channel,{expectedCount:synced.target_fields.length}));
+  off.push(port);
+ }
+ return [...mappings.map(m=>off.includes(m.port)?{autosync:false,...m}:m),
+  ...off.filter(port=>!mappings.some(m=>m.port===port)).map(port=>({direction:'input',port,autosync:false}))];
+}
 // Loginom keeps an input column that lost its source while a saved key uses it, and opens the node on its input columns.
 // Save the requested keys first: automatic synchronization then drops the column when the input opens again.
-export async function configureLostKeyInputs(channel,{name,configured,keys,advance,settings,finishWizard}){
+export async function configureLostKeyInputs(channel,{name,configure,mappings,replaced=[],keys,advance,settings,finishWizard}){
+ const wanted=await takeReplacedColumns(channel,replaced,mappings,finishWizard),configured=()=>configure(wanted);
  const unbound=ports=>ports.flatMap(p=>p.native_mapping.target_fields.filter(f=>!f.source).map(f=>'input '+p.port+' '+JSON.stringify(f.name.slice(0,100))
   +(p.native_mapping.autosync?'':' (automatic synchronization is off)')));
  const first=await configured();

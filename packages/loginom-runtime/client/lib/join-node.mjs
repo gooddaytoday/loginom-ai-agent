@@ -83,7 +83,7 @@ async function configureJoinSettings(channel,sent,{request}){
  return {...changed,...(inline_mapping?{inline_mapping}:{}),validation:{status:'accepted_by_loginom_next',node_context:done.prepared_node_context}};
 }
 const configureSavedJoinInputs=(channel,mappings,ctx,request,finishWizard,options)=>configureLostKeyInputs(channel,{name:'Join',finishWizard,
- configured:()=>configureJoinInputs(channel,mappings,ctx,request,finishWizard,options),keys:request.target.kind==='existing'&&request.parameters.keys,
+ mappings,replaced:options.replaced,configure:mappings=>configureJoinInputs(channel,mappings,ctx,request,finishWizard,options),keys:request.target.kind==='existing'&&request.parameters.keys,
  advance:()=>advanceJoinInputColumns(channel,request),settings:()=>configureJoinSettings(channel,request.parameters,{request})});
 export function createJoinNodeSupport(config){return createTabularTransformNodeSupport(config,{
  type:'transform.join_data',modes:['inner','left','right','full','difference'],revision:'join-v5-internal-1',readback:joinConfigurationReadback,parameterSchema:joinParametersSchema,

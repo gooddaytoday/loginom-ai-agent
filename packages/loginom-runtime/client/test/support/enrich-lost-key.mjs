@@ -10,9 +10,9 @@ const {createEnrichNodeSupport}=await real('enrich-node.mjs');
 const ref=node_id=>({document_id:'doc',workflow_id:'wf',node_id}),node=ref('enrich');
 // The same Loginom as in join-lost-key.mjs, with the wizard of an enrichment: the saved key «Ticket = ReplyTo» uses a column that the new
 // source of input 1 does not have.
-function fixture({key='ReplyTo',autosync=true,lookup='TaxNo',parameters}={}){
+function fixture({key='ReplyTo',autosync=true,lookup='TaxNo',parameters,replaced=false}={}){
  const inputs=[{columns:['Ticket','Tax','Amount'],upstream:['Ticket','Tax','Amount']},{columns:['ReplyTo','Score'],upstream:['TaxNo','Score']}],log=[];
- let view={surface:'graph'},saved=[['Ticket',key]],draft;
+ let view={surface:'graph'},saved=[['Ticket',key]],draft,synchronize;
  const lost=input=>input.columns.filter(name=>!input.upstream.includes(name));
  const context=()=>({...node,verified:true,surface:view.surface,...(view.surface==='graph'?{tid:'G;Enrich',locked:false}:{tid:'W'}),
   ...(view.port===undefined?{}:{input_port:{direction:'input',port:view.port,native_index:view.port,port_guid:'port-'+view.port,opening_operation_id:'open'}})});
@@ -29,7 +29,7 @@ function fixture({key='ReplyTo',autosync=true,lookup='TaxNo',parameters}={}){
    s.node_mapping={verified:true,inventory_complete:true,source_identity_verified:true,autosync,mapping_wizard:'TuneDataSourceMappingWizard',node_context:context(),source_fields,target_fields};
    s.wizard.output_columns={page:{status:'complete_definition_page',schema_id:'input-'+view.port,offset:0,limit:8,total_columns:target_fields.length,returned:target_fields.length,next_offset:null},
     auto_sync:{status:'observed',value:autosync,ref:'TuneDataSourceMappingWizard;btnAutoSyncThroughColumns'},fields:target_fields.map(f=>({...f,status:'observed'}))};
-   s.ui.elements.push(element('btnDone','finish_wizard'));
+   s.ui.elements.push(element('btnDone','finish_wizard'),element('TuneDataSourceMappingWizard;btnAutoSyncThroughColumns','click'));
   }else if(view.stage==='input_mapping'){
    Object.assign(s.wizard,{title_status:'observed',title:'Настройка входных столбцов',controls:{btnNext:{status:'observed',enabled:true},btnPrev:{status:'observed',enabled:false}}});
    s.ui.elements.push(element('btnNext','wizard_step'),element('TuneDataSourceInputPortWizard;btnAddMappingColumn','click'));
@@ -47,7 +47,8 @@ function fixture({key='ReplyTo',autosync=true,lookup='TaxNo',parameters}={}){
  const channel={
   async openInputPort(port){
    assert.equal(view.surface,'graph');const input=inputs[port],used=saved.map(k=>k[port]);
-   if(autosync)input.columns=[...input.columns.filter(name=>input.upstream.includes(name)||used.includes(name)),...input.upstream.filter(name=>!input.columns.includes(name))];
+   synchronize=()=>{if(autosync)input.columns=[...input.columns.filter(name=>input.upstream.includes(name)||used.includes(name)),...input.upstream.filter(name=>!input.columns.includes(name))];};
+   synchronize();
    view={surface:'wizard',stage:'input_mapping',port,opened:'port-'+port};log.push('open input '+port);
   },
   async observe({ready,condition}){const s=state();if(!ready(s))throw Error('Node procedure readiness timeout: '+condition);return s;},
@@ -57,7 +58,8 @@ function fixture({key='ReplyTo',autosync=true,lookup='TaxNo',parameters}={}){
    else if(action.ref==='btnDone'){log.push('Done '+(view.port??'settings'));if(view.port===undefined)saved=draft;view={surface:'graph'};}
    else if(action.ref==='btnNext'){
     log.push('Next from '+view.stage);view={...view,stage:view.stage==='enrich'?'done':'enrich'};assert.ok([action.expected_stage].flat().includes(view.stage));
-   }else if(action.ref.includes(';chk1_')){
+   }else if(action.ref.endsWith('btnAutoSyncThroughColumns')){log.push('autosync '+!autosync);autosync=!autosync;synchronize();}
+   else if(action.ref.includes(';chk1_')){
     const main=action.ref.split('_').at(-1),off=draft.some(k=>k[0]===main);
     log.push((off?'drop key ':'take key ')+main);draft=off?draft.filter(k=>k[0]!==main):[...draft,[main,lookup]];
    }else assert.fail('Unexpected gesture '+JSON.stringify(action));
@@ -68,7 +70,7 @@ function fixture({key='ReplyTo',autosync=true,lookup='TaxNo',parameters}={}){
   parameters:parameters??{enrichment:{tables:[{port:1,keys:[{main:'Tax',lookup}]}],prefixes:{enabled:false,name:'',label:''}}}};
  const final_graph={complete:true,nodes:[{ref:node,type:'transform.enrich_data',inputs:[0,1]},...['main','fresh'].map(id=>({ref:ref(id),outputs:[0]}))],
   links:['main','fresh'].map((source,input)=>({source,output:0,target:'enrich',input}))};
- const operation={id:'op',parameters:request,targetPhase:{completed:true,final_graph,receipts:[]},nodeApply:{request,node,phases:[]}};
+ const operation={id:'op',parameters:request,targetPhase:{completed:true,final_graph,receipts:[],replacements:replaced?[{created:{input:1}}]:[]},nodeApply:{request,node,phases:[]}};
  loginom={channel,open(){log.push('open settings');draft=saved;view={surface:'wizard',stage:inputs.some(i=>lost(i).length)?'input_mapping':'enrich',opened:'main'};}};
  const drivers=createEnrichNodeSupport({}).nodeApplyDriverFactory({operation,now:()=>1,onRecord:async e=>e,receiptOptions:()=>({})});
  const ctx=phase=>({receipt_id:'op:'+phase,node,document_id:'doc',workflow_ref:{workflow_id:'wf'},deadline:1e6});
@@ -94,4 +96,10 @@ test('Enrich input columns that stay without a source are named instead of conti
  const f=fixture({autosync:false,lookup:'Score'});
  await assert.rejects(f.inputs(),/Enrich input columns still have no source: input 1 "ReplyTo" \(automatic synchronization is off\)/);
  assert.equal(f.log.filter(e=>e==='open settings').length,1);
+});
+test('a replaced input without automatic synchronization gets the columns of its new source, and the option stays off',async()=>{
+ const f=fixture({autosync:false,replaced:true}),inputs=await f.inputs();
+ assert.deepEqual(f.log.slice(0,3),['open input 1','autosync true','Done 1']);assert.deepEqual(f.saved(),[['Tax','TaxNo']]);
+ assert.deepEqual(inputs.ports[1].native_mapping.target_fields.map(c=>[c.name,c.source?.name]),[['Score','Score'],['TaxNo','TaxNo']]);
+ assert.equal(inputs.ports[1].native_mapping.autosync,false);await f.settings();
 });
