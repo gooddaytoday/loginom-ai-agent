@@ -94,7 +94,10 @@ export async function validateNodeAttempt(taskDir: string, attemptDir: string, p
       assertNodeResult(result, task.id)
       await assertNodeCleanup(attemptDir, result)
       if (result.status !== "completed") return { errors: [], failures: [result.status] }
-      return await validateNodeContent(task, taskDir, attemptDir, packagePath ?? result.package_path ?? undefined, result.session_id)
+      const savedPackagePath = result.package_path ?? undefined
+      if (packagePath !== undefined && savedPackagePath !== undefined && packagePath !== savedPackagePath)
+        return { errors: [], failures: ["export: CLI package path differs from saved package_path"] }
+      return await validateNodeContent(task, taskDir, attemptDir, savedPackagePath, result.session_id)
     } catch (error) {
       return { errors: [error instanceof Error ? error.message : String(error)], failures: [] }
     }

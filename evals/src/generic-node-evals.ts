@@ -237,7 +237,7 @@ export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: 
       const exporter = appliedExecution(evidence?.nodes, resultNode?.id, "exports.text")
       const exportSource = upstream && nodes.get(upstream)
       if (!exporter || !proof || !exportAfter || !exportSource || !destination || !remoteFile(destination) ||
-        packagePath && path.posix.dirname(destination) !== path.posix.dirname(packagePath) ||
+        !remoteFile(packagePath) || path.posix.dirname(destination) !== path.posix.dirname(packagePath) ||
         !filename.endsWith(".result.csv") || !await resultFile.exists() ||
         !verifiedExport(exporter, exportAfter, proof.receipt.output.node, exportSource.id, destination, await resultFile.bytes()))
         failures.push("export: completed native export at the saved destination and matching fresh CSV bytes required")
@@ -486,7 +486,9 @@ function verifiedExport(exporter: Receipts[number], upstream: NodeCall, owner: E
     !rb.file_name_variable && !request.input.parameters?.file_name_variable &&
     result.output?.status === "complete" && result.output.execution_id === result.execution.execution_id &&
     Array.isArray(files) && files.length === 1 && file?.destination === destination &&
-    file.execution_id === result.execution.execution_id && file.freshness_basis === "native_absence_check_and_completed_execution" &&
+    file.execution_id === result.execution.execution_id &&
+    (file.freshness_basis === "native_absence_check_and_completed_execution" ||
+      file.freshness_basis === "explicit_replace_and_completed_native_execution") &&
     file.bytes === bytes.length && file.sha256 === new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
 }
 
