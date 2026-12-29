@@ -24,7 +24,7 @@ METRIC_LABEL = re.compile(
     rf"(?P<incomplete>(?:неполн\w*|пропущен\w*|incomplete|missing){SPACE}+(?:{ROW_LABEL}))"
     rf"|(?P<share>(?:доля|процент){SPACE}+полных записей|completeness|(?:share|percentage) of complete records)"
     r"|(?P<complete>(?:полных (?:записей|строк)|полная запись|полные (?:записи|строки)|complete (?:records?|rows?))\b"
-    rf"(?:{SPACE}*(?:[—–-]{SPACE}*без пропусков|\(без пропусков\)))?)"
+    rf"(?:{SPACE}*(?:[—–-]{SPACE}*без пропусков[^|\n:=()—–\d]*|\(без пропусков[^)\n\d]*\)))?)"
     rf"|(?P<rows>{ROW_LABEL})"
     r"|(?P<columns>пол(?:е|я|ей)|столб(?:ец|ца|цов)|fields?|columns?))(?!\w)",
     re.IGNORECASE,
@@ -139,7 +139,7 @@ def check_case(events, package_path):
         action = inputs.get("action")
         out = prepared.get(id(inputs))
         if action == "read":
-            if out is not None and card == card_key(out) and out.get("active_tab") == "summary":
+            if out is not None and card == card_key(out) and (inputs.get("tab") or out.get("active_tab")) == "summary":
                 summary = out
             continue
         if action == "view":

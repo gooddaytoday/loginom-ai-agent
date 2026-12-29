@@ -79,6 +79,20 @@ class QualityOracleTest(unittest.TestCase):
     def test_rejects_read_without_calculation(self):
         self.assertEqual(evaluate_quality(quality_events()[1:])["verdict"], "FAIL")
 
+    def test_reads_requested_summary_while_continuous_tab_is_active(self):
+        calculate, read = quality_events(active_tab="continuous")
+        view = configure_event(action="view", tab="continuous", snapshot={"active_tab": "continuous"})
+        read["part"]["state"]["input"]["tab"] = "summary"
+        result = evaluate_quality([calculate, view, read])
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_continuous_read_does_not_count_as_summary_while_summary_tab_is_active(self):
+        events = quality_events()
+        events[1]["part"]["state"]["input"]["tab"] = "continuous"
+        result = evaluate_quality(events)
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertIn("summary-read", [check["id"] for check in result["checks"] if not check["passed"]])
+
     def test_discarded_configuration_does_not_count_as_calculation(self):
         events = [configure_event(discard_dialog=True), quality_events()[1]]
         self.assertEqual(evaluate_quality(events)["verdict"], "FAIL")
@@ -251,6 +265,35 @@ class QualityOracleTest(unittest.TestCase):
             with self.subTest(text=text):
                 result = evaluate_quality(quality_events(), text)
                 self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_checks_live_markdown_report_with_extended_qualifier(self):
+        report = (
+            "| Показатель | Результат |\n"
+            "|---|---:|\n"
+            "| Количество записей | **5** |\n"
+            "| Количество полей | **2** |\n"
+            "| Имена полей | `RecordId`, `Amount` |\n"
+            "| Полные записи — без пропусков во всех полях | **4 из 5** |\n"
+            "| Доля полных записей | **80,00%** |"
+        )
+        for text, expected in (
+            (report, "PASS"),
+            (report.replace("4 из 5", "3 из 5"), "FAIL"),
+            (report.replace("4 из 5", "4 из 6"), "FAIL"),
+            (report.replace("80,00%", "90%"), "FAIL"),
+        ):
+            with self.subTest(text=text):
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_accepts_qualified_complete_counts_in_prose(self):
+        for complete in (
+            "Полные записи — без пропусков — 4 из 5 (80%)",
+            "4 полные записи (без пропусков во всех полях) из 5 (80%)",
+        ):
+            with self.subTest(complete=complete):
+                result = evaluate_quality(quality_events(), f"5 записей, 2 поля (RecordId, Amount). {complete}.")
+                self.assertEqual(result["verdict"], "PASS", result["failures"])
 
     def test_attributes_completeness_percentage_to_complete_records(self):
         for text, expected in (
