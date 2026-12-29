@@ -13,12 +13,12 @@
       "ordered": false,
       "columns": [
         {
-          "name": "Transaction",
-          "type": "string"
-        },
-        {
           "name": "Cluster",
           "type": "integer"
+        },
+        {
+          "name": "Transaction",
+          "type": "string"
         }
       ],
       "rows": [

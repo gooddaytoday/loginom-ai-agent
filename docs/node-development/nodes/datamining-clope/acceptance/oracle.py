@@ -86,7 +86,7 @@ def reference(transactions):
         "package_path": "/own/clope.lgp",
         "nodes": [{"type": NODE_TYPE}],
         "outputs": [
-            table(0, [("Transaction", "string"), ("Cluster", "integer")],
+            table(0, [("Cluster", "integer"), ("Transaction", "string")],
                   [{"Transaction": transaction, "Cluster": by_id[transaction]} for transaction in ids]),
             table(1, [(name, "integer") for name in ("Cluster", "N", "W", "S")],
                   [{"Cluster": number, **measures(group, transactions)} for number, group in groups.items()]),
