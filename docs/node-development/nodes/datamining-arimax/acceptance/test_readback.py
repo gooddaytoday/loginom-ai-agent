@@ -20,13 +20,40 @@ class ReadbackTest(unittest.TestCase):
                 coeff_rows = reference(other)["coefficients"]["rows"]
                 readback["coefficients"]["rows"] = coeff_rows
                 (_, intercept), (_, phi) = coeff_rows
+                rows = readback["model"]["rows"]
+                for row, previous in zip(rows[1:len(current)], current[:-1], strict=True):
+                    estimate = intercept + phi * previous
+                    row[2:] = [estimate, row[1] - estimate, estimate - 1, estimate + 1]
+
                 forecast = current[-1]
-                for row in readback["model"]["rows"][len(current):]:
+                for row in rows[len(current):]:
                     forecast = intercept + phi * forecast
                     row[2:] = [forecast, None, forecast - 1, forecast + 1]
 
                 with self.assertRaisesRegex(ValueError, "first forecast differs from the current series"):
                     check_readback(current, baseline, readback)
+
+    def test_rejects_historical_fit_with_consistent_residual_and_bounds(self):
+        for series in (self.demand, self.replacement):
+            with self.subTest(first_observation=series[0]):
+                baseline = reference(series)
+                readback = reference(series)
+                row = readback["model"]["rows"][1]
+                estimate = row[2] + 1
+                row[2:] = [estimate, row[1] - estimate, estimate - 1, estimate + 1]
+
+                with self.assertRaisesRegex(ValueError, "historical fit disagrees with coefficients at period 2"):
+                    check_readback(series, baseline, readback)
+
+    def test_rejects_non_null_fit_in_first_period(self):
+        baseline = reference(self.demand)
+        readback = reference(self.demand)
+        row = readback["model"]["rows"][0]
+        actual = row[1]
+        row[2:] = [actual, 0.0, actual - 1, actual + 1]
+
+        with self.assertRaisesRegex(ValueError, "first period must have null estimate, residual and bounds"):
+            check_readback(self.demand, baseline, readback)
 
     def test_accepts_both_fits_and_checks_recorded_first_forecasts(self):
         studio_intercept, studio_phi = 4.620217790160304, 0.5383337064971903

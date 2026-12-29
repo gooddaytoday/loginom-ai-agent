@@ -121,10 +121,15 @@ def check_readback(demand, baseline, readback):
         if index < len(demand):
             if not finite_real(actual) or actual != demand[index]:
                 raise ValueError(f"readback input differs at period {period}")
-            if index == 0 and estimate is None and residual is None and lower is None and upper is None:
+            if index == 0:
+                if any(value is not None for value in (estimate, residual, lower, upper)):
+                    raise ValueError("readback first period must have null estimate, residual and bounds")
                 continue
             if not finite_real(estimate) or not finite_real(residual):
                 raise ValueError(f"missing historical estimate or residual at period {period}")
+            fitted = intercept + phi * demand[index - 1]
+            if not math.isclose(estimate, fitted, rel_tol=0, abs_tol=ATOL):
+                raise ValueError(f"readback historical fit disagrees with coefficients at period {period}")
             if not math.isclose(residual, actual - estimate, rel_tol=0, abs_tol=ATOL):
                 raise ValueError(f"readback residual differs at period {period}")
         else:
