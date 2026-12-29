@@ -53,12 +53,25 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
       && dialogs.every(dialog => dialog === leaving?.element) && menus.every(menu => menu === leaving?.element),
     openScope);
     trackOpened(created);
-    const masks = state.withoutRecentCleanMask(next.active, blockingMasks.filter(mask =>
+    const {active} = next;
+    const masks = state.withoutRecentCleanMask(active, blockingMasks.filter(mask =>
       mask !== leaving?.backdrop || !state.isPlainBackdrop(mask)));
-    if (!state.readyAfterMask(masks, openScope) || ui.visible(leaving?.element) || ui.visible(leaving?.backdrop)) return false;
-    return homeAsRequested && isScenario(next.active)
-      && next.active.pkg === target && (existing ? sameEntry(next.active, existing) : next.active === created)
+    // A recent Ctrl-open can mask Home before the refusal dialog exists.
+    if (onDialog && (state.isTransitionMask(masks, origin.cardEl) || state.isTransitionMask(masks, form))) {
+      need(sameSnapshot(before, next) && active.form === form && active.output.form_tid === formTid, openScope);
+      return false;
+    }
+    const targetReady = homeAsRequested && isScenario(active)
+      && active.pkg === target && (existing ? sameEntry(active, existing) : active === created)
       && (draft ? pkg?.path === null && pkg.read_only === false : pkg?.path === path);
+    if (targetReady && !dialogs.length && !menus.length
+      && active.output.form_tid === active.output.card_tid + ';ModelForm' && active.chain.length <= 3
+      && state.isTransitionMask(masks, active.form)) {
+      need(next.hash === before.hash, openScope);
+      return false;
+    }
+    if (!state.readyAfterMask(masks, openScope) || ui.visible(leaving?.element) || ui.visible(leaving?.backdrop)) return false;
+    return targetReady;
   }, 'WORKSPACE_HOME_OPEN_UNCONFIRMED');
 
   if (['recent_open', 'recent_remove'].includes(input.command)) {

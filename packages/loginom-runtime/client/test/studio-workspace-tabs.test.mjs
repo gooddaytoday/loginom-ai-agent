@@ -1042,6 +1042,141 @@ test('Ctrl-open a recent package reuses the already open scenario by exact path 
   assert.equal(result.output.tabs.length, 2);
 });
 
+function addRecentScenario(f, path) {
+  const pkg = Object.assign(new f.globals.bg.app.PackageTreeNode(), {
+    PackageName: 'copy', PackageFileName: path, ReadOnly: false,
+  });
+  f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, pkg][index]};
+  return f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: pkg});
+}
+
+test('recent open waits for the exact active ModelForm and allows a fresh inspect', async t => {
+  for (const [modifier, reuse] of [['plain', false], ['ctrl', false], ['ctrl', true]]) {
+    await t.test(modifier + (reuse ? ' existing scenario' : ' new scenario'), async () => {
+      const f = recentFixture();
+      const record = f.recent[reuse ? 0 : 1];
+      const {id, FilePath: path} = record.data;
+      const {cell} = f.rows.get(record);
+      let clicks = 0;
+      let polls = 0;
+      const open = () => {
+        clicks++;
+        const card = reuse ? f.card : addRecentScenario(f, path);
+        if (modifier === 'plain') {
+          f.home.tab.el.dom.remove();
+          f.home.el.dom.remove();
+          f.items.splice(f.items.indexOf(f.home.tab), 1);
+        }
+        f.activate(card);
+        const form = card.Controller.FController.FView.el.dom;
+        form.classList.add('bg-mask-message');
+        f.globals.setTimeout = resume => {
+          polls++;
+          form.classList.remove('bg-mask-message');
+          queueMicrotask(resume);
+        };
+      };
+      cell.click = () => {
+        assert.equal(modifier, 'plain');
+        open();
+      };
+      cell.dispatchEvent = event => {
+        assert.equal(modifier, 'ctrl');
+        assert.equal(event.ctrlKey, true);
+        open();
+      };
+
+      const run = workspaceRuntime(f);
+      const before = await run({command: 'inspect', operation_id: 'before'});
+      const request = {command: 'recent_open', operation_id: 'open', observation_id: before.output.observation_id,
+        modifier, package_path: path, row_id: id};
+      const opened = await run(request);
+      assert.equal(opened.status, 'SUCCEEDED', JSON.stringify(opened.error));
+      assert.equal(opened.output.active_tab_tid, reuse ? scenarioTid : barTid + ';tb-3');
+      assert.equal(opened.output.tabs.find(tab => tab.active).package_path, path);
+      assert.equal(opened.output.tabs.some(tab => tab.form_tid.endsWith(';HomePage')), modifier === 'ctrl');
+      assert.equal(opened.output.blocked, false);
+      assert.equal(opened.output.package_saved, false);
+      assert.deepEqual(await run(request), opened);
+      const after = await run({command: 'inspect', operation_id: 'after'});
+      assert.equal(after.status, 'SUCCEEDED', JSON.stringify(after.error));
+      assert.deepEqual(after.output.tabs, opened.output.tabs);
+      assert.deepEqual(after.output.packages, opened.output.packages);
+      assert.deepEqual({clicks, polls}, {clicks: 1, polls: 1});
+    });
+  }
+});
+
+test('recent open refuses foreign blockers and changes to a masked ModelForm transition', async t => {
+  const cases = [
+    ['foreign mask', (f, card, form) => {
+      form.classList.remove('bg-mask-message');
+      f.addElement(form, 'div', {className: 'bg-mask-message'});
+    }],
+    ['foreign dialog', f => f.showErrorDialog()],
+    ['foreign menu', f => f.addElement(f.document.body, 'div', {className: 'x-menu'})],
+    ['wrong active scenario', f => {
+      f.activate(f.card);
+      f.controller.FController.FView.el.dom.classList.add('bg-mask-message');
+    }],
+    ['wrong package path', (f, card) => { card.Controller.Node.data.node.ParentNode.PackageFileName = '/analyst/other.lgp'; }],
+    ['changed neighbor', f => f.addTab('-4', 'О программе', 'about', null, 'About')],
+    ['changed route', f => { f.globals.location.hash = '#packages/./unrelated.lgp'; }],
+    ['replacement form', (f, card, form) => {
+      form.remove();
+      card.Controller.FController.FView.el.dom = f.addElement(card.el.dom, 'div', {tid: 'MF;TF-3;ModelForm'});
+    }, true],
+    ['replacement owner', (f, card, form) => {
+      const current = card.Controller.Node.data.node;
+      card.Controller.Node.data.node = {ParentNode: current.ParentNode};
+      form.classList.remove('bg-mask-message');
+    }, true],
+    ['replacement card', (f, card) => {
+      card.tab.el.dom.remove();
+      card.el.dom.remove();
+      f.items.pop();
+      f.activate(f.addTab('-3', 'Сценарий', 'workflow', card.Controller.Node.data.node));
+    }, true],
+    ['persistent mask'],
+  ];
+  for (const [name, change, afterPoll] of cases) {
+    await t.test(name, async () => {
+      const f = recentFixture();
+      const record = f.recent[1];
+      const {id, FilePath: path} = record.data;
+      let clicks = 0;
+      let polls = 0;
+      let browserTime = Date.now();
+      f.globals.Date = class extends Date { static now() { return browserTime; } };
+      f.rows.get(record).cell.dispatchEvent = event => {
+        assert.equal(event.ctrlKey, true);
+        clicks++;
+        const card = addRecentScenario(f, path);
+        const form = card.Controller.FController.FView.el.dom;
+        f.activate(card);
+        form.classList.add('bg-mask-message');
+        if (!afterPoll) change?.(f, card, form);
+        f.globals.setTimeout = (resume, delay) => {
+          polls++;
+          browserTime += delay;
+          if (afterPoll) change(f, card, form);
+          queueMicrotask(resume);
+        };
+      };
+      const before = await invoke(f, 'inspect');
+      assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before.error));
+      const opened = await invoke(f, 'recent_open', {modifier: 'ctrl', observation_id: before.output.observation_id,
+        package_path: path, row_id: id});
+      assert.equal(opened.status, 'AMBIGUOUS');
+      assert.equal(opened.cleanup_complete, false);
+      assert.equal(opened.error.code, change ? 'WORKSPACE_HOME_OPEN_SCOPE_CHANGED' : 'WORKSPACE_HOME_OPEN_UNCONFIRMED');
+      assert.equal(clicks, 1);
+      if (change) assert.equal(polls, afterPoll ? 1 : 0);
+      else assert.ok(polls > 1);
+    });
+  }
+});
+
 test('Home opens About through its own menu while its cleanup column stays masked', async () => {
   const f = recentFixture();
   addRecentCleanMask(f, f.home);
@@ -1628,6 +1763,117 @@ function addRecentMissingFileDialog(f, path) {
   const no = f.addElement(dialog, 'button', {tid: 'msgbox-1;tlb;no', text: 'Нет', ext: {}});
   return {dialog, mask, no};
 }
+
+test('actionRuntime waits for the captured Home card mask before the recent Ctrl-open refusal dialog', async () => {
+  const f = recentFixture();
+  const homeCard = f.home.el.dom;
+  const localMask = addRecentCleanMask(f, f.home);
+  const record = f.recent[1];
+  const {row, cell} = f.rows.get(record);
+  const path = record.data.FilePath;
+  const checks = [];
+  let clicks = 0;
+  let polls = 0;
+  let declined = 0;
+  f.files.FileExists = async checkedPath => {
+    checks.push(checkedPath);
+    return true;
+  };
+  cell.click = () => assert.fail('Unexpected plain gesture');
+  cell.dispatchEvent = event => {
+    assert.equal(event.ctrlKey, true);
+    clicks++;
+    homeCard.classList.add('bg-mask-message');
+  };
+  f.globals.setTimeout = resume => {
+    polls++;
+    assert.equal(declined, 0);
+    homeCard.classList.remove('bg-mask-message');
+    const {dialog, mask, no} = addRecentMissingFileDialog(f, path);
+    no.click = () => {
+      assert.equal(homeCard.classList.contains('bg-mask-message'), false);
+      assert.equal(mask.isConnected, true);
+      declined++;
+      dialog.remove();
+      mask.remove();
+      f.document.activeElement = row;
+    };
+    queueMicrotask(resume);
+  };
+  const run = workspaceRuntime(f);
+  const before = await run({operation_id: 'before', command: 'inspect'});
+  const request = {operation_id: 'open', command: 'recent_open', modifier: 'ctrl',
+    observation_id: before.output.observation_id, package_path: path, row_id: 'recent-1'};
+  const rejected = await run(request);
+  assert.equal(rejected.status, 'FAILED', JSON.stringify(rejected.error));
+  assert.equal(rejected.error.code, 'WORKSPACE_RECENT_OPEN_REFUSED');
+  assert.equal(rejected.cleanup_complete, true);
+  assert.equal(rejected.effect_possible, true);
+  assert.deepEqual(await run(request), rejected);
+  const home = await run({operation_id: 'after-refusal', command: 'inspect'});
+  assert.equal(home.status, 'SUCCEEDED');
+  assert.equal(home.output.blocked, false);
+  assert.equal(localMask.isConnected, true);
+  assert.deepEqual(home.output.tabs, before.output.tabs);
+  assert.deepEqual(home.output.packages, before.output.packages);
+  assert.deepEqual(home.output.recent, before.output.recent);
+  assert.deepEqual(checks, [path, path]);
+  assert.deepEqual({clicks, polls, declined}, {clicks: 1, polls: 1, declined: 1});
+});
+
+test('recent open only waits on the captured Home before the Ctrl refusal', async t => {
+  const cases = [
+    ['foreign Home mask', (f, form) => f.addElement(form, 'div', {className: 'bg-mask-message'})],
+    ['changed Home form', (f, form) => {
+      const replacement = f.addElement(f.home.el.dom, 'div', {tid: 'MF;TF;HomePage', className: 'bg-mask-message'});
+      f.home.Controller.FController.FView.el.dom = replacement;
+      form.remove();
+    }],
+    ['changed route', (f, form) => {
+      form.classList.add('bg-mask-message');
+      f.globals.location.hash = '#packages/./unrelated.lgp';
+    }],
+    ['plain open', (f, form) => form.classList.add('bg-mask-message'), 'plain'],
+    ['persistent Home mask', (f, form) => form.classList.add('bg-mask-message'), 'ctrl', true],
+  ];
+  for (const [name, change, modifier = 'ctrl', persistent = false] of cases) {
+    await t.test(name, async () => {
+      const f = recentFixture();
+      const form = f.home.Controller.FController.FView.el.dom;
+      const record = f.recent[1];
+      const {id, FilePath: path} = record.data;
+      const {cell} = f.rows.get(record);
+      let clicks = 0;
+      let polls = 0;
+      let browserTime = Date.now();
+      f.globals.Date = class extends Date { static now() { return browserTime; } };
+      const open = () => {
+        clicks++;
+        change(f, form);
+        f.globals.setTimeout = (resume, delay) => {
+          polls++;
+          browserTime += delay;
+          queueMicrotask(resume);
+        };
+      };
+      cell.click = open;
+      cell.dispatchEvent = event => {
+        assert.equal(event.ctrlKey, true);
+        open();
+      };
+      const before = await invoke(f, 'inspect');
+      assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before.error));
+      const opened = await invoke(f, 'recent_open', {modifier, observation_id: before.output.observation_id,
+        package_path: path, row_id: id});
+      assert.equal(opened.status, 'AMBIGUOUS');
+      assert.equal(opened.cleanup_complete, false);
+      assert.equal(opened.error.code, persistent ? 'WORKSPACE_HOME_OPEN_UNCONFIRMED' : 'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
+      assert.equal(clicks, 1);
+      if (persistent) assert.ok(polls > 1);
+      else assert.equal(polls, 0);
+    });
+  }
+});
 
 test('actionRuntime settles the exact recent Ctrl-open refusal after one No and can select the scenario', async () => {
   const f = recentFixture();
