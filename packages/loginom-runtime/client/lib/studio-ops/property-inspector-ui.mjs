@@ -199,8 +199,16 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
       effect = true;
       await page.mouse.click(initial.start.x, initial.start.y, {button:'right'});
       const {menu} = await poll(page, task.deadline, () => read('menu'), {label:'the selected cell’s inspector menu'});
-      if (menu_command && menu.point) await page.mouse.click(menu.point.x, menu.point.y);
-      else if (!await read('dismiss') || menu_command) throw Error('The requested inspector menu command is unavailable');
+      if (menu_command && menu.point) {
+        await page.mouse.click(menu.point.x, menu.point.y);
+        const confirmed = await poll(page, task.deadline, async () => {
+          const next = await read('menu_result', menu.id);
+          return next?.menuResult ? next : null;
+        }, {label:'the inspector menu command result'});
+        if (confirmed.menuOpen) await read('dismiss', menu.id);
+      } else if (!await read('dismiss') || menu_command) {
+        throw Error('The requested inspector menu command is unavailable');
+      }
       const result = await poll(page, task.deadline, async () => {
         const next = await read();
         return next && (!menu_command || next.menuResult) ? next : null;
@@ -324,7 +332,10 @@ function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, no
       return {denied:true, point:rt.hitPoint(rt.inside(box, 'msgbox;tlb;ok'))};
     }
   }
-  const state = surface(rt, task, {allowMenus:step === 'menu' || step === 'dismiss' || step === 'verify_toggle' && Boolean(menuId)});
+  const state = surface(rt, task, {
+    allowMenus:step === 'menu' || step === 'dismiss' ||
+      (step === 'verify_toggle' || step === 'menu_result') && Boolean(menuId),
+  });
   if (!state) return null;
   const panel = panelFor(rt, state);
   if (!panel && action !== 'inspect') return null;
@@ -430,18 +441,24 @@ function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, no
       [...copyCells].every(cell => watch.cells.has(cell)) && watch.intact();
     rt.need(intact, 'Inspector focus or selection changed during Copy');
   }
-  if (step === 'menu' || step === 'dismiss') {
+  if (step === 'menu_result' && state.overlays.menus.length === 0)
+    return {panel:info, selectedCells, ...cells, menuOpen:false};
+  if (step === 'menu' || step === 'dismiss' || step === 'menu_result') {
     const menu = rt.one(state.overlays.menus, 'inspector context menu');
-    if (!cells.selected || menu?.getAttribute('data-tid') !== 'mnInspector' || !rt.native(menu)) return null;
+    const component = rt.native(menu);
+    if (!component || menu.getAttribute('data-tid') !== 'mnInspector' || (menuId && menu.id !== menuId)) return null;
+    if (step === 'menu_result') return {panel:info, selectedCells, ...cells, menuOpen:true};
+    if (!menuId && !cells.selected) return null;
     if (step === 'dismiss') {
-      rt.native(menu).hide();
+      component.hide();
       return true;
     }
     const items = Object.fromEntries(['expand', 'collapse'].map(command => {
       const item = rt.inside(menu, 'mnInspector;mni' + (command === 'expand' ? 'Expand' : 'Collapse'));
       return [command, rt.native(item) && rt.hitPoint(item)];
     }));
-    return {menu:{expand:Boolean(items.expand), collapse:Boolean(items.collapse), point:items[task.parameters.menu_command]}};
+    return {menu:{id:menu.id, expand:Boolean(items.expand), collapse:Boolean(items.collapse),
+      point:items[task.parameters.menu_command]}};
   }
   return {panel:info, selectedCells, ...cells};
 }

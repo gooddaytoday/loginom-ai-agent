@@ -661,31 +661,131 @@ test('PI-08/62 measures the right panel after dragging while the actual locked c
   assert.equal(view.output.inspector, 'node_locked');
 });
 
-test('PI-50 opens and dismisses the owned inspector menu for the requested value cell', async () => {
-  const {run, document, page, tree, root, components, addElement} = inspectorFixture();
+function inspectorMenuFixture() {
+  const fixture = inspectorFixture();
+  const {run, document, page, tree, root, components, addElement} = fixture;
   const header = tree.querySelectorAll('[data-tid="' + tree.getAttribute('data-tid') + ';headercontainer;DisplayValue"]')[0];
   header.id = 'value-column';
   components.set(header.id, {id:header.id, el:{dom:header}});
   const row = addElement(tree, 'div');
   const cell = addElement(row, 'td', {className:'x-grid-cell x-grid-cell-value-column', text:root.data.DisplayValue});
   components.get(tree.id).getView = () => ({getNode:() => row, getRecord:() => root});
-  const menu = addElement(document.body, 'div', {tid:'mnInspector', className:'x-menu', ext:{hide:() => menu.remove()}});
+  let dismissals = 0;
+  const menu = addElement(document.body, 'div', {tid:'mnInspector', className:'x-menu', ext:{hide:() => {
+    dismissals++;
+    menu.remove();
+  }}});
   menu.style.display = 'none';
   const expand = addElement(menu, 'div', {tid:'mnInspector;mniExpand', ext:{}});
   const collapse = addElement(menu, 'div', {tid:'mnInspector;mniCollapse', ext:{}});
   expand.rect.x = 150;
   collapse.rect.x = 300;
   document.elementFromPoint = x => x >= 300 ? collapse : x >= 150 ? expand : cell;
-  page.mouse = {click:async (_x, _y, options) => {
-    assert.equal(options.button, 'right');
+  const openMenu = () => {
     cell.classList.add('x-grid-cell-selected');
     menu.style.display = '';
+  };
+  const runMenu = command => run('inspector_ui', {
+    action:'menu', node_id:'calc', cell:{path:[], column:'value'}, ...(command && {menu_command:command}),
+  });
+  return {...fixture, cell, menu, openMenu, runMenu, dismissals:() => dismissals};
+}
+
+test('PI-50 opens and dismisses the owned inspector menu for the requested value cell', async () => {
+  const {page, menu, openMenu, runMenu} = inspectorMenuFixture();
+  page.mouse = {click:async (_x, _y, options) => {
+    assert.equal(options.button, 'right');
+    openMenu();
   }};
-  const result = await run('inspector_ui', {action:'menu', node_id:'calc', cell:{path:[], column:'value'}});
+  const result = await runMenu();
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.output.menu_expand, true);
   assert.equal(result.output.menu_collapse, true);
   assert.equal(menu.isConnected, false);
+});
+
+test('PI-52 dismisses a persistent inspector menu only after the tree command takes effect', async t => {
+  for (const command of ['expand', 'collapse']) {
+    await t.test(command, async () => {
+      const {page, root, store, setRecords, cell, menu, openMenu, runMenu, dismissals, expire} = inspectorMenuFixture();
+      let expanded = command === 'collapse';
+      const branch = {data:{text:'Сортировки'}, parentNode:root, isExpanded:() => expanded};
+      const field = {data:{text:'Поле', leaf:true}, parentNode:branch};
+      branch.childNodes = [field];
+      const sync = () => setRecords(expanded ? [root, branch, field] : [root, branch]);
+      sync();
+      let applyCommand;
+      page.mouse = {click:async (x, _y, options) => {
+        if (options?.button === 'right') return openMenu();
+        assert.ok(command === 'expand' ? x >= 150 && x < 300 : x >= 300);
+        applyCommand = () => {
+          expanded = !expanded;
+          sync();
+          cell.classList.remove('x-grid-cell-selected');
+        };
+      }};
+      page.waitForTimeout = async () => {
+        if (!applyCommand) return expire();
+        assert.equal(dismissals(), 0);
+        assert.equal(menu.style.display, '');
+        applyCommand();
+        applyCommand = null;
+      };
+      const result = await runMenu(command);
+      assert.equal(store.getCount(), command === 'expand' ? 3 : 2);
+      assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+      assert.equal(dismissals(), 1);
+      assert.equal(menu.isConnected, false);
+    });
+  }
+});
+
+test('PI-52 requires a confirmed tree result and a clean inspector after the command', async t => {
+  for (const [mode, applied, expectedDismissals] of [
+    ['no result with menu open', false, 0],
+    ['no result with menu closed', false, 0],
+    ['different menu ID', true, 0],
+    ['different menu data-tid', true, 0],
+    ['menu stays open after hide', true, 1],
+    ['tree result lost after hide', true, 1],
+  ]) {
+    await t.test(mode, async () => {
+      const {page, document, components, addElement, root, setRecords, menu, openMenu, runMenu} = inspectorMenuFixture();
+      let expanded = false;
+      const branch = {data:{text:'Сортировки'}, parentNode:root, isExpanded:() => expanded};
+      const field = {data:{text:'Поле', leaf:true}, parentNode:branch};
+      branch.childNodes = [field];
+      setRecords([root, branch]);
+      let foreignDismissals = 0;
+      const component = components.get(menu.id);
+      const hide = component.hide;
+      let dismissals = 0;
+      component.hide = () => {
+        dismissals++;
+        if (mode === 'menu stays open after hide') return;
+        hide();
+        if (mode === 'tree result lost after hide') {
+          expanded = false;
+          setRecords([root, branch]);
+        }
+      };
+      page.mouse = {click:async (_x, _y, options) => {
+        if (options?.button === 'right') return openMenu();
+        expanded = applied;
+        if (expanded) setRecords([root, branch, field]);
+        if (mode === 'no result with menu closed' || mode === 'different menu ID') menu.remove();
+        if (mode === 'different menu ID') addElement(document.body, 'div', {
+          tid:'mnInspector', className:'x-menu', ext:{hide:() => { foreignDismissals++; }},
+        });
+        if (mode === 'different menu data-tid') menu.setAttribute('data-tid', 'mnOther');
+      }};
+      const result = await runMenu('expand');
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+      assert.equal(dismissals, expectedDismissals);
+      assert.equal(foreignDismissals, 0);
+    });
+  }
 });
 
 test('PI-45 drags the property header boundary while keeping the tree and panel width', async () => {
