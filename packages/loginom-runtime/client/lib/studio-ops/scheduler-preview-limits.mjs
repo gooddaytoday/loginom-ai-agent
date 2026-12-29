@@ -37,7 +37,7 @@ export const schedulerPreviewLimitsOp = {
   tool: {
     name: 'dock_scheduler_preview_limits',
     description: 'Preview limits for one owned scheduler task, cancel the draft and verify restored settings. ' +
-      'Pass literal input for count previews. Only blank_timeout_refusal attempts Apply once, with an empty timeout. ' +
+      'Pass input strings for count previews. Only blank_timeout_refusal attempts Apply once, after Studio validates a cleared timeout. ' +
       'See references/studio/index-scheduler.md.',
     inputSchema: studioObjectSchema({
       ...Object.fromEntries(ids.map(id => [id, STUDIO_ID_SCHEMA])),
@@ -184,6 +184,7 @@ async function runPreview(page, task, runtime, poll, evaluate, surface, receipt,
       if (!original.stop_timeout_enabled)
         throw Error('The blank rejection probe requires an originally enabled timeout.');
       const number = await patch('empty timeout after losing focus', {step: 'timeout_number', input: ''});
+      await patch('Studio to set an invalid zero timeout and enable Apply', {step: 'blank_ready'});
       applyPending = true;
       // This call is intentionally never polled or retried.
       const applied = await read('editor:patch', {step: 'blank_apply', baseline, target});
@@ -260,31 +261,32 @@ function previewField(ui, context, execution, editor) {
     return {enabled, count, unit, count_available, unit_available};
   }
 
-  if (expected.step === 'blank_apply') {
+  if (['blank_ready', 'blank_apply', 'after_ack'].includes(expected.step)) {
     const count = field('edtStopTimeoutCount');
-    const apply = inside(modal, 'MF;ModalWindow_JobEditor;btnApply');
-    try {
-      need(task.writable && task.parameters.mode === 'blank_timeout_refusal' && state.opening === 'editor' &&
-        JSON.stringify(target.item) === JSON.stringify(expected.target) && field('chkStopTimeout')?.getValue?.() === true &&
-        available(count) && available(field('cbbStopTimeoutUnit')) &&
-        count?.inputEl?.dom?.value === '' && count.getRawValue() === '' && count.getValue() === null &&
-        count.getErrors()?.length === 0, 'The owned, enabled timeout is not verifiably empty and valid.');
-      const desired = {...expected.baseline, execution: {...expected.baseline.execution, edtStopTimeoutCount: null}};
-      editor(ui, {stage: 'check', modal, expected: desired,
-        task: {...task, parameters: {...task.parameters, command: 'edit'}}});
-      need(native(apply)?.isDisabled?.() !== true, 'Apply is disabled.');
-    } catch (error) {
-      return {refused: error.message};
+    const enabled = field('chkStopTimeout')?.getValue?.() === true;
+    const invalidZero = () => {
+      const errors = count?.getErrors?.();
+      return count?.inputEl?.dom?.value === '0' && count.getRawValue?.() === '0' &&
+        count.getValue?.() === 0 && Array.isArray(errors) && errors.length === 1 && errors[0] === task.blankMessage;
+    };
+    if (expected.step === 'after_ack') {
+      need(enabled && invalidZero(), 'The open editor did not show the invalid zero after rejection.');
+      return 0;
     }
+
+    const apply = inside(modal, 'MF;ModalWindow_JobEditor;btnApply');
+    const ready = () => available(native(apply)) && hitPoint(apply);
+    if (expected.step === 'blank_ready') return invalidZero() && ready() ? true : null;
+
+    need(task.writable && task.parameters.mode === 'blank_timeout_refusal' && state.opening === 'editor' &&
+      JSON.stringify(target.item) === JSON.stringify(expected.target) && enabled &&
+      available(count) && available(field('cbbStopTimeoutUnit')), 'The owned timeout is no longer enabled and available.');
+    const desired = {...expected.baseline, execution: {...expected.baseline.execution, edtStopTimeoutCount: 0}};
+    editor(ui, {stage: 'check', modal, expected: desired,
+      task: {...task, parameters: {...task.parameters, command: 'edit'}}});
+    need(invalidZero() && ready(), 'Studio no longer shows the invalid zero timeout with Apply enabled.');
     state.opening = 'apply';
-    apply.click();
-    return {clicked: true};
-  }
-  if (expected.step === 'after_ack') {
-    const count = field('edtStopTimeoutCount');
-    need(field('chkStopTimeout')?.getValue?.() === true &&
-      count?.getValue?.() === 0 && count.getRawValue?.() === '0', 'The open editor did not show zero after rejection.');
-    return count.getValue();
+    return apply;
   }
 
   const id = expected.step === 'timeout_number' ? 'edtStopTimeoutCount' : 'edtHistoryCount';
@@ -293,9 +295,15 @@ function previewField(ui, context, execution, editor) {
   const input = component?.inputEl?.dom;
   need(available(component) && input && element.contains(input) && hitPoint(input) && !input.readOnly,
     'The scheduler number field is unavailable.');
+  let inserted = expected.input;
+  if (task.parameters.mode === 'timeout_count' && /[,.]/.test(inserted)) {
+    const separator = component.decimalSeparator;
+    need(typeof separator === 'string' && separator.length === 1, 'The timeout decimal separator is unavailable.');
+    inserted = inserted.replace(/[,.]/, () => separator);
+  }
   input.focus();
   need(document.activeElement === input, 'The scheduler number field did not receive focus.');
-  input.value = expected.input;
+  input.value = inserted;
   input.dispatchEvent(new Event('input', {bubbles: true}));
   input.blur();
   need(document.activeElement !== input, 'The scheduler number field did not lose focus.');
@@ -304,6 +312,9 @@ function previewField(ui, context, execution, editor) {
   const errors = component.getErrors();
   need(typeof raw === 'string' && (value === null || Number.isFinite(value)) &&
     Array.isArray(errors) && errors.every(error => typeof error === 'string'), 'The number validation could not be read.');
+  if (task.parameters.mode === 'blank_timeout_refusal')
+    need(input.value === '' && raw === '' && value === null && errors.length === 0,
+      'The cleared timeout was not verifiably empty and valid.');
   return {input: expected.input, raw, value, errors, valid: errors.length === 0};
 }
 
@@ -327,7 +338,21 @@ function previewMessage(ui, context, actions) {
   return actions(ui, context);
 }
 
-const surface = `(ui,task) => (${schedulerSessionsSurface})(ui,task,null,${schedulerEditor},
-  (ui,ctx) => (${previewField})(ui,ctx,${schedulerExecution},${schedulerEditor}),
-  (ui,ctx) => (${previewMessage})(ui,ctx,${schedulerSessionActions}))`;
+function attemptBlankApply(inspect) {
+  let apply;
+  try { apply = inspect(); }
+  catch (error) { return {refused: error.message}; }
+  if (!apply) return {refused: 'Apply is blocked.'};
+  // Failures from this point leave the outcome of the single click uncertain.
+  apply.click();
+  return {clicked: true};
+}
+
+const surface = `(ui,task) => {
+  const inspect = () => (${schedulerSessionsSurface})(ui,task,null,${schedulerEditor},
+    (ui,ctx) => (${previewField})(ui,ctx,${schedulerExecution},${schedulerEditor}),
+    (ui,ctx) => (${previewMessage})(ui,ctx,${schedulerSessionActions}));
+  return task.stage === 'editor:patch' && task.expected?.step === 'blank_apply'
+    ? (${attemptBlankApply})(inspect) : inspect();
+}`;
 const browserArgs = [surface, makeStudioReceipt, readSchedulerProperties];

@@ -13,7 +13,8 @@ const editorTid = windowTid + ';JobEditor';
 const wantedMessage = 'Значение тайм-аута остановки должно быть положительным';
 
 function fixture({stopEnabled = false, teach = false, readOnly = false, dialogMessage = wantedMessage,
-  cancelChangesHistory = false, mutateSaveOnInput = false} = {}) {
+  cancelChangesHistory = false, mutateSaveOnInput = false, autoZero = true, enableApply = true,
+  fieldError = wantedMessage} = {}) {
   const fx = createStudioFixture({packagePath: '/analyst/example.lgp', readOnly});
   const {document, addElement, components, makeStore, card} = fx;
   const panel = addElement(document.body, 'div', {tid: panelTid, ext: {$className: 'bg.app.scheduler.view.SchedulerForm'}});
@@ -23,6 +24,11 @@ function fixture({stopEnabled = false, teach = false, readOnly = false, dialogMe
   const entered = [];
   let selection = [];
   let position = 0;
+  let advanceStudio;
+  fx.page.waitForTimeout = async ms => {
+    if (advanceStudio) advanceStudio();
+    else await new Promise(resolve => setTimeout(resolve, ms));
+  };
   function element(parent, tag, props) {
     const el = addElement(parent, tag, props);
     const i = position++ % 60;
@@ -57,14 +63,28 @@ function fixture({stopEnabled = false, teach = false, readOnly = false, dialogMe
       chkSavePackage: true, chkStopTimeout: stopEnabled, edtStopTimeoutCount: stopEnabled ? 5 : 1,
       cbbStopTimeoutUnit: stopEnabled ? 3 : 4,
       cbxDeactivateUpstreamOnCompletion: 0};
+    let applyReady = false;
+    let blankError;
     function numberField(id, minimum) {
       const field = element(editor, 'input', {tid: editorTid + ';' + id, ext: {}});
       field.value = String(values[id]);
       field.focus = () => { document.activeElement = field; };
       field.blur = () => {
-        if (field.value.includes(',')) field.value = String(Math.round(Number(field.value.replace(',', '.'))));
+        if (id === 'edtStopTimeoutCount' && /[,.]/.test(field.value))
+          field.value = String(Math.round(Number.parseFloat(field.value)));
         values[id] = field.value === '' ? null : Number(field.value);
         document.activeElement = null;
+        if (id === 'edtStopTimeoutCount' && field.value === '' && autoZero) {
+          advanceStudio = () => {
+            field.value = '0';
+            values[id] = 0;
+            blankError = fieldError;
+            advanceStudio = () => {
+              applyReady = enableApply;
+              advanceStudio = undefined;
+            };
+          };
+        }
       };
       field.dispatchEvent = event => {
         assert.equal(event.type, 'input');
@@ -73,9 +93,11 @@ function fixture({stopEnabled = false, teach = false, readOnly = false, dialogMe
         if (mutateSaveOnInput) values.chkSavePackage = false;
       };
       Object.assign(components.get(field.id), {inputEl: {dom: field}, getRawValue: () => field.value,
+        ...(id === 'edtStopTimeoutCount' ? {decimalSeparator: '.', allowDecimals: false, decimalPrecision: 2} : {}),
         getValue: () => values[id], isDisabled: () => minimum === 1 && !values.chkStopTimeout,
         getErrors: () => field.value === '' ? minimum === 0 ? ['Обязательное поле'] : [] :
-          values[id] < minimum || values[id] > 2147483647 ? ['За пределами диапазона'] : []});
+          id === 'edtStopTimeoutCount' && blankError ? [blankError] :
+            values[id] < minimum || values[id] > 2147483647 ? ['За пределами диапазона'] : []});
     }
     values.edtHistoryCount = cancelChangesHistory && counts.cancel ? 999 : 1000;
     for (const id of Object.keys(values)) {
@@ -108,23 +130,27 @@ function fixture({stopEnabled = false, teach = false, readOnly = false, dialogMe
     for (const id of ['grdStartAfterJobs', 'grdVariables'])
       element(editor, 'div', {tid: editorTid + ';' + id, ext: {getStore: () => makeStore([])}});
 
-    button(modal, windowTid + ';btnApply', () => {
+    const apply = button(modal, windowTid + ';btnApply', () => {
       counts.apply++;
+      assert.equal(applyReady, true);
       assert.equal(values.chkStopTimeout, true);
-      assert.equal(values.edtStopTimeoutCount, null);
-      const box = element(document.body, 'div', {tid: 'msgbox-1', className: 'x-window x-message-box',
+      assert.equal(values.edtStopTimeoutCount, 0);
+      if (!dialogMessage) return;
+      const box = element(document.body, 'div', {tid: 'msgbox-12', className: 'x-window x-message-box',
         ext: {xtype: 'messagebox'}});
-      element(box, 'div', {tid: 'msgbox-1;p.h;p.t', text: 'Loginom 7.4.2'});
-      element(box, 'div', {tid: 'msgbox-1;cnt;cnt;MessagesView', text: dialogMessage});
-      button(box, 'msgbox-1;tlb;ok', () => {
+      element(box, 'div', {tid: 'msgbox-12;p.h;p.t', text: 'Loginom 7.4.2'});
+      element(box, 'div', {tid: 'msgbox-12;cnt;cnt;MessagesView', text: dialogMessage});
+      button(box, 'msgbox-12;tlb;ok', () => {
         acknowledgements.push(dialogMessage);
-        const [field] = fx.document.querySelectorAll(`[data-tid="${editorTid};edtStopTimeoutCount"]`);
-        field.value = '0';
-        values.edtStopTimeoutCount = 0;
         box.remove();
       }, 'OK');
     });
-    button(modal, windowTid + ';btnCancel', () => { counts.cancel++; modal.remove(); });
+    components.get(apply.id).isDisabled = () => !applyReady;
+    button(modal, windowTid + ';btnCancel', () => {
+      counts.cancel++;
+      advanceStudio = undefined;
+      modal.remove();
+    });
   });
 
   fx.globals.Event = Event;
@@ -185,18 +211,19 @@ test('SCHED-165 returns Studio rounding and errors with picker values selected b
   const f = fixture();
   for (const [input, unit, value, valid] of [
     ['1', 2, 1, true], ['2147483647', 5, 2147483647, true], ['1,5', 3, 2, true],
-    ['0', 4, 0, false], ['-1', undefined, -1, false], ['2147483648', undefined, 2147483648, false],
+    ['1.5', undefined, 2, true], ['0', 4, 0, false], ['-1', undefined, -1, false],
+    ['2147483648', undefined, 2147483648, false],
   ]) {
     const output = success(await f.run({mode: 'timeout_count', input, ...(unit ? {unit} : {})}));
     assert.equal(output.timeout.draft.unit, unit ?? 4);
     assert.deepEqual(output.number, {input, raw: String(value), value, valid,
       errors: valid ? [] : ['За пределами диапазона']});
   }
-  assert.deepEqual(f.entered, ['1', '2147483647', '1,5', '0', '-1', '2147483648']);
-  assert.deepEqual(f.counts, {open: 12, cancel: 12, apply: 0, run: 0});
+  assert.deepEqual(f.entered, ['1', '2147483647', '1.5', '1.5', '0', '-1', '2147483648']);
+  assert.deepEqual(f.counts, {open: 14, cancel: 14, apply: 0, run: 0});
 });
 
-test('SCHED-166 explicitly probes the empty timeout rejection once and proves restoration', async () => {
+test('SCHED-166 waits for Studio to set zero and enable Apply before probing rejection once', async () => {
   const f = fixture({stopEnabled: true});
   const output = success(await f.run({mode: 'blank_timeout_refusal'}));
   assert.deepEqual(output.number, {input: '', raw: '', value: null, valid: true, errors: []});
@@ -214,6 +241,20 @@ test('SCHED-166 refuses Apply when an original neighboring execution setting is 
   assert.match(result.error.message, /original scheduler settings/i);
   assert.equal(f.counts.apply, 0);
   assert.equal(f.counts.cancel, 2);
+});
+
+test('SCHED-166 cancels without Apply if Studio never reaches the exact ready state', async () => {
+  await Promise.all([{autoZero: false}, {enableApply: false}, {fieldError: wantedMessage + '.'}]
+    .map(async setup => {
+      const f = fixture({stopEnabled: true, ...setup});
+      const result = await f.run({mode: 'blank_timeout_refusal'});
+      assert.equal(result.status, 'NOT_APPLIED', result.error?.message);
+      assert.equal(result.effect_possible, false);
+      assert.equal(result.cleanup_complete, true);
+      assert.match(result.error?.message, /timed out waiting for Studio to set an invalid zero timeout and enable Apply/i);
+      assert.deepEqual(f.entered, ['']);
+      assert.deepEqual(f.counts, {open: 2, cancel: 2, apply: 0, run: 0});
+    }));
 });
 
 test('SCHED-166 refuses read-only, foreign and disabled tasks or an adjacent setting changed during input', async () => {
@@ -245,6 +286,16 @@ test('ordinary empty timeout preview stays draft-only and a different Apply mess
   assert.match(unexpected.error.message, /another Studio message/i);
   assert.deepEqual(f.acknowledgements, []);
   assert.deepEqual(f.counts, {open: 3, cancel: 2, apply: 1, run: 0});
+});
+
+test('SCHED-166 reports uncertainty when Apply leaves only the inline error', async () => {
+  const f = fixture({stopEnabled: true, dialogMessage: ''});
+  const result = await f.run({mode: 'blank_timeout_refusal'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.equal(result.cleanup_complete, false);
+  assert.deepEqual(f.acknowledgements, []);
+  assert.deepEqual(f.counts, {open: 1, cancel: 0, apply: 1, run: 0});
 });
 
 test('the preview refuses success when reopened adjacent settings differ after Cancel', async () => {
