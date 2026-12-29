@@ -500,20 +500,32 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     function add(input: ServerConnection.Http) {
       const url_ = normalizeServerUrl(input.http.url)
       if (!url_) return
-      const liveConn: ServerConnection.Http = { ...input, authToken: undefined, http: { ...input.http, url: url_ } }
-      const persistedConn = stripServerPassword(liveConn)
-      const key = ServerConnection.key(persistedConn)
+      const normalizedKey = ServerConnection.Key.make(url_)
       const override: SessionCredentials = {}
       if (input.http.username) override.username = input.http.username
       if (input.http.password) override.password = input.http.password
       return batch(() => {
-        const existing = store.list.findIndex((x) => normalizedServerKey(url(x)) === key)
+        const existing = store.list.findIndex((x) => normalizedServerKey(url(x)) === normalizedKey)
+        const existingUrl = existing === -1 ? undefined : url(store.list[existing])
+        // The stored URL is the exact key for workspace caches and tabs.
+        const storedUrl = existingUrl && normalizeServerUrl(existingUrl) === url_ ? existingUrl : url_
+        const liveConn: ServerConnection.Http = {
+          ...input,
+          authToken: undefined,
+          http: { ...input.http, url: storedUrl },
+        }
+        const persistedConn = stripServerPassword(liveConn)
+        const key = ServerConnection.key(persistedConn)
         // A newly registered URL may have legacy caches from a connection deleted before migration.
-        if (existing === -1 || (serverRequiresAuth(liveConn) && !legacyOpenKeys.has(key))) isolateServerCaches(key)
+        if (existing === -1 || (serverRequiresAuth(liveConn) && !legacyOpenKeys.has(normalizedKey))) {
+          isolateServerCaches(normalizedKey, key)
+        }
         const list = existing === -1 ? [...store.list, persistedConn] : store.list.with(existing, persistedConn)
         setStore({ list, cacheScopesV2: [...cacheScopesV2], legacyOpenKeys: [...legacyOpenKeys] })
         setSessionCredentials(key, reconcile(override))
+        if (key !== normalizedKey) setSessionCredentials(normalizedKey, undefined)
         invalidateServerHealthCache(url_)
+        if (storedUrl !== url_) invalidateServerHealthCache(storedUrl)
         setState("active", key)
         return liveConn
       })

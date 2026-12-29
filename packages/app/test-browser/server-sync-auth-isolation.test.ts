@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import type { SyncStorage } from "@solid-primitives/storage"
+import { MemoryRouter, Route } from "@solidjs/router"
 import { CancelledError, QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { Session, SessionV2Info } from "@opencode-ai/sdk/v2/client"
 import { createComponent, createRoot, createSignal, getOwner, onCleanup } from "solid-js"
@@ -17,7 +18,7 @@ import { createServerSyncContext } from "@/context/server-sync"
 import { createHomeSessionQueries } from "@/pages/home/home-session-queries"
 import { getLegacyTerminalStorageKeys } from "@/context/terminal"
 import { createTabInfoStore } from "@/context/tab-info"
-import { tabKey, type SessionTab, type TabInfo } from "@/context/tabs"
+import { tabKey, TabsProvider, useTabs, type SessionTab, type TabInfo } from "@/context/tabs"
 import {
   createSessionTabLoader,
   createSessionTabRename,
@@ -1387,10 +1388,11 @@ describe("server sync auth isolation", () => {
   })
 
   describe("trailing-slash server caches", () => {
-    const url = ServerConnection.Key.make("https://migrated-slash.example.test")
+    const url = ServerConnection.Key.make("https://legacy-open.example.test")
     const raw = ServerConnection.Key.make(`${url}/`)
+    const tab: SessionTab = { type: "session", server: raw, sessionId: "ses_legacy" }
 
-    function profile(list: { url: string; password?: string }[]) {
+    function profile(list: unknown[]) {
       const stores = new Map<string, SyncStorage>()
       const storage = (name = "default.dat") => {
         const existing = stores.get(name)
@@ -1401,6 +1403,8 @@ describe("server sync auth isolation", () => {
       }
       const server = Persist.global("server")
       storage(server.storage).setItem(server.key, JSON.stringify({ list }))
+      const state = () => JSON.parse(storage(server.storage).getItem(server.key) ?? "{}")
+      storage(server.storage).setItem(Persist.window("tabs").key, JSON.stringify([tab]))
       const platform: Platform = {
         platform: "desktop",
         openDirectoryPickerDialog: async () => null,
@@ -1410,77 +1414,159 @@ describe("server sync auth isolation", () => {
         storage,
       }
 
-      const launch = async (run: (app: ReturnType<typeof useServer>) => Promise<void>) => {
+      const launch = async (
+        run: (app: ReturnType<typeof useServer>, tabs: ReturnType<typeof useTabs>) => Promise<void> | void,
+      ) => {
         using platformSpy = spyOn(await import("@/context/platform"), "usePlatform").mockReturnValue(platform)
-        const started = Promise.withResolvers<ReturnType<typeof useServer>>()
+        const started = Promise.withResolvers<[ReturnType<typeof useServer>, ReturnType<typeof useTabs>]>()
         const dispose = render(
           () =>
             createComponent(ServerProvider, {
               defaultServer: raw,
+              canonicalLocalServer: ServerConnection.Key.make("http://127.0.0.1:4096"),
               get children() {
-                started.resolve(useServer())
-                return null
+                return createComponent(MemoryRouter, {
+                  get children() {
+                    return createComponent(Route, {
+                      path: "/",
+                      component: () =>
+                        createComponent(TabsProvider, {
+                          get children() {
+                            started.resolve([useServer(), useTabs()])
+                            return null
+                          },
+                        }),
+                    })
+                  },
+                })
               },
             }),
           document.createElement("div"),
         )
         try {
-          await run(await started.promise)
+          const [app, tabs] = await started.promise
+          await Promise.all([tabs.ready.promise, tabs.recentReady.promise])
+          await run(app, tabs)
         } finally {
           dispose()
         }
       }
 
-      const seedCaches = (keys: ServerConnection.Key[]) =>
-        keys.flatMap((key) => {
-          const scope = ServerScope.fromServerKey(key)
-          return [
-            Persist.serverWorkspace(scope, "/repo", "vcs"),
-            Persist.serverWorkspace(scope, base64Encode("/repo"), "terminal"),
-          ].map((target) => {
-            storage(target.storage).setItem(target.key, '{"value":"legacy cache"}')
-            return target
-          })
-        })
+      const caches = (scope: ServerScope) => [
+        {
+          target: Persist.serverWorkspace(scope, "/repo", "vcs"),
+          initial: {},
+          legacy: { value: { branch: "legacy branch" } },
+        },
+        {
+          target: Persist.serverWorkspace(scope, base64Encode("/repo"), "terminal"),
+          initial: { all: [] },
+          legacy: { active: "pty_legacy", all: [{ id: "pty_legacy", title: "legacy terminal", titleNumber: 1 }] },
+        },
+      ]
 
-      const expectIsolated = async (targets: ReturnType<typeof seedCaches>) => {
-        for (const target of targets) {
+      const seedCaches = (keys: ServerConnection.Key[]) => {
+        for (const key of keys) {
+          for (const { target, legacy } of caches(ServerScope.fromServerKey(key))) {
+            storage(target.storage).setItem(target.key, JSON.stringify(legacy))
+          }
+        }
+      }
+
+      const expectCaches = async (scope: ServerScope, isolated: boolean) => {
+        for (const { target, initial, legacy } of caches(scope)) {
           using reads = spyOn(storage(target.storage), "getItem")
           await createRoot(async (dispose) => {
             try {
-              const [cache, , ready] = persisted(target, createStore({ value: "" }), platform)
+              const [cache, , ready] = persisted(target, createStore(structuredClone(initial)), platform)
               await ready
-              expect(cache.value).toBe("")
-              expect(reads).toHaveBeenCalledWith(`${target.key}:v2`)
-              expect(reads).not.toHaveBeenCalledWith(target.key)
+              expect(cache).toEqual(isolated ? initial : legacy)
+              expect(reads).toHaveBeenCalledWith(isolated ? `${target.key}:v2` : target.key)
+              if (isolated) expect(reads).not.toHaveBeenCalledWith(target.key)
             } finally {
               dispose()
             }
           })
         }
       }
-      return { launch, seedCaches, expectIsolated }
+      const expectIsolated = async (keys: ServerConnection.Key[]) => {
+        for (const key of keys) await expectCaches(ServerScope.fromServerKey(key), true)
+      }
+      return { launch, seedCaches, expectCaches, expectIsolated, state }
     }
 
-    test("isolates raw and normalized migrated scopes on boot and restart", async () => {
-      const { launch, seedCaches, expectIsolated } = profile([{ url: raw, password: "synthetic-only" }])
-      const targets = seedCaches([raw, url])
-      const check = (app: ReturnType<typeof useServer>) => {
+    test.each([url, raw])(
+      "keeps the existing remote key, tab and caches when adding a password via %s",
+      async (input) => {
+        const { launch, seedCaches, expectCaches, state } = profile([raw])
+        seedCaches([raw])
+        const http = { url: raw, username: "test-user", password: "synthetic-only" }
+        await launch((app, tabs) => {
+          expect(tabs.store).toEqual([tab])
+          const connection = app.add({ type: "http", http: { ...http, url: input } })
+          expect(tabs.store).toEqual([tab])
+          expect(app.key).toBe(raw)
+          expect(app.list).toEqual([{ type: "http", http, requiresAuth: true }])
+          expect(connection?.http).toEqual(http)
+          expect(state().list).toEqual([
+            { type: "http", http: { url: raw, username: http.username }, requiresAuth: true },
+          ])
+        })
+        await launch(async (app, tabs) => {
+          expect(app.current?.http.password).toBeUndefined()
+          app.add({ type: "http", http: { url: input } })
+          expect(app.current).toEqual({ type: "http", http: { url: raw } })
+          expect(tabs.store).toEqual([tab])
+          await expectCaches(app.scope(), false)
+        })
+      },
+    )
+
+    test.each([url, raw])("isolates both remote cache scopes on removal and re-add via %s", async (input) => {
+      const { launch, seedCaches, expectCaches, expectIsolated, state } = profile([{ url: raw }])
+      seedCaches([raw, url])
+      await launch(async (app) => {
+        app.add({ type: "http", http: { url: input, password: "synthetic-only" } })
+        app.remove(url)
+        expect(app.list).toEqual([])
+        expect(state().cacheScopesV2).toEqual(expect.arrayContaining([url, raw]))
+        await expectIsolated([raw, url])
+      })
+      await launch(async (app) => {
+        app.add({ type: "http", http: { url: input } })
+        expect(app.key).toBe(url)
+        await expectCaches(app.scope(), true)
+        await expectIsolated([raw])
+      })
+    })
+
+    test.each([
+      { url: raw, password: "synthetic-only" },
+      { type: "http", http: { url: raw }, requiresAuth: true, sessionAuthOnly: true },
+    ])("keeps authenticated trailing-slash remote caches isolated after updating credentials (%#)", async (stored) => {
+      const { launch, seedCaches, expectIsolated, state } = profile([stored])
+      seedCaches([raw, url])
+      await launch(async (app) => {
         expect(app.current).toEqual({ type: "http", http: { url: raw }, requiresAuth: true })
-        return expectIsolated(targets)
-      }
-      await launch(check)
-      await launch(check)
+        await expectIsolated([raw, url])
+        app.add({ type: "http", http: { url, password: "synthetic-only" } })
+        await expectIsolated([raw, url])
+      })
+      await launch(async (app) => {
+        expect(app.current).toEqual({ type: "http", http: { url: raw }, requiresAuth: true })
+        expect(state().cacheScopesV2).toEqual(expect.arrayContaining([url, raw]))
+        await expectIsolated([raw, url])
+      })
     })
 
     test("clears raw and normalized session credentials and isolates removed scopes", async () => {
       const storedRaw = ServerConnection.Key.make(`${raw}/`)
       const { launch, seedCaches, expectIsolated } = profile([{ url }, { url: storedRaw }])
-      const targets = seedCaches([raw, storedRaw, url])
+      seedCaches([raw, storedRaw, url])
       using stores = spyOn(await import("solid-js/store"), "createStore")
       await launch(async (app) => {
         app.add({ type: "http", http: { url, password: "synthetic-only" } })
-        // add() normalizes the URL. Seed raw credentials in the real session store.
+        // The first stored match uses the normalized URL. Seed the other variants in the session store.
         const credentials = stores.mock.results
           .filter((result) => result.type === "return")
           .map(
@@ -1494,9 +1580,9 @@ describe("server sync auth isolation", () => {
         app.remove(raw)
         expect(app.list).toEqual([])
         expect([session[url], session[raw], session[storedRaw]]).toEqual([undefined, undefined, undefined])
-        await expectIsolated(targets)
+        await expectIsolated([raw, storedRaw, url])
       })
-      await launch(() => expectIsolated(targets))
+      await launch(() => expectIsolated([raw, storedRaw, url]))
     })
   })
 
@@ -1511,6 +1597,7 @@ describe("server sync auth isolation", () => {
     "reopens a pre-upgrade open server after temporary auth ($scenario)",
     async ({ asString, username, typed, removed, isolated, startupAuth }) => {
       const url = ServerConnection.Key.make("https://legacy-open.example.test")
+      const storedKey = asString ? ServerConnection.Key.make(`${url}/`) : url
       const directory = "/repo"
       const terminalDir = base64Encode(directory)
       const vcs = Persist.serverWorkspace(ServerScope.local, directory, "vcs", ["vcs.v1"])
@@ -1529,7 +1616,7 @@ describe("server sync auth isolation", () => {
         return next
       }
       const server = Persist.global("server")
-      const stored = asString ? `${url}/` : typed ? { type: "http", http: { url } } : { url }
+      const stored = asString ? storedKey : typed ? { type: "http", http: { url } } : { url }
       storage(server.storage).setItem(
         server.key,
         JSON.stringify({
@@ -1562,8 +1649,8 @@ describe("server sync auth isolation", () => {
         const dispose = render(
           () =>
             createComponent(ServerProvider, {
-              defaultServer: url,
-              canonicalLocalServer: url,
+              defaultServer: storedKey,
+              canonicalLocalServer: storedKey,
               servers,
               get children() {
                 started.resolve(useServer())
@@ -1597,7 +1684,7 @@ describe("server sync auth isolation", () => {
         expect(state.legacyOpenKeys).toEqual(shouldIsolate ? [] : [url])
         expect(app.current?.http.password).toBeUndefined()
         app.add({ type: "http", http: { url } })
-        expect(app.current).toEqual({ type: "http", http: { url } })
+        expect(app.current).toEqual({ type: "http", http: { url: storedKey } })
         using vcsReads = spyOn(storage(vcs.storage), "getItem")
         using terminalReads = spyOn(storage(terminal.storage), "getItem")
         await createRoot(async (dispose) => {
