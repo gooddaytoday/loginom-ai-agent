@@ -219,6 +219,12 @@ for (const [name, input, expected, connectionExpected = expected] of diagnosticT
   });
 }
 
+test('structured diagnostics redact an API key after a pipe-separated quoted URL', () => {
+  const diagnostic = "'https://example.invalid/view?page=1'|api_key=FIXTUREVALUE";
+  assert.equal(createRedactor().redact({diagnostic}).diagnostic,
+    "'https://example.invalid/view?page=1'|api_key= [redacted]");
+});
+
 test('compact URL lists with trailing credential fields scale linearly', t => {
   const {text} = createTextRedactor();
   const url = "'https://example.invalid/activate?user_code=FIXTURE1&page=1'";

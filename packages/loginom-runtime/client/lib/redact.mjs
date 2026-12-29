@@ -23,8 +23,8 @@ export function createTextRedactor(known = new Set()) {
   const urlPrefix = /https?:\/\//i;
   const urlBoundary = /[\s<>"`]/;
   const atUrlTokenEnd = (value, pos) => pos === value.length || urlBoundary.test(value[pos]);
-  const urlPunctuation = /^[;,.)\]}]+$/;
-  const urlListSeparator = /[;,.)\]}([{]/;
+  const urlPunctuation = /^[;,.)\]}|]+$/;
+  const urlListSeparator = /[;,.)\]}([{|]/;
   const urlListField = /^[\w.-]+[ \t]*[:=][ \t]*$/;
   const stickyUrlPrefix = new RegExp(urlPrefix.source, 'iy');
   const odataParen = /\((?:[^()'/?#\s<>"`]|'[^()'/?#\s<>"`]*')*\)/y;
