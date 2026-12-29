@@ -1,0 +1,19 @@
+{
+  "required_type_fragments": [
+    "TBGImportTextFile",
+    "DataToTree",
+    "TreeToJSON",
+    "TBGExportTextFile"
+  ],
+  "linked_nodes": true,
+  "path": {
+    "to": "TBGExportTextFile",
+    "from": "TBGImportTextFile"
+  },
+  "inputs": {
+    "type_fragment": "TBGImportTextFile",
+    "suffixes": [
+      "orders.csv"
+    ]
+  }
+}
