@@ -25,11 +25,10 @@ Use Loginom tools to wait. See [action boundaries](references/workflow.md#гра
 
 If the user explicitly asks to upload the complete attachment first, deliver it before sampling. Reuse its receipt.
 
-If an operation is pending, follow recovery first. If unprepared, wait for `loginom_dock_prepare` (`prepared:true`). Use its context.
+Recover pending operations first. If unprepared, wait for `loginom_dock_prepare` (`prepared:true`) and use its context.
 On `LOGINOM_CONFIG_REQUIRED`/`state=unconfigured`, ask the user to open «Loginom» settings, enter the address, username, and password, and retry. Do not search for configuration or keys. See [setup](references/browser.md#подключение-не-настроено).
 
-To continue a saved package without successful preparation in the current runtime, start
-with `open_package` and the exact path from the request or the confirmed Save.
+Without successful preparation in this runtime, continue a saved package via `open_package` with the exact path from the request or confirmed Save.
 For local/attached `.lgp`, `open_package` with `local_package_path` opens a copy. Use confirmed `workspace.package_ref.path`. If opening fails after upload, use `next_step` with server path and original `operation_id`.
 Use `existing_workflow` only with a reference issued by this runtime. Do not reuse one from chat history.
 
@@ -39,10 +38,10 @@ Follow [file delivery](references/studio/index-storage.md#file-delivery). Report
 
 ## Studio Operations
 
-Copy paths literally. Resolve paths in `SKILL.md` and the resource list relative to the `Base directory for this skill`. Resolve links in a reference relative to that file's directory.
+Copy paths literally. Resolve paths in `SKILL.md` and the resource list from the `Base directory for this skill`. Resolve reference links from their file's directory.
 The resource list samples at most 10 files. Follow table paths even if unlisted.
 
-Read the matching domain index before calling Studio `dock_*` operations.
+Read the matching domain index before Studio `dock_*` calls.
 Always use dock_connection_sqlite_manage(list_cards) for SQLite-only inventory, including unfiltered lists. Inspect, link, replace or delete via the [database connections index](references/studio/index-connections-db.md).
 Use `UTF8` or `WIN1251` for Cyrillic Deductor Warehouse [Firebird] data.
 
@@ -143,6 +142,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Field settings| [`transform.reform_columns`](references/nodes/transform.reform_columns.md) / scalar|
 |Row filter and variables| [`transform.filter_data`](references/nodes/transform.filter_data.md) / conditions, row_number|
 |Branch and Else («Иначе»)| [`control.condition`](references/nodes/control.condition.md) / ports, variable_branch|
+|Execute Node| [`control.exec_node`](references/nodes/control.exec_node.md) / tabular|
 |Loop («Цикл»)| [`control.loop`](references/nodes/control.loop.md) / group_rows, for|
 |Supernode («Подмодель»)| [`control.supernode`](references/nodes/control.supernode.md) / tabular_boundary, variable_boundary|
 |Supernode output («Выход Подмодели»)| [`control.supernode_output`](references/nodes/control.supernode_output.md)|

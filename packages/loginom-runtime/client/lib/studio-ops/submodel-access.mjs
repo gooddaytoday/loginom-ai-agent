@@ -107,6 +107,29 @@ export const submodelAccessOp = {
   inspectInstruction:'Inspect the operation, observe the original scenario tab and use accept_observed_state to verify the result.',
 };
 
+// Internal entry for node.apply. Bind its scoped request to the same verified
+// preparation and the same Studio session used by the existing wizard.
+export function makeScopedExecNodeSetupCode(binding,{base_ref,origin,build,operation_id,deadline}) {
+  const request={binding,base_ref,origin,build,operation_id,deadline,actionKey,modifiers,wizards};
+  return `async page=>{
+    const task=await page.evaluate(${scopedExecNodeTask.toString()},${JSON.stringify(request)});
+    return (${runSubmodelAccess.toString()})(page,task,${accessStep.toString()},${studioBrowserRuntime.toString()});
+  }`;
+}
+
+function scopedExecNodeTask(task) {
+  const {binding,base_ref,operation_id}=task, prep=globalThis.__loginomDockPreparationV1;
+  const records=[...(prep?.receipts??[])].filter(([,r])=>r.phase==='verified'&&r.workflowId===binding.workflow_ref.workflow_id);
+  const [sourceOperation,source]=records.find(([,r])=>r.nodeTargetWorkflowNode)??[];
+  if(location.origin!==task.origin||prep?.document!==document||prep.id!==binding.document_id||!source?.stepSession
+    ||records.some(([,r])=>r.tab!==source.tab||r.packageNode!==source.packageNode)
+    ||base_ref.document_id!==binding.document_id||base_ref.workflow_id!==binding.workflow_ref.workflow_id)
+    throw Error('ExecNode: prepared local workflow required');
+  return {...task,sourceOperation,operationId:operation_id,sessionId:JSON.parse(source.request).session,
+    account:source.stepSession.account,pathname:location.pathname,workflowRef:binding.workflow_ref,
+    parameters:{...binding.node,kind:'execute',base_ref}};
+}
+
 async function runSubmodelAccess(page,task,accessStep,studioBrowserRuntime) {
   const {kind,text_filter,description_filter,...parameters}=task.parameters;
   let opened=kind!=='read' && task.verifyOnly, changed=false, ports, stage, pickReason, refusal, observed;
@@ -223,7 +246,7 @@ async function runSubmodelAccess(page,task,accessStep,studioBrowserRuntime) {
 
 async function accessStep({task,step,deadline},studioBrowserRuntime) {
   const b=globalThis.bg, app=b?.app, prep=globalThis.__loginomDockPreparationV1, ref=task.workflowRef;
-  const {kind,modifier,target_path}=task.parameters;
+  const {kind,modifier,target_path,base_ref}=task.parameters;
   const listing=kind==='list_targets';
   const wizardKind=listing?task.parameters.wizard:kind;
   const source=prep?.receipts?.get(task.sourceOperation), owner=source?.stepSession;
@@ -302,6 +325,7 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
   const checkingExecuteRefusal=ownedWizard && kind==='execute' && record.nextAt && !record.advanced;
   const errorBox=checkingExecuteRefusal && b.ext?.errormessage?.ErrorMsg?.FInstance?.FMessageBox;
   const errorRoot=errorBox?.el?.dom;
+  const wizardError=checkingExecuteRefusal&&one(byTid(wizardTid+';btnError').filter(e=>wizardRoot.contains(e)))?.getAttribute('data-qtip')?.trim();
   const rejection=(popup && record.modified || checkingExecuteRefusal) && one(dialogs.flatMap(dialog=>{
     const button=buttonIn(dialog,'msgbox;tlb;ok');
     const message=['msgbox;cnt;cnt;cmp','msgbox;cnt;cnt;txt','msgbox;cnt;cnt;MessagesView','msgbox;cnt;cnt']
@@ -314,8 +338,9 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
       const forbiddenTitle=/Переход запрещ[её]н/i;
       if (forbiddenTitle.test(title??'') || native && forbiddenTitle.test(rawText)) {
         const forbiddenMessage=/Выполнение компонента .+ не разрешено[.!]?/;
-        const match=message?.replace(/\s+/g,' ').match(forbiddenMessage) ?? rawText.match(forbiddenMessage);
-        if (match) {
+        const match=(wizardError||message)?.replace(/\s+/g,' ').match(forbiddenMessage) ?? rawText.match(forbiddenMessage);
+        const detail=base_ref?(wizardError||message||rawText):match?.[0];
+        if (detail) {
           let ok=button;
           if (!ok && native) {
             const nativeOk=(errorBox.getButton?.('ok')??errorBox.msgButtons?.ok)?.el?.dom;
@@ -324,7 +349,7 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
                 visible(e) && /^(?:OK|ОК)$/i.test((e.innerText??e.textContent??'').trim())))
                 ?? dialog.querySelector?.('.x-tool-close');
           }
-          return ok?[{dialog,button:ok,error:{code:'SUBMODEL_EXEC_FORBIDDEN',message:match[0]}}]:[];
+          return ok?[{dialog,button:ok,error:{code:'SUBMODEL_EXEC_FORBIDDEN',message:detail.slice(0,240)}}]:[];
         }
       }
     }
@@ -426,6 +451,10 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
         const done=button('btnDone');
         if (enabled(done)) return click(done);
       }
+      if (base_ref && pane && wizardError && !record.advanced) {
+        record.modified=false;
+        return {error:{code:'SUBMODEL_EXEC_FORBIDDEN',message:wizardError.slice(0,240)}};
+      }
       if (pane && !record.advanced && Date.now()-record.nextAt>=2500) {
         record.modified=false;
         return {error:{code:'SUBMODEL_TARGET_UNAVAILABLE',message:'The wizard stayed on target selection after Next.'}};
@@ -512,7 +541,31 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     const searchEntered=[...wizardRoot.querySelectorAll('input')].some(input=>
       (input.type==='text' || input.type==='search') && visible(input) && input.value.trim().length>0);
     require(!filtered && !searchEntered, 'Clear the wizard tree filter before configuring the node.','pick_tree_filtered');
-    for (const label of target_path) {
+    if (base_ref) {
+      if (!record.base) return {error:{code:'SUBMODEL_BASE_UNVERIFIED',message:'The scoped local Calculator was not bound.'}};
+      if (step==='apply') {
+        row=record.baseRow;
+        require(row&&await b.ObjectEquals(targetFor(row),record.base)===true,'The selected native Calculator changed.','pick_target_changed');
+      } else {
+        if (!branchReady(row)) return pickPending('pick_tree_loading');
+        const local=one(children(row).filter(r=>r.data?.text==='Узлы в текущем модуле'
+          ||r.data?.DisplayName==='Узлы в текущем модуле'));
+        if(!local||!branchReady(local))return pickPending('pick_tree_loading');
+        const candidates=children(local).filter(r=>!r.data?.vendor&&r.data?.disabled!==true
+          &&typeof r.data?.checked==='boolean'&&targetFor(r));
+        require(candidates.length<=200,'The local Calculator inventory exceeds its bound.');
+        const matches=[];
+        for(const candidate of candidates)
+          if(await b.ObjectEquals(targetFor(candidate),record.base)===true)matches.push(candidate);
+        row=one(matches);
+        if(!row)return {error:{code:'SUBMODEL_TARGET_NOT_VISIBLE',message:'The scoped Calculator is absent or ambiguous in the local wizard branch.'}};
+        record.baseRow=row;
+      }
+      const own=wizard.Items?.chkSaveOwnConfguration;
+      if(own?.getValue?.()!==false)return {error:{code:'SUBMODEL_UNSUPPORTED_CONFIGURATION',
+        message:'Save own configuration must be disabled.'}};
+    }
+    for (const label of target_path??[]) {
       if (!branchReady(row)) return pickPending('pick_tree_loading');
       const matches=children(row).filter(child=>[child?.data?.text,child?.data?.DisplayName]
         .some(value=>typeof value==='string' && value.trim()===label));
@@ -640,13 +693,17 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
     require(!record && !dialogs.length && !menus.length
       && !find('.bg-mask-message,.x-mask-msg,[data-tid$=";WizrdMCF"]').length, 'The graph is blocked.');
     const previous=mod?await snapshot(node):null;
+    const base=base_ref&&one(nodes.filter(n=>n.FGuid===base_ref.node_id));
+    if(base_ref&&(!isNodeType(node,'ExecuteNode')||!base||base.FIconCls!=='bg-vendor-icon-calcdata'||base.FLocked||base.FRunning||!dataFor(base)
+      ||base_ref.document_id!==task.parameters.document_id||base_ref.workflow_id!==task.parameters.workflow_id))
+      return {error:{code:'SUBMODEL_BASE_UNSUPPORTED',message:'Choose an available Calculator from the current workflow.'}};
     if (mod) require(previous.modifier && previous.guid, 'The native access modifier or GUID could not be read.');
     if (modifier==='published' && task.parameters.name==='')
       return {error:{code:'ACCESS_PUBLISHED_NAME_REQUIRED',message:'Не задано имя опубликованного узла'}};
     const keepsName=modifier==='published' || modifier==='public' && previous.name_editable;
     const wantedName=task.parameters.name??(keepsName?previous.name:'');
     const autoName=modifier==='published' && !wantedName;
-    record={source,nodeData:data,viewport:view(),modified:false,previous,wantedName,autoName};
+    record={source,nodeData:data,...(base?{base:dataFor(base)}:{}),viewport:view(),modified:false,previous,wantedName,autoName};
     records.set(task.operationId,record);
     return {noChange:previous?.modifier===modifier && Boolean(mod) && !autoName && previous.name===wantedName};
   }
@@ -838,6 +895,8 @@ async function accessStep({task,step,deadline},studioBrowserRuntime) {
       .filter(port=>!(port.FType===0 && port.FSubType===4) && port.FSubType!==10);
     if (!Number.isInteger(inputs) || !Number.isInteger(outputs)
       || ports.filter(p=>p.FType===0).length!==inputs || ports.filter(p=>p.FType===1).length!==outputs) return null;
+    if(base_ref&&(!vendorId||ports.filter(p=>p.FType===0&&p.FSubType===1).length!==1
+      ||ports.filter(p=>p.FType===1&&p.FSubType===1).length!==1))return null;
     return {changed:true,ports:{inputs,outputs},observed:vendorId?{vendor_id:vendorId}:undefined};
   }
   if (step==='restore') {
