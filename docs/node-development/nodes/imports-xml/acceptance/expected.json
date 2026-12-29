@@ -1,0 +1,81 @@
+{
+  "package_path": "/own/imports-xml-draft.lgp",
+  "nodes": [
+    {
+      "type": "imports.xml"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "imports.xml",
+      "ordered": true,
+      "column_order": "exact",
+      "columns": [
+        {
+          "name": "Order|id",
+          "label": "Order|id",
+          "type": "string"
+        },
+        {
+          "name": "Order|PlacedAt",
+          "label": "Order|PlacedAt",
+          "type": "datetime"
+        },
+        {
+          "name": "Order|Billing|Code",
+          "label": "Order|Billing|Code",
+          "type": "string"
+        },
+        {
+          "name": "Order|Shipping|Code",
+          "label": "Order|Shipping|Code",
+          "type": "string"
+        },
+        {
+          "name": "Order|Item|Id",
+          "label": "Order|Item|Id",
+          "type": "integer"
+        },
+        {
+          "name": "Order|Item|Name",
+          "label": "Order|Item|Name",
+          "type": "string"
+        },
+        {
+          "name": "Order|Item|Amount",
+          "label": "Order|Item|Amount",
+          "type": "integer"
+        }
+      ],
+      "rows": [
+        {
+          "Order|id": "O1",
+          "Order|PlacedAt": "2024-02-29T12:30:00.000",
+          "Order|Billing|Code": "Склад & <А>",
+          "Order|Shipping|Code": "Пункт \"Б\"",
+          "Order|Item|Id": 1,
+          "Order|Item|Name": "А",
+          "Order|Item|Amount": 10
+        },
+        {
+          "Order|id": "O1",
+          "Order|PlacedAt": "2024-02-29T12:30:00.000",
+          "Order|Billing|Code": "Склад & <А>",
+          "Order|Shipping|Code": "Пункт \"Б\"",
+          "Order|Item|Id": 2,
+          "Order|Item|Name": "",
+          "Order|Item|Amount": 20
+        },
+        {
+          "Order|id": "O1",
+          "Order|PlacedAt": "2024-02-29T12:30:00.000",
+          "Order|Billing|Code": "Склад & <А>",
+          "Order|Shipping|Code": "Пункт \"Б\"",
+          "Order|Item|Id": 3,
+          "Order|Item|Name": null,
+          "Order|Item|Amount": 25
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Order xmlns="urn:example:imports-xml:order" id="O5">
+  <PlacedAt>2024-03-01T10:00:00Z</PlacedAt>
+  <Billing><Code>B5</Code></Billing>
+  <Shipping><Code>S5</Code></Shipping>
+  <Item><Id>6</Id><Name>Отрицательная сумма</Name><Amount>-1</Amount></Item>
+</Order>

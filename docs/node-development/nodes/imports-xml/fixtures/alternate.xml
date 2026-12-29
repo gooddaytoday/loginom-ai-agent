@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ArchiveOrder xmlns="urn:example:imports-xml:archive" id="A1">
+  <Item><Id>10</Id><Name>Архив</Name><Amount>99</Amount></Item>
+</ArchiveOrder>
