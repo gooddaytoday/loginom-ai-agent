@@ -773,6 +773,8 @@ test("the note of a fix asks for the numbers of the original once, and names wha
   const note = noteOf(["period", "tidy-scheme"], reviewed)
   expect(note).toContain("period — Пункт period\ntidy-scheme — Пункт tidy-scheme\n")
   expect(note).toMatch(/Before the first edit[^]*main numbers of the result[^]*run the copy once for them[^]*external service/)
+  // Live 28.12: such a run waited for a request for five minutes, and the whole fix was lost with it.
+  expect(note).toMatch(/two minutes at most[^.]*loginom_dock_node_stop[^.]*totalsMissing[^.]*edits go on/)
   expect(note).toMatch(/already read[^]*no other run/)
   // Nothing is calculated for the look of the diagram.
   expect(noteOf(["tidy-scheme", "group-blocks"], reviewed)).not.toMatch(/numbers|Before the first edit/)
