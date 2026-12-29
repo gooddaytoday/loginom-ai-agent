@@ -1,0 +1,4 @@
+Path,Type,Value,Present
+/user/tag,string,A,true
+/user/details/mark,string,"",true
+/user/details/rank,integer,9007199254740993,true

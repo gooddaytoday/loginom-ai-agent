@@ -1,0 +1,45 @@
+{
+  "schemas": {
+    "user": {
+      "name": "user", "type": "container", "children": [
+        {"name": "tag", "type": "string", "label": "User tag", "data_kind": "discrete", "purpose": "unspecified"},
+        {"name": "details", "type": "container", "children": [
+          {"name": "mark", "type": "string"},
+          {"name": "rank", "type": "integer", "label": "Original rank", "data_kind": "continuous", "purpose": "unspecified"}
+        ]}
+      ]
+    },
+    "client": {
+      "name": "client", "type": "container", "children": [
+        {"name": "tag", "type": "integer", "label": "Client tag", "data_kind": "discrete", "purpose": "unspecified"},
+        {"name": "details", "type": "container", "children": [
+          {"name": "mark", "type": "container", "children": [
+            {"name": "enabled", "type": "boolean"}
+          ]},
+          {"name": "rank", "type": "integer", "label": "Client rank", "data_kind": "discrete", "purpose": "input"}
+        ]}
+      ]
+    },
+    "root": {
+      "name": "root", "type": "container", "array": true, "children": [
+        {"name": "tag", "type": "boolean", "label": "Root tag"},
+        {"name": "details", "type": "container", "children": [
+          {"name": "mark", "type": "string", "array": true},
+          {"name": "rank", "type": "integer"}
+        ]}
+      ]
+    }
+  },
+  "sources": {
+    "User": {"file": "left.csv", "schema": "user", "output_port": 0},
+    "Client": {"file": "right.csv", "schema": "client", "output_port": 0},
+    "Root": {"file": "third.csv", "schema": "root", "output_port": 0},
+    "Empty": {"file": "empty.csv", "schema": "root", "output_port": 0},
+    "Repeat": {"file": "repeat.csv", "schema": "root", "output_port": 0}
+  },
+  "runs": {
+    "r01-r02": ["User", "Client", "Root"],
+    "r01-empty": ["User", "Client", "Empty"],
+    "r02-replace": ["User", "Client", "Repeat"]
+  }
+}

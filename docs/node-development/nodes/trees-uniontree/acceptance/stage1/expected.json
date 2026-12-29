@@ -1,0 +1,338 @@
+{
+  "component_id": "component.trees.UnionTree",
+  "runs": {
+    "r01-r02": {
+      "inputs": [
+        {
+          "source": "User",
+          "output_port": 0
+        },
+        {
+          "source": "Client",
+          "output_port": 0
+        },
+        {
+          "source": "Root",
+          "output_port": 0
+        }
+      ],
+      "schema": {
+        "name": "user",
+        "type": "container",
+        "children": [
+          {
+            "name": "tag",
+            "type": "string",
+            "label": "User tag",
+            "data_kind": "discrete",
+            "purpose": "unspecified"
+          },
+          {
+            "name": "tag_1",
+            "type": "integer",
+            "label": "Client tag",
+            "data_kind": "discrete",
+            "purpose": "unspecified"
+          },
+          {
+            "name": "tag_2",
+            "type": "boolean",
+            "label": "Root tag"
+          },
+          {
+            "name": "details",
+            "type": "container",
+            "children": [
+              {
+                "name": "mark",
+                "type": "string"
+              },
+              {
+                "name": "mark_1",
+                "type": "container",
+                "children": [
+                  {
+                    "name": "enabled",
+                    "type": "boolean"
+                  }
+                ]
+              },
+              {
+                "name": "mark_2",
+                "type": "string",
+                "array": true
+              },
+              {
+                "name": "rank",
+                "type": "integer",
+                "label": "Original rank",
+                "data_kind": "continuous",
+                "purpose": "unspecified"
+              }
+            ]
+          }
+        ],
+        "array": true
+      },
+      "values": [
+        {
+          "tag": "A",
+          "tag_1": null,
+          "tag_2": null,
+          "details": {
+            "mark": "",
+            "rank": 9007199254740993
+          }
+        },
+        {
+          "tag": null,
+          "tag_1": 100,
+          "tag_2": null,
+          "details": {
+            "mark": null,
+            "mark_1": {
+              "enabled": false
+            },
+            "rank": 0
+          }
+        },
+        {
+          "tag": null,
+          "tag_1": null,
+          "tag_2": true,
+          "details": {
+            "mark": null,
+            "mark_2": [
+              "blue"
+            ],
+            "rank": null
+          }
+        },
+        {
+          "tag": null,
+          "tag_1": null,
+          "tag_2": false
+        }
+      ]
+    },
+    "r01-empty": {
+      "inputs": [
+        {
+          "source": "User",
+          "output_port": 0
+        },
+        {
+          "source": "Client",
+          "output_port": 0
+        },
+        {
+          "source": "Empty",
+          "output_port": 0
+        }
+      ],
+      "schema": {
+        "name": "user",
+        "type": "container",
+        "children": [
+          {
+            "name": "tag",
+            "type": "string",
+            "label": "User tag",
+            "data_kind": "discrete",
+            "purpose": "unspecified"
+          },
+          {
+            "name": "tag_1",
+            "type": "integer",
+            "label": "Client tag",
+            "data_kind": "discrete",
+            "purpose": "unspecified"
+          },
+          {
+            "name": "tag_2",
+            "type": "boolean",
+            "label": "Root tag"
+          },
+          {
+            "name": "details",
+            "type": "container",
+            "children": [
+              {
+                "name": "mark",
+                "type": "string"
+              },
+              {
+                "name": "mark_1",
+                "type": "container",
+                "children": [
+                  {
+                    "name": "enabled",
+                    "type": "boolean"
+                  }
+                ]
+              },
+              {
+                "name": "mark_2",
+                "type": "string",
+                "array": true
+              },
+              {
+                "name": "rank",
+                "type": "integer",
+                "label": "Original rank",
+                "data_kind": "continuous",
+                "purpose": "unspecified"
+              }
+            ]
+          }
+        ],
+        "array": true
+      },
+      "values": [
+        {
+          "tag": "A",
+          "tag_1": null,
+          "tag_2": null,
+          "details": {
+            "mark": "",
+            "rank": 9007199254740993
+          }
+        },
+        {
+          "tag": null,
+          "tag_1": 100,
+          "tag_2": null,
+          "details": {
+            "mark": null,
+            "mark_1": {
+              "enabled": false
+            },
+            "rank": 0
+          }
+        }
+      ]
+    },
+    "r02-replace": {
+      "inputs": [
+        {
+          "source": "User",
+          "output_port": 0
+        },
+        {
+          "source": "Client",
+          "output_port": 0
+        },
+        {
+          "source": "Repeat",
+          "output_port": 0
+        }
+      ],
+      "schema": {
+        "name": "user",
+        "type": "container",
+        "children": [
+          {
+            "name": "tag",
+            "type": "string",
+            "label": "User tag",
+            "data_kind": "discrete",
+            "purpose": "unspecified"
+          },
+          {
+            "name": "tag_1",
+            "type": "integer",
+            "label": "Client tag",
+            "data_kind": "discrete",
+            "purpose": "unspecified"
+          },
+          {
+            "name": "tag_2",
+            "type": "boolean",
+            "label": "Root tag"
+          },
+          {
+            "name": "details",
+            "type": "container",
+            "children": [
+              {
+                "name": "mark",
+                "type": "string"
+              },
+              {
+                "name": "mark_1",
+                "type": "container",
+                "children": [
+                  {
+                    "name": "enabled",
+                    "type": "boolean"
+                  }
+                ]
+              },
+              {
+                "name": "mark_2",
+                "type": "string",
+                "array": true
+              },
+              {
+                "name": "rank",
+                "type": "integer",
+                "label": "Original rank",
+                "data_kind": "continuous",
+                "purpose": "unspecified"
+              }
+            ]
+          }
+        ],
+        "array": true
+      },
+      "values": [
+        {
+          "tag": "A",
+          "tag_1": null,
+          "tag_2": null,
+          "details": {
+            "mark": "",
+            "rank": 9007199254740993
+          }
+        },
+        {
+          "tag": null,
+          "tag_1": 100,
+          "tag_2": null,
+          "details": {
+            "mark": null,
+            "mark_1": {
+              "enabled": false
+            },
+            "rank": 0
+          }
+        },
+        {
+          "tag": null,
+          "tag_1": null,
+          "tag_2": true,
+          "details": {
+            "mark": null,
+            "mark_2": [
+              "blue"
+            ],
+            "rank": null
+          }
+        },
+        {
+          "tag": null,
+          "tag_1": null,
+          "tag_2": true,
+          "details": {
+            "mark": null,
+            "mark_2": [
+              "blue"
+            ],
+            "rank": null
+          }
+        }
+      ]
+    }
+  },
+  "external_effects": []
+}

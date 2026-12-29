@@ -1,0 +1,5 @@
+Path,Type,Value,Present
+/root/0/tag,boolean,true,true
+/root/0/details/mark/0,string,blue,true
+/root/0/details/rank,integer,?,true
+/root/1/tag,boolean,false,true

@@ -1,0 +1,70 @@
+{
+  "format": {
+    "encoding": "UTF-8",
+    "csv_header": [
+      "Path",
+      "Type",
+      "Value",
+      "Present"
+    ],
+    "delimiter": ",",
+    "decimal_separator": ".",
+    "null_marker": "?",
+    "empty_string": "\"\"",
+    "present_marker": "true",
+    "path": "Absolute, root name first, zero-based indices for arrays",
+    "types": [
+      "string",
+      "integer (signed Int64)",
+      "boolean"
+    ],
+    "record_order": "Main input first, then joined inputs in port order, array indices ascending",
+    "source_identity": "Logical source name and output port in data/sources.json"
+  },
+  "studio_probe": {
+    "mode": "first active",
+    "input_ports": [
+      {
+        "source": "ProbeMain",
+        "output_port": 0,
+        "target_state": "inactive",
+        "fixed_schema": {
+          "name": "user",
+          "type": "container",
+          "array": true,
+          "children": [
+            {"name": "extra", "type": "string"}
+          ]
+        }
+      },
+      {"source": "Client", "output_port": 0, "target_state": "active"},
+      {"source": "User", "output_port": 0, "target_state": "active"}
+    ]
+  },
+  "files": {
+    "acceptance/stage1/data/empty.csv": {
+      "bytes": 24,
+      "sha256": "8c675bc338f9439dc1d6e458325ee229df3d71321ea2b99011afc8320ff7ef28"
+    },
+    "acceptance/stage1/data/left.csv": {
+      "bytes": 131,
+      "sha256": "f5bbf1b2613877379f3dd1f938552075ed0d28e964cabed827bdd2fe390b5599"
+    },
+    "acceptance/stage1/data/repeat.csv": {
+      "bytes": 236,
+      "sha256": "60120390a115475a8983830f8defe24c63e9e7cd1a7ea2ca4af7606dcb119c4e"
+    },
+    "acceptance/stage1/data/right.csv": {
+      "bytes": 137,
+      "sha256": "9facbe8fef42ee33c9dfd750303d5b9158c32bc596d0feec78ab389698e3827c"
+    },
+    "acceptance/stage1/data/sources.json": {
+      "bytes": 1874,
+      "sha256": "c0261ab53e08097ab65466052f962a5e3ae7ee556fc198bebd46133c4fb094be"
+    },
+    "acceptance/stage1/data/third.csv": {
+      "bytes": 161,
+      "sha256": "471aed58afa40ea6e7728a96b3a8a7ff430c1498c4e3ecdb52c7f6ef8f86ffcb"
+    }
+  }
+}
