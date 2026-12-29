@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomInt} from 'node:crypto';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
@@ -30,9 +31,12 @@ function setup(options = {}) {
   expand.className = 'bg-icon-main-toolbar-arrow-right';
   const splitter = add(f.document.body, 'MF;cntMain;bordersplitter');
   splitter.rect = {x: 150, y: 0, width: 0, height: 800};
-  const bar = add(f.document.body, prefix + ';NavigationBar');
+  const cardRoot = add(f.document.body, prefix);
+  f.card.el = {dom: cardRoot};
+  const bar = add(cardRoot, prefix + ';NavigationBar', {ext: {ownerCt: f.card}});
   bar.rect = {x: 150, y: 10, width: 800, height: 28};
-  const nav = add(bar, prefix + ';NavigationBar;NavigationPanel');
+  cardRoot.rect = {...bar.rect};
+  const nav = add(bar, prefix + ';NavigationBar;NavigationPanel', {ext: {ownerCt: f.components.get(bar.id)}});
   nav.rect = {...bar.rect};
   const crumb = (path, label) => {
     const el = button(nav, prefix + ';cnrNaviMode;b.s_' + path.join('>'), {text: label});
@@ -234,49 +238,226 @@ test('uses the active address bar and only verifies history when the expected ro
   assert.equal((await f.run('history', {direction: 'back', path: expected}, {verify: true})).status, 'SUCCEEDED');
 });
 
-function addressFixture() {
+test('reports missing history controls and refuses to navigate using them', async () => {
+  const f = addressFixture();
+  const {output} = await f.run('inspect');
+  for (const direction of ['back', 'forward', 'up']) {
+    assert.equal(output.history.find(control => control.name === direction).visible, false);
+    const result = await f.run('history', {direction, path: output.breadcrumbs}, {operationId: 'missing-' + direction});
+    assertControlUnavailable(result, f);
+  }
+});
+
+function addressFixture(suffix = 3, original = '\\Пакеты\\Черновик') {
   const f = setup();
-  const toggle = f.button(f.bar, prefix + ';cnrNaviMode;b-3');
+  const panelComponent = f.components.get(f.nav.id);
+  const mode = f.add(f.nav, prefix + ';cnrNaviMode', {ext: {ownerCt: panelComponent}});
+  const crumbs = f.add(mode, null);
+  for (const child of [...f.nav.children]) {
+    if (child !== mode) crumbs.appendChild(child);
+  }
+  const crumb = (...args) => crumbs.appendChild(f.crumb(...args));
+  const toggle = f.button(mode, prefix + ';cnrNaviMode;b-' + suffix, {
+    className: 'navigation-panel-btn-switch',
+    ext: {ownerCt: f.components.get(mode.id)},
+  });
   toggle.rect = {x: 600, y: 10, width: 25, height: 28};
   const edit = {};
-  const original = '\\Пакеты\\Черновик';
+  const gestures = {clicks: [], keys: [], focus: 0, inputs: 0, writes: 0, saves: 0};
   edit.close = () => {
     edit.root.remove();
-    f.nav.style.display = '';
+    mode.style.display = '';
   };
-  toggle.click = () => {
-    const editor = f.add(f.bar, prefix + ';cnrEditMode');
-    const field = f.add(editor, prefix + ';cnrEditMode;inputItem', {ext: {getXType: () => 'combobox'}});
+  edit.open = () => {
+    const editor = f.add(f.nav, prefix + ';cnrEditMode', {ext: {ownerCt: panelComponent}});
+    const field = f.add(editor, prefix + ';cnrEditMode;inputItem', {
+      ext: {getXType: () => 'combobox', ownerCt: f.components.get(editor.id)},
+    });
     const input = f.addElement(field, 'input', {tid: prefix + ';cnrEditMode;test-input'});
     input.type = 'text';
-    input.value = original;
+    let value = original;
+    Object.defineProperty(input, 'value', {
+      get: () => value,
+      set: next => { gestures.writes++; value = next; },
+    });
     input.rect = {x: 640, y: 10, width: 300, height: 28};
     f.components.get(field.id).inputEl = {dom: input};
-    input.focus = () => { f.document.activeElement = input; };
+    input.focus = () => { gestures.focus++; f.document.activeElement = input; };
     input.setSelectionRange = (start, end) => { input.selectionStart = start; input.selectionEnd = end; };
     input.dispatchEvent = event => {
+      if (event.key) gestures.keys.push(event.key);
+      if (event.type === 'input') gestures.inputs++;
       if (event.key === 'Escape') {
         edit.key = event.key;
         edit.close();
       }
       if (event.key === 'Enter') edit.submit?.(input.value);
     };
-    f.nav.style.display = 'none';
-    Object.assign(edit, {root: editor, input});
+    mode.style.display = 'none';
+    Object.assign(edit, {root: editor, field, input});
   };
+  toggle.click = () => { gestures.clicks.push(toggle); edit.open(); };
+  const save = f.button(f.bar, prefix + ';NavigationBar;tlb;b');
+  save.click = () => { gestures.saves++; };
+  f.page.keyboard = {async press(key) { gestures.keys.push(key); }};
   f.globals.KeyboardEvent = class { constructor(_name, details) { Object.assign(this, details); } };
-  return {...f, edit, original};
+  return {...f, nav: crumbs, panel: f.nav, crumb, mode, toggle, edit, original, gestures};
 }
 
-test('reads the address editor and cancels with Escape in the same frame', async () => {
-  const f = addressFixture();
+function assertControlUnavailable(result, f) {
+  assert.equal(result.status, 'NOT_APPLIED', result.error?.code);
+  assert.equal(result.error?.code, 'MAIN_MENU_CONTROL_UNAVAILABLE');
+  assert.equal(result.effect_possible, false);
+  assert.deepEqual(f.gestures, {clicks: [], keys: [], focus: 0, inputs: 0, writes: 0, saves: 0});
+}
+
+const modulePath = ['Сервер', 'Пакеты', 'Черновик', 'Сервер'];
+const scenarioPath = [...modulePath, 'Сценарий'];
+const moduleAddress = '\\Пакеты\\Черновик\\Сервер';
+const addressCommands = {
+  address_edit: {mode: 'read'},
+  address_apply: {address: moduleAddress, path: modulePath},
+};
+
+function moduleAddressFixture(suffix) {
+  const f = addressFixture(suffix, moduleAddress + '\\Сценарий');
   f.nav.children[0].textContent = '';
-  const result = await f.run('address_edit', {mode: 'read'});
+  f.crumb(modulePath, 'Сервер');
+  const scenario = f.crumb(scenarioPath, 'Сценарий');
+  f.edit.submit = value => {
+    assert.equal(value, moduleAddress);
+    f.edit.close();
+    scenario.remove();
+    f.controller.Node = {data: {node: {}}};
+  };
+  return f;
+}
+
+function assertAddressResult(result, f, command, clicks) {
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
-  assert.equal(result.output.editor_path, f.original);
-  assert.equal(f.edit.key, 'Escape');
-  assert.deepEqual(result.output.breadcrumbs, ['Сервер', 'Пакеты', 'Черновик']);
-});
+  assert.equal(result.output.tab_tid, tabTid);
+  assert.equal(result.output.editor_open, false);
+  if (command === 'address_edit') {
+    assert.equal(result.output.address_result, 'cancelled');
+    assert.equal(result.output.editor_path, f.original);
+    assert.deepEqual(result.output.breadcrumbs, scenarioPath);
+    assert.deepEqual(f.gestures, {clicks, keys: ['Escape'], focus: 1, inputs: 0, writes: 0, saves: 0});
+    return;
+  }
+  assert.equal(result.output.address_result, 'applied');
+  assert.deepEqual(result.output.breadcrumbs, modulePath);
+  assert.deepEqual(f.gestures, {clicks, keys: ['Enter'], focus: 2, inputs: 1, writes: 1, saves: 0});
+}
+
+function addSwitch(f, parent, tidSuffix = 3) {
+  const button = f.button(parent, parent.getAttribute('data-tid') + ';b-' + tidSuffix, {
+    className: 'navigation-panel-btn-switch',
+    ext: {ownerCt: f.components.get(parent.id)},
+  });
+  button.click = () => { f.gestures.clicks.push(button); };
+  return button;
+}
+
+function addInactiveAddress(f) {
+  const tab = f.add(f.document.body, tabTid.replace(/-1$/, ''), {className: 'x-tab'});
+  const root = f.add(f.document.body, 'MF;TF');
+  const card = {el: {dom: root}, tab: {el: {dom: tab}}, Controller: f.controller};
+  const bar = f.add(root, 'MF;TF;NavigationBar', {ext: {ownerCt: card}});
+  const panel = f.add(bar, 'MF;TF;NavigationBar;NavigationPanel', {ext: {ownerCt: f.components.get(bar.id)}});
+  const mode = f.add(panel, 'MF;TF;cnrNaviMode', {ext: {ownerCt: f.components.get(panel.id)}});
+  addSwitch(f, mode);
+  return card;
+}
+
+function duringAddressHitTest(f, change) {
+  const hit = f.document.elementFromPoint.bind(f.document);
+  f.document.elementFromPoint = (x, y) => {
+    const target = hit(x, y);
+    if (target === f.toggle) change();
+    return target;
+  };
+}
+
+const generatedSuffix = randomInt(104, 1000000);
+const unavailableAddressCases = {
+  'missing switch': f => f.toggle.remove(),
+  'switch in the inactive card only': f => { addInactiveAddress(f); f.toggle.remove(); },
+  'switch in a sibling container': f => {
+    f.toggle.remove();
+    addSwitch(f, f.add(f.panel, prefix + ';sibling', {ext: {ownerCt: f.components.get(f.panel.id)}}));
+  },
+  'panel outside the active card': f => f.document.body.appendChild(f.bar),
+  'switch with a foreign Ext owner': f => { f.components.get(f.toggle.id).ownerCt = f.components.get(f.panel.id); },
+  'old b-3 without the switch class': f => f.toggle.classList.remove('navigation-panel-btn-switch'),
+  'two visible switches': f => addSwitch(f, f.mode),
+  'a second hidden switch': f => { addSwitch(f, f.mode).style.display = 'none'; },
+  'a second disabled switch': f => { addSwitch(f, f.mode).disabled = true; },
+  'switch disabled by DOM': f => { f.toggle.disabled = true; },
+  'switch disabled by Ext': f => { f.components.get(f.toggle.id).isDisabled = () => true; },
+  'aria-disabled switch': f => f.toggle.setAttribute('aria-disabled', 'true'),
+  'aria-disabled ancestor': f => f.mode.setAttribute('aria-disabled', 'true'),
+  'switch hidden by CSS': f => { f.toggle.style.visibility = 'hidden'; },
+  'switch hidden by Ext': f => f.toggle.classList.add('x-hidden-offsets'),
+  'ancestor hidden by Ext': f => f.mode.classList.add('x-hidden-offsets'),
+  'overlapped switch': f => { f.add(f.document.body, null).rect = {...f.toggle.rect}; },
+  'switch detached during hit test': f => duringAddressHitTest(f, () => f.toggle.remove()),
+  'missing navigation mode container': f => { f.mode.setAttribute('data-tid', prefix + ';other'); },
+  'ambiguous navigation mode container': f => f.add(f.panel, prefix + ';cnrNaviMode'),
+  'switch replaced during hit test': f => duringAddressHitTest(f, () => {
+    f.toggle.remove();
+    addSwitch(f, f.mode).rect = {...f.toggle.rect};
+  }),
+  'second switch inserted during hit test': f => duringAddressHitTest(f, () => {
+    addSwitch(f, f.mode).style.display = 'none';
+  }),
+  'Ext owner changed during hit test': f => duringAddressHitTest(f, () => {
+    f.components.get(f.toggle.id).ownerCt = f.components.get(f.panel.id);
+  }),
+  'active tab replaced during hit test': f => {
+    const card = addInactiveAddress(f);
+    duringAddressHitTest(f, () => {
+      f.tab.classList.remove('x-tab-active');
+      card.tab.el.dom.classList.add('x-tab-active');
+      f.main.Items.Workspace.getActiveTab = () => card;
+    });
+  },
+  'open editor with a foreign Ext owner': f => {
+    f.edit.open();
+    f.components.get(f.edit.field.id).ownerCt = f.components.get(f.panel.id);
+  },
+};
+
+for (const [command, args] of Object.entries(addressCommands)) {
+  for (const suffix of [3, 7, 103, generatedSuffix]) {
+    test(command + ' uses the active switch b-' + suffix, async () => {
+      const f = moduleAddressFixture(suffix);
+      const inspected = await f.run('inspect');
+      assert.deepEqual(inspected.output.breadcrumbs, scenarioPath);
+      const parameters = command === 'address_apply' ? {...args, path: inspected.output.breadcrumbs.slice(0, -1)} : args;
+      assertAddressResult(await f.run(command, parameters), f, command, [f.toggle]);
+    });
+  }
+
+  test(command + ' uses active b-7 when inactive b-3 is also present', async () => {
+    const f = moduleAddressFixture(7);
+    addInactiveAddress(f);
+    assertAddressResult(await f.run(command, args), f, command, [f.toggle]);
+  });
+
+  test(command + ' uses the open verified editor without clicking a switch', async () => {
+    const f = moduleAddressFixture(7);
+    f.edit.open();
+    assertAddressResult(await f.run(command, args), f, command, []);
+  });
+
+  for (const [name, change] of Object.entries(unavailableAddressCases)) {
+    test(command + ' refuses ' + name + ' before any gesture', async () => {
+      const f = moduleAddressFixture(3);
+      change(f);
+      assertControlUnavailable(await f.run(command, args), f);
+    });
+  }
+}
 
 test('reuses the inspected path with an unlabelled server root for Up and exact address apply', async () => {
   const f = addressFixture();
@@ -287,7 +468,7 @@ test('reuses the inspected path with an unlabelled server root for Up and exact 
   assert.equal(inspected.status, 'SUCCEEDED', inspected.error?.code);
   const full = inspected.output.breadcrumbs;
   const up = f.button(f.bar, prefix + ';up');
-  up.rect = {x: 750, y: 10, width: 40, height: 28};
+  up.rect = {x: 550, y: 10, width: 40, height: 28};
   let destination = f.nav.children.at(-1);
   let movesUp = 0;
   let submits = 0;
@@ -348,6 +529,29 @@ test('keeps empty Enter distinct from a navigable server path', async () => {
   assert.deepEqual(empty.output.breadcrumbs, ['']);
   assert.equal(empty.output.tab_tid, tabTid);
   assert.equal(submits, 1);
+});
+
+test('refuses empty Enter when Up is missing before opening the editor', async () => {
+  const f = addressFixture();
+  const result = await f.run('address_empty');
+  assertControlUnavailable(result, f);
+});
+
+test('does not confirm empty Enter if Up disappears after submitting', async () => {
+  const f = addressFixture();
+  const root = f.nav.children[0];
+  root.textContent = '';
+  const up = f.button(f.bar, prefix + ';up');
+  f.edit.submit = () => {
+    f.edit.close();
+    for (const crumb of [...f.nav.children].slice(1)) crumb.remove();
+    up.remove();
+  };
+  const result = await f.run('address_empty', {}, {deadlineMs: 650});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error?.code, 'MAIN_MENU_UNCONFIRMED');
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(f.gestures, {clicks: [f.toggle], keys: ['Enter'], focus: 2, inputs: 1, writes: 1, saves: 0});
 });
 
 test('submits an unknown address once and leaves the editor open', async () => {
@@ -420,6 +624,12 @@ test('body Backspace only runs on Packages with both histories unable to go back
 
   f.globals.history.length = 1;
   f.globals.navigation.canGoBack = false;
+  const missingBack = await f.run('backspace_outside', {}, {operationId: 'missing-back'});
+  assert.equal(missingBack.status, 'NOT_APPLIED', missingBack.error?.code);
+  assert.equal(missingBack.error?.code, 'MAIN_MENU_BACKSPACE_UNVERIFIED');
+  assert.equal(missingBack.effect_possible, false);
+  assert.equal(keys, 0);
+
   const back = f.button(f.bar, prefix + ';back');
   const studioBack = await f.run('backspace_outside', {}, {operationId: 'studio-back'});
   assert.equal(studioBack.status, 'NOT_APPLIED', studioBack.error?.code);
@@ -1345,6 +1555,17 @@ test('creates a draft through Ctrl and verifies that the Home tab stays attached
 
 test('cancels the address Save As form only for the active read-only package', async () => {
   const f = setup({readOnly: true, packagePath: '/analyst/example.lgp'});
+  const neighbour = f.button(f.bar, prefix + ';NavigationBar;tlb;b-7');
+  let neighbourClicks = 0;
+  neighbour.click = () => { neighbourClicks++; };
+  const missing = await f.run('inspect', {}, {operationId: 'missing-save-control'});
+  assert.equal(missing.output.save_control.visible, false);
+  const refused = await f.run('package_dialog_cancel', {dialog: 'address_save_as'}, {operationId: 'missing-address-save'});
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error?.code, 'MAIN_MENU_CONTROL_UNAVAILABLE');
+  assert.equal(refused.effect_possible, false);
+  assert.equal(neighbourClicks, 0);
+
   const save = f.button(f.bar, prefix + ';NavigationBar;tlb;b');
   save.rect = {x: 950, y: 10, width: 25, height: 28};
   let saved = 0;
@@ -1362,6 +1583,21 @@ test('cancels the address Save As form only for the active read-only package', a
   assert.equal(result.output.dialog_cancelled, 'address_save_as');
   assert.equal(saved, 0);
   assert.equal(cancelled, 1);
+  assert.equal(neighbourClicks, 0);
+});
+
+test('refuses address Save As on a writable package before clicking its exact control', async () => {
+  const f = setup({packagePath: '/analyst/example.lgp'});
+  const save = f.button(f.bar, prefix + ';NavigationBar;tlb;b');
+  let clicks = 0;
+  save.click = () => { clicks++; };
+  const inspected = await f.run('inspect');
+  assert.equal(inspected.output.save_control.visible, true);
+  const result = await f.run('package_dialog_cancel', {dialog: 'address_save_as'});
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error?.code, 'MAIN_MENU_PACKAGE_UNVERIFIED');
+  assert.equal(result.effect_possible, false);
+  assert.equal(clicks, 0);
 });
 
 async function resizeFixture() {

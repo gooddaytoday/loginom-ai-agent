@@ -127,8 +127,13 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
     if (shown.length > 1) return null;
     const panel = shown[0]?.[0] ?? null;
     const panelRoot = panel ? pick(panels[panel][1]) : null;
-    const bar = pick(prefix + ';NavigationBar');
-    const nav = inside(bar, prefix + ';NavigationBar;NavigationPanel');
+    const addressPart = (root, suffix) => {
+      const matches = root ? exact(prefix + ';' + suffix, root).filter(element => !element.closest('.x-hidden-offsets')) : [];
+      need(matches.length <= 1, 'MAIN_MENU_CONTROL_UNAVAILABLE');
+      return matches[0] ?? null;
+    };
+    const bar = addressPart(card.el?.dom, 'NavigationBar');
+    const nav = addressPart(bar, 'NavigationBar;NavigationPanel');
     const crumbPrefix = prefix + ';cnrNaviMode;b.s_';
     const crumbs = nav ? all('[data-tid]', nav).filter(el => tid(el).startsWith(crumbPrefix)) : [];
     const consoles = ['ConsoleForm', 'MF;ConsoleForm'].flatMap(id => exact(id))
@@ -142,7 +147,7 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
     const toolbarButton = name => inside(toolbar, toolbarTid + ';' + name);
     const progress = toolbarButton('btnProgress');
     return {
-      card, tab, tabTid, prefix, toolbar, panel, panelRoot, crumbs, crumbPrefix, consoleMode, bar,
+      card, tab, tabTid, prefix, toolbar, panel, panelRoot, crumbs, crumbPrefix, consoleMode, bar, nav,
       consoleVerified: Boolean(native(progress)) && pressed(progress) === Boolean(consoleMode),
       addressButton: suffix => inside(bar, prefix + ';' + suffix),
       node: card.Controller?.Node?.data?.node,
@@ -226,10 +231,11 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
     effectPossible = true;
   }
 
-  function click(el, {nativeControl = true, ctrlKey = false} = {}) {
+  function click(el, {nativeControl = true, ctrlKey = false, stillOwned} = {}) {
     guard();
     const point = ui.hitPoint(el);
-    need(!disabled(el) && (!nativeControl || native(el)) && point, 'MAIN_MENU_CONTROL_UNAVAILABLE');
+    need(!disabled(el) && (!nativeControl || native(el)) && point && (!stillOwned || stillOwned()),
+      'MAIN_MENU_CONTROL_UNAVAILABLE');
     markGesture();
     if (ctrlKey) {
       el.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, ctrlKey: true,
