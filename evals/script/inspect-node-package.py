@@ -8,9 +8,91 @@ from pathlib import Path
 
 TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
 
+SPECIAL_PORT_NAMES = {"JoinedVariables", "Params", "Answers", "DataTree"}
+PORT_COLLECTIONS = (
+    ("InputPorts", "input"), ("OutputPorts", "output"),
+    ("ServiceInputPorts", "service_input"), ("ServiceOutputPorts", "service_output"),
+)
+
+
+def base_node_guid(unit, reference):
+    matches = []
+    for item in unit.findall("./Vendors/Item"):
+        vendor = item.find("Vendor")
+        derived = vendor.get("DerivedComponentVendorGuid", "") if vendor is not None else ""
+        if reference.casefold() in (item.get("Guid", "").casefold(), derived.casefold()):
+            matches.append(vendor.get("BaseNodeGuid") if vendor is not None else item.get("BaseNodeGuid"))
+    return matches[0] if len(matches) == 1 else None
+
+
+def inspect_node(item, scope, unit, *, service=False):
+    component = item.find("./Component")
+    engine = item.find("./Component/Engine")
+    component_type = component.get(TYPE) if component is not None else None
+    if engine is None and not component_type and not service:
+        raise ValueError("node without engine")
+    node_type = engine.get(TYPE) if engine is not None else component_type
+    columns = []
+    input_columns = (engine.findall("./ColumnDefs/Item") if node_type == "TBGImportTextFile" and engine is not None
+                     else item.findall("./Component/InputSockets/Item[@Name='DataSource']/Socket/DataSource/ColumnDefs/Item"))
+    for col in input_columns:
+        ext = col.find("./Extensions/Item/Extension[@" + TYPE + "='TBGCrossTabColumnDefExtension']")
+        columns.append({**col.attrib, "extension": ext.attrib if ext is not None else {}})
+    output_columns = []
+    output = item.find("./Component/OutputSockets/Item[@Name='DataSource']/Socket/DataSource")
+    for col in item.findall("./Component/OutputSockets/Item[@Name='DataSource']/Socket/DataSource/ColumnDefs/Item"):
+        mapping = col.find("./Extensions/Item/Extension[@" + TYPE + "='TBGColumnDefMappingExtension']/Mapping")
+        output_columns.append({**col.attrib, "source": mapping.get("Source") if mapping is not None else None})
+    node = {
+        "scope": scope, "id": item.get("Guid"), "type": node_type,
+        "engine": engine.attrib if engine is not None else {}, "columns": columns, "output_columns": output_columns,
+        "output_autosync": output is not None and output.get("SyncThroughColumns") == "true",
+        "inputs": {p.get("Guid"): p.get("Name") for p in item.findall("./InputPorts/Item")},
+        "outputs": {p.get("Guid"): p.get("Name") for p in item.findall("./OutputPorts/Item")},
+        "control_ports": [p.attrib for p in item.findall("./ServiceInputPorts/Item[@Name='ControlVariables']")],
+        "control_sockets": [p.attrib for p in item.findall("./Component/InputSockets/Item[@Name='ControlVariables']")],
+        "property_bindings": [p.attrib for p in item.findall("./Component/PropBinder/PropertyBindSavers/Item")],
+        "variables": [{**v.attrib, "default_value": d.attrib if (d := v.find("./DefaultValue")) is not None else {}}
+                      for v in item.findall("./Component/InputSockets/Item[@Name='ControlVariables']/Socket/Variables/Elements/Item")],
+    }
+    if component is not None and component.attrib:
+        node["component"] = component.attrib
+    if (vendor := item.get("VendorGuid")) is not None:
+        node["vendor_guid"] = vendor
+    if component is not None:
+        reference = component.get("ReferencedVendorGuid")
+        if reference is not None:
+            node["referenced_vendor_guid"] = reference
+        base = component.get("BaseNodeGuid")
+        if base is None and reference:
+            base = base_node_guid(unit, reference)
+        if base is not None:
+            node["base_node_guid"] = base
+    special_ports = [
+        {"direction": direction, "attributes": port.attrib}
+        for collection, direction in PORT_COLLECTIONS
+        for port in item.findall(f"./{collection}/Item")
+        if port.get("Name") in SPECIAL_PORT_NAMES
+    ]
+    if special_ports:
+        node["special_ports"] = special_ports
+    return node
+
+
+def inspect_links(workflow, collection, scope):
+    for item in workflow.findall(f"./{collection}/Item"):
+        source, target = item.find("SourcePort"), item.find("TargetPort")
+        if collection == "Links" and (source is None or target is None):
+            raise ValueError("link without endpoints")
+        yield {
+            "scope": scope,
+            "source": source.attrib if source is not None else {},
+            "target": target.attrib if target is not None else {},
+        }
+
 
 def inspect(package, unpacked):
-    nodes, links = [], []
+    nodes, links, model_units = [], [], []
     with zipfile.ZipFile(package) as archive:
         names = archive.namelist()
         units = [name for name in names if re.fullmatch(r"Unit_[0-9]+/Unit.xml", name)]
@@ -24,40 +106,30 @@ def inspect(package, unpacked):
             if b"<!DOCTYPE" in content or b"<!ENTITY" in content:
                 raise ValueError("XML entities are unsupported")
             root = ET.fromstring(content)
+            nested = {}
             for index, workflow in enumerate(root.iter("WorkFlow")):
                 scope = f"{unit}:{index}"
+                current_unit, parent_scope, owner = nested.get(workflow, (root, None, None))
                 for item in workflow.findall("./Nodes/Item"):
-                    engine = item.find("./Component/Engine")
-                    if engine is None:
-                        raise ValueError("node without engine")
-                    columns = []
-                    column_path = "./ColumnDefs/Item" if engine.get(TYPE) == "TBGImportTextFile" else "./Component/InputSockets/Item[@Name='DataSource']/Socket/DataSource/ColumnDefs/Item"
-                    for col in (engine if engine.get(TYPE) == "TBGImportTextFile" else item).findall(column_path):
-                        ext = col.find("./Extensions/Item/Extension[@" + TYPE + "='TBGCrossTabColumnDefExtension']")
-                        columns.append({**col.attrib, "extension": ext.attrib if ext is not None else {}})
-                    output_columns = []
-                    output = item.find("./Component/OutputSockets/Item[@Name='DataSource']/Socket/DataSource")
-                    for col in item.findall("./Component/OutputSockets/Item[@Name='DataSource']/Socket/DataSource/ColumnDefs/Item"):
-                        mapping = col.find("./Extensions/Item/Extension[@" + TYPE + "='TBGColumnDefMappingExtension']/Mapping")
-                        output_columns.append({**col.attrib, "source": mapping.get("Source") if mapping is not None else None})
-                    nodes.append({"scope": scope, "id": item.get("Guid"), "type": engine.get(TYPE),
-                                  "engine": engine.attrib, "columns": columns, "output_columns": output_columns,
-                                  "output_autosync": output is not None and output.get("SyncThroughColumns") == "true",
-                                  "inputs": {p.get("Guid"): p.get("Name") for p in item.findall("./InputPorts/Item")},
-                                  "outputs": {p.get("Guid"): p.get("Name") for p in item.findall("./OutputPorts/Item")},
-                                  "control_ports": [p.attrib for p in item.findall("./ServiceInputPorts/Item[@Name='ControlVariables']")],
-                                  "control_sockets": [p.attrib for p in item.findall("./Component/InputSockets/Item[@Name='ControlVariables']")],
-                                  "property_bindings": [p.attrib for p in item.findall("./Component/PropBinder/PropertyBindSavers/Item")],
-                                  "variables": [{**v.attrib, "default_value": d.attrib if (d := v.find("./DefaultValue")) is not None else {}}
-                                                for v in item.findall("./Component/InputSockets/Item[@Name='ControlVariables']/Socket/Variables/Elements/Item")]})
-                for item in workflow.findall("./Links/Item"):
-                    source, target = item.find("SourcePort"), item.find("TargetPort")
-                    if source is None or target is None:
-                        raise ValueError("link without endpoints")
-                    links.append({"scope": scope, "source": source.attrib, "target": target.attrib})
+                    nodes.append(inspect_node(item, scope, current_unit))
+                    for model_unit in item.findall("./Component/Engine/ModelUnit"):
+                        for child in model_unit.findall("./WorkFlow"):
+                            nested[child] = (model_unit, scope, item.get("Guid"))
+                links.extend(inspect_links(workflow, "Links", scope))
+                if parent_scope is not None:
+                    # Regular nodes and links retain their legacy positions and scope IDs.
+                    model_units.append({
+                        "scope": scope, "parent_scope": parent_scope, "owner_node_id": owner,
+                        "service_nodes": [inspect_node(item, scope, current_unit, service=True)
+                                          for item in workflow.findall("./ServiceNodes/Item")],
+                        "service_links": list(inspect_links(workflow, "ServiceLinks", scope)),
+                    })
     if len({(n['scope'], n['id']) for n in nodes}) != len(nodes):
         raise ValueError("duplicate node GUID")
-    return {"nodes": nodes, "links": links}
+    result = {"nodes": nodes, "links": links}
+    if model_units:
+        result["model_units"] = model_units
+    return result
 
 
 if __name__ == "__main__":
