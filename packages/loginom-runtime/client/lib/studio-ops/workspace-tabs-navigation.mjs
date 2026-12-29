@@ -3,25 +3,20 @@ export async function navigateWorkspaceTabs(ctx) {
   const {need} = ui;
   const homeTab = entry => entry?.output.icon === 'maptree-icon-homepage'
     && entry.output.form_tid?.endsWith(';HomePage') && !entry.pkg;
-  const isMainBackdrop = (mask, root) => mask.parentElement === root
-    && mask.getAttribute('data-tid') === null && mask.getAttribute('role') === 'presentation'
-    && mask.matches('.x-border-box') && state.isPlainBackdrop(mask);
-  const sameForm = (a, b) => sameEntry(a, b) && a?.form === b?.form
-    && a?.output.form_tid === b?.output.form_tid && a?.output.icon === b?.output.icon;
   const surfaceQuiet = (root, control) => {
     let backdrop;
-    return (next, surface, shown, code) => {
+    return (next, surface, shown, roots, code) => {
       need((!root || ui.visible(root)) && control.closest('[data-tid="MF"]') === root
         && (!shown || (surface.parentElement?.closest('[data-tid]') ?? null) === root), code);
       const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: shown ? surface : null});
       const backdrops = overlays.masks.filter(mask => !overlays.blockingMasks.includes(mask));
       need(!overlays.foreignDialogs.length && overlays.menus.every(element => shown && surface.contains(element))
-        && backdrops.length <= 1 && backdrops.every(mask => isMainBackdrop(mask, root)
+        && backdrops.length <= 1 && backdrops.every(mask => state.isMainBackdrop(mask)
           && (!backdrop || backdrop === mask)), code);
       backdrop ??= backdrops[0];
-      const remaining = overlays.blockingMasks.filter(mask => mask !== backdrop || !isMainBackdrop(mask, root));
+      const remaining = overlays.blockingMasks.filter(mask => mask !== backdrop || !state.isMainBackdrop(mask));
       const masks = state.withoutRecentCleanMask(next.active, remaining);
-      const ready = state.readyAfterMask(masks, code);
+      const ready = state.readyAfterMask(masks, roots, code);
       return ready && (shown || !overlays.masks.includes(backdrop));
     };
   };
@@ -46,8 +41,7 @@ export async function navigateWorkspaceTabs(ctx) {
     const scope = 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED';
     const routeUnavailable = 'WORKSPACE_PACKAGE_LIST_ROUTE_UNAVAILABLE';
     const quiet = surfaceQuiet(root, toggle);
-    const inScope = next => sameSnapshot(before, next) && sameForm(before.active, next.active)
-      && sameList(before.entries, next.entries, sameForm);
+    const inScope = next => sameSnapshot(before, next);
     let panel;
     const panelNow = code => {
       const current = findPanel();
@@ -56,14 +50,15 @@ export async function navigateWorkspaceTabs(ctx) {
     };
     dispatch(() => toggle.click());
     await wait(next => {
-      need(inScope(next), scope);
-      panel ??= panelNow(routeUnavailable);
-      if (!panel) quiet(next, null, false, routeUnavailable);
-      return !!panel;
-    }, 'WORKSPACE_NAVIGATOR_UNAVAILABLE');
+      need(inScope(next), panel ? routeUnavailable : scope);
+      const current = panelNow(routeUnavailable);
+      need(!panel || panel === current, routeUnavailable);
+      panel ??= current;
+      return quiet(next, panel, !!current, state.maskRoots(), routeUnavailable) && !!current;
+    }, () => panel ? routeUnavailable : 'WORKSPACE_NAVIGATOR_UNAVAILABLE');
     const readyLink = (next, expected) => {
       need(inScope(next) && panelNow(routeUnavailable) === panel, routeUnavailable);
-      if (!quiet(next, panel, true, routeUnavailable)) return null;
+      if (!quiet(next, panel, true, state.maskRoots(), routeUnavailable)) return null;
       const tree = ui.inside(panel, panelTid + ';tree');
       const link = ui.inside(tree, panelTid + ';colNavigation_Сервер>Пакеты;TreeText');
       const ready = link && ui.text(link) === 'Пакеты' && ui.hitPoint(link) ? link : null;
@@ -95,36 +90,36 @@ export async function navigateWorkspaceTabs(ctx) {
       const keptHome = next.entries.filter(homeTab).filter(entry => before.entries.some(old => old.card === entry.card));
       const added = next.entries.filter(entry => !survivors.includes(entry) && !keptHome.includes(entry));
       const [created] = added;
-      const target = existing ? next.entries.find(entry => sameForm(existing, entry)) : created;
+      const target = existing ? next.entries.find(entry => sameEntry(existing, entry)) : created;
       const atTarget = !!target && next.active === target;
       const shown = activePanel();
-      need(next.root === before.root && samePackages(before, next) && sameList(beforeWithoutHome, survivors, sameForm)
-        && keptHome.every(entry => before.entries.some(old => sameForm(old, entry)))
+      need(next.root === before.root && samePackages(before, next) && sameList(beforeWithoutHome, survivors, sameEntry)
+        && keptHome.every(entry => before.entries.some(old => sameEntry(old, entry)))
         && added.length <= (existing ? 0 : 1)
         && (!created || serviceCandidate(created, 'maptree-icon-packages', ';PackagesListForm'))
-        && (atTarget || sameForm(next.active, before.active) && (!before.grid || next.grid?.grid === before.grid.grid))
+        && (atTarget || sameEntry(next.active, before.active) && (!before.grid || next.grid?.grid === before.grid.grid))
         && (next.hash === before.hash || atTarget && !next.hash), scope);
       trackCreated(created);
-      if (!quiet(next, panel, shown, scope)) return false;
+      if (!quiet(next, panel, shown, state.maskRoots(before.active, target), scope)) return false;
       return atTarget && isList(target) && next.grid?.kind === 'packages';
     }, 'WORKSPACE_PACKAGE_LIST_UNCONFIRMED');
     const closeReady = next => {
-      need(sameSnapshot(reached, next) && sameList(reached.entries, next.entries, sameForm), scope);
+      need(sameSnapshot(reached, next), scope);
       const shown = activePanel();
-      return quiet(next, panel, shown, scope);
+      return quiet(next, panel, shown, state.maskRoots(reached.active), scope);
     };
     const closeCode = 'WORKSPACE_NAVIGATOR_CLOSE_UNCONFIRMED';
     let clickedClose = false;
     const closeFrom = await wait(next => {
       if (!closeReady(next)) return false;
-      if (panelHidden) return !next.output.blocked;
+      if (panelHidden) return true;
       need(ui.control(document, 'MF;cntMain;tlbMainToolbar;btnNavigator') === toggle, scope);
       toggle.click();
       clickedClose = true;
       return true;
     }, closeCode);
     if (!clickedClose) return closeFrom;
-    return wait(next => closeReady(next) && panelHidden && !next.output.blocked, closeCode);
+    return wait(next => closeReady(next) && panelHidden, closeCode);
   }
   const sendKey = (element, key, keyCode, ctrlKey = false) => {
     dispatch(() => {
@@ -142,9 +137,11 @@ export async function navigateWorkspaceTabs(ctx) {
     need(target?.output.form_tid && !target.tab.disabled, 'WORKSPACE_TAB_NEIGHBOR_UNAVAILABLE');
     sendKey(active.el, left ? 'ArrowLeft' : 'ArrowRight', left ? 37 : 39);
     return wait(next => {
-      need(samePackages(before, next) && sameList(before.entries, next.entries, sameEntry)
-        && (sameEntry(active, next.active) || sameEntry(target, next.active)), 'WORKSPACE_TAB_CHANGED');
-      return !next.output.blocked && sameEntry(target, next.active);
+      const code = 'WORKSPACE_TAB_CHANGED';
+      const selected = sameEntry(target, next.active);
+      need(next.root === before.root && samePackages(before, next) && sameList(before.entries, next.entries, sameEntry)
+        && (sameEntry(active, next.active) || selected) && (next.hash === before.hash || selected && !next.hash), code);
+      return state.quiet(next, state.maskRoots(active, target), code) && selected;
     }, 'WORKSPACE_TAB_KEY_UNCONFIRMED');
   }
   if (input.command === 'return_parent') {
@@ -166,17 +163,17 @@ export async function navigateWorkspaceTabs(ctx) {
       const [created] = added;
       need(next.root === before.root && samePackages(before, next)
         && sameList(before.entries.filter(entry => !removed.includes(entry)),
-          next.entries.filter(entry => !added.includes(entry)), sameForm)
+          next.entries.filter(entry => !added.includes(entry)), sameEntry)
         && removed.length <= (existing ? 0 : 1) && removed.every(homeTab)
         && added.length <= (existing ? 0 : 1) && (!created || (
           !before.entries.some(entry => entry.card === created.card)
           && (!created.node || created.node === parent) && (!created.pkg || created.pkg === active.pkg)
           && (!created.output.form_tid || created.output.form_tid === created.output.card_tid + ';ModelForm')
           && (!created.output.icon || created.output.icon === 'maptree-icon-workflow')))
-        && (sameForm(next.active, active) || (existing ? sameForm(next.active, existing) : next.active === created))
-        && !next.overlays.dialogs.length && !next.overlays.menus.length, scope);
+        && (sameEntry(next.active, active) || (existing ? sameEntry(next.active, existing) : next.active === created))
+        && (next.hash === before.hash || next.active?.node === parent && !next.hash), scope);
       trackCreated(created);
-      if (!state.readyAfterMask(state.withoutRecentCleanMask(next.active, next.overlays.blockingMasks), scope)) return false;
+      if (!state.quiet(next, state.maskRoots(active, existing ?? created), scope)) return false;
       return next.active?.node === parent && next.active.pkg === active.pkg
         && next.active.output.form_tid?.endsWith(';ModelForm');
     }, 'WORKSPACE_PARENT_UNCONFIRMED');
@@ -199,12 +196,14 @@ export async function navigateWorkspaceTabs(ctx) {
     }
     dispatch(() => button.click());
     return wait(next => {
-      need(next.active?.card === active.card && next.active.pkg === active.pkg && samePackages(before, next)
-        && sameList(before.entries, next.entries, (a, b) => a.card === active.card ? b.card === a.card : sameEntry(a, b)),
-      'WORKSPACE_HISTORY_SCOPE_CHANGED');
+      const code = 'WORKSPACE_HISTORY_SCOPE_CHANGED';
+      need(next.root === before.root && state.sameCard(active, next.active) && next.active.pkg === active.pkg
+        && next.active.form === active.form && next.active.output.form_tid === active.output.form_tid
+        && samePackages(before, next) && (next.hash === before.hash || !next.hash)
+        && sameList(before.entries, next.entries, (a, b) => a === active ? b === next.active : sameEntry(a, b)), code);
       const reached = expectedPath ? JSON.stringify(next.active.output.navigation_path) === JSON.stringify(expectedPath)
         : !sameEntry(active, next.active);
-      return !next.output.blocked && next.active.output.form_tid && reached;
+      return state.quiet(next, state.maskRoots(active), code) && next.active.output.form_tid && reached;
     }, 'WORKSPACE_HISTORY_UNCONFIRMED');
   }
   if (input.command === 'scroll') {
@@ -217,9 +216,8 @@ export async function navigateWorkspaceTabs(ctx) {
     dispatch(() => { scroller.scrollLeft = old + (left ? -20 : 20); });
     return wait(next => {
       const code = 'WORKSPACE_TAB_CHANGED';
-      need(sameSnapshot(before, next) && next.scroller === scroller && sameList(before.entries, next.entries, sameForm)
-        && !next.overlays.dialogs.length && !next.overlays.menus.length, code);
-      if (!state.readyAfterMask(state.withoutRecentCleanMask(next.active, next.overlays.blockingMasks), code)) return false;
+      need(sameSnapshot(before, next) && next.scroller === scroller, code);
+      if (!state.quiet(next, state.maskRoots(), code)) return false;
       return left ? next.output.scroll_left < old : next.output.scroll_left > old;
     }, 'WORKSPACE_SCROLL_UNCONFIRMED');
   }
@@ -238,10 +236,9 @@ export async function navigateWorkspaceTabs(ctx) {
   let menu;
   const readyChoice = next => {
     const currentMenu = ui.one(ui.exact(appMenu));
-    need(sameSnapshot(before, next) && sameList(before.entries, next.entries, sameForm)
-      && (!menu || menu === currentMenu), menuCode);
+    need(sameSnapshot(before, next) && (!menu || menu === currentMenu), menuCode);
     menu ??= currentMenu;
-    if (!quiet(next, menu, !!currentMenu, menuCode) || !currentMenu || !ui.inside(menu, buttonTid)) return null;
+    if (!quiet(next, menu, !!currentMenu, state.maskRoots(), menuCode) || !currentMenu || !ui.inside(menu, buttonTid)) return null;
     return ui.control(menu, buttonTid, label);
   };
   dispatch(() => avatar.click());
@@ -263,15 +260,15 @@ export async function navigateWorkspaceTabs(ctx) {
     const survivors = next.entries.filter(entry => before.entries.some(old => old.card === entry.card));
     const added = next.entries.filter(entry => !survivors.includes(entry));
     const [created] = added;
-    const target = existing ? next.entries.find(entry => sameForm(existing, entry)) : created;
+    const target = existing ? next.entries.find(entry => sameEntry(existing, entry)) : created;
     const atTarget = !!target && next.active === target;
     const currentMenu = ui.one(ui.exact(appMenu));
-    need(next.root === before.root && samePackages(before, next) && sameList(before.entries, survivors, sameForm)
+    need(next.root === before.root && samePackages(before, next) && sameList(before.entries, survivors, sameEntry)
       && added.length <= (existing ? 0 : 1) && (!created || serviceCandidate(created, icon, suffix))
-      && (sameForm(next.active, before.active) || atTarget) && (!currentMenu || currentMenu === menu)
+      && (sameEntry(next.active, before.active) || atTarget) && (!currentMenu || currentMenu === menu)
       && (next.hash === before.hash || atTarget && !next.hash), code);
     trackCreated(created);
-    if (!quiet(next, menu, !!currentMenu, menuCode)) return false;
+    if (!quiet(next, menu, !!currentMenu, state.maskRoots(before.active, target), menuCode)) return false;
     return !currentMenu && atTarget && serviceTab(target);
   }, 'WORKSPACE_SERVICE_TAB_UNCONFIRMED');
 }

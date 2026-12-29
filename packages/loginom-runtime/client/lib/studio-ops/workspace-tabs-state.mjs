@@ -19,20 +19,39 @@ export function workspaceTabsState(ui, task) {
       || mask.getAttribute('role') !== 'presentation') return false;
     const grid = ui.native(ui.inside(form, formTid + ';grdRecentPackages'));
     const store = grid?.getStore?.();
-    return store?.isLoading?.() === false && store?.getSource?.()?.isLoading?.() === false;
+    const source = store?.getSource?.();
+    return store?.isLoading?.() === false && source?.isLoading?.() === false
+      && ui.readCompleteStoreRows(source, {maxItems: 10000}).complete;
   };
   const withoutRecentCleanMask = (entry, masks) => {
     const localMasks = masks.filter(mask => isRecentCleanMask(entry, mask));
     return localMasks.length === 1 ? masks.filter(mask => mask !== localMasks[0]) : masks;
   };
 
-  const isPlainBackdrop = mask => mask?.matches('.x-mask:not(.bg-mask-message):not(.x-mask-msg)') && !text(mask);
-  const isTransitionMask = (masks, root) => masks.length === 1 && masks[0] === root
-    && root.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && root.getAttribute('role') === null;
-  const readyAfterMask = (masks, code) => {
+  const isMainBackdrop = (mask, pinned) => mask && mask.isConnected && mask.ownerDocument === document
+    && mask.matches('.x-mask:not(.bg-mask-message):not(.x-mask-msg)') && !text(mask)
+    && (pinned ? mask === pinned : mask.parentElement === mainRoot
+      && tid(mask) === null && mask.getAttribute('role') === 'presentation' && mask.matches('.x-border-box'));
+  const readyAfterMask = (masks, allowedRoots, code) => {
     if (!masks.length) return true;
-    need(isTransitionMask(masks, mainRoot) && one(exact('MF')) === mainRoot, code);
+    const [mask] = masks;
+    need(masks.length === 1 && allowedRoots.has(mask) && mask.isConnected && mask.ownerDocument === document
+      && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && mask.getAttribute('role') === null, code);
     return false;
+  };
+  const maskRoots = (...entries) => {
+    const roots = new Set(mainRoot ? [mainRoot] : []);
+    for (const entry of entries) {
+      if (!entry) continue;
+      roots.add(entry.cardEl);
+      if (entry.output.form_tid && entry.cardEl.contains(entry.form)) roots.add(entry.form);
+    }
+    return roots;
+  };
+  const quiet = (next, roots, code) => {
+    const {dialogs, menus, blockingMasks} = next.overlays;
+    need(!dialogs.length && !menus.length, code);
+    return readyAfterMask(withoutRecentCleanMask(next.active, blockingMasks), roots, code);
   };
   const sameCard = (a, b) => !!a && !!b && a.card === b.card && a.tab === b.tab && a.el === b.el && a.cardEl === b.cardEl
     && a.output.tab_tid === b.output.tab_tid;
@@ -77,6 +96,7 @@ export function workspaceTabsState(ui, task) {
     guard();
     const bar = workspace.getTabBar?.() ?? workspace.tabBar;
     const tagged = allTid(document);
+    need(one(exact('MF')) === mainRoot, 'WORKSPACE_TAB_CHANGED');
     const shell = one(tagged.filter(el => tid(el) === workspaceTid));
     const root = one(tagged.filter(el => tid(el) === barTid));
     const items = bar?.items?.items;
@@ -162,5 +182,5 @@ export function workspaceTabsState(ui, task) {
   };
   guard();
   return {read, guard, prep, source, map, conn, normalizePath, withoutRecentCleanMask,
-    isPlainBackdrop, isTransitionMask, readyAfterMask, sameCard, trackNewCard};
+    isMainBackdrop, maskRoots, readyAfterMask, quiet, sameCard, trackNewCard};
 }

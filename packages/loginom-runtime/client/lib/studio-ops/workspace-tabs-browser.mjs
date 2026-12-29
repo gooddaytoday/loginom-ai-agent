@@ -4,7 +4,8 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
   let effectPossible = false;
   const sameEntry = (a, b) => a?.card === b?.card && a?.tab === b?.tab && a?.el === b?.el
     && a?.cardEl === b?.cardEl && a?.output.tab_tid === b?.output.tab_tid
-    && a?.node === b?.node && a?.pkg === b?.pkg
+    && a?.node === b?.node && a?.pkg === b?.pkg && a?.form === b?.form
+    && a?.output.form_tid === b?.output.form_tid && a?.output.icon === b?.output.icon
     && a?.output.package_path === b?.output.package_path
     && JSON.stringify(a?.output.navigation_path) === JSON.stringify(b?.output.navigation_path);
   const sameList = (a, b, same) => a.length === b.length && a.every((value, i) => same(value, b[i]));
@@ -13,7 +14,7 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
   const sameTabs = (a, b) => a.root === b.root && sameList(a.entries, b.entries, sameEntry);
   const sameWorkspace = (a, b) => sameTabs(a, b) && samePackages(a, b) && sameEntry(a.active, b.active)
     && a.hash === b.hash && a.output.document_title === b.output.document_title;
-  const sameGrid = (a, b) => a?.grid === b?.grid && sameList(a?.records ?? [], b?.records ?? [], (x, y) => x === y)
+  const sameGrid = (a, b) => a?.grid === b?.grid && a?.element === b?.element && sameList(a?.records ?? [], b?.records ?? [], (x, y) => x === y)
     && JSON.stringify(a?.values) === JSON.stringify(b?.values) && JSON.stringify(a?.output) === JSON.stringify(b?.output);
   const sameSnapshot = (a, b) => sameWorkspace(a, b) && sameGrid(a.grid, b.grid);
   const clear = (state, waitingForMask = false) => {
@@ -55,7 +56,6 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
     let after = before;
     let closeResult;
     let packageListResult;
-    let selectedForm;
     if (task.verifyOnly) {
       need(observed?.id === task.operationId && observed.source === source && sameSnapshot(observed.state, before)
         && observed.state.output.blocked === before.output.blocked && observed.receipt.output.route_consistent === beforeRoute,
@@ -78,7 +78,7 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
         while (true) {
           const next = read();
           if (probe(next)) return next;
-          need(Date.now() + 25 < task.deadline, code);
+          need(Date.now() + 25 < task.deadline, typeof code === 'function' ? code() : code);
           await new Promise(resolve => setTimeout(resolve, 25));
         }
       };
@@ -110,44 +110,26 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
           ({after, closeResult} = await closeTab({ui, input, before, state, target, wait, unchanged, dispatch,
             sameEntry, sameList}));
         } else if (target !== before.active) {
-          const returningToModel = before.active?.output.icon === 'maptree-icon-homepage'
-            && before.active.output.form_tid?.endsWith(';HomePage') && !before.active.pkg
-            && target.pkg && target.output.form_tid === target.output.card_tid + ';ModelForm';
+          const roots = state.maskRoots(before.active, target);
           dispatch(() => target.el.click());
           after = await wait(next => {
             const selected = sameEntry(next.active, target);
-            const sameForm = (a, b) => sameEntry(a, b) && a?.form === b?.form
-              && a?.output.form_tid === b?.output.form_tid;
-            const {blockingMasks, dialogs, menus} = next.overlays;
-            const masks = state.withoutRecentCleanMask(next.active, blockingMasks);
-            const sameRoute = next.hash === before.hash;
-            const exactTarget = selected && sameForm(next.active, target);
-            // Studio can briefly mask the active ModelForm root after hiding Home.
-            const modelMask = returningToModel && exactTarget && sameRoute
-              && !ui.visible(before.active.card.el.dom) && state.isTransitionMask(masks, target.form);
-            const waitingForMask = !dialogs.length && !menus.length && (modelMask ||
-              sameRoute && (sameForm(next.active, before.active) || exactTarget)
-              && !state.readyAfterMask(masks, 'WORKSPACE_UI_BLOCKED'));
-            clear(next, waitingForMask);
-            need(next.root === before.root && sameList(before.entries, next.entries, sameForm) && samePackages(before, next)
-              && (sameForm(next.active, before.active) || exactTarget), 'WORKSPACE_TAB_CHANGED');
-            return exactTarget && !waitingForMask;
+            need(next.hash === before.hash && (sameEntry(next.active, before.active) || selected),
+              next.output.blocked ? 'WORKSPACE_UI_BLOCKED' : 'WORKSPACE_TAB_CHANGED');
+            need(sameTabs(before, next) && samePackages(before, next), 'WORKSPACE_TAB_CHANGED');
+            const ready = state.quiet(next, roots, 'WORKSPACE_UI_BLOCKED');
+            clear(next, !ready);
+            return ready && selected;
           }, 'WORKSPACE_TAB_UNCONFIRMED');
-          selectedForm = target.form;
         }
       }
     }
 
     const route = after === before ? beforeRoute : await routeMatches(after);
     const confirmed = read();
-    need(sameSnapshot(after, confirmed) && (!effectPossible || (
-      !confirmed.output.blocked && confirmed.active?.form === after.active?.form
-      && confirmed.active?.output.form_tid === after.active?.output.form_tid)), 'WORKSPACE_TAB_CHANGED');
-    if (selectedForm) {
-      need(confirmed.active.form === selectedForm
-        && confirmed.active.output.form_tid === after.active.output.form_tid, 'WORKSPACE_TAB_CHANGED');
-      clear(confirmed);
-    }
+    need(sameSnapshot(after, confirmed) && (input.command === 'inspect' || !confirmed.output.blocked),
+      'WORKSPACE_TAB_CHANGED');
+    if (input.command === 'select' && effectPossible) clear(confirmed);
     need(!effectPossible || route !== false, 'WORKSPACE_ROUTE_MISMATCH');
     if (after.recentOpenRefused) {
       return {status: 'FAILED', effectPossible, cleanupComplete: true, phase: 'verified', code: 'WORKSPACE_RECENT_OPEN_REFUSED'};

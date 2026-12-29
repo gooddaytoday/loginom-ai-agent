@@ -32,18 +32,31 @@ export async function closeWorkspaceTab(ctx) {
     unchanged();
   }
 
-  const inspectAfter = (next, allowUnload = false) => {
-    const packages = allowUnload ? before.packages.filter(owner => owner !== pkg) : before.packages;
-    const packageDetails = before.output.packages.filter((_, index) => !allowUnload || before.packages[index] !== pkg);
-    const extras = next.entries.filter(entry => !neighbors.some(old => old.tab === entry.tab));
-    const survivors = next.entries.filter(entry => !extras.includes(entry));
-    need(!next.entries.some(entry => removedEntries.some(old => entry.card === old.card || entry.output.tab_tid === old.output.tab_tid))
-      && sameList(neighbors, survivors, (a, b) => sameEntry(a, b) && a.form === b.form)
+  let closing = removedEntries;
+  const scope = 'WORKSPACE_CLOSE_SCOPE_CHANGED';
+  const trackHome = state.trackNewCard(scope);
+  const inspectAfter = (next, unloaded = false, allowClosing = false) => {
+    const packages = before.packages.filter(owner => !unloaded || owner !== pkg);
+    const packageDetails = before.output.packages.filter((_, index) => !unloaded || before.packages[index] !== pkg);
+    const present = closing.filter(old => next.entries.some(entry => sameEntry(old, entry)));
+    const expected = before.entries.filter(entry => neighbors.includes(entry) || present.includes(entry));
+    const survivors = next.entries.filter(entry => expected.some(old => old.card === entry.card));
+    const extras = next.entries.filter(entry => !survivors.includes(entry));
+    const [home] = extras;
+    need(next.root === before.root && (allowClosing && !unloaded || !present.length)
+      && sameList(expected, survivors, sameEntry)
       && sameList(packages, next.packages, (a, b) => a === b)
       && JSON.stringify(packageDetails) === JSON.stringify(next.output.packages)
-      && (extras.length === 0 || (allowUnload && extras.length === 1 && extras[0].output.form_tid?.endsWith(';HomePage')))
-      && (removedEntries.includes(before.active) || sameEntry(before.active, next.active)), 'WORKSPACE_CLOSE_SCOPE_CHANGED');
+      && (extras.length === 0 || (unloaded && extras.length === 1 && !home.pkg
+        && home.output.icon === 'maptree-icon-homepage' && home.output.form_tid === home.output.card_tid + ';HomePage'
+        && !before.entries.some(old => old.card === home.card || old.output.tab_tid === home.output.tab_tid)))
+      && (removedEntries.includes(before.active) || sameEntry(before.active, next.active))
+      && (next.hash === before.hash || !next.hash && !sameEntry(before.active, next.active)), scope);
+    closing = present;
+    trackHome(home);
+    return present.length === 0;
   };
+  const roots = state.maskRoots(target);
   const message = dialog => ui.text(ui.inside(dialog, 'msgbox;cnt;cnt;cmp') ?? ui.inside(dialog, 'msgbox;cnt;cnt'));
   const dialogCode = 'WORKSPACE_CLOSE_DIALOG_UNVERIFIED';
   const quiet = (next, prompt, previous) => {
@@ -52,8 +65,9 @@ export async function closeWorkspaceTab(ctx) {
     need(dialogs.length <= 1 && !errorDialogs.length && !menus.length, dialogCode);
     if (!dialog) {
       need(!prompt?.dialog, dialogCode);
-      const masks = blockingMasks.filter(mask => mask !== previous?.backdrop || !state.isPlainBackdrop(mask));
-      return state.readyAfterMask(state.withoutRecentCleanMask(next.active, masks), dialogCode);
+      const masks = blockingMasks.filter(mask => mask !== previous?.backdrop || !state.isMainBackdrop(mask, previous.backdrop));
+      return state.readyAfterMask(state.withoutRecentCleanMask(next.active, masks), roots, dialogCode)
+        && !ui.visible(previous?.backdrop);
     }
     const current = previous?.dialog === dialog && previous.pattern.test(message(dialog)) ? previous : prompt;
     need(current && (!current.dialog || current.dialog === dialog) && dialog.matches('.x-window.x-message-box')
@@ -65,11 +79,11 @@ export async function closeWorkspaceTab(ctx) {
     const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: dialog});
     const backdrops = overlays.masks.filter(mask => !overlays.blockingMasks.includes(mask));
     need(!overlays.foreignDialogs.length && !overlays.menus.length && backdrops.every(mask =>
-      mask === manager?.mask?.dom && state.isPlainBackdrop(mask)
+      mask === manager?.mask?.dom && state.isMainBackdrop(mask, manager.mask.dom)
       && (!current.backdrop || current.backdrop === mask)), dialogCode);
     current.dialog = dialog;
     current.backdrop ??= backdrops[0];
-    const ready = state.readyAfterMask(state.withoutRecentCleanMask(next.active, overlays.blockingMasks), dialogCode);
+    const ready = state.readyAfterMask(state.withoutRecentCleanMask(next.active, overlays.blockingMasks), roots, dialogCode);
     return ready && current === prompt;
   };
   const question = prefix => {
@@ -84,9 +98,9 @@ export async function closeWorkspaceTab(ctx) {
     const closed = await dispatch(() => state.map.ClosePackage(pkg, false, true));
     need(closed === true, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
     const after = await wait(next => {
-      if (next.output.blocked || next.packages.includes(pkg)) return false;
-      inspectAfter(next, true);
-      return true;
+      const unloaded = !next.packages.includes(pkg);
+      inspectAfter(next, unloaded, true);
+      return state.quiet(next, roots, scope) && unloaded;
     }, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
     return {after, closeResult: 'package_unloaded'};
   }
@@ -94,12 +108,8 @@ export async function closeWorkspaceTab(ctx) {
   dispatch(() => close.click());
   const first = last ? {pattern: firstQuestion} : null;
   const removed = await wait(next => {
-    if (next.entries.some(entry => entry.tab === target.tab)) {
-      quiet(next, first);
-      return false;
-    }
-    inspectAfter(next);
-    return quiet(next, first) && (!last || !!first.dialog);
+    const closed = inspectAfter(next, false, true);
+    return quiet(next, first) && closed && (!last || !!first.dialog);
   }, 'WORKSPACE_TAB_CLOSE_UNCONFIRMED');
   if (!last) return {after: removed, closeResult: 'tab_closed'};
 
@@ -127,7 +137,7 @@ export async function closeWorkspaceTab(ctx) {
   const after = await wait(next => {
     const unloaded = unload && !next.packages.includes(pkg);
     inspectAfter(next, unloaded);
-    return quiet(next, null, answered) && !next.output.blocked && (!unload || unloaded);
+    return quiet(next, null, answered) && (!unload || unloaded);
   }, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
   return {after, closeResult: unload ? 'package_unloaded' : 'package_retained'};
 }

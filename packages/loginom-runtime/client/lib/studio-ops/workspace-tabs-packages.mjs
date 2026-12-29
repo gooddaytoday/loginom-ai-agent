@@ -51,21 +51,21 @@ export async function activateWorkspacePackage({ui, input, before, state, wait, 
     const added = next.entries.filter(entry => !survivors.includes(entry));
     const [created] = added;
     const records = surface.readRows();
-    const pendingOwner = created && !created.pkg && !created.node
+    const packageCard = created && (created.pkg === pkg || !created.pkg && !created.node)
       && (!created.output.form_tid || [';PackageForm', ';ModelForm'].some(suffix =>
         created.output.form_tid === created.output.card_tid + suffix))
       && (!created.output.icon || ['maptree-icon-package', 'maptree-icon-workflow'].includes(created.output.icon));
-    const known = (a, b) => sameEntry(a, b) && a.form === b.form;
-    const existingTarget = before.entries.some(entry => entry.pkg === pkg && known(entry, next.active));
-    need(next.root === before.root && samePackages(before, next) && sameList(before.entries, survivors, known)
+    const existingTarget = before.entries.find(entry => entry.pkg === pkg && sameEntry(entry, next.active));
+    const atList = sameEntry(next.active, before.active);
+    need(next.root === before.root && samePackages(before, next) && sameList(before.entries, survivors, sameEntry)
       && added.length <= (modifiers ? 0 : 1)
-      && (!created || next.active === created && (created.pkg === pkg || pendingOwner))
-      && !next.overlays.dialogs.length && !next.overlays.menus.length
-      && (known(next.active, before.active) || !modifiers && (existingTarget || !!created))
+      && (!created || next.active === created && packageCard)
+      && (atList || !modifiers && (existingTarget || created))
+      && (next.hash === before.hash || !atList && !next.hash)
       && surface.element.isConnected && records.complete && sameList(surface.records, records.items, (a, b) => a === b)
       && isSelected() && record.data.PackageNode === pkg, scope);
     trackCreated(created);
-    if (!state.readyAfterMask(state.withoutRecentCleanMask(next.active, next.overlays.blockingMasks), scope)) return false;
+    if (!state.quiet(next, state.maskRoots(before.active, existingTarget ?? created), scope)) return false;
     return modifiers ? Date.now() >= settlesAt : next.active?.pkg === pkg && !!next.active.output.form_tid;
   }, 'WORKSPACE_PACKAGE_LIST_ACTIVATION_UNCONFIRMED');
   return {after, packageListResult: {
