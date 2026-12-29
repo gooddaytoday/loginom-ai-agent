@@ -1,0 +1,201 @@
+{
+  "external_effects": [
+    {
+      "destination": {
+        "provider": "postgresql",
+        "database": "fixture",
+        "schema": "stage0_fixture",
+        "table": "Target"
+      },
+      "operation": {
+        "id": "base-append-1",
+        "node_type": "exports.database",
+        "mode": "append",
+        "input": "data/base.csv"
+      },
+      "cold_execute_forbidden": true,
+      "duplicate_policy": "preserve_all",
+      "row_order": "Id ASC, Label COLLATE \"C\" ASC NULLS FIRST, Amount ASC",
+      "columns": [
+        {
+          "name": "Id",
+          "label": "Id",
+          "type": "integer",
+          "sql_type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "Label",
+          "label": "Label",
+          "type": "string",
+          "sql_type": "text",
+          "nullable": true
+        },
+        {
+          "name": "Amount",
+          "label": "Amount",
+          "type": "integer",
+          "sql_type": "integer",
+          "nullable": false
+        }
+      ],
+      "before": {
+        "row_count": 3,
+        "rows": [
+          [
+            1,
+            "A",
+            10
+          ],
+          [
+            2,
+            "B",
+            20
+          ],
+          [
+            9,
+            "Z",
+            90
+          ]
+        ]
+      },
+      "after": {
+        "row_count": 5,
+        "rows": [
+          [
+            1,
+            "A",
+            10
+          ],
+          [
+            2,
+            "B",
+            20
+          ],
+          [
+            2,
+            "B2",
+            25
+          ],
+          [
+            3,
+            "C",
+            30
+          ],
+          [
+            9,
+            "Z",
+            90
+          ]
+        ]
+      },
+      "expected_write_count": 2
+    },
+    {
+      "destination": {
+        "provider": "postgresql",
+        "database": "fixture",
+        "schema": "stage0_fixture",
+        "table": "Target"
+      },
+      "operation": {
+        "id": "duplicates-append-1",
+        "node_type": "exports.database",
+        "mode": "append",
+        "input": "data/duplicates.csv"
+      },
+      "cold_execute_forbidden": true,
+      "duplicate_policy": "preserve_all",
+      "row_order": "Id ASC, Label COLLATE \"C\" ASC NULLS FIRST, Amount ASC",
+      "columns": [
+        {
+          "name": "Id",
+          "label": "Id",
+          "type": "integer",
+          "sql_type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "Label",
+          "label": "Label",
+          "type": "string",
+          "sql_type": "text",
+          "nullable": true
+        },
+        {
+          "name": "Amount",
+          "label": "Amount",
+          "type": "integer",
+          "sql_type": "integer",
+          "nullable": false
+        }
+      ],
+      "before": {
+        "row_count": 3,
+        "rows": [
+          [
+            1,
+            "A",
+            10
+          ],
+          [
+            2,
+            "B",
+            20
+          ],
+          [
+            9,
+            "Z",
+            90
+          ]
+        ]
+      },
+      "after": {
+        "row_count": 8,
+        "rows": [
+          [
+            1,
+            "A",
+            10
+          ],
+          [
+            2,
+            "B",
+            20
+          ],
+          [
+            4,
+            "A",
+            15
+          ],
+          [
+            4,
+            "A",
+            15
+          ],
+          [
+            5,
+            "A",
+            5
+          ],
+          [
+            6,
+            "",
+            0
+          ],
+          [
+            7,
+            null,
+            0
+          ],
+          [
+            9,
+            "Z",
+            90
+          ]
+        ]
+      },
+      "expected_write_count": 5
+    }
+  ]
+}

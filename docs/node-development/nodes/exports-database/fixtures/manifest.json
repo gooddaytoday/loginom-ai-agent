@@ -1,0 +1,113 @@
+{
+  "provenance": "synthetic",
+  "columns": [
+    {
+      "name": "Id",
+      "label": "Id",
+      "type": "integer",
+      "sql_type": "integer",
+      "nullable": false
+    },
+    {
+      "name": "Label",
+      "label": "Label",
+      "type": "string",
+      "sql_type": "text",
+      "nullable": true
+    },
+    {
+      "name": "Amount",
+      "label": "Amount",
+      "type": "integer",
+      "sql_type": "integer",
+      "nullable": false
+    }
+  ],
+  "files": {
+    "acceptance/data/base.csv": {
+      "bytes": 31,
+      "sha256": "d3f6de8c16e413f1cc07ecafb0930cc314f44f0691756200da3dc66102f11c8d",
+      "field_order": [
+        "Id",
+        "Label",
+        "Amount"
+      ]
+    },
+    "acceptance/data/constraints.csv": {
+      "bytes": 46,
+      "sha256": "6efc6b2ab915e43f1dded04dc2b6021d6fe82d87fa18866d447eedeb5072e873",
+      "field_order": [
+        "Id",
+        "Label",
+        "Amount"
+      ]
+    },
+    "acceptance/data/duplicates.csv": {
+      "bytes": 48,
+      "sha256": "7fe1298e2c8fefbe3138062cba16a1f47813f73aae0bea7ee943a8dd170a1d9d",
+      "field_order": [
+        "Id",
+        "Label",
+        "Amount"
+      ]
+    },
+    "acceptance/data/empty.csv": {
+      "bytes": 16,
+      "sha256": "528c7a610ce000e229482246999fe8ca1cda3c6c0c41a12bb6f01734c51a8faf",
+      "field_order": [
+        "Id",
+        "Label",
+        "Amount"
+      ]
+    },
+    "acceptance/data/replace.csv": {
+      "bytes": 24,
+      "sha256": "02caf0be11881ef150fbe4e3b33f0f43ba0d32659484efc70ec8b361eb6f7dbf",
+      "field_order": [
+        "Amount",
+        "Id",
+        "Label"
+      ]
+    },
+    "fixtures/target-before.csv": {
+      "bytes": 37,
+      "sha256": "eb67780263952ed4c6d67de06927542dbf660165d63201214d9068783ceaf768",
+      "field_order": [
+        "Id",
+        "Label",
+        "Amount"
+      ]
+    },
+    "fixtures/target.sql": {
+      "bytes": 347,
+      "sha256": "08142664136865769621df97329ce5552ff439f053895b242d186c3f72a571cb"
+    }
+  },
+  "external_objects": [
+    {
+      "schema": "stage0_fixture",
+      "table": "Target",
+      "ddl": "fixtures/target.sql",
+      "seed": "fixtures/target-before.csv",
+      "primary_key": [],
+      "not_null": [
+        "Id",
+        "Amount"
+      ]
+    },
+    {
+      "schema": "stage0_fixture",
+      "table": "TargetConstraints",
+      "ddl": "fixtures/target.sql",
+      "seed": "fixtures/target-before.csv",
+      "primary_key": [
+        "Id"
+      ],
+      "not_null": [
+        "Id",
+        "Label",
+        "Amount"
+      ]
+    }
+  ]
+}
