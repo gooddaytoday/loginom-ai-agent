@@ -691,9 +691,11 @@ async function validateNativeCase(taskDir: string, attemptDir: string, id: strin
   if (spec.input && !await checkNativeInput(taskDir, stages[sourceRole]!, runs[sourceRole]!, evidence, spec.input) ||
     spec.additionalInput && !await checkNativeInput(taskDir, stages.second!, runs.second!, evidence, spec.additionalInput))
     return fail("inputs: saved source, file delivery or import settings differ")
-  if (id === "integration-restrequest-local" &&
-    (!restSimulationOnly(rawEvents, sessionId, runs.target!) || !await restNetworkDenied(attemptDir, sessionId, runs.target!)))
-    return fail("events: REST simulation requires attempt-bound external network denial")
+  if (id === "integration-restrequest-local") {
+    const interval = restSimulationInterval(rawEvents, sessionId, runs.target!)
+    if (!interval || !await restNetworkDenied(attemptDir, sessionId, runs.target!, interval))
+      return fail("events: REST simulation requires attempt-bound external network denial")
+  }
 
   const oracle = await Bun.file(path.join(taskDir, "oracle.csv")).text()
   const nullMarker = spec.exportFormat?.nullMarker ?? spec.resultNullMarker ?? "?"
@@ -1529,29 +1531,131 @@ function persistedExportSchema(node: NodeXml, fields: NativeNodeCase["fields"]) 
     Object.entries(fields).map(([name, type]) => [name, xmlTypes[type]]))
 }
 
-function restSimulationOnly(raw: string, sessionId: string, run: Execution) {
-  for (const line of raw.split(/\r?\n/)) {
-    if (!line.trim()) continue
-    const event = JSON.parse(line), part = event.part
-    if (event.sessionID !== sessionId || part?.type !== "tool") continue
-    const input = part.state?.input
-    if (typeof part.tool !== "string" || /(?:^|_)(?:bash|shell|exec_command|webfetch|websearch|http_request|browser_run_code|test_connection)(?:_|$)/.test(part.tool))
-      return false
-    if (part.tool === "loginom_dock_node_apply" && input?.target?.type === "integration.rest_request" &&
-      input.operation_id !== run.request.input.operation_id) return false
+const cliEventParts = new Map([
+  ["tool_use", "tool"], ["step_start", "step-start"], ["step_finish", "step-finish"],
+  ["text", "text"], ["reasoning", "reasoning"],
+])
+
+function restSimulationInterval(raw: string, sessionId: string, run: Execution) {
+  const operationId = run.request.input.operation_id
+  let minEventMs = Infinity, maxEventMs = -Infinity
+  try {
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const event: unknown = JSON.parse(line)
+      if (!record(event) || typeof event.sessionID !== "string" || !event.sessionID) return
+      if (event.sessionID !== sessionId) continue
+      if (!finiteTimestamp(event.timestamp) || typeof event.type !== "string") return
+      minEventMs = Math.min(minEventMs, event.timestamp)
+      maxEventMs = Math.max(maxEventMs, event.timestamp)
+      const part = event.part
+      if (event.type === "error" || event.type === "session.status") {
+        if (part !== undefined) return
+        continue
+      }
+      const partType = cliEventParts.get(event.type)
+      if (!partType || !record(part) || part.type !== partType ||
+        (part.sessionID !== undefined && part.sessionID !== sessionId)) return
+      const state = part.state
+      if (partType === "tool" && (typeof part.tool !== "string" || !record(state) || !restToolAllowed(part.tool, state, operationId)))
+        return
+      const time = partType === "tool" && record(state) ? state.time : part.time
+      if (partType !== "tool" && time === undefined) continue
+      // The CLI emits terminal tool events after the call has already started.
+      if (!record(time) || !finiteTimestamp(time.start) || !finiteTimestamp(time.end) || time.end < time.start) return
+      minEventMs = Math.min(minEventMs, time.start)
+      maxEventMs = Math.max(maxEventMs, time.end)
+    }
+    if (Number.isFinite(minEventMs) && Number.isFinite(maxEventMs)) return { minEventMs, maxEventMs }
+  } catch {
+    return
+  }
+}
+
+function finiteTimestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value)
+}
+
+function restToolAllowed(tool: string, state: Record<string, unknown>, operationId: string) {
+  const input = state.input
+  if (!tool || !record(input) || (state.status !== "completed" && state.status !== "error")) return false
+  if (/(?:^|_)(?:bash|shell|exec_command|webfetch|websearch|http_request|browser_run_code|test_connection)(?:_|$)/.test(tool))
+    return false
+  const parameters = record(input.parameters) ? input.parameters : undefined
+  if (/(?:^|_)dock_connection_/.test(tool) && (connectionProbe(input) || connectionProbe(parameters))) return false
+  if (tool === "loginom_dock_node_apply" && record(input.target) && input.target.type === "integration.rest_request" &&
+    input.operation_id !== operationId) return false
+  if (/^(?:loginom_)?dock_action_run$/.test(tool)) {
+    const key = input.action_key
+    if (networkAction(key) || (typeof key === "string" && /^connection[._]/i.test(key.trim()) &&
+      (connectionProbe(input) || connectionProbe(parameters)))) return false
+    if ((restRequest(input) || restRequest(parameters)) &&
+      !matchesRestOperation(input.operation_id, parameters?.operation_id, operationId)) return false
+  }
+  if (/^(?:loginom_)?dock_operation_inspect$/.test(tool) && state.status === "completed") {
+    if (record(state.metadata) && state.metadata.truncated === true) return false
+    return restInspectionOnly(state.output, operationId)
   }
   return true
 }
 
-async function restNetworkDenied(attemptDir: string, sessionId: string, run: Execution) {
+function matchesRestOperation(outerId: unknown, innerId: unknown, operationId: string) {
+  return (outerId ?? innerId) === operationId && (innerId === undefined || innerId === operationId)
+}
+
+function connectionProbe(input: unknown) {
+  return record(input) && (input.verify === true ||
+    (typeof input.action === "string" && /^(?:test|connect|verify|test_sqlite|connect_sqlite)$/i.test(input.action.trim())))
+}
+
+function networkAction(key: unknown) {
+  if (typeof key !== "string") return false
+  const action = key.trim().toLowerCase()
+  const words = action.split(/[._]/)
+  return (words.includes("connection") && words.some(word => ["test", "connect", "verify", "probe", "check"].includes(word))) ||
+    /^(?:network|external)[._](?:probe|request)$|^http[._]request$/.test(action)
+}
+
+function restRequest(input: unknown) {
+  if (!record(input)) return false
+  const type = "integration.rest_request"
+  return [input.action_key, input.type, input.node_type].includes(type) ||
+    [input.target, input.node].some(node => record(node) && node.type === type) ||
+    (record(input.configuration) && record(input.configuration.readback) && input.configuration.readback.kind === "rest_request")
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function restInspectionOnly(value: unknown, operationId: string) {
+  try {
+    // The CLI joins Dock's JSON receipt and separate verification text blocks.
+    const receipt: unknown = typeof value === "string" ? JSON.parse(value.split(/\r?\n\r?\n/, 1)[0]!) : value
+    if (!record(receipt) || (receipt.output !== undefined && !record(receipt.output))) return false
+    const retained = receipt.output?.outcome
+    if (retained == null) return true
+    const outcome: unknown = typeof retained === "string" ? JSON.parse(retained) : retained
+    if (!record(outcome)) return false
+    const output = record(outcome.output) ? outcome.output : undefined
+    if (networkAction(outcome.action_key) || connectionProbe(outcome) || connectionProbe(output)) return false
+    if (!restRequest(outcome) && !restRequest(output)) return true
+    return matchesRestOperation(outcome.operation_id, output?.operation_id, operationId)
+  } catch {
+    return false
+  }
+}
+
+async function restNetworkDenied(attemptDir: string, sessionId: string, run: Execution,
+  interval: { minEventMs: number; maxEventMs: number }) {
   try {
     // The operator's isolation receipt lives beside result.json, outside model artifacts.
     const receipt = await Bun.file(path.join(attemptDir, "network-policy.json")).json()
     return receipt.external_egress === "denied" && receipt.connection_probe_disabled === true &&
       receipt.session_id === sessionId && receipt.operation_id === run.request.input.operation_id &&
       receipt.execution_id === run.receipt.output.execution.execution_id &&
-      Number.isFinite(receipt.active_from_ms) && receipt.active_from_ms <= run.request.start &&
-      Number.isFinite(receipt.active_through_ms) && receipt.active_through_ms >= run.receipt.end
+      Number.isFinite(receipt.active_from_ms) && receipt.active_from_ms <= Math.min(run.request.start, interval.minEventMs) &&
+      Number.isFinite(receipt.active_through_ms) && receipt.active_through_ms >= Math.max(run.receipt.end, interval.maxEventMs)
   } catch {
     return false
   }

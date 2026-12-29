@@ -56,11 +56,12 @@ const sourceName = "/user/delivered-series.csv"
 const identity = (id: string) => ({ document_id: "document", workflow_id: "workflow", node_id: id })
 const digest = (bytes: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
 
-function toolEvent(index: number, tool: string, input: object, output: object) {
+function toolEvent(index: number, tool: string, input: object, output: object | string) {
   return JSON.stringify({
-    type: "tool_use", sessionID: "offline",
+    type: "tool_use", sessionID: "offline", timestamp: 2 * index + 1,
     part: { type: "tool", id: String(index), tool: `loginom_dock_${tool}`,
-      state: { status: "completed", input, output: JSON.stringify(output), time: { start: 2 * index, end: 2 * index + 1 } } },
+      state: { status: "completed", input, output: typeof output === "string" ? output : JSON.stringify(output),
+        time: { start: 2 * index, end: 2 * index + 1 } } },
   })
 }
 
@@ -226,6 +227,7 @@ type Wave14FixtureOptions = {
   observed?: (values: Record<string, unknown>) => void
   network?: "missing" | "late" | "foreign"
   restNetworkTool?: boolean
+  additionalEvents?: string[]
 }
 
 async function wave14Fixture(dir: string, id: Wave14Case, options: Wave14FixtureOptions = {}) {
@@ -312,15 +314,109 @@ async function wave14Fixture(dir: string, id: Wave14Case, options: Wave14Fixture
   })
   const events = [delivery, apply, exported]
   if (options.restNetworkTool) events.push(toolEvent(4, "test_connection", {}, {}))
+  events.push(...(options.additionalEvents ?? []))
   await Bun.write(path.join(dir, "events.jsonl"), events.join("\n"))
   await Bun.write(path.join(artifact, "results", path.basename(resultPath)), csv)
   if (rest && options.network !== "missing") await Bun.write(path.join(dir, "network-policy.json"), JSON.stringify({
     external_egress: "denied", connection_probe_disabled: true, session_id: "offline",
     operation_id: "operation-target", execution_id: options.network === "foreign" ? "other-run" : "execution-target",
-    active_from_ms: options.network === "late" ? 5 : 1, active_through_ms: 10,
+    active_from_ms: options.network === "late" ? 5 : 1, active_through_ms: 12,
   }))
   return validateNodeAttempt(task, dir)
 }
+
+test("REST simulation CLI rejects a Dock REST connection test", async () => {
+  const id = "integration-restrequest-local"
+  const dir = await mkdtemp(path.join(tmpdir(), "wave14-rest-cli-"))
+  try {
+    await wave14Fixture(dir, id, {
+      additionalEvents: [toolEvent(4, "connection_rest", { action: "test", scope: "list" }, {})],
+    })
+    const result = Bun.spawnSync([process.execPath, "script/check-node-artifacts.ts", path.join(tasksDir, id), dir],
+      { cwd: evalsRoot, stdout: "pipe", stderr: "pipe" })
+    expect(result.exitCode).toBe(1)
+    expect(result.stdout.toString() + result.stderr.toString()).toContain("network denial")
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+async function validateRestEvents(events: string[]) {
+  const dir = await mkdtemp(path.join(tmpdir(), "wave14-rest-"))
+  try {
+    return await wave14Fixture(dir, "integration-restrequest-local", { additionalEvents: events })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}
+
+test.each([
+  ["REST connect", toolEvent(4, "connection_rest", { action: " CoNnEcT " }, {})],
+  ["REST verify", toolEvent(4, "connection_rest", { verify: true }, {})],
+  ["ClickHouse test", toolEvent(4, "connection_clickhouse", { action: "test" }, {})],
+  ["ClickHouse connect", toolEvent(4, "connection_clickhouse", { action: "connect" }, {}).replace("loginom_dock_", "dock_")],
+  ["warehouse verify", toolEvent(4, "connection_warehouse", { parameters: { verify: true } }, {})],
+  ["SQLite connection-card test", toolEvent(4, "connection_card", { action: "test_sqlite" }, {})],
+  ["action-run connection test", toolEvent(4, "action_run",
+    { action_key: "connection.rest", parameters: { action: "test" } }, {})],
+  ["action-run network probe", toolEvent(4, "action_run",
+    { action_key: "network.probe", parameters: {} }, {})],
+  ["action-run foreign REST operation", toolEvent(4, "action_run",
+    { action_key: "node.apply", operation_id: "foreign", parameters: { target: { type: "integration.rest_request" } } }, {})],
+  ["inspection of a connection test", toolEvent(4, "operation_inspect", { operation_id: "probe" },
+    { output: { outcome: { operation_id: "probe", action_key: "connection.rest", output: { action: "test" } } } })],
+  ["inspection of a foreign REST operation", toolEvent(4, "operation_inspect", { operation_id: "foreign" },
+    { output: { outcome: JSON.stringify({ operation_id: "foreign", action_key: "node.apply",
+      output: { configuration: { readback: { kind: "rest_request" } } } }) } })],
+  ["inspection with malformed outcome JSON", toolEvent(4, "operation_inspect", {},
+    { output: { outcome: "{" } })],
+  ["inspection with malformed receipt JSON", toolEvent(4, "operation_inspect", {}, "{")],
+  ["inspection with a non-object outcome", toolEvent(4, "operation_inspect", {},
+    { output: { outcome: "[]" } })],
+])("REST simulation rejects %s", async (_, event) => {
+  expect(await validateRestEvents([event])).toEqual({
+    errors: [], failures: ["events: REST simulation requires attempt-bound external network denial"],
+  })
+})
+
+test("REST simulation accepts read-only inspection of the same REST operation", async () => {
+  const receipt = {
+    operation_id: "operation-target", action_key: "operation.inspect",
+    output: { outcome: { operation_id: "operation-target", action_key: "node.apply",
+      output: { configuration: { readback: { kind: "rest_request" } } } } },
+  }
+  const events = [
+    toolEvent(4, "connection_rest", { action: "read" }, {}),
+    toolEvent(5, "operation_inspect", { operation_id: "operation-target" }, [
+      JSON.stringify(receipt),
+      JSON.stringify({ kind: "dock_outcome_verification", operation_id: "operation-target" }),
+    ].join("\n\n")),
+  ]
+  expect(await validateRestEvents(events)).toEqual({ errors: [], failures: [] })
+})
+
+function restTextEvent(timestamp: unknown, sessionID = "offline") {
+  return JSON.stringify({ type: "text", sessionID, timestamp, part: { type: "text", text: "Simulation fixture" } })
+}
+
+test.each([
+  ["REST connection test before isolation", toolEvent(0, "connection_rest", { action: "test" }, {})],
+  ["event before isolation", restTextEvent(0)],
+  ["event after isolation", restTextEvent(13)],
+  ["event without a timestamp", restTextEvent(undefined)],
+  ["event with a nonnumeric timestamp", restTextEvent("8")],
+  ["tool with a missing start", toolEvent(4, "connection_rest", { action: "read" }, {}).replace('"start":8,', "")],
+  ["tool started before isolation", toolEvent(4, "connection_rest", { action: "read" }, {}).replace('"start":8', '"start":0')],
+  ["unknown event type", restTextEvent(8).replace('"type":"text"', '"type":"unknown"')],
+  ["unexpected tool part type", toolEvent(4, "connection_rest", { action: "read" }, {}).replace('"type":"tool"', '"type":"text"')],
+])("REST session evidence rejects %s", async (_, event) => {
+  expect(await validateRestEvents([event])).toEqual({
+    errors: [], failures: ["events: REST simulation requires attempt-bound external network denial"],
+  })
+})
+
+test("REST session evidence accepts full isolation coverage, scoped to the matching session", async () => {
+  expect(await validateRestEvents([
+    restTextEvent(1), restTextEvent(12), restTextEvent(13, "other"),
+    JSON.stringify({ type: "session.status", sessionID: "offline", timestamp: 12, status: { type: "idle" } }),
+  ])).toEqual({ errors: [], failures: [] })
+})
 
 test.each([...wave14NativeCases])("%s accepts complete session-bound native evidence", async id => {
   const dir = await mkdtemp(path.join(tmpdir(), "wave14-native-"))
