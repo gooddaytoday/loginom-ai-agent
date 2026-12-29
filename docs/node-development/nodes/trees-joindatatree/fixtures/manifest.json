@@ -1,0 +1,52 @@
+{
+  "encoding": "UTF-8",
+  "line_ending": "LF",
+  "delimiter": ",",
+  "decimal_separator": ".",
+  "null_marker": "?",
+  "header": [
+    "Path",
+    "Label",
+    "Type",
+    "Value",
+    "Present"
+  ],
+  "types": {
+    "container": "object; blank Value",
+    "container[]": "empty object array; blank Value",
+    "integer": "signed Int64 decimal",
+    "boolean": "true or false",
+    "string": "UTF-8 text; empty string represented by quoted empty field"
+  },
+  "order": "preorder; siblings in CSV row order",
+  "presence": "false declares schema-only node with blank Value; true declares an instance",
+  "files": {
+    "main.csv": {
+      "bytes": 730,
+      "sha256": "77037697e9e578e50c1edfb278dd55c49a9ead18e588e3e154d61cc4c6b47f10",
+      "source": {
+        "fixture_label": "Основной источник",
+        "root_path": "/Root",
+        "native_identity": null
+      }
+    },
+    "attached.csv": {
+      "bytes": 132,
+      "sha256": "7b7d7edb2e9345d394b6405d8f85036ec72ac2941b32ac7c4dd73d99f27030c6",
+      "source": {
+        "fixture_label": "Источник сведений",
+        "root_path": "/Details",
+        "native_identity": null
+      }
+    },
+    "attached-array.csv": {
+      "bytes": 131,
+      "sha256": "6000295f9ae2ece1ee9e7783820636e17bd369f45005e9c3ca0b8a40d4603715",
+      "source": {
+        "fixture_label": "Источник сведений (массив)",
+        "root_path": "/Details",
+        "native_identity": null
+      }
+    }
+  }
+}

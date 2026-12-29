@@ -1,0 +1,14 @@
+Path,Label,Type,Value,Present
+/Root,Основное,container,,true
+/Root/Target,Приёмник,container,,true
+/Root/Target/id,Номер,integer,1,true
+/Root/Backup,Резерв,container,,true
+/Root/Backup/Target,Приёмник,container,,true
+/Root/Backup/Target/id,Номер,integer,9007199254740993,true
+/Root/Backup/Target/active_1,Резервный признак,boolean,true,true
+/Root/Backup/Target/active,Действующий признак,boolean,false,true
+/Root/Note,Примечание,string,"",true
+/Root/Comment,Комментарий,string,?,true
+/Root/Missing,Не заполнено,container,,false
+/Root/Items,Строки,container[],,true
+/Root/Items/Target,Приёмник,container,,false
