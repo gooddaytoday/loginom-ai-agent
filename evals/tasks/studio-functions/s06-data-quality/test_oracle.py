@@ -443,6 +443,30 @@ class QualityOracleTest(unittest.TestCase):
                 result = evaluate_quality(quality_events(), text)
                 self.assertEqual(result["verdict"], "PASS", result["failures"])
 
+    def test_accepts_counts_for_separate_metrics_linked_by_a_dash(self):
+        for report in (
+            "5 записей — 2 поля (RecordId, Amount). Полных записей: 4 (80%).",
+            "5 записей – 2 поля (RecordId, Amount). Полных записей: 4 (80%).",
+            "5 записей - 2 поля (RecordId, Amount). Полных записей: 4 (80%).",
+            "Полей: 2 (RecordId, Amount). 5 записей — 4 полные записи (80%).",
+            "5 rows — 2 columns (RecordId, Amount). 4 complete records (80%).",
+        ):
+            with self.subTest(report=report):
+                result = evaluate_quality(quality_events(), report)
+                self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_checks_counts_on_both_sides_of_the_complete_label(self):
+        for leading_count, expected in ((3, "FAIL"), (4, "PASS")):
+            with self.subTest(leading_count=leading_count):
+                report = (
+                    f"Записей: 5, полей: 2 (RecordId, Amount). {leading_count} полные записи — 4 из 5. "
+                    "Доля полных записей: 80%."
+                )
+                result = evaluate_quality(quality_events(), report)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+                if expected == "FAIL":
+                    self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
     def test_rejects_conflicting_ratios_after_a_dash(self):
         for ratio in ("4 из 6", "3 из 5"):
             with self.subTest(ratio=ratio):

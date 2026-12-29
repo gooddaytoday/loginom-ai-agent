@@ -54,6 +54,11 @@ METRIC_LABEL = re.compile(
     rf"|(?P<columns>{COLUMN_LABEL}))(?!\w)",
     re.IGNORECASE,
 )
+NEXT_METRIC = re.compile(
+    rf"{SPACE}+{METRIC_PREFIX}(?:{INCOMPLETE_SHARE_LABEL}|{INCOMPLETE_LABEL}|{SHARE_LABEL}"
+    rf"|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL})(?!\w)",
+    re.IGNORECASE,
+)
 RATIO_TOTAL = rf"{RATIO_CONNECTOR}{SPACE}+(?P<total>{NUMBER})"
 RATIO = rf"{SPACE}+{RATIO_TOTAL}"
 COUNT = rf"(?P<value>{NUMBER})(?:{RATIO})?"
@@ -111,22 +116,24 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
                 percentages[share_metric].add(Decimal(percent[1].replace(",", ".")))
         if metric not in reported:
             continue
-        count = COUNT_AFTER_LABEL.match(text, end)
-        # A dash can introduce the result of applying a percentage to the preceding row count.
-        if count is None or (
-            metric == "rows" and count["total"] is None and count[0].lstrip().startswith(("—", "–", "-"))
-        ):
-            leading_count = COUNT_BEFORE.search(text, 0, label.start())
-            if leading_count and (count is None or PERCENT_OF.search(text, 0, leading_count.start())):
-                count = leading_count
-        count = count or COUNT_AFTER_SPACE.match(text, end) or COUNT_IN_PARENS.match(text, end)
+        after = COUNT_AFTER_LABEL.match(text, end)
+        before = COUNT_BEFORE.search(text, 0, label.start())
+        # A dash can introduce the next metric or the result of a percentage calculation.
+        if after and after["total"] is None and after[0].lstrip().startswith(("—", "–", "-")):
+            if NEXT_METRIC.match(text, after.end()) or (
+                metric == "rows" and before and PERCENT_OF.search(text, 0, before.start())
+            ):
+                after = None
+        count = after or before or COUNT_AFTER_SPACE.match(text, end) or COUNT_IN_PARENS.match(text, end)
         if count is None and metric in percentages:
             count = COUNT_AFTER_PERCENT.match(text, end)
         if count is None:
             continue
-        reported[metric].add(Decimal(count["value"].replace(",", ".")))
-        if count["total"] is not None:
-            reported["rows"].add(Decimal(count["total"].replace(",", ".")))
+        counts = (before, after) if before and after else (count,)
+        for match in counts:
+            reported[metric].add(Decimal(match["value"].replace(",", ".")))
+            if match["total"] is not None:
+                reported["rows"].add(Decimal(match["total"].replace(",", ".")))
         after_count = max(end, count.end())
         if count.re is COUNT_BEFORE:
             # A comma after a dataset dimension can introduce the next dimension.
