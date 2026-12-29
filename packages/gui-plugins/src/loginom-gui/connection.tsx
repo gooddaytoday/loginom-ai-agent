@@ -227,7 +227,7 @@ export function createConnection(
     setIntent(turn ? { source: "card", client: target, turn } : { source: "pill", client: target })
     dispatch({ type: "reset" })
     sent = page().draft
-    dispatch({ type: "submit", submit: "save", now: Date.now() })
+    dispatch({ type: "submit" })
   }
 
   async function recover(turn?: Turn) {
@@ -270,7 +270,7 @@ export function createConnection(
             if (!settingsOrigin()) setIntent(undefined)
 
             sent = page().draft
-            dispatch({ type: "submit", submit: "save", now: Date.now() })
+            dispatch({ type: "submit" })
           }}
           onRecover={recover}
           canCancelContinue={() => {

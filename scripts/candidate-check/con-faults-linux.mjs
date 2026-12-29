@@ -175,13 +175,13 @@ async function closeApplication() {
   }
 }
 
-async function call(path, body) {
+async function call(path, body, timeout = 20_000) {
   const response = await fetch(new URL(path, backend.url), {
     method: body === undefined ? "GET" : "POST",
     headers: { "content-type": "application/json", "x-opencode-directory": encodeURIComponent(workspace),
       authorization: `Basic ${Buffer.from(`loginom-ai-agent:${backend.password}`).toString("base64")}` },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(timeout),
   })
   if (!response.ok) throw Error(`Backend returned ${response.status} for ${path}: ${(await response.text()).slice(0, 400)}`)
   return response.status === 204 ? undefined : await response.json()
@@ -236,12 +236,14 @@ async function ui02() {
   console.log("UI-02 evidence: default indicator offers public stand Connect; 2/2 entrances for the saved fixture before and after cold restart")
 }
 
-/** Checks the saved connection: the form offers it while nothing in it is changed. */
+/** Signs in with the saved connection. The form has only Save, for changes, so this sends the check that Save starts with. */
 async function validated() {
   const count = fixture.logins.length
-  await button("Check sign-in", "Проверить вход").click()
-  await expect(form.getByText(/^(The sign-in works\.|Вход работает\.)$/)).toBeVisible({ timeout: 120_000 })
-  assert.equal(fixture.logins.length, count + 1, "Expected a successful Loginom sign-in on Check")
+  const { revision, url, username, hasPassword } = await connection()
+  const input = { revision, url, username, password: { operation: hasPassword ? "preserve" : "empty" } }
+  const { output } = await call(statusPath.replace(/status(?=\?|$)/, "check"), { input }, 120_000)
+  assert.equal(output.ok, true, `The saved sign-in was refused: ${output.issue}`)
+  assert.equal(fixture.logins.length, count + 1, "Expected a successful Loginom sign-in on the check")
 }
 
 async function con01() {

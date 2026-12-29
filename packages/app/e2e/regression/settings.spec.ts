@@ -2156,7 +2156,7 @@ function open(page: Page, input: Partial<WorkspaceInput> = {}) {
 
 const loginomPassword = "fixture-wrong-password"
 
-test("Loginom saves a new account after a slow check and ignores the superseded check", async ({ page }) => {
+test("Loginom saves a new account after a slow check and ignores the superseded Save", async ({ page }) => {
   const fixture = loginomSettingsFixture()
   await page.clock.install()
 
@@ -2178,16 +2178,16 @@ test("Loginom saves a new account after a slow check and ignores the superseded 
   const held = await holdRoute(page, checkPath, { method: "POST" })
 
   try {
-    await form.getByRole("button", { name: "Check sign-in", exact: true }).click()
+    const save = form.getByRole("button", { name: "Save", exact: true })
+    await form.getByText("No password required", { exact: true }).click()
+    await save.click()
     const previous = await held.arrived
     const canceled = page.waitForEvent("requestfailed", { predicate: (request) => request === previous })
     await form.getByRole("textbox", { name: "Username", exact: true }).fill("reviewer")
     await canceled
     await expect(form.getByRole("alert")).toHaveCount(0)
-    await form.getByText("No password required", { exact: true }).click()
 
     const replacement = page.waitForRequest((request) => request.method() === "POST" && checkPath.test(request.url()))
-    const save = form.getByRole("button", { name: "Save", exact: true })
     await save.click()
     await replacement
     await page.clock.fastForward(61_000)
@@ -2322,7 +2322,7 @@ for (const [issue, text, address] of [
   })
 }
 
-test("Loginom checks the saved sign-in with its password and saves a passwordless one", async ({ page }) => {
+test("Loginom offers one button, Save, and saves a passwordless sign-in", async ({ page }) => {
   const fixture = loginomSettingsFixture()
   const form = await openLoginomSettings(page, fixture.onRpc)
   const status = form.getByRole("status")
@@ -2330,9 +2330,7 @@ test("Loginom checks the saved sign-in with its password and saves a passwordles
   const password = form.getByLabel("Password", { exact: true })
   await expect(password).toHaveAttribute("placeholder", "Password saved")
   await expect(password).toHaveValue("")
-  await expect(save).toBeDisabled()
-  await form.getByRole("button", { name: "Check sign-in", exact: true }).click()
-  await expect(status).toHaveText("The sign-in works.Connected as analyst · folder /analyst")
+  await expect(form.getByRole("button")).toHaveText(["Save"])
   await expect(save).toBeDisabled()
   await form.getByText("No password required", { exact: true }).click()
   await expect(form.getByRole("checkbox", { name: "No password required", exact: true })).toBeChecked()
@@ -2341,10 +2339,8 @@ test("Loginom checks the saved sign-in with its password and saves a passwordles
   await expect(status).toHaveText("Saved.Connected as analyst · folder /analyst")
   await expect(save).toBeDisabled()
 
-  const identity = { revision: 7, url: loginomAddress, username: "analyst" }
   expect(fixture.checks).toEqual([
-    { input: { ...identity, password: { operation: "preserve" } } },
-    { input: { ...identity, password: { operation: "empty" } } },
+    { input: { revision: 7, url: loginomAddress, username: "analyst", password: { operation: "empty" } } },
   ])
   expect(fixture.saves).toEqual([{ input: { revision: 7, validationId: "fixture-validation" } }])
 })
@@ -2362,7 +2358,6 @@ test("Loginom keeps changes left unsaved, and Stop and Discard return to them an
   await username.fill("reviewer")
   await password.fill("fixture-password")
   await expect(status).toHaveText(unsaved)
-  await expect(button("Check sign-in")).toHaveCount(0)
 
   await page.getByRole("tab", { name: "Network", exact: true }).click()
   await expect(form).toHaveCount(0)
@@ -2481,6 +2476,7 @@ test("Loginom settings use the service Location and recover an unconfirmed Save"
   let username = "user"
   let revision = 0
   const checks: unknown[] = []
+  const saves: unknown[] = []
   await mockWorkspace(page, {
     name: "Loginom",
     sessions: [],
@@ -2517,9 +2513,9 @@ test("Loginom settings use the service Location and recover an unconfirmed Save"
 
           return { output: { ok: true, value: { validationId: "checked", expiresAt: 4102444800000 } } }
         case "save":
-          expect(request.body).toMatchObject({ input: { revision: 0, validationId: "checked" } })
-          username = "analyst"
-          revision = 1
+          saves.push(request.body)
+          username = saves.length === 1 ? "analyst" : "reviewer"
+          revision = saves.length
 
           return { unavailable: true }
       }
@@ -2532,11 +2528,16 @@ test("Loginom settings use the service Location and recover an unconfirmed Save"
   await user.fill("analyst")
   await settings.getByRole("button", { name: "Save", exact: true }).click()
   await expect(settings.getByText("Connected as analyst · folder /analyst")).toBeVisible()
-  await settings.getByRole("button", { name: "Check sign-in", exact: true }).click()
-  await expect(settings.getByText("The sign-in works.", { exact: true })).toBeVisible()
+  await user.fill("reviewer")
+  await settings.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(settings.getByText("Connected as reviewer · folder /reviewer")).toBeVisible()
   expect(checks).toMatchObject([
     { input: { revision: 0, url: loginom, username: "analyst" } },
-    { input: { revision: 1, url: loginom, username: "analyst" } },
+    { input: { revision: 1, url: loginom, username: "reviewer" } },
+  ])
+  expect(saves).toMatchObject([
+    { input: { revision: 0, validationId: "checked" } },
+    { input: { revision: 1, validationId: "checked" } },
   ])
 })
 

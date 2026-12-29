@@ -7,7 +7,6 @@ import {
   type Recovery,
   type Status,
   type StatusResult,
-  type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Product } from "@loginom-ai-agent/product"
 import { Schema } from "effect"
@@ -257,8 +256,7 @@ type State = { attempt: number } & (
   | { type: "unavailable"; issue?: "secretServiceUnavailable" | "keychainUnavailable" }
   | (StatusRead & { type: "loading"; until: number; starting: boolean })
   | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut"; submitted?: Submitted; saved?: boolean })
-  | (Form & { type: "checking"; submit: "check" | "save" })
-  | (Form & { type: "verified"; validation: Validation })
+  | (Form & { type: "checking" })
   | (Form & { type: "saving"; submitted: SavedIdentity })
   | (Form & StatusRead & { type: "refreshing"; issue?: Issue; edited: boolean; background?: boolean; submitted?: Submitted })
   | (Form & StatusRead & { type: "applying"; until: number; edited: boolean; submitted?: Submitted })
@@ -275,7 +273,7 @@ type Event =
   | { type: "recover"; input: Recovery }
   | { type: "application"; revision: number; generation: number; now: number }
   | { type: "edit"; patch: Partial<Draft> }
-  | { type: "submit"; submit: "check" | "save"; now: number }
+  | { type: "submit" }
   | { type: "status"; attempt: number; result: StatusResult | { ok: true; value: ConnectionStatus } | undefined; now: number }
   | { type: "saved"; attempt: number; result: StatusResult; now: number }
   | { type: "recovered"; attempt: number; result: StatusResult | undefined; now: number }
@@ -565,18 +563,13 @@ function advance(state: State, event: Event): Transition {
     }
 
     case "submit": {
-      if (state.type !== "editing" && state.type !== "verified") return keep
-
-      if (state.status.recoveryPending) return keep
-
-      if (event.submit === "save" && state.type === "verified" && event.now < state.validation.expiresAt)
-        return save(state, state.validation.validationId)
+      if (state.type !== "editing" || state.status.recoveryPending) return keep
       const candidate = draftCandidate(state)
 
       if ("issue" in candidate) return failed(state, candidate.issue)
 
       return {
-        state: { type: "checking", attempt, draft: state.draft, status: state.status, submit: event.submit },
+        state: { type: "checking", attempt, draft: state.draft, status: state.status },
         effects: [{ type: "check", attempt, input: candidate }],
       }
     }
@@ -584,16 +577,7 @@ function advance(state: State, event: Event): Transition {
     case "checked":
       if (state.type !== "checking" || event.attempt !== state.attempt) return keep
 
-      if (event.result.ok) {
-        const validation = event.result.value
-
-        if (state.submit === "save") return save(state, validation.validationId)
-
-        return {
-          state: { type: "verified", attempt, draft: state.draft, status: state.status, validation },
-          effects: [],
-        }
-      }
+      if (event.result.ok) return save(state, event.result.value.validationId)
 
       // The network, or the administrator's Loginom, may have changed under the open form.
       if (refused(event.result.issue)) return refresh(state, attempt, { issue: event.result.issue })
@@ -815,12 +799,12 @@ const notSaved: readonly unknown[] = [
 ] satisfies Issue[]
 
 /** What the form says of the saved connection and of the person's changes to it. */
-export type Summary = "connected" | "checking" | "saving" | "saved" | "verified" | "unsaved" | "refused" | "failed"
+export type Summary = "connected" | "checking" | "saving" | "saved" | "unsaved" | "refused"
 
 function summary(state: State, connected: boolean): Summary | undefined {
   if (!("draft" in state)) return
 
-  if (state.type === "checking" || state.type === "saving" || state.type === "verified") return state.type
+  if (state.type === "checking" || state.type === "saving") return state.type
 
   const issue = state.type === "editing" ? state.issue : undefined
 
@@ -829,8 +813,6 @@ function summary(state: State, connected: boolean): Summary | undefined {
   if (changed(state)) return notSaved.includes(issue) ? "refused" : "unsaved"
 
   if (!connected) return
-
-  if (notSaved.includes(issue)) return "failed"
 
   return state.type === "editing" && state.saved ? "saved" : "connected"
 }
@@ -894,8 +876,6 @@ export function view(state: State) {
     // Saving checks the sign-in and connects, so a connection that does not work can be saved again as it is.
     canSave: !!form && !busy && !form.status.recoveryPending && (dirty || !connected),
     summary: summary(state, !!connected),
-    /** Save is on its way: the check that goes before it counts. */
-    submitting: state.type === "saving" || (state.type === "checking" && state.submit === "save"),
     checking: state.type === "checking",
     saving: state.type === "saving",
     retry:

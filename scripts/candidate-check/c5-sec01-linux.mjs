@@ -100,6 +100,7 @@ const matches = []
 const seen = new Set()
 let replyCount = 0
 let lastStatus
+let statusRequest
 let desktop
 let planted
 let step = "starting Desktop"
@@ -451,10 +452,21 @@ async function checkStored(form, password) {
     "placeholder",
     /^(Password saved|Пароль сохранён)$/,
   )
-  await form.getByRole("button", { name: /^(Check sign-in|Проверить вход)$/ }).click()
-  await expect(form.getByText(/^(The sign-in works\.|Вход работает\.)$/)).toBeVisible({
-    timeout: 150_000,
-  })
+  // The form has only Save, for changes, so this sends the check that Save starts with.
+  const { authorization } = await statusRequest.allHeaders()
+  const rpc = async (method, input) => {
+    const response = await fetch(statusRequest.url().replace(/status(?=\?|$)/, method), {
+      method: "POST",
+      headers: { authorization, "content-type": "application/json" },
+      body: JSON.stringify({ input }),
+      signal: AbortSignal.timeout(150_000),
+    })
+    require(response.ok, `Desktop service returned HTTP ${response.status} for ${method}`)
+    return (await response.json()).output
+  }
+  const { revision, url, username } = (await rpc("status", {})).value
+  const checked = await rpc("check", { revision, url, username, password: { operation: "preserve" } })
+  require(checked.ok, `the stored sign-in was refused: ${checked.issue}`)
   require(signIns.slice(before).includes(password), "fixture did not receive the stored password")
 }
 
@@ -559,6 +571,9 @@ async function launch() {
     desktop.process()[stream]?.on("data", (chunk) => scan(`Desktop ${stream}`, chunk))
   }
   const page = await desktop.firstWindow({ timeout: 60_000 })
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/rpc/loginom.connection/status") statusRequest = request
+  })
   page.on("response", (response) => {
     const path = new URL(response.url()).pathname
     if (!path.startsWith("/api/")) return

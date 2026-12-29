@@ -66,7 +66,7 @@ export default function Page(props: {
   }
 
   const submitLabel = () => {
-    if (page().submitting) return "saving"
+    if (page().checking || page().saving) return "saving"
 
     return administratorAddress() ? "signIn" : "save"
   }
@@ -74,12 +74,10 @@ export default function Page(props: {
   const tone: Record<Summary, string> = {
     connected: "text-v2-state-fg-success",
     saved: "text-v2-state-fg-success",
-    verified: "text-v2-state-fg-success",
     checking: "text-v2-text-text-faint",
     saving: "text-v2-text-text-faint",
     unsaved: "text-v2-state-fg-warning",
     refused: "text-v2-state-fg-danger",
-    failed: "text-v2-state-fg-danger",
   }
 
   /** The first line of the status: what is saved, and what the agent works with meanwhile. */
@@ -91,8 +89,7 @@ export default function Page(props: {
       case "connected":
         return [connected]
       case "saved":
-      case "verified":
-        return [ctx.t(`connection.${kind}`), connected]
+        return [ctx.t("connection.saved"), connected]
       case "checking":
         return [ctx.t("connection.checking", { username: page().draft?.username.trim() ?? "" })]
       case "saving":
@@ -100,8 +97,6 @@ export default function Page(props: {
       case "unsaved":
       case "refused":
         return [ctx.t(`connection.${kind}`), connection && ctx.t(`connection.${kind}Agent`, { username: connection.username })]
-      case "failed":
-        return [ctx.t("connection.failed")]
     }
   }
 
@@ -212,15 +207,6 @@ export default function Page(props: {
                 </Show>
                 <Show when={page().dirty && !page().busy}>
                   <ui.Button type="button" onClick={() => dispatch({ type: "reset" })}>{ctx.t("connection.discard")}</ui.Button>
-                </Show>
-                <Show when={page().connected && !page().dirty && !page().checking}>
-                  <ui.Button
-                    type="button"
-                    disabled={page().busy}
-                    onClick={() => dispatch({ type: "submit", submit: "check", now: Date.now() })}
-                  >
-                    {ctx.t("check")}
-                  </ui.Button>
                 </Show>
                 <ui.Button type="submit" variant="contrast" disabled={!page().canSave}>
                   {ctx.t(submitLabel())}
