@@ -281,6 +281,7 @@ test('closing one clean saved package cascades only its cards and preserves anot
 test('closing the last package waits for the same new HomePage to be clear', async t => {
   for (const [name, status, expectedPolls] of [
     ['new HomePage', 'SUCCEEDED', 1],
+    ['loading HomePage', 'SUCCEEDED', 2],
     ['foreign mask', 'AMBIGUOUS', 0],
     ['non-nested masks', 'AMBIGUOUS', 0],
     ['empty card', 'AMBIGUOUS', 0],
@@ -309,11 +310,13 @@ test('closing the last package waits for the same new HomePage to be clear', asy
         f.tab.remove();
         f.card.el.dom.remove();
         f.main.FMapTree.PackageNodes = {Count: remaining.length, Items: index => remaining[index]};
-        const home = f.addTab('-2', 'Начало', 'homepage');
+        const loading = name === 'loading HomePage';
+        const home = f.addTab('-2', 'Начало', loading || name === 'empty card' ? null : 'homepage');
         f.activate(home);
         const card = home.el.dom;
         const form = cardForm(home);
-        if (name === 'empty card') form.remove();
+        const icon = loading && f.addElement(home.tab.el.dom, 'span', {className: 'x-tab-icon-el icon-tab'});
+        if (loading || name === 'empty card') form.remove();
         card.classList.add('bg-mask-message');
         if (name === 'foreign mask') f.addElement(card, 'div', {className: 'bg-mask-message'});
         if (name === 'non-nested masks') root.classList.add('bg-mask-message');
@@ -321,6 +324,10 @@ test('closing the last package waits for the same new HomePage to be clear', asy
           polls++;
           assert.equal(closes, 1);
           card.classList.remove('bg-mask-message');
+          if (loading && polls === 2) {
+            card.appendChild(form);
+            icon.classList.add('maptree-icon-homepage');
+          }
           if (name === 'replaced card') {
             f.items.pop();
             home.tab.el.dom.remove();
@@ -1071,7 +1078,7 @@ test('Ctrl-create from Home opens a new unsaved scenario while keeping the origi
     ['clean', () => null, false],
     ['confirmed ModelForm', (_f, _home, target) => cardForm(target), true],
     ['foreign card', f => f.card.el.dom, false],
-    ['unready target', (_f, _home, target) => target.el.dom, false],
+    ['loading ModelForm', (_f, _home, target) => target.el.dom, true],
     ['sibling cards', (_f, home, target) => {
       home.el.dom.style.display = '';
       home.el.dom.classList.add('bg-mask-message');
@@ -1096,7 +1103,8 @@ test('Ctrl-create from Home opens a new unsaved scenario while keeping the origi
         f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, draft][index]};
         const target = f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: draft});
         f.activate(target);
-        if (name === 'unready target') cardForm(target).remove();
+        const form = cardForm(target);
+        if (name === 'loading ModelForm') form.remove();
         if (name === 'foreign card') f.card.el.dom.style.display = '';
         const mask = placeMask(f, home, target);
         mask?.classList.add('bg-mask-message');
@@ -1105,6 +1113,7 @@ test('Ctrl-create from Home opens a new unsaved scenario while keeping the origi
           assert.equal(clicks, 1);
           mask?.classList.remove('bg-mask-message');
           home.el.dom.classList.remove('bg-mask-message');
+          if (name === 'loading ModelForm') target.el.dom.appendChild(form);
           queueMicrotask(resume);
         };
       };
@@ -1120,6 +1129,7 @@ test('Ctrl-create from Home opens a new unsaved scenario while keeping the origi
       assert.equal(polls, waits ? 1 : 0);
       assert.equal(result.output.blocked, false);
       assert.equal(result.output.active_tab_tid, barTid + ';tb-3');
+      assert.equal(result.output.tabs.find(tab => tab.active).form_tid, 'MF;TF-3;ModelForm');
       assert.equal(result.output.tabs.find(tab => tab.card_tid === 'MF;TF').active, false);
       assert.deepEqual(result.output.packages[1], {name: 'Package1', path: null, read_only: false});
       assert.equal(result.output.package_saved, false);
@@ -1454,7 +1464,7 @@ test('remove one recent record through its owned menu and preserve its file and 
   assert.equal(result.output.file_unchanged, true);
 });
 
-test('plain Home picker opens the exact assigned file and replaces Home with its scenario', async () => {
+async function checkHomePickerOpen(foreignMask) {
   const f = recentFixture();
   addRecentCleanMask(f, f.home);
   const mainRoot = f.addElement(f.document.body, 'div', {tid: 'MF'});
@@ -1494,23 +1504,24 @@ test('plain Home picker opens the exact assigned file and replaces Home with its
       gestures.open++;
       assert.equal(field.value, path);
       assert.equal(mainRoot.classList.contains('bg-mask-message'), false);
-      f.home.tab.el.dom.remove();
-      f.home.el.dom.remove();
-      f.items.splice(f.items.indexOf(f.home.tab), 1);
       const pkg = Object.assign(new f.globals.bg.app.PackageTreeNode(), {
         PackageName: 'copy', PackageFileName: path, ReadOnly: false,
       });
       f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, pkg][index]};
       const target = f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: pkg});
+      const form = cardForm(target);
+      form.remove();
       f.activate(target);
-      mainRoot.classList.add('bg-mask-message');
+      const loadingMask = foreignMask ? f.addElement(target.el.dom, 'div') : target.el.dom;
+      loadingMask.classList.add('bg-mask-message');
       f.globals.setTimeout = resume => {
         assert.deepEqual(gestures, {picker: 1, open: 1});
-        const form = cardForm(target);
         if (++formPolls === 1) {
-          mainRoot.classList.remove('bg-mask-message');
+          loadingMask.classList.remove('bg-mask-message');
+          removeWorkspaceTab(f, f.home);
           picker.remove();
           mask.remove();
+          target.el.dom.appendChild(form);
           form.classList.add('bg-mask-message');
         } else {
           assert.equal(formPolls, 2);
@@ -1524,13 +1535,24 @@ test('plain Home picker opens the exact assigned file and replaces Home with its
   const result = await invoke(f, 'home_open_file', {
     observation_id: observed.output.observation_id, modifier: 'plain', package_path: path,
   });
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.deepEqual(gestures, {picker: 1, open: 1});
   assert.equal(pickerPolls, 1);
+  if (foreignMask) {
+    assert.equal(result.status, 'AMBIGUOUS');
+    assert.equal(result.error.code, 'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
+    assert.equal(formPolls, 0);
+    return;
+  }
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(formPolls, 2);
   assert.equal(result.output.blocked, false);
   assert.equal(result.output.tabs.find(tab => tab.active).package_path, path);
   assert.equal(result.output.tabs.some(tab => tab.form_tid.endsWith(';HomePage')), false);
+}
+
+test('plain Home picker opens the exact file and awaits its own ModelForm', async t => {
+  await t.test('loading card mask', () => checkHomePickerOpen(false));
+  await t.test('foreign mask inside loading card', () => checkHomePickerOpen(true));
 });
 
 function addPackagesList(f, records, suffix = '-8') {
@@ -2524,11 +2546,75 @@ function applyWorkspaceMasks(f, frames, complete) {
 const cardForm = card => card.Controller.FController.FView.el.dom;
 const cardMasks = card => [() => card.el.dom, () => cardForm(card)];
 
+function removeWorkspaceTab(f, card) {
+  f.items.splice(f.items.indexOf(card.tab), 1);
+  card.tab.el.dom.remove();
+  card.el.dom.remove();
+}
+
 async function workspaceTransition(f, command, options) {
   const before = await invoke(f, 'inspect');
   assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before.error));
   return invoke(f, command, {observation_id: before.output.observation_id, ...options});
 }
+
+test('About accepts Home auto-close only when opening a new About card', async t => {
+  for (const change of ['close Home', 'close scenario', 'close Home with existing About']) {
+    await t.test(change, async () => {
+      const f = workspaceFixture();
+      f.globals.location.hash = '';
+      const home = f.addTab('-2', 'Начало', 'homepage');
+      const existing = change === 'close Home with existing About'
+        ? f.addTab('-3', 'О программе', 'about', null, 'About') : null;
+      f.activate(home);
+      if (change === 'close Home') removeWorkspaceTab(f, f.card);
+      const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+      const avatar = f.addElement(root, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnAvatar', ext: {}});
+      let clicks = 0;
+      let mounted = false;
+      avatar.click = () => {
+        const menu = f.addElement(root, 'div', {tid: 'MF;AppMenuForm', className: 'x-window', ext: {}});
+        const button = f.addElement(menu, 'button', {tid: 'MF;AppMenuForm;btnAbout', text: 'О программе', ext: {}});
+        button.click = () => {
+          clicks++;
+          menu.remove();
+          if (existing) {
+            f.activate(existing);
+            removeWorkspaceTab(f, home);
+            return;
+          }
+          const about = f.addTab('-3', 'О программе', null, null, 'About');
+          const form = cardForm(about);
+          form.remove();
+          const icon = f.addElement(about.tab.el.dom, 'span', {className: 'x-tab-icon-el icon-tab'});
+          f.activate(about);
+          f.globals.setTimeout = resume => {
+            applyWorkspaceMasks(f, [() => about.el.dom], () => {
+              removeWorkspaceTab(f, change === 'close scenario' ? f.card : home);
+              about.el.dom.appendChild(form);
+              icon.classList.add('maptree-icon-about');
+              mounted = true;
+            });
+            queueMicrotask(resume);
+          };
+        };
+      };
+      const result = await workspaceTransition(f, 'about');
+      assert.equal(clicks, 1);
+      if (!existing) assert.equal(mounted, true);
+      if (change === 'close Home') {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+        assert.equal(result.output.active_tab_tid, barTid + ';tb-3');
+        assert.deepEqual(result.output.tabs.map(tab => tab.form_tid), ['MF;TF-3;About']);
+        assert.equal(result.output.blocked, false);
+        assert.equal(f.globals.location.hash, '');
+      } else {
+        assert.equal(result.status, 'AMBIGUOUS');
+        assert.equal(result.error.code, 'WORKSPACE_TAB_CHANGED');
+      }
+    });
+  }
+});
 
 test('Home and About wait for masks on MF and both confirmed cards after the AppMenu command', async t => {
   for (const [command, label, icon, suffix, button] of [
@@ -2637,6 +2723,46 @@ test('select and Ctrl+Backspace wait on source and target card roots with one ge
   }
 });
 
+test('Packages accepts Home auto-close only for plain gestures opening a new card', async t => {
+  for (const [gesture, create, keepHome, success] of [
+    ['double_click', true, false, true],
+    ['enter', true, false, true],
+    ['enter', true, true, true],
+    ['enter', false, false, false],
+    ['ctrl_enter', false, false, false],
+  ]) {
+    const change = keepHome ? 'keep Home' : 'close Home';
+    await t.test(`${gesture} / ${create ? 'new card' : 'existing card'} / ${change}`, async () => {
+      const f = workspaceFixture();
+      const home = f.addTab('-2', 'Начало', 'homepage');
+      const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp', PackageNode: f.pkg}};
+      const {tab, rows} = addPackagesList(f, [record]);
+      f.activate(tab);
+      const cell = rows.get(record).querySelectorAll('td')[0];
+      cell.focus = () => { f.document.activeElement = cell; };
+      let gestures = 0;
+      cell.dispatchEvent = event => {
+        gestures++;
+        assert.equal(event.type, gesture === 'double_click' ? 'dblclick' : 'keydown');
+        assert.equal(!!event.ctrlKey, gesture === 'ctrl_enter');
+        if (!keepHome) removeWorkspaceTab(f, home);
+        if (create) f.activate(f.addTab('-9', 'demo', 'package', f.pkg, 'PackageForm'));
+        else if (gesture === 'enter') f.activate(f.card);
+      };
+      const result = await workspaceTransition(f, 'package_list_activate', {gesture, row_id: 'row-1'});
+      assert.equal(gestures, 1);
+      if (success) {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+        assert.equal(result.output.active_tab_tid, barTid + ';tb-9');
+        assert.equal(result.output.tabs.some(tab => tab.form_tid === 'MF;TF-2;HomePage'), keepHome);
+      } else {
+        assert.equal(result.status, 'AMBIGUOUS');
+        assert.equal(result.error.code, 'WORKSPACE_PACKAGE_LIST_CHANGED');
+      }
+    });
+  }
+});
+
 test('Packages activation waits only on roots allowed for its gesture', async t => {
   for (const gesture of ['double_click', 'ctrl_enter']) {
     for (const overlay of [null, ...foreignOverlays]) {
@@ -2678,6 +2804,68 @@ test('Packages activation waits only on roots allowed for its gesture', async t 
           assert.equal(result.output.active_tab_tid, modified ? barTid + ';tb-8' : scenarioTid);
         }
         assert.equal(gestures, 1);
+      });
+    }
+  }
+});
+
+test('closing the last tab and unloading its package waits for the new HomePage', async t => {
+  for (const close_mode of ['close_clean_package', 'discard_package']) {
+    for (const foreignMask of [false, true]) {
+      await t.test(close_mode + ' / ' + (foreignMask ? 'foreign mask' : 'loading HomePage'), async () => {
+        const f = workspaceFixture();
+        const discard = close_mode === 'discard_package';
+        f.pkg.Package = {};
+        f.pkg.HasRunningNodes = () => false;
+        f.prepReceipt.stepSession.nativeSession.IsPackageModified = () => discard;
+        const close = f.addElement(f.tab, 'span', {className: 'x-tab-close-btn'});
+        const gestures = [];
+        let mounted = false;
+        const unload = prompt => {
+          prompt.dialog.remove();
+          prompt.mask.remove();
+          f.main.FMapTree.PackageNodes = {Count: 0, Items: () => null};
+          const {home, render} = addPendingHome(f);
+          const mask = foreignMask ? f.addElement(home.el.dom, 'div') : home.el.dom;
+          applyWorkspaceMasks(f, [() => mask], () => {
+            render();
+            mounted = true;
+          });
+        };
+        close.click = () => {
+          gestures.push('close');
+          removeWorkspaceTab(f, f.card);
+          f.activate(null);
+          const first = f.showCloseConfirm(null, {message: 'Закрыть также пакет?'});
+          first.yesButton.click = () => {
+            gestures.push('yes');
+            if (!discard) return unload(first);
+            first.dialog.remove();
+            first.mask.remove();
+            const second = f.showCloseConfirm(null, {message: 'Сохранить изменения в пакете?'});
+            second.yesButton.click = () => assert.fail('Closing must never choose Save');
+            const no = f.addElement(second.dialog, 'button', {tid: 'msgbox;tlb;no', text: 'Не сохранять', ext: {}});
+            no.click = () => {
+              gestures.push('discard');
+              unload(second);
+            };
+          };
+        };
+        const result = await workspaceTransition(f, 'close', {tab_tid: scenarioTid, close_mode,
+          ...(discard ? {confirm_discard: true} : {}),
+        });
+        assert.deepEqual(gestures, discard ? ['close', 'yes', 'discard'] : ['close', 'yes']);
+        assert.equal(mounted, !foreignMask);
+        if (foreignMask) {
+          assert.equal(result.status, 'AMBIGUOUS');
+          assert.equal(result.error.code, 'WORKSPACE_CLOSE_DIALOG_UNVERIFIED');
+        } else {
+          assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+          assert.equal(result.output.close_result, 'package_unloaded');
+          assert.deepEqual(result.output.packages, []);
+          assert.deepEqual(result.output.tabs.map(tab => tab.form_tid), ['MF;TF-3;HomePage']);
+          assert.equal(result.output.blocked, false);
+        }
       });
     }
   }

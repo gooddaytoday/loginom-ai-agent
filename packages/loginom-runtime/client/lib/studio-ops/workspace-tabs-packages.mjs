@@ -46,10 +46,15 @@ export async function activateWorkspacePackage({ui, input, before, state, wait, 
   const settlesAt = Date.now() + 75;
   const scope = 'WORKSPACE_PACKAGE_LIST_CHANGED';
   const trackCreated = state.trackNewCard(scope);
+  const homeTabs = modifiers ? [] : before.entries.filter(entry => entry !== before.active && !entry.pkg
+    && entry.output.icon === 'maptree-icon-homepage' && entry.output.form_tid?.endsWith(';HomePage'));
   const after = await wait(next => {
     const survivors = next.entries.filter(entry => before.entries.some(old => old.card === entry.card));
     const added = next.entries.filter(entry => !survivors.includes(entry));
     const [created] = added;
+    const optionalHome = created ? homeTabs : [];
+    const keptHome = survivors.filter(entry => optionalHome.some(old => old.card === entry.card));
+    const required = before.entries.filter(entry => !optionalHome.includes(entry));
     const records = surface.readRows();
     const packageCard = created && (created.pkg === pkg || !created.pkg && !created.node)
       && (!created.output.form_tid || [';PackageForm', ';ModelForm'].some(suffix =>
@@ -57,7 +62,9 @@ export async function activateWorkspacePackage({ui, input, before, state, wait, 
       && (!created.output.icon || ['maptree-icon-package', 'maptree-icon-workflow'].includes(created.output.icon));
     const existingTarget = before.entries.find(entry => entry.pkg === pkg && sameEntry(entry, next.active));
     const atList = sameEntry(next.active, before.active);
-    need(next.root === before.root && samePackages(before, next) && sameList(before.entries, survivors, sameEntry)
+    need(next.root === before.root && samePackages(before, next)
+      && sameList(required, survivors.filter(entry => !keptHome.includes(entry)), sameEntry)
+      && keptHome.every(entry => optionalHome.some(old => sameEntry(old, entry)))
       && added.length <= (modifiers ? 0 : 1)
       && (!created || next.active === created && packageCard)
       && (atList || !modifiers && (existingTarget || created))

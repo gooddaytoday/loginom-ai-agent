@@ -256,14 +256,18 @@ export async function navigateWorkspaceTabs(ctx) {
   const trackCreated = state.trackNewCard(code);
   const icon = about ? 'maptree-icon-about' : 'maptree-icon-homepage';
   const suffix = about ? ';About' : ';HomePage';
+  const optionalHome = about && !existing ? before.entries.filter(homeTab) : [];
+  const required = before.entries.filter(entry => !optionalHome.includes(entry));
   return wait(next => {
-    const survivors = next.entries.filter(entry => before.entries.some(old => old.card === entry.card));
-    const added = next.entries.filter(entry => !survivors.includes(entry));
+    const survivors = next.entries.filter(entry => required.some(old => old.card === entry.card));
+    const keptHome = next.entries.filter(entry => optionalHome.some(old => old.card === entry.card));
+    const added = next.entries.filter(entry => !survivors.includes(entry) && !keptHome.includes(entry));
     const [created] = added;
     const target = existing ? next.entries.find(entry => sameEntry(existing, entry)) : created;
     const atTarget = !!target && next.active === target;
     const currentMenu = ui.one(ui.exact(appMenu));
-    need(next.root === before.root && samePackages(before, next) && sameList(before.entries, survivors, sameEntry)
+    need(next.root === before.root && samePackages(before, next) && sameList(required, survivors, sameEntry)
+      && keptHome.every(entry => optionalHome.some(old => sameEntry(old, entry)))
       && added.length <= (existing ? 0 : 1) && (!created || serviceCandidate(created, icon, suffix))
       && (sameEntry(next.active, before.active) || atTarget) && (!currentMenu || currentMenu === menu)
       && (next.hash === before.hash || atTarget && !next.hash), code);

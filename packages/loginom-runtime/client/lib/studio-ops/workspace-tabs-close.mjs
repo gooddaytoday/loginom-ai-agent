@@ -43,12 +43,16 @@ export async function closeWorkspaceTab(ctx) {
     const survivors = next.entries.filter(entry => expected.some(old => old.card === entry.card));
     const extras = next.entries.filter(entry => !survivors.includes(entry));
     const [home] = extras;
+    const icon = home?.output.icon;
+    const formTid = home?.output.form_tid;
     need(next.root === before.root && (allowClosing && !unloaded || !present.length)
       && sameList(expected, survivors, sameEntry)
       && sameList(packages, next.packages, (a, b) => a === b)
       && JSON.stringify(packageDetails) === JSON.stringify(next.output.packages)
-      && (extras.length === 0 || (unloaded && extras.length === 1 && !home.pkg
-        && home.output.icon === 'maptree-icon-homepage' && home.output.form_tid === home.output.card_tid + ';HomePage'
+      && (extras.length === 0 || (unloaded && !next.packages.length && extras.length === 1 && !home.pkg
+        && (icon === null || icon === 'maptree-icon-homepage')
+        && (formTid === null || formTid === home.output.card_tid + ';HomePage')
+        && (!!icon || !!formTid || home.el.querySelectorAll('.x-tab-icon-el.icon-tab').length === 1)
         && !before.entries.some(old => old.card === home.card || old.output.tab_tid === home.output.tab_tid)))
       && (removedEntries.includes(before.active) || sameEntry(before.active, next.active))
       && (next.hash === before.hash || !next.hash && !sameEntry(before.active, next.active)), scope);
@@ -57,16 +61,18 @@ export async function closeWorkspaceTab(ctx) {
     return {closed: present.length === 0, home};
   };
   const roots = state.maskRoots(target);
+  const homeReady = home => !home || home.output.icon === 'maptree-icon-homepage'
+    && home.output.form_tid === home.output.card_tid + ';HomePage';
   const message = dialog => ui.text(ui.inside(dialog, 'msgbox;cnt;cnt;cmp') ?? ui.inside(dialog, 'msgbox;cnt;cnt'));
   const dialogCode = 'WORKSPACE_CLOSE_DIALOG_UNVERIFIED';
-  const quiet = (next, prompt, previous) => {
+  const quiet = (next, prompt, previous, allowedRoots = roots) => {
     const {dialogs, errorDialogs, menus, blockingMasks} = next.overlays;
     const [dialog] = dialogs;
     need(dialogs.length <= 1 && !errorDialogs.length && !menus.length, dialogCode);
     if (!dialog) {
       need(!prompt?.dialog, dialogCode);
       const masks = blockingMasks.filter(mask => mask !== previous?.backdrop || !state.isMainBackdrop(mask, previous.backdrop));
-      return state.readyAfterMask(state.withoutRecentCleanMask(next.active, masks), roots, dialogCode)
+      return state.readyAfterMask(state.withoutRecentCleanMask(next.active, masks), allowedRoots, dialogCode)
         && !ui.visible(previous?.backdrop);
     }
     const current = previous?.dialog === dialog && previous.pattern.test(message(dialog)) ? previous : prompt;
@@ -83,7 +89,7 @@ export async function closeWorkspaceTab(ctx) {
       && (!current.backdrop || current.backdrop === mask)), dialogCode);
     current.dialog = dialog;
     current.backdrop ??= backdrops[0];
-    const ready = state.readyAfterMask(state.withoutRecentCleanMask(next.active, overlays.blockingMasks), roots, dialogCode);
+    const ready = state.readyAfterMask(state.withoutRecentCleanMask(next.active, overlays.blockingMasks), allowedRoots, dialogCode);
     return ready && current === prompt;
   };
   const question = prefix => {
@@ -102,7 +108,7 @@ export async function closeWorkspaceTab(ctx) {
       const {home} = inspectAfter(next, unloaded, true);
       const transitionRoots = unloaded && !next.packages.length && home && home === next.active
         ? state.maskRoots(home) : roots;
-      return state.quiet(next, transitionRoots, scope) && unloaded;
+      return state.quiet(next, transitionRoots, scope) && unloaded && homeReady(home);
     }, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
     return {after, closeResult: 'package_unloaded'};
   }
@@ -138,8 +144,10 @@ export async function closeWorkspaceTab(ctx) {
   }
   const after = await wait(next => {
     const unloaded = unload && !next.packages.includes(pkg);
-    inspectAfter(next, unloaded);
-    return quiet(next, null, answered) && (!unload || unloaded);
+    const {home} = inspectAfter(next, unloaded);
+    const transitionRoots = unloaded && !next.packages.length && home && home === next.active
+      ? state.maskRoots(home) : roots;
+    return quiet(next, null, answered, transitionRoots) && (!unload || unloaded) && homeReady(home);
   }, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
   return {after, closeResult: unload ? 'package_unloaded' : 'package_retained'};
 }
