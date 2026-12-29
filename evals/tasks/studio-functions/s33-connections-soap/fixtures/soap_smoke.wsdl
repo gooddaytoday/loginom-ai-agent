@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+                  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+                  xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                  xmlns:tns="http://web.cbr.ru/"
+                  targetNamespace="http://web.cbr.ru/">
+  <wsdl:types>
+    <xs:schema targetNamespace="http://web.cbr.ru/" elementFormDefault="qualified">
+      <xs:element name="GetCursOnDateXML">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="On_date" type="xs:dateTime"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="GetCursOnDateXMLResponse">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="GetCursOnDateXMLResult" type="xs:anyType" minOccurs="0"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>
+  </wsdl:types>
+  <wsdl:message name="GetCursOnDateXMLSoapIn">
+    <wsdl:part name="parameters" element="tns:GetCursOnDateXML"/>
+  </wsdl:message>
+  <wsdl:message name="GetCursOnDateXMLSoapOut">
+    <wsdl:part name="parameters" element="tns:GetCursOnDateXMLResponse"/>
+  </wsdl:message>
+  <wsdl:portType name="DailyInfoSoap">
+    <wsdl:operation name="GetCursOnDateXML">
+      <wsdl:input message="tns:GetCursOnDateXMLSoapIn"/>
+      <wsdl:output message="tns:GetCursOnDateXMLSoapOut"/>
+    </wsdl:operation>
+  </wsdl:portType>
+  <wsdl:binding name="DailyInfoSoap" type="tns:DailyInfoSoap">
+    <soap:binding transport="http://schemas.xmlsoap.org/soap/http" style="document"/>
+    <wsdl:operation name="GetCursOnDateXML">
+      <soap:operation soapAction="http://web.cbr.ru/GetCursOnDateXML"/>
+      <wsdl:input><soap:body use="literal"/></wsdl:input>
+      <wsdl:output><soap:body use="literal"/></wsdl:output>
+    </wsdl:operation>
+  </wsdl:binding>
+  <wsdl:service name="DailyInfo">
+    <wsdl:port name="DailyInfoSoap" binding="tns:DailyInfoSoap">
+      <soap:address location="http://127.0.0.1:1/soap-smoke"/>
+    </wsdl:port>
+  </wsdl:service>
+</wsdl:definitions>
