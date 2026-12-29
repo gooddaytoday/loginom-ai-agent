@@ -3107,6 +3107,10 @@ class MergeGateTest(unittest.TestCase):
             ("nested_paren_comma_dynamic_import", "await import((('./a.mjs', './b.mjs'), './helper.mjs'));\n", ["./helper.mjs"]),
             ("paren_comma_nested_import", "await import((await import('./a.mjs'), './helper.mjs'));\n", ["./helper.mjs", "./a.mjs"]),
             ("dynamic_import_with_options", "await import('./helper.mjs', { with: { type: 'json' } });\n", ["./helper.mjs"]),
+            ("paren_tpl_comma_interp", "await import((`./helper.mjs?${0,1}`));\n", ["./helper.mjs?"]),
+            ("tpl_comma_interp", "await import(`./helper.mjs?${0,1}`);\n", ["./helper.mjs?"]),
+            ("paren_comma_two_tpls", "await import((`./decoy.mjs?${0,1}`, `./helper.mjs?${2,3}`));\n", ["./helper.mjs?"]),
+            ("nul_escape_before_superscript", "import './helper.mjs\\0\\u00b2';\n", ["./helper.mjs\x00\u00b2"]),
         )
         for label, src, expected in edge_cases:
             with self.subTest(edge=label):
@@ -3159,6 +3163,31 @@ class MergeGateTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
                         gate.verify_client_import_closure(
                             u_up, u_head, gate.file_changes(url_base, u_head), gate.file_changes(url_base, u_up),
+                        )
+
+        git("checkout", "-q", "--detach", merge_base)
+        pct_dir_base = commit(self.domain_repo_files({
+            STUDIO_OPS + "test%20data/helper.mjs": "export const h = 1;\n",
+            STUDIO_OPS + "test%20data/mid.mjs": "import './helper.mjs';\n",
+            STUDIO_OPS + "dir%2ename/helper.mjs": "export const d = 1;\n",
+            STUDIO_OPS + "dir%2ename/a.mjs": "import './helper.mjs';\n",
+            STUDIO_OPS + "sub%2f/helper.mjs": "export const s = 1;\n",
+            STUDIO_OPS + "sub%2f/a.mjs": "import './helper.mjs';\n",
+        }))
+        for label, target_file, head_files in (
+            ("pct20_dir_not_redecoded", STUDIO_OPS + "test%20data/helper.mjs", {STUDIO_OPS + "consumer.mjs": "import './test%2520data/mid.mjs';\n"}),
+            ("pct2e_dir_not_redecoded", STUDIO_OPS + "dir%2ename/helper.mjs", {STUDIO_OPS + "dir%2ename/a.mjs": "import './helper.mjs';\nexport const v = 2;\n"}),
+            ("pct2f_dir_not_rejected", STUDIO_OPS + "sub%2f/helper.mjs", {STUDIO_OPS + "sub%2f/a.mjs": "import './helper.mjs';\nexport const v = 2;\n"}),
+        ):
+            git("checkout", "-q", "--detach", pct_dir_base)
+            p_up = commit({target_file: "export const changed = 2;\n"})
+            git("checkout", "-q", "--detach", pct_dir_base)
+            p_head = commit(head_files)
+            with self.subTest(case=label):
+                with patch.object(gate, "ROOT", root):
+                    with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+                        gate.verify_client_import_closure(
+                            p_up, p_head, gate.file_changes(pct_dir_base, p_head), gate.file_changes(pct_dir_base, p_up),
                         )
 
     def test_merged_skill_links_reachability_and_dock_tool_contracts(self):

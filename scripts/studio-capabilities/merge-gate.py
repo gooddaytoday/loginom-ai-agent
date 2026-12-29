@@ -778,7 +778,7 @@ def _decode_js_escape(text, n, pos):
             return close + 1, ""
     if nxt == "u" and pos + 5 <= n and re.fullmatch(r"[0-9a-fA-F]{4}", text[pos + 1:pos + 5]):
         return pos + 5, chr(int(text[pos + 1:pos + 5], 16))
-    if nxt == "0" and not (pos + 1 < n and text[pos + 1].isdigit()):
+    if nxt == "0" and not (pos + 1 < n and "0" <= text[pos + 1] <= "9"):
         return pos + 1, "\0"
     return pos + 1, {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "v": "\v"}.get(nxt, nxt)
 
@@ -832,9 +832,9 @@ def _extract_imports_from_tokens(tokens):
                 k = i + 2
                 while k < n:
                     tk = tokens[k]
-                    if tk in (("PUNCT", "("), ("PUNCT", "["), ("PUNCT", "{")):
+                    if tk in (("PUNCT", "("), ("PUNCT", "["), ("PUNCT", "{")) or tk[0] == "TEMPLATE_HEAD":
                         depth += 1
-                    elif tk in (("PUNCT", ")"), ("PUNCT", "]"), ("PUNCT", "}")):
+                    elif tk in (("PUNCT", ")"), ("PUNCT", "]"), ("PUNCT", "}")) or tk[0] == "TEMPLATE_TAIL":
                         if depth == 0 and tk == ("PUNCT", ")"):
                             break
                         depth = max(0, depth - 1)
@@ -847,9 +847,9 @@ def _extract_imports_from_tokens(tokens):
                     wraps_all = True
                     last_comma = -1
                     for idx, tk in enumerate(arg_tokens):
-                        if tk in (("PUNCT", "("), ("PUNCT", "["), ("PUNCT", "{")):
+                        if tk in (("PUNCT", "("), ("PUNCT", "["), ("PUNCT", "{")) or tk[0] == "TEMPLATE_HEAD":
                             d += 1
-                        elif tk in (("PUNCT", ")"), ("PUNCT", "]"), ("PUNCT", "}")):
+                        elif tk in (("PUNCT", ")"), ("PUNCT", "]"), ("PUNCT", "}")) or tk[0] == "TEMPLATE_TAIL":
                             d -= 1
                             if d == 0 and idx < len(arg_tokens) - 1:
                                 wraps_all = False
@@ -1055,7 +1055,7 @@ def _direct_client_imports(source_bytes):
                 prev_prev_tok, prev_tok, crossed_nl = prev_tok, tok, False
                 i = j
                 continue
-            if ch.isdigit():
+            if "0" <= ch <= "9":
                 j = i + 1
                 while j < n and (text[j].isalnum() or text[j] in ("_", ".")):
                     j += 1
@@ -1076,7 +1076,7 @@ def _direct_client_imports(source_bytes):
                 prev_prev_tok, prev_tok, crossed_nl = prev_tok, tok, False
                 i += 2
                 continue
-            if text[i:i + 2] == "?." and not (i + 2 < n and text[i + 2].isdigit()):
+            if text[i:i + 2] == "?." and not (i + 2 < n and "0" <= text[i + 2] <= "9"):
                 tok = ("PUNCT", "?.")
                 tokens.append(tok)
                 prev_prev_tok, prev_tok, crossed_nl = prev_tok, tok, False
@@ -1143,22 +1143,25 @@ def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
             raw_path = urlsplit(cleaned).path
             if not raw_path or raw_path.startswith("/"):
                 continue
-            raw_segments = path.split("/")[:-1]
+            base_segments = path.split("/")[:-1]
+            spec_segments = []
             for seg in raw_path.split("/"):
                 low = seg.lower()
                 if low in (".", "%2e"):
                     continue
                 if low in ("..", ".%2e", "%2e.", "%2e%2e"):
-                    if raw_segments:
-                        raw_segments.pop()
+                    if spec_segments:
+                        spec_segments.pop()
+                    elif base_segments:
+                        base_segments.pop()
                     continue
-                raw_segments.append(seg)
-            if any(re.search(r"%2[fF]|%5[cC]", s) for s in raw_segments):
+                spec_segments.append(seg)
+            if any(re.search(r"%2[fF]|%5[cC]", s) for s in spec_segments):
                 continue
-            decoded_segments = [unquote(s) for s in raw_segments]
-            if any("\x00" in s or "/" in s or "\\" in s for s in decoded_segments):
+            decoded_spec = [unquote(s) for s in spec_segments]
+            if any("\x00" in s or "/" in s or "\\" in s for s in decoded_spec):
                 continue
-            target = "/".join(s for s in decoded_segments if s)
+            target = "/".join(s for s in (*base_segments, *decoded_spec) if s)
             if not target.startswith(CLIENT_LIB):
                 continue
             seen.add(target)
