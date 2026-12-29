@@ -13,7 +13,7 @@ import {
   type PackageFixRecord, type PackageFixReport, type PackageReviewPlan,
 } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
-import { configuredStep, facts, isPoll, openedPackage, replyTexts, stepShown, succeeded, type Attempt } from "./step-attempts"
+import { facts, isPoll, openedPackage, replyTexts, settingsLeft, stepShown, succeeded, type Attempt } from "./step-attempts"
 
 type Messages = Awaited<ReturnType<SessionDomain["turnMessages"]>>
 type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][number], { type: "tool" }>
@@ -319,11 +319,12 @@ function lostAnswer(messages: Messages) {
 /**
  * The steps that changed what is calculated, by their own reply or the one that waited for them, stopped or released them:
  * where each stands among the calls and which node it changed. The settings stay in the node when the run after them did
- * not end. A new name, a run, blocks and a file to write leave the calculation as it was.
+ * not end, and settings of which Loginom does not tell may be there. A new name, a run, blocks and a file to write leave
+ * the calculation as it was.
  */
 function changes(calls: readonly Call[]) {
   const receipts = calls.flatMap((call) => (succeeded(call) ? [facts(call)] : []))
-  const configured = new Set<unknown>(calls.map(configuredStep))
+  const left = calls.flatMap(settingsLeft)
   return calls.flatMap(({ name, state }, at) => {
     if (state.status === "streaming") return []
     const { operation_id, node, target, parameters, inputs, variable_inputs, remove_inputs, mappings, bindings } = state.input
@@ -336,7 +337,10 @@ function changes(calls: readonly Call[]) {
       (target.kind === "new" || [parameters, inputs, variable_inputs, remove_inputs, mappings, bindings].some(filled))
         ? target
         : undefined
-    if (!(deleted || applied) || !(own.length || (operation_id && configured.has(operation_id)))) return []
+    // Links are made before the window of the node opens, so they stay when its settings are dropped.
+    const linked = [inputs, variable_inputs, remove_inputs].some(filled)
+    const kept = left.some(({ step, status }) => step === operation_id && (status !== "discarded" || linked))
+    if (!(deleted || applied) || !(own.length || kept)) return []
     const ref = deleted ?? (isRecord(applied?.ref) ? applied.ref : undefined)
     const stepNode = own.find((receipt) => receipt?.stepNode)?.stepNode
     return [{ at, step: operation_id, node: plainGuid(ref?.node_id ?? stepNode?.node_id ?? operation_id), made: applied?.kind === "new", gone: !!deleted, unread: intoConnection(parameters) }]

@@ -776,6 +776,18 @@ test("a change whose calculation was stopped is in the copy, so one read cannot 
   expect(both(started, stop)).toEqual(changed)
   const released = JSON.stringify({ operation_id: "long", status: "SUCCEEDED", output: { original_outcome: { status: "FAILED", output: { configuration: { status: "applied" } } } } })
   expect(both(started, call("loginom_dock_operation_recover", { operation_id: "long" }, { content: [{ type: "text", text: released }] }))).toEqual(changed)
+  // The application lost the reply of the step, and only a look at it tells what came of it.
+  const lost = failed("lost", "LOGINOM_CALL_UNCERTAIN")
+  const look = (status: string, effect_possible = true) => call("loginom_dock_operation_inspect", { operation_id: "lost" }, { content: [{ type: "text",
+    text: JSON.stringify({ operation_id: "lost", status: "SUCCEEDED", output: { outcome: { status: "FAILED", output: { configuration: { status }, effect_possible } } } }) }] })
+  expect(both(lost, look("applied"))).toEqual(changed)
+  // Loginom does not say whether it took the settings; unless the step did nothing at all, the node may have them.
+  expect(both(lost, look("unknown"))).toEqual(changed)
+  expect(both(lost, look("unknown", false))).toEqual(same)
+  // The settings were dropped with their window, and the links made before it was opened stay.
+  const linked = (change: Part) => edit("half", { parameters: { formula: "a" }, ...change }, "transform.calculator", { status: "error", error: { message: reply("half", "discarded") }, ...receipt("half", { status: "FAILED" }) })
+  for (const change of [{ inputs: [{ source: { node_id: "extra" }, input: 0 }] }, { variable_inputs: [{ source: { node_id: "extra" } }] }, { remove_inputs: [{ input: 0 }] }])
+    expect(both(linked(change))).toEqual(changed)
   // The settings did not reach the node, or belong to another step.
   for (const text of [reply("bad"), reply("bad", "discarded"), reply("other", "applied"), "LOGINOM_CALL_BUSY"])
     expect(both(failed("bad", text))).toEqual(same)

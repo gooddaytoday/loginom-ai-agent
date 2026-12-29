@@ -58,20 +58,29 @@ const preparedReply = Schema.decodeUnknownOption(
   ),
 )
 
-const applied = Schema.Struct({ configuration: Schema.Struct({ status: Schema.Literal("applied") }) })
-const configuredReply = Schema.decodeUnknownOption(
+const settings = Schema.Struct({
+  configuration: Schema.Struct({ status: Schema.Literals(["applied", "unknown", "discarded"]) }),
+  effect_possible: Schema.optional(Schema.Boolean),
+})
+const settingsReply = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Union([
-      Schema.Struct({ operation_id: Schema.String, ...applied.fields }),
-      // A release wraps what came of the step.
-      Schema.Struct({ operation_id: Schema.String, output: Schema.Struct({ original_outcome: Schema.Struct({ output: applied }) }) }),
+      Schema.Struct({ operation_id: Schema.String, ...settings.fields }),
+      // A release and a look at the step wrap what came of it.
+      Schema.Struct({ operation_id: Schema.String, output: Schema.Struct({ original_outcome: Schema.Struct({ output: settings }) }) }),
+      Schema.Struct({ operation_id: Schema.String, output: Schema.Struct({ outcome: Schema.Struct({ output: settings }) }) }),
     ]),
   ),
 )
 
-/** The step that has set up its node by this reply, however the calculation after it ended. */
-export const configuredStep = (tool: StepTool) =>
-  replyTexts(tool).flatMap((text) => text.split("\n\n")).flatMap((part) => Option.toArray(configuredReply(part)))[0]?.operation_id
+/** What became of the settings that a step gave its node, by this reply, however the calculation after them ended. */
+export function settingsLeft(tool: StepTool) {
+  const reply = replyTexts(tool).flatMap((text) => text.split("\n\n")).flatMap((part) => Option.toArray(settingsReply(part)))[0]
+  if (!reply) return []
+  const { configuration, effect_possible } =
+    "configuration" in reply ? reply : "outcome" in reply.output ? reply.output.outcome.output : reply.output.original_outcome.output
+  return effect_possible === false ? [] : [{ step: reply.operation_id, status: configuration.status }]
+}
 
 /** The files of the package that this call opened: a copy has its original too, a new draft none. Undefined when the reply does not say. */
 export function openedPackage(tool: StepTool): readonly string[] | undefined {
