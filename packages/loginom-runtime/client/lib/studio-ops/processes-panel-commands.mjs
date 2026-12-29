@@ -1,6 +1,6 @@
 export function processesCommands(ui, task, scope, step, data) {
   const {need, one, all, exact, inside, text, native, hitPoint, classifyOverlays} = ui;
-  const {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, terminal, closedBranch, isErrorToast} = scope;
+  const {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, terminal, closedBranch, isErrorToast, bindControl} = scope;
   const {action, target, side = 'left', via, answer, show_completed} = task.parameters;
   const item = name => inside(menu, 'mnContextMenu;mni' + name);
   const items = ['Cancel', 'CancelAllProcesses', 'Delete', 'ClearTerminatedProcesses',
@@ -63,7 +63,9 @@ export function processesCommands(ui, task, scope, step, data) {
     const cell = side === 'right' ? candidate?.percentCell ?? candidate?.normal : candidate?.number;
     // A blank menu is only opened over the empty grid, never over an unbound row.
     need(candidate || tree.count === 0, 'No rendered process row is available for the context menu');
-    return {...point(cell ?? grid), selected: candidate ? binding(candidate) : null};
+    const control = cell ?? grid;
+    const proof = {...point(control), selected: candidate ? binding(candidate) : null};
+    return bindControl(proof, control, stopping ? eligible() : same ? [binding(entry)] : []);
   }
   if (step === 'menu') {
     if (!menu || !ready(menu)) return null;
@@ -87,12 +89,13 @@ export function processesCommands(ui, task, scope, step, data) {
       || text(body) !== question || !ready(null, box)) return null;
     const candidates = eligible();
     // A newly started run must never be picked up by a previously opened bulk question.
-    const changed = answer === 'yes' && (data.rootId !== tree.rootId || data.tid !== tid
+    const changed = answer === 'yes' && (data.rootId !== tree.rootId || data.tid !== tid || stopping && !roots.some(cancellable)
       || JSON.stringify(candidates) !== JSON.stringify(data.eligible));
     const safeAnswer = data.reject || changed ? 'no' : answer;
     const response = inside(box, 'msgbox;tlb;' + safeAnswer);
     if (text(response) !== (safeAnswer === 'yes' ? 'Да' : 'Нет')) return null;
-    return {...point(response), box: box.id, question, changed};
+    const proof = {...point(response), box: box.id, question, changed};
+    return bindControl(proof, response, candidates, [box, body]);
   }
 
   if (step === 'command') {
@@ -116,9 +119,9 @@ export function processesCommands(ui, task, scope, step, data) {
     need(candidate.length > 0, 'There is no eligible process group or target');
     const survivors = roots.filter(root => !candidate.some(value => value.process_id === root.row.target.process_id))
       .filter(root => root.row.rendered && (useMenu && checked() === true || !terminal(root.row))).map(binding);
-    let button;
+    let button, col;
     if (bulk && via === 'header') {
-      const col = one(exact(tid + ';ProgressForm;colAction' + (stopping ? 'Stop' : 'Delete'), panel));
+      col = one(exact(tid + ';ProgressForm;colAction' + (stopping ? 'Stop' : 'Delete'), panel));
       const css = stopping ? '.bg-icon-stop_all-before' : '.bg-icon-delete_all-before';
       button = col?.matches(css) ? col : col && one(all(css, col));
     } else if (bulk) {
@@ -128,7 +131,8 @@ export function processesCommands(ui, task, scope, step, data) {
     } else {
       button = item(action === 'delete' ? 'Delete' : 'Cancel');
     }
-    return {...point(button), rootId: tree.rootId, eligible: candidate, survivors};
+    const proof = {...point(button), rootId: tree.rootId, eligible: candidate, survivors};
+    return bindControl(proof, button, candidate, useMenu ? [menu] : col ? [col] : []);
   }
   return null;
 }

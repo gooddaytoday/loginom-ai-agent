@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {runInNewContext} from 'node:vm';
+import {createContext, runInContext, runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
@@ -11,7 +11,34 @@ function fixture(options) {
   let id = 0;
   const clock = class extends Date { static now() { return Date.now() + elapsed; } };
   f.globals.Date = clock;
-  f.page.evaluate = async expression => structuredClone(await runInNewContext(expression, f.globals));
+  f.globals.innerWidth = 1280;
+  f.globals.innerHeight = 800;
+  let pendingMutations = [];
+  const identity = {document: f.document, epoch: 'document-epoch', revision: 0,
+    observer: {takeRecords: () => { const records = pendingMutations; pendingMutations = []; return records; }},
+    captureMutations: records => { identity.revision += records.length; }};
+  const browser = createContext(f.globals);
+  const setIdentity = runInContext("value => { globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')] = value; }", browser);
+  setIdentity(identity);
+  let onControl;
+  let handles = 0;
+  const observe = value => {
+    const proof = value?.proof ?? value;
+    if (proof?.point) onControl?.(proof);
+    return value;
+  };
+  const invoke = (fn, ...args) => runInContext('(' + fn.toString() + ')', browser)(...args);
+  const handle = value => {
+    handles++;
+    return {
+      async evaluate(fn, arg) { return structuredClone(await invoke(fn, value, arg)); },
+      async evaluateHandle(fn, arg) { return handle(observe(await invoke(fn, value, arg))); },
+      async dispose() { handles--; },
+    };
+  };
+  f.page.evaluate = async (expression, arg) => structuredClone(observe(await (typeof expression === 'string'
+    ? runInContext(expression, browser) : invoke(expression, arg))));
+  f.page.evaluateHandle = async expression => handle(observe(await runInContext(expression, browser)));
   f.page.waitForTimeout = async ms => { elapsed += ms; };
   const runtime = createActionRuntime({pinned: {actions: new Map(), selectors: new Map()},
     studioWorkspace: f.workspaceContext.studioWorkspace,
@@ -22,7 +49,9 @@ function fixture(options) {
     return runtime.runStudioOp(op, {operation_id: 'processes-' + ++id,
       document_id: 'doc-1', workflow_id: 'wf-1', action, ...params});
   };
-  return {...f, run};
+  return {...f, run, onControl: callback => { onControl = callback; }, handles: () => handles,
+    setIdentity,
+    mutateDocument: () => pendingMutations.push({type: 'childList'})};
 }
 
 test('inspects a hidden Processes panel on a secondary page without an open package', async () => {
@@ -250,33 +279,175 @@ function massFixture(onQuestion = () => {}) {
   header.rect = icon.rect = {x: 400, y: 440, width: 40, height: 28};
   const clicks = [];
   let dialog;
-  let no;
-  f.page.mouse = {click(x, y) {
+  let no, menu, bulkStop, rowStop;
+  const stopCell = group.cell(group.normal, 'ActionStop', 220);
+  const stop = f.addElement(stopCell, 'div', {className: 'bg-icon-stop'});
+  stop.rect = stopCell.rect;
+  const settle = () => Object.assign(tree.root.childNodes[0].data, {Status: 4, CanCancelProcess: false,
+    ProgressBarCls: 'bg-progress-ptpsExplicitCanceled'});
+  f.page.keyboard = {press(key) {
+    assert.equal(key, 'Escape');
+    menu.remove();
+  }};
+  f.page.mouse = {click(x, y, options) {
     const hit = f.document.elementFromPoint(x, y);
+    if (options?.button === 'right') {
+      f.mutateDocument();
+      group.locked.classList.add('x-grid-item-selected');
+      group.normal.classList.add('x-grid-item-selected');
+      menu = f.addElement(f.document.body, 'div', {tid: 'mnContextMenu', className: 'x-menu', ext: {}});
+      f.addElement(menu, 'button', {tid: 'mnContextMenu;mniShowCompletedProcesses', className: 'x-menu-item-checked'});
+      f.addElement(menu, 'button', {tid: 'mnContextMenu;mniShowNodeToProcess'});
+      rowStop = f.addElement(menu, 'button', {tid: 'mnContextMenu;mniCancel', ext: {}});
+      bulkStop = f.addElement(menu, 'button', {tid: 'mnContextMenu;mniCancelAllProcesses', ext: {}});
+      rowStop.rect = {x: 150, y: 210, width: 60, height: 24};
+      bulkStop.rect = {x: 150, y: 245, width: 60, height: 24};
+      return;
+    }
     clicks.push(hit.getAttribute('data-tid') ?? hit.className);
-    if (hit === icon) {
+    const tid = hit.getAttribute('data-tid');
+    if (hit === stop || tid === rowStop?.getAttribute('data-tid')) {
+      if (hit !== stop) menu.remove();
+      settle();
+    }
+    if (hit === icon || tid === bulkStop?.getAttribute('data-tid')) {
+      if (hit !== icon) menu.remove();
       dialog = f.showCloseConfirm(null, {message: 'Отменить выполнение всех процессов?'});
       const title = f.addElement(dialog.dialog, 'div', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
       no = f.addElement(dialog.dialog, 'button', {tid: 'msgbox;tlb;no', text: 'Нет'});
       title.rect = {x: 50, y: 300, width: 100, height: 25};
       no.rect = {x: 150, y: 370, width: 60, height: 24};
+      f.mutateDocument();
       onQuestion(tree);
     }
-    if (hit === no) {
+    if (hit === no || tid === 'msgbox;tlb;yes') {
+      if (tid === 'msgbox;tlb;yes') settle();
       dialog.dialog.remove();
       dialog.mask.remove();
     }
   }};
-  return {...f, group, clicks};
+  return {...f, tree, group, clicks,
+    control: via => ({row: stop, header: icon, menu: bulkStop, cancel: rowStop, yes: dialog?.yesButton})[via]};
 }
 
-test('mass cancel verifies the visible question before answering No and leaves the active run alone', async () => {
+function changeControl(f, match, change) {
+  f.onControl(proof => {
+    if (!match(proof)) return;
+    f.onControl(null);
+    change();
+  });
+}
+
+function replaceControl(f, element) {
+  const component = f.globals.Ext.getCmp(element.id);
+  const replacement = f.addElement(element.parentElement, 'div', {
+    className: element.className, tid: element.getAttribute('data-tid'), text: element.textContent,
+    ext: component && {...component, id: element.id},
+  });
+  replacement.id = element.id;
+  replacement.rect = element.rect;
+  element.remove();
+}
+
+function replaceRecord(f, parent = f.tree.root) {
+  const record = parent.childNodes[0];
+  const replacement = {...record, data: {...record.data}};
+  f.tree.flattened[f.tree.flattened.indexOf(record)] = replacement;
+  parent.childNodes[0] = replacement;
+}
+
+test('row cancellation requires a stable version, control and native record before a single Stop', async () => {
+  for (const change of [null, 'revision', 'control', 'record']) {
+    const f = massFixture();
+    const {output} = await f.run('inspect');
+    if (change) changeControl(f, proof => proof.target, {
+      revision: f.mutateDocument, control: () => replaceControl(f, f.control('row')), record: () => replaceRecord(f),
+    }[change]);
+    const result = await f.run('cancel', {target: output.tree.rows[0].target});
+    assert.equal(result.status, change ? 'NOT_APPLIED' : 'SUCCEEDED', change ?? JSON.stringify(result.error));
+    assert.deepEqual(f.clicks, change ? [] : ['bg-icon-stop'], change);
+    assert.equal(f.handles(), 0);
+  }
+});
+
+test('cancellation initializes the shared document version in a prepared session without prior UI observation', async () => {
   const f = massFixture();
-  const result = await f.run('cancel_all', {via: 'header', answer: 'no'});
+  f.setIdentity(undefined);
+  f.document.documentElement = f.document.body;
+  const observed = [];
+  f.globals.MutationObserver = class {
+    observe(root) { observed.push(root); }
+    takeRecords() { return []; }
+  };
+  const {output} = await f.run('inspect');
+  const result = await f.run('cancel', {target: output.tree.rows[0].target});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.deepEqual(f.clicks, ['bg-icon-stop_all-before', 'msgbox;tlb;no']);
-  assert.equal(f.group.record.data.Status, 1);
-  assert.equal(result.output.command.answer, 'no');
+  assert.deepEqual(observed, [f.document.documentElement]);
+  assert.deepEqual(f.clicks, ['bg-icon-stop']);
+  assert.equal(f.handles(), 0);
+});
+
+test('menu cancellation requires a stable version, control and native record before a single Stop', async () => {
+  for (const change of [null, 'revision', 'control', 'record']) {
+    const f = massFixture();
+    const {output} = await f.run('inspect');
+    if (change) changeControl(f, proof => proof.eligible, {
+      revision: f.mutateDocument, control: () => replaceControl(f, f.control('cancel')), record: () => replaceRecord(f),
+    }[change]);
+    const result = await f.run('cancel', {via: 'menu', target: output.tree.rows[0].target});
+    assert.equal(result.status, change ? 'NOT_APPLIED' : 'SUCCEEDED', change ?? JSON.stringify(result.error));
+    assert.deepEqual(f.clicks, change ? [] : ['mnContextMenu;mniCancel'], change);
+    assert.equal(f.handles(), 0);
+  }
+});
+
+test('mass cancel from the header and menu refuses a stale Stop control before opening a question', async () => {
+  for (const via of ['header', 'menu']) {
+    for (const change of ['revision', 'control', 'record']) {
+      const f = massFixture();
+      changeControl(f, proof => proof.eligible, {
+        revision: f.mutateDocument, control: () => replaceControl(f, f.control(via)), record: () => replaceRecord(f),
+      }[change]);
+      const result = await f.run('cancel_all', {via, answer: 'yes'});
+      assert.equal(result.status, 'NOT_APPLIED', via + ' ' + change);
+      assert.deepEqual(f.clicks, [], via + ' ' + change);
+      assert.equal(f.handles(), 0);
+    }
+  }
+});
+
+test('mass cancel gives exactly one Yes only while the dialog version and live targets match', async () => {
+  for (const via of ['header', 'menu']) {
+    const stop = via === 'header' ? 'bg-icon-stop_all-before' : 'mnContextMenu;mniCancelAllProcesses';
+    for (const change of [null, 'revision', 'control', 'record', 'child', 'opening']) {
+      const f = massFixture(tree => {
+        if (change === 'opening') replaceRecord({tree});
+      });
+      if (change === 'child') f.tree.addRecord('1.1', {leaf: true}, {parent: f.group.record});
+      if (change && change !== 'opening') changeControl(f, proof => proof.question, {
+        revision: f.mutateDocument, control: () => replaceControl(f, f.control('yes')), record: () => replaceRecord(f),
+        child: () => replaceRecord(f, f.group.record),
+      }[change]);
+      const result = await f.run('cancel_all', {via, answer: 'yes'});
+      assert.equal(result.status, change ? 'AMBIGUOUS' : 'SUCCEEDED', via + ' ' + change);
+      assert.deepEqual(f.clicks, change ? [stop] : [stop, 'msgbox;tlb;yes'], via + ' ' + change);
+      assert.equal(f.tree.root.childNodes[0].data.Status, change ? 1 : 4);
+      assert.equal(f.handles(), 0);
+    }
+  }
+});
+
+test('mass cancel verifies the visible question before answering No and leaves the active run alone', async () => {
+  for (const via of ['header', 'menu']) {
+    const f = massFixture();
+    const stop = via === 'header' ? 'bg-icon-stop_all-before' : 'mnContextMenu;mniCancelAllProcesses';
+    const result = await f.run('cancel_all', {via, answer: 'no'});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.deepEqual(f.clicks, [stop, 'msgbox;tlb;no']);
+    assert.equal(f.group.record.data.Status, 1);
+    assert.equal(result.output.command.answer, 'no');
+    assert.equal(f.handles(), 0);
+  }
 });
 
 test('declines the bulk question when a new root starts before the Yes click', async () => {
@@ -406,10 +577,9 @@ test('copies exactly the cleaned technical details only on explicit request', as
   }
 });
 
-async function assertQuotedPathRedacted(filename, reason) {
-  const path = ['', 'fixture', filename].join('/');
-  const message = `Read '${path}'${reason}`;
-  const cleaned = `Read '[redacted-path]'${reason}`;
+async function assertQuotedPathRedacted(path, reason, prefix = 'Read ') {
+  const message = `${prefix}'${path}'${reason}`;
+  const cleaned = `${prefix}'[redacted-path]'${reason}`;
   const {f} = mountProcessError(message, message + '\nTestError');
   const inspected = await f.run('inspect');
   assert.equal(inspected.status, 'SUCCEEDED', JSON.stringify(inspected.error));
@@ -442,11 +612,25 @@ async function assertQuotedPathRedacted(filename, reason) {
 }
 
 test('redacts the full quoted path with an apostrophe and colon in its name', async () => {
-  await assertQuotedPathRedacted("Owner's log: April.xlsx", ': access denied');
+  await assertQuotedPathRedacted(['', 'fixture', "Owner's log: April.xlsx"].join('/'), ': access denied');
 });
 
 test('preserves the diagnostic suffix containing a slash after a quoted path', async () => {
-  await assertQuotedPathRedacted('April.xlsx', ' (disk I/O): access denied');
+  await assertQuotedPathRedacted(['', 'fixture', 'April.xlsx'].join('/'), ' (disk I/O): access denied');
+});
+
+test('redacts parenthesized paths and preserves the punctuation and reason', async () => {
+  for (const filename of ["Owners' Reports.xlsx", 'April.xlsx']) {
+    await assertQuotedPathRedacted(['', 'fixture', filename].join('/'), '): access denied', 'Read (');
+  }
+});
+
+test('redacts paths containing an apostrophe before whitespace and followed by sentence punctuation', async () => {
+  const filename = "Owners' log.xlsx";
+  const posix = ['', 'fixture', filename].join('/');
+  for (const path of [posix, ['T:', filename].join('\\'), ['', '', 'fixture', 'share', filename].join('\\'), 'file://' + posix]) {
+    for (const suffix of ['.', ', access denied']) await assertQuotedPathRedacted(path, suffix);
+  }
 });
 
 test('ShowNode compares the selected native cell with the process ModelNode', async () => {

@@ -5,6 +5,7 @@ import {processesDiagnostics} from './processes-panel-diagnostics.mjs';
 import {processesCommands} from './processes-panel-commands.mjs';
 import {readProcessesTree} from './processes-panel-tree.mjs';
 import {createTextRedactor} from '../redact.mjs';
+import {makeWorkspaceUiCode} from '../workspace-ui.mjs';
 
 const key = 'processes.panel';
 const id = STUDIO_ID_SCHEMA;
@@ -60,7 +61,13 @@ export const processesPanelOp = {
     }
     return prepareStudioScenario(request, context, {writable: false, extraTask: {key}});
   },
-  browserCode: task => makeStudioBrowserCode(runProcessesPanel, task, processesPanelSurface, makeStudioReceipt, readProcessesTree, createTextRedactor, processesCommands, processesDiagnostics),
+  browserCode(task) {
+    const stop = ['cancel', 'cancel_all'].includes(task.parameters.action);
+    const observe = stop ? makeWorkspaceUiCode({mode: 'observe', discover_roots: true,
+      expected_origin: task.origin, expected_build: task.build, deadline_at: task.deadline}) : null;
+    return makeStudioBrowserCode(runProcessesPanel, task, processesPanelSurface, makeStudioReceipt,
+      readProcessesTree, createTextRedactor, processesCommands, processesDiagnostics, observe);
+  },
   validateReceipt(operation, receipt) {
     if (receipt.status !== 'SUCCEEDED') return;
     if (['document_id', 'workflow_id', 'action'].some(key => receipt.output[key] !== operation.parameters[key])) {
@@ -69,12 +76,32 @@ export const processesPanelOp = {
   },
 };
 
-async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, receipt, readTree, redactor, commandSurface, diagnostics) {
+async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, receipt, readTree, redactor, commandSurface, diagnostics, observe) {
   const {document_id, workflow_id, action} = task.parameters;
   let effect = false;
-  const read = (step = 'snapshot', data = null) => page.evaluate(
+  const inspect = (step, data, ticket = 'null') =>
     `(${surface.toString()})((${runtime.toString()})(${JSON.stringify(task)}),${JSON.stringify(task)},
-      ${readTree.toString()}, ${redactor.toString()}, ${commandSurface.toString()}, ${diagnostics.toString()}, ${JSON.stringify(step)}, ${JSON.stringify(data)})`);
+      ${readTree.toString()}, ${redactor.toString()}, ${commandSurface.toString()}, ${diagnostics.toString()}, ${JSON.stringify(step)}, ${JSON.stringify(data)}, ${ticket})`;
+  const read = (step = 'snapshot', data = null) => page.evaluate(inspect(step, data));
+  const handles = new Set();
+  const capture = async (step, data = null, previous = null) => {
+    const code = `(held, previous) => ${inspect(step, data, '{held, previous}')}`;
+    const handle = previous ? await previous.evaluateHandle((prior, code) => eval(code)(null, prior), code)
+      : await page.evaluateHandle(`(${code})(null, null)`);
+    handles.add(handle);
+    const proof = await handle.evaluate(ticket => ticket?.proof ?? null);
+    if (proof) return {handle, proof, code};
+    await handle.dispose();
+    handles.delete(handle);
+    return null;
+  };
+  const stopClick = async (ticket, {options = {clickCount: 1}, changes = true} = {}) => {
+    if (!ticket) throw Error('Processes Stop control unavailable');
+    const point = await ticket.handle.evaluate((held, code) => eval(code)(held, null).proof.point, ticket.code);
+    if (Date.now() >= task.deadline) throw Error('Processes Stop deadline elapsed');
+    effect ||= changes;
+    await page.mouse.click(point.x, point.y, options);
+  };
   const click = async (before, confirm, options, changes = true) => {
     const fresh = await confirm();
     if (!before?.point || JSON.stringify(fresh) !== JSON.stringify(before)) throw Error('Control changed before click');
@@ -87,11 +114,15 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
   const notApplied = message => receipt(task, {actionKey: task.key, status: 'NOT_APPLIED',
     code: 'PROCESSES_PANEL_PRECONDITION', message});
   let menuOpened = false;
+  let menuSource;
   const openMenu = async (after = false) => {
-    const before = await read('open_menu', {after});
+    const args = {after};
+    if (observe) menuSource = await capture('open_menu', args);
+    const before = observe ? menuSource?.proof : await read('open_menu', args);
     if (!before?.point) throw Error('Processes context menu unavailable');
     menuOpened = true;
-    await click(before, () => read('open_menu', {after}), {button: 'right'}, false);
+    if (observe) await stopClick(menuSource, {options: {button: 'right', clickCount: 1}, changes: false});
+    else await click(before, () => read('open_menu', args), {button: 'right'}, false);
     return wait(() => read('menu', before), 'Processes context menu');
   };
   const dismiss = async () => {
@@ -102,6 +133,7 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
   };
   try {
     const {via, answer, show_completed} = task.parameters;
+    if (observe && !await read('has_epoch')) await eval(observe)(page);
     if (action === 'inspect') return succeeded(await read());
     if (action === 'scroll') {
       const before = await read('scroll');
@@ -166,10 +198,20 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
       const history = viaMenu || removes ? await openMenu() : null;
       if (removes && history?.show_completed !== true) throw Error('Show completed history before deleting');
       if (!viaMenu && history) await dismiss();
-      const before = await read('command', {viaMenu});
-      await click(before, () => read('command', {viaMenu}));
+      const step = observe ? await capture('command', {viaMenu}, menuSource?.handle) : null;
+      const before = observe ? step?.proof : await read('command', {viaMenu});
+      if (observe) await stopClick(step);
+      else await click(before, () => read('command', {viaMenu}));
       let question = null;
-      if (mass) {
+      if (action === 'cancel_all') {
+        const dialog = await wait(() => capture('confirm', before, step.handle), 'exact Processes confirmation');
+        question = dialog.proof.question;
+        await stopClick(dialog);
+        if (dialog.proof.changed) {
+          await wait(() => read('menu_dismissed'), 'dismissal of the changed process request');
+          return notApplied('The eligible process groups changed. The confirmation was declined.');
+        }
+      } else if (mass) {
         const dialog = await wait(() => read('confirm', before), 'exact Processes confirmation');
         question = dialog.question;
         if (dialog.changed) {
@@ -197,13 +239,14 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
         target_count: before.eligible.length, ...(mass ? {answer, question} : {})}});
     }
     if (task.parameters.target) {
-      const before = await read('row');
+      const before = action === 'cancel' ? null : await read('row');
       const confirmed = async () => {
         const state = await read('row_result');
         return state.verified ? state.output : null;
       };
-      if (before.verified) return succeeded(await confirmed() ?? await wait(confirmed, 'process row'));
-      await click(before, () => read('row'));
+      if (before?.verified) return succeeded(await confirmed() ?? await wait(confirmed, 'process row'));
+      if (action === 'cancel') await stopClick(await capture('row'));
+      else await click(before, () => read('row'));
       return succeeded(await wait(confirmed, 'process row'));
     }
     const before = await read('placement');
@@ -236,5 +279,9 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
     return receipt(task, {actionKey: task.key, status: 'AMBIGUOUS', effectPossible: effect, cleanupComplete: false,
       code: 'PROCESSES_PANEL_UNCONFIRMED',
       message: 'The Processes panel did not confirm the requested result. Inspect the original operation.'});
+  } finally {
+    for (const handle of handles) {
+      try { await handle.dispose(); } catch { /* The browser context may already be gone. */ }
+    }
   }
 }

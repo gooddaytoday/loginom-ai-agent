@@ -1,4 +1,4 @@
-export function processesPanelSurface(ui, task, readTree, redactor, commands, diagnostics, step, data) {
+export function processesPanelSurface(ui, task, readTree, redactor, commands, diagnostics, step, data, ticket) {
   const {need, one, exact, inside, native, text, hitPoint, classifyOverlays, visible} = ui;
   const prep = globalThis.__loginomDockPreparationV1;
   const prepared = prep?.receipts?.get(task.sourceOperation);
@@ -18,6 +18,8 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     && conn.UserName === task.account && owner?.account === task.account
     && owner.connection === conn && owner.nativeSession === conn.Session
     && owner.remote === conn.FRemoteSession && owner.local === conn.FSession, 'Studio session unavailable');
+  const epochState = globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+  if (step === 'has_epoch') return epochState?.document === document && Boolean(epochState.observer);
   const panel = one([...exact('ConsoleForm'), ...exact('MF;ConsoleForm')]
     .filter(el => !el.classList.contains('x-hidden-offsets')), 'visible Processes panel');
   const tid = panel?.getAttribute('data-tid') ?? null;
@@ -72,17 +74,28 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     && (lineEnd(value[index + 1]) || /[ \t]/.test(value[index + 1]));
   const quotedPathEnd = (value, start, quote) => {
     let candidate = -1;
+    let separated = false;
     let index = start;
     for (; !lineEnd(value[index]); index++) {
       const char = value[index];
-      if (candidate !== -1 && (char === "'" || char === '"') && pathAt(value, index + 1)) break;
+      if (candidate !== -1 && (char === "'" || char === '"') && boundary(value, index) && pathAt(value, index + 1)) {
+        return {end: candidate, closed: true};
+      }
       if (char !== quote) continue;
-      const next = index + 1;
-      if (quote === '"' || lineEnd(value[next]) || reasonAt(value, next)) return {end: index, closed: true};
-      // Remember the quote before a suffix while allowing apostrophes inside the name.
-      if (whitespace.test(value[next])) candidate = index;
+      let next = index + 1;
+      if (quote === '"') return {end: index, closed: true};
+      while (/[.,;!?)}\]]/.test(value[next] ?? '')) next++;
+      const gap = whitespace.test(value[next]);
+      if (lineEnd(value[next])) return {end: index, closed: true};
+      candidate = gap || reasonAt(value, next) ? index : -1;
+      separated = candidate !== -1 && (next > index + 1 || reasonAt(value, next));
+      if (gap && !separated) {
+        while (!lineEnd(value[next]) && whitespace.test(value[next])) next++;
+        separated = value[next] === '(';
+      }
     }
-    return candidate === -1 ? {end: index, closed: false} : {end: candidate, closed: true};
+    // Whitespace alone can follow an apostrophe in a truncated filename.
+    return separated ? {end: candidate, closed: true} : {end: index, closed: false};
   };
   const redactPaths = value => {
     const parts = [];
@@ -121,6 +134,52 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   const closedBranch = id => allRows
     .filter(({row}) => row.target.process_id === id || row.target.process_id.startsWith(id + '.'))
     .every(({row}) => terminal(row) && !row.loading && (row.loaded === true || row.leaf));
+  const bindControl = (proof, element, targets, anchors = []) => {
+    if (!ticket) return proof;
+    if (!proof.point) return null;
+    const {held, previous} = ticket;
+    const views = tree.grids.map(native);
+    const store = views[0].getStore();
+    const root = store.getRoot?.() ?? store.getRootNode?.();
+    const ownerRefs = [document, prep, prepared, owner, app, main, conn, conn.Session, conn.FRemoteSession,
+      conn.FSession, panel, native(panel), ...tree.grids, ...views, store, root, root.data];
+    const rootId = id => id.split('.')[0];
+    const targetIds = new Set(targets.map(value => value.process_id));
+    const entries = task.parameters.action === 'cancel_all'
+      ? allRows.filter(({row}) => targetIds.has(rootId(row.target.process_id)))
+      : targets.map(value => tree.rows.get(value.process_id));
+    const targetRefs = entries.flatMap(({record, row}) => {
+      const run = tree.rows.get(rootId(row.target.process_id)).record;
+      return [record, record.data, record.data.ModelNode, record.parentNode, run, run.data];
+    });
+    const {x, y} = proof.point;
+    const rect = element.getBoundingClientRect();
+    const geometry = [rect.x, rect.y, rect.width, rect.height, innerWidth, innerHeight];
+    const hit = document.elementFromPoint(x, y);
+    need(geometry.every(Number.isFinite) && rect.width > 0 && rect.height > 0
+      && x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && element.contains(hit), 'Processes control is covered or clipped');
+    const controlRefs = [element, element.parentElement, hit, ...anchors,
+      ...[element, ...anchors].map(native), ...entries.flatMap(({locked, normal}) => [locked, normal])];
+    need(epochState?.document === document && epochState.epoch && epochState.observer, 'Document version unavailable');
+    epochState.captureMutations(epochState.observer.takeRecords());
+    const {epoch, revision} = epochState;
+    need(Number.isSafeInteger(revision), 'Document revision unavailable');
+    const sameRefs = (left, right) => left.length === right.length && left.every((ref, index) => ref === right[index]);
+    const bindings = JSON.stringify(entries.map(({row}) => row.target));
+    for (const prior of [previous, held]) {
+      if (!prior) continue;
+      need(prior.epochState === epochState && prior.epoch === epoch && sameRefs(prior.ownerRefs, ownerRefs),
+        'Processes owner changed');
+      // Opening the question may repaint the UI. An affirmative answer still
+      // needs the same native process tree, independently of that repaint.
+      if (prior === held || step !== 'confirm' || (task.parameters.answer === 'yes' && !proof.changed)) {
+        need(prior.bindings === bindings && sameRefs(prior.targetRefs, targetRefs), 'Processes targets changed');
+      }
+    }
+    if (held) need(held.revision === revision && sameRefs(held.controlRefs, controlRefs)
+      && sameRefs(held.geometry, geometry) && JSON.stringify(held.proof) === JSON.stringify(proof), 'Processes control changed');
+    return {proof, ownerRefs, targetRefs, controlRefs, geometry, bindings, epochState, epoch, revision};
+  };
   const output = () => {
     const index = entry ? allRows.indexOf(entry) : 0;
     const pageSize = 6;
@@ -141,7 +200,7 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
       rows: allRows.slice(offset, offset + pageSize).map(entry => entry.row)}};
   };
   const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main,
-    terminal, closedBranch, toastComponent, toastPart, isErrorToast};
+    terminal, closedBranch, toastComponent, toastPart, isErrorToast, bindControl};
   if (step === 'scroll') {
     need(tree && !classifyOverlays({prep}).hasBlockingOverlay && Number.isFinite(tree.scroll.right_x)
       && Number.isFinite(tree.scroll.left_x) && Number.isFinite(tree.scroll.right_max_x)
@@ -170,8 +229,10 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   if (action === 'cancel') {
     const canCancel = entry.row.can_cancel && target.start_time && target.run_start_time
       && ['running', 'not_responding'].includes(entry.row.state);
-    return {tid, target: entry.row.target, point: canCancel ? hitPoint(entry.stop) : null,
+    const proof = {tid, target: entry.row.target, point: canCancel ? hitPoint(entry.stop) : null,
       grids: tree.grids.map(grid => grid.id)};
+    const column = inside(panel, tid + ';ProgressForm;colActionStop');
+    return bindControl(proof, entry.stop, [entry.row.target], column ? [column] : []);
   }
   const descendants = allRows.filter(({row}) => row.target.process_id.startsWith(target.process_id + '.'));
   const expectedExpansion = action === 'expand';
