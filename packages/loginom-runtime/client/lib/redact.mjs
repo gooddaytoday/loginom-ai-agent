@@ -11,7 +11,7 @@ export function createTextRedactor(known = new Set()) {
   // Match the REST validator's credential headers and the AWS signing fields.
   const httpToken = /[!#$%&'*+.^_`|~\w-]/.source;
   const headerName = `(?:proxy-)?authorization|(?:set-)?cookie|api[_-]?key|x-amz-(?:credential|signature)|` +
-    `(?:${httpToken}{0,127}-)?(?:api-?key|token|secret|password|auth)(?:-${httpToken}{0,127})?`;
+    `(?:${httpToken}{0,127}-)?(?:api[_-]?key|token|secret|password|auth)(?:-${httpToken}{0,127})?`;
   const sensitiveHeader = new RegExp(`^(?:${headerName})$`, 'i');
   const credentialParam = /(?:^|[_-])(?:auth|key|sig|signature|credential)(?:$|[_-])/i;
   const sensitiveUrlParameter = key => /^(?:oauth[_-]?|user_)?code$/i.test(key) || secretField(key) || sensitiveHeader.test(key)
@@ -19,7 +19,6 @@ export function createTextRedactor(known = new Set()) {
   // Diagnostics can qualify headers with dotted paths or separate them with pipes.
   const headerStart = String.raw`(?:(?<!${httpToken})|(?<=[.|]))`;
   const headerField = String.raw`${headerStart}(?:${headerName})[ \t]*:`;
-  const stickyHeaderField = new RegExp(headerField, 'iy');
   const header = String.raw`${headerField}[ \t]*[^\r\n]+`;
   const urlPrefix = /https?:\/\//i;
   const quotedUrlPrefix = `["']?${urlPrefix.source}`;
@@ -32,21 +31,26 @@ export function createTextRedactor(known = new Set()) {
   const stickyUrlPrefix = new RegExp(urlPrefix.source, 'iy');
   const odataParen = /\((?:[^()'/?#\s<>"`]|'[^()'/?#\s<>"`]*')*\)/y;
   const labeledHeader = String.raw`(?:${headerStart}|(?<=[&']))(?:${headerName})["']?`;
-  const odbcKey = /(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*(?![ \t])/.source;
+  const odbcName = /(?:password|passwd|pwd)["']?[ \t]*/.source;
+  const odbcKey = String.raw`${odbcName}[:=][ \t]*(?![ \t])`;
   const inlineOdbcField = String.raw`(?<![\w-])${odbcKey}`;
   // A doubled delimiter is data. If no single closing delimiter remains, hide the rest of the line.
   const braced = /\{(?:[^}\r\n]|\}\})*\}(?!\})/.source;
   const quoted = /"(?:\\.|""|[^"\\\r\n])*"(?!")|'(?:\\.|''|[^'\\\r\n])*'(?!')/.source;
   const delimited = String.raw`${braced}|${quoted}|["'{][^\r\n]*`;
-  const credentialField = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|user[_-]?code)\b["']?)\s*[:=]`;
+  const credentialName = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|user[_-]?code)\b["']?)\s*`;
+  const credentialField = `${credentialName}[:=]`;
   // Match field names and separators even when whitespace puts the value outside the URL token.
   const diagnosticField = new RegExp(`${headerField}|${inlineOdbcField}|${credentialField}`, 'i');
-  const stickyDiagnosticField = new RegExp(diagnosticField.source, 'iy');
-  // Keep literal pipes in unquoted credentials unless a URL or field starts after them.
-  const pipeField = String.raw`(?:["']?(?:${diagnosticField.source})|[\w.-]{1,64}["']?[ \t]*[:=])`;
-  // An HTTP field name can contain a pipe. Prefer the later boundary if its suffix is itself a field.
   const maxHeaderNameLength = 2 * 127 + '-password-'.length;
-  const plain = String.raw`(?:[^\s,;}&|]|&(?![\w.-]{1,64}=)|\|(?!(?:${quotedUrlPrefix}|(?=${pipeField})(?!${httpToken}{0,${maxHeaderNameLength}}\|${pipeField}))))`;
+  const qualifiedFieldStart = String.raw`["']?(?:[\w.-]{1,${maxHeaderNameLength}}\.)?`;
+  const stickyDiagnosticField = new RegExp(`${qualifiedFieldStart}(?:${diagnosticField.source})`, 'iy');
+  const stickyDiagnosticColonField = new RegExp(`${qualifiedFieldStart}(?:${headerField}|${odbcName}:|${credentialName}:)`, 'iy');
+  // Keep literal pipes in unquoted credentials unless a URL or field starts after them.
+  const sensitivePipeField = String.raw`["']?(?:${diagnosticField.source})`;
+  const pipeField = String.raw`(?:${sensitivePipeField}|[\w.-]{1,64}["']?[ \t]*[:=])`;
+  // An HTTP field name can contain a pipe. Prefer the later boundary if its suffix is itself sensitive.
+  const plain = String.raw`(?:[^\s,;}&|]|&(?![\w.-]{1,64}=)|\|(?!(?:${quotedUrlPrefix}|(?=${pipeField})(?!${httpToken}{0,${maxHeaderNameLength}}\|${sensitivePipeField}))))`;
   const odbc = String.raw`(?:^|[;\r\n])[ \t]*${odbcKey}(?:${delimited}|(${plain}*))` +
     String.raw`|${inlineOdbcField}(?:${delimited}|(${plain}*))`;
   const fieldEnd = /[;\r\n]/g;
@@ -148,8 +152,8 @@ export function createTextRedactor(known = new Set()) {
         let probe = pos + 1;
         while (probe < value.length && urlListSeparator.test(value[probe])) probe++;
         if (urlStartsAt(value, probe) || (value[probe] === "'" && urlStartsAt(value, probe + 1))) return pos;
-        // A semicolon in an original path can introduce a matrix parameter, so require a header colon there.
-        const field = inQuery || ch !== ';' || connectionUrlsStripped ? stickyDiagnosticField : stickyHeaderField;
+        // A semicolon in an original path can introduce a matrix parameter, so only split at colon fields there.
+        const field = inQuery || ch !== ';' || connectionUrlsStripped ? stickyDiagnosticField : stickyDiagnosticColonField;
         field.lastIndex = probe;
         if (field.test(value)) return pos;
         pos = probe;
@@ -199,7 +203,7 @@ export function createTextRedactor(known = new Set()) {
       for (const part of url.pathname.split('/')) {
         if (secretField(decodeURIComponent(part))) return url.origin+'/';
         for (const [, key] of part.matchAll(/;([^;=]+)=/g)) {
-          if (sensitiveUrlParameter(decodeURIComponent(key))) return url.origin+'/';
+          if (sensitiveUrlParameter(decodeURIComponent(key).replace(/^["']|["']$/g, ''))) return url.origin+'/';
         }
       }
       if (url.username || url.password) { url.username = ''; url.password = ''; }
