@@ -146,6 +146,8 @@ export function createWarehouseExportNodeSupport(config){
      'verified execution receipt required');
     return verified({status:'complete',ports:[],execution_id:execution.execution_id,evidence_ref:ctx.receipt_id});
    },
+   // Unknown wizard or launch effects require inspection and release, never replay.
+   verifyContinuation:async()=>false,
    releasePendingPhases:['input_mapping','open','configure','output_mapping','finish','execute'],
    async releasePending(state,{signal:releaseSignal}={}){
     const deadline=now()+NODE_RELEASE_BUDGET_MS;

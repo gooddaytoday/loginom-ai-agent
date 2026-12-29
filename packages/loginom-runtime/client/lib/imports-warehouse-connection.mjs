@@ -19,10 +19,10 @@ export function selectWarehouseConnection(rows,requestedId,linkedId,normalize=no
  return {provider:'warehouse',connection_id:id};
 }
 
-export function warehouseConnectionReference(graph,targetId,connectionId,targetType='bg-vendor-icon-ddwimport'){
+export function warehouseConnectionReference(graph,targetId,connectionId,targetType){
  const input=targetId&&graph.nodes.find(node=>node.id===targetId);
- if(targetId&&(!['bg-vendor-icon-ddwimport','bg-vendor-icon-ddwexport'].includes(targetType)
-  ||input?.type!==targetType||!input.input||input.locked))throw Error('Warehouse connection input is unavailable');
+ if(targetId&&(!['bg-vendor-icon-ddwimport','bg-vendor-icon-ddwexport'].includes(input?.type)
+  ||(targetType!==undefined&&input.type!==targetType)||!input.input||input.locked))throw Error('Warehouse connection input is unavailable');
  const edges=targetId?graph.edges.filter(edge=>edge.target===targetId&&edge.input==='Input_Connection-0'):[];
  if(edges.length>1)throw Error('Connection input has ambiguous edges');
  const [edge]=edges;
@@ -91,7 +91,7 @@ export async function warehouseConnectionCapability(page,t,bind,runtime,cards,gr
   before=await read('graph');
   stage='connection input ownership';
   const target=t.node?.node_id??t.existing_target?.node_id;
-  const {linked,reusable}=reference(before,target,t.connection_id,t.target_type);
+  const {linked,reusable}=reference(before,target,t.connection_id,t.target_type??'bg-vendor-icon-ddwimport');
   if(t.connection_id){
    if(reusable)return {verified:true,cleanup_complete:true,effect_possible:false,reference_node_id:reusable.node_id};
    stage='connection palette';
