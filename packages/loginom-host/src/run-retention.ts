@@ -25,10 +25,10 @@ const diagnosticFile = /^(?:events\.jsonl|records-lost)$/
 type Leftover = { time: number; size: number; paths: string[]; directory?: string; journal?: boolean }
 
 /**
- * Removes what finished runs leave in a runtime state directory: journals, tool catalogs, browser profiles, close receipts,
- * startup journals and diagnostics older than 14 days, then the oldest ones above the common size limit. Results
- * (`artifacts`, `d`, `server-cache`), package receipts and every unknown name stay. Reads sizes and times only: one
- * journal can be larger than the whole limit.
+ * Removes what finished runs leave in a runtime state directory: journals, tool catalogs, browser profiles and diagnostics
+ * older than 14 days, then the oldest ones above the common size limit; close receipts and startup journals by age alone.
+ * Results (`artifacts`, `d`, `server-cache`), package receipts and every unknown name stay. Reads sizes and times only:
+ * one journal can be larger than the whole limit.
  */
 export async function retainRuns(
   stateDir: string,
@@ -111,17 +111,21 @@ export async function retainRuns(
     const paths = await files(directory, diagnosticFile)
     records.push({ ...(await measure(paths)), paths, directory })
   }
+  // Small and already bounded, so only their age counts: one large journal must not take the fresh ones with it.
+  const small: Leftover[] = []
   for (const directory of await directories(stateDir, /^startup-\d+$/)) {
     const paths = await files(directory, startupJournal)
-    records.push({ ...(await measure(paths)), paths, directory })
+    small.push({ ...(await measure(paths)), paths, directory })
   }
   for (const path of [...(await files(stateDir, closeReceipt)), ...(await files(stateDir, startupJournal))])
-    records.push({ ...(await measure([path])), paths: [path] })
+    small.push({ ...(await measure([path])), paths: [path] })
 
+  const old = (record: Leftover) => now - record.time > limits.ageMs
   const newest = records.filter((record) => record !== last && record.paths.length).sort((a, b) => b.time - a.time)
   let total = last?.size ?? 0
-  const first = newest.findIndex((record) => now - record.time > limits.ageMs || (total += record.size) > limits.bytes)
-  for (const record of first < 0 ? [] : newest.slice(first).reverse()) {
+  const first = newest.findIndex((record) => old(record) || (total += record.size) > limits.bytes)
+  const expired = [...small.filter((record) => record.paths.length && old(record)), ...(first < 0 ? [] : newest.slice(first).reverse())]
+  for (const record of expired) {
     if (options.signal?.aborted) break
     // Exclusive creation does not follow a link. Without space for the note the journal still has to go.
     if (record.journal && record.directory)

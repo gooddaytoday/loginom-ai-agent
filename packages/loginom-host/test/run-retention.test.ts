@@ -158,6 +158,21 @@ test("close receipts, startup journals and diagnostics leave on the same terms",
   expect([...recent, ...foreign].map(existsSync)).toEqual([...recent, ...foreign].map(() => true))
 })
 
+test("one journal above the whole size limit does not take the fresh receipts and startup journals with it", async () => {
+  const stateDir = state()
+  const last = attempt(stateDir, { pid: deadPid, bytes: 5000 })
+  const other = attempt(stateDir, { days: 1, pid: deadPid })
+  const diagnostics = join(stateDir, "diagnostics", sha("dock:other"), "events.jsonl")
+  put(diagnostics, "x", 1)
+  const fresh = [`runtime-close-1-${randomUUID()}.json`, "startup-phases.jsonl", "startup-200/startup-failures.jsonl"].map((name) => join(stateDir, name))
+  for (const path of fresh) put(path, "{}\n", 2)
+  await retainRuns(stateDir, { limits: { ...RUN_RETENTION, bytes: 1000 } })
+  expect(intact(last)).toBe(true)
+  expect(cleaned(other)).toBe(true)
+  expect(existsSync(diagnostics)).toBe(false)
+  expect(fresh.map(existsSync)).toEqual([true, true, true])
+})
+
 test("a startup journal that only grows moves aside, so at most two of them remain", async () => {
   const stateDir = state()
   const limits = { ...RUN_RETENTION, startupBytes: 100 }

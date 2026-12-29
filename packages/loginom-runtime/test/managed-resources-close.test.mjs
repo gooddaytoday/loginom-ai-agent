@@ -54,7 +54,9 @@ process.on('message',message=>{
 process.send({kind:'ready',profile,diagnostic});
 `
 
-for (const scenario of ["success", "package-blocked", "transport-false", "process-false", "retained", "missing", "reject", "client-reject", "server-reject", "unprepared", "diagnostic-unwritable", "profile-stuck"]) {
+for (const scenario of ["success", "package-blocked", "transport-false", "process-false", "retained", "missing", "reject", "client-reject", "server-reject", "unprepared", "diagnostic-unwritable",
+  // Windows reports a path below a file as missing, which the removal accepts.
+  ...(process.platform === "win32" ? [] : ["profile-stuck"])]) {
   test(`managed resource close drains admitted work and checks bridge ACK: ${scenario}`, async (t) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", CHILD,
       new URL("../src/managed-resources-close.mjs", import.meta.url).href, scenario],
@@ -76,8 +78,8 @@ for (const scenario of ["success", "package-blocked", "transport-false", "proces
     child.send("release")
     const actual = await result
     assert.equal(actual.kind, "result")
-    // Retention collects a profile left in the attempt. Only Windows keeps it elsewhere, so there a leftover fails the close.
-    if (["success", "unprepared", "diagnostic-unwritable"].includes(scenario) || scenario === "profile-stuck" && process.platform !== "win32") {
+    // Host retention collects a profile left in the attempt.
+    if (["success", "unprepared", "diagnostic-unwritable", "profile-stuck"].includes(scenario)) {
       assert.equal(actual.closed, true)
       assert.equal(actual.server, false)
       assert.equal(actual.browser, false)
