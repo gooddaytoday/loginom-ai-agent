@@ -1440,6 +1440,7 @@ export default {
   "packageReview.moreChanged": "The other changes",
   "packageReview.details": "About this finding",
   "packageReview.sameNodes": "Comparing the files found no edits in the nodes of this finding.",
+  "packageReview.sameNodesOthers": "Comparing the files found no edits in the nodes of this finding. The other edits of the copy are below, in “Other changes in the copy”.",
   "packageReview.sameSettings": "Comparing the files found only new names or places for the nodes of this finding.",
   "packageReview.hiddenSetting": "The setting changed; its values cannot be shown.",
   "packageReview.others": "Other changes in the copy ({{count}})",

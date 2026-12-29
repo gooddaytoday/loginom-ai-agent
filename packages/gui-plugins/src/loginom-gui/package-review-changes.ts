@@ -185,7 +185,7 @@ function sameOriginal(...comparisons: (JsonValue | undefined)[]) {
 /**
  * Every row of the copy's card where the review tells it: under each finding of the fix that names its node, in `offer`
  * when the line of «Навести порядок в схеме» already says the same, or else in `rest`. A new node is of a finding when a
- * link joins it to a node of that finding. A finding without a change in its nodes has an empty list, and one whose
+ * link joins it to a node of that finding, unless that one did not work out. A finding without a change in its nodes has an empty list, and one whose
  * nodes the review gave no GUID for has none: whether they changed is not known. Neither has one that is `apart`: the
  * comparison is of another copy than the one it was fixed in.
  */
@@ -218,11 +218,14 @@ export function splitRows(rows: readonly Row[], changes: FixComparison, report: 
       (source === row.guid && has(target)) || (target === row.guid && has(source)))
   }
 
-  const findings = new Map(outcome.items.flatMap(({ item: { findingId } }) => {
+  // What did not work out has made no node and no link: those are of another finding, or left without one.
+  const settingsOnly = (row: Row) => row.kind === "changed" && row.reasons.some(({ kind }) => kind !== "links")
+
+  const findings = new Map(outcome.items.flatMap(({ item: { findingId }, status }) => {
     if (isOffer(findingId)) return []
     const nodes = nodesOf(findingId)
     const guids = guidsOf(findingId)
-    const own = rows.filter((row) => belongs(row, guids))
+    const own = rows.filter((row) => belongs(row, guids) && (status !== "failed" || settingsOnly(row)))
 
     return own.length || (nodes.length && nodes.every((node) => node.guid)) ? [[findingId, own] as const] : []
   }))

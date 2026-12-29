@@ -652,7 +652,7 @@ function ReviewResults(props: { outcome: ReviewOutcome; report: PackageReviewRep
                     fallback={<FindingLine findings={published(id)} title={published(id)[0]?.title ?? entry(id)?.item.title ?? ""} line={result(id)} />}>
                     {(sent) => (
                       <FindingResult finding={published(id)[0]} sent={sent()} result={result(id)}
-                        rows={sameScenario(props.changes) && !props.changes?.apart.has(id) ? [] : split()?.findings.get(id)} older={!!props.changes?.deferred || otherOriginal()} />
+                        rows={sameScenario(props.changes) && !props.changes?.apart.has(id) ? [] : split()?.findings.get(id)} others={!!split()?.rest.length} older={!!props.changes?.deferred || otherOriginal()} />
                     )}
                   </Show>
                 </li>
@@ -704,6 +704,8 @@ function FindingResult(props: {
   result: JSX.Element
   /** Undefined when nothing is known of the nodes. */
   rows?: readonly ChangedRow[]
+  /** The copy has edits that belong to no finding: this one may have been fixed with them. */
+  others: boolean
   /** The rows are not of the copy and the package that it was made from as they are now. */
   older: boolean
 }) {
@@ -728,7 +730,7 @@ function FindingResult(props: {
   const doubt = () => {
     if (!changed() || props.older || !props.rows || !sameSettings(props.rows)) return
 
-    if (!props.rows.length) return "packageReview.sameNodes"
+    if (!props.rows.length) return props.others ? "packageReview.sameNodesOthers" : "packageReview.sameNodes"
 
     if (!props.finding || findingGroup(props.finding) !== "reading") return "packageReview.sameSettings"
   }

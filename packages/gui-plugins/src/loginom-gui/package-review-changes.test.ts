@@ -141,9 +141,15 @@ test("a comparison is not the latest word when a later save has no edit any more
 
 /** The labels of the rows by the place each of them gets on the review's card. */
 function split(changes: PackageChanges, findings: PackageReviewReport["findings"], ...chosen: string[]) {
+  return splitWith(changes, findings, chosen, [])
+}
+
+function splitWith(changes: PackageChanges, findings: PackageReviewReport["findings"], chosen: string[], failed: string[]) {
   const from = reviewed(...findings)
   const rows = nodeRows(changes, (key) => key)
-  const parts = splitRows(rows, changes, from, reviewOutcome(reviewRounds([sent("msg_fix", { from, chosen })], "msg_review")))
+  const outcome = reviewOutcome(reviewRounds([sent("msg_fix", { from, chosen })], "msg_review"))
+  const items = outcome.items.map((entry) => (failed.includes(entry.item.findingId) ? { ...entry, status: "failed" as const } : entry))
+  const parts = splitRows(rows, changes, from, { ...outcome, items })
   const placed = [...parts.findings.values()].flat()
 
   // No row of the copy's card is lost, and none is told again below the findings.
@@ -157,6 +163,20 @@ function split(changes: PackageChanges, findings: PackageReviewReport["findings"
     rest: labels(parts.rest),
   }
 }
+
+// Live 2026-12-28: the new nodes of a finding that was fixed stood under another one, which did not work out, because the
+// import they were joined to was a node of that one.
+test("a finding that did not work out has the changed settings of its nodes only, not a new node or link beside them", () => {
+  expect(splitWith(first.changes, [finding("dates", "filter"), finding("source", "import")], [], ["dates", "source"])).toEqual({
+    // The filter only got its rows from the new node.
+    findings: { dates: [], source: ["Импорт продаж"] },
+    offer: [],
+    rest: ["Проверка пустых значений", "Промежуточная выгрузка", "Фильтр по дате", "Выручка по регионам"],
+  })
+  expect(splitWith(rewired.changes, [finding("dates", "filter")], [], ["dates"])).toEqual({
+    findings: { dates: [] }, offer: [], rest: ["Фильтр по дате", "Выручка по регионам"],
+  })
+})
 
 test("a finding has the changes of its nodes and the new node beside them, and the rest is a list of its own", () => {
   expect(split(first.changes, [finding("dates", "filter"), finding("source", "import", "filter"), finding("totals", "report")])).toEqual({

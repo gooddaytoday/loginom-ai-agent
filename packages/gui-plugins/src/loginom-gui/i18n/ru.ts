@@ -1455,6 +1455,7 @@ export default {
   "packageReview.moreChanged": "Остальные изменения",
   "packageReview.details": "Подробности замечания",
   "packageReview.sameNodes": "Сравнение файлов не нашло правок в узлах этого пункта.",
+  "packageReview.sameNodesOthers": "Сравнение файлов не нашло правок в узлах этого пункта. Остальные правки копии — ниже, в списке «Другие изменения в копии».",
   "packageReview.sameSettings": "Сравнение файлов нашло только новые названия или место узлов этого пункта.",
   "packageReview.hiddenSetting": "Настройка изменена, показать её значения не могу.",
   "packageReview.others": "Другие изменения в копии ({{count}})",
