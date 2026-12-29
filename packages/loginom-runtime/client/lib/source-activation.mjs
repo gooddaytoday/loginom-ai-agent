@@ -1,7 +1,7 @@
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
-import {createNodeExecutionProcedure,finishConfiguredGraph,launchGoesOn,stopLaunchedExecution} from './node-execution-procedure.mjs';
-import {NodeReleaseBlocked} from './node-pending-release.mjs';
+import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
+import {sourceStopped} from './node-pending-release.mjs';
 import {sideEffects} from './node-read-exports.mjs';
 import {isOrderLink} from './foreign-links.mjs';
 import {captionOnlyRename} from './node-read-contract.mjs';
@@ -58,10 +58,10 @@ export function refuseUnasked(request,source,nodes,reason){
 }
 
 function sourceChannel({operation,execute,onRecord,now,receiptOptions},ctx,config,source){
- const request=operation.parameters,prior=operation.nodeApply?.target_preflight_effect_possible;
+ const request=operation.parameters;
  return createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,settleReportedErrorToast:true,
   // The edit waits for this run, which can take long: its answers name the source, and the run can be stopped.
-  onLaunch:launched=>{operation.launchedRun={...launched,source:true,label:String(source.label).slice(0,100),prior};},
+  onLaunch:launched=>{launched.label=String(source.label).slice(0,100);},
   preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:source.ref},
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
 }
@@ -92,25 +92,6 @@ async function refusePartialSubmodelInput(options,ctx,config){
  }
 }
 
-const sourceStopped=label=>'The calculation of the source node «'+label+'» feeding this node was stopped as asked, so nothing was changed in this node: '
- +'without that calculation Loginom shows only a part of its fields. This edit has to wait until the source can be calculated in time: go on with the other work and name it in the summary.';
-// The step has left while the source it had started goes on. A request to stop ends that run; a release only finds it ended.
-export async function endSourceRun(operation,{signal,deadline}){
- const run=operation.launchedRun;
- if(!run?.source)return undefined;
- operation.deadline=deadline;
- if(!run.over)await run.channel.withSignal(signal,async()=>{
-  if(operation.stopSignal?.aborted)run.stopped=!!await stopLaunchedExecution(run.channel,run.node,run.execution_id);
-  else if(await launchGoesOn(run.channel))
-   throw Object.assign(new NodeReleaseBlocked('The calculation of the source node «'+run.label+'», which this step started before its edit, is still running. '
-    +'Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
-  run.over=true;
- });
- // That run is the only effect of the step, and it is over: it no longer casts doubt on the scheme read next.
- operation.nodeApply.target_preflight_effect_possible=run.prior;
- return {code:'NODE_APPLY_STOPPED',message:run.stopped?sourceStopped(run.label):'The step stopped waiting for the calculation of the source node «'+run.label
-  +'», so nothing was changed in this node. That calculation has ended since. Repeat this request with a NEW operation_id.'};
-}
 // A source that has not run in this session (a reopened package) gives the next node only a part of its fields, all of
 // them linked, so nothing in that node shows the gap. Loginom's own sign is an inactive output. Run each such SOURCE once
 // before the edit; the edited node itself is never run here, it may be the broken one.
@@ -168,7 +149,7 @@ export async function activateSources(options,ctx,config){
     source:found.ref,execution:{execution_id:execution.execution_id,error:execution.error??null}};
    const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase:verification,proof});
    need(saved?.phase===verification&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Source failure was not durably acknowledged');
-   const error=Error(stopped?sourceStopped(String(found.label).slice(0,100))
+   const error=Error(stopped?sourceStopped({label:String(found.label).slice(0,100)})
     :'The source node «'+String(found.label).slice(0,100)+'» feeding this node could not run, so nothing was changed. Loginom: '
     +String(execution.error?.message||'failed').slice(0,400)+'. Fix that source first, then repeat this request with a NEW operation_id. If it cannot be fixed now, this edit has to wait: go on with the other work and name it in the summary.');
    error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification,proof};

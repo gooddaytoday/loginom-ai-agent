@@ -180,6 +180,21 @@ for(const edit of [false,true])test('a step with a run that goes on is not passe
  assert.equal(await pass(),false);assert.equal(f.runtime.hasUnsettledWork(),true);
  f.complete();assert.equal(await pass(),true);assert.equal(f.runtime.hasUnsettledWork(),false);
 });
+// Sorting, Filter, CrossTable, Excel and others run a node while they prepare its settings, and wait for it without a stop.
+test('a run made for the settings of a node is stopped once its step has left',async t=>{
+ const f=fixture(t,{upstream:false});await f.running();f.runtime.cancelNodeApply('run');await settled(f);
+ const state=f.operation().nodeApply;state.pending.phase='input_mapping';state.execution={status:'not_requested',execution_id:null};
+ await assert.rejects(release(f,'release-1'),/dock_node_stop/);
+ const {outcome}=await f.runtime.stopNodeApply('run');
+ assert.deepEqual([outcome.status,outcome.output.execution.status],['FAILED','cancelled']);free(f);
+});
+test('a stop that such a step cannot follow says how to end its run',async t=>{
+ const f=fixture(t,{edit:true,upstream:false});await f.running();delete f.operation().launchedRun.label;
+ await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/dock_node_cancel.*then repeat dock_node_stop/);assert.equal(f.runtime.nodeApplyStatus('run').server_stop_requested,false);
+ f.runtime.cancelNodeApply('run');await settled(f);
+ const {outcome}=await f.runtime.stopNodeApply('run');
+ assert.equal(outcome.status,'FAILED');assert.match(outcome.error.message,/a node that this step had to run before its edit was stopped as asked/);free(f);
+});
 test('dock_node_stop never answers with an old outcome while the run may go on',async t=>{
  const f=fixture(t);await cancelled(f);f.operation().transportUncertain=true;
  await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/not confirmed as stopped/);assert.equal(f.cancelled(),0);
@@ -200,6 +215,7 @@ for(const [name,when] of [['as the console opens',consoleOpened],['as its menu o
  const {outcome}=await settled(f);
  assert.deepEqual([outcome.status,outcome.output.execution.status],['SUCCEEDED','completed'],outcome.error?.message);
  assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);assert.ok(Date.now()-from<8000);
+ assert.equal(f.operation().launchedRun,undefined);
 });
 test('a run whose step has left ends by itself while it is being stopped',async t=>{
  const f=fixture(t,{upstream:false});await cancelled(f);once(f,x=>f.launches()===1&&consoleOpened(x),()=>f.complete());

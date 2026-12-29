@@ -14,8 +14,7 @@ import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, refusedBeforeAct, sourceCheckKnown, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
-import {isRecoverableInputOpening,settledRecoverableInputOpening,releasePendingNode,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
-import {endSourceRun} from './source-activation.mjs';
+import {isRecoverableInputOpening,settledRecoverableInputOpening,releasePendingNode,endSourceRun,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import {launchGoesOn} from './node-execution-procedure.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
@@ -3820,8 +3819,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   };
   // Release through the channel that launched the run: a driver may leave its launch out of what it releases itself.
   const releaseLaunched=operation=>async(state,{signal})=>{
-    const {channel}=operation.launchedRun,deadline=now()+NODE_RELEASE_BUDGET_MS;
+    const {channel,source}=operation.launchedRun,deadline=now()+NODE_RELEASE_BUDGET_MS;
     operation.deadline=deadline;
+    // The channel of another node cannot release this one: its own driver does, once that run is over.
+    if(source)return operation.nodeApplyDrivers.releasePending(state,{signal});
     return channel.withSignal(signal,()=>releasePendingNode({operation,channel,deadline,now,readReceipt:ref=>readReceipt(operation,ref,signal,deadline)}));
   };
   const releaseAfterReload=async(operation,signal)=>{
@@ -4044,7 +4045,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           try{
             if(!releaseAvailable)throw Object.assign(new Error(operation.releaseRefused.message),{code:'LOGINOM_IDENTITY_CHANGED'});
             result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,
-              drivers:stopping&&!operation.launchedRun.source?{...operation.nodeApplyDrivers,releasePending:releaseLaunched(operation)}:operation.nodeApplyDrivers,
+              drivers:stopping&&operation.nodeApply.node?{...operation.nodeApplyDrivers,releasePending:releaseLaunched(operation)}:operation.nodeApplyDrivers,
               releaseBeforeTarget:earlyRelease(operation,signal)});
           }catch(error){
             if(error?.code!=='LOGINOM_IDENTITY_CHANGED'||!canReleaseAfterReload(operation))throw error;
@@ -4583,7 +4584,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     progress:id=>{
       const state=operations.get(id)?.nodeApply;
       const run=operations.get(id)?.launchedRun;
-      const execution=state?.pending?.phase==='target'&&run?.source?{status:'pending',execution_id:null,source_node:run.node,started_at:run.started_at}:state?.execution;
+      const execution=state?.pending?.phase==='target'&&run?.label!==undefined?{status:'pending',execution_id:null,source_node:run.node,started_at:run.started_at}:state?.execution;
       return state?structuredClone({node:state.node,execution:execution.started_at
           ?{...execution,waited_ms:Math.max(0,Math.floor(now()-Date.parse(execution.started_at)))}:execution,
         accepted_phases:state.phases.map(p=>p.phase),pending_phase:state.pending?.phase??null,
@@ -5171,7 +5172,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // An old outcome would read as an answer to the stop, while the calculation may go on.
       if(operation&&pending===operation&&!nodeJobs.busy&&operation.nodeApply?.execution?.status==='pending')
         throw Error('This step has no launch that can be stopped here'+notStopped+'inspect this operation with dock_operation_inspect and follow its next step.');
-      return nodeJobs.stop(id);
+      try{return nodeJobs.stop(id);}
+      catch(error){
+        if(operation?.launchedRun)throw Error('This step has to run a node before it can set its own, and it waits for that calculation without a way to stop it. '
+          +'Cancel the step with dock_node_cancel, wait until it settles, then repeat dock_node_stop: it ends the calculation and releases the step.');
+        throw error;
+      }
     },
     tools: [...executorTools,...(allowCandidate&&serverDownloads?serverDownloadTools.map(tool=>!serverSourceCache&&tool.name==='dock_storage_download_start'
       ?{...tool,description:'Server source cache is disabled in this release. No download or sample→full cycle starts. For a server file exact N verification is unavailable; use bounded preview and the existing storage source without upload. Native exports.text file_artifacts are downloaded by their ordinary export path.'}:tool):[]),...(allowCandidate && artifactStore ? [artifactUploadTool,artifactVerifyTool,...deliveryApiTools] : []),

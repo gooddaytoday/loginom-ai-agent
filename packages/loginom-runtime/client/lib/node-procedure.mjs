@@ -1446,7 +1446,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
           : snapshot.ui.elements.find(e=>e.ref===action.ref&&e.signature?.dialog_ref===snapshot.ui.dialogs[0]?.ref)?.tid?.replace(/^msgbox-\d+;/,'msgbox;')===(nativeError?'msgbox;tlb;ok':mappingConflict||cancelOpening?'msgbox;tlb;cancel':'msgbox;tlb;yes'))))throw Error('Only the bound wizard confirmation can answer this question');
       const step = nextStep(), id = operation.id + ':n' + step;
       const before = snapshot;
-      const launchStartedAt=now();
+      const launchStartedAt=now(),priorPreflight=operation.nodeApply?.target_preflight_effect_possible;
       snapshot = null;
       const signature = digest([id, action, evidenceSnapshot,...(processControl?[processControl]:[]),
         ...(preserveJoinMapping?[{preserve_join_mapping:true}]:[]),...(variablesUnionInputChange?[{variables_union_input_change:true}]:[])]);
@@ -1551,12 +1551,14 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
         // The node of the step is calculated from here on; its process is identified later, for a long run much later.
         // Until its end is confirmed the run is kept with the channel that launched it: a later stop works through that channel,
         // whether or not the step still waits and whatever its driver releases itself.
-        const run=operation.nodeApply,launched={channel,node:structuredClone(preparedNodeContext.node),started_at:new Date(launchStartedAt).toISOString()};
-        if(!trainingLaunch&&['finish','materialization_start'].includes(run?.pending?.phase)
-          &&['document_id','workflow_id','node_id'].every(k=>run.node?.[k]===preparedNodeContext.node[k])){
+        const run=operation.nodeApply,own=['document_id','workflow_id','node_id'].every(k=>run?.node?.[k]===preparedNodeContext.node[k]);
+        const launched={channel,node:structuredClone(preparedNodeContext.node),started_at:new Date(launchStartedAt).toISOString(),...(own?{}:{source:true,prior:priorPreflight})};
+        if(!trainingLaunch&&run){
           operation.launchedRun=launched;
-          if(run.execution?.status==='not_requested')run.execution={status:'pending',execution_id:null,started_at:launched.started_at};
-        }else if(!trainingLaunch)onLaunch?.(launched);
+          if(own&&['finish','materialization_start'].includes(run.pending?.phase)&&run.execution?.status==='not_requested')
+            run.execution={status:'pending',execution_id:null,started_at:launched.started_at};
+          if(!own)onLaunch?.(launched);
+        }
       }
       // Only the explicitly verified readback above supplies fresh refs.
       return structuredClone(result);
@@ -1808,6 +1810,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
       const own=signal;signal=next;
       try{return await work();}finally{signal=own;}
     },
+    // The driver of a launch has confirmed its end: there is nothing left to stop.
+    launchEnded() { if(operation.launchedRun?.channel===channel)delete operation.launchedRun; },
     get stopRequested() { return operation.stopSignal?.aborted===true; },
     get uncertain() { return operation.transportUncertain===true; },
     get executionBaseline() { return executionBaseline&&structuredClone(executionBaseline); },

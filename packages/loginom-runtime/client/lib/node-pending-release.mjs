@@ -356,13 +356,15 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  const verifyRelease=async()=>{
   const proof=await verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
   if(inputRelease)await channel.reconcileInputPortOpening(inputRelease.reference,inputRelease.opening,{release:true});
-  return proof;
+  return failure?{...proof,failure}:proof;
  };
+ // Beside its own run, a step can leave a run of another node that it needed for its settings.
+ const failure=await endSourceRun(operation,{deadline});
  if(operation.stopSignal?.aborted&&runGoesOn(operation)){
   const stopped=await stopLaunchedExecution(channel,node,operation.launchedRun.execution_id);
   // A run that has ended by itself was not read: its result stays unknown, and so does that of an earlier launch of this step.
   state.execution=stopped?{status:'cancelled',execution_id:stopped.execution_id,stop_verified:true}
-   :{status:'pending',execution_id:operation.launchedRun.execution_id??null};
+   :{status:'unknown',execution_id:operation.launchedRun.execution_id??null};
   operation.launchedRun.over=true;
  }
  if(restoreRead)cleanup.read_view_restored=await restoreRead();
@@ -523,8 +525,27 @@ export async function verifyRecoveredPendingNode({operation,channel,readReceipt,
 }
 
 // The step launched its node and has no terminal receipt of that run.
-const runGoesOn=operation=>!!operation.launchedRun&&!operation.launchedRun.source&&!operation.launchedRun.over
- &&['finish','execute','materialization_start','materialization_execute'].includes(operation.nodeApply.pending?.phase);
+const runGoesOn=operation=>!!operation.launchedRun&&!operation.launchedRun.source&&!operation.launchedRun.over;
+const sourceName=run=>run.label===undefined?'a node that this step had to run before its edit':'the source node «'+run.label+'» feeding this node';
+export const sourceStopped=run=>'The calculation of '+sourceName(run)+' was stopped as asked, so nothing was changed in this node: '
+ +'without that calculation Loginom shows only a part of its fields. This edit has to wait until the source can be calculated in time: go on with the other work and name it in the summary.';
+// The step has left while the source it had started goes on. A request to stop ends that run; a release only finds it ended.
+export async function endSourceRun(operation,{signal,deadline}){
+ const run=operation.launchedRun;
+ if(!run?.source)return undefined;
+ operation.deadline=deadline;
+ if(!run.over)await run.channel.withSignal(signal,async()=>{
+  if(operation.stopSignal?.aborted)run.stopped=!!await stopLaunchedExecution(run.channel,run.node,run.execution_id);
+  else if(await launchGoesOn(run.channel))
+   throw Object.assign(new NodeReleaseBlocked('The calculation of '+sourceName(run)+' is still running. '
+    +'Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
+  run.over=true;
+ });
+ // That run is over: it no longer casts doubt on the scheme read next.
+ operation.nodeApply.target_preflight_effect_possible=run.prior;
+ return {code:'NODE_APPLY_STOPPED',message:run.stopped?sourceStopped(run):'The step stopped waiting for the calculation of '+sourceName(run)
+  +', so nothing was changed in this node. That calculation has ended since. Repeat this request with a NEW operation_id.'};
+}
 
 async function verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation}) {
  requireValue(now()<deadline,'Original release graph deadline elapsed');

@@ -423,7 +423,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     stop() {
       // Even an unknown receipt or failed terminal wait must not cause a
       // second cancel gesture on another call. Recovery inspects this execution.
-      return stopPromise??=cancelRun().then(receipt=>receipt??driver.waitCompleted());
+      return stopPromise??=cancelRun().then(receipt=>{if(!receipt)return driver.waitCompleted();channel.launchEnded?.();return receipt;});
     },
     // The same for a step that has left: a run that ended by itself is not read, only its console is closed.
     async stopRetained() {
@@ -444,7 +444,13 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       });
       return verifyExecutionReadWait(execution,snapshot.node_processes,readWaitBinding);
     },
-    async waitCompleted({signal,stopSignal}={}) {
+    async waitCompleted(options) {
+      const receipt=await waitEnd(options);
+      channel.launchEnded?.();
+      return receipt;
+    },
+  });
+  async function waitEnd({signal,stopSignal}={}) {
       requireValue(execution,'An identified execution is required');
       let s;
       const condition='new node execution completed';
@@ -532,8 +538,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       await closeConsole(s);
       await returnToExecutedWorkflow(channel,node);
       return failed?{...receipt,cleanup_complete:true,effect_possible:false}:receipt;
-    },
-  });
+  }
   return driver;
 }
 
