@@ -435,14 +435,14 @@ describe("the report of a fix", () => {
   )
 
   it.live(
-    "never shows a reason that the steps disprove",
+    "never shows a reason that the steps disprove, and tells the agent first how to read the numbers",
     () =>
       Effect.gen(function* () {
         const app = yield* boot
         const save = (id: string) => ({ tool: "loginom_dock_action_run", input: { action_key: "package.save_checkpoint", operation_id: id } })
         const start = [skill(), refusedName, read("sum-base"), change("edit"), read("sum-1"), save("save-1"), change("more"), save("save-2")]
         const untrue = numbered({ totalsMissing: "Числа до правок недоступны: рабочая копия уже содержала изменения." }, fixed("sum-1"), failed)
-        const asked = { status: "error", error: { message: expect.stringContaining("«Сводка» (sum-base)") } }
+        const asked = { status: "error", error: { message: expect.stringMatching(/read the same numbers of the copy now[^]*«Сводка» \(node_id sum, beforeBy sum-base\)/) } }
 
         // Seen on 28.12: the agent repeats the same phrase, and it was on the card.
         const session = yield* app.create()

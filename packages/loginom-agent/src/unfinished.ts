@@ -488,7 +488,7 @@ export function numbersUntold(turn: Messages, { items, totalsMissing }: PackageF
   if (both.length)
     return `${detailsRefusal}these steps read the same result before the first change and as the saved copy gives it: ${both.map(({ id, node, after }) => `«${node.label}» (beforeBy ${id}, afterBy ${after})`).join(", ")}. Give totals with them instead of totalsMissing, and run nothing for that. If none of them shows a main number of the result, ${askAgain}.`
   if (before.length && !said(refusedRead))
-    return `${detailsRefusal}these steps read results of the original before the first change: ${before.map(({ id, node }) => `«${node.label}» (${id})`).join(", ")}. So totalsMissing may only say why the same numbers of the copy were not read after its last change, and not that those of the original were not. If none of them shows a main number of the result, ${askAgain}.`
+    return `${detailsRefusal}read the same numbers of the copy now: run the node that shows them with a new operation_id and no new settings, then send totals with that step as afterBy and the beforeBy given here: ${before.map(({ id, node }) => `«${node.label}» (node_id ${node.guid}, beforeBy ${id})`).join(", ")}. Only if Loginom refuses that run, or none of these shows a main number of the result, ${askAgain}: the card then says by itself which numbers were read.`
 }
 
 /** What a fix from the card has to report on, and what to note and read for it while the copy still is the original. */

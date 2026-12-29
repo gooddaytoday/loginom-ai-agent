@@ -697,11 +697,9 @@ test("a report that calls the numbers unread goes back once, with the steps that
   // Once: what the card says after that is the application's own.
   expect(untold([...turn, call(packageFixReportTool, {}, { status: "error", error: { message: both } })])).toBeUndefined()
 
-  // The last change is in the file and nothing has read the result since: the reason is that, and never the original.
+  // The last change is in the file and nothing has read the result since: the way out comes first, and no reason will do instead.
   const late = untold([rows("base"), set("edit"), rows("check"), set("more"), save()])!
-  expect(late).toContain("«Сводка» (base)")
-  expect(late).toMatch(/may only say why[^]*after its last change/)
-  expect(late).not.toContain("afterBy")
+  expect(late).toMatch(/^The words and the numbers of the card: read the same numbers of the copy now: run [^.]*new operation_id[^.]*«Сводка» \(node_id sum, beforeBy base\)\. Only if Loginom refuses/)
 
   // An agent that gave totals and was told there what to do without a read after the change is not sent back for its reason.
   const stale = call(packageFixReportTool, {}, { status: "error", error: { message: `«Сводка» (check): ${refusedRead}.` } })
