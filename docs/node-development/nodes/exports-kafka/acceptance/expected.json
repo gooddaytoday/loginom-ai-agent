@@ -1,0 +1,217 @@
+{
+  "package_path": "/exports-kafka.lgp",
+  "nodes": [
+    {
+      "type": "exports.kafka",
+      "mode": "publish"
+    }
+  ],
+  "input": {
+    "encoding": "utf-8",
+    "delimiter": ",",
+    "decimal_separator": ".",
+    "header": true,
+    "null_marker": "\\N",
+    "columns": [
+      {
+        "name": "Id",
+        "label": "Id",
+        "type": "integer"
+      },
+      {
+        "name": "Key",
+        "label": "Key",
+        "type": "string",
+        "nullable": true
+      },
+      {
+        "name": "Payload",
+        "label": "Payload",
+        "type": "string"
+      }
+    ]
+  },
+  "bindings": {
+    "key": "Key",
+    "message": "Payload",
+    "client_id": "exports-kafka-acceptance"
+  },
+  "duplicate_key_policy": "preserve_all_in_partition_order",
+  "external_effects": [
+    {
+      "input_file": "messages.csv",
+      "kind": "kafka_publish",
+      "target_node_type": "exports.kafka",
+      "destination": {
+        "topic": "fixture-kafka-text",
+        "partitions": [
+          0
+        ]
+      },
+      "correlation_marker": "kafka-text",
+      "before": {
+        "end_offsets": {
+          "0": 0
+        }
+      },
+      "after": {
+        "end_offsets": {
+          "0": 5
+        },
+        "records": [
+          {
+            "partition": 0,
+            "offset": 0,
+            "key_hex": "41",
+            "value_hex": "6b61666b612d746578743a313ad09fd180d0b8d0b2d0b5d182"
+          },
+          {
+            "partition": 0,
+            "offset": 1,
+            "key_hex": "42",
+            "value_hex": "6b61666b612d746578743a323ad09fd180d0b8d0b2d0b5d182"
+          },
+          {
+            "partition": 0,
+            "offset": 2,
+            "key_hex": "41",
+            "value_hex": "6b61666b612d746578743a333ad09fd180d0b8d0b2d0b5d182"
+          },
+          {
+            "partition": 0,
+            "offset": 3,
+            "key_hex": null,
+            "value_hex": "6b61666b612d746578743a343ad09fd180d0b8d0b2d0b5d182"
+          },
+          {
+            "partition": 0,
+            "offset": 4,
+            "key_hex": "",
+            "value_hex": "6b61666b612d746578743a353ad09fd180d0b8d0b2d0b5d182"
+          }
+        ]
+      },
+      "expected_write_count": 5,
+      "cold_execute_forbidden": true
+    },
+    {
+      "input_file": "messages-json.csv",
+      "kind": "kafka_publish",
+      "target_node_type": "exports.kafka",
+      "destination": {
+        "topic": "fixture-kafka-json",
+        "partitions": [
+          0
+        ]
+      },
+      "correlation_marker": "kafka-json",
+      "before": {
+        "end_offsets": {
+          "0": 0
+        }
+      },
+      "after": {
+        "end_offsets": {
+          "0": 5
+        },
+        "records": [
+          {
+            "partition": 0,
+            "offset": 0,
+            "key_hex": "41",
+            "value_hex": "7b226d61726b6572223a226b61666b612d6a736f6e222c226964223a312c22616d6f756e74223a31352c2274657874223a22d09fd180d0b8d0b2d0b5d182227d"
+          },
+          {
+            "partition": 0,
+            "offset": 1,
+            "key_hex": "42",
+            "value_hex": "7b226d61726b6572223a226b61666b612d6a736f6e222c226964223a322c22616d6f756e74223a302c2274657874223a22d09fd180d0b8d0b2d0b5d182227d"
+          },
+          {
+            "partition": 0,
+            "offset": 2,
+            "key_hex": "41",
+            "value_hex": "7b226d61726b6572223a226b61666b612d6a736f6e222c226964223a332c22616d6f756e74223a352c2274657874223a22d09fd180d0b8d0b2d0b5d182227d"
+          },
+          {
+            "partition": 0,
+            "offset": 3,
+            "key_hex": null,
+            "value_hex": "7b226d61726b6572223a226b61666b612d6a736f6e222c226964223a342c22616d6f756e74223a342c2274657874223a22d09fd180d0b8d0b2d0b5d182227d"
+          },
+          {
+            "partition": 0,
+            "offset": 4,
+            "key_hex": "",
+            "value_hex": "7b226d61726b6572223a226b61666b612d6a736f6e222c226964223a352c22616d6f756e74223a352c2274657874223a22d09fd180d0b8d0b2d0b5d182227d"
+          }
+        ]
+      },
+      "expected_write_count": 5,
+      "cold_execute_forbidden": true
+    },
+    {
+      "input_file": "empty.csv",
+      "kind": "kafka_publish",
+      "target_node_type": "exports.kafka",
+      "destination": {
+        "topic": "fixture-kafka-empty",
+        "partitions": [
+          0
+        ]
+      },
+      "correlation_marker": "kafka-empty",
+      "before": {
+        "end_offsets": {
+          "0": 0
+        }
+      },
+      "after": {
+        "end_offsets": {
+          "0": 0
+        },
+        "records": []
+      },
+      "expected_write_count": 0,
+      "cold_execute_forbidden": true
+    },
+    {
+      "input_file": "replace.csv",
+      "kind": "kafka_publish",
+      "target_node_type": "exports.kafka",
+      "destination": {
+        "topic": "fixture-kafka-replace",
+        "partitions": [
+          0
+        ]
+      },
+      "correlation_marker": "kafka-replace",
+      "before": {
+        "end_offsets": {
+          "0": 0
+        }
+      },
+      "after": {
+        "end_offsets": {
+          "0": 2
+        },
+        "records": [
+          {
+            "partition": 0,
+            "offset": 0,
+            "key_hex": "41",
+            "value_hex": "6b61666b612d7265706c6163653a363ad09fd180d0b8d0b2d0b5d182"
+          },
+          {
+            "partition": 0,
+            "offset": 1,
+            "key_hex": "43",
+            "value_hex": "6b61666b612d7265706c6163653a373ad09fd180d0b8d0b2d0b5d182"
+          }
+        ]
+      },
+      "expected_write_count": 2,
+      "cold_execute_forbidden": true
+    }
+  ]
+}
