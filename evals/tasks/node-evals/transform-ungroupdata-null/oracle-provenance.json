@@ -1,0 +1,13 @@
+{
+  "task_id": "transform-ungroupdata-null",
+  "source_base": "ff80229766cc4c7ddc50142a40cdc263df69b1b3",
+  "sha256": {
+    "task.json": "075ac07aa89bb925077af8fff3295fb23fb636f90f04fbc910499aa0465ad823",
+    "prompt.md": "96182706ac6aecc10f7e53d4c59bbd28440c9d37840b0226d20ef88e9f86f050",
+    "acceptance.json": "e4d255184a065f2568d4c43124348b21a1d59de2549800213c8eb46038f7da94",
+    "oracle.py": "077cb12ce3ae08a1343e33a4ea2e7a42a5202bcd045a0b14edd6c9cb92be8023",
+    "oracle.csv": "7a21aee9e3cda5166d73841b98ff0174f1126df4dc9ce756c122fe879ca403c0",
+    "inputs/edge-shares.csv": "781b6bd54cb937c34c779a483eda47149373c163c3cd159c739affbb5aec273c",
+    "inputs/null-totals.csv": "2f73d7ebf65417d2d5c549860d853ab4e2655a3681a99a40c3f47a12bb87fc6c"
+  }
+}

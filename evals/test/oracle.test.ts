@@ -79,3 +79,16 @@ test("oracle: несколько файлов результата не позв
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test("typed oracle enforces contract order and preserves string and Int64 values", () => {
+  const expected = 'Code,ID,Amount\n0007,9007199254740993,12.5\n"",?,?\n'
+  const contract = { columns: { Code: "string", ID: "integer", Amount: "real" }, ordered: true }
+  expect(compareCsv(expected, 'Code;ID;Amount\r\n"0007";9007199254740993;12,50\r\n;?;?\r\n', 0, contract).passed).toBe(true)
+  for (const actual of [
+    expected.replace("0007", "7"),
+    expected.replace("9007199254740993", "9007199254740992"),
+    expected.replace("9007199254740993", "9.007199254740993e15"),
+    expected.replace('"",?,?', "?,?,?"),
+    "ID,Code,Amount\n9007199254740993,0007,12.5\n?,,?\n",
+  ]) expect(compareCsv(expected, actual, 0.01, contract).passed).toBe(false)
+})
