@@ -10,7 +10,7 @@ import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {inputMappingGraph} from '../lib/node-input-mapping-recovery.mjs';
 import {warehouseConnectionReference} from '../lib/imports-warehouse-connection.mjs';
-import {planWarehouseExportLinks} from '../lib/exports-warehouse-procedure.mjs';
+import {makeWarehouseExportConfigureCode,planWarehouseExportLinks} from '../lib/exports-warehouse-procedure.mjs';
 import {compactKnowledgeBundle} from '../lib/user-results.mjs';
 import {warehouseExportReadback} from '../lib/exports-warehouse-readback.mjs';
 
@@ -261,6 +261,58 @@ test('warehouse export plans exact name links, supported types and the dimension
  assert.throws(()=>planWarehouseExportLinks(source,[leaves[0],{...leaves[1],type:5}],links,'PRODUCT_EXPORT'),/type/i);
  assert.throws(()=>planWarehouseExportLinks(source,leaves,[{...links[0],source_column:'productkey'}],'PRODUCT_EXPORT'),/source/i);
 });
+
+for(const maskMs of [12000,21000]){
+ const settlesInTime=maskMs===12000;
+ test(`warehouse export activation ${settlesInTime?'waits through 12 seconds of loading':'stops at the task deadline'}`,async t=>{
+  let now=1000;
+  t.mock.method(Date,'now',()=>now);
+  const deadline=now+20000;
+  const request=makeRequest(),settings=request.parameters.warehouse;
+  const task={document_id:node.document_id,workflow_ref:request.workflow_ref,node,deadline,settings};
+  const owner={...node,verified:true,surface:'wizard'};
+  const sources=links.map(({source_column:name},index)=>({name,index,type:5}));
+  const leaves=links.map(({target_field:name},index)=>({
+   name,type:5,group:index===0?1:6,linked:{...sources[index],current:true},
+  }));
+  const stages=['DWObjectWizard','DWExportWizard','DoneWizard'],clicks=[];
+  let stage=0,activationReadyAt;
+  const page={
+   evaluate:async code=>{
+    if(typeof code==='function')return owner;
+    if(code.includes(',"state",null,')){
+     const connected=activationReadyAt!==undefined&&now>=activationReadyAt;
+     return {stage:stages[stage],quiet:activationReadyAt===undefined||connected,
+      connection_present:true,can_connect:activationReadyAt===undefined,connected};
+    }
+    if(code.includes(',"control","btnConnect",'))return 'btnConnect';
+    if(code.includes(',"control","btnNext",'))return 'btnNext';
+    if(code.includes(',"object",null,'))return {item:'dimension',id:settings.object_id};
+    if(code.includes(',"links",null,'))return {sources,leaves,branches:[]};
+    assert.fail('Unexpected wizard observation');
+   },
+   waitForTimeout:async ms=>{now+=ms;},
+   locator:control=>({click:async options=>{
+    if(options.trial)return;
+    clicks.push(control);
+    if(control==='btnConnect')activationReadyAt=now+maskMs;
+    if(control==='btnNext')stage++;
+   }}),
+  };
+  const run=Function('return '+makeWarehouseExportConfigureCode(task))();
+  const result=await run(page);
+  assert.equal(now,settlesInTime?activationReadyAt:deadline);
+  assert.equal(result.verified,settlesInTime,result.error);
+  if(settlesInTime){
+   assert.deepEqual(clicks,['btnConnect','btnNext','btnNext']);
+   assert.deepEqual(result.configuration,{node_context:owner,object_id:settings.object_id,links});
+  }else{
+   assert.deepEqual(clicks,['btnConnect']);
+   assert.equal(result.effect_possible,true);
+   assert.match(result.error,/could not verify Firebird activation/);
+  }
+ });
+}
 
 test('warehouse export readback requires owned receipts and projects only allowed fields',()=>{
  const phase=(name,value)=>({phase:name,receipt_id:'dw:'+name,status:'verified',value:{verified:true,cleanup_complete:true,...value}});

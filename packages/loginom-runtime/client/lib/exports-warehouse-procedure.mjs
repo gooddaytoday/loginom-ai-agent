@@ -139,8 +139,7 @@ async function configureWarehouseExport(page,task,readContext,inspect,runtime,po
   owner=context;
   return page.evaluate(`(${inspect})(${JSON.stringify(task)},${JSON.stringify(command)},${JSON.stringify(value)},${runtime})`);
  };
- const deadline=()=>Math.min(task.deadline,Date.now()+8000);
- const wait=(command,value=null,ready=()=>true)=>poll(page,deadline(),async()=>{
+ const wait=(command,value=null,ready=()=>true)=>poll(page,task.deadline,async()=>{
   const result=await read(command,value);
   return result&&ready(result)?result:null;
  },{label:command});
