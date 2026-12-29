@@ -114,11 +114,12 @@ test('a reopened derived fetch without an excluded output source reports the inv
  const r=f.read();assert.equal(r.verified,false);assert.equal(r.reason,'mapping_excluded_source_absent');
  assert.equal(r.source_identity_verified,false);assert.equal(r.inventory_complete,true);assert.deepEqual(Array.from(r.absent_excluded_sources),['B']);
  assert.equal(r.target_fields[1].excluded,true);assert.equal(r.target_fields[1].exclusion_source,null);assert.equal(r.target_fields[0].source.name,'A');
- // A same-name source of another type is a false identity, and only the derived output socket has this state.
+ // A same-name source of another type is a false identity.
  const typed=excludedFixture();typed.source[1].data.DataType=4;assert.equal(typed.read().reason,'mapping_excluded_source');
+ // The page inside the wizard has this state too (live 2026-12-27, a Union whose excluded column had gone).
  const engine=excludedFixture();engine.source.splice(1);
  for(const e of engine.all)if(e.tid)e.tid=e.tid.replace('DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard');
- assert.equal(engine.read().reason,'mapping_excluded_source');
+ assert.equal(engine.read().verified,false);assert.equal(engine.read().reason,'mapping_excluded_source_absent');
 });
 
 test('exclusion refuses unknown groups, false identities, mandatory and inherited fields',()=>{

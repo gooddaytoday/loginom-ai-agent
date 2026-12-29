@@ -23,7 +23,7 @@ const packageRPC = "/api/rpc/loginom.package-state"
 
 type CloseFixtureSession = ReturnType<typeof session> & { parentID?: string; time: { archived?: number } }
 
-type State = "absent" | "clean" | "dirty" | "unregistered" | "unavailable"
+type State = "absent" | "clean" | "dirty" | "unfinished" | "unregistered" | "unavailable"
 
 async function openConversation(
   page: Page,
@@ -165,8 +165,8 @@ async function openConversation(
         expect(body).toEqual({
           input: {
             sessionID: record.id,
-            path: packagePath,
-            targetId: target(record.id),
+            path: state === "unfinished" ? null : packagePath,
+            ...(state !== "unfinished" && { targetId: target(record.id) }),
             ...(decision === "clean" && { decision }),
           },
         })
@@ -201,6 +201,23 @@ async function openConversation(
 
         if (options.dirtyDescendants && closedSessions.includes(record.id)) packageState = "absent"
 
+        // A step that nobody settled: neither the package nor its changes can be read.
+        if (packageState === "unfinished")
+          return route.fulfill({
+            headers,
+            json: {
+              output: {
+                open: null,
+                path: null,
+                modified: null,
+                modifiedDetectedAt: null,
+                lastSave: null,
+                staleForSeconds: null,
+                unfinished: true,
+              },
+            },
+          })
+
         await route.fulfill({
           headers,
           json: {
@@ -223,7 +240,12 @@ async function openConversation(
       expect(method).toBe("close")
       const decision: unknown = body.input?.decision
       expect(body).toEqual({
-        input: { sessionID: record.id, path: packagePath, targetId: target(record.id), decision },
+        input: {
+          sessionID: record.id,
+          path: state === "unfinished" ? null : packagePath,
+          ...(state !== "unfinished" && { targetId: target(record.id) }),
+          decision,
+        },
       })
 
       if (decision !== "save" && decision !== "discard" && decision !== "clean")
@@ -608,6 +630,23 @@ test("closes without saving and shows that decision when reopened", async ({ pag
   await page.goto(sessionHref(conversation.id))
   await expect(page.getByText("Закрыто без сохранения", { exact: true })).toBeVisible()
 })
+
+for (const action of ["closing", "deleting"] as const) {
+  test(`${action} a conversation with an unfinished step says that it is lost and offers no saving`, async ({ page }) => {
+    const fixture = await openConversation(page, "unfinished")
+    if (action === "closing") await closeByShortcut(page)
+    else await confirmDelete(page)
+    const prompt = dialog(page)
+    await expect(prompt).toContainText(
+      "В разговоре «Импорт продаж» остался незаконченный шаг. Он пропадёт вместе с изменениями пакета после последнего сохранения.",
+    )
+    await expect(prompt.getByRole("button")).toHaveText(["Закрыть без сохранения", "Отмена"])
+    await prompt.getByRole("button", { name: "Закрыть без сохранения" }).click()
+    await expect.poll(() => fixture.decisions).toEqual(["discard"])
+    if (action === "deleting") await expectConversationTabRemoved(page)
+    else await expect(page).toHaveURL(sessionHref(other.id))
+  })
+}
 
 for (const state of ["absent", "clean"] as const) {
   test(`closes without a question when the package is ${state}`, async ({ page }) => {

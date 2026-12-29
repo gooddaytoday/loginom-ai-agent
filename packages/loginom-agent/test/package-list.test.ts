@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { packageListHandlers } from "../src/package-list"
+import { findPackages, packageListHandlers } from "../src/package-list"
 import { type FolderListing, type FolderReadResult, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
 
 const folder = (name: string, path: string): FolderListing["entries"][number] => ({ kind: "folder", name, path })
@@ -211,4 +211,75 @@ test("a cursor expires when the connection generation changes", async () => {
   f.host.generation = async () => 12
   await expect(f.rpc.search({ ...input, cursor: first.cursor }, call())).rejects.toMatchObject({ type: "search_expired" })
   expect(f.requests).toHaveLength(1)
+})
+
+const find = (f: ReturnType<typeof fixture>, input: { name: string; folder?: string }) =>
+  findPackages(input, new AbortController().signal, f.host)
+
+test("the agent finds packages by a part of the name in the person's own folder, the newest first", async () => {
+  const f = fixture()
+  f.table.set("/user/one", {
+    folder: "/user/one",
+    slow: false,
+    entries: [{ ...pkg("Продажи 2026.lgp", "/user/one/Продажи 2026.lgp"), modifiedAt: "2026-05-01T08:00:00.000Z" }],
+  })
+  expect(await find(f, { name: "продажи" })).toEqual({
+    packages: [
+      { path: "/user/one/Продажи 2026.lgp", modifiedAt: "2026-05-01T08:00:00.000Z" },
+      { path: "/user/Продажи.lgp", modifiedAt: "2026-02-03T14:30:00.000Z" },
+      { path: "/user/two/Годовые продажи.lgp", modifiedAt: "2026-02-03T14:30:00.000Z" },
+    ],
+  })
+  expect(f.requests).toEqual([{ folder: "/user", generation: 11, query: "продажи" }])
+})
+
+test("the agent hears that nothing was found, and where it looked", async () => {
+  const f = fixture()
+  expect(await find(f, { name: "Склад", folder: "/user/two/" })).toEqual({
+    packages: [],
+    note: expect.stringMatching(/^No package with this name was found in \/user\/two\. .*\/common.*attached.*local_package_path/),
+  })
+  expect(f.requests).toEqual([{ folder: "/user/two", generation: 11, query: "Склад" }])
+})
+
+test("the agent hears that a search was cut off and which folders could not be read", async () => {
+  const f = fixture()
+  const read = f.host.read
+  f.host.read = async (input, signal) => ({ ...(await read(input, signal)), truncated: true })
+  expect(await find(f, { name: "Другой" })).toEqual({
+    packages: [{ path: "/user/Другой.lgp", modifiedAt: "2026-02-03T14:30:00.000Z" }],
+    incomplete: expect.stringContaining("Not every subfolder was read"),
+  })
+  f.host.read = async (input, signal) => ({
+    ...(await read(input, signal)), skippedFolders: ["/user/denied"], truncated: true,
+  })
+  expect(await find(f, { name: "Склад" })).toEqual({
+    packages: [],
+    note: expect.any(String),
+    incomplete: expect.stringContaining("Not every subfolder was read"),
+    unreadFolders: ["/user/denied"],
+  })
+})
+
+test("the agent gets the 20 newest packages and the number of the others", async () => {
+  const f = fixture()
+  f.table.set("/user/one", {
+    folder: "/user/one",
+    slow: false,
+    entries: Array.from({ length: 23 }, (_, index) => {
+      const day = String(index + 1).padStart(2, "0")
+      return { ...pkg(`Отчёт ${day}.lgp`, `/user/one/Отчёт ${day}.lgp`), modifiedAt: `2026-03-${day}T00:00:00.000Z` }
+    }),
+  })
+  const found = await find(f, { name: "отчёт" })
+  expect(found).toMatchObject({ more: 3 })
+  expect(found.packages).toHaveLength(20)
+  expect([found.packages[0]?.path, found.packages[19]?.path]).toEqual(["/user/one/Отчёт 23.lgp", "/user/one/Отчёт 04.lgp"])
+})
+
+test("the agent's search needs a connection", async () => {
+  const f = fixture()
+  f.view.state = "unconfigured"
+  await expect(find(f, { name: "продажи" })).rejects.toThrow("LOGINOM_CONFIG_REQUIRED")
+  expect(f.requests).toEqual([])
 })

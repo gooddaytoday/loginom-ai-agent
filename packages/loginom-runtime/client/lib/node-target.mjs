@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {journalCopy} from './execution-journal.mjs';
+import {plainPageError} from './page-error.mjs';
 import { NODE_ADD_ONLY_MODE, NODE_TYPES, validateNodeTargetRequest } from './node-contracts.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
@@ -85,9 +86,36 @@ const unansweredPress=(effect,receipt)=>!!submodelPress[effect?.kind]&&receipt?.
 const unchangedAttempt=(effect,receipt,before,after)=>unchangedLinkAttempt(effect,receipt,before,after)
   ??(unansweredPress(effect,receipt)&&after?.complete===true&&after.interaction_ready===true&&before&&sameDomainGraph(before,after)
     ?{...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'}:null);
+// Any other finished link drag is judged by the scheme itself. Loginom may draw a link a moment after the mouse is released,
+// so a missing one counts only when several looks in a row find the ready scheme exactly as it was.
+const finishedLinkDrag=(effect,receipt)=>effect.kind==='connect'&&receipt?.status==='AMBIGUOUS'&&receipt.action_key==='link.create'
+ &&receipt.operation_id===effect.id&&receipt.phase==='applying'&&receipt.cleanup_complete===true
+ &&!receipt.output?.added_links?.length&&!receipt.output?.added_ports?.length
+ &&!!receipt.trace?.some(e=>e.event==='mouse_released');
+// Every other gesture waits until its effect is on the scheme. When it waited to the end in vain, the scheme decides as well.
+const waitedInVain=(effect,receipt)=>!submodelPress[effect.kind]&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true
+ &&String(receipt.error).startsWith('Readiness timeout: graph_effect_visible_and_drag_idle');
+// The drag of a node changes only its place, so the scheme at rest tells its whole outcome, whatever stopped the gesture.
+const finishedMove=(effect,receipt)=>effect.kind==='move'&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true;
+// Loginom deletes only after «Да» in its question. The browser reports a deletion that stopped before that answer.
+const unconfirmedDeletion=(effect,receipt)=>['remove_link','delete_node'].includes(effect.kind)&&receipt?.status==='AMBIGUOUS'
+ &&receipt.cleanup_complete===true&&receipt.deletion_unconfirmed===true;
+const finishedGesture=(effect,receipt)=>finishedLinkDrag(effect,receipt)||finishedMove(effect,receipt)||waitedInVain(effect,receipt)||unconfirmedDeletion(effect,receipt);
+async function settleAttempt(effect,receipt,graph,adapter,look){
+ let refused=unchangedAttempt(effect,receipt,effect.before,graph);
+ if(refused||!finishedGesture(effect,receipt))return {refused,graph};
+ const wait=adapter.wait??(ms=>new Promise(resolve=>setTimeout(resolve,ms)));
+ const moving=finishedMove(effect,receipt),unchanged=g=>sameDomainGraph(effect.before,g);
+ for(let looks=0,still=0,last=effect.before;looks<8&&(moving?!verifyNodeTargetEffect(effect,graph,adapter.positionMatches):unchanged(graph));looks++){
+  still=graph.complete!==true||graph.interaction_ready!==true?0:sameDomainGraph(last,graph)?still+1:1;last=graph;
+  if(still===3){if(unchanged(graph))refused={...receipt,status:'NOT_APPLIED',effect_possible:false,native_status:'AMBIGUOUS',refusal_proof:'complete_unchanged_graph'};break;}
+  await wait(700);graph=await look();
+ }
+ return {refused,graph};
+}
 const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed===true&&recovery.cleanup_complete===true
  &&receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
- &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&['connect',...Object.keys(submodelPress)].includes(effect.kind))
+ &&(receipt.native_status==='FAILED'||effect.kind==='create'||receipt.native_status==='AMBIGUOUS'&&receipt.refusal_proof==='complete_unchanged_graph')
  &&sameDomainGraph(effect.before,graph);
 
 const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='connect'
@@ -274,19 +302,29 @@ function nativeRestServiceEdge(graph,edge){
     &&[source[0],target[0]].every(n=>n.ref.document_id===graph.document_id&&n.ref.workflow_id===graph.workflow_ref.workflow_id);
 }
 
+// Two drawings of 88 by 104 model units, a node with its ports and one line of caption, must not lie on each other.
+const nodeUnder=(graph,current)=>graph.nodes.find(n=>n!==current&&Number.isFinite(n.position?.x)&&Number.isFinite(n.position?.y)
+  &&Math.abs(n.position.x-current.position.x)<88&&Math.abs(n.position.y-current.position.y)<104);
+const placeWarning=place=>'The new node stands at '+JSON.stringify(place.observed)+' instead of the requested '+JSON.stringify(place.requested)
+  +'. Its place changes nothing in the calculation, and it covers no other node.';
 // A completed drag can miss the requested grid point. Settle only that known
 // effect: no other graph change and no unknown browser cleanup may be released.
+// The place of a node made by this step is cosmetic: it stays where it landed ('accepted') unless it lies on another node.
 async function settleMoveMismatch({operation,state,effect,receipt,graph,adapter,record}){
-  if(effect.kind!=='move'||receipt?.status!=='SUCCEEDED'||receipt.cleanup_complete!==true
+  const made=effect.kind==='move'&&effect.parameters.ref.node_id===state.targetId&&state.receipts.some(r=>r.verified&&r.kind==='create');
+  if(effect.kind!=='move'||!(receipt?.status==='SUCCEEDED'||receipt?.status==='AMBIGUOUS'&&graph.interaction_ready===true)||receipt.cleanup_complete!==true
     ||!verifyNodeTargetEffect(effect,graph,()=>true))return false;
   const current=node(graph,effect.parameters.ref.node_id),original=node(effect.before,current.ref.node_id);
   if(!Number.isFinite(current.position?.x)||!Number.isFinite(current.position?.y)
+    ||receipt.status==='AMBIGUOUS'&&same(current.position,original.position)
     ||adapter.positionMatches(current,effect.parameters.position,{...effect,receipt})
     ||!sameDomainGraph(effect.before,{...graph,nodes:graph.nodes.map(n=>n===current?{...n,position:original.position}:n)}))return false;
+  const under=made&&nodeUnder(graph,current);
+  if(made&&!under){state.place={requested:structuredClone(effect.parameters.position),observed:structuredClone(current.position)};return 'accepted';}
   const mismatch={id:effect.id,requested_position:structuredClone(effect.parameters.position),observed_position:structuredClone(current.position),receipt:structuredClone(receipt)};
   const settled={...structuredClone(state),pending:null,last_graph:structuredClone(graph),move_mismatch:mismatch,
     result:{status:'FAILED',phase:'target_incomplete',error:'Completed node move position mismatch: requested '+JSON.stringify(mismatch.requested_position)
-      +', observed '+JSON.stringify(mismatch.observed_position)+'; gesture will not be repeated',
+      +', observed '+JSON.stringify(mismatch.observed_position)+(under?', where it covers «'+under.label+'»':'')+'; gesture will not be repeated',
       node_id:state.targetId,partial_effect:true,cleanup_complete:true,pending:null,
       effects:state.receipts.map(({id,kind,verified})=>({id,kind,verified})),configured:false,executed:false,package_saved:false}};
   const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:settled};
@@ -461,9 +499,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       let receipt;
       try { receipt = normalizeGraphRefusal(effect,await adapter.mutate(effect, operation.deadline, signal)); }
       catch (error) { await commit(); throw error; }
-      if(releasedWithoutLink(effect,receipt)||unansweredPress(effect,receipt)){
+      if(releasedWithoutLink(effect,receipt)||unansweredPress(effect,receipt)||finishedGesture(effect,receipt)){
         state.pending.receipt=structuredClone(receipt);await commit();
-        receipt=unchangedAttempt(effect,receipt,before,await observe())??receipt;
+        receipt=(await settleAttempt(effect,receipt,await observe(),adapter,()=>{budget();return observe();})).refused??receipt;
       }
       if (receipt?.status === 'NOT_APPLIED' && receipt.effect_possible === false && receipt.cleanup_complete === true) {
         // Confirm the same live graph before accepting a pre-dispatch refusal.
@@ -484,18 +522,20 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // is allowed unless this exact gesture was proved not dispatched.
         // A refused deletion or collapse is reported, never re-dispatched under a new receipt.
         // Unreachable ports repeat the same navigation result; do not retry.
-        if(refresh<2&&!['delete_node',...Object.keys(submodelPress)].includes(kind)&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
-        throw Object.assign(new Error('Graph gesture refused before effect: '+((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition')),
+        // A gesture that acted and changed nothing repeats only where a second one can do no harm.
+        const repeats=receipt.native_status!=='AMBIGUOUS'||['connect','rename'].includes(kind)?2:kind==='move'||receipt.deletion_unconfirmed===true?1:0;
+        if(refresh<repeats&&!['delete_node',...Object.keys(submodelPress)].includes(kind)&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
+        throw Object.assign(new Error('Graph gesture refused before effect: '+plainPageError((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition')),
           releasedOffTarget(effect,receipt)?{graph_refusal:'link_target_covered'}:{},
           receipt.placement_refusal?.suggested_position?{suggested_position:structuredClone(receipt.placement_refusal.suggested_position)}:{});
       }
       state.pending.receipt = structuredClone(receipt);
       await commit();
       const after = await observe();
-      if(await settleMoveMismatch({operation,state,effect,receipt,graph:after,adapter,record})
-        ||await settleGroupMismatch({operation,state,effect,receipt,graph:after,record}))throw Error(state.result.error);
-      const proof=verifyPreparedTargetEffect({...effect,receipt},after,adapter.positionMatches,request,state);
-      if (receipt?.cleanup_complete !== true || !proof || !verify(before, after, effect,proof)) {
+      const landed=await settleMoveMismatch({operation,state,effect,receipt,graph:after,adapter,record}),accepted=landed==='accepted';
+      if(!accepted&&(landed||await settleGroupMismatch({operation,state,effect,receipt,graph:after,record})))throw Error(state.result.error);
+      const proof=accepted?{}:verifyPreparedTargetEffect({...effect,receipt},after,adapter.positionMatches,request,state);
+      if (receipt?.cleanup_complete !== true || !proof || !accepted&&!verify(before, after, effect,proof)) {
         if(kind==='connect'&&receipt?.error?.message==='Validated link target is no longer ready'){
           // Omit user captions and foreign tids; hashes still expose changes.
           const snapshot=g=>({complete:g.complete,document_id:g.document_id,workflow_id:g.workflow_ref.workflow_id,dom_epoch:g.dom_epoch,
@@ -536,17 +576,19 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     if (state.pending) {
       // Adapter reads the receipt; it is never allowed to reissue the gesture.
       const recovery = await reconcileTargetEffect(adapter,state.pending,graph,operation.deadline,signal);
-      if(recovery?.completed===true&&recovery.cleanup_complete===true
-        &&(await settleMoveMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,adapter,record})
-          ||await settleGroupMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,record})))return structuredClone(state.result);
-      const refused=unchangedAttempt(state.pending,recovery?.receipt,state.pending.before,graph)??normalizeGraphRefusal(state.pending,recovery?.receipt);
+      const settled=await settleAttempt(state.pending,recovery?.receipt,graph,adapter,()=>{budget();return observe();});
+      graph=settled.graph;
+      const finished=recovery?.completed===true&&recovery.cleanup_complete===true;
+      const landed=finished&&await settleMoveMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,adapter,record}),accepted=landed==='accepted';
+      if(finished&&!accepted&&(landed||await settleGroupMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,record})))return structuredClone(state.result);
+      const refused=settled.refused??normalizeGraphRefusal(state.pending,recovery?.receipt);
       if(settledGraphRefusal(state.pending,recovery,refused,graph)){
         await save('node_target_refusal_observed',{refusal:{effect:state.pending,receipt:structuredClone(refused),after_graph:graph}});
         (state.refusals??=[]).push({id:state.pending.id,kind:state.pending.kind,receipt:structuredClone(refused)});
         state.pending=null;state.last_graph=structuredClone(graph);state.effect_possible=state.receipts.length>0;
         await commit();graph=await observe();
       }else{
-      const proof=verifyPreparedTargetEffect({...state.pending,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
+      const proof=accepted?{}:verifyPreparedTargetEffect({...state.pending,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
       if (!recovery?.verified || recovery.cleanup_complete !== true || !proof) throw new Error('Pending graph effect is unresolved');
       state.receipts.push({ id: state.pending.id, kind: state.pending.kind, parameters: state.pending.parameters, verified: true, receipt: recovery,...(keepBefore(state.pending,request)?{before:state.pending.before}:{}) });
       if (state.pending.kind === 'create') rememberCreatedTarget(state,proof);
@@ -699,6 +741,13 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       }
 let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular_inputs+(NODE_TYPES[request.target.type].tree_inputs??0):node(graph,state.targetId).inputs.length;
       for(const input of request.inputs.map(i=>i.input).filter(i=>i>=capacity).sort((a,b)=>a-b)){
+        if(request.target.type==='control.supernode'){
+          const captions=new Map(graph.nodes.map(n=>[n.ref.node_id,n.label]));
+          throw Error('Target tabular input does not exist: input '+input+'. The inputs of this submodel: '+(node(graph,state.targetId).inputs.map(i=>{
+            const link=graph.links.find(e=>e.target===state.targetId&&e.input===i);
+            return i+(link?' (from «'+String(captions.get(link.source)).slice(0,100)+'», output '+link.output+')':' (not connected)');
+          }).join(', ')||'none')+'. Repeat with one of these numbers and a NEW operation_id');
+        }
         if(!NODE_TYPES[request.target.type].additional_tabular_inputs||input!==capacity)throw new Error('Additional tabular inputs must be contiguous');
         capacity++;
       }
@@ -706,7 +755,7 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       // sources, otherwise the new node goes where its links lead (D74).
       if(request.target.kind==='new' && (!request.target.position||typeof adapter.choosePosition==='function')){
         if(typeof adapter.choosePosition!=='function')throw Error('target.position: automatic placement is unavailable in this driver');
-        try{state.newPosition=await adapter.choosePosition(request,graph,operation.deadline,signal);}
+        try{state.newPosition=await adapter.choosePosition(request,graph,operation.deadline,signal,undefined,operation.layoutSource);}
         catch(error){
           // Placement only observed the graph: re-admit the sources and palette
           // on a fresh complete graph before preparing any effect or gesture.
@@ -764,7 +813,17 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
     });
     const wanted=state.newPosition??request.target.position;
     const moved=state.receipts.findLast(r=>r.kind==='move'&&same(r.parameters.ref,target.ref)&&same(r.parameters.position,wanted));
-    if (wanted && !adapter.positionMatches(target, wanted,moved?{...moved,receipt:moved.receipt.receipt??moved.receipt}:undefined))graph = await moveTarget(wanted);
+    if (wanted && !same(state.place?.requested,wanted) && !adapter.positionMatches(target, wanted,moved?{...moved,receipt:moved.receipt.receipt??moved.receipt}:undefined)){
+      try{graph = await moveTarget(wanted);}
+      catch(error){
+        // Nothing was moved, and the node made by this step stands complete on the unchanged scheme: go on where it stands.
+        if(request.target.kind!=='new'||state.pending||state.move_mismatch||!String(error.message).startsWith('Graph gesture refused before effect'))throw error;
+        const still=await observe(),current=node(still,state.targetId),under=nodeUnder(still,current);
+        if(!sameDomainGraph(state.last_graph,still))throw error;
+        if(under)throw Error(error.message+'; the new node stands at '+JSON.stringify(current.position)+', where it covers «'+under.label+'»');
+        state.place={requested:structuredClone(wanted),observed:structuredClone(current.position)};await commit();graph=still;
+      }
+    }
     const desired = request.inputs.map(i => ({ source: i.source.node_id, output: i.output, target: state.targetId, input: i.input }));
     // Deleting a pre-existing link first is irreversible here: refuse while it
     // remains if its new pair cannot share the canvas even at minimum zoom.
@@ -910,6 +969,7 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
       created: request.target.kind === 'new', links: desired,...(variableDesired.length?{variable_links:graph.variable_links.filter(e=>variableDesired.some(d=>edgeKey(d)===edgeKey(e)))}:{}), auto_created_links: state.auto_created_links ?? [],
       ...((state.replacements??[]).length?{replaced_links:structuredClone(state.replacements)}:{}),
       ...((state.removals??[]).length?{removed_links:structuredClone(state.removals)}:{}),
+      ...(state.place?{warnings:[placeWarning(state.place)]}:{}),
       effects: state.receipts.map(({ id, kind, verified }) => ({ id, kind, verified })), ...(addOnly?{unconnected_verified:true}:{}), configured: false, executed: false, package_saved: false };
     await commit(); return structuredClone(state.result);
   } catch (error) {
@@ -964,23 +1024,25 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
   signal?.throwIfAborted();
   // No target gesture was prepared. Release must verify the interrupted preflight.
   if(state.last_graph&&!state.baseline)return {status:'AMBIGUOUS',phase:'target_incomplete',cleanup_complete:false,pending:null};
-  const graph=await adapter.observe(request,deadline,signal);
+  let graph=await adapter.observe(request,deadline,signal);
   signal?.throwIfAborted();
   if(checkedGraph&&!sameObservedNodeGraph(checkedGraph,graph))throw Error('Graph changed since step state observation');
   if(state.pending){
     const effect=state.pending;
     const recovery=await reconcileTargetEffect(adapter,effect,graph,deadline,signal);
-    if(recovery.completed===true&&recovery.cleanup_complete===true
-      &&(await settleMoveMismatch({operation,state,effect,receipt:recovery.receipt,graph,adapter,record})
-        ||await settleGroupMismatch({operation,state,effect,receipt:recovery.receipt,graph,record}))){
+    const settled=await settleAttempt(effect,recovery.receipt,graph,adapter,()=>{signal?.throwIfAborted();return adapter.observe(request,deadline,signal);});
+    graph=settled.graph;
+    const finished=recovery.completed===true&&recovery.cleanup_complete===true;
+    const landed=finished&&await settleMoveMismatch({operation,state,effect,receipt:recovery.receipt,graph,adapter,record}),accepted=landed==='accepted';
+    if(finished&&!accepted&&(landed||await settleGroupMismatch({operation,state,effect,receipt:recovery.receipt,graph,record}))){
       operation.targetPhase=state;return structuredClone(state.result);
     }
-    const refused=unchangedAttempt(effect,recovery.receipt,effect.before,graph)??normalizeGraphRefusal(effect,recovery.receipt);
+    const refused=settled.refused??normalizeGraphRefusal(effect,recovery.receipt);
     if(settledGraphRefusal(effect,recovery,refused,graph)){
       (state.refusals??=[]).push({id:effect.id,kind:effect.kind,receipt:structuredClone(refused)});
       state.pending=null;state.last_graph=structuredClone(graph);state.effect_possible=state.receipts.length>0;
     }else{
-    const proof=verifyPreparedTargetEffect({...effect,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
+    const proof=accepted?{}:verifyPreparedTargetEffect({...effect,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
     if(!recovery.verified || recovery.cleanup_complete!==true || !proof)return {status:'AMBIGUOUS',phase:'target_incomplete',cleanup_complete:recovery.cleanup_complete===true,pending:effect.id};
     if(effect.kind==='create')rememberCreatedTarget(state,proof);
     state.receipts.push({id:effect.id,kind:effect.kind,parameters:effect.parameters,verified:true,receipt:recovery,...(keepBefore(effect,request)?{before:effect.before}:{})});
@@ -1009,9 +1071,20 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
     resume_available:!state.add_only_unowned_links};
 }
 
+// The steps by which a check looks at a source: select a port or node, open and close its preview or wizard, move the view.
+// Database, REST and variable steps are not among them: what they change is not on the scheme.
+const LOOKING_STEPS=new Set(['ui.act','node.viewport.reveal.internal','node.input_port.open.internal','node.output_port.open.internal',
+  'node.javascript.preview.capture.internal','node.javascript.preview.select.internal','node.javascript.preview.open.internal','javascript.selection.body']);
+export const refusedBeforeAct=receipt=>receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true;
+// A check stops at its first step that is not confirmed. So when the last one is confirmed or was refused before the act, all
+// of them are known, and the scheme from before the check decides whether anything changed.
+export const sourceCheckKnown=(operation,receipt)=>!!operation.sourceCheck&&operation.nodeApply?.target_preflight_effect_possible!==true
+  &&[receipt?.action_key,...operation.sourceCheck.steps].every(key=>LOOKING_STEPS.has(key))
+  &&(refusedBeforeAct(receipt)||receipt?.status==='SUCCEEDED'&&receipt.cleanup_complete===true);
+
 // A pre-target release observes only. In particular, it cannot finish creation,
 // repair links, cancel a foreign draft or infer a target from its label.
-export async function releaseNodeTarget({operation,adapter,record,readReceipt,settleChild,deadline,signal,now=Date.now,checkedPreCreateGraph}) {
+export async function releaseNodeTarget({operation,adapter,record,readReceipt,settleChild,deadline,signal,now=Date.now,checkedPreCreateGraph,deletedSource}) {
   const state=operation.nodeApply,request=state.request;
   const phase=state.pending?.phase??(state.target_reconciled?'target':null);
   if(state.node||state.result||!['source','workflow','target'].includes(phase)||operation.transportUncertain)
@@ -1027,7 +1100,7 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   };
   const check=()=>{signal?.throwIfAborted();if(now()>=deadline)throw Error('Pre-target release deadline elapsed');};
   check();
-  let childCleanup;
+  let childCleanup,checkKnown=false;
   const receiptRequired='Pre-target release requires confirmed browser completion and cleanup';
   if(checkpointedExistingPreflight&&!operation.lastReceipt&&(operation.nodeEffectPossible||state.target_preflight_effect_possible))
     throw preflightBlocker(receiptRequired,true);
@@ -1047,8 +1120,12 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     }
     if(response?.state!=='completed'||response.receipt?.cleanup_complete!==true&&!childCleanup)
       throw preflightBlocker(receiptRequired,true);
+    checkKnown=operation.nodeEffectPossible===true&&sourceCheckKnown(operation,response.receipt);
   }
-  if(!operation.targetPhase&&operation.nodeEffectPossible===true&&operation.cleanupConfirmed!==true&&!childCleanup)
+  // Reading the source of a binding only opens and closes it: its last gesture has confirmed the cleanup above, and the
+  // graph from before it is compared below.
+  if(!operation.targetPhase&&operation.nodeEffectPossible===true&&operation.cleanupConfirmed!==true&&!childCleanup&&!checkKnown
+    &&!(operation.lastReceipt&&operation.sourceReadGraph))
     throw Error('Pre-target child effects have no settled checkpoint');
   check();
   const ctx={deadline,signal};
@@ -1074,7 +1151,12 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     &&g.nodes.every(n=>n.locked===false&&n.ref.document_id===request.document_id&&n.ref.workflow_id===request.workflow_ref.workflow_id)
     &&new Set(g.nodes.map(n=>n.ref.node_id)).size===g.nodes.length;
   if(!quiet(first))throw Error('Complete quiet original graph required for pre-target release');
-  const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph;
+  let baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph??operation.sourceReadGraph??(checkKnown?operation.sourceCheck.graph:undefined);
+  // The person deleted the source that this step was running, before the step had drawn anything: the rest of the scheme is compared.
+  if(deletedSource&&baseline&&!target){
+    const kept=links=>links?.filter(e=>e.source!==deletedSource&&e.target!==deletedSource);
+    baseline={...baseline,nodes:baseline.nodes.filter(n=>n.ref.node_id!==deletedSource),links:kept(baseline.links),...(baseline.variable_links&&{variable_links:kept(baseline.variable_links)})};
+  }
   if(checkedPreCreateGraph?!sameObservedNodeGraph(checkedPreCreateGraph,first):baseline&&!sameDomainGraph(baseline,first))
     throw preflightBlocker('Pre-target graph differs from its settled checkpoint');
   if(!baseline&&(target?.effect_possible||target?.receipts?.length||target?.targetId))
@@ -1088,8 +1170,17 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   const second=await adapter.observe(value,deadline,signal);
   check();
   if(!quiet(second)||!same(first,second))throw preflightBlocker('Graph changed during pre-target release');
+  // The data input of a REST request may run through an encoder node, so its requested link says nothing here.
+  const requested=[...request.target.type==='integration.rest_request'?[]:request.inputs??[],...request.variable_inputs??[]];
+  const linked=i=>(i.kind?second.variable_links??[]:second.links).some(e=>edgeKey(e)===edgeKey({source:i.source.node_id,output:i.output,target:id,input:i.input,kind:i.kind}));
+  const absent=matches.length&&target?requested.filter(i=>!linked(i))
+    .map(i=>'The scheme has no link from output '+i.output+' of «'+(second.nodes.find(n=>n.ref.node_id===i.source.node_id)?.label??'')+'» ('+i.source.node_id+') to '+(i.kind?i.kind+' ':'')+'input '+i.input+' of this node.'):[];
+  const drawn=matches.length?(target?.auto_created_links??[]).filter(l=>second.links.some(e=>edgeKey(e)===edgeKey(l))
+      &&!(request.inputs??[]).some(i=>edgeKey(l)===edgeKey({source:i.source.node_id,output:i.output,target:id,input:i.input})))
+    .map(l=>'Loginom itself linked output '+l.output+' of «'+(second.nodes.find(n=>n.ref.node_id===l.source)?.label??'')+'» ('+l.source+') to input '+l.input+' of this node when it was made, and that link is still there. '
+      +'To give this input its source, name that source in inputs with replace_existing:true; to only take the link off, use remove_inputs.'):[];
   return {verified:true,cleanup_complete:true,node:matches[0]?.ref??null,graph:second,...(childCleanup?{child_cleanup:childCleanup}:{}),
-    target_state:id?'found':'not_created',warnings:operation.preTargetWarnings??[],cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}};
+    target_state:id?'found':'not_created',warnings:[...operation.preTargetWarnings??[],...target?.place?[placeWarning(target.place)]:[],...absent,...drawn],cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}};
 }
 
 // Activation uses its own browser ledger, not operation.lastReceipt. A visible

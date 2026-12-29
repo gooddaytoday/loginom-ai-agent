@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { executorTools } from "../../loginom-runtime/client/lib/executor.mjs"
 import { deliveryApiTools, nodeApiTools } from "../../loginom-runtime/client/lib/node-api.mjs"
 import { workspaceObserveTool } from "../../loginom-runtime/client/lib/workspace.mjs"
-import { packageInspectTool } from "../src/package-review-contract"
+import { packageFindTool, packageInspectTool } from "../src/package-review-contract"
 import { readPlan } from "../src/plan-contract"
 import { planDone, planningCall, planningStarted, planToKeep } from "../src/planning"
 
@@ -26,6 +26,9 @@ test.each<[string, unknown, boolean]>([
   ["loginom_dock_prepare", { intent: "existing_workflow", copy_for_edit: true }, false],
   ["loginom_dock_prepare", null, false],
   [packageInspectTool, { path: "/user/a.lgp" }, true],
+  // It puts the file into the person's folder.
+  [packageInspectTool, { local_package_path: "/files/a.lgp" }, false],
+  [packageFindTool, { name: "a" }, true],
   ["loginom_file_sample", {}, false],
   ["dashboard_publish", {}, false],
   ["dashboard_draft", {}, false],

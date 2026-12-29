@@ -71,6 +71,7 @@ test('D33 parent runtime retains settled cleanup through delivery and permits re
  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},
   nodeApplyHandlers:createRestRequestNodeSupport({}).nodeApplyHandlers,onRecord:async e=>e,
   execute:async code=>{
+   if(code.includes('function closeClientErrorWindow'))throw Error('No window is open');
    if(code.includes('"receipt_read":true'))return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
     operation_id:request.operation_id,phase:'observed',effect_possible:false,error:null,trace:[],output:{state:'completed',receipt:outcome}};
    calls++;return {status:'SUCCEEDED',output:{value:outcome}};

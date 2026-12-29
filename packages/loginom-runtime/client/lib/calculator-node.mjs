@@ -1,16 +1,18 @@
 import {journalCopy} from './execution-journal.mjs';
 import {outputMappingOrigin,outputMappingState,outputRecoveryCalculatorState,verifyOutputMappingFinish,outputRecoveryBoundary,sameOutputRecovery} from './node-output-mapping-recovery.mjs';
 import {readCalculatorOutputMapping} from './calculator-output-source.mjs';
+import {openCalculatorOutput} from './derived-output-page.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
 import {inputMappingOrigin,inputMappingState,inputMappingGraph,verifyInputMappingFinish,inputRecoveryBoundary,sameInputRecovery} from './node-input-mapping-recovery.mjs';
 import {verifyCalculatorInlineSync} from './calculator-inline-mapping.mjs';
 import {releaseNodeSchemaPreview} from './grouping-preflight.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
+import {controlVariableMapping} from './variable-binding-parameters.mjs';
 import {validateCalculatorParameters} from './calculator-parameters.mjs';
 import {preflightCalculatorSource} from './calculator-preflight.mjs';
 import {configureCalculator,previewCalculator,advanceCalculatorInputColumns} from './calculator-procedure.mjs';
-import {rejectUnchangedCalculatorDraft,verifiedCalculatorSyntaxFailure} from './calculator-request-refusal.mjs';
+import {rejectUnchangedCalculatorDraft,verifiedCalculatorSyntaxFailure,unknownFunctionHint} from './calculator-request-refusal.mjs';
 import {calculatorConfigurationReadback} from './calculator-readback.mjs';
 import {calculatorParametersSchema} from './node-api.mjs';
 import {openPreparedWizard,inspectPendingWizardOpen} from './node-wizard-open.mjs';
@@ -140,7 +142,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      if(implementation.inspectConfigure){configureProgress.signature??=operation.nodeApply.signature;configureProgress.node??=structuredClone(operation.nodeApply.node);}
      try{
       const changed=await implementation.configure(channel,p,{request:operation.nodeApply.request,inputMapping:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.native_mapping,preconfiguration,
-       ...(implementation.bindingSchema?{bindingSource:operation.variableBindingSource,bindingMapping:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.variable_mappings?.find(m=>m.kind==='control')??operation.variableBindingMapping}:{}),
+       ...(implementation.bindingSchema?{bindingSource:operation.variableBindingSource,bindingMapping:controlVariableMapping(operation)}:{}),
        ...(implementation.type==='transform.col_union_data'?{inputMappings:operation.nodeApply.phases.find(p=>p.phase==='input_mapping')?.value?.ports}:{}),
        ...(implementation.inspectConfigure?{progress:configureProgress}:{})});configured=changed.configuration;processesChanged=changed.processes_changed===true;return changed;
      }catch(error){
@@ -166,7 +168,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      resolve:s=>({verb:'wizard_step',ref:control(s,'btnNext','wizard_step').ref,expected_stage:['output_mapping','done']})});}
     catch(error){
      if(!operation.transportUncertain&&operation.cleanupConfirmed===true&&verifiedCalculatorSyntaxFailure(error,baseline)) {
-      error.message='Calculator formula error; computed fields: '+configured.expressions.map(e=>e.name).join(', ')+'. '+error.message;
+      error.message='Calculator formula error; computed fields: '+configured.expressions.map(e=>e.name).join(', ')+'. '+unknownFunctionHint(error.receipt.error.message)+error.receipt.error.message;
       await rejectUnchangedCalculatorDraft(channel,baseline,error,{syntax:true,graphBefore:configurationGraph,readGraph:graphForRejection});
      }
      throw error;
@@ -215,7 +217,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      }
      if(implementation?.beforeInput)await implementation.beforeInput(options,ctx,{targetOrigin,targetBuild,channel,finishWizard});
      if(implementation?.configureInputs)return implementation.configureInputs(channel,mappings,ctx,operation.nodeApply.request,finishWizard,
-      {inputCount:operation.colUnionInputCount,preflight:targetPreflight});
+      {inputCount:operation.colUnionInputCount,preflight:targetPreflight,replaced:(operation.targetPhase?.replacements??[]).map(r=>r.created.input)});
      let recoveryGraph=(!implementation||implementation.inputMappingRecovery)?await graphForInput():null;
      await channel.openInputPort(0);
      const ready=s=>s.wizard?.stage==='input_mapping'&&s.node_mapping?.verified===true;
@@ -285,8 +287,12 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      const empty=request.target.kind==='existing'&&!unconnected
       &&!s.node_mapping.source_fields.length&&!s.node_mapping.target_fields.length
       &&(implementation?.type!=='programming.python'||inputGraph?.links?.filter(l=>l.target===ctx.node.node_id&&l.input===0).length===1);
+     // A source that has run shows all its fields here, so a field that is not among them is gone and the saved settings can only fail.
+     const {source_fields:present,target_fields:used}=s.node_mapping;
+     const gone=implementation?.lostInput&&present.length&&operation.activatedSources?.has(request.inputs.find(i=>i.input===0)?.source.node_id)?used.filter(f=>!f.source&&!present.some(p=>p.name===f.name)).map(f=>f.name):[];
+     const kept=gone.length?implementation.lostInput(request,gone,present):null;
      // A REST whose URL encoder was just replaced lost these columns for good: the saved run would only fail on them.
-     if(request.target.kind==='existing'&&(unconnected>0||empty)&&!operation.restQueryInput){
+     if(request.target.kind==='existing'&&(unconnected>0&&(!gone.length||kept)||empty)&&!operation.restQueryInput){
       const closed=await closePreparedWizard(channel);
       requireValue(closed?.verified===true&&closed.settings_applied===false&&closed.draft_discarded===true,
        'Input materialization: the untouched input draft was not discarded');
@@ -294,10 +300,11 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
        const phase='tabular_input_materialization_failed',proof={verified:true,settings_unchanged:true,cleanup_complete:true,closed,...extra};
        const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase,node:ctx.node,proof});
        requireValue(saved?.phase===phase&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Input materialization refusal was not durably acknowledged');
-       const error=Error('Input materialization: '+message);
+       const error=Error((extra.gone?'':'Input materialization: ')+message);
        error.nodePhaseRefusal={phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:phase,proof};
        throw error;
       };
+      if(kept)await refuse(kept,{gone});
       if(request.finish==='done'&&(operation.skippedSource||unaskedBefore(await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline),ctx.node.node_id)))
        await refuse('this node has to run once before its input fields can be read, and Loginom would first run what stands before it, which may send data or run a program. '
         +'finish:"done" does not start that, so nothing was changed. Repeat this request with finish:"execute" and a NEW operation_id. The application asks the user about exports itself; REST, SOAP, database and program nodes run without a question.',{run_unasked:true});
@@ -321,10 +328,13 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       requireValue(!empty||s.node_mapping.target_fields.length>0,'Input materialization: the input still has no fields after the run');
      }
      const requested=mappings[0]??{direction:'input',port:0},sources=s.node_mapping.source_fields.map(f=>({...f,used:true}));
-     const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping),changes=[];
+     let resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);const changes=[];
      await implementation?.validateInput?.(operation.nodeApply.request.parameters,resolved,s.node_mapping,
        {channel,record:onRecord,operationId:operation.id,request:operation.nodeApply.request});
-     if(requested.fields||requested.changes)changes.push(await configureOutputFields(channel,requested,sources));
+     if(requested.fields||requested.changes){
+      const edited=await configureOutputFields(channel,requested,sources);changes.push(edited);
+      if(edited.edits?.some(e=>e.added))resolved=resolveConfiguredOutputMapping(requested,sources,edited.definition);
+     }
      if(resolved.fields)changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));
      if(requested.autosync!==undefined)changes.push(await configureOutputAutosync(channel,requested.autosync));
      s=await channel.observe({condition:'configured incoming port readback',readMappings:true,ready});
@@ -391,9 +401,8 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
      const finish=await finishWizard('done',true,definition);return verified({...result,effect_possible:true,definition,finish,source_identity_verified:true});
     }
     const sources=calculatorOutputSources(configured);
-    let s=await readCalculatorOutputMapping(channel);
+    const opened=await openCalculatorOutput(channel,sources),changes=opened.changes;let s=opened.state;
     resolveConfiguredOutputMapping({direction:'output',port:0},sources,s.node_mapping);
-    const changes=[];
     if(mappings.length) {
      const requested=mappings[0],resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
      if(requested.fields||requested.changes)changes.push(await configureOutputFields(channel,requested,sources));
@@ -493,7 +502,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       execution:structuredClone(ctx.execution),node:structuredClone(ctx.node)});
      requireValue(saved?.phase==='node_server_stop_requested'&&saved.operation_id===operation.id
       &&saved.execution?.execution_id===ctx.execution.execution_id,'Calculator stop request was not durably acknowledged');
-     return executionDriver.stop();
+     return executionReceipt=await executionDriver.stop();
     }
     return executionReceipt;
    },

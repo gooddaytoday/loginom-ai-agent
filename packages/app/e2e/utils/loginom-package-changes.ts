@@ -8,11 +8,12 @@ import { type PackageFixRecord, packageFixMarker, packageFixReportTool } from ".
 import { SchemaPair } from "../../../gui-plugins/src/loginom-gui/package-schema/contract"
 import { MockRpcError } from "./mock-api"
 import type { MockServerConfig } from "./mock-server"
-import { loginomProductPlugin } from "./loginom-settings"
+import { loginomProductPlugin, loginomSettingsFixture } from "./loginom-settings"
 import {
   assistantID,
   assistantMessage,
   setupTimeline,
+  type TimelineMessage,
   sessionID,
   executionInterrupted,
   textPart,
@@ -32,6 +33,9 @@ const backup = "/analyst/Продажи — до правки.lgp"
 
 const revision = "9".repeat(64)
 
+/** The files of the copy after one more save. */
+const filesSince = "7".repeat(64)
+
 const savedFingerprint = "a".repeat(64)
 
 const savedRecordID = String(1).padStart(64, "0")
@@ -50,6 +54,10 @@ const decodePath = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.Strin
 
 const decodeSaveSelection = Schema.decodeUnknownOption(Schema.Struct({ fingerprint: Schema.optionalKey(Schema.String) }))
 
+const savedReceipt = (operationId: string, path = copy) => ({
+  v: 1, operationId, state: "settled", status: "SUCCEEDED", kind: "save", evidence: [{ kind: "saved", path }],
+})
+
 const evidence = (executionId: string, rowCount: number) => ({
   run: { kind: "executed", scope: "workspace", executionId },
   table: { kind: "tableRead", executionId, rowCount },
@@ -65,6 +73,11 @@ function publishedReview(scenario: Case) {
   type Publication = {
     metadata: {
       loginomPackageChanges?: {
+        v?: number
+        sessionID?: string
+        turnID?: string
+        comparison?: JsonValue
+        edits: JsonValue[]
         schemas?: { scope: string; before: JsonValue; after: JsonValue }
         schemaPair?: { revision: string; before: JsonValue; after: JsonValue }
       }
@@ -86,6 +99,49 @@ function publishedReview(scenario: Case) {
   return { ...changes, edits: [], schemas: { ...changes.schemas, after: changes.schemas.before } }
 }
 
+/**
+ * What the service answers when it compares the saved files again: nothing in it names the conversation or a run.
+ * `savedSince`: the copy was saved once more after the runtime had compared it, so the card and its files have two revisions.
+ */
+export function comparedAgain(
+  { savedSince, ...notes }: { viewOnly?: true; originalChanged?: true; unsaved?: boolean; savedSince?: true } = {},
+) {
+  const review = publishedReview("changes")
+
+  if (!review?.schemaPair) throw Error("Expected a comparison with its diagrams")
+  const { v, sessionID, turnID, comparison, ...value } = review
+  const files = notes.viewOnly || savedSince ? filesSince : revision
+
+  return { output: {
+    kind: "changed", value: { ...value, revision: files, schemaPair: { ...review.schemaPair, revision: files } },
+    ...(!notes.viewOnly && { review: revision }), ...notes,
+  } }
+}
+
+/**
+ * A connected window: `status` asked with its generation also tells what the files of the copy say now. Without a review
+ * they are the very files that the card compared.
+ */
+export function connectedCopy(review: () => JsonValue | undefined) {
+  const connection = loginomSettingsFixture()
+  const Asked = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ revision: Schema.String, generation: Schema.optionalKey(Schema.Number) }) }))
+  const revisions: string[] = []
+
+  const onRpc: MockServerConfig["onRpc"] = (request) => {
+    if (request.rpcID !== "loginom.package-copy" || request.method !== "status") return connection.onRpc?.(request)
+    const { revision, generation } = Asked(request.body).input
+    revisions.push(revision)
+    const found = generation === undefined ? undefined : review()
+
+    return found === undefined ? undefined : { output: { kind: "draft", review: found } }
+  }
+
+  return { onRpc, revisions }
+}
+
+/** The copy saved once more: other files, so another revision than the one of the card. */
+export const savedSince = () => ({ kind: "changed", value: comparedAgain({ viewOnly: true }).output.value })
+
 type CopyOutcome = {
   kind: string; action?: string; path?: string; name?: string; backupPath?: string
   fingerprint?: string; sourcePath?: string; recordID?: string
@@ -95,6 +151,74 @@ export function packageChangesState() {
   const outcome: CopyOutcome = { kind: "draft" }
 
   return { outcome, publications: 0 }
+}
+
+type JsonRecord = Record<string, JsonValue | undefined>
+
+/** The step that made the agent's copy, or opened it again. */
+export const copyPrepared = (id: string, path = copy) => toolPart(
+  `prt_${id}_prepare`, "loginom_dock_prepare", "completed",
+  { intent: "open_package", package_path: original, copy_for_edit: true },
+  { output: "", metadata: { loginom: {
+    v: 1, operationId: `${id}-prepare`, state: "settled", status: "SUCCEEDED", kind: "read", agentCopy: { originalPath: original, path },
+  } } },
+)
+
+/** The agent's own save of the open package, with what it tells about the comparison: earlier versions told nothing. */
+export const packageSaved = (id: string, outcome: JsonRecord = {}, path = copy) => toolPart(
+  `prt_${id}_save`, "loginom_dock_action_run", "completed",
+  { action_key: "package.save_checkpoint", parameters: { path } },
+  { output: "", metadata: { loginom: savedReceipt(`${id}-save`, path), ...outcome } },
+)
+
+/** A step after which the product saved the copy itself: only the text for the model tells it. */
+export const copyAutosaved = (id: string) => toolPart(
+  `prt_${id}_node`, "loginom_dock_node_apply", "completed", {},
+  { output: `Рабочая копия сохранена автоматически: ${copy}.`, metadata: { loginom: {
+    v: 1, operationId: `${id}-node`, state: "settled", status: "SUCCEEDED", kind: "configure",
+  } } },
+)
+
+/** Finished turns by the steps of each. The page starts without the `earlier` ones: they are only in the older history. */
+export async function setupCopyTurns(page: Page, options: {
+  turns: Record<string, Parameters<typeof assistantMessage>[0]>
+  earlier?: Record<string, Parameters<typeof assistantMessage>[0]>
+  locale?: "ru" | "en"
+  width?: number
+  height?: number
+}) {
+  const conversation = (turns: typeof options.turns, start: number) =>
+    validateTimelineMessages(Object.entries(turns).flatMap(([id, steps], index) => {
+      const created = start + index * 10_000
+
+      return [
+        userMessage([userText(`Правка ${id}`, { id: `prt_${id}_prompt` })], { id: `msg_${id}_a`, created }),
+        assistantMessage([...(steps ?? []), textPart(`prt_${id}_text`, `Готово: ${id}.`, `msg_${id}_b`)], {
+          id: `msg_${id}_b`, parentID: `msg_${id}_a`, created: created + 1_000,
+        }),
+      ]
+    }))
+
+  const earlier = conversation(options.earlier ?? {}, 1_600_000_000_000)
+  const recent = conversation(options.turns, 1_700_000_000_000)
+  const closed = Promise.withResolvers<void>()
+  page.once("close", () => closed.resolve())
+
+  await setupTimeline(page, {
+    locale: options.locale ?? "ru",
+    viewport: { width: options.width ?? 1440, height: options.height ?? 900 },
+    settings: { newTimeline: true },
+    messages: [],
+    onRpc: (request) => request.rpcID === "loginom.appVerified" && request.method === "summary"
+      ? { output: { facts: [], notVerified: [] } }
+      : idleLoginomHeaderRpc(request),
+    // The timeline itself asks for a short page, a card that needs the whole conversation for long ones.
+    pageMessages: (_, limit, before) =>
+      earlier.length && limit < 100 && !before ? { items: recent, cursor: "earlier" } : { items: [...earlier, ...recent] },
+    beforeMessagesResponse: async ({ before }) => {
+      if (before) await closed.promise
+    },
+  })
 }
 
 export async function setupPackageChanges(
@@ -126,9 +250,27 @@ export async function setupPackageChanges(
     renames?: number
     newTimeline?: boolean
     review?: Case
+    // The turn begins with the step that made the copy.
+    prepared?: boolean
+    // What one more save of the copy says about its comparison.
+    laterSave?: JsonRecord
+    // The same with a usual word: the comparison did not finish, or found no edit.
     reviewDeferred?: boolean
+    reviewUnchanged?: boolean
+    // The turn has this save alone, with no comparison.
+    lostSave?: JsonRecord
+    // One more finished turn after it.
+    followed?: boolean
+    // The files compared again at the person's request.
+    compare?: () => ReturnType<NonNullable<MockServerConfig["onRpc"]>>
     // The agent's result per finding, handed in after the save.
     fixed?: PackageFixRecord["items"]
+    // What the turn answers instead of a plain request: a review and, last, the plan of the fix sent from it.
+    reviewed?: { turnID: string; messages: TimelineMessage[] }
+    // The Save has no comparison; `prepared` keeps the receipt that names the copy and its original.
+    notCompared?: "prepared" | "unknown"
+    // Another text for a setting or a caption of the published pair.
+    rewrite?: Record<string, string>
     wrongSchemaRevision?: boolean
     schemaLinkCounts?: boolean
     state?: ReturnType<typeof packageChangesState>
@@ -193,7 +335,10 @@ export async function setupPackageChanges(
     Object.assign(defaultReview, { schemaUrl: "https://loginom.example/agent-copy/schema" })
 
   if (options.truncated) Object.assign(defaultReview, { summary: { added: 1, changed: 148, removed: 1 } })
-  const review = options.review ? publishedReview(options.review) : defaultReview
+  const published = options.review ? publishedReview(options.review) : defaultReview
+
+  const review: typeof published = Object.entries(options.rewrite ?? {}).reduce(
+    (review, [from, to]) => JSON.parse(JSON.stringify(review).replaceAll(from, to)), published)
 
   if (options.schemaLinkCounts) {
     const pair = review && "schemaPair" in review ? review.schemaPair : undefined
@@ -228,13 +373,13 @@ export async function setupPackageChanges(
     pair.revision = "8".repeat(64)
   }
 
-  const savedReceipt = (operationId: string) => ({
-    v: 1, operationId, state: "settled", status: "SUCCEEDED", kind: "save", evidence: [{ kind: "saved", path: copy }],
-  })
+  const laterSave = options.laterSave ?? (options.reviewDeferred ? { loginomCopyReviewDeferred: true }
+    : options.reviewUnchanged ? { loginomPackageUnchanged: true } : undefined)
 
   const messages = [
-    userMessage([userText("Внеси улучшения в сценарий продаж.")]),
+    ...(options.reviewed?.messages ?? [userMessage([userText("Внеси улучшения в сценарий продаж.")])]),
     assistantMessage([
+      ...(options.prepared || options.lostSave || options.notCompared === "prepared" ? [copyPrepared("copy")] : []),
       toolPart(
         "prt_loginom_package_changes",
         "loginom_dock_action_run",
@@ -242,23 +387,17 @@ export async function setupPackageChanges(
         { action_key: "package.save_checkpoint", parameters: { path: copy } },
         {
           output: "",
-          metadata: {
-            ...(review && { loginomPackageChanges: review }),
-            ...(options.reviewDeferred && { loginom: savedReceipt("prior-save") }),
+          metadata: options.lostSave ? { loginom: savedReceipt("prior-save"), ...options.lostSave } : {
+            ...(review && !options.notCompared && { loginomPackageChanges: review }),
+            ...(laterSave && { loginom: savedReceipt("prior-save") }),
           },
         },
       ),
-      ...(options.reviewDeferred ? [toolPart(
-        "prt_loginom_comparison_deferred",
-        "loginom_dock_action_run",
-        "completed",
-        { action_key: "package.save_checkpoint", parameters: { path: copy } },
-        { output: "", metadata: { loginom: savedReceipt("deferred-save"), loginomCopyReviewDeferred: true } },
-      )] : []),
+      ...(laterSave ? [packageSaved("later", laterSave)] : []),
       ...(options.fixed ? [toolPart("prt_loginom_fix_report", packageFixReportTool, "completed", {}, {
         output: "", metadata: { [packageFixMarker]: {
           // The agent's name for the same file: `/user` stands for the account's own folder.
-          version: 1, reviewTurnID: "msg_loginom_review", packagePath: original.replace("/analyst/", "/user/"), items: options.fixed.map((item) => ({ ...item })),
+          version: 1, reviewTurnID: options.reviewed?.turnID ?? "msg_loginom_review", packagePath: original.replace("/analyst/", "/user/"), items: options.fixed.map((item) => ({ ...item })),
         } },
       })] : []),
     ]),
@@ -269,6 +408,12 @@ export async function setupPackageChanges(
       id: finalMessageID,
       created: 1700000003000,
     }),
+    ...(options.followed ? [
+      userMessage([userText("Спасибо, что ещё стоит проверить?", { id: "prt_loginom_after" })], { id: "msg_loginom_after", created: 1700000005000 }),
+      assistantMessage([textPart("prt_loginom_after_text", "Проверьте выгрузку.", "msg_loginom_after_answer")], {
+        id: "msg_loginom_after_answer", parentID: "msg_loginom_after", created: 1700000006000,
+      }),
+    ] : []),
     ...(options.stale || options.stopped || options.running ? [
       userMessage([userText("Улучши пакет ещё.", { id: "prt_loginom_continue" })], {
         id: continuationID, created: 1700000005000,
@@ -325,6 +470,8 @@ export async function setupPackageChanges(
       }
 
       calls.push({ method, input })
+
+      if (method === "compare") return options.compare?.()
       const { outcome } = state
 
       // Old clients used a path alone. Keep that behavior here so the two-tab regression reaches the stale write.
@@ -510,6 +657,7 @@ export async function setupPackageChanges(
     backup,
     copy,
     revision,
+    filesSince,
     savedFingerprint,
     savedRecordID,
     backupRecordID,

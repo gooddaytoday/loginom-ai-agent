@@ -70,7 +70,7 @@ const lines = (value: object) =>
       return `${JSON.stringify(name)}:${text}`
     })
     .join(",\n")}\n}`
-const plural = (count: number, one: string, few: string, many: string) => {
+export const plural = (count: number, one: string, few: string, many: string) => {
   const form = new Intl.PluralRules("ru-RU").select(count)
   return `${integer(count)} ${form === "one" ? one : form === "few" ? few : many}`
 }
@@ -81,7 +81,7 @@ function format(options: Intl.NumberFormatOptions) {
   formats.set(key, found)
   return found
 }
-const integer = (value: number | bigint) => format({ maximumFractionDigits: 0 }).format(value)
+export const integer = (value: number | bigint) => format({ maximumFractionDigits: 0 }).format(value)
 
 function number(value: number) {
   const size = Math.abs(value)

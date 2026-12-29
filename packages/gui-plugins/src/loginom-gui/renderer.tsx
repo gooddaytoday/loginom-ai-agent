@@ -42,6 +42,7 @@ import { registerConversationSkill } from "./conversation-skill"
 import { registerDashboardCard } from "./dashboard-card"
 import { registerDashboardPanel } from "./dashboard-panel"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
+import setupDecisions from "./decisions"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
@@ -52,7 +53,7 @@ import { openModelServer } from "./model-server-dialog"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
 import { askNewProject, type NewProject } from "./new-project"
-import { fillProject } from "./project-memory"
+import { createProjectMemory, fillProject } from "./project-memory"
 import setupPackageSchema from "./package-schema/renderer"
 import type { SidebarActions } from "./sidebar-actions"
 import { registerNodeContext } from "./node-context-renderer"
@@ -66,6 +67,7 @@ import { registerPackageWindows } from "./package-windows"
 import { profileDirectory, profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
+import { createCopyComparisons } from "./package-changes-again"
 import setupPackageChanges from "./package-changes-renderer"
 import { createReplacementRequests } from "./package-changes-replacements"
 import { setupPackageReview } from "./package-review-renderer"
@@ -139,6 +141,8 @@ function Navigation(props: {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  // Blocks under an answer stand in the order of these calls; this one speaks about the answer itself.
+  setupDecisions(ctx)
   setupAppVerified(ctx)
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
@@ -154,13 +158,17 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const packageSchema = setupPackageSchema(ctx, replacements, connection.packageViewConnection, connection.watchDiagramConnection)
   registerSteps(ctx, protection, failure.confirmed, packageSchema, (sessionID) => packageWindows.inSight(sessionID))
   registerFilesAndSteps(ctx)
-  setupPackageChanges(ctx, packageSchema, replacements, connection.packageViewConnection, connection.packageViewConnectionPending)
-  setupPackageReview(ctx, packageSchema, connection.packageViewConnection)
+  const comparisons = createCopyComparisons(ctx)
+  setupPackageReview(ctx, packageSchema, connection.packageViewConnection, comparisons)
+  setupPackageChanges(
+    ctx, packageSchema, replacements, connection.packageViewConnection, connection.packageViewConnectionPending, comparisons,
+  )
   closeConversation(ctx)
   registerNodeContext(ctx)
   const requests = createMessageRequests(ctx)
   registerNumberTable(ctx, packageSchema, requests)
   setupTurnPresentation(ctx)
+
   // The product runs on Desktop; a browser keeps the timeline's own live rows.
   if (ctx.desktop) registerWorkLine(ctx, protection, (sessionID) => packageWindows.inSight(sessionID))
   windowSetup(ctx)
@@ -663,6 +671,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   if (ctx.desktop) {
     const folders = ctx.main(ManagedFolders)
     const ProjectPage = lazy(() => import("./project-page"))
+    const memory = createProjectMemory()
     const server = createMemo(() => profileService(ctx))
 
     const createProject = async (
@@ -709,7 +718,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           pathForFile: builtinContext(ctx).desktop?.pathForFile,
           async create(project, signal) {
             const created = await createProject(actions, project.name, signal, false)
-            tellUnfilled(await fillProject(folders, created.directory, project))
+            tellUnfilled(await fillProject(memory, folders, created.directory, project))
 
             return created.directory
           },
@@ -720,7 +729,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       sidebarShortcut: "mod+b",
       projectPage: (input) => (
         <Suspense>
-          <ProjectPage input={input} folders={folders} />
+          <ProjectPage input={input} folders={folders} memory={memory} />
         </Suspense>
       ),
       render: (input) => {
@@ -729,7 +738,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           input,
           folders,
           (name, signal, open) => createProject(input, name, signal, open),
-          async (directory, content) => void tellUnfilled(await fillProject(folders, directory, content)),
+          async (directory, content) => void tellUnfilled(await fillProject(memory, folders, directory, content)),
         )
 
         return (
@@ -742,7 +751,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             )}
             create={async (project, signal) => {
               const created = await createProject(input, project.name, signal, false)
-              const filled = await fillProject(folders, created.directory, project)
+              const filled = await fillProject(memory, folders, created.directory, project)
 
               // The page shows the documents that were not added.
               if (filled.instructionsFailed) toastError(ctx.t("instructionsSaveFailed"))

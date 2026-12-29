@@ -7,7 +7,7 @@ import { Predicate } from "effect"
 import { createMemo, createResource, createSignal, lazy, onCleanup, onMount, Suspense } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
-import type { PackageChangeActions } from "../package-changes-model"
+import { createPackageChangeActions, type PackageChangeActions } from "../package-changes-model"
 import type { ReplacementRequests } from "../package-changes-replacements"
 import { PackageViewButton, type PackageViewConnection } from "../package-view"
 import { packageStateRpc } from "@loginom-ai-agent/loginom-agent/package-state-contract"
@@ -87,6 +87,9 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     opener?: { path: string; find: ReturnType<typeof schemaOpener>; journalSelector?: string }
   }>()
 
+  // One state of the actions for each comparison, whichever card or diagram has its buttons.
+  const actionStates = new Map<string, Pick<ComparisonVisit, "client" | "actions">>()
+
   const visitAt = (path: string) => visits.get(new URLSearchParams(path.split("?", 2)[1]).get("visit") ?? "")
   let previousPath: string | undefined
 
@@ -151,7 +154,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     const opener = button && {
       path: router.path(),
       find: schemaOpener(button),
-      journalSelector: comparison && button.id ? `[data-loginom-schema-journal="${CSS.escape(button.id)}"]` : undefined,
+      // The buttons of the copy's card wait for its journal; the review's card has none.
+      journalSelector: comparison && button.closest("[data-loginom-schema-journal]")
+        ? `[data-loginom-schema-journal="${CSS.escape(button.id)}"]`
+        : undefined,
     }
 
     visits.set(visit, { request, client: ctx.servers.get(request.serverID)?.client, preview, comparison, opener })
@@ -770,14 +776,26 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     openChanges: (session: MountedSession, comparison: Comparison, button: HTMLButtonElement) =>
       open(session, {}, { comparison: { ...comparison, session, client: session.server.client }, button }),
     changeActions(session: MountedSession, key: string) {
-      // Keep the action state while the conversation is unmounted for its diagram.
-      for (const { comparison } of [...visits.values()].reverse()) {
-        if (comparison?.key === key && comparison.client === session.server.client) return comparison.actions
-      }
+      // It outlives the cards: the conversation is unmounted for its diagram.
+      const client = session.server.client
+      const known = actionStates.get(key)
+      const state = known?.client === client ? known : { client, actions: createPackageChangeActions() }
+      actionStates.delete(key)
+      actionStates.set(key, state)
+      const oldest = actionStates.keys().next()
+
+      if (actionStates.size > 32 && !oldest.done) actionStates.delete(oldest.value)
+
+      return state.actions
     },
-    openPackage(session: MountedSession, path: string, connection: { generation: number } | undefined = connected(session.server.id)) {
+    openPackage(
+      session: MountedSession,
+      path: string,
+      connection: { generation: number } | undefined = connected(session.server.id),
+      button?: HTMLButtonElement,
+    ) {
       if (connection)
-        openVisit({ serverID: session.server.id, path, generation: connection.generation, returnSessionID: session.id })
+        openVisit({ serverID: session.server.id, path, generation: connection.generation, returnSessionID: session.id }, { button })
     },
     openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>
       beside(session, { ...(Predicate.isString(node) ? { targetGuid: node } : { node }), preview }),

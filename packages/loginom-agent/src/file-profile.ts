@@ -3,6 +3,7 @@
 // are 0.4's. OpenCode 2 gives the tool its call context and runs the tool hooks itself.
 import { join } from "node:path"
 import type { Info } from "@opencode/plugin/promise/tool"
+import { dataRecord, type DataTable } from "./data-facts"
 import { loadProfile, profileFile, profilePage, sampleFile, scanFile, type ProfileOptions } from "./file-profile-core"
 import { permissionFailure, type localFiles } from "./local-file"
 
@@ -61,7 +62,7 @@ const definitions = [
   {
     name: "loginom_file_scan",
     description:
-      "Separate cancellable streaming pass over a previously authorized CSV/XLSX profile: exact DATA count under the profile's header/blank-row policy, SHA-256 and first type violation. XLSX reports sheet, worksheet row, column and expected type; byte_offset=0 is not an XML seek position. CSV reports physical line/byte offset and disk boundary index. Can take minutes. Cancellation remains partial; missing formula caches are explicit violations. Sampling alone is not full validation.",
+      "Separate cancellable streaming pass over a previously authorized CSV/XLSX profile: exact DATA count under the profile's header/blank-row policy, SHA-256, the first type violation and a count of the rows that do not fit the column types (totals, repeated headings) with a way to go on. XLSX reports sheet, worksheet row, column and expected type; byte_offset=0 is not an XML seek position. CSV reports physical line/byte offset and disk boundary index. Can take minutes. Cancellation remains partial; missing formula caches are explicit violations. Sampling alone is not full validation.",
     properties: { profile_id: { type: "string" } },
     required: ["profile_id"],
   },
@@ -105,7 +106,7 @@ export function fileTools(
       })
       // Always re-authorize the original path, including both sides of symlinks.
       const authorized = await files.authorize(source, call)
-      const value = await (async () => {
+      const { tables, ...value } = await (async (): Promise<{ tables?: DataTable[]; [key: string]: unknown }> => {
         if (definition.name === "loginom_file_profile") {
           if (args.profile_id) return profilePage(args.profile_id, dir, args.continuation)
           // 0.4 passed the literal path, which the core resolves against the process directory. The service of
@@ -129,12 +130,18 @@ export function fileTools(
           manifest,
           offset_count: offsets.length,
           next_step:
-            "loginom_file_admit on path, then artifact_deliver. Build and report on the sample; полный расчёт будет после загрузки полного файла.",
+            "loginom_file_admit on path, then artifact_deliver. Build and report on the sample; полный расчёт будет после загрузки полного файла." +
+            (stored?.scan?.violations
+              ? " The sample has rows that do not fit the column types: treat them as next_step of loginom_file_scan says; full_file_validated:false does not stop source_switch."
+              : ""),
         }
       })()
       await authorized.verifyAttachment()
       // A set `truncated` keeps OpenCode from cutting the result: a sample's result is its receipt (`local-file.ts`).
-      return { content: JSON.stringify(value), metadata: { truncated: false } }
+      return {
+        content: JSON.stringify(value),
+        metadata: { truncated: false, ...(tables && dataRecord(authorized.canonicalPath, tables)) },
+      }
     },
   }))
 }

@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test"
 import {
+  fixNumbersSource,
   packageFixMarker,
   packageReviewPlanMarker,
   readPackageReviewPlan,
   type PackageFixItem,
+  type PackageFixRecord,
   type PackageReviewReport,
 } from "@loginom-ai-agent/loginom-agent/package-review"
 import {
@@ -118,6 +120,7 @@ const many = (count: number, finding: PackageReviewReport["findings"][number]) =
   Array.from({ length: count }, (_, index) => ({ ...finding, id: `${finding.id}-${index}` }))
 
 const keep = { id: "keep", label: "Оставить как есть", description: "Не менять." }
+
 const question = (id: string, title: string) =>
   ({ ...decision, id, title, approaches: [decision.approaches[0]!, keep] }) satisfies PackageReviewReport["findings"][number]
 
@@ -171,10 +174,12 @@ test("questions come one at a time, only those that change numbers, and never bl
 
 test("every finding is in one list by what becomes of it, with who chose it", () => {
   const all = { ...report, findings: [error, decision, note, advice] } satisfies PackageReviewReport
+
   const named = (state: Parameters<typeof reviewLists>[1]) =>
     Object.fromEntries(Object.entries(reviewLists(all, state)).map(([list, rows]) => [
       list, rows.map((row) => [row.finding.id, row.approach?.id, row.by]),
     ]))
+
   const start = initialReviewSelectionState(all)
   expect(named(start)).toEqual({
     fix: [["input", "check", undefined], ["period", "days", "agent"]],
@@ -187,6 +192,7 @@ test("every finding is in one list by what becomes of it, with who chose it", ()
     (state: typeof start) => chooseApproach(state, decision, "days"),
     (state: typeof start) => chooseApproach(state, advice, proposedApproach(advice)?.id),
   ].reduce((state, step) => step(state), start)
+
   expect(named(chosen)).toEqual({
     fix: [["period", "days", "person"], ["priority", "describe", "added"]],
     leave: [["input", undefined, "removed"]],
@@ -244,7 +250,12 @@ test("the fix works on a copy, keeps the original to the analyst and states how 
   expect(result.prompt).toContain("«Исправил N из 2, ваш пакет не тронут»")
   expect(result.prompt).toContain("Итог по каждому findingId сдай через loginom_package_fix_report")
   expect(result.prompt).toContain(`1. ${error.title}\n   findingId: input`)
-  expect(result.prompt).toContain("таблицу «Было» и «Стало» по строкам отчёта")
+  // The card shows the main numbers itself; the answer's table is for a report that has more of them.
+  expect(result.prompt).toContain("карточка покажет их до и после, в чате не повторяй")
+  expect(result.prompt).toContain("Таблицу «Было» и «Стало» по строкам отчёта дай сразу после этой строки, только если изменившихся строк больше, чем вошло в totals.")
+  expect(result.prompt).toContain("Результат отчёта прочитай на копии до первой правки и после последней")
+  // One run for the numbers of the package may be needed; what the agent must not do is count them itself.
+  expect(result.prompt).toContain("Сам ничего не складывай: только прочитанные значения, их же передай в totals отчёта")
   expect(result.prompt).not.toContain(readability.title)
 })
 
@@ -254,7 +265,7 @@ test("a plan saved by an earlier version still decodes", () => {
   expect(readPackageReviewPlan(earlier)).toEqual(earlier)
 })
 
-const part = (input: unknown, status = "completed") => ({
+const part = (input: Omit<PackageReviewReport, "findings"> & { findings: readonly { id: string }[] }, status = "completed") => ({
   type: "tool",
   id: "call",
   name: "loginom_package_review_report",
@@ -282,22 +293,88 @@ test("the request tells the person's answer from the agent's advice", () => {
 })
 
 const submission = buildReviewSubmission(kinds, "msg_review", initialReviewSelectionState(kinds))
+
 const sent = (id: string, plan = submission.plan) =>
   ({ id, type: "user" as const, metadata: { [packageReviewPlanMarker]: plan } })
-const result = (id: string, ...items: (typeof PackageFixItem.Type)[]) => ({
+
+const numbered = (id: string, numbers: Pick<PackageFixRecord, "totals" | "totalsMissing" | "totalsRead">, ...items: (typeof PackageFixItem.Type)[]) => ({
   id,
   type: "assistant" as const,
   content: [{ type: "tool", name: "loginom_package_fix_report", state: { status: "completed", metadata: {
-    [packageFixMarker]: { version: 1, reviewTurnID: "msg_review", packagePath: report.packagePath, items },
+    [packageFixMarker]: { version: 1, reviewTurnID: "msg_review", packagePath: report.packagePath, items, ...numbers },
   } } }],
 })
+
+const result = (id: string, ...items: (typeof PackageFixItem.Type)[]) => numbered(id, {}, ...items)
+
 const said = (id: string) => ({ id, type: "assistant" as const, content: [{ type: "text", text: "Готово" }] })
+
 const done = { findingId: "input", status: "fixed" as const, text: "900 строк до и после", checkedBy: "op" }
+
 const half = { findingId: "period", status: "unchecked" as const, text: "в данных нет 31.10" }
+
+test("the outcome of a finding has the agent's words for what was and what is, when the record has them", () => {
+  const words = { before: "месяц без последнего дня", after: "весь месяц" }
+  const { items } = reviewOutcome(reviewRounds([said("msg_review"), sent("fix_1"), result("told", done, { ...half, ...words })], "msg_review"))
+  expect(items.map(({ before, after }) => [before, after])).toEqual([[undefined, undefined], [words.before, words.after]])
+})
+
+test("the numbers go from the package as it was to the copy as it is now, over all rounds", () => {
+  const total = (name: string, before: string, after: string) => ({ name, before, after, beforeBy: "first", afterBy: "last" })
+
+  const round = (id: string, numbers: Parameters<typeof numbered>[1], item: Parameters<typeof numbered>[2] = done) =>
+    [sent(id), numbered(`${id}_told`, numbers, item)]
+
+  const told = (...messages: Parameters<typeof reviewRounds>[0]) => {
+    const { totals, totalsMissing } = reviewOutcome(reviewRounds([said("msg_review"), ...messages], "msg_review"))
+
+    return { totals, totalsMissing }
+  }
+
+  const first = round("fix_1", { totals: [total("Выручка", "100", "200"), total("Возвраты", "7", "8")] })
+  expect(told(...first).totals).toEqual([total("Выручка", "100", "200"), total("Возвраты", "7", "8")])
+
+  // The last round says which numbers there are. The first one that had such a number says what it was in the package.
+  const second = round("fix_2", { totals: [total("Выручка", "200", "300"), total("Скидки", "5", "6")] })
+  expect(told(...first, ...second).totals).toEqual([total("Выручка", "100", "300"), total("Скидки", "5", "6")])
+
+  // Names alone, a change that failed and a round without a report leave the numbers as they were.
+  const named = { findingId: "tidy-scheme", status: "fixed" as const, text: "2 узла получили названия", checkedBy: "op" }
+  const failed = { findingId: "input", status: "failed" as const, text: "Loginom отказал" }
+  expect(told(...first, ...round("fix_2", {}, named), ...round("fix_3", {}, failed), sent("fix_4"), said("again")).totals).toHaveLength(2)
+
+  // A change whose report has no numbers, or was taken without the wrong ones, makes the earlier «after» old.
+  expect(told(...first, ...round("fix_2", {}))).toEqual({ totals: undefined, totalsMissing: undefined })
+
+  // After a change that nobody calculated the earlier «after» is not true any more.
+  const unread = { totalsMissing: "Сервис не ответил" }
+  expect(told(...first, ...round("fix_2", unread))).toEqual({ totals: undefined, ...unread })
+  expect(told(...round("fix_1", unread), ...round("fix_2", { totals: [total("Выручка", "100", "300")] })).totalsMissing).toBeUndefined()
+  expect(told(...round("fix_1", {}))).toEqual({ totals: undefined, totalsMissing: undefined })
+
+  // What the application itself knows of the numbers goes to the card as it is.
+  const totalsRead = { nodes: ["Сводка"], after: false }
+  expect(reviewOutcome(reviewRounds([said("msg_review"), ...first, ...round("fix_2", { totalsRead })], "msg_review"))).toMatchObject({ totals: undefined, totalsRead })
+})
+
+test("the numbers of a report go when the agent was told that they are not of the saved copy, until it hands in others", () => {
+  const total = { name: "Выручка", before: "100", after: "200", beforeBy: "first", afterBy: "last" }
+  const old = { id: "old", type: "synthetic" as const, metadata: { source: fixNumbersSource } }
+  const start = [said("msg_review"), sent("fix_1"), numbered("told", { totals: [total] }, done)]
+  const outcome = (...messages: Parameters<typeof reviewRounds>[0]) => reviewOutcome(reviewRounds([...start, ...messages], "msg_review"))
+  expect(outcome(said("on"))).toMatchObject({ totals: [total], totalsOld: false })
+  expect(outcome(old, said("on"))).toMatchObject({ totals: undefined, totalsOld: true, fixed: 1, reported: true })
+  expect(outcome(old, numbered("again", { totals: [{ ...total, after: "300" }] }, done))).toMatchObject({ totals: [{ ...total, after: "300" }], totalsOld: false })
+  // Another reminder says nothing of the numbers, and what they were in the package stays true for a further round.
+  expect(outcome({ ...old, metadata: { source: "loginom.unfinished" } })).toMatchObject({ totals: [total], totalsOld: false })
+  expect(outcome(old, sent("fix_2"), numbered("next", { totals: [{ ...total, before: "150", after: "300" }] }, done)))
+    .toMatchObject({ totals: [{ ...total, before: "100", after: "300" }], totalsOld: false })
+})
 
 test("rounds follow the review, keep the agent's latest report and forget what was undone", () => {
   const messages = [said("msg_review"), sent("fix_1"), said("work"), result("told", done, half), { id: "ask", type: "user" as const },
     said("reply"), sent("fix_2"), said("again")]
+
   const rounds = reviewRounds(messages, "msg_review")
   expect(rounds.map(({ promptID, last, begun, record }) => [promptID, last, begun, record?.items.length])).toEqual([
     ["fix_1", false, true, 2],
@@ -312,6 +389,7 @@ test("rounds follow the review, keep the agent's latest report and forget what w
   expect(reviewRounds(messages.slice(2), "msg_review").map((round) => round.promptID)).toEqual(["fix_2"])
   expect(reviewOf(messages.slice(2), "fix_1", [result("told", done, half)])).toBe("msg_review")
   // Another review's plan and a broken one are not its rounds.
+  // SAFETY: a version that the type does not have is the point here.
   expect(reviewRounds([said("msg_review"), sent("other", { ...submission.plan, reviewTurnID: "x" }),
     sent("broken", { ...submission.plan, version: 2 as 1 })], "msg_review")).toEqual([])
 })
@@ -328,13 +406,15 @@ test("a further round takes what is not fixed, tells how it went before and work
   expect(again.plan.selected.map((item) => item.findingId)).toEqual(["period"])
   expect(again.prompt).toContain("работай в той же рабочей копии и сделанное не повторяй")
   expect(again.prompt).toContain("   В прошлый раз изменено, но не проверено: в данных нет 31.10")
+  // The copy is no longer the package, so its numbers before the next edit are not the package's.
+  expect(again.prompt).toContain("Результат отчёта прочитай на копии после последней правки")
   // The first round went out on the agent's advice, and the second does not turn it into the person's decision.
   expect(again.prompt).toContain("   Выбранный ответ: Полные дни")
   expect(again.prompt).not.toContain("Решение аналитика:")
   expect(again.displayText).toBe("Доделать исправления (1): Продажи.lgp")
 
   // The latest word on a finding counts, and a round without a report says that it is not known.
-  const second = [...first, { promptID: "fix_2", plan: again.plan, last: true, begun: true, names: new Map() }]
+  const second = [...first, { promptID: "fix_2", plan: again.plan, last: true, begun: true, numbersOld: false, names: new Map() }]
   expect(reviewOutcome(second)).toMatchObject({ fixed: 1, reported: false, items: [{ status: "fixed" }, { status: undefined }] })
 })
 
@@ -349,6 +429,7 @@ const tidy = {
   nodes: [{ label: "Узел14", guid: "guid-14", module: "Продажи" }, { label: "Фильтр 1", guid: "guid-1" }],
   approaches: [{ id: "names", label: "Дать узлам понятные названия", description: "Формулы и связи не изменятся." }],
 } satisfies PackageReviewReport["findings"][number]
+
 const offered = { ...kinds, findings: [tidy, ...kinds.findings] } satisfies PackageReviewReport
 
 test("the offer to tidy the diagram is apart from the findings and waits for the person", () => {
@@ -386,8 +467,10 @@ test("the offer is one item of the plan, after the fixes, and outside the number
 test("a result counts the findings, and an unfinished offer goes on in the next round", () => {
   const { plan } = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(offered), tidy, "names"))
   const names = { findingId: "tidy-scheme", status: "unchecked" as const, text: "переименовал 9 узлов из 14" }
+
   const outcome = reviewOutcome(reviewRounds(
     [said("msg_review"), sent("fix_1", plan), result("told", done, { ...half, status: "fixed", checkedBy: "op" }, names)], "msg_review"))
+
   expect(outcome).toMatchObject({ fixed: 2, total: 2, reported: true })
   expect(outcome.items.map((entry) => entry.item.findingId)).toEqual(["input", "period", "tidy-scheme"])
 
@@ -402,11 +485,14 @@ test("a result counts the findings, and an unfinished offer goes on in the next 
 
 test("names that cannot be given are not offered again after every round", () => {
   const { plan } = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(offered), tidy, "names"))
+
   const left = (status: "failed" | "unchecked") => {
     const names = { findingId: "tidy-scheme", status, text: "узлы лежат в другом модуле" }
     const outcome = reviewOutcome(reviewRounds([said("msg_review"), sent("fix_1", plan), result("told", done, half, names)], "msg_review"))
+
     return Object.keys(retrySelectionState(offered, outcome).selected)
   }
+
   expect(left("failed")).toEqual(["period"])
   expect(left("unchecked")).toEqual(["period", "tidy-scheme"])
 })
@@ -425,8 +511,10 @@ const blocks = {
   ],
   approaches: [{ id: "blocks", label: "Собрать шаги в блоки", description: "Каждый блок станет подмоделью с этим названием." }],
 } satisfies PackageReviewReport["findings"][number]
+
 // The report may hold them in any order and between the findings.
 const both = { ...kinds, findings: [blocks, ...kinds.findings, tidy] } satisfies PackageReviewReport
+
 const chosen = (state: ReturnType<typeof initialReviewSelectionState>) =>
   chooseApproach(chooseApproach(state, blocks, "blocks"), tidy, "names")
 
@@ -467,21 +555,25 @@ test("a request with nothing but the offer counts no fixes and promises about th
   const alone = buildReviewSubmission(both, "msg_review", chooseApproach(start, blocks, "blocks"))
   expect(alone.plan.selected.map((item) => item.findingId)).toEqual(["group-blocks"])
   expect(alone.displayText).toBe("Навести порядок в схеме: Продажи.lgp")
+
   for (const { prompt } of [alone, buildReviewSubmission(both, "msg_review", chosen(start))]) {
     expect(prompt).not.toMatch(/Исправил N из|проверь результат каждого|Результат отчёта прочитай/)
     // Gathering resets the calculation, and one harmless run at the end may be made.
     expect(prompt).not.toContain("расчёт не запускал")
     expect(prompt).toContain("«Навёл порядок в схеме, ваш пакет не тронут»")
   }
+
   expect(alone.prompt).not.toMatch(/Ради названий|Было → станет/)
 })
 
 test("each part of the offer has its own result and goes on by itself", () => {
   const { plan } = buildReviewSubmission(both, "msg_review", chosen(initialReviewSelectionState(both)))
   const names = { findingId: "tidy-scheme", status: "fixed" as const, text: "2 узла получили понятные названия", checkedBy: "op" }
+
   const after = (status: "unchecked" | "failed", text: string) =>
     reviewOutcome(reviewRounds([said("msg_review"), sent("fix_1", plan),
       result("told", done, { ...half, status: "fixed", checkedBy: "op" }, names, { findingId: "group-blocks", status, text })], "msg_review"))
+
   const broken = after("unchecked", "собрал 1 блок из 2, дальше связь с Loginom прервалась")
   expect(broken).toMatchObject({ fixed: 2, total: 2 })
   const again = buildReviewSubmission(both, "msg_review", retrySelectionState(both, broken), broken)
@@ -502,13 +594,16 @@ test("the names that nodes got are taken from the steps, over all rounds, and no
       metadata: { loginom: { v: 1, operationId: id, state: "settled", status } },
     },
   })
+
   const turn = (id: string, ...content: ReturnType<typeof rename>[]) => ({ id, type: "assistant" as const, content })
   const { plan } = buildReviewSubmission(offered, "msg_review", chooseApproach(initialReviewSelectionState(), tidy, "names"))
+
   const outcome = reviewOutcome(reviewRounds([
     said("msg_review"),
     sent("fix_1", plan), turn("work_1", rename("a", "GUID-14", "Выручка по городам"), rename("b", "guid-1", "Продажи", "FAILED")),
     sent("fix_2", plan), turn("work_2", rename("c", "guid-7", "Не из списка")),
   ], "msg_review"))
+
   expect(outcome.names.get("guid-14")).toBe("Выручка по городам")
   expect(outcome.names.has("guid-1")).toBe(false)
   expect(outcome.names.size).toBe(2)
@@ -544,6 +639,7 @@ test("the top line states a number only from a calculation, and says so when the
 
 test("the card names an uploaded file without the server's upload prefix, and the request keeps the node's name", () => {
   const stored = `${"af7924d8".repeat(8)}-0-Продажи.csv`
+
   const uploaded = {
     ...report,
     summary: `Импорт ${stored}.`,
@@ -551,6 +647,7 @@ test("the card names an uploaded file without the server's upload prefix, and th
     findings: [{ ...error, title: `Файл ${stored}`, evidence: `Узел «${stored}».`, nodes: [{ label: stored }],
       approaches: [{ id: "a", label: `Заменить ${stored}`, description: `Прочитать ${stored}.` }] }],
   } satisfies PackageReviewReport
+
   const shown = readableReport(uploaded)
 
   expect(JSON.stringify(shown)).not.toContain("af7924d8")

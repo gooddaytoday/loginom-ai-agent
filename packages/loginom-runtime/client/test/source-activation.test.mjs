@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {activateSources,withSourceActivation} from '../lib/source-activation.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {preflightVariablesToTable} from '../lib/variables-vartodata-preflight.mjs';
+import {fixture as runtimeFixture,request as runtimeRequest} from './support/node-pending-release-fixture.mjs';
 
 const workflow={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
@@ -33,6 +34,31 @@ test('only the source is run: the edited node may be the broken one',async()=>{
  const f=fixture({nodes:[node('source'),node('edited')],links:[link('source','edited')],inactive:['source','edited']});
  await f.run();
  assert.deepEqual(f.runs,['source']);
+});
+
+// Run 10a: the request named a node of another scenario as the source. Nothing was pressed, yet the step ended without a known outcome.
+for(const [name,request] of [['an edited node',{}],['a new node',{target:{kind:'new',type:'transform.group_data',label:'Итог'}}]])
+test('a source that is not in this scenario is refused at once, before anything is read: '+name,async()=>{
+ const f=fixture({nodes:[node('old'),node('edited')],links:[link('old','edited')],request:{inputs:[{source:ref('elsewhere'),output:0,input:0}],...request}});
+ const drivers=withSourceActivation({beforeTarget:async()=>assert.fail('no read of a node that is not there')},f.options,{...config,...f.runner});
+ await assert.rejects(drivers.beforeTarget({deadline:Date.now()+60000}),error=>{
+  assert.match(error.message,/elsewhere is not in this scenario/);
+  assert.deepEqual([error.nodePhaseRefusal.status,error.nodePhaseRefusal.effect_possible,error.nodePhaseRefusal.cleanup_complete],['NOT_APPLIED',false,true]);return true;});
+ assert.deepEqual(f.runs,[]);
+});
+
+// The nodes below a script take its fields only from a run they can name, so the run made for the edit has to leave them.
+for(const unread of [false,true])test('the script run before an edit leaves the fields of its fresh output'+(unread?', and an unreadable output does not stop the step':''),async()=>{
+ const f=fixture({nodes:[node('script','programming.javascript'),node('edited')],links:[link('script','edited')],inactive:['script']});
+ const execution={verified:true,owner_verified:true,status:'completed',execution_id:'run',process_id:'2.1',process_record_id:'record'};
+ f.runner.createDriver=()=>({prepare:async()=>{},waitCompleted:async()=>execution});
+ const read=f.options.execute,schema=[{index:0,name:'Amount',label:'Amount',type:'integer'}];
+ f.options.execute=async code=>!code.includes('completed_execution_port_source')?read(code)
+  :{...await read('readOutputContext'+code),cleanup_complete:true,...(unread?{verified:false,reason:'port'}
+   :{output:{port:0,port_guid:'out',fresh:true,execution_id:'run',freshness_basis:'completed_execution_port_source',schema,row_count:3}})};
+ await f.run();
+ assert.deepEqual(f.runs,['script']);
+ assert.deepEqual(f.options.operation.scriptsRun?.map(r=>[r.node,r.operation_id,r.execution_id,r.output.schema])??[],unread?[]:[[ref('script'),'apply','run',schema]]);
 });
 
 test('a source named by the request replaces the present link',async()=>{
@@ -102,6 +128,64 @@ test('an edit behind a source that cannot run waits, and the rest of the work go
  const f=fixture({nodes:[node('base','imports.database'),node('edited')],links:[link('base','edited')],inactive:['base']});
  f.runner.createDriver=()=>({prepare:async()=>{},waitCompleted:async()=>({verified:true,status:'failed',failure_verified:true,cleanup_complete:true,execution_id:'run',error:{message:'Нет связи с сервером'}})});
  await assert.rejects(f.run(),/Нет связи с сервером.*this edit has to wait: go on with the other work and name it in the summary/);
+});
+
+// Live 2026-12-27: Loginom refused to start the source of a new Join and said why in its own error window. No node was known
+// yet, so the step stayed without an outcome, its release was refused twice and the agent gave up on the unsaved draft.
+const port='Порт "Присоединяемая таблица" не настроен';
+const notStarted=(native={})=>Object.assign(Error('Loginom сообщил после запуска: '+port),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',
+ message:'Loginom сообщил после запуска: '+port,native:{source:'loginom_post_launch_error_toast',message:port,node:ref('source'),
+  launch_operation_id:'apply:n20',attribution:'own_action_wait',...native}}});
+async function newNodeBehind(failure,after={},errorWindow=0){
+ let skew=0,shown=0;
+ const f=fixture({nodes:[node('source')],inactive:['source']}),r=runtimeFixture({type:'transform.calculator'});
+ const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,nodes:[node('source')],links:[],foreign_links:[]};
+ Object.assign(r.adapter,{observe:async()=>structuredClone(graph),verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,
+  effect_possible:false,document_id:'doc',workflow_ref:workflow}),mutate:async e=>{r.calls.push(e.kind);
+  graph.nodes.push({ref:ref('created'),type:e.parameters.type,label:'Итог',position:e.parameters.position,locked:false,inputs:[0],outputs:[0]});return {status:'SUCCEEDED',cleanup_complete:true};}});
+ const request=(operation_id,inputs)=>({...runtimeRequest(),operation_id,workflow_ref:workflow,inputs,
+  target:{kind:'new',type:'transform.calculator',label:'Итог',position:{x:320,y:280}}});
+ r.drivers.beforeTarget=ctx=>{
+  const {operation}=r.context(),options={...f.options,operation,now:()=>Date.now()+skew,execute:async code=>{
+   const state=await f.options.execute(code);
+   if(launched&&state.output&&shown++<errorWindow)state.output.ui.dialogs=[{ref:'ui-toast',identity:{anchor_tid:'toast',path:[]}}];
+   return state;
+  }};
+  let launched=false;
+  return withSourceActivation({beforeTarget:async()=>{throw refusal('calculator preflight requires an active source output');}},options,{...config,wait:async ms=>{skew+=ms;},
+   createDriver:()=>({prepare:async()=>{},waitCompleted:()=>assert.fail('The launch was refused')}),finishGraph:async()=>{
+    launched=true;
+    // The launch gesture itself is confirmed; Loginom answered it with the error window.
+    Object.assign(operation,{nodeEffectPossible:true,cleanupConfirmed:true,...after});operation.nodeApply.target_preflight_effect_possible=true;
+    throw failure;
+   }}).beforeTarget(ctx);
+ };
+ const run=async(id,...inputs)=>{r.runtime.startNodeApply(request(id,inputs));return (await r.runtime.waitNodeApply(id,{timeoutMs:1000})).outcome;};
+ return {...r,run,outcome:await run('apply',{source:ref('source'),output:0,input:0}),shown:()=>shown};
+}
+test('a source Loginom refuses to start ends the new node with a known failure, and the next step is accepted',async()=>{
+ const f=await newNodeBehind(notStarted(),{},3),{outcome}=f;
+ // A Save under the error window ends without an outcome, so the step waits until it is gone.
+ assert.ok(f.shown()>3,String(f.shown()));
+ assert.equal(outcome.status,'FAILED',JSON.stringify(outcome.error));
+ assert.deepEqual([outcome.cleanup_complete,outcome.output.pending_phase,outcome.output.node],[true,null,null]);
+ assert.match(outcome.error.message,/«source».*could not run.*Порт "Присоединяемая таблица" не настроен.*Fix that source first/);
+ assert.deepEqual([outcome.error.code,outcome.error.native.message,outcome.error.native.node],['NODE_EXECUTION_FAILED',port,ref('source')]);
+ assert.match(outcome.output.next_step.instruction,/^No node was created.*no inspection or release is needed/);
+ assert.equal(f.runtime.hasUnsettledWork(),false);assert.ok(!f.calls.includes('create'));
+ f.drivers.beforeTarget=undefined;
+ const next=await f.run('apply-next');
+ assert.equal(next.status,'SUCCEEDED',JSON.stringify(next.error));
+});
+for(const [name,failure,after,errorWindow] of [
+ ['a stop without an answer from Loginom',Error('Node procedure readiness timeout: one new node execution group')],
+ ['a lost browser call',notStarted(),{transportUncertain:true}],
+ ['a launch whose cleanup is not confirmed',notStarted(),{cleanupConfirmed:false}],
+ ['an error of another node',notStarted({node:ref('other')})],
+ ['an error window that stays open',notStarted(),{},Infinity],
+])test('the outcome stays unknown after '+name,async()=>{
+ const {outcome,runtime}=await newNodeBehind(failure,after,errorWindow);
+ assert.deepEqual([outcome.status,outcome.output.pending_phase],['AMBIGUOUS','target']);assert.equal(runtime.hasUnsettledWork(),true);
 });
 
 // Loginom runs the first node of an execution-order link before the second, an export included.
@@ -231,6 +315,16 @@ test('a confirmed source run leaves a later refusal clean and counts as a run of
  await f.run();
  assert.deepEqual(f.runs,['vars']);assert.notEqual(operation.nodeApply.target_preflight_effect_possible,true);
  assert.equal((await preflightVariablesToTable({operation},{deadline:Date.now()+1000})).verified,true);
+});
+
+// Hunt run 03d: the stopped step had run the source, then its workflow got a new identifier. The next request was told to run it again.
+test('a source whose output Loginom shows as active counts as run, whoever ran it',async()=>{
+ const f=fixture({nodes:[node('vars','variables.calculator'),node('edited','variables.to_table')],variable_links:[{...link('vars','edited'),kind:'variables'}],
+  request:{target:{kind:'existing',type:'variables.to_table',ref:ref('edited')},mode:'columns',parameters:{}}});
+ const {operation}=f.options;
+ operation.nodeTargetAdapter.observe=(observe=>async()=>({...await observe(),complete:true,document_id:'doc',workflow_ref:workflow}))(operation.nodeTargetAdapter.observe);
+ await f.run();assert.deepEqual(f.runs,[]);
+ assert.equal((await preflightVariablesToTable({operation,nodeHistory:()=>[]},{deadline:Date.now()+1000})).verified,true);
 });
 
 for(const [name,request,runs] of [

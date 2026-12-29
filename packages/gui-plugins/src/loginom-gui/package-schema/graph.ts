@@ -11,7 +11,7 @@ const pitch = cardWidth + 68
 const cardGap = 16
 
 // The input and the output node of every saved submodel.
-const boundaryGuids = ["da493381-d79a-3458-8192-b3fa1602118b", "0227b0f2-f56a-3ccd-9002-2addf19da5bb"]
+export const boundaryGuids = ["da493381-d79a-3458-8192-b3fa1602118b", "0227b0f2-f56a-3ccd-9002-2addf19da5bb"]
 
 const hiddenDataPorts = ["78ce58f4-e818-3754-bc2e-6af868677420", "455b65c3-0587-3a9c-b47e-9b0d285bff3c"]
 

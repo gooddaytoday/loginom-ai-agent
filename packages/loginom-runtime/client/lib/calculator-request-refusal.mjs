@@ -2,6 +2,16 @@ import {closePreparedWizard} from './node-wizard-close.mjs';
 import {openPreparedWizard} from './node-wizard-open.mjs';
 import {selectPreparedGraphNode} from './node-graph-selection.mjs';
 
+// Names from other systems that a formula is often written with; Loginom reports an unknown one in capitals.
+const LOGINOM_FUNCTIONS={UPPERCASE:'Upper',TOUPPER:'Upper',UCASE:'Upper',LOWERCASE:'Lower',TOLOWER:'Lower',LCASE:'Lower',
+ SUBSTRING:'SubStr',MID:'SubStr',LEN:'Count',LENGTH:'Count',INDEXOF:'Find',INSTR:'Find',LTRIM:'TrimLeft',RTRIM:'TrimRight',
+ COALESCE:'NVL',IFNULL:'NVL',CONCATENATE:'Concat',POWER:'Pow'};
+export function unknownFunctionHint(message){
+ const name=/Неизвестная функция:\s*([^\s()]{1,64})/.exec(message??'')?.[1];
+ if(!name)return '';
+ const known=LOGINOM_FUNCTIONS[name.toUpperCase()];
+ return 'Loginom has no function '+name+'; '+(known?'use '+known:'search Loginom Help for its name there')+'. ';
+}
 const need=(v,m)=>{if(!v)throw Error(m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const identity=s=>Object.fromEntries(['document_id','workflow_id','node_id'].map(k=>[k,s.prepared_node_context?.[k]]));
@@ -11,7 +21,8 @@ function configuration(s){
   &&c?.verified===true&&c.inventory_complete===true&&c.mode==='expression','Complete calculator rejection baseline required');
  return {mode:c.mode,expressions:c.expressions.map(e=>Object.fromEntries(
   ['name','label','type','formula','replace','intermediate','cached','description'].map(k=>[k,e[k]]))),
-  input_fields:c.input_fields.map(e=>Object.fromEntries(['name','label','type','data_kind'].map(k=>[k,e[k]])))};
+  // The reopened wizard can list the fields in another order, which is not a setting of the node.
+  input_fields:c.input_fields.map(e=>Object.fromEntries(['name','label','type','data_kind'].map(k=>[k,e[k]]))).sort((a,b)=>a.name<b.name?-1:1)};
 }
 const closedFor=(c,node)=>c?.verified===true&&c.cleanup_complete===true&&c.draft_discarded===true
  &&c.settings_applied===false&&c.node_context?.verified===true
@@ -32,7 +43,8 @@ export function verifiedCalculatorSyntaxFailure(error,baseline){
   &&(v.source==='loginom_wizard_error_tooltip'||v.source==='loginom_calculator_preview_console'
     &&w.calculator_preview?.status==='observed'&&w.calculator_preview.errors?.length>0&&w.calculator_preview.errors.join('\n')===v.message
     ||v.source==='loginom_calculator_preview_error_dialog'&&/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(v.field_name??'')
-      &&/Ошибка разбора выражения\s*["«]([A-Za-z_][A-Za-z0-9_]{0,127})["»]/.exec(v.message)?.[1]===v.field_name
+      // Loginom names the expression by its label; the browser has bound that label to this one field.
+      &&[v.field_name,v.quoted_as].includes(/Ошибка разбора выражения\s*(?:"([^"\r\n]{1,256})"|«([^»\r\n]{1,256})»)/.exec(v.message)?.slice(1).find(Boolean)??null)
       &&r.trace?.filter(e=>e.event==='wizard_calculator_preview_error_dismissed'&&e.root_ref===w.root_ref&&e.message===v.message).length===1)
   &&r.trace?.filter(e=>e.event==='wizard_calculator_validation_failed'&&e.root_ref===w.root_ref&&e.message===v.message).length===1;
 }

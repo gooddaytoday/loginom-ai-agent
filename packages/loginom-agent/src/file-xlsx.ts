@@ -6,18 +6,33 @@ import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { posix, join, resolve } from "node:path"
 import { Parser } from "htmlparser2"
 import { ZipReader, ZipWriter, TextReader, type Entry } from "@zip.js/zip.js"
-import { readProfileFileIdentity, verifyProfileFileIdentity, type ProfileSource } from "./file-profile-core"
-import { addDay, serialDay, textDay, type Days } from "./file-days"
+import {
+  countViolation,
+  readProfileFileIdentity,
+  verifyProfileFileIdentity,
+  violationStep,
+  type ProfileSource,
+  type Violations,
+} from "./file-profile-core"
+import type { DataTable } from "./data-facts"
+import { addDay, kinds, serialDay, textDay, type Days } from "./file-days"
+import { Repeats } from "./file-repeats"
 
 const MiB = 1024 * 1024
 const CELL = MiB
 const QUICK = 8 * MiB
 const MAX_XML = 4 * 1024 * MiB
 const LIMIT = "LOGINOM_FILE_XLSX_LIMIT"
+// The longest `source_name` that the Excel import of the runtime takes (`imports-excel-parameters.mjs`).
+const NAME = 500
+// Loginom's import wizard stops at this row of the sheet, before the merged ranges that follow the last one, and names
+// the columns of such a sheet as if nothing were merged. A live import of 999 and 1000 rows shows the border.
+const WIZARD = 1000
 type Handle = Awaited<ReturnType<typeof open>>
 type Kind = "string" | "integer" | "real" | "datetime" | "boolean"
 type Cell = { col: number; type: string; style: number; value: string; formula: boolean; cached: boolean }
 type Row = { number: number; cells: Cell[] }
+type Range = { ref: string; left: number; top: number; right: number; bottom: number }
 type Sheet = { name: string; visibility: string; path: string }
 type Style = { numFmtId: number; formatCode?: string }
 type Column = {
@@ -40,20 +55,26 @@ type Violation = {
   byte_offset: number
   column: number
   expected_type: string
+  got?: Kind
   example: string
 }
 type Scan = {
   status: "partial" | "exact"
   records?: number
   records_observed: number
+  notes?: string[]
   bytes_read: number
   elapsed_ms: number
   sha256?: string
   first_violation?: Violation
+  violations?: Violations
   index?: string
   formulas: number
   missing_cached_values: number
   observed_dimension: string
+  next_step?: string
+  // For the application, not for the model.
+  tables?: DataTable[]
 }
 type Stored = ProfileSource & {
   format: "xlsx"
@@ -70,9 +91,18 @@ type Stored = ProfileSource & {
   columns: Column[]
   quick_records: number
   first_rows: { row: number; values: (string | null)[] }[]
+  repeats?: string[]
   formulas: number
   missing_cached_values: number
   shared_strings_complete: boolean
+  // Merged ranges follow the rows in the XML: absent until a pass has read the sheet to its end.
+  merged?: {
+    named: boolean
+    header: { total: number; examples: string[] }
+    data: { total: number; examples: string[]; columns: number[] }
+  }
+  // The names may still change: the pass stopped before the merged ranges of a sheet whose wizard sees them.
+  names_pending: boolean
   coverage: { bytes_read: number; observed_records: number; elapsed_ms: number; eof: boolean }
   scan?: Scan
 }
@@ -485,20 +515,30 @@ class Workbook {
     )
     this.budget.bytes = stringsBudget.bytes
   }
-  // `merged`: an exact import refuses merged cells, the text of a document keeps the value of the first one.
-  async rows(sheet: Sheet, visit: (row: Row) => Promise<void>, dimension: (ref: string) => void, merged = false) {
+  // `merge` gets the merged ranges after the last row, as they stand in the XML.
+  async rows(
+    sheet: Sheet,
+    visit: (row: Row) => Promise<void>,
+    dimension: (ref: string) => void,
+    merge?: (range: Range) => void,
+  ) {
     let row: Row | undefined,
       cell: Cell | undefined,
       field = "",
       phonetic = false,
       previous = 0
-    let rows: Row[] = []
+    let rows: Row[] = [],
+      ranges: Range[] = []
     return xml(
       this.entries.get(sheet.path),
       {
         open(tag, a) {
           if (tag === "dimension") dimension(a.ref)
-          if (tag === "mergeCell" && !merged) invalid("merged cells are unsupported for exact tabular import")
+          if (tag === "mergeCell" && merge) {
+            const ref = a.ref ?? "",
+              [from, to = from] = ref.split(":").map(coordinate)
+            ranges.push({ ref, left: from.col, top: from.row, right: to.col, bottom: to.row })
+          }
           if (tag === "row") {
             const number = a.r ? Number(a.r) : previous + 1
             if (!Number.isInteger(number) || number <= previous || number > 1048576)
@@ -545,6 +585,8 @@ class Workbook {
             await visit(r)
           }
           rows = []
+          for (const range of ranges) merge!(range)
+          ranges = []
         },
       },
       this.budget,
@@ -619,7 +661,6 @@ export async function readXlsxTables(path: string, dir: string, limit: number, s
           result.rows.push(Array.from(values, (value) => value ?? ""))
         },
         () => {},
-        true,
       )
       sheets.push(result)
     }
@@ -628,6 +669,97 @@ export async function readXlsxTables(path: string, dir: string, limit: number, s
   } finally {
     await book.close()
   }
+}
+
+/**
+ * The header rows and the merged ranges of one pass, read as Loginom reads them (live import of invented sheets): a
+ * merged range gives the text of its first cell to every column it covers, once, in its first row, and its other cells
+ * are empty even when the file keeps a value there. The ranges also belong to the sheet's used area. Names and width
+ * follow the ranges only on a sheet that the wizard reads to the end.
+ */
+class Layout {
+  private texts = new Map<number, { length: number; rows: Map<number, string> }>()
+  private columns = new Set<number>()
+  readonly merged = { header: { total: 0, examples: [] as string[] }, data: { total: 0, examples: [] as string[] } }
+  rows = 0
+  private right = 0
+  bottom = 0
+  // A data cell merged down: the rows it covers have its value and do not show it, so they cannot be compared.
+  down = false
+  add(row: number, col: number, text: string) {
+    const column = this.texts.get(col) ?? { length: 0, rows: new Map() }
+    this.texts.set(col, column)
+    // Enough to refuse an overlong name without retaining every header cell.
+    if (column.length > NAME) return
+    column.rows.set(row, text.slice(0, NAME + 1))
+    column.length += text.length + 1
+  }
+  merge(range: Range, headerEnd: number) {
+    if (this.rows < WIZARD) this.right = Math.max(this.right, range.right)
+    this.bottom = Math.max(this.bottom, range.bottom)
+    const count = (part: { total: number; examples: string[] }) => {
+      if (++part.total <= 3) part.examples.push(range.ref)
+    }
+    if (range.top < headerEnd) {
+      count(this.merged.header)
+      const text = this.texts.get(range.left)?.rows.get(range.top)
+      for (let col = range.left; this.rows < WIZARD && col <= range.right; col++) {
+        const column = this.texts.get(col) ?? { length: 0, rows: new Map() }
+        this.texts.set(col, column)
+        for (const row of column.rows.keys()) if (row >= range.top && row <= range.bottom) column.rows.delete(row)
+        if (text) column.rows.set(range.top, text)
+      }
+    }
+    if (range.bottom < headerEnd) return
+    count(this.merged.data)
+    if (range.bottom > range.top) this.down = true
+    const first = range.bottom > range.top ? range.left : range.left + 1
+    // The import takes up to 64 columns.
+    for (let col = first; col <= Math.min(range.right, 64); col++) this.columns.add(col)
+  }
+  /** Names the columns of the profile, adding the empty ones that only a merged range covers. */
+  name(p: Stored) {
+    widen(p, this.right, p.quick_records)
+    const used = new Set<string>()
+    for (const [i, column] of p.columns.entries()) {
+      // D38: Loginom labels a multi-row header with the band's nonempty cell texts joined by "|" (lab-3 probe:
+      // «Остатки на 01.12.2026|item_code»); its name is a transliteration. The label is the exact source_name.
+      const texts = [...(this.texts.get(i + 1)?.rows ?? [])].sort(([a], [b]) => a - b).map(([, text]) => text)
+      // Loginom's own name of a column without a header text is COL3.
+      column.name = texts.join("|").slice(0, NAME + 1) || `COL${i + 1}`
+      column.label = column.name.length > 120 ? column.name.split("|").at(-1)!.slice(0, 120) : column.name
+      const joined = column.name.replaceAll("|", "_")
+      const base = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/.test(joined) ? joined : `Column${i + 1}`
+      let technical = base
+      for (let suffix = i + 1; used.has(technical); suffix++) technical = `${base}_${suffix}`
+      used.add(technical)
+      column.technical_name = technical
+    }
+  }
+  pending(p: Stored) {
+    return this.rows < WIZARD && p.columns.some((_, i) => (this.texts.get(i + 1)?.rows.size ?? 0) < p.header_rows)
+  }
+  /** Rows that only a merged range covers: Loginom imports them empty. */
+  tail(p: Stored, last: number, headerEnd: number) {
+    return p.blank_rows === "import" ? Math.max(0, this.bottom - Math.max(last, headerEnd - 1)) : 0
+  }
+  summary() {
+    return { ...this.merged, named: this.rows < WIZARD, data: { ...this.merged.data, columns: [...this.columns].sort((a, b) => a - b) } }
+  }
+}
+function widen(p: Stored, width: number, records: number) {
+  for (let i = p.columns.length; i < width; i++)
+    p.columns.push({
+      name: "",
+      label: "",
+      technical_name: "",
+      type: "string",
+      data_kind: "Дискретный",
+      observations: records,
+      nulls: records,
+      null_fraction: 0,
+      examples: [],
+    })
 }
 
 function violation(p: Stored, r: Row, logical: number, column: number, expected: string, example: string): Violation {
@@ -642,6 +774,8 @@ function violation(p: Stored, r: Row, logical: number, column: number, expected:
     example: example.slice(0, 80),
   }
 }
+/** Every cell has its value: a formula without a cached one could be anything. */
+const known = (r: Row) => r.cells.every((c) => !c.formula || c.cached)
 function dimension(first: number, last: number, width: number) {
   return first ? `A${first}:${letters(width || 1)}${last}` : ""
 }
@@ -654,7 +788,7 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
   // D35: rows above the table (a report title) are header rows of the Excel import, not skipped rows.
   if (options.rows_to_skip)
     invalid(
-      `Excel import has no rows_to_skip; the rows above the table are header rows. Repeat loginom_file_profile on the same sheet without rows_to_skip and with header_rows:${options.rows_to_skip + (options.header_rows ?? 1)}; each column name joins its non-empty header cells with "_"`,
+      `Excel import has no rows_to_skip; the rows above the table are header rows. Repeat loginom_file_profile on the same sheet without rows_to_skip and with header_rows:${options.rows_to_skip + (options.header_rows ?? 1)}; each source_name joins its non-empty header cells with "|"`,
     )
   await mkdir(dir, { recursive: true, mode: 0o700 })
   const budget = { bytes: 0, stop: QUICK, deadline: started + 4800 }
@@ -683,17 +817,19 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
       formulas: 0,
       missing_cached_values: 0,
       shared_strings_complete: book.sstComplete,
+      names_pending: false,
       coverage: { bytes_read: 0, observed_records: 0, elapsed_ms: 0, eof: false },
     }
     if (!Number.isInteger(p.header_rows) || p.header_rows < 0 || p.header_rows > 1000)
       invalid("header_rows must be 0..1000")
     let previous = 0,
       width = 0
-    const technicalNames = new Set<string>()
-    const headers = new Map<number, string>()
+    const layout = new Layout()
+    const repeats = new Repeats("row")
     const eof = await book.rows(
       sheet,
       async (r) => {
+        layout.rows++
         // Used range starts at the first actual cell, not the declared dimension.
         if (!r.cells.length && !p.first_row) return
         if (!p.first_row) p.first_row = r.number
@@ -714,37 +850,16 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
               (_, i) => values.get(i + 1)?.value.slice(0, 80) ?? null,
             ),
           })
-        for (let i = p.columns.length; i < width; i++) {
-          const name = p.header_rows ? (values.get(i + 1)?.value ?? `Column${i + 1}`) : `Column${i + 1}`
-          const base = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/.test(name) ? name : `Column${i + 1}`
-          let technical = base
-          for (let suffix = i + 1; technicalNames.has(technical); suffix++) technical = `${base}_${suffix}`
-          technicalNames.add(technical)
-          p.columns.push({
-            name,
-            label: name,
-            technical_name: technical,
-            type: "string",
-            data_kind: "Дискретный",
-            observations: 0,
-            nulls: 0,
-            null_fraction: 0,
-            examples: [],
-          })
-        }
+        widen(p, width, 0)
         const headerEnd = p.first_row + p.header_rows
-        if (p.header_rows > 1 && r.number < headerEnd)
-          for (const [col, cell] of values) {
-            const before = headers.get(col)
-            // D38: Loginom labels a multi-row header with the band's nonempty cell texts joined by "|" (lab-3 probe:
-            // «Остатки на 01.12.2026|item_code»); its name is a transliteration. The label is the exact source_name.
-            // Keep enough to refuse overlong names without retaining every header cell.
-            headers.set(col, (before ? before + "|" + cell.value : cell.value).slice(0, 121))
-          }
+        if (r.number < headerEnd) for (const [col, cell] of values) layout.add(r.number, col, cell.value)
         if (r.number >= headerEnd) {
           const blanks = p.blank_rows === "import" ? Math.max(0, r.number - Math.max(previous + 1, headerEnd)) : 0
           const count = p.blank_rows === "import" || values.size ? 1 : 0
           p.quick_records += blanks + count
+          const cells: string[] = []
+          for (const [col, cell] of values) cells[col - 1] = cell.value
+          if (known(r)) repeats.add(r.number, cells)
           for (const [i, col] of p.columns.entries()) {
             const v = values.get(i + 1)
             col.observations += blanks + count
@@ -767,20 +882,20 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
         if (ref && !/^[A-Z]{1,3}[1-9]\d*(?::[A-Z]{1,3}[1-9]\d*)?$/.test(ref)) invalid("invalid declared dimension")
         p.declared_dimension = ref ?? ""
       },
+      (range) => layout.merge(range, p.first_row + p.header_rows),
     )
-    if (p.header_rows > 1) {
-      technicalNames.clear()
-      for (const [i, col] of p.columns.entries()) {
-        col.name = col.label = headers.get(i + 1) ?? `Column${i + 1}`
-        const joined = col.name.replaceAll("|", "_")
-        const base = /^[A-Za-z_][A-Za-z0-9_]{0,119}$/.test(joined) ? joined : `Column${i + 1}`
-        let technical = base
-        for (let suffix = i + 1; technicalNames.has(technical); suffix++) technical = `${base}_${suffix}`
-        technicalNames.add(technical)
-        col.technical_name = technical
-      }
+    layout.name(p)
+    if (eof && book.sstComplete && !layout.down) p.repeats = repeats.notes()
+    if (eof) p.merged = layout.summary()
+    else p.names_pending = layout.pending(p)
+    const tail = layout.tail(p, p.last_row, p.first_row + p.header_rows)
+    p.quick_records += tail
+    for (const col of p.columns) {
+      col.observations += tail
+      col.nulls += tail
     }
-    p.observed_dimension = dimension(p.first_row, p.last_row, width)
+    p.last_row = Math.max(p.last_row, layout.bottom)
+    p.observed_dimension = dimension(p.first_row, p.last_row, p.columns.length)
     p.coverage = {
       bytes_read: budget.bytes,
       observed_records: p.quick_records,
@@ -790,13 +905,24 @@ export async function profileXlsx(path: string, dir: string, options: XlsxOption
     for (const c of p.columns) c.null_fraction = c.nulls / Math.max(1, c.observations)
     await book.check()
     await save(p, dir)
-    return xlsxReply(p)
+    return { ...xlsxReply(p), ...(eof && book.sstComplete && { tables: tables(p, repeats, layout) }) }
   } finally {
     await book.close()
   }
 }
 
+/** What the pass found odd. Rows under a cell merged down cannot be compared. */
+function tables(p: Stored, repeats: Repeats, layout: Layout) {
+  const table = repeats.table(kinds(p.columns), p.sheets.length > 1 ? p.sheet.name : undefined)
+  return [layout.down ? { ...table, odd: table.odd.filter((odd) => odd.kind !== "rows") } : table]
+}
+
+const listed = (part: { total: number; examples: string[] }) =>
+  part.examples.join(", ") + (part.total > part.examples.length ? ", …" : "")
+
 function xlsxReply(p: Stored, cursor = 0) {
+  const { header, data } = p.merged ?? {},
+    title = header?.total ? listed(header) : ""
   const reasons = [
     ...(p.columns.length < 1 || p.columns.length > 64 ? ["Excel runtime supports 1–64 columns"] : []),
     ...(p.header_rows < 1 ? ["Excel runtime requires 1–1000 header rows"] : []),
@@ -805,10 +931,40 @@ function xlsxReply(p: Stored, cursor = 0) {
     ...((p.scan?.missing_cached_values ?? p.missing_cached_values)
       ? ["Formulas without cached values; no formula evaluation"]
       : []),
-    ...(new Set(p.columns.map((c) => c.name)).size !== p.columns.length ? ["Duplicate source headers"] : []),
-    ...(p.columns.some((c) => !c.name || c.name.length > 120 || /[\x00-\x1f]/.test(c.name))
-      ? ["Excel headers must be 1–120 characters without controls"]
+    ...(p.names_pending
+      ? [
+          "Merged cells follow the rows and were not reached; run loginom_file_scan, then loginom_file_profile with this profile_id for the exact column names",
+        ]
       : []),
+    ...(p.columns.length > 1 && new Set(p.columns.map((c) => c.name)).size === 1
+      ? [
+          `All columns have one name${title && `, the text of the merged cells ${title}`}: a title above the table. The rest of the file is fine: repeat loginom_file_profile with header_rows counted down to the table header (see first_rows)`,
+        ]
+      : []),
+    ...(p.columns.some((c) => c.name.length > NAME || /[\x00-\x1f]/.test(c.name))
+      ? [
+          `Excel headers must be 1–${NAME} characters without controls${title && p.columns.some((c) => c.name.length > NAME) ? `; the merged cells ${title} add their text to every name they cover` : ""}. The rest of the file is fine`,
+        ]
+      : []),
+  ]
+  const notes = [
+    ...(p.header_rows > 1
+      ? ['source_name joins the texts of all header rows with "|", as Loginom does; copy settings.excel.columns with source_name unchanged, change only name and label']
+      : []),
+    ...(header?.total
+      ? [
+          `Merged ranges in the header rows: ${header.total} (${title}). ${p.merged!.named ? "Loginom gives the text of a range to every column it covers, source_name already has it" : `On a sheet of ${WIZARD} rows and more Loginom names the columns without them, and so does source_name`}${p.header_rows === 1 ? ". If it is a title above the table, repeat with header_rows counted down to the table header" : ""}`,
+        ]
+      : []),
+    ...(data?.total
+      ? [
+          `Merged ranges in the data: ${data.total} (${listed(data)}); blank cells in columns ${data.columns
+            .slice(0, 5)
+            .map((col) => `${letters(col)} «${p.columns[col - 1]?.name.split("|").at(-1)!.slice(0, 60)}»`)
+            .join(", ")}${data.columns.length > 5 ? ", …" : ""}. Loginom imports the value only into the first cell of a range, the others are NULL: fill them in the scenario or ask when the result depends on them`,
+        ]
+      : []),
+    ...(p.repeats ?? []),
   ]
   const result = {
     format: "xlsx" as const,
@@ -833,7 +989,8 @@ function xlsxReply(p: Stored, cursor = 0) {
     },
     first_rows: cursor === 0 ? p.first_rows : [],
     anomalies: reasons,
-    scan: p.scan ? { ...p.scan, index: undefined } : undefined,
+    notes: notes.length ? notes : undefined,
+    scan: p.scan ? { ...p.scan, index: undefined, violations: undefined, next_step: undefined, tables: undefined } : undefined,
     columns: [] as Omit<Column, "nulls">[],
     columns_total: p.columns.length,
     settings: {
@@ -908,44 +1065,41 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
     let previous = 0,
       first = 0,
       width = 0
+    const layout = new Layout()
+    const repeats = new Repeats("row")
     await book.rows(
       p.sheet,
       async (r) => {
+        layout.rows++
         if (!first && !r.cells.length) return
         first ||= r.number
         width = Math.max(width, r.cells.at(-1)?.col ?? 0)
         const headerEnd = first + p.header_rows
         if (r.number < headerEnd) {
-          if (incompleteStrings && r.number === first)
-            for (const c of r.cells) {
-              const name = await book.value(c)
-              if (!name || !p.columns[c.col - 1]) continue
-              p.columns[c.col - 1].name = name
-              p.columns[c.col - 1].label = name
-            }
+          for (const c of r.cells) {
+            const text = await book.value(c)
+            if (text) layout.add(r.number, c.col, text)
+          }
           previous = r.number
           return
         }
+        const cells: string[] = []
         const nonempty = r.cells.some((c) => c.value !== "" || c.formula)
         if (p.blank_rows === "import")
           p.scan!.records_observed += Math.max(0, r.number - Math.max(previous + 1, headerEnd)) + 1
         if (p.blank_rows === "skip" && nonempty) p.scan!.records_observed++
+        let found: Violation | undefined
         for (const c of r.cells) {
           if (c.formula) p.scan!.formulas++
           if (c.formula && !c.cached) {
             p.scan!.missing_cached_values++
-            p.scan!.first_violation ??= violation(
-              p,
-              r,
-              p.scan!.records_observed,
-              c.col,
-              "cached value",
-              "formula has no cached value",
-            )
+            p.scan!.first_violation ??=
+              found ?? violation(p, r, p.scan!.records_observed, c.col, "cached value", "formula has no cached value")
             continue
           }
           const value = await book.value(c)
           if (value === undefined || value === "") continue
+          cells[c.col - 1] = value
           if (
             incompleteStrings &&
             p.columns[c.col - 1] &&
@@ -963,27 +1117,40 @@ export async function scanXlsx(id: string, dir: string, options: { signal?: Abor
             expected === undefined ||
             (expected !== "string" && actual !== expected && !(expected === "real" && actual === "integer"))
           )
-            p.scan!.first_violation ??= violation(
-              p,
-              r,
-              p.scan!.records_observed,
-              c.col,
-              expected ?? `${p.columns.length} columns`,
-              value,
-            )
+            found ??= {
+              ...violation(p, r, p.scan!.records_observed, c.col, expected ?? `${p.columns.length} columns`, value),
+              got: actual,
+            }
         }
+        p.scan!.first_violation ??= found
+        if (found) countViolation(p.scan!, found)
         previous = r.number
+        if (known(r)) repeats.add(r.number, cells)
       },
       () => {},
+      (range) => layout.merge(range, first + p.header_rows),
     )
+    layout.name(p)
+    p.merged = layout.summary()
+    p.names_pending = false
+    p.scan.records_observed += layout.tail(p, previous, first + p.header_rows)
+    const steps = [
+      ...(!p.coverage.eof && (p.merged.header.total || p.merged.data.total)
+        ? ["The sheet has merged cells: call loginom_file_profile with this profile_id for the final columns and notes"]
+        : []),
+      ...(p.scan.violations ? [violationStep(p.scan.violations)] : []),
+    ]
+    if (steps.length) p.scan.next_step = steps.join(". ")
     const hash = createHash("sha256")
     for await (const b of createReadStream(p.identity.canonical_path)) {
       options.signal?.throwIfAborted()
       hash.update(b)
     }
     await book.check()
-    p.scan.observed_dimension = dimension(first, previous, width)
+    p.scan.observed_dimension = dimension(first, Math.max(previous, layout.bottom), Math.max(width, p.columns.length))
     p.scan.status = "exact"
+    if (!layout.down) p.scan.notes = repeats.notes()
+    p.scan.tables = tables(p, repeats, layout)
     p.scan.records = p.scan.records_observed
     p.scan.sha256 = hash.digest("hex")
     complete = true
@@ -1027,8 +1194,15 @@ export async function sampleXlsx(
   // Keep at most the output budget of rows, even when each cell is large.
   const head: Row[] = [],
     reservoir: Row[] = [],
+    misfits: Row[] = [],
     headers: Row[] = []
+  let kept: Map<number, Row> | undefined,
+    rows = 0
   const headSize = exact ? Math.max(1, Math.ceil(capacity / 4)) : capacity
+  // The rows that the exact scan found not to fit: the scenario has to meet them before the full file.
+  const wanted = new Set(
+    (exact ? (p.scan?.violations?.columns ?? []) : []).flatMap((c) => c.first_rows).slice(0, capacity - headSize),
+  )
   let retainedBytes = 0,
     seen = 0,
     first = 0,
@@ -1037,6 +1211,14 @@ export async function sampleXlsx(
   const add = (r: Row) => {
     const n = weight(r)
     if (n > limit) fail("LOGINOM_FILE_TOO_LARGE", "one XLSX sample row exceeds byte budget")
+    if (wanted.has(r.number)) {
+      while (retainedBytes + n > limit && head.length > 1)
+        retainedBytes -= weight((reservoir.length ? reservoir : head).pop()!)
+      if (retainedBytes + n > limit) return
+      misfits.push(r)
+      retainedBytes += n
+      return
+    }
     if (head.length < headSize) {
       if (retainedBytes + n <= limit) {
         head.push(r)
@@ -1046,7 +1228,7 @@ export async function sampleXlsx(
     }
     if (!exact) return
     seen++
-    const cap = capacity - head.length
+    const cap = capacity - head.length - wanted.size
     const i = reservoir.length < cap ? reservoir.length : Math.floor(random() * seen)
     if (i >= cap) return
     const old = reservoir[i] ? weight(reservoir[i]) : 0
@@ -1057,9 +1239,11 @@ export async function sampleXlsx(
   try {
     await book.init()
     if (!book.sstComplete) invalid("shared string index incomplete; run exact scan before sampling")
+    if (p.names_pending) invalid("merged header cells were not read; run exact scan before sampling")
     await book.rows(
       p.sheet,
       async (r) => {
+        rows++
         if (!first && !r.cells.length) return
         first ||= r.number
         for (const c of r.cells) {
@@ -1086,9 +1270,31 @@ export async function sampleXlsx(
         previous = r.number
       },
       () => {},
+      // The sample has no merged ranges: its rows are picked apart and its length is its own. What Loginom makes of the
+      // ranges of the full sheet stands in the cells instead.
+      (range) => {
+        const named = rows < WIZARD
+        kept ??= new Map([...(named ? headers : []), ...head, ...reservoir, ...misfits].map((r) => [r.number, r]))
+        const covered =
+          range.bottom - range.top < kept.size
+            ? Array.from({ length: range.bottom - range.top + 1 }, (_, i) => kept!.get(range.top + i))
+            : [...kept.values()].filter((r) => r.number >= range.top && r.number <= range.bottom)
+        for (const r of covered)
+          if (r)
+            r.cells = r.cells.filter(
+              (c) => c.col < range.left || c.col > range.right || (c.col === range.left && r.number === range.top),
+            )
+        const row = range.top < first + p.header_rows ? kept.get(range.top) : undefined,
+          cell = row?.cells.find((c) => c.col === range.left)
+        if (!row || !cell) return
+        for (let col = range.left + 1; col <= Math.min(range.right, p.columns.length); col++) row.cells.push({ ...cell, col })
+        row.cells.sort((a, b) => a.col - b.col)
+      },
     )
     await book.check()
-    const selected = [...head, ...reservoir].sort((a, b) => a.number - b.number)
+    const order = (a: Row, b: Row) => a.number - b.number
+    // The rows that do not fit stand first: a sample over its size is cut from the end.
+    const selected = [...misfits, ...[...head, ...reservoir].sort(order)]
     if (!selected.length) invalid("no complete data rows fit the XLSX sample budget")
     const target = join(dir, `sample-${id}-${randomUUID()}.xlsx`)
     // A bounded small workbook uses inline strings, so all original SST indices
@@ -1162,13 +1368,14 @@ export async function sampleXlsx(
     let bytes: Buffer
     while (true) {
       try {
-        bytes = await make(selected)
+        bytes = await make([...selected].sort(order))
         break
       } catch (error) {
         if (!String(error).includes("LOGINOM_FILE_TOO_LARGE") || selected.length <= 1) throw error
         selected.splice(Math.max(1, Math.floor(selected.length * 0.8)))
       }
     }
+    selected.sort(order)
     await book.check()
     await writeFile(target, bytes, { flag: "wx", mode: 0o600 })
     const manifest = {

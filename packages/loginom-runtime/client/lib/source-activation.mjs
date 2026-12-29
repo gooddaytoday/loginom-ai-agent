@@ -1,9 +1,11 @@
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from './node-execution-procedure.mjs';
+import {sourceStopped} from './node-pending-release.mjs';
 import {sideEffects} from './node-read-exports.mjs';
 import {isOrderLink} from './foreign-links.mjs';
 import {captionOnlyRename} from './node-read-contract.mjs';
+import {refuseRetypedFields} from './field-retype.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 
 const runsWithoutQuestion=type=>/^(integration|programming)\.|^imports\.database$/.test(type);
@@ -12,6 +14,13 @@ const runsWithoutQuestion=type=>/^(integration|programming)\.|^imports\.database
 function inputSources(graph,request){
  const target=request.target.ref?.node_id,inputs=new Map();
  const set=(kind,input,node_id,output)=>inputs.set(kind+':'+input,{kind,node_id,output});
+ const absent=[...request.inputs??[],...request.variable_inputs??[]].find(i=>!graph.nodes.some(n=>n.ref.node_id===i.source.node_id));
+ if(absent){
+  const instruction='Observe the graph of this scenario and name a node from it; what stands outside a submodel comes in only through the input of the submodel. Then repeat this request with a NEW operation_id.';
+  const error=Error('The source node '+absent.source.node_id+' is not in this scenario. Nothing was changed. '+instruction);
+  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
+  throw error;
+ }
  for(const e of graph.links??[])if(e.target===target)set('table',e.input,e.source,e.output);
  for(const e of graph.variable_links??[])if(e.target===target)set(e.kind,e.input,e.source,e.output);
  for(const i of request.inputs??[])set('table',i.input,i.source.node_id,i.output);
@@ -50,15 +59,17 @@ export function refuseUnasked(request,source,nodes,reason){
 
 function sourceChannel({operation,execute,onRecord,now,receiptOptions},ctx,config,source){
  const request=operation.parameters;
- return createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,
+ return createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,settleReportedErrorToast:true,
+  // The edit waits for this run, which can take long: its answers name the source, and the run can be stopped.
+  onLaunch:launched=>{launched.label=String(source.label).slice(0,100);},
   preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:source.ref},
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
 }
-async function idle(channel,source){
+async function outputActive(channel,source){
  const state=await channel.observe({condition:'source output activity before the edit',readOutputs:true,
   ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
  const ports=source.kind==='table'?state.node_outputs.ports:state.node_outputs.variable_ports??[];
- return ports.find(p=>p.index===source.output)?.active===false;
+ return ports.find(p=>p.index===source.output)?.active;
 }
 // The table input of a reopened submodel shows a new node only the fields its saved nodes use, all of them linked, even after the
 // outer source has run. The submodel's own run fills it.
@@ -68,7 +79,7 @@ async function refusePartialSubmodelInput(options,ctx,config){
  const graph=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},ctx.deadline,ctx.signal);
  for(const source of inputSources(graph,request)){
   const found=graph.nodes.find(n=>n.ref.node_id===source.node_id);
-  if(source.kind!=='table'||found?.boundary_role!=='input'||!await idle(sourceChannel(options,ctx,config,found),source))continue;
+  if(source.kind!=='table'||found?.boundary_role!=='input'||await outputActive(sourceChannel(options,ctx,config,found),source)!==false)continue;
   // The export plan asks about exports, programs and SQL scripts only (node-read-exports.mjs).
   const instruction='The submodel has to run first. Look at the nodes inside it and at those feeding it: if a REST, SOAP, code (Python, JavaScript) or database import node there sends or changes something outside, ask the user before running, because these run without a question from the application. '
    +'Then leave the submodel with dock_prepare (graph_navigation direction:"leave"). 1) Execute it: dock_node_apply on this control.supernode with mode:"tabular_boundary", parameters:{}, inputs:[], mappings:[], finish:"execute". '
@@ -92,7 +103,10 @@ export async function activateSources(options,ctx,config){
   if(!found||found.locked||found.boundary_role!==undefined||found.type==='variables.user')continue;
   // Read just before the decision: an earlier run may have activated this source through a common ancestor.
   const channel=sourceChannel(options,ctx,config,found);
-  if(!await idle(channel,source))continue;
+  const active=await outputActive(channel,source);
+  // Loginom itself shows that this source has run, also when a stopped step or the person ran it.
+  if(active===true)(operation.activatedSources??=new Set()).add(found.ref.node_id);
+  if(active!==false)continue;
   if(request.finish==='done'){
    const nodes=unasked(graph,source.node_id);
    if(nodes.length){
@@ -106,17 +120,41 @@ export async function activateSources(options,ctx,config){
   }
   const priorEffect=operation.nodeApply?.target_preflight_effect_possible;
   const driver=(config.createDriver??createNodeExecutionProcedure)(channel,found.ref);
-  await driver.prepare();
-  await (config.finishGraph??finishConfiguredGraph)(channel,driver,'execute',found.ref);
-  const execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});
-  if(execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true){
+  let execution;
+  try{
+   await driver.prepare();
+   const launched=await (config.finishGraph??finishConfiguredGraph)(channel,driver,'execute',found.ref);
+   if(operation.launchedRun)operation.launchedRun.execution_id=launched.execution_id;
+   execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal}).catch(async error=>{
+    if(!ctx.stopSignal?.aborted||error!==ctx.stopSignal.reason||operation.transportUncertain)throw error;
+    await channel.recordStop(launched.execution_group);
+    return driver.stop();
+   });
+  }catch(error){
+   // Loginom answered this launch in its own error window, so its outcome is as known as a failed process. The channel has
+   // proved and recorded that window and a free node. Any other stop keeps the outcome unknown.
+   const failure=error.nodeExecutionFailure,native=failure?.native;
+   if(failure?.code!=='NODE_EXECUTION_FAILED'||operation.transportUncertain||operation.cleanupConfirmed!==true
+     ||native?.node&&!['document_id','workflow_id','node_id'].every(k=>native.node[k]===found.ref[k]))throw error;
+   // The channel closes this window. While it is open a Save cannot confirm its outcome, so the step ends only without it.
+   await channel.observe({condition:'error window of the source launch closed',ready:s=>s.prepared_node_context?.surface==='graph'
+    &&s.prepared_node_context.locked===false&&s.wizard?.status==='absent'&&!s.ui.dialogs.length&&!s.ui.masks.length}).catch(()=>{throw error;});
+   execution={verified:true,status:'failed',failure_verified:true,cleanup_complete:true,execution_id:native?.execution_id??null,
+    error:{...failure,message:native?.message??failure.message}};
+  }
+  delete operation.launchedRun;
+  const stopped=execution?.verified===true&&execution.status==='cancelled'&&execution.stop_verified===true;
+  if(stopped||execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true){
    const verification='source_activation_failed',proof={verified:true,settings_unchanged:true,cleanup_complete:true,
     source:found.ref,execution:{execution_id:execution.execution_id,error:execution.error??null}};
    const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase:verification,proof});
    need(saved?.phase===verification&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Source failure was not durably acknowledged');
-   const error=Error('The source node «'+String(found.label).slice(0,100)+'» feeding this node could not run, so nothing was changed. Loginom: '
+   const error=Error(stopped?sourceStopped({label:String(found.label).slice(0,100)})
+    :'The source node «'+String(found.label).slice(0,100)+'» feeding this node could not run, so nothing was changed. Loginom: '
     +String(execution.error?.message||'failed').slice(0,400)+'. Fix that source first, then repeat this request with a NEW operation_id. If it cannot be fixed now, this edit has to wait: go on with the other work and name it in the summary.');
    error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification,proof};
+   // The step card shows the person Loginom's own words.
+   if(execution.error?.native)error.nodeExecutionFailure={...execution.error,message:error.message};
    throw error;
   }
   need(execution?.verified===true&&execution.owner_verified===true&&execution.status==='completed',
@@ -125,6 +163,21 @@ export async function activateSources(options,ctx,config){
   // The run is confirmed and recorded, so it no longer casts doubt on a later refusal that itself changed nothing.
   if(operation.nodeApply)operation.nodeApply.target_preflight_effect_possible=priorEffect;
   (operation.activatedSources??=new Set()).add(found.ref.node_id);
+  (operation.sourcesRun??=[]).push(String(found.label).slice(0,100));
+  // The stop came too late for this run, and not for what would follow: the next source and the edit itself.
+  if(ctx.stopSignal?.aborted){
+   const instruction='Repeat this request with a NEW operation_id if the edit is still wanted.';
+   const error=Error('This step was stopped as asked when the source node «'+operation.sourcesRun.at(-1)+'» had just been calculated: it stays calculated, and nothing was changed in this node. '+instruction);
+   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
+   throw error;
+  }
+  // The nodes below a script take its fields only from the run that made them (managedJavascriptPreviewAdmission). A read refused
+  // cleanly stops nothing here: a node that needs those fields then says so itself.
+  if(found.type==='programming.javascript'&&source.kind==='table'){
+   const read=await channel.readOutputPort({port:source.output,execution,sampleRows:0,requireExactNumbers:false})
+    .catch(error=>{if(operation.transportUncertain||operation.cleanupConfirmed!==true)throw error;return null;});
+   if(read)(operation.scriptsRun??=[]).push({node:found.ref,operation_id:operation.id,execution_id:execution.execution_id,output:read.output});
+  }
  }
 }
 
@@ -161,6 +214,8 @@ export function withSourceActivation(drivers,options,config,{readOnly=false}={})
  // A new union of variables reads both active outputs before it exists.
  if(readOnly||request?.target?.kind!=='existing'&&request?.target?.type!=='variables.column_union'||request.target.type?.startsWith('trees.')||request.finish==='close'||request.remove_inputs?.length||captionOnlyRename(request))return drivers;
  return {...drivers,async beforeTarget(ctx){
+  // Before anything is run: this check only reads the nodes below.
+  if(request.target.kind==='existing')await refuseRetypedFields(options,ctx);
   await refuseSecondRun(options,ctx);
   await activateSources(options,ctx,config);
   return drivers.beforeTarget?await drivers.beforeTarget(ctx):{verified:true,cleanup_complete:true,effect_possible:false};

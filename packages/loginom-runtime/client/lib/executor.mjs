@@ -13,8 +13,9 @@ import {artifactVerificationExtensions,makeArtifactDiscoveryDownloadCode,verifie
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
-import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
-import {isRecoverableInputOpening,settledRecoverableInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, refusedBeforeAct, sourceCheckKnown, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
+import {isRecoverableInputOpening,settledRecoverableInputOpening,releasePendingNode,endSourceRun,launchedNodeGone,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import {launchGoesOn} from './node-execution-procedure.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
@@ -28,7 +29,10 @@ import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspa
 import { createObservationPages } from './observation-pages.mjs';
 import { editedDraftAdvice, makeWorkspaceBootstrapCode, packageReadOnlyAdvice, retainedDraftCaptureCode, verifyRetainedDraft, verifyRetainedStep } from './workspace.mjs';
 import {readPreparedNodeContext} from './node-context.mjs';
-import { createNodeProcedure } from './node-procedure.mjs';
+import { createNodeProcedure,launchDenied,launchMade } from './node-procedure.mjs';
+import {collectRunCode} from './browser-unload-dialog.mjs';
+import {connectionBackText,connectionLostText,createConnectionWatch,sessionLostText} from './connection-recovery.mjs';
+import {answerClientError,withClientErrors} from './client-error-window.mjs';
 import {cancelNodePortOutput,makeNodePortOutputCode,nodePortOutputCleanupConfirmed} from './node-port-output.mjs';
 import {nodeOutputReadBudget,nodeOutputCleanupAllowance} from '../../src/call-timeout.mjs';
 import {readQualityPortOutput} from './quality-moda.mjs';
@@ -1073,10 +1077,16 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if(prefixes.length>1)throw new Error('Multiple native graph namespaces in the active container');
       const native=prefixes[0]??null,tids=graph.map(e=>e.getAttribute('data-tid')),tidSet=new Set(tids);
       const linkedVariables=tids.some(t=>t.startsWith(native+'Переменные_сценария|Output_Var-'));
+      const diagram=saveSnapshot&&globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram;
+      // The nodes of a submodel are linked to its two border nodes, which Loginom draws without captions.
+      const borders=diagram?.FIsSubmodel===true&&diagram.FmxGraph?.container===element
+        ?[diagram.GenericInputNode,diagram.GenericOutputNode].map(node=>node&&diagram.FmxGraph.view?.getState?.(node.FCell)?.shape?.node?.getAttribute('data-tid'))
+          .filter(t=>t?.startsWith(native)&&tids.includes(t)):[];
       const labels=[...new Set([
         ...tids.filter(t=>t.endsWith(';Label;Label')).map(t=>t.slice(native.length).replace(/;Label;Label$/,''))
           .filter(t=>t && t!=='Переменные_сценария'),
-        ...(linkedVariables && tids.includes(native+'Переменные_сценария')?['Переменные_сценария']:[])
+        ...(linkedVariables && tids.includes(native+'Переменные_сценария')?['Переменные_сценария']:[]),
+        ...borders.map(t=>t.slice(native.length))
       ])].sort();
       const portsByLabel=new Map(labels.map(label=>[label,[]])),links=[];
       const actionable=tids.filter(t=>{
@@ -1105,7 +1115,6 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           return t+' x'+items.length+' {'+items.slice(0,2).map(describe).join('; ')+'}';}).join(' | ')).slice(0,1600));
       }
       const nodeKeys=[];
-      const diagram=saveSnapshot&&globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram;
       if(diagram?.FmxGraph?.container===element&&Array.isArray(diagram.FNodes?.FCollection)){
         // Open can add or remove suffixes of rendered node TIDs. Keep the
         // cached label and GUID of each node we can bind to this graph's DOM.
@@ -1863,7 +1872,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         if(restReference&&(!nativeNodes?.length||nativeNodes.some(n=>typeof n[0]!=='string'||!n[0])||new Set(nativeNodes.map(n=>n[0])).size!==nativeNodes.length))throw Error('Saved REST graph native identities unavailable');
         return { path: typeof path === 'string' ? path : null, name: node.PackageName ?? null, read_only: node.ReadOnly === true,
           running: node.HasRunningNodes?.() === true,
-          rest_reference: restReference,...(nativeNodes?{native_nodes:nativeNodes}:{}) };
+          rest_reference: restReference,submodel:diagrams[0]?.FIsSubmodel===true,...(nativeNodes?{native_nodes:nativeNodes}:{}) };
       }
       node = node.ParentNode;
     }
@@ -2073,6 +2082,15 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const links = before.graph.links.map(([from, output, to, input]) => [key(from), output, key(to), input]).sort(byJson);
     return same({ nodes, ports: nodes.map(node => ports.get(node)), links }, graph) ? [...renamed] : null;
   };
+  // Loginom keeps drawing the control variable input of a node whose link is gone and drops it on reopen. Without a
+  // link it is no part of the scenario; a linked one, or any other missing port, stays a mismatch.
+  const withoutIdleControls = (graph, reopened) => {
+    const owner = key => /^@([A-Za-z0-9-]{1,128}):/.exec(key)?.[1] ?? key, idle = ({node_label}) => node_label + ';Input_ControlVar';
+    const drawn = new Set(reopened.ports.filter(port => port.tids.includes(idle(port))).map(port => owner(port.node_label)));
+    const linked = new Set(graph.links.filter(Array.isArray).map(([, , to, input]) => to + ';' + input));
+    return { ...graph, ports: graph.ports.map(port => drawn.has(owner(port.node_label)) || linked.has(idle(port)) ? port
+      : { ...port, tids: port.tids.filter(tid => tid !== idle(port)) }) };
+  };
   const verifyReopenedPackage = async before => {
     const prefix = await ensureReady();
     const activeTab = await resolve('workspace.active_tab', {}, { stable: false });
@@ -2080,6 +2098,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const reopenedIdentity = await packageIdentity();
     const normalizedPath = normalizeStoredPath(reopenedIdentity.path);
     const captured = await ownedGraph(prefix, true), signature = captured.snapshot;
+    before.graph = withoutIdleControls(before.graph, signature);
     const captions = same(signature, before.graph) ? [] : reopenedCaptionChanges(before, captured, reopenedIdentity.native_nodes);
     const pathMatches = normalizedPath === before.path, graphMatches = !!captions
       &&(!before.package_identity.native_nodes||same(reopenedIdentity.native_nodes,before.package_identity.native_nodes));
@@ -2218,6 +2237,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       }, { ...before.workflow_ref, session_id: task.storage_binding?.session_id, document_id: task.storage_binding?.document_id,
         agent_copy: task.arrangement_copy === true });
       if (admission?.reason) arrangement.reason = admission.reason;
+      // The one ordering of a new diagram belongs to the Save the agent makes, when there is more to order.
+      else if (task.autosave === true) arrangement.reason = 'autosave';
       // 6б: a draft's first Save, and only without explicit node positions. A later Save, also of an agent copy, only
       // after the agent inserted a node and left a link running backward (owner decision 22.12, D76).
       else if (!first && task.arrangement_backward !== true) arrangement.reason = 'saved_before';
@@ -2248,7 +2269,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
     })).modified;
     await read();
-    const arranged = task.arrangement_backward === true;
+    const arranged = task.arrangement_backward === true && task.autosave !== true;
     if (arranged) await arrangeOwned(before, { first: false });
     // A changed graph is refused before the package menu opens: Escape does not close that menu, and its cleanup would
     // hold the Save until its deadline. After the ordering, wait until the redraw shows the same graph twice in a row;
@@ -2313,7 +2334,14 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         .map(item => item.workflow_ref.workflow_id);
       if (workflowIds.length) return saveCurrentCheckpoint(before, workflowIds);
     }
-    const normalizeRest = before.package_identity.rest_reference === true
+    // Another name rebuilds the navigation of the open scheme, and a reopened package shows the root one.
+    if (before.package_identity.submodel)
+      throw new Error('A submodel is open: from here the package '
+        + (normalizeStoredPath(before.package_identity.path) === before.path
+          ? 'can only be saved in place, with package.save_checkpoint to its current path. To reopen it, first' : 'cannot get another name. First')
+        + ' leave the submodel with dock_prepare(intent:"existing_workflow", graph_navigation:{direction:"leave"}). No save request was sent.');
+    // Closing the package loses its calculated outputs: too much for a draft nobody asked for.
+    const normalizeRest = task.autosave !== true && before.package_identity.rest_reference === true
       && ['packages.close','packages.open'].every(symbol => task.action.selector_symbols.includes(symbol));
     const continuationsBefore = await packageContinuations(before.workflow_ref);
     if (normalizeRest && !continuationsBefore.length) throw Error('Saved workflow continuation unavailable before Save');
@@ -2540,6 +2568,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     workflow = null; graphBinding = null;
     const prefix = await ensureReady(), actual = await packageIdentity(), captured = await ownedGraph(prefix, true), graph = captured.snapshot;
     const pathMatches = normalizeStoredPath(actual.path) === before.path;
+    before.graph = withoutIdleControls(before.graph, graph);
     const captions = same(graph, before.graph) ? [] : reopenedCaptionChanges(before, captured, actual.native_nodes);
     const graphMatches = !!captions && same(actual.native_nodes, before.package_identity.native_nodes);
     record('save_result_observed', { requested_path: before.path, actual_path: normalizeStoredPath(actual.path),
@@ -2721,7 +2750,8 @@ function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
   const symbol = Symbol.for('loginom-dock.operation-receipts.v1');
   const ledger = page[symbol] ??= new Map();
   const key = task.receipt_namespace + '/' + (task.receipt_id ?? task.operation_id);
-  const previous = ledger.get(key);
+  // Kept as text: an object would keep the vm context of its call, with the whole program, for as long as the receipt lives.
+  const saved = ledger.get(key), previous = saved && JSON.parse(saved);
   const envelope = (state, output = {}) => ({ status: 'SUCCEEDED', action_key: 'operation.inspect', action_revision: '1',
     operation_id: task.operation_id, phase: 'observed', effect_possible: false, output: { state, ...output }, error: null, trace: [] });
   if (task.receipt_read) {
@@ -2736,11 +2766,11 @@ function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
   }
   for (const [oldKey, value] of ledger) {
     if (ledger.size < 128) break;
-    if (value.state === 'completed' && oldKey !== key) ledger.delete(oldKey);
+    if (value.startsWith('{"state":"completed"') && oldKey !== key) ledger.delete(oldKey);
   }
   if (ledger.size >= 128) throw new Error('Browser receipt capacity reached');
-  const entry = { state: 'running', signature: task.receipt_signature };
-  ledger.set(key, entry);
+  const keep = (state, outcome) => { ledger.set(key, JSON.stringify({ state, signature: task.receipt_signature, outcome })); };
+  keep('running');
   return (async () => {
     const guardKey=Symbol.for('loginom-dock.retained-step-gesture.v1');
     const proof=task.retained_step??task.release_draft;
@@ -2748,23 +2778,24 @@ function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
       const checked=await page.evaluate(verifyRetained,proof.ticket).catch(()=>false);
       return task.release_draft&&checked!==true?'RETAINED_DRAFT_CHANGED':checked;
     });
+    let outcome;
     try {
       const checked=guard?await guard():true;
       if(checked!==true){
-        entry.outcome={status:'NOT_APPLIED',action_key:proof.action_key,action_revision:'1',
+        outcome={status:'NOT_APPLIED',action_key:proof.action_key,action_revision:'1',
           operation_id:task.receipt_id,phase:'preconditions',effect_possible:false,cleanup_complete:true,output:{},trace:[],
           error:{code:checked==='RETAINED_DRAFT_CHANGED'?checked:'RETAINED_STEP_CHANGED',
             message:'The checked Loginom window or draft changed before continuation'}};
       }else{
         if(guard)page[guardKey]=guard;
-        try{entry.outcome=await perform();}
+        try{outcome=await perform();}
         finally{if(guard)delete page[guardKey];}
-        if(captureDraft)await captureDraft(page,task.retained_workspace,entry.outcome,key).catch(()=>{});
+        if(captureDraft)await captureDraft(page,task.retained_workspace,outcome,key).catch(()=>{});
       }
-      entry.state='completed';
-      return entry.outcome;
+      keep('completed', outcome);
+      return outcome;
     }
-    catch (error) { entry.state = 'unknown'; throw error; }
+    catch (error) { keep('unknown', outcome); throw error; }
   })();
 }
 export function withBrowserReceipt(body, options) {
@@ -2802,7 +2833,7 @@ export function parseCapabilityResult(response,{redactor}={}) {
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, retainedWorkspace, personTouched, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
-  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation, nodeOutputRedactor, nodeOutputPages }) {
+  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation, nodeOutputRedactor, nodeOutputPages, lastLoginomReply, provenLoss, closeLostWorkspace }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const downloadDirectory=cacheDirectory&&browserDownloadsPath(dirname(cacheDirectory));
   let nextNodeOutputRead=0;
@@ -2836,6 +2867,24 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     for(const diagnostic of diagnostics)try{await onRecord(diagnostic);}catch{}
     return result;
   };
+  const connection=createConnectionWatch({execute,lastReply:lastLoginomReply,provenLoss,now});
+  // An operation that stopped because Loginom could not be reached says exactly that, and what to do.
+  const withConnectionLoss=async(result,operationId,known)=>{
+    if(result?.status==='SUCCEEDED')return result;
+    let state=known??await connection.look();
+    const outage=connection.outageSince(operations.get(operationId)?.startedAt??Infinity);
+    // After an outage the window may answer without the original session, as its sign-in page does: ask the guard.
+    if(state==='here'&&outage)state=await connection.look({force:true});
+    const said=(code,message)=>({...result,error:{code,message,cause:{code:result.error?.code??null,message:String(result.error?.message??'').slice(0,300)}}});
+    const recover=instruction=>({tool:'dock_operation_recover',arguments:{operation_id:operationId,strategy:'abandon_operation'},required_fields:['recovery_operation_id'],instruction});
+    const open=result.status==='AMBIGUOUS'||!!(result.pending_phase??result.output?.pending_phase);
+    if(state==='gone')return {...said('LOGINOM_SESSION_LOST',sessionLostText),next_step:!open?{tool:'dock_prepare',instruction:'It names the saved package to open.'}
+      :recover('The scheme that was not saved no longer exists. dock_operation_recover with a NEW recovery_operation_id closes this step and names the saved package to open.')};
+    if(state!=='lost')return outage?said('LOGINOM_CONNECTION_LOST',connectionBackText(outage)):result;
+    return {...said('LOGINOM_CONNECTION_LOST',connectionLostText(connection.since())),
+      next_step:open?recover('Tell the user the sentence of this error. Do not start other work in Loginom. dock_operation_recover with a NEW recovery_operation_id waits up to a minute for the connection, restores the session and releases this step from what the scheme shows; repeat it later while the connection is away. Then read the scheme before you go on.')
+        :{tool:'dock_workspace_observe',instruction:'Tell the user the sentence of this error. Nothing of this request was applied. Try dock_workspace_observe in a minute; when it answers from Loginom again, repeat the request with a NEW operation_id.'}};
+  };
   let pending = null;
   const settlePending = operation => {
     if(pending!==operation)return;
@@ -2849,7 +2898,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // this when it creates a draft or opens a package (notePackageChange).
   let explicitPositions = false, packageEpoch = 0;
   // The agent inserted a node into a chain and the new link runs backward (D76): the next Save lets Loginom order the
-  // nodes again, in the agent's own draft or in the agent copy of a package.
+  // nodes again, in the agent's own draft or in the agent copy of a package. So does one after the product's own Save.
   let backwardLinks = false, agentCopyOpen = false;
   const auxiliary = new Map();
   const observations = createObservationPages();
@@ -2995,6 +3044,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const state=operation.nodeApply;
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
     // D60: recent step references let a stopped release prove that no gesture after its own console menu right click changed the menu.
+    operation.sourceCheck?.steps.add(key);
+    (operation.stepKeys??=new Set()).add(key);
     operation.receiptTrail = [...operation.receiptTrail ?? [], operation.lastReceipt].slice(-24);
     return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
       ...(retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(key)&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
@@ -3079,7 +3130,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ...(operation.action.effect?.destination_policy==='session_storage'||['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
         ?{storage_binding:getStorageBinding()}:{}),
       ...(isSaveAction(operation.action.action_key)
-        ?{arrangement_positioned:explicitPositions,arrangement_backward:backwardLinks,arrangement_copy:agentCopyOpen}:{}),
+        ?{arrangement_positioned:explicitPositions,arrangement_backward:backwardLinks,arrangement_copy:agentCopyOpen,
+          autosave:operation.id.startsWith('autosave:')}:{}),
       ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
       ...receipt, ...(mutation ? { deadline_at: mode === 'apply' ? operation.deadline : now() + operation.action.timeout_ms }
         : unappliedSaveRead ? { deadline_at: cleanupReadDeadline }
@@ -3105,6 +3157,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     delete outcome.private_save_version;
     if (!isSaveAction(outcome.action_key)) return;
     if (outcome.trace?.some(event => event.event === 'package_arrangement' && event.status === 'attempted')) backwardLinks = false;
+    if (outcome.trace?.some(event => event.event === 'package_arrangement' && event.reason === 'autosave')) backwardLinks = true;
     if (graph !== undefined) operation.saveGraph = graph;
     if (graph) outcome.trace?.push({event: 'package_scheme', ...schemeFacts({nodes: graph.nodes, links: graph.links.map(([source, , target]) => [source, target])})});
     const captions = outcome.trace?.findLast(event => event.event === 'reopened_node_captions_changed')?.captions;
@@ -3351,7 +3404,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     :'Do not calculate it again on your own: that would also run '+recalculation.because.map(n=>'«'+n.label+'»').join(', ')+'. Tell the user that the results will be calculated at the next run.';
   const runTargetTool=async({id,request,actionKey,signal,refused,blocks})=>{
     const known=operations.get(id),active=nodeJobs.active;
-    const settled=(outcome,next)=>({operation_id:id,attempt:1,state:'settled',outcome:{...outcome,action_key:actionKey,...(next?{next_step:next}:{})}});
+    const settled=(outcome,next)=>({operation_id:id,attempt:1,state:'settled',
+      outcome:{...outcome,output:withClientErrors(operations.get(id),outcome.output),action_key:actionKey,...(next?{next_step:next}:{})}});
     if(nodeJobs.busy||sourceReads.busy||sourceReads.unsettled||delivery.busy||delivery.blocksMutations||running
       ||nodeJobs.unsettled||pending&&pending!==known||storageNavigating||serverDownloads?.unsettled)
       return {settled,outcome:{status:'NOT_APPLIED',operation_id:id,phase:'preconditions',effect_possible:false,cleanup_complete:true,
@@ -3366,21 +3420,38 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       outcome=await runtime.runNodeTarget(request,{operationId:id,signal,resume:true,actionKey,blocks});
     return {settled,outcome,operation};
   };
-  const targetAdapter=operation=>nodeTargetAdapterFactory({execute:async(code,options)=>{
+  const nativeRead=operation=>async(code,options)=>{
     const wrapped='async page => {const base={action_key:"node.target.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"observed",effect_possible:false,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",output:{},error:{code:"NODE_TARGET_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
-    const response=await execute(wrapped,options);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
-  },pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord,
+    const response=await connection.during(()=>execute(wrapped,options));if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
+  };
+  const closeClientError=(operation,options)=>answerClientError(operation,{origin:targetOrigin,build:targetBuild,record:onRecord,
+    run:code=>nativeRead(operation)(code,{timeout:5000}),...options});
+  // Loginom's own client can fail after the last step has ended: its window is closed before the next look at the scheme.
+  const closeClientErrorBetween=async(operation,moment,signal)=>{
+    running=true;
+    try{await closeClientError(operation,{moment,fresh:true});}finally{running=false;}
+    signal?.throwIfAborted();
+  };
+  const targetAdapter=operation=>nodeTargetAdapterFactory({execute:nativeRead(operation),answerClientError:()=>closeClientError(operation),
+    pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord,
     requireNoNativeWindow:operation.parameters?.mode===NODE_ADD_ONLY_MODE});
   const nodeApplyOutcome=(operation,result)=>({status:result.status,action_key:'node.apply',
     action_revision:operation.action.revision,operation_id:operation.id,
     phase:result.status==='SUCCEEDED'?'node_ready':result.checkpoint_kind==='local_node_released'?'node_released':result.pending_phase??'node_incomplete',
     effect_possible:result.effect_possible,cleanup_complete:result.cleanup_complete,
-    output:structuredClone(result),error:result.error??null,trace:[]});
+    output:withClientErrors(operation,structuredClone(result)),error:result.error??null,trace:[]});
   const hasPendingPreflightClose=operation=>!!operation.preflightCloseReceipt&&operation.preflightCloseReceipt===operation.lastReceipt;
+  // Nothing was launched after all: this step has no run.
+  const forgetLaunch=operation=>{
+    if(!operation.launchedRun.source)operation.nodeApply.execution={status:'not_requested',execution_id:null};
+    delete operation.launchedRun;
+  };
   const inspectNodeReleaseReceipt=async(operation,signal)=>{
-    if(!operation.transportUncertain)return;
+    // The watch of the connection may have collected the lost answer already; what it says about the launch is still to be read.
+    const run=operation.launchedRun,launch=!!run?.unanswered&&run.unanswered===operation.lastReceipt?.operation_id;
+    if(!operation.transportUncertain&&!launch)return;
     const close=hasPendingPreflightClose(operation);
-    if(!close&&!isRecoverableInputOpening(operation))return;
+    if(!close&&!launch&&!isRecoverableInputOpening(operation))return;
     running=true;
     try{
       // A lost MCP reply can leave a completed browser receipt. Inspection
@@ -3388,11 +3459,66 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // rebind and close the port wizard if it is open.
       const state=await readReceipt(operation,operation.lastReceipt,signal).catch(()=>null);
       signal?.throwIfAborted();
-      if(state?.state!=='completed'||!close&&!settledRecoverableInputOpening(operation,state.receipt))return;
+      if(state?.state!=='completed'||!close&&!launch&&!settledRecoverableInputOpening(operation,state.receipt))return;
       await remember(operation,'receipt_recovered',state.receipt);
       operation.transportUncertain=false;
       operation.cleanupConfirmed=state.receipt.cleanup_complete===true;
+      if(launch){
+        delete run.unanswered;run.made=launchMade(state.receipt);
+        if(launchDenied(state.receipt))forgetLaunch(operation);
+      }
     }finally{running=false;}
+  };
+  // A call that a lost connection stopped is judged by its own end, never by a repeat: the page keeps the run, and Loginom
+  // finishes the waiting request once its session is restored.
+  const settleLostCalls=async(operation,signal)=>{
+    if(!operation.lostCalls?.length||!operation.transportUncertain)return;
+    let clean=true;
+    for(let lost;(lost=operation.lostCalls[0]);operation.lostCalls.shift()){
+      let value;
+      if(!lost.notStarted){
+        const response=await execute(collectRunCode(lost.id),{timeout:25000,...(signal?{signal}:{})}).catch(error=>({error:operationFailureDiagnostic(error)}));
+        value=response.output?.value;
+        if(response.status!=='SUCCEEDED'||(lost.gesture?value?.operation_id!==lost.gesture.id:value?.cleanup_complete!==true)){
+          await remember(operation,'lost_call_open',{status:response.status??null,error:response.error??null,reason:value?.reason??null,cleanup_complete:value?.cleanup_complete??null});
+          return;
+        }
+        clean&&=value.cleanup_complete===true;
+        if(!lost.gesture&&operation.portReadCleanupComplete!==undefined)operation.portReadCleanupComplete=true;
+      }else if(lost.gesture&&operation.lastReceipt===lost.gesture){
+        operation.receiptTrail=(operation.receiptTrail??[]).filter(reference=>reference!==lost.gesture);
+        operation.lastReceipt=operation.receiptTrail.at(-1);
+        if(operation.launchedRun?.unanswered===lost.gesture.id)forgetLaunch(operation);
+      }
+      await remember(operation,'lost_call_settled',{status:'SUCCEEDED',not_started:lost.notStarted,receipt:lost.gesture&&value?value:null,
+        read_verified:!lost.gesture&&value?value.verified===true:null});
+    }
+    operation.transportUncertain=false;operation.cleanupConfirmed=clean;
+  };
+  const restoreConnection=async(operation,signal,waitMs=0)=>{
+    running=true;
+    try{
+      const state=await connection.restored({waitMs,signal});
+      if(state!=='lost')await settleLostCalls(operation,signal);
+      return state;
+    }finally{running=false;}
+  };
+  // The workspace of this operation no longer exists: nothing is left to prove, and nothing that a repeat could damage.
+  const closeLost=async(operation,{strategy,recoveryOperationId,signature})=>{
+    const next_step=await closeLostWorkspace({operationId:operation.id,since:operation.startedAt??0}),path=next_step.arguments.package_path;
+    const message=sessionLostText+(path?' Работа продолжится с файла '+path+'.':'');
+    const outcome={...structuredClone(operation.outcome),operation_id:operation.id,status:'FAILED',phase:'workspace_lost',effect_possible:isSaveAction(operation.action.action_key),
+      cleanup_complete:true,error:{code:'LOGINOM_SESSION_LOST',message},next_step};
+    await remember(operation,'operation_abandoned',outcome);
+    Object.assign(operation,{outcome,transportUncertain:false,cleanupConfirmed:true,lostCalls:undefined});
+    if(operation.nodeApply)Object.assign(operation.nodeApply,{pending:null,cleanup_complete:true});
+    settlePending(operation);if(nodeJobs.has(operation.id))nodeJobs.settle(operation.id,outcome);observations.clear();
+    const returned={status:'SUCCEEDED',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'resolved',effect_possible:false,
+      error:null,trace:[],recovery_operation_id:recoveryOperationId,message,next_step,
+      output:{resolution:'workspace_lost',goal_verified:false,original_outcome:structuredClone(outcome)}};
+    await remember({...operation,id:recoveryOperationId,parameters:{original_operation_id:operation.id,strategy}},'recovery_completed',returned);
+    auxiliary.set(recoveryOperationId,{signature,outcome:structuredClone(returned)});
+    return returned;
   };
   const reloadLoss='Unsaved changes made before reloading were lost.';
   const reloadObserved=operation=>operation.reloadObserved===true||Number.isFinite(operation.reloadProgress?.timeOrigin);
@@ -3638,11 +3764,35 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     &&operation.outcome?.error?.cause?.code==='LOGINOM_RECONNECT_PENDING';
   const earlyRelease=(operation,signal)=>earlyNodePhase(operation)?async()=>{
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
+    const failure=await endSourceRun(operation,{signal,deadline});
     await operation.nodeApplyDrivers?.releaseBeforeTarget?.({signal,deadline});
-    return releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
+    const proof=await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
       record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref,signal,deadline),
-      settleChild:operation.nodeApplyDrivers?.settleBeforeTarget,deadline,signal,now});
+      settleChild:operation.nodeApplyDrivers?.settleBeforeTarget,deadline,signal,now,
+      ...(operation.launchedRun?.gone&&{deletedSource:operation.launchedRun.node.node_id})});
+    return failure?{...proof,failure}:proof;
   }:undefined;
+  // A step of a source check that was refused before the act did nothing, and every step before it is confirmed. The same reads
+  // that release a stopped check then prove the scheme as it was, and the request ends here with nothing left to release.
+  // The same holds when the check gave up before sending its next step: all it had sent is confirmed, and nothing was run.
+  const settleRefusedCheck=async(operation,error,ctx)=>{
+    if(error.nodePhaseRefusal||ctx.signal?.aborted||operation.transportUncertain||operation.lostCalls?.length)return;
+    const deadline=Math.min(ctx.deadline,now()+15000);
+    try{
+      const last=operation.lastReceipt?await readReceipt(operation,operation.lastReceipt,ctx.signal,deadline):null;
+      if(last?last.state!=='completed'||!sourceCheckKnown(operation,last.receipt):operation.lastReceipt||operation.nodeEffectPossible===true)return;
+      // The menu that a right click opened may still be there, and the scheme read below does not show it.
+      if(last?.receipt.trace?.some(e=>e.event==='ui_gesture_applied'&&e.verb==='right_click'))return;
+      await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,readReceipt:async()=>last,deadline,signal:ctx.signal,now});
+      delete operation.groupingPreview;
+      const ran=operation.sourcesRun?.length?'The source node «'+operation.sourcesRun.join('», «')+'» was run for this check and stays calculated. ':'';
+      const instruction=ran+'Nothing was created or changed'+(ran?' beside that':'')+', so no inspection or release is needed. Repeat this request with a NEW operation_id.';
+      error.message=(refusedBeforeAct(last?.receipt)?'The check of the inputs stopped at a gesture that was refused before it acted'
+        +(last.receipt.error?.message?': '+String(last.receipt.error.message).slice(0,400):''):'The check of the inputs stopped before its next gesture: '+String(error.message).slice(0,400))
+        +'. The scheme is unchanged. '+instruction;
+      error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
+    }catch{ /* Without that proof the stopped check stays as it is, for the inspection and the release. */ }
+  };
   const nodeReleaseStep=operation=>!operation.transportUncertain&&!nodeJobs.busy&&(earlyNodePhase(operation)
     ||operation.nodeApply?.pending&&(!operation.nodeApplyDrivers?.releasePendingPhases||operation.nodeApplyDrivers.releasePendingPhases.includes(operation.nodeApply.pending.phase))
     &&operation.nodeApply.node&&typeof operation.nodeApplyDrivers?.releasePending==='function')?{tool:'dock_operation_recover',
@@ -3653,6 +3803,41 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         :earlyNodePhase(operation)?'Release this early source/workflow/target failure with a NEW recovery_operation_id. Dock only reads the original receipts and quiet graph, proving that the target was not created or finding its exact partial node. Unknown effects remain blocked. Follow the released next_step; do not replay creation.'
         :'Release this stopped node operation with a NEW recovery_operation_id; observation_id is not used. Dock itself proves that the node rests unlocked on an unchanged quiet graph. It may cancel only this node\'s own wizard draft or output Table view and never repeats the stopped gesture. Then follow next_step of the released outcome.'
           +(filterReconnectPending(operation)?' Release requires the original Loginom session to reconnect. If it cannot reconnect, report the operation as blocked.':'')}:null;
+  const stopRunStep=operation=>({tool:'dock_node_stop',arguments:{operation_id:operation.id},required_fields:[],
+    requires:['own_launch_identified_in_process_console'],provides:['cancelled_run','released_node_operation','unblocked_workspace'],
+    instruction:'The calculation launched by this step is still running and keeps its node locked. No window is open and there is nothing to close. '
+      +'Stop it with dock_node_stop if its result is not needed: the step is then released and other edits may go on. Otherwise release it with dock_operation_recover after the calculation ends.'});
+  // A launch, its own or of a source, whose end this step has not confirmed.
+  const retainedRun=operation=>operation&&pending===operation&&!nodeJobs.busy&&operation.nodeApply&&!operation.nodeApply.result?operation.launchedRun:undefined;
+  const notStopped='. The calculation is not confirmed as stopped. Ask the user to look at it in the Loginom process console and cancel it there, then ';
+  // The step no longer waits, but the run it launched goes on: stop that run and release the step in one call.
+  const stopRetainedRun=async(operation,signal)=>{
+    if(operation.stopSignal)throw Error('This calculation is already being stopped. Wait for that reply; do not repeat the request.');
+    const state=operation.nodeApply,run=operation.launchedRun;
+    operation.stopSignal=AbortSignal.abort();
+    // The wait of a script can be paused for a continuation; its stop gives that up.
+    const paused=!state.pending&&state.execution_wait;
+    if(paused)state.pending=structuredClone(paused);
+    try{
+      const settled=await Promise.race([Promise.resolve(operation.nodeApplyDrivers?.launchSettled?.()).then(()=>true),new Promise(resolve=>setTimeout(resolve,5000,false))]);
+      if(!settled)throw Error('The launch of this step has not returned yet. Nothing was stopped: repeat dock_node_stop in a few seconds.');
+      const reply=await runtime.recover(operation.id,{strategy:'abandon_operation',recoveryOperationId:'stop-'+randomUUID(),signal}).catch(error=>({error}));
+      if(reply.status!=='SUCCEEDED')throw Error(String(reply.error.message).replace(/\.$/,'')+(run.over?'. The calculation is over; repeat dock_node_stop to release the step.'
+        :notStopped+'repeat dock_node_stop for this operation: it releases the step once the calculation is over.'));
+      return nodeJobs.status(operation.id);
+    }finally{
+      delete operation.stopSignal;
+      if(paused&&!state.result&&!run.over)state.pending=null;
+    }
+  };
+  // Release through the channel that launched the run: a driver may leave its launch out of what it releases itself.
+  const releaseLaunched=operation=>async(state,{signal})=>{
+    const {channel,source}=operation.launchedRun,deadline=now()+NODE_RELEASE_BUDGET_MS;
+    operation.deadline=deadline;
+    // The channel of another node cannot release this one: its own driver does, once that run is over.
+    if(source)return operation.nodeApplyDrivers.releasePending(state,{signal});
+    return channel.withSignal(signal,()=>releasePendingNode({operation,channel,deadline,now,readReceipt:ref=>readReceipt(operation,ref,signal,deadline)}));
+  };
   const releaseAfterReload=async(operation,signal)=>{
     const state=operation.nodeApply, request=state.request;
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
@@ -3731,8 +3916,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const operation=operations.get(id);
     if(operation){operation.agentDraft=true;delete operation.retainedDraftChanged;}
   };
+  // Asked again before every release: the person can come to the window after an inspection.
+  const untouchedDraft=async operation=>{
+    if(operation.startedAt===undefined)return operation.agentDraft===true;
+    if(await personTouched?.(operation.startedAt)===false){disownDraft(operation.id);return true;}
+    delete operation.agentDraft;
+    return false;
+  };
   const checkDraftBeforeRelease=async(operation,signal)=>{
-    if(operation.agentDraft)return;
+    if(await untouchedDraft(operation))return;
     const reference=operation.inputOpeningRelease?.reference??operation.lastReceipt;
     const actionKey=reference?.action_key;
     if(!operation.retainedDraftChanged&&retainedWorkspace&&['ui.act','node.input_port.open.internal','node.output_port.open.internal'].includes(actionKey)){
@@ -3798,6 +3990,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // A browser call that may still run keeps the page.
       const browser=operation.lastReceipt?await readReceipt(operation,undefined,signal):null;
       if(browser&&browser.state!=='completed'||!await verifyWindow()||signal.aborted)return false;
+      // The scheme shows no lock on a node that is calculated itself, so the launch of this step is asked directly.
+      const run=operation.launchedRun;
+      if(run&&!run.over&&!launchedNodeGone(run,graph)){
+        operation.deadline=now()+30000;
+        if(await run.channel.withSignal(signal,()=>launchGoesOn(run)))return false;
+      }
       const failure={code:'STEP_OUTCOME_UNCONFIRMED',message:'The step stopped and its window is closed, but its result is not confirmed. '
         +'Observe the current scenario and do only what is missing, with a NEW operation_id.'};
       if(known)operation.outcome=nodeApplyOutcome(operation,await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,
@@ -3825,17 +4023,25 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const releaseApply=async(operation,{strategy,recoveryOperationId,signature,signal})=>{
     if(strategy!=='abandon_operation')throw new Error('Only abandon_operation can release a stopped node operation; every other strategy is refused for it. If abandon_operation is refused too, follow its next_step instead of another strategy');
     if(running||nodeJobs.busy)throw new Error('Another Dock action is still running');
+    if(lastLoginomReply){
+      const state=await restoreConnection(operation,signal,60000);
+      if(state==='gone'&&closeLostWorkspace&&!canReleaseAfterReload(operation))return closeLost(operation,{strategy,recoveryOperationId,signature});
+      if(state==='lost')return withConnectionLoss({status:'AMBIGUOUS',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'release_refused',
+        effect_possible:true,trace:[],recovery_operation_id:recoveryOperationId,output:{original_operation_pending:true},error:{code:'NODE_RELEASE_REFUSED',message:'No connection to Loginom'}},operation.id,state);
+    }
     const draftKey=await checkDraftBeforeRelease(operation,signal);
     if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
-    if(operation.transportUncertain&&(hasPendingPreflightClose(operation)||isRecoverableInputOpening(operation))){
+    if(operation.launchedRun?.unanswered||operation.transportUncertain&&(hasPendingPreflightClose(operation)||isRecoverableInputOpening(operation))){
       await inspectNodeReleaseReceipt(operation,signal);
       signal?.throwIfAborted();
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     }
-    const releaseAvailable=nodeReleaseStep(operation);
+    const stopping=!!operation.launchedRun&&operation.stopSignal?.aborted===true&&!operation.transportUncertain;
+    const releaseAvailable=nodeReleaseStep(operation)??stopping;
     if(!releaseAvailable){
       if(!await inspectChangedNodeDocument(operation,signal))
-        throw new Error('Release proof unavailable: inspect the operation; its last browser call is unconfirmed or its stopped phase has no node release verifier');
+        throw new Error('Release proof unavailable: inspect the operation; its last browser call is unconfirmed or its stopped phase has no node release verifier'
+          +(operation.launchedRun?'. This step has launched a calculation: end it and release the step with dock_node_stop':''));
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     }
     running=true;
@@ -3851,7 +4057,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         else{
           try{
             if(!releaseAvailable)throw Object.assign(new Error(operation.releaseRefused.message),{code:'LOGINOM_IDENTITY_CHANGED'});
-            result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,record:onRecord,signal,
+            result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,
+              drivers:stopping&&operation.nodeApply.node?{...operation.nodeApplyDrivers,releasePending:releaseLaunched(operation)}:operation.nodeApplyDrivers,
               releaseBeforeTarget:earlyRelease(operation,signal)});
           }catch(error){
             if(error?.code!=='LOGINOM_IDENTITY_CHANGED'||!canReleaseAfterReload(operation))throw error;
@@ -3886,14 +4093,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const waitingForLoginom=!reloaded&&filterReconnectPending(operation)&&diagnostic.code==='LOGINOM_DISCONNECTED'
           &&diagnostic.detail==='reason=awaiting_original_attempt';
         if(reloaded)refuseChangedNodeIdentity(operation,message);
-        else if(!waitingForLoginom)operation.releaseRefused={message,ui_blocker:error?.userAction??null,userOnly:error?.userOnly===true};
+        else if(!waitingForLoginom)operation.releaseRefused={message,ui_blocker:error?.userAction??null,userOnly:error?.userOnly===true,...(error?.running===true?{running:true}:{})};
         const retry=reloaded&&canReleaseAfterReload(operation)?dockRecoveryAdvice(operation):null;
         const userAction=waitingForLoginom?error?.userAction:operation.releaseRefused.ui_blocker;
         const trigger=retry||waitingForLoginom?null:browserRecoveryTrigger(operation,null);
         const windowStep=addOnlyWindowStep(operation);
         const nextStep=windowStep??(waitingForLoginom?{
           instruction:'Wait for the original Loginom session to reconnect. Then call dock_operation_recover with abandon_operation for the original operation_id and a NEW recovery_operation_id. If the original session cannot reconnect, report the operation as blocked.'
-        }:trigger?browserRecoveryNext(operation,trigger)
+        }:operation.releaseRefused?.running?stopRunStep(operation):trigger?browserRecoveryNext(operation,trigger)
           :earlyNodePhase(operation)&&operation.releaseRefused?.userOnly?{instruction:userAction}:null);
         returned={status:'AMBIGUOUS',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'release_refused',
           effect_possible:true,trace:[],recovery_operation_id:recoveryOperationId,
@@ -3905,6 +4112,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             :{...(userAction?trigger?{ui_blocker:userAction}:{user_action:userAction}:{}),
               ...(nextStep?{next_step:nextStep}:{})})}};
       }
+      returned.output=withClientErrors(operation,returned.output,returned.output.original_outcome?.output?.warnings);
       await remember(record,'recovery_completed',returned);
       auxiliary.set(recoveryOperationId,{signature,outcome:structuredClone(returned)});
       return structuredClone(returned);
@@ -3954,7 +4162,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         requires:['fresh_same_node_and_settled_open_receipt'],provides:['continuation_of_original_operation'],
         instruction:'Reobserve the original node; retry only opening if no wizard is open, otherwise continue its owned wizard.'},...(release?[release]:[])],internal_resume_available:true};
     }
-    if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='finish'&&!operation.nodeApply.finish_resume_refused
+    if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='finish'&&!operation.nodeApply.finish_resume_refused&&operation.nodeApply.execution.status!=='pending'
       &&typeof operation.nodeApplyDrivers?.verifyPendingFinish==='function'&&!operation.transportUncertain){
       const release=nodeReleaseStep(operation);
       return {recovery_options:['resume',...(release?['abandon_operation']:[])],next_steps:[{tool:'dock_node_resume',arguments:{operation_id:operation.id},required_fields:[],
@@ -3975,6 +4183,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const release=!recovery.available&&nodeReleaseStep(operation);
       return {recovery_options:release?['abandon_operation']:[],next_steps:recovery.available?[base.at(-1)]:release?[release,base[0]]:[base[0]],output_mapping_recovery:structuredClone(recovery),internal_resume_available:false};
     }
+    if (operation.lostCalls?.length&&operation.transportUncertain&&!filterConfigure(operation)) return { recovery_options: [], next_steps: [{...base[0],
+      tool:'dock_operation_inspect',arguments:{operation_id:operation.id},instruction:'The reply to the last browser call was lost and the page has not finished it yet. Do not repeat this step; inspect it again in a minute. If it stays so, report this step as blocked. Everything saved before is in place.'}]};
     if (operation.transportUncertain) return { recovery_options: [], next_steps: filterConfigure(operation)?[{...base[0],
       instruction:'The browser did not confirm whether the Filter gesture ran. Keep the original operation_id. If its receipt is still unconfirmed after inspection, report this operation as blocked and leave the wizard and package untouched.'}]:base };
     if(operation.action.capability==='node.apply'){
@@ -4027,6 +4237,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const recoveryAdvice = operation => {
     const advice = dockRecoveryAdvice(operation);
     if(operation?.retainedDraftChanged)return advice;
+    if(operation&&pending===operation&&operation.releaseRefused?.running||retainedRun(operation)&&!nodeReleaseStep(operation))return {...advice,next_steps:[stopRunStep(operation),...advice.next_steps]};
     const manualStep=addOnlyWindowStep(operation);
     if(manualStep)return {...advice,next_steps:[manualStep,...advice.next_steps.filter(step=>step.tool!==manualStep.tool)]};
     const trigger = browserRecoveryTrigger(operation, advice);
@@ -4074,7 +4285,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         || other.nodeApply.request.parameters.destination === destination));
   }
   function browserRecoveryTrigger(operation, advice) {
-    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged||operation?.releaseRefused?.userOnly) return null;
+    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged||operation?.releaseRefused?.userOnly||operation?.releaseRefused?.running
+      ||retainedRun(operation)&&!nodeReleaseStep(operation)) return null;
     const exported = exportRecoveryTrigger(operation);
     if (exported) return exported;
     if (!browserRecovery || !operation || addOnlyWindowStep(operation) || pending !== operation || operation.action.capability !== 'node.apply'
@@ -4270,7 +4482,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       next_step: receipt.next_step, original_operation: { operation_id: operation.id, status: operation.outcome?.status } };
   }
   const view = (operation, outcome, draftCheckUnavailable = false) => ({ status: 'SUCCEEDED', action_key: 'operation.inspect', action_revision: '1',
-    operation_id: operation?.id, phase: 'observed', effect_possible: false, error: null, trace: [], output: {
+    operation_id: operation?.id, phase: 'observed', effect_possible: false, error: null, trace: [], output: withClientErrors(operation, {
       operation_id: operation?.id ?? null, state: !operation ? 'idle' : pending === operation ? 'pending' : 'resolved',
       outcome: outcome ?? operation?.outcome ?? null, cleanup_confirmed: operation ? operation.cleanupConfirmed === true : true,
       effect_state: !operation ? 'none' : operation.transportUncertain ? 'unknown' : pending === operation ? 'partial_or_unverified'
@@ -4280,7 +4492,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           tool:'dock_operation_inspect',arguments:{operation_id:operation.id},required_fields:[],
           instruction:'The retained Loginom draft could not be checked. Inspect this operation again before attempting recovery.',
         }]}:recoveryAdvice(operation)),
-    } });
+    },(outcome??operation?.outcome)?.output?.warnings) });
   const retainObservation = (outcome, options) => {
     try { return observations.retain(outcome, options); }
     catch {
@@ -4302,6 +4514,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if (operationId && !operation) throw new Error('Operation is not known in this session');
     if (!operation || pending !== operation) return view(operation);
+    if(!running&&!leased&&!nodeJobs.busy){
+      let state=!canReleaseAfterReload(operation)&&await provenLoss?.()?'gone':'here';
+      if(state==='here'&&operation.nodeApply&&(connection.since()!==null||operation.lostCalls?.length))state=await restoreConnection(operation,signal);
+      if(state==='lost'||state==='gone'){
+        const seen=view(operation),{error,next_step}=await withConnectionLoss({status:'AMBIGUOUS'},operation.id,state);
+        return {...seen,output:{...seen.output,recovery_options:['abandon_operation'],next_steps:[next_step],connection:{status:state==='gone'?'session_lost':'lost',message:error.message}}};
+      }
+    }
+    if(!observeOnly&&!running&&!leased&&!nodeJobs.busy)await closeClientErrorBetween(operation,'inspect',signal);
     if (isSaveAction(operation.action.action_key)) {
       if (observeOnly || running) return view(operation);
       running = true;
@@ -4310,6 +4531,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       finally { running = false; }
       return view(operation, outcome);
     }
+    if(retainedWorkspace&&operation.nodeApply?.pending&&!running&&!leased&&!nodeJobs.busy)await untouchedDraft(operation);
     // The browser receipt can settle transport while the host write is still pending.
     if(observeOnly&&operation.transportUncertain&&!running&&!leased&&!nodeJobs.busy)
       await inspectNodeReleaseReceipt(operation,signal);
@@ -4374,9 +4596,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     progress:id=>{
       const state=operations.get(id)?.nodeApply;
-      return state?structuredClone({node:state.node,execution:state.execution,
+      const run=operations.get(id)?.launchedRun;
+      const execution=state?.pending?.phase==='target'&&run?.label!==undefined?{status:'pending',execution_id:null,source_node:run.node,started_at:run.started_at}:state?.execution;
+      return state?structuredClone({node:state.node,execution:execution.started_at
+          ?{...execution,waited_ms:Math.max(0,Math.floor(now()-Date.parse(execution.started_at)))}:execution,
         accepted_phases:state.phases.map(p=>p.phase),pending_phase:state.pending?.phase??null,
-        effect_possible:state.effect_possible,cleanup_complete:state.cleanup_complete}):null;
+        effect_possible:state.effect_possible,cleanup_complete:state.cleanup_complete,
+        ...(connection.since()===null?{}:{connection:{status:'lost',message:connectionLostText(connection.since()),
+          instruction:'The step waits for the connection by itself and goes on when it returns. Keep waiting with dock_node_wait; tell the user the message.'}})}):null;
     }});
   const sourceReads=createJavascriptSourceReadRegistry({
     validateRequest:request=>request?.kind==='context'?validateJavascriptContextReadRequest(request):validateJavascriptSourceReadRequest(request),
@@ -4952,7 +5179,19 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     waitNodeApply:(id,options)=>sourceReads.has(id)?sourceReads.wait(id,options):nodeJobs.wait(id,options),
     cancelNodeApply:id=>sourceReads.has(id)?sourceReads.cancel(id):nodeJobs.cancel(id),
-    stopNodeApply:id=>nodeJobs.stop(id),
+    stopNodeApply:(id,{signal}={})=>{
+      const operation=operations.get(id);
+      if(retainedRun(operation))return stopRetainedRun(operation,signal);
+      // An old outcome would read as an answer to the stop, while the calculation may go on.
+      if(operation&&pending===operation&&!nodeJobs.busy&&operation.nodeApply?.execution?.status==='pending')
+        throw Error('This step has no launch that can be stopped here'+notStopped+'inspect this operation with dock_operation_inspect and follow its next step.');
+      try{return nodeJobs.stop(id);}
+      catch(error){
+        if(operation?.launchedRun)throw Error('This step has to run a node before it can set its own, and it waits for that calculation without a way to stop it. '
+          +'Cancel the step with dock_node_cancel, wait until it settles, then repeat dock_node_stop: it ends the calculation and releases the step.');
+        throw error;
+      }
+    },
     tools: [...executorTools,...(allowCandidate&&serverDownloads?serverDownloadTools.map(tool=>!serverSourceCache&&tool.name==='dock_storage_download_start'
       ?{...tool,description:'Server source cache is disabled in this release. No download or sample→full cycle starts. For a server file exact N verification is unavailable; use bounded preview and the existing storage source without upload. Native exports.text file_artifacts are downloaded by their ordinary export path.'}:tool):[]),...(allowCandidate && artifactStore ? [artifactUploadTool,artifactVerifyTool,...deliveryApiTools] : []),
       ...(allowCandidate&&nodeApplyHandlers.has('imports.text')&&nodeApplyDriverFactory?nodeApiTools:[])],
@@ -5008,6 +5247,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const operation = operations.get(operationId);
       if (!operation || pending !== operation) throw new Error('Recovery requires the pending operation of this session');
       if(operation.action.capability==='node.target.internal')throw new Error('Use the enclosing node procedure to resume this internal phase');
+      if(!running&&!leased&&!nodeJobs.busy){
+        // A filter that a reload stopped has its own way back to the verified saved graph.
+        if(!canReleaseAfterReload(operation)&&await provenLoss?.())return closeLost(operation,{strategy,recoveryOperationId,signature});
+        await closeClientErrorBetween(operation,'release',signal);
+      }
       if(operation.action.capability==='node.apply')return releaseApply(operation,{strategy,recoveryOperationId,signature,signal});
       if(operation.action.capability==='artifact.upload')throw new Error(operation.cleanupConfirmed!==false
         ?'Upload requires server transfer verification before recovery or abandonment'
@@ -5633,6 +5877,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation.nodeTargetAdapter=targetAdapter(operation);
           operation.checkpoint={workflow_ref:request.workflow_ref,document_id:request.document_id};
         }
+        await closeClientError(operation,{moment:'start',fresh:true});signal?.throwIfAborted();
         operation.deadline=now()+60000;
         await remember(operation,resume?'node_target_resume_prepared':'prepared');signal?.throwIfAborted();
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
@@ -5764,6 +6009,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(resume&&['workflow','target'].includes(operation?.nodeApply?.pending?.phase))await inspectApply(operation);
       if(resume&&nodeResumeBlocked(operation))throw new Error(nodeResumeRefusal);
       const admissionDeadline=operation?.deadline??now()+request.budgets.total_ms;
+      const starting=operation??{id:operationId,checkpoint:{document_id:request.document_id}};
+      await closeClientErrorBetween(starting,'start',signal);
       const nodeHistory=()=>[...operations.values()].map((o,sequence)=>({o,sequence})).filter(({o})=>o!==operation&&o.action.capability==='node.apply')
         .map(({o,sequence})=>structuredClone({sequence,request:o.parameters,outcome:o.outcome,cleanup_confirmed:o.cleanupConfirmed,
           source:o.nodeApply?.phases.find(p=>p.phase==='source')?.value?.source,scan_receipt:o.scanReceipt}));
@@ -5830,7 +6077,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         if(!operation){
           operation={id:operationId,signature,parameters:request,scanReceipt:structuredClone(scanReceipt),nativeErrorRedactor:redactor,
             action:{action_key:'node.apply',capability:'node.apply',revision:request.contract_revision},
-            checkpoint:{document_id:request.document_id,workflow_ref:request.workflow_ref},deadline:admissionDeadline};
+            checkpoint:{document_id:request.document_id,workflow_ref:request.workflow_ref},deadline:admissionDeadline,
+            ...(starting.clientErrors?{clientErrors:starting.clientErrors}:{})};
           if(nodeOutputRedactor)operation.nodeOutputWitnesses=new Map();
           if(admissionUncertainty?.child){
             const child=admissionUncertainty.child;
@@ -5897,11 +6145,16 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                 receipt_id:reference.id,receipt_signature:reference.signature,operation_id:reference.operation_id}));
             }
             let result;
+            const runId=randomUUID(),gesture=!!reference&&code.includes(JSON.stringify(reference.id))?reference:undefined;
+            let answered=false;
             try{
-              const response=await execute(wrap(code),options);
+              const response=await connection.during(()=>execute(wrap(code),{...options,runId}));
+              answered=true;if(!operation.transportUncertain)delete operation.lostCalls;
               if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
               result=response.output.value;
             }catch(error){
+              // What the unanswered call was, for its release: one that never started, or one that the page may still finish.
+              if(!answered)(operation.lostCalls??=[]).push({id:runId,gesture,notStarted:error?.notStarted===true});
               const target=operation.targetPhase;
               if(!inputCloseOperationId||reference?.id!==inputCloseOperationId||reference.action_key!=='ui.act'
                 ||request.target.kind!=='existing'||!target?.last_graph||target.baseline)throw error;
@@ -6028,7 +6281,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                 if(sourceGraph?.complete!==true||sourceGraph.document_id!==graph.document_id
                   ||JSON.stringify(sourceGraph.workflow_ref)!==JSON.stringify(graph.workflow_ref))
                   throw Error('Complete owned graph required before node preflight');
-                if(!existingRead)preflight=await operation.nodeApplyDrivers.beforeTarget(ctx);
+                if(!existingRead){
+                  operation.sourceCheck={graph:structuredClone(sourceGraph),steps:new Set()};
+                  try{preflight=await operation.nodeApplyDrivers.beforeTarget(ctx);}
+                  catch(error){await settleRefusedCheck(operation,error,ctx);throw error;}
+                }
               }
             };
             try{
@@ -6063,6 +6320,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             }finally{operation.deadline=overallDeadline;}
             if(result.status!=='SUCCEEDED'){
               const error=Object.assign(new Error(result.error??'Node target is not verified'),{code:result.error_code});
+              if(result.status==='AMBIGUOUS'&&result.cleanup_complete===true&&!operation.targetPhase?.pending&&error.message.startsWith('Graph gesture refused before effect'))error.refusedStep=true;
               if(result.status==='FAILED'&&result.cleanup_complete===true&&operation.targetPhase?.move_mismatch&&!operation.targetPhase.pending)
                 error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,
                   settings_unchanged:true,verification:'node_move_position_mismatch'};
@@ -6093,8 +6351,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
         operations.set(operation.id,operation);pending=operation;observations.clear();
         let result;
+        operation.stopSignal=stopSignal;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
-          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,
+          record:onRecord,signal,stopSignal,now,resume,releaseStoppedTarget:()=>earlyRelease(operation,signal)?.(),deadlineAt:admissionDeadline,admissionUncertainty,
           nextReceiptSequence:receiptSequence?.next});}
         catch(error){
           // Keep the claimed ID even if the first phase could not be started.
@@ -6108,7 +6367,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             cleanup_complete:operation.nodeApply?operation.nodeApply.cleanup_complete===true:true,
             pending_phase:operation.nodeApply?.pending?.phase??null,
             error:{code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)}};
-        }
+        }finally{delete operation.stopSignal;}
+        result=await withConnectionLoss(result,operation.id);
         operation.outcome=nodeApplyOutcome(operation,result);operation.cleanupConfirmed=result.cleanup_complete===true;
         try{await remember(operation,'completed',operation.outcome);}
         catch(error){
@@ -6176,6 +6436,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           ...(sharedPackageDestination && {sharedPackageDestination}),
           ...(deadlineAt !== undefined ? {parentDeadline: deadlineAt, deadline: Math.min(deadlineAt, now() + action.timeout_ms)} : {}) };
         if (deadlineAt !== undefined && now() >= operation.deadline) throw new Error('Action parent deadline expired');
+        // A Save of the person's own window, which outlives the steps, starts like any other step.
+        if (retainedWorkspace && isSaveAction(actionKey)) await closeClientError(operation, { moment: 'start', fresh: true });
+        signal?.throwIfAborted();
         let prepared;
         try { prepared = await invoke(operation, 'prepare', { signal }); }
         catch (error) { return failed(operation, 'PREFLIGHT_FAILED', String(error?.message ?? error).slice(0, 1000), 'FAILED'); }
@@ -6206,6 +6469,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation.transportUncertain = true;
           outcome = failed(operation, 'BROWSER_CALL_UNCERTAIN', String(error?.message ?? error).slice(0, 1000));
         }
+        if (operation.clientErrors) outcome = { ...outcome, output: withClientErrors(operation, outcome.output) };
         operation.outcome = outcome;
         operation.cleanupConfirmed = outcome.cleanup_complete === true;
         try { await remember(operation, 'completed', outcome); }
@@ -6282,7 +6546,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     closeNodeOperations:()=>nodeJobs.close(),
     // An operation that stopped without an outcome and holds the window.
     stoppedOperation,settleQuietStep,
-    disownDraft,markEditedDraft,settleEditedDraft,isEditedDraft:id=>!!operations.get(id)?.retainedDraftChanged,
+    disownDraft,markEditedDraft,settleEditedDraft,isEditedDraft:id=>!!operations.get(id)?.retainedDraftChanged,isAgentDraft:id=>operations.get(id)?.agentDraft===true,
     manualGraphEditObserved:id=>operations.get(id)?.targetPhase?.manualEditObserved===true,
     stepReceipt:id=>operations.get(id)?.outcome,
     stepReboundScope:id=>operations.get(id)?.reboundScope,

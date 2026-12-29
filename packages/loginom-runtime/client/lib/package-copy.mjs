@@ -47,6 +47,8 @@ const revisionOf = (copy, originalHash, copyHash) =>
   replacementFingerprint({originalPath:copy.original, copyPath:copy.path, originalHash, copyHash, reviewID:copy.reviewID});
 const versionSuffix = / — v\d+$/u;
 const copySuffix = / — правка агента(?: \d+)?$/u;
+// An attached package is stored as <sha256>-<number>-<name>. The person knows only the name and looks for it in Loginom.
+const knownName = path => posix.basename(path).slice(0,-4).replace(/^[a-f0-9]{64}-\d+-(?=.)/, '');
 const sidecar = path => path.slice(0,-4) + '.~lgp';
 const snapshot = (...entries) => Object.fromEntries(entries);
 const sameRecord = (path, record, recordID) => record && recordID === copyRecordID(path, record);
@@ -135,6 +137,20 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     }
     throw notApplied();
   }
+  // Owner decision copy-next-to-original: a copy beside its original keeps the package's relative file paths valid.
+  // A shared /common package cannot be written beside; its copy goes to the user's private drafts.
+  const drafts = root + '/Копии агента';
+  const copyDirectory = original => original.startsWith('/common/') ? drafts : posix.dirname(original);
+  const nextCopyPath = (original, reserved) => nextPath(copyDirectory(original),
+    n => knownName(original).replace(copySuffix, '') + ' — правка агента' + (n === 1 ? '' : ' ' + n) + '.lgp', 1, reserved);
+  // The conversation's copy is the next file now. The one before stays as the result it holds: it opens here for reading.
+  async function moveTo(path, state) {
+    const {original, baseline, path:result} = state.copy;
+    const next = {...state, copy:{original, path, revision:newCopyID(), baseline, reviewID:newCopyID()},
+      versions:{...state.versions, [result]:{hash:await storage.digest(result), original, named:true, recordID:newCopyID()}}};
+    await persist(next);
+    return next;
+  }
   const event = (pending, phase, details) => record({phase, operation_id:pending.id,
     action:pending.action, paths:pending.paths, ...details});
   async function rollbackStagedWrite(state, {writeID, requireStage = true} = {}) {
@@ -211,7 +227,15 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
   }
   async function reconcile(state, retry, signal, autoRollback = true) {
     const {pending, ...previous} = state;
-    if (!pending) return state;
+    if (!pending) {
+      const next = state.copy?.next;
+      if (!next) return state;
+      // The save into the next copy ended without a reply; the name was free before it, so the file tells how.
+      if (await storage.digest(next) !== null) return moveTo(next, state);
+      const settled = {...state, copy:{...state.copy, next:undefined}};
+      await persist(settled);
+      return settled;
+    }
     if (!pending.before) throw uncertain();
     const fileReplacement = pending.fileReplacement;
     if (retry?.action === pending.action) {
@@ -426,7 +450,6 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     abortBeforeDispatch(signal);
     if (action === 'begin') {
       const requested = input.originalPath;
-      const drafts = root + '/Копии агента';
       const own = activeDraft(copy) ? copy : undefined;
       if (requested !== own?.path && (!packageCopyPath(requested) || requested.startsWith(drafts + '/')
           || !(requested.startsWith(root + '/') || requested.startsWith('/common/'))))
@@ -443,18 +466,13 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       // made from it, with everything saved there, and stays a copy of the same original.
       const original = own?.original ?? requested;
       const source = own?.path ?? original;
-      // Owner decision copy-next-to-original: a copy beside its original keeps the package's relative file paths valid.
-      // A shared /common package cannot be written beside; its copy goes to the user's private drafts.
-      const directory = original.startsWith('/common/') ? drafts : posix.dirname(original);
       const hash = own ? await exact(source) : expected ?? await exact(source);
-      const stem = posix.basename(original).slice(0,-4).replace(copySuffix, '');
-      const path = await nextPath(directory, n => stem + ' — правка агента' + (n === 1 ? '' : ' ' + n) + '.lgp', 1,
-        Array.isArray(reservedPaths) ? reservedPaths : []);
+      const path = await nextCopyPath(original, Array.isArray(reservedPaths) ? reservedPaths : []);
       const part = stage(path);
       const nextCopy = {original, path, revision:newCopyID(), baseline:own ? own.baseline : hash, reviewID:newCopyID(),
         ...(beginWriteID && {beginWriteID})};
       const result = draft(nextCopy);
-      await storage.ensureDirectory(directory);
+      await storage.ensureDirectory(copyDirectory(original));
       await transaction(state, action, {
         before:snapshot([source, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
         next:{...state, copy:nextCopy, versions:copy?.version && state.versions[copy.version]
@@ -472,25 +490,34 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
       return {path};
     }
     if (action === 'review') {
-      if (state.pending || copy?.path !== input.path || copy.discarded || copy.replacement || !copy.baseline) return null;
+      // A lost journal write after a save into the next copy leaves that save unsettled too.
+      if (state.pending || copy?.next === input.path) return {skipped:'busy'};
+      if (copy?.path !== input.path || copy.discarded || copy.replacement) return {skipped:'closed'};
       const {deadlineAt} = input;
       const withinBudget = () => !signal?.aborted && Date.now() < (deadlineAt ?? Infinity);
       const readWithinBudget = async read => {
-        if (!withinBudget()) return null;
-        const pending = Promise.resolve(read());
-        if (await awaitDeliveryStep(pending, deadlineAt, Date.now) && withinBudget()) return pending;
-        return null;
+        if (withinBudget()) {
+          const pending = Promise.resolve(read());
+          if (await awaitDeliveryStep(pending, deadlineAt, Date.now) && withinBudget()) return pending;
+        }
+        throw new PackageCopyError('deadline');
       };
       const limit = 2 * 1024 * 1024;
       const original = await readWithinBudget(() => storage.read(copy.original, limit));
-      if (original?.hash !== copy.baseline) return null;
+      if (!original) return {skipped:'original_missing'};
+      if (original.hash !== copy.baseline) return {skipped:'original_changed'};
       const modified = await readWithinBudget(() => storage.read(copy.path, limit));
-      if (!modified || original.hash === modified.hash ||
-          (await readWithinBudget(() => storage.workspace(copy.path)))?.modified !== false || !withinBudget()) return null;
+      if (!modified) return {skipped:'copy_missing'};
+      const open = await readWithinBudget(() => storage.workspace(copy.path));
+      if (!open) throw uncertain();
+      // Checked before equality: unsaved changes are changes, though the files are still equal.
+      if (open.modified !== false) return {skipped:'copy_unsaved'};
+      if (original.hash === modified.hash) return {skipped:'unchanged'};
       let revision = revisionOf(copy, original.hash, modified.hash);
       // Undo returns the existing card to draft. It still owns the comparison
       // and the actions for these unchanged files.
-      if (copy.review === revision && Object.values(state.versions).some(version => version.undone && version.review === revision)) return null;
+      if (copy.review === revision && Object.values(state.versions).some(version => version.undone && version.review === revision))
+        return {cardKept:true};
       if (copy.review !== revision) {
         const reviewed = {...copy, reviewID:newCopyID()};
         revision = revisionOf(reviewed, original.hash, modified.hash);
@@ -595,7 +622,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         if (operationId) await persist(withResult(state, result));
         return result;
       }
-      const stem = posix.basename(copy.original).slice(0,-4).replace(versionSuffix, '');
+      const stem = knownName(copy.original).replace(versionSuffix, '');
       const path = named ? input.path : await nextPath(posix.dirname(copy.original), n => stem + ' — v' + n + '.lgp', 2);
       const part = stage(path);
       const recordID = newCopyID();
@@ -795,6 +822,24 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         if (activeDraft(copy))
           return copy.path === path ? 'draft' : 'blocked';
         return copy && copy.path === path ? 'blocked' : 'unowned';
+      });
+    },
+    // The free name the open copy goes on under while its own file holds a result. Loginom's own save writes that file, so
+    // the scenario stays open with its references; asked for by this very name, it is recorded before the save.
+    nextCopy(path) {
+      return enqueue(async () => {
+        const state = await reconcile(await read());
+        const next = await nextCopyPath(state.copy.original);
+        if (path === next) await persist({...state, copy:{...state.copy, next}});
+        return next;
+      });
+    },
+    nextCopySaved(path, saved) {
+      return enqueue(async () => {
+        const state = await read();
+        if (state.copy.path === path) return;
+        if (saved) await moveTo(path, state);
+        else await persist({...state, copy:{...state.copy, next:undefined}});
       });
     },
     // The agent copy that saved this file under a new name (D17(в)) and whether another session holds it, else undefined.

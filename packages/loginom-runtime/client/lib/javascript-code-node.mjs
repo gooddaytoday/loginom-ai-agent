@@ -220,7 +220,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
         }});
       return mapping;
     };
-    const launch=async ctx=>{
+    const launchOnce=async ctx=>{
       enter(ctx);
       if(request.parameters.input_state==='unconnected')await graph(ctx);
       need(committed?.owned_done_settled===true
@@ -243,6 +243,9 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
       const result=await finishConfiguredGraph(channel,executionDriver,'execute',ctx.node);
       return {...result,source_sha256:expected.source_sha256,explicit_execute_requested:true};
     };
+    // The source admission can give up on its deadline while this callback still works on the page.
+    let launching;
+    const launch=ctx=>{const work=launchOnce(ctx);launching=work.then(()=>{},()=>{});return work;};
     return {
       verifySource:async parameters=>{
         validateJavascriptCodeRequest(parameters,request.mode,request);
@@ -514,6 +517,7 @@ export function createJavascriptCodeNodeSupport({targetOrigin,targetBuild,redact
       // A materialization launch may settle before its process identity can
       // be read. Release proves cleanup only, never completion or a replay.
       // The retained REST child also uses the independently settled Done.
+      launchSettled:()=>launching,
       releasePendingPhases:['target','input_mapping','open','configure','materialization_start'],
       async releasePending(state,{signal:releaseSignal}={}) {
         const afterDone=['node_finish','materialization_start','finish'].includes(state.pending?.phase)&&committed?.owned_done_settled===true

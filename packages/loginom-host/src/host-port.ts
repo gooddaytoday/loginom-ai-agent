@@ -14,7 +14,7 @@ import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
 import { ReadExports, runsChain } from "./node-read-exports"
 import { PackageRecheck } from "./package-access"
-import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
+import { CopyCompareRequest, CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
 import { PackageInspectRequest } from "./package-inspect"
 import { packageCopySaveKey } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { Option, Schema } from "effect"
@@ -236,10 +236,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     )
       return
     const input = "input" in data ? data.input : undefined
-    if (data.method === "package-copy.status") {
+    if (data.method === "package-copy.status" || data.method === "package-copy.compare") {
       try {
-        const request = Schema.decodeUnknownSync(CopyStatusRequest)(input)
-        reply({ id: data.id, result: await service.packageCopyStatus(request) })
+        const result = data.method === "package-copy.status"
+          ? await service.packageCopyStatus(Schema.decodeUnknownSync(CopyStatusRequest)(input))
+          : await service.packageCopyCompare(Schema.decodeUnknownSync(CopyCompareRequest)(input))
+        reply({ id: data.id, result })
       } catch (error) {
         reply({ id: data.id, ...hostFailure(error) })
       }
@@ -374,7 +376,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       const run = runs.get(input.run)
       if (!run || run.released) throw new Error("LOGINOM_RUN_INVALID")
       if (data.method === "packageUploadTarget") {
-        if (!HostTaskScope.isAutomationProfile(run.scope?.profile) || run.applyingScope) throw Error("LOGINOM_SCOPE_DENIED")
+        // A check of an attached package needs a copy of it in Loginom. This names the place, nothing more.
+        const profile = run.scope?.profile
+        if ((profile !== "package-review" && !HostTaskScope.isAutomationProfile(profile)) || run.applyingScope)
+          throw Error("LOGINOM_SCOPE_DENIED")
         const preview = Schema.decodeUnknownSync(PackagePreview)(input)
         const connection = await service.api.status()
         if (!connection.generation) throw Error("LOGINOM_CONFIG_REQUIRED")
@@ -1164,6 +1169,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(graph.readBefore ? { graphBefore: true } : {}),
               ...(packageArtifact ? { packageArtifact } : {}),
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
+              ...(input.name === "dock_action_run" && "keptResults" in input ? { keptResults: input.keptResults } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
               ...(invocation ? { invocation } : {}),
               ...(write ? { writeReceipt: {
@@ -1281,6 +1287,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               "writeVerdict" in result && result.writeVerdict === "applied")
               run.recoveryWrite = write.id
           }
+          // Loginom ended the session of this window and its step is closed: the next call opens a new one.
+          if ("workspaceLost" in result && result.workspaceLost === true) {
+            service.markRuntimeStale(run.chat)
+            await service.retireRuntime(run.chat)
+          }
           const graphAfter = !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined
           const graphBefore = observedBefore ?? (reopensWorkflow && !opensSavedPackage ? graphAfter : undefined)
           const pendingEdits = graph.settle(graphBefore, graphAfter, {
@@ -1293,7 +1304,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const packageAccess = Schema.is(PackageRecheck)(candidate)
             ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
             : undefined
-          const packageReview = "packageCopyReview" in result
+          const compares = "packageCopyReview" in result
+          const packageReview = compares
             ? await import("./package-review-project")
               .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview, true))
               .catch(() => undefined)
@@ -1311,7 +1323,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (input.name === prepareTool.name && "prepared" in result && result.prepared === true &&
             !result.recoveryPending && Schema.is(DockReply)(body) &&
-            loginomResultState(body) === "completed" && service.takeReadCleanupRestart(run.chat))
+            loginomResultState(body) === "completed" && service.takeWindowRestart(run.chat))
             body = { ...body, _meta: { ...body._meta, loginomWindowRestarted: true } }
           const manualEdits =
             pendingEdits && Schema.is(DockReply)(body) && loginomResultState(body) !== "failed" &&
@@ -1320,7 +1332,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               loginomReceiptId(body))
               ? pendingEdits
               : undefined
-          if ((packageAccess || manualEdits || packageReview) && body && typeof body === "object") {
+          if ((packageAccess || manualEdits || compares) && body && typeof body === "object") {
             const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
             const fields =
               "loginomFields" in meta && meta.loginomFields && typeof meta.loginomFields === "object"
@@ -1333,6 +1345,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 // An unchanged copy has no card, but the agent must not take «compared and equal» for «not compared».
                 ...(packageReview?.edits.length ? { packageCopyReview: packageReview } : {}),
                 ...(packageReview?.edits.length === 0 ? { packageCopyUnchanged: true } : {}),
+                ...(compares && !packageReview ? { loginomCopyReviewSkipped: "unreadable" } : {}),
                 loginomFields: {
                   ...fields,
                   ...(packageAccess ? { packageAccess } : {}),

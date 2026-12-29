@@ -10,6 +10,7 @@ import { createHash } from "node:crypto"
 import { mkdir, realpath, writeFile } from "node:fs/promises"
 import { basename, extname, join, resolve } from "node:path"
 import { hostFailure, scenarioErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import {
   DockReply,
   loginomReceiptId,
@@ -32,10 +33,12 @@ import type { Model } from "@opencode/schema/model"
 import type { SessionID } from "@opencode/schema/session-id"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
+import { isRecord } from "@opencode/util/record"
 import { Option, Schema } from "effect"
 import { ReadExports, runsChain } from "@loginom-ai-agent/loginom-host/node-read-exports"
 import { local, type Profile } from "./access"
 import { confirmedLocalExport, exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
+import { draftAutosave } from "./draft-autosave"
 import { exactScanReceipt } from "./file-profile-core"
 import { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
@@ -45,7 +48,7 @@ import { copyQuestion, exportsQuestion, repeatQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 import { copyStateCheckCode } from "./step-attempts"
-import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
+import { CopyReviewSkip, PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 
 type Lease = ServiceHost.Lease
 type ManualEditProgress = Extract<DockProgress, { loginomFields: object }>["loginomFields"]
@@ -68,6 +71,7 @@ const decodeExport = Schema.decodeUnknownOption(ExportMetadata)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepFields)
 const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
+const decodeCopyReviewSkip = Schema.decodeUnknownSync(CopyReviewSkip)
 
 // The product's own tools that serve a delivery to Loginom, offered only beside a prepared Dock: the catalog then
 // describes Dock actions. The profile and the scan only read a local file. Hidden until then, they left a model that looks
@@ -77,7 +81,7 @@ const prepared = ["loginom_file_admit", "loginom_file_sample"]
 const limits = { lines: 2_000, bytes: 50 * 1024 }
 
 const available =
-  "Activate the bundled skill for the Loginom task. A request to calculate, group, join, compare, forecast or export the user's data is a Loginom task even when it does not name Loginom, an Excel or CSV file for other people included: do it with loginom-automation. Do not write scripts or start Python or other shell commands for it and never hand over an empty template instead of figures, unless the user asks for a script. Use loginom-automation to build or edit a scenario, package-review to audit a saved package read-only in a headless browser, and workflow-refactor to apply selected improvements or structural refactorings to a working copy. When the user wants a dashboard or a page with charts, activate loginom-dashboard first. Use loginom_dock_prepare for visible browser work and input artifacts. Help and diagnostics are available without preparation. Dock tool names have the loginom_ prefix. Connection credentials are managed privately by the desktop. Never ask the model to enter or reveal them."
+  "Activate the bundled skill for the Loginom task. A request to calculate, group, join, compare, forecast or export the user's data is a Loginom task even when it does not name Loginom, an Excel or CSV file for other people included: do it with loginom-automation. Do not write scripts or start Python or other shell commands for it and never hand over an empty template instead of figures, unless the user asks for a script. Use loginom-automation to build or edit a scenario, package-review to audit a saved or attached package read-only in a headless browser, and workflow-refactor to apply selected improvements or structural refactorings to a working copy. When the user wants a dashboard or a page with charts, activate loginom-dashboard first. Use loginom_dock_prepare for visible browser work and input artifacts. Help and diagnostics are available without preparation. Dock tool names have the loginom_ prefix. Connection credentials are managed privately by the desktop. Never ask the model to enter or reveal them."
 const unavailable = (failure: string) =>
   "Loginom tools are currently unavailable (" +
   failure +
@@ -100,6 +104,12 @@ export async function dockTools(input: {
   refusal: (sessionID: string) => string | undefined
   task: (sessionID: string) => Promise<string>
   recordExport: ReturnType<typeof exportReceipts>["record"]
+  /** Whether a package is saved without a question in this conversation. */
+  savesFreely: (call: ToolContext) => Promise<boolean>
+  /** The files the agent itself saved: since the person's last message, or only before it. */
+  agentSaves: (sessionID: string) => Promise<ReadonlyMap<string, "now" | "earlier">>
+  /** What the reply to the agent's own save asks before the answer: the decisions behind the calculation. */
+  decisionsNote: (sessionID: string) => Promise<string | undefined>
   wrap: (tool: Info) => Info
 }) {
   const plugin = input.plugin
@@ -115,6 +125,12 @@ export async function dockTools(input: {
   const agreed = new Map<string, typeof ReadExports.Type>()
   // The copies the user has allowed, by their operation: «not ready yet» is answered by the same call, not by a new copy.
   const copies = new Map<string, Set<string>>()
+  const keepDraft = draftAutosave({
+    allowed: input.savesFreely,
+    turn: input.task,
+    agentSaves: input.agentSaves,
+    title: async (sessionID) => (await plugin.session.get({ sessionID })).title,
+  })
   const agree = (sessionID: string, exports: typeof ReadExports.Type) =>
     agreed.set(sessionID, [...(agreed.get(sessionID) ?? []), ...exports])
 
@@ -221,7 +237,7 @@ export async function dockTools(input: {
     wanted.delete(sessionID)
   }
 
-  return { refresh, scope, hide, system, forget }
+  return { refresh, scope, hide, system, forget, copyPackage }
 
   async function images(model: Model.Ref | undefined) {
     if (!model) return false
@@ -269,6 +285,48 @@ export async function dockTools(input: {
     }
   }
 
+  async function packageName(path: string) {
+    const sourcePath = resolve(plugin.location.directory, path)
+    const name = basename(await realpath(sourcePath).catch(() => sourcePath))
+    if (extname(name).toLowerCase() !== ".lgp")
+      throw Error("local_package_path requires a .lgp file. Путь: " + sourcePath)
+    return name
+  }
+
+  /**
+   * Copies a package from this computer to the person's folder, for a check. `dock_prepare` would also open it for editing
+   * in place of the package in the window; this is the short session of its own that the application uploads packages by.
+   */
+  async function copyPackage(path: string, call: ToolContext, lease: Lease, refuse: (error: unknown) => never) {
+    const name = await packageName(path)
+    const { file } = await input.files.snapshot(path, call)
+    // The name in Loginom has a prefix of its own and may not be longer than `PackageName`.
+    const target = await lease
+      .packageUploadTarget(JSON.stringify(["local-file", call.messageID, call.id]), name.slice(-100))
+      .catch(refuse)
+    await input.files
+      .ask(call, {
+        action: localPackageUploadPermission.action,
+        resources: [localPackageUploadPermission.resource],
+        save: [],
+        metadata: {
+          ...(target.approvalScope && { approvalScope: target.approvalScope }),
+          requireUserDecision: true,
+          input: { file: name, destination: target.destination },
+        },
+      })
+      .catch((error) => {
+        throw permissionFailure(resolve(plugin.location.directory, path), error)
+      })
+    const saved = await ServiceHost.uploadPackage(
+      { generation: target.generation, name: basename(target.destination), content: file.data },
+      call.signal,
+    ).catch(refuse)
+    if (!Schema.is(Package)(saved)) return refuse(Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN"))
+    // As the search by name writes the person's folder: the report is compared with the inspection by its path.
+    return { path: `/user/${saved.name}`, name: basename(name, extname(name)) }
+  }
+
   async function execute(name: string, args: Record<string, unknown>, call: ToolContext): Promise<Tool.Result> {
     const key = `loginom_${name}`
     const lease = await input.lease(call.sessionID)
@@ -294,10 +352,7 @@ export async function dockTools(input: {
     const packagePermission = packagePath
       ? await (async () => {
           call.signal.throwIfAborted()
-          const sourcePath = resolve(directory, packagePath)
-          const name = basename(await realpath(sourcePath).catch(() => sourcePath))
-          if (extname(name).toLowerCase() !== ".lgp")
-            throw Error("local_package_path requires a .lgp file. Путь: " + sourcePath)
+          const name = await packageName(packagePath)
           const admissionID = JSON.stringify(["local-file", call.messageID, call.id])
           const target = await lease.packageUploadTarget(admissionID, name)
           return { admissionID, name, target }
@@ -404,6 +459,12 @@ export async function dockTools(input: {
       ? forwarded.operation_id
       : prepareOperationId(call.id)
     let confirmedUpload: ReturnType<typeof decodeLoginomMetadata>
+    // The results of earlier turns. Which file is open only the runtime knows for sure: a reload of this Location keeps the window.
+    const results = (path: unknown) => input.agentSaves(call.sessionID).then(
+      (saves) => [...saves].flatMap(([path, when]) => (when === "earlier" ? [path] : [])),
+      () => (typeof path === "string" ? [path] : []),
+    )
+    const kept = savePackage ? await results(targetPath) : undefined
     const send = async (repeatOutside?: true) => lease
       .call(
         name,
@@ -441,7 +502,12 @@ export async function dockTools(input: {
         { turn: call.messageID, call: call.id },
         approvedReadExports,
         repeatOutside,
+        kept,
       )
+    const follow = (reply?: typeof DockReply.Type) => keepDraft(name, forwarded, reply, call, async (tool, request) =>
+      decodeReply(await lease.call(tool, request, task, signal, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        isRecord(request.parameters) ? await results(request.parameters.path) : undefined)),
+    ).catch(() => undefined)
     const result = await send()
       .catch(async (error) => {
         // The Host refused before dispatch: an earlier run of such a node could have sent its data already.
@@ -451,13 +517,14 @@ export async function dockTools(input: {
       })
       .finally(() => publishing)
       .then(decodeReply)
-      .catch((error) => {
+      .catch(async (error) => {
+        const note = await follow()
         const fields = confirmedUpload?.upload ? { ...editFields, upload: confirmedUpload.upload } : editFields
         throw dockHostFailure(error, lease.generation, fields && {
           toolCallId: call.id,
           operation: { operationId, state: "settled" },
           host: fields,
-        }, name === "dock_prepare" && forwarded.copy_for_edit === true ? operationId : undefined)
+        }, name === "dock_prepare" && forwarded.copy_for_edit === true ? operationId : undefined, note)
       })
     const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
     const { export: candidate, ...host } = fields
@@ -471,9 +538,14 @@ export async function dockTools(input: {
       await rememberSavedPackage(plugin.storage, call.sessionID, packageSource, schemaRef.value.package_schema)
         .catch(() => undefined)
     }
+    const saved = await follow(result)
+    const decisions = savePackage && loginomResultState(result) === "completed"
+      ? await input.decisionsNote(call.sessionID).catch(() => undefined)
+      : undefined
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       host,
+      note: [saved, decisions].filter(Boolean).join("\n\n"),
       ...(editCopy && { copyOperationId: operationId }),
       ...(file && (recorded === "duplicate" || recorded === "unavailable"
         ? { duplicateArtifactId: file.artifactId }
@@ -509,6 +581,8 @@ type DockMetadataInput = LoginomMetadataInput & {
   missingExport?: string
   hasSession?: (id: SessionID) => Promise<unknown>
   packageReview?: { sessionID: string; turnID: string }
+  /** What the product did after the step, for the model. */
+  note?: string
   failureEdits?: ManualEditProgress
 }
 
@@ -524,14 +598,19 @@ const cutOff =
   "Если пакет ещё не сохраняли, черновик пропал: начните с intent new_draft и соберите сценарий заново. " +
   "Сохранение не повторяйте, пока не проверите, что уже сохранено. О пропавших несохранённых правках скажите пользователю."
 
+const lost = new Set(["LOGINOM_HOST_CLOSED", "LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_CALL_UNCERTAIN"])
+
 export function dockHostFailure(
   cause: unknown,
   generation?: Lease["generation"],
   feed?: LoginomMetadataInput,
   copyOperationId?: string,
+  /** What of the work is saved, said only when the step may have been lost with the window. */
+  note?: string,
 ) {
   const { error: code, details } = hostFailure(cause)
-  const message = code === "LOGINOM_HOST_CLOSED" ? `${code}: ${cutOff}` : scenarioErrorText(cause)
+  const message = [code === "LOGINOM_HOST_CLOSED" ? `${code}: ${cutOff}` : scenarioErrorText(cause), lost.has(code) && note]
+    .filter(Boolean).join("\n\n")
   const operationRef = details && "operationRef" in details ? details.operationRef : undefined
   const metadata = {
     ...(generation === undefined ? {} : { generation }),
@@ -594,7 +673,7 @@ export async function dockToolResult(
       : fields
   const notice = host && typeof host === "object" && "manualEdits" in host ? manualEditNotice(host.manualEdits) : undefined
   const windowRestarted = result._meta?.loginomWindowRestarted === true
-  const content = [windowRestarted ? "Окно Loginom перезапущено" : undefined, notice, body].filter(Boolean).join("\n\n")
+  const content = [windowRestarted ? "Окно Loginom перезапущено" : undefined, notice, body, feed?.note].filter(Boolean).join("\n\n")
   const operationId = notice && state !== "failed" ? loginomReceiptId(result) : undefined
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
@@ -626,9 +705,6 @@ export async function dockToolResult(
         : content || "LOGINOM_TOOL_FAILED",
       metadata: { ...metadata, isError: true, ...(copyCheck && { loginomCopyError: copyStateCheckCode }) },
     })
-  const review = feed?.packageReview && state !== "pending"
-    ? Option.getOrUndefined(decodePackageReview(result._meta?.packageCopyReview))
-    : undefined
   // Session forks copy the completed step, even when the export journal cannot be opened.
   const destination = loginom?.omitted?.["export.destination"] !== undefined ? feed?.agent?.export?.destination : undefined
   const images = result.content.flatMap((block) =>
@@ -641,10 +717,7 @@ export async function dockToolResult(
     metadata: {
       ...metadata,
       ...(windowRestarted && { loginomWindowRestarted: true }),
-      ...(review ? { loginomPackageChanges: { v: 1, ...feed?.packageReview, ...review } } : {}),
-      ...(state === "completed" && result._meta?.packageCopyUnchanged === true && { loginomPackageUnchanged: true }),
-      ...(feed?.packageReview && state === "completed" && result._meta?.loginomCopyReviewDeferred === true &&
-        { loginomCopyReviewDeferred: true }),
+      ...(feed?.packageReview && state === "completed" && copyComparison(result._meta ?? {}, feed.packageReview)),
       ...(destination && { [fullExportDestination]: destination }),
       ...(feed?.missingExport ? { [missingExportReceipt]: feed.missingExport } : {}),
       ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
@@ -653,6 +726,16 @@ export async function dockToolResult(
       ...(state === "pending" ? { loginomPending: true } : {}),
     },
   }
+}
+
+// One answer for a saved copy. None at all means that the card from before an undone save still stands.
+function copyComparison(meta: Record<string, unknown>, owner: { sessionID: string; turnID: string }) {
+  const review = Option.getOrUndefined(decodePackageReview(meta.packageCopyReview))
+  if (review) return { loginomPackageChanges: { v: 1, ...owner, ...review } }
+  const skipped = meta.packageCopyReview === undefined ? meta.loginomCopyReviewSkipped : "unreadable"
+  if (meta.packageCopyUnchanged === true || skipped === "unchanged") return { loginomPackageUnchanged: true }
+  if (meta.loginomCopyReviewDeferred === true) return { loginomCopyReviewDeferred: true }
+  if (skipped !== undefined) return { loginomCopyReviewSkipped: decodeCopyReviewSkip(skipped) }
 }
 
 function oversized(text: string) {

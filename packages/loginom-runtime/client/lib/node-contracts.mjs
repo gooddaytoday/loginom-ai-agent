@@ -107,6 +107,12 @@ export function validateNodeReference(ref) {
 function validateNodeLabel(label) {
   if (typeof label !== 'string' || !label.trim() || label.length > 200 || /[;|<>"'\\\x00-\x1f]/.test(label)) throw new Error('Invalid parameters.target.label: expected nonblank text of at most 200 UTF-16 code units without semicolon, vertical bar, angle brackets, single/double quotes, backslash or control characters U+0000..U+001F. Omit target.label or use a plain-language caption; keep comparison operators in parameters, not in the node label');
 }
+// The ports of a submodel belong to that block, not to its type: only the scheme shows them, so its numbers are checked there.
+function requireTabularInput(target,input) {
+  const type=NODE_TYPES[target.type],count=type.tabular_inputs+(type.tree_inputs??0);
+  if(type.additional_tabular_inputs||target.type==='control.supernode'&&target.kind==='existing'||input<count)return;
+  throw Error('Target tabular input does not exist: input '+input+'; '+target.type+' has '+(count===1?'input ':count?'inputs ':'no table inputs')+Array.from({length:count},(_,i)=>i).join(', '));
+}
 export function validateNodeTargetRequest(request) {
   object(request, ['document_id', 'workflow_ref', 'target', 'inputs','variable_inputs','remove_inputs'], ['document_id', 'workflow_ref', 'target', 'inputs']);
   id(request.document_id);
@@ -180,7 +186,7 @@ export function validateNodeTargetRequest(request) {
     if (input.source.document_id !== request.document_id || input.source.workflow_id !== request.workflow_ref.workflow_id) throw new Error('Input belongs to another workflow');
     if (targets.has(input.input)) throw new Error('More than one source for a target input');
     targets.add(input.input);
-    if (!NODE_TYPES[target.type].additional_tabular_inputs && input.input >= NODE_TYPES[target.type].tabular_inputs+(NODE_TYPES[target.type].tree_inputs??0)) throw new Error('Target tabular input does not exist');
+    requireTabularInput(target,input.input);
     if (target.kind === 'existing' && input.source.node_id === target.ref.node_id) throw new Error('Self-link is not allowed');
   }
   // beta-stabilize 1a: an explicitly named table link into an existing node is
@@ -193,7 +199,7 @@ export function validateNodeTargetRequest(request) {
       object(input,['source','output','input']);validateNodeReference(input.source);index(input.output);index(input.input);
       if(input.source.document_id!==request.document_id||input.source.workflow_id!==request.workflow_ref.workflow_id)throw Error('Removed input belongs to another workflow');
       if(input.source.node_id===target.ref.node_id)throw Error('Self-link is not allowed');
-      if(!NODE_TYPES[target.type].additional_tabular_inputs&&input.input>=NODE_TYPES[target.type].tabular_inputs+(NODE_TYPES[target.type].tree_inputs??0))throw Error('Target tabular input does not exist');
+      requireTabularInput(target,input.input);
       if((NODE_TYPES[target.type].input_kinds?.[input.input]??'data')!=='data')throw Error('remove_inputs removes only table links; variable, control and tree links are unsupported');
       if(removed.has(input.input))throw Error('More than one removal for a target input');removed.add(input.input);
       if(targets.has(input.input))throw Error('remove_inputs and inputs name the same target input; to change its source use inputs[].replace_existing:true instead');

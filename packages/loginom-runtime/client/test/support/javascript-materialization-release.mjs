@@ -342,7 +342,11 @@ else {
 }
 assert.equal(JSON.stringify(calls),before,'Release must not repeat Done, source reads or Execute');
 assert.deepEqual(calls,['Done','prepare','Execute']);
+// The admission has given up on its deadline while the launch still works on the page: a stop waits for it.
+const launching=fault==='callback-active'?operation.nodeApplyDrivers.launchSettled().then(()=>'returned'):null;
+if(launching)assert.equal(await Promise.race([launching,new Promise(r=>setTimeout(r,20,'working'))]),'working');
 callback.resolve();
+if(launching)assert.equal(await launching,'returned');
 if(fault==='callback-active'){
  await new Promise(setImmediate);
  const settled=await runtime.recover('apply-js',{strategy:'abandon_operation',recoveryOperationId:'release-settled'});

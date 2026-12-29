@@ -71,7 +71,7 @@ for(const verb of ['execute_graph_node','execute_wizard']) {
     const f=replay(verb);await f.run();
     assert.equal(f.stats().launches,1);assert.equal(f.stats().clicks,1);assert.equal(f.stats().attempts,1);
     assert.ok(f.stats().time>=1200);assert.equal(f.operation.deadline,6000);
-    assert.equal(f.channel.launchConfirmed,true);
+    assert.equal(f.channel.launchIssued,true);
   });
   test('D77 '+verb+' refreshes more than three strictly refused console clicks within the original budget',async()=>{
     const f=replay(verb,{races:4});await f.run();

@@ -10,7 +10,7 @@ export async function configureFilterOutputs(channel,configuration,parameters,ma
   need(mapped.native_mapping.node_context?.output_port?.port===port,'Filter output mapping owner differs');
   const definition=await readOutputDefinitionPages(channel,{expectedCount:mapped.native_mapping.target_fields.length});
   need(definition.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===mapped.native_mapping.target_fields[i][k])),'Filter output definition differs');
-  const finish=await finishWizard('done',true);
+  const finish=await finishWizard('done',true,definition);
   ports.push({port,...mapped,definition,finish});
  }
  return {verified:true,cleanup_complete:true,effect_possible:true,ports};

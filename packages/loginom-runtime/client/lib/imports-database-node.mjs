@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {databaseImportParametersSchema,validateDatabaseImportParameters,readOnlySelect,sqlRefusal} from './imports-database-parameters.mjs';
-import {makeDatabaseConnectionCode} from './imports-database-connection.mjs';
+import {makeDatabaseConnectionCode,makeDatabaseConnectionViewCode} from './imports-database-connection.mjs';
 import {makeDatabaseImportConfigureCode} from './imports-database-procedure.mjs';
 import {makeRestLinkCode} from './rest-request.mjs';
 import {withBrowserReceipt} from './executor.mjs';
@@ -41,12 +41,13 @@ async function runDatabaseStep(options,ctx,kind,makeCode,parameters,config){
  if(checkpoint&&!operation.targetPhase&&!operation.nodeApply?.node&&operation.nodeApply?.pending?.phase==='target'
    &&result.cleanup_complete===true&&checkpoint.graph?.complete===true&&checkpoint.graph.interaction_ready===true
    &&checkpoint.graph.document_id===ctx.document_id&&JSON.stringify(checkpoint.graph.workflow_ref)===JSON.stringify(ctx.workflow_ref)
-   &&(checkpoint.navigation_refused===true||ownsTestRefusal||checkpoint.connection?.name===parameters.connection?.name)){
+   &&(checkpoint.unchanged===true||checkpoint.navigation_refused===true||ownsTestRefusal||checkpoint.connection?.name===parameters.connection?.name)){
   operation.preTargetGraph=structuredClone(checkpoint.graph);
-  if(checkpoint.navigation_refused===true)
+  if(checkpoint.unchanged===true)operation.preTargetWarnings=[];
+  else if(checkpoint.navigation_refused===true)
    operation.preTargetWarnings=['Loginom refused to open the module connections. The original workflow was restored before any SQLite connection or import node was created.'];
   else if(ownsTestRefusal) {
-   operation.preTargetWarnings=['The SQLite file was missing. The rejected connection settings were discarded and the original workflow was restored.'];
+   operation.preTargetWarnings=['The rejected connection settings were discarded and the original workflow was restored.'];
    if(testRefusal.tile_created&&!testRefusal.tile_removed)
     operation.preTargetWarnings.push('The unconfigured connection '+JSON.stringify(testRefusal.tile_label)+' remains in the module. Safe deletion was not verified.');
    if(!testRefusal.tile_created)
@@ -54,9 +55,15 @@ async function runDatabaseStep(options,ctx,kind,makeCode,parameters,config){
   } else operation.preTargetWarnings=['The tested SQLite connection '+JSON.stringify(checkpoint.connection.name)
    +' remains in the module. Its graph reference and the import node were not created.'];
   operation.cleanupConfirmed=true;operation.nodeApply.cleanup_complete=true;
+  // The step closed what it had opened and reread the original scenario: a known refusal, nothing to release.
+  throw Object.assign(Error([result.error?.message??'Database connection refused',...operation.preTargetWarnings].join('. ')),
+   {nodePhaseRefusal:{phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification:'database_connection_refused'}});
  }
  if(result.status!=='SUCCEEDED'||!operation.cleanupConfirmed||result.output?.verified!==true)
-  throw Error(result.error?.message??'Database import: '+kind+' did not confirm completion');
+  throw Object.assign(Error(result.error?.message??'Database import: '+kind+' did not confirm completion'),
+   // Refused before the first gesture.
+   kind==='connection'&&result.status==='NOT_APPLIED'&&result.effect_possible===false&&operation.cleanupConfirmed
+    ?{nodePhaseRefusal:{phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true}}:{});
  return result.output;
 }
 export function verifyDatabaseOutputMapping(m){
@@ -95,10 +102,13 @@ export function createDatabaseImportNodeSupport(config){
   // "Активировать" in the wizard starts its own native process group; capture
   // the execution baseline after configuration, before the one final launch.
   executionBaselineAfterConfigure:()=>true};
+ // This session's memory: which connection each reference it has used stands for.
+ const known=new Map(),scope=request=>request.document_id+'|'+request.workflow_ref.workflow_id;
  return {nodeApplyHandlers:createTabularTransformNodeSupport(config,definition).nodeApplyHandlers,nodeApplyDriverFactory:options=>{
   const request=options.operation.parameters;let connection=null;
   const linkConnection=async ctx=>{
    if(!connection)return null;
+   if(!connection.linked)await runDatabaseStep(options,ctx,'view',makeDatabaseConnectionViewCode,{connection},config);
    const graph=await options.operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline,ctx.signal);
    need(graph.complete,'complete graph is required for the connection link');
    return runDatabaseStep(options,ctx,'link',makeRestLinkCode,{connection,dom_epoch:graph.dom_epoch},config);
@@ -108,9 +118,13 @@ export function createDatabaseImportNodeSupport(config){
     const path=request.parameters?.database?.database_path;
     if(!path)return verified({not_applicable:true});
     const result=await runDatabaseStep(options,{...ctx,document_id:request.document_id,workflow_ref:request.workflow_ref},'connection',makeDatabaseConnectionCode,
-     {connection:{name:path,database_path:path},...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})},config);
-    need(result.connection?.database_path===path&&result.connection.connection_test==='passed'&&typeof result.connection.reference_node_id==='string','connection readback differs');
-    connection={name:path,database_path:path,reference_node_id:result.connection.reference_node_id};
+     {connection:{name:path,database_path:path},known_references:known.get(scope(request))??[],...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})},config);
+    need(result.connection?.database_path===path&&['passed','active'].includes(result.connection.connection_test)&&typeof result.connection.reference_node_id==='string','connection readback differs');
+    const {reference_node_id,source,linked}=result.connection;
+    connection={name:path,database_path:path,reference_node_id,linked:linked===true};
+    if(source)known.set(scope(request),[...(known.get(scope(request))??[]).filter(k=>k.node_id!==reference_node_id),{node_id:reference_node_id,source}]);
+    // The new import goes right of its connection, where the link between them can be drawn.
+    if(request.target.kind==='new')options.operation.layoutSource=reference_node_id;
     return result;
    },
    beforeInput:(_,ctx)=>linkConnection(ctx),

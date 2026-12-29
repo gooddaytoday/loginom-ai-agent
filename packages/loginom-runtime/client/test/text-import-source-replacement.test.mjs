@@ -302,3 +302,13 @@ test('bound existing patches reject a literal conflict or an unobserved variable
    assert.deepEqual(f.gestures,[]);
   }
  });
+
+test('a patch that names no file is refused before any gesture when the import reads another one than its verified source',async()=>{
+ const f=fixture({emptyPatch:true}),patch={columns:[{name:'Title',label:'Название'}]};
+ await assert.rejects(configureTextImportPatch(f.channel,patch,f.owner,'/test/new.csv'),
+  /^ImportSourceMismatchError: Existing source does not match the verified upload: parameters\.source names \/test\/new\.csv, and this Import reads \/test\/old\.csv\. Add settings\.source\.source_path to switch the file, or the same bindings/);
+ assert.deepEqual(f.gestures,[]);
+ // The file it reads already needs no name.
+ const same=fixture({emptyPatch:true});
+ await configureTextImportPatch(same.channel,{},same.owner,'/test/old.csv');
+});

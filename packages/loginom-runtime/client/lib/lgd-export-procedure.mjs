@@ -47,7 +47,7 @@ export async function configureLgdExport(channel,p,ctx,options){
    await channel.perform({condition:'LGD export '+key,initialObservation:s,ready:s=>s.wizard?.stage==='lgd_export',identity:s=>({node:ctx.node,field:field(s).wizard_field,value:field(s).value}),resolve:s=>({verb:'set_wizard_field',ref:field(s).ref,text:value})});
   }else{
    const picker=s=>one(s.ui.elements.filter(e=>e.tid===tid+';trg_picker'&&e.allowed_actions.includes('click')));
-   await channel.perform({condition:'LGD export options '+key,initialObservation:s,refreshWizardBusy:false,ready:s=>s.wizard?.stage==='lgd_export',identity:s=>({node:ctx.node,field:tid,value:picker(s).wizard_combo?.field?.value}),resolve:s=>({verb:'click',ref:picker(s).ref})});
+   await channel.perform({condition:'LGD export options '+key,initialObservation:s,ready:s=>s.wizard?.stage==='lgd_export',identity:s=>({node:ctx.node,field:tid,value:picker(s).wizard_combo?.field?.value}),resolve:s=>({verb:'click',ref:picker(s).ref})});
    const opened=await channel.observe({condition:'LGD export option '+key,ready:s=>s.wizard?.stage==='lgd_export'&&s.ui.elements.some(e=>e.allowed_actions.includes('select_wizard_option'))});
    const label=key==='compression'?{none:'Без сжатия',lzo:'LZO',lz4:'LZ4'}[value]:{none:'Нет',compressed:'Сжатых данных',all:'Сжатых и несжатых данных'}[value];
    const choice=one(opened.ui.elements.filter(e=>e.allowed_actions.includes('select_wizard_option')&&e.label===label&&e.tid.startsWith(tid+';boundlist;')));

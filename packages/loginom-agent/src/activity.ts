@@ -43,7 +43,7 @@ type Named = "load" | "file" | "upload"
 type Kind =
   | Named
   | "open" | "join" | "union" | "group" | "calculate" | "filter" | "sort" | "configure" | "add" | "link" | "save" | "block" | "unblock"
-  | "result" | "wait" | "remove" | "stop" | "look" | "check" | "deliver" | "other"
+  | "find" | "result" | "wait" | "remove" | "stop" | "look" | "check" | "deliver" | "other"
 
 const nodeTypes: Readonly<Record<string, Kind>> = {
   "transform.join_data": "join",
@@ -77,6 +77,7 @@ const tools: Readonly<Record<string, Kind>> = {
   "dock_artifact_delivery_resume": "upload",
   "dock_artifact_delivery_status": "wait",
   "dock_artifact_delivery_cancel": "stop",
+  "package_find": "find",
   "file_admit": "file",
   "file_profile": "file",
   "file_scan": "file",

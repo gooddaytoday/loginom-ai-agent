@@ -69,9 +69,16 @@ export function inspectNodeProcessControl({task,held=null}) {
  const matches=records.filter(r=>String(r.internalId)===proof.record_id),record=matches[0];
  const groups=records.filter(r=>String(r.internalId)===task.group_record_id),group=groups[0];
  need(matches.length===1&&groups.length===1&&String(record.data.id)===proof.process_id
-  &&String(group.data.id)===task.group_id&&group.childNodes.includes(record)&&group.data.loaded===true
-  &&record.data.ModelNode===owner.data&&record.data.CanCancelProcess===true&&record.data.Status!==3,'owned cancellable child');
- const states=String(record.data.ProgressBarCls??'').split(/\s+/).filter(c=>c.startsWith('bg-progress-ptps'));
+  &&String(group.data.id)===task.group_id&&group.data.loaded===true
+  &&record.data.CanCancelProcess===true&&record.data.Status!==3,'owned cancellable child');
+ const statesOf=r=>String(r.data.ProgressBarCls??'').split(/\s+/).filter(c=>c.startsWith('bg-progress-ptps'));
+ // The child of the prepared node, or its whole launch while that child still waits for the nodes above it.
+ const waiting=proof.waiting_record_id===undefined?null:records.find(r=>String(r.internalId)===proof.waiting_record_id);
+ if(waiting===null)need(group.childNodes.includes(record)&&record.data.ModelNode===owner.data,'owned cancellable child');
+ else need(record===group&&group.childNodes.includes(waiting)&&String(waiting.data.id)===proof.waiting_process_id
+  &&group.childNodes.filter(r=>r.data.ModelNode===owner.data).length===1&&waiting.data.ModelNode===owner.data
+  &&waiting.data.CanCancelProcess===false&&statesOf(waiting).join()==='bg-progress-ptpsNotStarted','owned waiting child');
+ const states=statesOf(record);
  need(states.length===1&&['bg-progress-ptpsProcessing','bg-progress-ptpsNotResponding'].includes(states[0]),'native running state');
  const rows=grids.map(([g])=>[...g.querySelectorAll('table.x-grid-item')].filter(r=>r.getAttribute('data-recordid')===proof.record_id));
  need(rows.every((rs,i)=>rs.length===1&&rs[0].getAttribute('data-boundview')===grids[i][0].id),'rendered child binding');
@@ -101,7 +108,7 @@ export function inspectNodeProcessControl({task,held=null}) {
  }
  const hit=document.elementFromPoint(x,y);need(hit===control||control.contains(hit),'control covered');
  const objects={document,preparation:p,app,receipt,packageNode:receipt.packageNode,workflow:receipt.nodeTargetWorkflowNode,
-  tab:receipt.tab,workspace,card,model,navigationNode,owner,nodeData:owner.data,panel,store,root,group,record,recordData:record.data,parent:record.parentNode,control};
+  tab:receipt.tab,workspace,card,model,navigationNode,owner,nodeData:owner.data,panel,store,root,group,record,recordData:record.data,parent:record.parentNode,waiting,control};
  if(held)need(Object.keys(objects).every(k=>objects[k]===held.objects[k])
   &&grids.every((es,i)=>es[0]===held.grids[i])&&views.every((v,i)=>v===held.views[i])
   &&ancestors.length===held.ancestors.length&&ancestors.every((n,i)=>n===held.ancestors[i])

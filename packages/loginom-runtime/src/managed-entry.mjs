@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { AsyncLocalStorage, createHook } from "node:async_hooks"
 import { once } from "node:events"
+import { setFlagsFromString } from "node:v8"
 import { verifyResources } from "./resources.mjs"
 import { validateStartInput, validNetwork } from "./start-input.mjs"
 import { closeManagedResources, writeCloseDiagnostics } from "./managed-resources-close.mjs"
@@ -52,6 +53,10 @@ function stepNode(result, graph) {
   const label = names.join(" › ")
   return label.length <= 2048 ? { ...ref, label } : ref
 }
+
+// Every call of the browser library compiles a program of its own, so its cache never finds one again and only grows: V8 keeps the text
+// and the compiled code of each, up to gigabytes in a long conversation, and an idle process never gives them back.
+setFlagsFromString("--no-compilation-cache")
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 const sampleCleanupUnconfirmed = Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
@@ -511,8 +516,10 @@ async function handle(message) {
           storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
           copyWriteID: () => toolInvocation.getStore()?.copyWriteID,
           reservedPaths: () => toolInvocation.getStore()?.reservedCopyPaths ?? [],
+          keptResults: () => toolInvocation.getStore()?.keptResults,
         },
         browserSecrets: knownSecrets,
+        lastLoginomReply: () => state.lastLoginomReplyAt,
         nodeOutputPages: () => authenticated.context.pages(),
         // A window without a screen has no person in front of it.
         personTouched: since => input.headless === true ? false : state.windowGuard?.touchedSince(since),
@@ -714,13 +721,13 @@ async function handle(message) {
     }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
-      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
+      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard", "open", "review"].includes(action))
         throw Error("LOGINOM_REQUEST_INVALID")
       const revision = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
       if ((action === "save-version" && !(revision(input.revision) || typeof input.operationId === "string")) ||
           (["check-save", "discard"].includes(action) && !revision(input.revision)) ||
           (action === "check-save" && typeof input.copyPath !== "string") ||
-          (action === "open" && typeof input.path !== "string") ||
+          (["open", "review"].includes(action) && typeof input.path !== "string") ||
           (action === "replace-original" && typeof input.sourcePath !== "string") ||
           (input.fingerprint !== undefined && !revision(input.fingerprint)) ||
           ((action === "undo-save" || input.recordID !== undefined) && !revision(input.recordID)))
@@ -926,7 +933,9 @@ async function handle(message) {
       const busy = !!state.controller || !!state.nodeOutput || state.packageAction || state.bridge.hasUnconfirmedNodeOutputCleanup()
         || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork()
       if (busy || message.input?.inventory) {
-        send({ id: message.id, result: await state.bridge.packageState(state.windowPage, busy, message.input?.inventory) })
+        const result = await state.bridge.packageState(state.windowPage, busy, message.input?.inventory)
+        const unfinished = !message.input?.inventory && (!!state.controller && !state.schemaRead || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork())
+        send({ id: message.id, result: unfinished ? { ...result, unfinished } : result })
         return
       }
       const read = state.packageStateRead ??= state.bridge.packageState(state.windowPage, false)
@@ -955,6 +964,12 @@ async function handle(message) {
       } finally {
         state.packageAction = false
       }
+      return
+    }
+    // The person closes the window without saving. Signed out, Loginom frees the package at once, not after half an hour.
+    if (message.operation === "signOut") {
+      await state.windowPage?.evaluate(() => globalThis.bg?.app?.Application?.FInstance?.LogOut())
+      send({ id: message.id, result: true })
       return
     }
     if (message.operation === "work") {
@@ -1114,7 +1129,7 @@ async function handle(message) {
       // D41: paths held by running writes; a new agent copy chooses another name.
       const reservedCopyPaths = copyWriteID !== undefined && Array.isArray(writeReceipt.reservedCopyPaths)
         ? writeReceipt.reservedCopyPaths.filter((path) => typeof path === "string") : []
-      const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID, reservedCopyPaths }, () => withStepProgress({
+      const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID, reservedCopyPaths, keptResults: message.input.keptResults }, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,
@@ -1184,6 +1199,7 @@ async function handle(message) {
           recoveryPending,
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           activeWork: state.bridge.hasActiveWork(),
+          ...(state.bridge.workspaceLost?.() ? { workspaceLost: true } : {}),
           ...(graphAfter ? { graphAfter } : {}),
           ...(writeVerdict ? { writeVerdict } : {}),
           ...(reportOwner ? { writeOwner: state.owner.attempt } : {}),

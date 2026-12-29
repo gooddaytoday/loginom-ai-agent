@@ -3,17 +3,18 @@ import assert from 'node:assert/strict';
 import {createNodeExecutionProcedure} from '../lib/node-execution-procedure.mjs';
 import {isPreparedBodyReplacement} from '../lib/node-graph-selection.mjs';
 import {revealPreparedGraphNode,samePlacementGraph} from '../lib/node-placement.mjs';
+import {observeLinkGraph} from '../lib/node-target-browser.mjs';
 import {createNodeProcedure} from '../lib/node-procedure.mjs';
 const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
 
-async function execution({fault,offscreen=true,selectedInitially=false}={}) {
+async function execution({fault,offscreen=true,selectedInitially=false,hidden={state:'outside_viewport'}}={}) {
  let opened=true,menu=false,selected=selectedInitially,revealed=!offscreen,launchRequest;
  const calls=[],el=(tid,allowed_actions=['click'],extra={})=>({tid,ref:tid,signature:{tid},enabled:true,allowed_actions,...extra});
  const state=()=>({prepared_node_context:{...node,node_id:revealed&&fault==='owner'?'foreign':'node',verified:true,surface:'graph',locked:false,tid:'body'},wizard:{status:'absent'},
   node_outputs:{verified:true,node_selected:selected},node_processes:{node_context:{...node,verified:true,surface:'graph'},verified:opened,inventory_complete:true,root_id:'root',show_completed:true,processes:[]},
   ui:{elements:[el('MF;cntMain;tlbMainToolbar;btnProgress'),...(opened?[el('ConsoleForm;ProgressForm;trpProgress;grd;tbl',['right_click']),el('ConsoleForm;btnClose')]:[]),
    ...(menu?[el('mnContextMenu;mniShowCompletedProcesses',['click','press'])]:[]),
-   el('body',['click'],{graph_node:{part:'body'},interaction:{state:revealed?'point_observed':'outside_viewport'},bounding_box:{x:revealed?700:1380,y:228,width:56,height:60}}),
+   el('body',['click'],{graph_node:{part:'body'},interaction:revealed?{state:'point_observed'}:hidden,bounding_box:{x:revealed?700:1380,y:228,width:56,height:60}}),
    el('launch',['execute_graph_node'],{graph_execution:{node_id:'node'}})]}});
  const channel={observe:async o=>{const s=state();assert.ok(o.ready(s),o.condition);return s;},
   revealGraphNode:async()=>{calls.push('reveal');if(fault==='unknown')throw Error('unknown viewport receipt');revealed=true;},
@@ -192,6 +193,20 @@ test('prepared viewport preserves node GUID, settings and complete graph while u
  }
 });
 
+// Hunt 04c, 27.12.2026: exports and the calculator bring a node they have just created into view the same way. Here the
+// refusal is not even caught: it reads as a lost reply.
+for(const shown of ['mask','dialog'])test('prepared viewport waits for a loading mask before its first read, never for a dialog: '+shown,async()=>{
+ const graph={complete:true,interaction_ready:true,nodes:[{ref:node,position:{x:80,y:80},locked:false}],links:[]};
+ const args={binding:{document_id:'doc',workflow_ref:{workflow_id:'flow',prefix:'MF;TF-1'},node},deadline:Date.now()+10000};
+ let reads=0,waits=0,navigations=0;
+ const page={locator:()=>({count:async()=>1,isVisible:async()=>true}),evaluate:async()=>shown==='dialog',waitForFunction:async(fn,arg,{timeout})=>{assert.ok(timeout>0&&timeout<=15000);waits++;}};
+ const read=async()=>{if(++reads===1)throw Error('Graph is blocked');return structuredClone(graph);};
+ const reveal=async o=>{navigations++;await o.guard();return {fully_visible:true,zoom_steps:0};};
+ const run=revealPreparedGraphNode(page,args,read,reveal,()=>{},()=>{},samePlacementGraph,observeLinkGraph);
+ if(shown==='dialog'){await assert.rejects(run,/Graph is blocked/);assert.deepEqual([waits,navigations],[0,0]);}
+ else{assert.equal((await run).verified,true);assert.deepEqual([waits,navigations],[1,1]);}
+});
+
 test('actual serialized viewport step returns a valid durable capability receipt',async()=>{
  const {createNodeProcedure}=await import('../lib/node-procedure.mjs');
  const {assertActionOutcome}=await import('../lib/action-catalog.mjs');
@@ -236,4 +251,13 @@ for(const launched of [false,true])test('D75 console gesture forwards running se
   throw Error('gesture admission checked');
  };
  await assert.rejects(f.driver.identify(),/gesture admission checked/);
+});
+
+// Hunt run 01a: the launch control is in the toolbar, but the selection before it clicks the body, which can lie under the splitter.
+test('launch shows a node under the splitter before selecting it and leaves a selected one where it is',async()=>{
+ const hidden={state:'point_not_observed',point:null,covering:[],beyond_diagram:true};
+ for(const selectedInitially of [false,true]){
+  const f=await execution({hidden,selectedInitially});await f.driver.launchGraph();
+  assert.deepEqual(f.calls,selectedInitially?['execute_graph_node:launch']:['reveal','click:body','execute_graph_node:launch']);
+ }
 });

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {createTabularTransformNodeSupport} from '../lib/calculator-node.mjs';
 import {unaskedBefore} from '../lib/source-activation.mjs';
+import {groupingLostInput} from '../lib/grouping-parameters.mjs';
 import {resolveConfiguredOutputMapping} from '../lib/port-mapping-procedure.mjs';
 
 // Live r03 №10 and №12 (P2a): an existing Calculator behind a Join was applied before the chain through it
@@ -33,7 +34,7 @@ const retypedMapping={...partial,autosync:true,
   target_fields:[typed('margin','integer'),typed('region_code','string',null),typed('revenue','integer'),typed('cost','integer'),
     typed('store_id','string'),{...typed('COL10','integer','region_code')},typed('payroll','integer')]};
 
-function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,noFields=false,tabular,linked=true,stays=false,initial,failure,timeoutCondition,edits=false,graph={},skippedSource}={}){
+function fixture({materialized=false,executionFails=false,mappings=[],finish='execute',python=false,noFields=false,tabular,linked=true,stays=false,initial,failure,timeoutCondition,edits=false,graph={},skippedSource,grouping,ran=true}={}){
   const calls=[],records=[];
   let surface='graph',executed=materialized;
   const state=()=>({prepared_node_context:{...node,verified:true,surface,locked:false},
@@ -53,8 +54,9 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
     control:(s,key,verb)=>{const es=s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';'+key&&e.allowed_actions.includes(verb));if(es.length!==1)throw Error('control '+key);return es[0];},
     createNodeProcedure:()=>channel,calculatorParametersSchema:{},calculatorConfigurationReadback:()=>{},validateCalculatorParameters:()=>{},
     inputMappingGraph:g=>g,inputMappingOrigin:()=>'origin',inputMappingState:()=>({}),sameInputRecovery:()=>true,journalCopy,
-    resolveConfiguredOutputMapping,configureOutputFields:async(c,requested)=>{if(!edits)throw Error('no field edits expected');calls.push('edit');return {fields:requested.fields.length};},
-    reorderOutputFields:async()=>{if(!edits)throw Error('no reorder expected');return {};},
+    resolveConfiguredOutputMapping,configureOutputFields:async(c,requested)=>{if(!edits)throw Error('no field edits expected');calls.push('edit');
+      if(edits==='adds'){initial=complete;return {edits:[{added:true}],definition:complete};}return {fields:requested.fields.length};},
+    reorderOutputFields:async(c,ids)=>{if(!edits)throw Error('no reorder expected');if(edits==='adds')calls.push(ids);return {};},
     configureOutputAutosync:async(c,value)=>{calls.push('autosync:'+value);return {autosync:value};},
     readOutputDefinitionPages:async(c,{expectedCount})=>{const fields=state().node_mapping.target_fields;
       assert.equal(fields.length,expectedCount);return {fields:fields.map(({name,label,type,data_kind})=>({name,label,type,data_kind})),total_columns:fields.length};},
@@ -68,10 +70,11 @@ function fixture({materialized=false,executionFails=false,mappings=[],finish='ex
   });
   const support=create({targetOrigin:'origin',targetBuild:'7.4.2'},python?{type:'programming.python',mode:'script',skipInputMapping:()=>false,
     configurationObservation:{condition:'python wizard',ready:()=>true}}:tabular?{type:tabular,mode:'group',
+    configurationObservation:{condition:'node wizard',ready:()=>true}}:grouping?{type:'transform.group_data',mode:'aggregate',lostInput:groupingLostInput,
     configurationObservation:{condition:'node wizard',ready:()=>true}}:undefined);
   const request={operation_id:'calc-apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:{workflow_id:'flow'},
-    target:{kind:'existing',type:'transform.calculator',ref:node},inputs:[],mappings,mode:'expression',parameters:{expressions:[]},finish};
-  const operation={id:'calc-apply',deadline:Date.now()+60000,skippedSource,nodeApply:{request,node,phases:[]},
+    target:{kind:'existing',type:'transform.calculator',ref:node},inputs:grouping?[{source:{...node,node_id:'above'},output:0,input:0}]:[],mappings,mode:'expression',parameters:grouping??{expressions:[]},finish};
+  const operation={id:'calc-apply',deadline:Date.now()+60000,skippedSource,...(grouping&&ran?{activatedSources:new Set(['above'])}:{}),nodeApply:{request,node,phases:[]},
     // The graph adapter refuses while a wizard is open (stand: «Workflow navigation changed»).
     nodeTargetAdapter:{observe:async()=>{if(surface!=='graph')throw Error('Workflow navigation changed');return {complete:true,document_id:'doc',workflow_ref:{workflow_id:'flow'},nodes:[],
       links:linked?[{source:'join',output:0,target:node.node_id,input:0}]:[],foreign_links:[],...graph};}}};
@@ -87,6 +90,37 @@ test('an unmaterialized existing input runs the saved configuration once before 
   assert.equal(value.input_materialization.unconnected_before,4);
   assert.ok(value.native_mapping.target_fields.every(t=>t.source));
   assert.equal(f.records.filter(e=>e.phase==='node_input_materialized').length,1);
+});
+
+// Hunt finding 110: a node above lost a key of a Grouping. The request with new keys first ran the old settings, which could only fail.
+const lost={...complete,source_fields:complete.source_fields.filter(f=>f.name!=='b'),target_fields:complete.target_fields.map(f=>f.name==='b'?{...f,source:null}:f)};
+const byKey={group_by:[{kind:'input_field',name:'key'}],measures:[]};
+test('a Grouping that gets new settings does not run the old ones when a field is gone from its input',async()=>{
+  for(const finish of ['execute','done']){
+    const f=fixture({initial:lost,grouping:byKey,finish}),value=await f.run();
+    assert.deepEqual(f.calls,['openInputPort','finish_wizard']);assert.equal(value.input_materialization,undefined);
+  }
+});
+test('a Grouping that keeps settings over a field that is gone is refused, with the field and what to send',async()=>{
+  const f=fixture({initial:lost,grouping:{}}),error=await f.run().then(()=>assert.fail('refusal expected'),e=>e);
+  assert.deepEqual(f.calls,['openInputPort','close']);
+  assert.match(error.message,/no longer has «b»/);assert.ok(error.message.indexOf('group_by')<error.message.indexOf('a, c, d'));assert.match(error.message,/group_by and parameters\.measures/);assert.match(error.message,/a, c, d, key, e/);
+  assert.deepEqual([error.nodePhaseRefusal.status,error.nodePhaseRefusal.cleanup_complete,error.nodePhaseRefusal.settings_unchanged],['FAILED',true,true]);
+  assert.deepEqual(error.nodePhaseRefusal.proof.gone,['b']);
+});
+test('a field that only changed its type is not called gone',async()=>{
+  const f=fixture({initial:retypedMapping,grouping:{}}),error=await f.run().then(()=>assert.fail('refusal expected'),e=>e);
+  assert.equal(error.nodePhaseRefusal.verification,'tabular_input_retyped_refused');
+  // Together with a field that is really gone, only that one is named.
+  const both=structuredClone(retypedMapping);both.target_fields.push(typed('Balance','real',null));
+  const g=fixture({initial:both,grouping:{}}),mixed=await g.run().then(()=>assert.fail('refusal expected'),e=>e);
+  assert.deepEqual(mixed.nodePhaseRefusal.proof.gone,['Balance']);assert.doesNotMatch(mixed.message,/«region_code»/);
+});
+test('the old settings still run once where a missing field may only be unread',async()=>{
+  // The source has not run in this session, or another node names its fields itself.
+  for(const options of [{grouping:byKey,ran:false},{grouping:{},ran:false},{}]){
+    const f=fixture({initial:lost,stays:true,...options});await f.run();assert.ok(f.calls.includes('execute:execute'),JSON.stringify(options));
+  }
 });
 
 test('a Done-only apply materializes the same way before committing the input',async()=>{
@@ -187,6 +221,14 @@ test('a requested input column edit on a complete input starts no run',async()=>
   const f=fixture({materialized:true,mappings:rename,edits:true});
   await f.run();
   assert.deepEqual(f.calls,['openInputPort','edit','finish_wizard']);
+});
+
+// Finding 114: the new field has no record until its column is made, so the order takes the records after the edit.
+test('a named new input field is put in its place with the column that the edit made',async()=>{
+  const names=['e','a','b','c','d','key'],f=fixture({edits:'adds',initial:{...complete,target_fields:complete.target_fields.filter(t=>t.name!=='e')},
+    mappings:[{direction:'input',port:0,fields:names.map(name=>({source:{kind:'configured_field',name}}))}]});
+  await f.run();
+  assert.deepEqual(f.calls,['openInputPort','edit',names.map(n=>'t-'+n),'finish_wizard']);
 });
 
 test('a reopened Python input without fields is run before a requested input edit too',async()=>{

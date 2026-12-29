@@ -5,7 +5,7 @@ import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {parseCapabilityResult,withBrowserReceipt} from '../lib/executor.mjs';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
-import {loginomFeedMetadata} from '../lib/user-results.mjs';
+import {loginomFeedMetadata,userResultSchema} from '../lib/user-results.mjs';
 import {createStorageBinding,withStorageIdentity} from '../lib/storage-policy.mjs';
 import {releasePendingNode,verifyRecoveredPendingNode,proveFinishLaunchRefused,NodeReleaseBlocked} from '../lib/node-pending-release.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
@@ -382,6 +382,21 @@ for(const [name,operation,options,blocked] of [
  if(blocked)assert.match(error.userAction,/Cancel/);
  assert.deepEqual(s.gestures,[]);
 });
+// Run 03c: the read of variables ended without the proof that its preview was closed, and the operation could not be released.
+for(const fault of ['none','menu','preview','locked','identity','action','phase','native','transport','pending'])
+test('a stopped read of variables is released from its quiet scheme: '+fault,async()=>{
+ const operation=stopped({transportUncertain:fault==='transport'}),key='node.variables.variable_output.internal';
+ operation.nodeApply.pending.phase=fault==='phase'?'configure':'read';
+ operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:key};
+ operation.receipt={state:fault==='pending'?'pending':'completed',receipt:{operation_id:fault==='identity'?'other':'apply:n7',action_key:fault==='action'?'ui.act':key,
+  phase:'variable_output',status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false,
+  output:{status:'AMBIGUOUS',verified:false,effect_possible:true,cleanup_complete:false,node_context:null,...(fault==='native'?{native_pending:true}:{})},error:null,trace:[]}};
+ const s=surface({menu:fault==='menu',dialog:fault==='preview',locked:fault==='locked'});
+ const [proof,error]=await release(operation,s.channel).then(v=>[v],e=>[null,e]);
+ assert.deepEqual(s.gestures,[]);
+ if(fault==='none'){assert.equal(proof?.verified,true,error?.message);assert.equal(proof.cleanup_complete,true);assert.equal(proof.effect_possible,false);}
+ else{assert.ok(error);assert.equal(error instanceof NodeReleaseBlocked,['menu','preview','locked'].includes(fault),error.message);}
+});
 test('an unobservable release surface asks the user to cancel the open wizard first',async()=>{
  const s=surface();s.channel.observe=async()=>{throw Error('Workspace scan budget exceeded');};
  const error=await release(stopped(),s.channel).then(()=>null,e=>e);
@@ -682,6 +697,11 @@ for(const foreign of [false,true])test('abandon_operation after '+type+' input '
  };
  const r=request();r.target.type=type;f.runtime.startNodeApply(r);
  const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+ // Run 05c: a menu closed without a choice is settled at once, a foreign wizard on the page keeps the phase.
+ if(clean&&!foreign){
+  assert.deepEqual([job.outcome.status,job.outcome.output.pending_phase,job.outcome.output.cleanup_complete],['FAILED',null,true]);
+  assert.equal(f.runtime.hasUnsettledWork(),false);f.runtime.assertPreparationAllowed();assert.deepEqual(ui.gestures,[]);return;
+ }
  assert.equal(job.outcome.output.pending_phase,'input_mapping');assert.equal(job.outcome.status,'AMBIGUOUS');
  const released=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-input'});
  if(foreign){
@@ -808,9 +828,14 @@ for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu',
   throw new NodeProcedureStepError(receipt);
  };
  const apply=request();apply.target.type=type;f.runtime.startNodeApply(apply);
- assert.equal((await f.runtime.waitNodeApply('apply',{timeoutMs:1000})).outcome.output.pending_phase,'input_mapping');
+ const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+ if(stage==='menu'){
+  // Run 05c: the refused opening is settled at once by the same proof that a release by hand would use.
+  assert.deepEqual([outcome.status,outcome.output.pending_phase,outcome.output.cleanup_complete],['FAILED',null,true]);
+  assert.deepEqual(ui.gestures,[]);
+ }else assert.equal(outcome.output.pending_phase,'input_mapping');
  if(closedInput||reopenedInput)assert.deepEqual((await f.runtime.inspect({operationId:'apply'})).output.recovery_options,['abandon_operation']);
- const result=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-sort'});
+ const result=stage==='menu'?undefined:await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-sort'});
  if(reopenedInput){
   assert.equal(result.error?.code,'NODE_RELEASE_REFUSED',JSON.stringify(result));
   assert.equal(native.card.Controller.FController,editedWizard);
@@ -827,7 +852,7 @@ for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu',
   return;
  }
  if(closedInput)assert.deepEqual(ui.gestures,[]);
- assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ if(result)assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
  assert.equal(f.runtime.hasUnsettledWork(),false);
  f.runtime.assertPreparationAllowed();
  assert.equal(original.phase,'released');
@@ -1026,8 +1051,10 @@ for(const fault of [
   throw Error('MCP error -32001: Request timed out');
  };
  const r=request();r.target.type='programming.python';f.runtime.startNodeApply(r);
- assert.equal((await f.runtime.waitNodeApply('apply',{timeoutMs:1000})).outcome.output.pending_phase,'input_mapping');
- if(['running','missing','foreign-receipt','wrong-receipt-owner','wrong-receipt-opening','wrong-receipt-status','incomplete-cleanup'].includes(fault)){
+ const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000}),settled=fault==='refused-before-click';
+ assert.equal(outcome.output.pending_phase,settled?null:'input_mapping');
+ if(settled)assert.deepEqual([outcome.status,rebinds],['FAILED',0]);
+ else  if(['running','missing','foreign-receipt','wrong-receipt-owner','wrong-receipt-opening','wrong-receipt-status','incomplete-cleanup'].includes(fault)){
   const inspected=await f.runtime.inspect({operationId:'apply'});
   assert.deepEqual(inspected.output.recovery_options,[]);
   await assert.rejects(f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-python'}),/Release proof unavailable/);
@@ -1067,6 +1094,26 @@ for(const fault of [null,'foreign','transport','cleanup'])test('JSON configure r
  f.handler.configure=async()=>({verified:true,cleanup_complete:true,effect_possible:false});
  f.runtime.startNodeApply({...r,operation_id:'next',target:{kind:'existing',type:'trees.from_json',ref:node},finish:'done'});
  assert.equal((await f.runtime.waitNodeApply('next',{timeoutMs:1000})).outcome.status,'SUCCEEDED');
+});
+
+// The links of a discarded step stay. Only its target phase tells whether it drew any: one that was there takes no action.
+for(const linked of [false,true])test('the reply of a discarded step tells whether it may have changed the links: '+linked,async()=>{
+ const source={...node,node_id:'source'},edge={source:'source',output:0,target:'new',input:0};
+ const graph={...graphOf(),nodes:[{ref:source,type:'imports.text',label:'Up',position:{x:80,y:280},inputs:[],outputs:[0]},
+  {ref:node,type:'trees.from_json',label:'Source',position:{x:320,y:280},inputs:[0],outputs:[0]}],links:linked?[]:[edge]};
+ const ui=surface({wizard:true,jsonList:true});
+ const f=fixture({type:'trees.from_json',release:()=>releasePendingNode({operation:f.context().operation,channel:ui.channel,
+  readReceipt:async()=>({state:'completed',receipt:{operation_id:'apply:picker',action_key:'ui.act',cleanup_complete:true}}),deadline:Date.now()+10000})});
+ f.adapter.observe=async()=>structuredClone(graph);
+ f.adapter.mutate=async e=>{assert.equal(e.kind,'connect');graph.links.push(edge);return {status:'SUCCEEDED',cleanup_complete:true};};
+ f.handler.configure=async()=>{f.context().operation.lastReceipt={id:'apply:picker',operation_id:'apply:picker',action_key:'ui.act'};
+  throw Error('Node procedure readiness timeout: JSON column option; no mutation was authorized');};
+ const r={...request(),target:{kind:'existing',type:'trees.from_json',ref:node},inputs:[{source,output:0,input:0}]};f.runtime.startNodeApply(r);
+ const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000}),reply=nodeResultReply(job,{userProfile:true}).structuredContent;
+ assert.equal(reply.configuration?.status,'discarded',JSON.stringify(job));
+ assert.deepEqual(reply.phases,[{phase:'target',effect_possible:linked}]);
+ const checked=new AjvJsonSchemaValidator().getValidator(userResultSchema)(reply);
+ assert.equal(checked.valid,true,checked.errorMessage);
 });
 
 for(const classified of [false,true])test('a completed REST configure failure releases its draft and admits the next node operation (automatic='+classified+')',async()=>{
@@ -1205,11 +1252,13 @@ test('Calculator configure scan refusal retains recovery when its Close control 
   operation:{deadline:Date.now()+10000,nodeApply:{pending:{phase:'configure'},node,request:{target:{type:'transform.calculator'}}},
    nodeTargetAdapter:{observe:async()=>graphOf()}},channel})});
  f.handler.modes=['expression'];
+ f.drivers.mapPorts=async()=>({verified:true,cleanup_complete:true,effect_possible:false,definition:{total_columns:272}});
  f.handler.configure=async()=>{throw Error('Workspace scan budget exceeded; UI_SCAN_LIMIT');};
  f.runtime.startNodeApply({...request(),target:{...request().target,type:'transform.calculator'},mode:'expression',
   read:{ports:[0],sample_rows:1,require_exact_numbers:true}});
  const stopped=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  assert.equal(stopped.outcome.output.pending_phase,'configure');
+ assert.match(stopped.outcome.error.message,/receives 272 fields.*transform\.reform_columns/);
  assert.deepEqual(stopped.outcome.output.output,{status:'not_refreshed',evidence_ref:null,ports:[]});
  const refused=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'missing-close'});
  assert.equal(refused.error.code,'NODE_RELEASE_REFUSED');

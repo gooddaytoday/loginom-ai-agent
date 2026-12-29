@@ -603,6 +603,11 @@ describe("SessionModelTransport", () => {
     const started = Deferred.makeUnsafe<void>()
     const messages = queue<string | Uint8Array, AIError>()
     let closed = 0
+    const item = exchange("idle")
+    const accepted: WebSocketChannelExchange = {
+      ...item,
+      driver: { ...item.driver, observe: (_create, frame) => Effect.succeed({ type: "frame", frame }) },
+    }
     const connector: WebSocketConnector = {
       open: () =>
         Effect.succeed({
@@ -616,10 +621,11 @@ describe("SessionModelTransport", () => {
       connector,
       Effect.gen(function* () {
         const transport = yield* SessionModelTransport.Service
-        const running = yield* collect(transport.bind(session), exchange("idle")).pipe(
+        const running = yield* collect(transport.bind(session), accepted).pipe(
           Effect.forkChild({ startImmediately: true }),
         )
         yield* Deferred.await(started)
+        yield* Queue.offer(messages, "created")
         yield* Effect.yieldNow
 
         yield* TestClock.adjust("30 minutes")
@@ -627,9 +633,91 @@ describe("SessionModelTransport", () => {
 
         expect(result).toMatchObject({
           _tag: "Failure",
-          failure: { reason: { _tag: "Transport", code: "idle-timeout", delivery: "ambiguous" } },
+          failure: { reason: { _tag: "Transport", code: "idle-timeout", delivery: "accepted" } },
         })
         expect(closed).toBe(1)
+      }),
+    )
+  })
+
+  test("gives up on a request the provider never starts to answer long before the idle timeout", async () => {
+    const started = Deferred.makeUnsafe<void>()
+    const messages = queue<string | Uint8Array, AIError>()
+    let closed = 0
+    const connector: WebSocketConnector = {
+      open: () =>
+        Effect.succeed({
+          sendText: () => Deferred.succeed(started, undefined),
+          messages: Stream.fromQueue(messages),
+          close: Effect.sync(() => closed++).pipe(Effect.andThen(Queue.shutdown(messages)), Effect.asVoid),
+        }),
+    }
+
+    await runWithTestClock(
+      connector,
+      Effect.gen(function* () {
+        const transport = yield* SessionModelTransport.Service
+        const running = yield* collect(transport.bind(session), exchange("unanswered")).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        )
+        yield* Deferred.await(started)
+        yield* Effect.yieldNow
+
+        yield* TestClock.adjust("89 seconds")
+        expect(running.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust("1 second")
+        yield* Effect.yieldNow
+        expect(running.pollUnsafe()).toBeDefined()
+        const result = yield* Effect.result(Fiber.join(running))
+
+        if (result._tag !== "Failure") throw new Error("expected a failure")
+        expect(result.failure.reason).toMatchObject({
+          _tag: "Transport",
+          code: "first-frame-timeout",
+          delivery: "ambiguous",
+        })
+        // The runner repeats the request on a new connection.
+        expect(result.failure.isRetryable).toBe(true)
+        expect(closed).toBe(1)
+      }),
+    )
+  })
+
+  test("lets a model that has started to answer stay silent for minutes", async () => {
+    const started = Deferred.makeUnsafe<void>()
+    const messages = queue<string | Uint8Array, AIError>()
+    const connector: WebSocketConnector = {
+      open: () =>
+        Effect.succeed({
+          sendText: () => Deferred.succeed(started, undefined),
+          messages: Stream.fromQueue(messages),
+          close: Queue.shutdown(messages),
+        }),
+    }
+    const item = exchange("reasoning")
+    const reasoning: WebSocketChannelExchange = {
+      ...item,
+      driver: {
+        ...item.driver,
+        observe: (_create, frame) => Effect.succeed({ type: frame === "created" ? "frame" : "completed", frame }),
+      },
+    }
+
+    await runWithTestClock(
+      connector,
+      Effect.gen(function* () {
+        const transport = yield* SessionModelTransport.Service
+        const running = yield* collect(transport.bind(session), reasoning).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        )
+        yield* Deferred.await(started)
+        yield* Queue.offer(messages, "created")
+        yield* Effect.yieldNow
+
+        yield* TestClock.adjust("20 minutes")
+        yield* Queue.offer(messages, "completed:reasoning")
+
+        expect(yield* Fiber.join(running)).toEqual(["created", "completed:reasoning"])
       }),
     )
   })

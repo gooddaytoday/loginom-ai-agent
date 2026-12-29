@@ -363,6 +363,47 @@ test('a graph-only observation omits table cells and keeps the graph',async()=>{
   }
 });
 
+test('a wizard too large to read is closed by its own button, read as a region of its own',async()=>{
+  const page = new Page(),c=wizardStepFixture(page);
+  page.add('button',c.base+';btnClose','',{x:500,y:80,width:26,height:26},c.form);
+  for(let i=0;i<300;i++)page.add('table', null, 'Field'+i, undefined, c.form);
+  for(let i=0;i<6000;i++)page.add('span', null, '', undefined, c.form);
+  const execute=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+   {expected_build:build,expected_origin:origin,prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1'}},...options},
+   async()=>({verified:true,document_id:'doc',workflow_id:'wf',node_id:'node',surface:'wizard',tid:c.base}));
+  const regions=(await execute({mode:'observe',discover_roots:true})).output,ref=tid=>regions.ui.elements.find(e=>e.tid===tid)?.ref;
+  assert.equal((await execute({mode:'observe',root_ref:regions.wizard.root_ref})).error.code,'UI_SCAN_LIMIT');
+  const {output}=await execute({mode:'observe',root_ref:ref(c.base+';btnClose')});
+  assert.equal(output.wizard.status,'observed');assert.equal(output.wizard.root_ref,regions.wizard.root_ref);
+  const close=output.ui.elements.find(e=>e.tid===c.base+';btnClose');
+  assert.ok(close.allowed_actions.includes('click'));
+  const closed=await execute({mode:'act',snapshot:output,action:{verb:'click',ref:close.ref}});
+  assert.equal(closed.status,'SUCCEEDED',JSON.stringify(closed.error));assert.deepEqual(page.events,['click']);
+});
+
+test('the regions name an open window before the rows of long lists',async()=>{
+  // Every row of a Loginom list is a table of its own, and a window stands after them in the page. Live, 272 fields: the
+  // editor of a new calculator expression was cut off, and the step had no control to fill.
+  const page = new Page(),wizard=page.add('div','MF;TF-1;WizrdMCF');
+  for(let i=0;i<300;i++)page.add('table', null, 'Field'+i, undefined, wizard);
+  const editor=page.add('div','MF;TF-1;WizrdMCF;ExprDataEditForm');editor.attrs.class='x-window';
+  const {ui} = (await page.execute({ mode: 'observe', discover_roots: true })).output;
+  assert.equal(ui.elements.length, 240);
+  assert.deepEqual(ui.elements.slice(0,2).map(e=>e.tid), ['MF;TF-1;WizrdMCF','MF;TF-1;WizrdMCF;ExprDataEditForm']);
+});
+
+test('a graph-only observation does not walk the data of a hidden wide preview',async()=>{
+  const page = new Page(),base='MF;TF-1;ModelForm;PreviewWindow;PreviewForm;DataSetForm';
+  page.add('div', 'MF;TF-1;Graph;Источник', '', { x: 200, y: 100, width: 100, height: 50 });
+  page.add('span', 'MF;TF-1;Graph;Источник;Label;Label', 'Источник', { x: 200, y: 100, width: 80, height: 20 });
+  const preview=page.add('div', base);preview.style.display='none';
+  for(const part of ['grdDataTable','normalHeaderCt']){const grid=page.add('div', base+';'+part, '', undefined, preview);for(let i=0;i<8000;i++)page.add('span', null, '', undefined, grid);}
+  const outcome = await page.execute({ mode: 'observe', omit_table_cells:true });
+  assert.equal(outcome.status, 'SUCCEEDED', JSON.stringify(outcome.error));
+  assert.equal(outcome.output.nodes[0].node_ref.node_label, 'Источник');
+  assert.ok(outcome.output.scan.visited_elements<100);
+});
+
 test('storage table observation inventories headers once while preserving per-table redaction',async()=>{
   const clock=fixtureClock(),page=new Page({clock:clock.Date});
   const root=page.add('button','MF;TF-1;FileStorageForm;pnlFileStorage;tbl','Files');
@@ -2287,6 +2328,19 @@ test('Python Next reports only a stable error from the owned wizard: '+mode,asyn
  else assert.equal(result.error.code,'WIZARD_STEP_NOT_CONFIRMED');
 });
 
+test('the calculator page does not walk its list of incoming fields',async()=>{
+ // Live, 272 fields: every one is drawn, 7 elements each, and the names are read from the list's own store.
+ const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
+ const list=page.add('div',c.base+';CalcDataWizard;grdFields;tbl','',undefined,c.form);
+ for(let i=0;i<6500;i++)page.add('span',null,'',undefined,list);
+ const {output,error}=await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+  {expected_build:build,expected_origin:origin,mode:'observe',prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1'}}},
+  async()=>({verified:true,document_id:'doc',workflow_id:'wf',node_id:'node',surface:'wizard',tid:c.base}));
+ assert.equal(error,null);assert.equal(output.wizard.stage,'calculator');
+ assert.ok(output.ui.elements.some(e=>e.tid===c.base+';CalcDataWizard;btnAddExpr'));
+ assert.ok(output.scan.visited_elements<100);
+});
+
 test('calculator Preview rejects a native formula error before Next or Done',async()=>{
  const page=new Page(),c=wizardStepFixture(page);
  c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
@@ -2310,7 +2364,8 @@ test('calculator Preview accepts only its native modal and closes with an observ
  // long_owned_loading: Loginom computes a heavy preview under its busy mask on the wizard longer than 60 reads.
  // regex_warnings (sp1 №8): an uncompilable regex pattern warns on every preview row, far beyond 4096 characters;
  // many_warnings: long data warnings on 300 rows are not formula errors.
- for(const fault of ['none','heavy','owned_loading','long_owned_loading','foreign_loading','console_error','regex_warnings','many_warnings','foreign_form','foreign_owner','loading','incomplete']) {
+ // wide: run 09a, a formula over 24 fields. The preview draws each of them in every row, beyond the scan budget.
+ for(const fault of ['none','wide','heavy','owned_loading','long_owned_loading','foreign_loading','console_error','regex_warnings','many_warnings','foreign_form','foreign_owner','loading','incomplete']) {
   const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard';c.marker.id='calc-page';
   page.add('button',c.base+';CalcDataWizard;btnAddExpr','',undefined,c.marker);
   page.add('button',c.base+';CalcDataWizard;btnPreview','Предпросмотр',{x:20,y:20,width:90,height:24},c.marker);
@@ -2335,6 +2390,12 @@ test('calculator Preview accepts only its native modal and closes with an observ
   const showPreview=()=>{
    popup=page.add('div',c.base+';CalcPreviewForm','',{x:100,y:100,width:600,height:400});popup.id='preview';popup.attrs.class='x-window';
    page.add('div',c.base+';CalcPreviewForm;p.h;close','',{x:650,y:110,width:30,height:30},popup).attrs.class='x-tool';
+   if(fault==='wide'){
+    for(const name of ['grdPreview','grdVars','CodeConsole']){
+     const grid=page.add('div',c.base+';CalcPreviewForm;'+name,'',{x:110,y:140,width:580,height:150},popup);
+     for(let i=0;i<25*270;i++)page.add('td',null,'7',undefined,grid);
+    }
+   }
    const warn=Text=>({isModel:true,data:{Text,MessageType:1}});
    const records=fault==='console_error'?[{isModel:true,data:{Text:'Revenue: неверный аргумент',MessageType:2}}]
     :fault==='regex_warnings'?Array.from({length:120},(_,i)=>warn(`Ошибка вычисления выражения "Флаг ${i%3}", строка ${Math.floor(i/3)} входного набора (Regular expression compile error at offset 3: unrecognized character after (? or (?- ${'x'.repeat(300)})`))
@@ -2362,9 +2423,10 @@ test('calculator Preview accepts only its native modal and closes with an observ
   const result=await execute({mode:'act',snapshot,action:{verb:'click',ref:button.ref},
    // The node procedure passes the operation deadline to a click in an observed wizard.
    ...(fault==='long_owned_loading'&&{deadline:page.context.Date.now()+600000,settlement_timeout_ms:600000})});
-  const settles=['none','heavy','owned_loading','long_owned_loading','many_warnings'].includes(fault);
+  const settles=['none','wide','heavy','owned_loading','long_owned_loading','many_warnings'].includes(fault);
   assert.equal(result.status,settles?'SUCCEEDED':'AMBIGUOUS',fault+JSON.stringify(result.error));
   assert.equal(page.events.filter(e=>e==='click').length,1);
+  if(fault==='wide')assert.ok(result.output.scan.omitted_regions.includes('preview_data_cells')&&result.output.scan.visited_elements<200);
   if(fault==='console_error') {
    assert.equal(result.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED');
    assert.equal(result.output.wizard.calculator_validation.source,'loginom_calculator_preview_console');
@@ -2432,6 +2494,44 @@ test('LAB-2775 calculator Preview preserves the live parse error and omits the m
  }
 });
 
+// Hunt run 03b, 2026-12-27: the message box was still repainting when the step checked the document before OK. The box stayed
+// open, the step had no result and the person was asked to close it by hand.
+for(const fault of ['repaints','hint','never_settles','other_text','other_box'])test('Preview parse-error msgbox is looked at again while it repaints: '+fault,async()=>{
+ const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
+ page.add('button',c.base+';CalcDataWizard;btnPreview','Предпросмотр',{x:20,y:20,width:90,height:24},c.form);
+ const message='Loginom '+build+' Настройка прервана 1. Ошибка разбора выражения "id" 1.1. Неизвестная функция Технические подробности OK';
+ const components={};page.context.Ext={getCmp:id=>components[id]};let dialog,ok,looks=0,hint;
+ const execute=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+  {expected_build:build,expected_origin:origin,prepared_node_context:{node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1'}},...options},
+  async()=>({verified:true,document_id:'doc',workflow_id:'wf',node_id:'node',surface:'wizard',tid:c.base}));
+ const snapshot=(await execute({mode:'observe'})).output;snapshot.node_calculator={verified:true,expressions:[{name:'id',formula:'UpperCase(X)'}]};
+ const button=snapshot.ui.elements.find(e=>e.tid.endsWith(';btnPreview')),click=page.mouse.click;
+ const show=text=>{
+  dialog=page.add('div','msgbox','',{x:300,y:200,width:400,height:200});dialog.attrs.class='x-window x-message-box';dialog.id='error-box';dialog.innerText=text;
+  page.add('h1',null,'Loginom '+build,undefined,dialog).attrs.role='heading';page.add('div',null,text,undefined,dialog);
+  ok=page.add('a','msgbox;tlb;ok','OK',{x:450,y:350,width:60,height:30},dialog);
+  const box={el:{dom:dialog}};components['error-box']=box;page.context.bg.ext={errormessage:{ErrorMsg:{FInstance:{FMessageBox:box}}}};
+ };
+ page.mouse.click=async(...args)=>{await click(...args);if(dialog)dialog.remove();else{show(message);if(fault==='hint')hint=page.add('div','ttip','',{...ok.box});}};
+ page.beforeHandleGeometry=element=>{
+  if(element!==ok)return;
+  looks++;
+  if(fault==='repaints'&&looks<=3||fault==='never_settles')page.mutationObserver.pending.push({});
+  if(fault==='other_text')dialog.innerText=message.replace('"id"','"other"');
+  if(fault==='other_box'){dialog.remove();show(message);}
+  if(fault==='hint'&&looks===2)hint.remove();
+ };
+ page.waitForTimeout=async ms=>page.clock.advance(ms);
+ const result=await execute({mode:'act',snapshot,action:{verb:'click',ref:button.ref}}),clicks=page.events.filter(e=>e==='click').length;
+ if(['repaints','hint'].includes(fault)){
+  assert.equal(result.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED',JSON.stringify(result.error));assert.equal(result.error.message,message);
+  assert.equal(clicks,2);assert.equal(result.output.ui.dialogs.length,0);
+ }else{
+  assert.equal(result.status,'AMBIGUOUS');assert.equal(clicks,1);assert.equal(result.output.ui.dialogs.length,1);
+  assert.notEqual(result.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED');if(fault==='never_settles'){assert.equal(result.error.code,'UI_EPOCH_CHANGED');assert.equal(looks,10);}
+ }
+});
+
 test('observed Preview parse-error msgbox is read and dismissed before a typed refusal',async()=>{
  for(const tid of ['msgbox','msgbox-1','msgbox-12']) for(const fault of ['none','display_label','ambiguous_label','foreign_message','other_field','changed_owner']) {
   const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
@@ -2481,6 +2581,42 @@ test('wizard step clicks once and verifies only the requested stage in the same 
     assert.equal(page.events.filter(e=>e==='click').length,1);
     assert.ok(result.trace.some(e=>e.event==='wizard_step_verified' && e.to_stage==='input_mapping' && e.settings_applied===false));
     assert.equal(result.output.verification_required,true);
+  }
+});
+
+// Hunt run 09a, 27.12.2026: after the last long measure Loginom showed its whole text in a hint, and the hint lay over the middle
+// of «Далее». The observation proved another point of the button, so the button counted as free, and the step kept trying the middle.
+for(const covered of ['middle','late','whole'])test('a wizard step presses its button at the observed visible point under a hint: '+covered,async()=>{
+  const page=new Page(),c=wizardStepFixture(page);Object.assign(page.context,{innerWidth:1000,innerHeight:800});
+  c.button.box={x:600,y:300,width:120,height:140};
+  const hint=page.add('div',null,'Методы агрегации для Средняя цена товара по всем складам за месяц:Сумма',{x:300,y:covered==='whole'?300:350,width:420,height:covered==='whole'?140:30});
+  const snapshot=await page.observe(),button=snapshot.ui.elements.find(e=>e.wizard_step);
+  if(covered==='whole')assert.equal(button.interaction.state,'point_not_observed');
+  else assert.deepEqual(clone(button.interaction),{state:'point_observed',point:{x:660,y:335}});
+  if(covered==='late')page.beforeHandleGeometry=element=>{if(element===c.button)Object.assign(hint.box,{y:300,height:140});};
+  page.waitForTimeout=async ms=>{page.clock.advance(ms);};
+  const click=page.mouse.click;page.mouse.click=async(...args)=>{await click(...args);c.advance();};
+  const result=covered==='whole'?null:await page.act({verb:'wizard_step',ref:button.ref,expected_stage:'input_mapping'},snapshot);
+  if(covered==='middle'){
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.deepEqual(page.clickedPoints,[{x:660,y:335,clickCount:1}]);
+  }else{
+    if(result){assert.equal(result.status,'NOT_APPLIED');assert.equal(result.error.code,'UI_REFERENCE_OBSCURED');assert.equal(result.effect_possible,false);}
+    assert.deepEqual(page.clickedPoints,[]);
+  }
+});
+
+test('beside its middle a control is pressed only on itself, never on another control inside it',async()=>{
+  for(const inner of ['icon','own text']) {
+    const page=new Page(),c=wizardStepFixture(page);Object.assign(page.context,{innerWidth:1000,innerHeight:800});
+    const row=page.add('div',c.base+';btnRow','Выручка',{x:300,y:300,width:200,height:40},c.form);
+    page.add(inner==='icon'?'img':'span',null,'',{x:330,y:300,width:40,height:40},row);
+    page.add('div',null,'',{x:371,y:300,width:200,height:40});
+    const snapshot=await page.observe(),element=snapshot.ui.elements.find(e=>e.tid===row.attrs['data-tid']);
+    assert.deepEqual(clone(element.interaction),{state:'point_observed',point:{x:350,y:320}});
+    const result=await page.act({verb:'click',ref:element.ref},snapshot);
+    assert.equal(result.status,inner==='icon'?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result.error));
+    assert.deepEqual(page.clickedPoints,inner==='icon'?[]:[{x:350,y:320,clickCount:1}]);
   }
 });
 
@@ -3964,6 +4100,29 @@ async function observeOutputColumnBatch({page,base},label='Sum'){
   validateNodeUiAction(action,snapshot,binding);
   return {node,snapshot,act:()=>run({mode:'act',snapshot,action})};
 }
+
+// Hunt run 02a, 2026-12-27: a hint over the middle of the name input. The observation proved another visible point of the
+// same input, but the step tried only the middle and stopped the node for good.
+for(const covered of ['middle','late','whole'])test('an output batch clicks the observed visible point of a partly covered input: '+covered,async()=>{
+  const editor=outputColumnEditorFixture(),{page,inputs}=editor;
+  Object.assign(page.context,{innerWidth:1000,innerHeight:800});
+  const hint=page.add('div',null,'',{...inputs.edtName.box,x:inputs.edtName.box.x+50,width:150});
+  if(covered==='whole')hint.box.x=inputs.edtName.box.x;
+  const {snapshot,act}=await observeOutputColumnBatch(editor);
+  const input=snapshot.ui.elements.find(e=>e.ref===snapshot.wizard.column_parameters.fields.name.input_ref);
+  if(covered==='whole')assert.equal(input.interaction.state,'point_not_observed');
+  else assert.deepEqual(clone(input.interaction),{state:'point_observed',point:{x:330,y:212.5}});
+  if(covered==='late')page.beforeHandleGeometry=element=>{if(element===inputs.edtName)hint.box.x=inputs.edtName.box.x;};
+  const result=await act();
+  if(covered==='middle'){
+    assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+    assert.deepEqual(page.clickedPoints[0],{x:330,y:212.5,clickCount:1});
+    assert.deepEqual([inputs.edtName.value,inputs.edtDisplayName.value],['QuantitySum','Sum']);
+  }else{
+    assert.equal(result.status,'NOT_APPLIED');assert.equal(result.error.code,'UI_REFERENCE_OBSCURED');
+    assert.equal(result.effect_possible,false);assert.deepEqual(page.clickedPoints,[]);
+  }
+});
 
 test('W1 rejects an output batch when the native owner changes on Tab after the name',async()=>{
   const editor=outputColumnEditorFixture(),{page,inputs}=editor;
@@ -6671,6 +6830,40 @@ test('a graph caption with a credential word hides nothing of its exact native n
  }
 });
 
+// Hunt run 09a, 27.12.2026: a press on the output of a node at the right edge made Loginom draw the diagram anew, and the name of
+// the port stayed with another drawing. The step waited 15 s for the port to accept a press, the next one refused the source.
+for(const place of ['its own','the next port','two drawings','the drawing of another port'])test('a port redrawn without its name keeps its gestures by its place beside the node: '+place,async()=>{
+ const f=scriptGraphFixture('Sum','bg-vendor-icon-calcdata'),{page}=f,at=(box,shift=0)=>({x:box.x-40,y:box.y-25+shift,width:box.width,height:box.height});
+ const blank=page.add('g',null,'',{x:0,y:0,width:15,height:20},f.body.parentElement);
+ f.states.set(f.node.FCell,{shape:{node:f.body},...at(f.body.box)});
+ f.states.set(f.port.FCell,{shape:{node:blank},...at(f.output.box,place==='the next port'?22:0)});
+ if(place==='two drawings')page.add('g',f.tid+';Output_Data-1','',f.output.box,f.body.parentElement);
+ // The fixture adds a native port for every drawing with a port name: only the first one is a port of the node.
+ f.node.FPorts[1].FCollection.splice(1);
+ if(place==='the drawing of another port'){
+  const own=f.port,hidden={parent:f.node,FCell:{parent:f.node.FCell},data:{},FType:1,FSubType:1,FGuid:'port-hidden'};
+  f.node.FPorts[1].FCollection.push(hidden);f.states.set(hidden.FCell,f.states.get(own.FCell));f.states.set(own.FCell,{shape:{node:f.output},...at(f.output.box)});
+ }
+ const s=await page.observe(),port=s.ui.elements.find(e=>e.tid===f.tid+';Output_Data-0');
+ if(['its own','the drawing of another port'].includes(place)){
+  assert.equal(port.signature.native_graph.status,'non_script');
+  assert.ok(['click','press'].every(verb=>port.allowed_actions.includes(verb)),JSON.stringify(port));
+ }else{
+  assert.equal(port.signature.native_graph.status,'unconfirmed');assert.deepEqual(clone(port.allowed_actions),[]);
+ }
+});
+
+// Hunt 27.12: the component palette covers the left part of a scrolled diagram with elements that have no data-tid of their
+// own or above them, and a tooltip can look the same. Only the place tells them apart: beyond the diagram or over it.
+test('a covered part of a graph node tells whether it is beyond the visible diagram',async()=>{
+ const f=scriptGraphFixture('Sum','bg-vendor-icon-calcdata'),{page}=f,canvas=f.body.parentElement;canvas.box={x:90,y:60,width:200,height:300};Object.assign(page.context,{innerWidth:1000,innerHeight:800});
+ page.add('div',null,'',{x:0,y:0,width:90,height:400});page.add('div',null,'',{x:215,y:105,width:40,height:30});
+ const s=await page.observe(),part=name=>s.ui.elements.find(e=>e.tid===f.tid+name).interaction;
+ assert.equal(part(';Input_Data-0').state,'point_not_observed');assert.equal(part(';Input_Data-0').beyond_diagram,true);
+ assert.equal(part(';Output_Data-0').state,'point_not_observed');assert.equal(part(';Output_Data-0').beyond_diagram,undefined);
+ assert.equal(part('').state,'point_observed');assert.equal(part('').beyond_diagram,undefined);
+});
+
 test('the model reads a node caption with a credential word, never a password field beside it',async()=>{
  const {page,tid,node}=scriptGraphFixture('Пароль_клиента','bg-vendor-icon-restclient');
  node.FGuid='f4e7502e-9fbb-4bff-8188-2e907fed167c';node.FLabel.FRawValue='Пароль клиента';
@@ -9146,6 +9339,31 @@ test('cancel process is typed and binds exact native record root and owner',asyn
  const applied=await f.execute({mode:'act',action:{verb:'cancel_process',ref:item.ref},snapshot:r.output});
  assert.equal(applied.status,'SUCCEEDED');assert.equal(f.page.events.filter(e=>e==='click').length,1);
 });
+// Live 28.12: the launched node waited for a request above it, so only its launch as a whole could be cancelled.
+const waitingLaunch=f=>{
+ const child=(internalId,id,data)=>({isModel:true,internalId,data:{id,Status:0,...data},childNodes:[]});
+ const waiting=child('waiting','15.2',{ModelNode:f.owner.data,CanCancelProcess:false,ProgressBarCls:'bg-progress-ptpsNotStarted'});
+ Object.assign(f.record.data,{id:'15',ModelNode:null,loaded:true});
+ f.record.childNodes=[child('above','15.1',{ModelNode:{},CanCancelProcess:true,ProgressBarCls:'bg-progress-ptpsProcessing'}),waiting];
+ return waiting;
+};
+test('a running launch is offered for cancelling through the child of the prepared node that waits in it',async()=>{
+ const f=await cancelProcessFixture();waitingLaunch(f);
+ const item=(await f.execute({mode:'observe'})).output.ui.elements.find(e=>e.tid==='mnContextMenu;mniCancel');
+ assert.deepEqual(clone(item.process_menu.cancellation),{root_id:'root-a',record_id:'2854',process_id:'15',node_id:'node-a',
+  owner_verified:true,can_cancel:true,source:'native_process_model_identity',waiting_process_id:'15.2',waiting_record_id:'waiting'});
+});
+for(const [name,change] of Object.entries({
+ 'another launch':(f,waiting)=>waiting.data.ModelNode={},
+ 'a launch whose own child has started':(f,waiting)=>Object.assign(waiting.data,{CanCancelProcess:true,ProgressBarCls:'bg-progress-ptpsProcessing'}),
+ 'a launch whose children are not loaded':f=>f.record.data.loaded=false,
+ 'a finished launch':f=>Object.assign(f.record.data,{CanCancelProcess:false,Status:3,ProgressBarCls:'bg-progress-ptpsCompleted'}),
+ 'two own children':(f,waiting)=>f.record.childNodes[0].data.ModelNode=waiting.data.ModelNode,
+}))test('cancelling is not offered for '+name,async()=>{
+ const f=await cancelProcessFixture();change(f,waitingLaunch(f));
+ const item=(await f.execute({mode:'observe'})).output.ui.elements.find(e=>e.tid==='mnContextMenu;mniCancel');
+ assert.equal(item?.process_menu?.cancellation,undefined);assert.ok(!item?.allowed_actions.includes('cancel_process'));
+});
 for(const fault of ['owner','record','root','completed','not_cancellable','unknown_status','duplicate','selected','unbound'])
  test('cancel process refuses '+fault+' before any gesture',async()=>{
   const f=await cancelProcessFixture(),r=await f.execute({mode:'observe'});
@@ -9697,11 +9915,12 @@ test('bound output scans omit inactive Table interiors while keeping live contro
 });
 
 
-test('bound preview schema controls do not enumerate data rows but retain blockers',async()=>{
+// Live, 272 columns: Loginom draws every column of a preview, 28 elements for a header alone, and keeps the window in the page.
+for(const part of ['grdDataTable','normalHeaderCt'])test('bound preview schema controls do not enumerate '+part+' but retain blockers',async()=>{
  const page=new Page(),base='MF;TF-1;ModelForm;PreviewWindow';
  const root=page.add('div',base),data=page.add('div',base+';PreviewForm;DataSetForm','',undefined,root);
  page.add('button',base+';p.h;close','Close',undefined,root);
- const grid=page.add('div',data.attrs['data-tid']+';grdDataTable','',undefined,data);
+ const grid=page.add('div',data.attrs['data-tid']+';'+part,'',undefined,data);
  const rows=page.add('div',grid.attrs['data-tid']+';grd-1;tbl','',undefined,grid);
  for(let i=0;i<6200;i++)page.add('span',null,'portfolio data',undefined,rows);
  const mask=page.add('div',null,'Loading',undefined,rows);mask.attrs.class='x-mask-msg';
@@ -9716,6 +9935,20 @@ test('bound preview schema controls do not enumerate data rows but retain blocke
  assert.equal(result.output.ui.table_cells.filter(c=>c.data_cell).length,0);
 });
 
+
+// Run 03b: the scenario around a submodel keeps its preview window in the page, hidden. The observation of the shown window
+// alone does not see it, but its Close button has the same name.
+for(const outer of ['hidden','shown'])test('the Close button of the shown preview is clicked beside an outer preview window: '+outer,async()=>{
+ const page=new Page(),base='MF;TF-1;ModelForm;PreviewWindow';
+ const add=x=>{const root=page.add('div',base,'',{x,y:100,width:300,height:300});root.attrs.class='x-window';page.add('button',base+';p.h;close','Close',{x:x+250,y:110,width:20,height:20},root);return root;};
+ const other=add(100);add(500);other.style.display='none';
+ const whole=await page.observe(),root=whole.ui.dialogs[0]?.ref??whole.ui.elements.find(e=>e.tid===base+';p.h;close').signature.dialog_ref;
+ const seen=await page.execute({mode:'observe',root_ref:root}),buttons=seen.output.ui.elements.filter(e=>e.tid===base+';p.h;close');
+ assert.equal(buttons.length,1);assert.equal(buttons[0].bounding_box.x,750);assert.equal(buttons[0].identity.anchor_tid,base+';p.h;close');
+ if(outer==='shown')other.style.display='';
+ const result=await page.act({verb:'click',ref:buttons[0].ref},seen.output);
+ assert.equal(result.status,outer==='hidden'?'SUCCEEDED':'NOT_APPLIED',JSON.stringify(result.error));
+});
 
 test('duplicate overview keys require a matching prepared native navigation identity',async()=>{
  for(const mode of ['bound','unbound','foreign']){
@@ -9739,6 +9972,26 @@ test('completed graph node exposes only deactivation from rendered native mode a
  const result=await f.execute({mode:'act',action:{verb:'deactivate_graph_node',ref:e.ref},snapshot:r.output});
  assert.equal(result.status==='SUCCEEDED',!drift);assert.equal(f.page.events.filter(e=>e==='click').length,drift?0:1);
  }
+});
+
+// Loginom redraws the whole graph when a closed wizard changed several nodes at once: the nodes get their new status, the
+// caption of the button does not. The press itself follows the status of the node.
+test('the graph launch button is read from the status of the node when Loginom left its caption behind',async()=>{
+ for(const [caption,status,mode] of [['deactivate',3,'execute'],['deactivate',0,'execute'],['deactivate',1,'deactivate'],['execute',1,'deactivate'],['execute',3,'execute']]){
+  const f=graphLaunchFixture(),name=caption+'/'+status;f.owner.GetStatus=()=>status;
+  if(caption==='deactivate'){f.button.attrs['data-qtip']='Деактивировать узел';f.button.children[0].attrs.class='bg-icon-stop';}
+  const r=await f.execute({mode:'observe'}),e=r.output.ui.elements.find(e=>e.tid===f.button.attrs['data-tid']);
+  assert.equal(e.graph_execution.mode,mode,name);assert.deepEqual(clone(e.allowed_actions),[mode+'_graph_node'],name);
+  const done=await f.execute({mode:'act',action:{verb:mode+'_graph_node',ref:e.ref},snapshot:r.output});
+  assert.equal(done.status,'SUCCEEDED',name);assert.equal(f.page.events.filter(e=>e==='click').length,1,name);
+ }
+});
+test('a node that changed its status after the observation is not pressed under the old caption',async()=>{
+ const f=graphLaunchFixture();let status=1;f.owner.GetStatus=()=>status;
+ f.button.attrs['data-qtip']='Деактивировать узел';f.button.children[0].attrs.class='bg-icon-stop';
+ const r=await f.execute({mode:'observe'}),e=r.output.ui.elements.find(e=>e.tid===f.button.attrs['data-tid']);status=3;
+ const done=await f.execute({mode:'act',action:{verb:'deactivate_graph_node',ref:e.ref},snapshot:r.output});
+ assert.equal(done.status,'NOT_APPLIED');assert.equal(f.page.events.filter(e=>e==='click').length,0);
 });
 
 // Independent float32 measurements reproduce Chromium's fractional device scale.
@@ -10026,6 +10279,19 @@ test('D70 blocking window diagnostics retain native visibility and geometry with
  root.remove();const replacement=page.add('div','OpenDialogForm','',root.box);replacement.attrs.class='x-window';
  assert.equal((await run()).windows[0].status,'incarnation_changed');
  assert.equal(page.events.filter(e=>e==='click').length,0);
+});
+
+test('a blocking message box gives its words and visible buttons, without the hidden ones',async()=>{
+ const page=new Page(),box=page.add('div',null,'',{x:500,y:300,width:400,height:140});box.attrs.class='x-window x-message-box';box.id='messagebox-1001';
+ page.context.innerWidth=1280;page.context.innerHeight=800;
+ page.add('div',null,'Loginom '+build,{x:510,y:305,width:200,height:20},box).attrs.class='x-title-text';
+ page.add('div',null,'Пакет  "Долги"\nбыл закрыт',{x:510,y:340,width:300,height:40},box);
+ for(const [name,label,width] of [['ok','OK',75],['yes','Удалить',0]])page.add('a','msgbox;tlb;'+name,label,{x:600,y:400,width,height:width?26:0},box);
+ box.innerText='Loginom '+build+'\nПакет  "Долги"\nбыл закрыт\nOK';
+ page.context.Ext={getCmp:id=>id===box.id?{el:{dom:box},$className:'Ext.window.MessageBox',xtype:'messagebox',hidden:false}:null};
+ const ref=(await page.observe()).ui.dialogs[0].ref,code=makeBlockingWindowDiagnosticCode({refs:[ref],origin,build});
+ const result=await vm.runInNewContext('('+code+')',{})({evaluate:async(fn,arg)=>{page.context.diagnosticArg=arg;return vm.runInContext('('+fn.toString()+')(diagnosticArg)',page.context);}});
+ const {title,text,buttons}=clone(result.windows[0]);assert.deepEqual({title,text,buttons},{title:'Loginom '+build,text:'Пакет "Долги" был закрыт',buttons:['OK']});
 });
 
 // LAB-454 nav-preflight:2332-2342: Join input0 Close keeps nine exact

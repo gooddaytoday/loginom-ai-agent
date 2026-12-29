@@ -23,7 +23,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
  const unchanged=unchangedImport||unchangedTransform;
  const owner=javascript?{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,
   node_id:request.target.ref.node_id,operation_id:operation.id,ui_epoch:Date.now()}:null;
- let channel,signal,driver,execution,sourceReceipt;
+ let channel,signal,driver,execution,sourceReceipt,launching;
  const enter=ctx=>{
   signal=ctx.signal;signal?.throwIfAborted();operation.deadline=ctx.deadline;
   if(javascript)need(['document_id','workflow_id','node_id'].every(key=>ctx.node?.[key]===owner[key]),
@@ -137,7 +137,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
    need(sourceReceipt?.intent==='preserve','JavaScript reread source admission missing');
    return withJavascriptSourcePolicyBoundary({phase:'finish',owner,deadline:ctx.deadline,record:onRecord},async()=>{
     const fresh=sourceAdmission(ctx),receipt=await fresh.admit({});
-    return fresh.withEffect({receipt,owner},launch);
+    return fresh.withEffect({receipt,owner},()=>{const work=launch();launching=work.then(()=>{},()=>{});return work;});
    });
   },
   async waitExecution(ctx){
@@ -146,6 +146,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
    try{execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});}
    catch(error){
     if(!ctx.stopSignal?.aborted||error!==ctx.stopSignal.reason||operation.transportUncertain)throw error;
+    await channel.recordStop(ctx.execution);
     execution=await driver.stop();
    }
    return execution;
@@ -185,9 +186,10 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
   // Same-ID delivery retries return the original worker. Unknown browser effects
   // stay blocked; this route never restarts an uncertain execution automatically.
   verifyContinuation:async()=>false,
-   releasePendingPhases:javascript?['read']:['finish','read'],
+   launchSettled:()=>launching,
+   releasePendingPhases:javascript?['read']:['finish','execute','read'],
    async releasePending(state,{signal}={}){
-    need((javascript?['read']:['finish','read']).includes(state.pending?.phase),'Only a stopped output-read finish or read can be released here');
+    need((javascript?['read']:['finish','execute','read']).includes(state.pending?.phase),'Only a stopped output-read finish, wait or read can be released here');
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
     enter({signal,deadline,document_id:state.request.document_id,
      workflow_ref:state.request.workflow_ref,node:state.node});

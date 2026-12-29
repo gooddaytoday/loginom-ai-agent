@@ -54,3 +54,24 @@ test('a step stopped before its node was known is released on a quiet scenario a
  assert.equal(outcome.status,'FAILED');assert.equal(outcome.error.code,'STEP_OUTCOME_UNCONFIRMED');assert.equal(outcome.output.released_phase,'target');
  assert.equal(f.guard.blockedOperation(),undefined);assert.equal(f.runtime.hasUnsettledWork(),false);
 });
+
+// Live 28.12: right after a cancelled run Loginom still redrew the scheme, the step was looked at once and kept, and the next
+// edit was refused although dock_node_stop had already released the step.
+test('a step released by dock_node_stop is let go once the scheme settles',async()=>{
+ const f=await stoppedFinishWithGuard({release:true});
+ f.guard.admit('dock_node_stop',{operation_id:f.id});
+ const recovered=await f.runtime.recover(f.id,{strategy:'abandon_operation',recoveryOperationId:'release-1'});
+ assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered.error));
+ assert.equal(f.guard.blockedOperation()?.id,f.id);
+ setTimeout(f.closeWizard,700);
+ await f.guard.finish('dock_node_stop',{operation_id:f.id},{structuredContent:f.runtime.nodeApplyStatus(f.id)},undefined,f.signal);
+ assert.equal(f.guard.blockedOperation(),undefined);
+ assert.equal(f.guard.admit('dock_node_apply',next()).step.id,'apply-next');
+});
+// Nothing was calculated any more and that stop released nothing: the result still has to be looked at.
+test('dock_node_stop for a step that had ended before does not stand for the check of its result',async()=>{
+ const f=await stoppedFinishWithGuard({release:true}),args={operation_id:f.id};
+ await f.runtime.recover(f.id,{strategy:'abandon_operation',recoveryOperationId:'release-1'});f.closeWizard();
+ f.guard.admit('dock_node_stop',args);await f.guard.finish('dock_node_stop',args,{structuredContent:f.runtime.nodeApplyStatus(f.id)},undefined,f.signal);
+ assert.equal(f.guard.blockedOperation()?.id,f.id);assert.ok(f.guard.admit('dock_node_apply',next()).blocked);
+});

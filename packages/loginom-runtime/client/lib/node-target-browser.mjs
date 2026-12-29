@@ -7,6 +7,7 @@ import {exportPaletteScroll} from './text-export-palette.mjs';
 import {schemaRowCountEvent} from './schema-row-counts.mjs';
 import {layoutPosition,nodeFootprint} from './node-layout.mjs';
 import {readNodeGroup} from './node-group.mjs';
+import {clientErrorNote} from './client-error-window.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlacementGap,nodePlacementOverflow,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
 
 // Read cached graph objects and rendered SVG only. Never dereference the data
@@ -16,7 +17,7 @@ export async function readGraph(page, task) {
   // Reuse completed browser receipts, not captions alone, to recognize a
   // source renamed by our own wizard completion in this prepared workflow.
   const finishes=[...(page[Symbol.for('loginom-dock.operation-receipts.v1')]?.values()??[])]
-    .filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
+    .filter(text=>/"wizard_(?:finish|execute)_graph_verified"/.test(text)).map(text=>JSON.parse(text)).filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
     .map(r=>({context:r.outcome.output?.prepared_node_context,trace:r.outcome.trace}));
   return page.evaluate(({ request, types, origin, build, read_bindings=false, window_blocker_selector,
     track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, capture_input_for, snapshot_details=false, reopened, release_node }) => {
@@ -257,8 +258,13 @@ export async function readGraph(page, task) {
               ||[...exact(candidate)].filter(e=>containers[0].contains(e)).length!==1))return false;
             if(!variableRedraw&&[...exact(candidate)].filter(e=>containers[0].contains(e)).length!==1)return false;
             const portBox=e.getBoundingClientRect();
-            return graph.getCellAt(portBox.x-box.x+containers[0].scrollLeft+portBox.width/2,
-              portBox.y-box.y+containers[0].scrollTop+portBox.height/2)===p.FCell;
+            if(graph.getCellAt(portBox.x-box.x+containers[0].scrollLeft+portBox.width/2,
+              portBox.y-box.y+containers[0].scrollTop+portBox.height/2)===p.FCell)return true;
+            // Inside a submodel Loginom draws the graph 3 px away from its own coordinates, so at a small scale the hit misses a
+            // port 6 px wide. Its place beside the body of the node is the same on the page and in the diagram, give or take the rounding.
+            const own=graph.view.getState(p.FCell),owner=graph.view.getState(n.FCell),bodyBox=owner?.shape?.node?.getBoundingClientRect();
+            return !!bodyBox&&[['x','width'],['y','height']].every(([at,size])=>{
+              const centre=b=>b[at]+b[size]/2;return Math.abs(centre(portBox)-centre(bodyBox)-centre(own)+centre(owner))<=2;});
           });
           if(rendered.length===1){
             renderedPort=rendered[0];ptid=renderedPort.getAttribute('data-tid');nativeRebound=!!variableRedraw;
@@ -424,7 +430,29 @@ function nativeMovePositionMatches(actual,original,requested,{before,after}) {
 
 // Fixed UI gestures used only through the enclosing graph phase. The complete
 // pre-effect graph must still match immediately before the gesture.
-export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph=samePlacementGraph, overflow, gap, addOnlyWindow, matchesNativeMove=nativeMovePositionMatches) {
+// A visible point of one link: its middle and four more places first, then the whole curve from the target end, where no other
+// link enters the port, with both edges of its clickable stroke. A point counts only when the page itself puts this link on top.
+export function ownedLinkPoint(e){
+  const covers=new Set(),own=q=>{
+    const top=document.elementFromPoint(q.x,q.y);if(top&&(top===e||e.contains(top)))return true;
+    const name=top?.closest?.('[data-tid]')?.getAttribute('data-tid')?.split(';Graph;')[1]?.split(';')[0];
+    if(name)covers.add(name.includes('|')?'link '+name.split('|')[0]+' → '+name.split('|')[2]:name);
+    return false;
+  };
+  for(const path of [e,...e.querySelectorAll('path')].filter(p=>typeof p.getTotalLength==='function')){
+    const matrix=path.getScreenCTM();if(!matrix)continue;
+    const length=path.getTotalLength(),at=fraction=>{const p=path.getPointAtLength(length*fraction),q=new DOMPoint(p.x,p.y).matrixTransform(matrix);return {x:q.x,y:q.y};};
+    for(const fraction of [.5,.25,.75,.9,.1]){const q=at(fraction);if(own(q))return q;}
+    const steps=Math.min(400,Math.ceil(length*Math.hypot(matrix.a,matrix.b)/4));
+    for(let i=steps-1;i>0;i--){
+      const q=at(i/steps),next=at((i+1)/steps),far=Math.hypot(next.x-q.x,next.y-q.y)||1;
+      for(const side of [0,3,-3]){const beside={x:q.x-(next.y-q.y)/far*side,y:q.y+(next.x-q.x)/far*side};if(own(beside))return beside;}
+    }
+  }
+  return {covered_by:[...covers].slice(0,4)};
+}
+
+export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph=samePlacementGraph, overflow, gap, addOnlyWindow, matchesNativeMove=nativeMovePositionMatches, linkPoint=ownedLinkPoint) {
   const guardGraph=(expected,observed,message,options)=>{
     if(sameGraph(expected,observed,options))return;
     const error=Error(message);
@@ -432,7 +460,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       &&!sameGraph(expected,observed,{...options,contentOnly:true}))error.code='NODE_GRAPH_CONFLICT';
     throw error;
   };
-  let effectPossible=false, held=false, transient=false, outcome,placementRefusal,placementNavigation,placementNavigationUncertain=false,paletteScroll=null,paletteScrollUncertain=false,moveGeometry,deletion,collapseMessage;
+  let effectPossible=false, deletionUnconfirmed=false, held=false, transient=false, outcome,placementRefusal,placementNavigation,placementNavigationUncertain=false,paletteScroll=null,paletteScrollUncertain=false,moveGeometry,deletion,collapseMessage;
   let gestureBefore=task.effect.before;
   let dropBinding,ownedWindowNodeId;
   let moveSnapsToOrigin=false;
@@ -485,6 +513,16 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     };
     const issue=async(chosen,timeout)=>chosen==='delete_key'?canvas.press('Delete',{timeout}):remove.click({timeout});
     return {remove,canvas,command,issue};
+  };
+  // Selecting an object redraws the toolbar: a button can move into its overflow or go dead for a moment. Nothing is pressed yet,
+  // so choose the command again, with every check of the selection, until it stays the same from before them to after them.
+  const settledCommand=async(name,command,check,refusal)=>{
+    for(let look=0;;look++){
+      const chosen=await wait(name,command,1000),graph=await check(),current=await command();
+      if(current===chosen)return {command:chosen,graph};
+      if(look===19)throw new Error(refusal+' ('+chosen+' → '+(current??'unavailable')+')');
+      await page.waitForTimeout(80);
+    }
   };
   const drag=async(source,to,paletteTid)=>{
     let previous;
@@ -715,7 +753,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
           const current=await read(page,task),owners=current.nodes.filter(n=>n.ref.node_id===p.ref.node_id);
           if(owners.length!==1||owners[0].type!=='transform.col_union_data')throw Error('ColUnion input owner changed');
           if(owners[0].inputs.length>p.input)return 'created';
-        }else if(await page.locator('[data-tid^='+JSON.stringify(tid+';Input_Data-')+']').count()>p.input)return 'created';
+        }else if(await find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram').locator('[data-tid^='+JSON.stringify(tid+';Input_Data-')+']').count()>p.input)return 'created';
         if(await find(tid+';Input_Add;Data').count()===1)return 'choose';
         return null;
       });
@@ -758,15 +796,8 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       const linkIdentities=await nativeLinks();
       const link=find(linkTid);
       if(await link.count()!==1)throw new Error('Owned link is not uniquely rendered');
-      const hitTest=()=>link.evaluate(e=>{
-        const paths=[e,...e.querySelectorAll('path')].filter(p=>typeof p.getTotalLength==='function');
-        for(const path of paths){const matrix=path.getScreenCTM();if(!matrix)continue;for(const fraction of [.5,.25,.75,.9,.1]){
-          const p=path.getPointAtLength(path.getTotalLength()*fraction),q=new DOMPoint(p.x,p.y).matrixTransform(matrix),top=document.elementFromPoint(q.x,q.y);
-          if(top&&(top===e||e.contains(top)))return {x:q.x,y:q.y};}}
-        throw new Error('Owned link has no reachable curve point');
-      });
-      let hit=await hitTest().catch(error=>{if(service||!String(error.message).includes('no reachable curve point'))throw error;return null;});
-      if(!hit){
+      let hit=await link.evaluate(linkPoint);
+      if(hit.covered_by&&!service){
         // Another link's navigation may have moved the view: reveal this link,
         // or only its target end when it is wider than the canvas, then retry.
         const canvas=find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram');
@@ -774,35 +805,39 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
           position:before.nodes.find(n=>n.ref.node_id===ids[0]).position,prefix:task.request.workflow_ref.prefix,scrollNode:true,
           remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();guardGraph(before,await read(page,task),'Graph changed during link navigation');}});
         if(!(await navigate([p.edge.source,p.edge.target])).fully_visible)await navigate([p.edge.target]);
-        hit=await hitTest();
+        hit=await link.evaluate(linkPoint);
       }
+      if(hit.covered_by)throw new Error('Owned link has no reachable curve point'+(hit.covered_by.length?': it lies under '+hit.covered_by.map(name=>'«'+name+'»').join(', ')
+        +'. Move one of these nodes aside (dock_node_apply on it with target.position), then repeat this request with a NEW operation_id':''));
       // Selection can fail to appear. Leave time to return its ambiguous receipt
       // before the enclosing transport deadline, without repeating the gesture.
       if(remaining()<=1000)throw new Error('Insufficient deadline for owned link selection');
-      await ensureContext();effectPossible=true;await page.mouse.click(hit.x,hit.y);
+      await ensureContext();effectPossible=true;deletionUnconfirmed=true;await page.mouse.click(hit.x,hit.y);
       const bend=find(linkTid+';TargetBend');
       await wait('owned_link_selection_visible',async()=>await bend.count()===1&&await bend.isVisible(),1000);
       const selected=await page.evaluate(()=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
         return d.FmxGraph.getSelectionCells().map(c=>({edge:c.edge===true,tid:d.FmxGraph.view.getState(c)?.shape?.node?.getAttribute('data-tid')}));});
       if(selected.length!==1 || selected[0].edge!==true || selected[0].tid!==linkTid)throw new Error('Deletion selection includes another object');
       const owned=deleteCommandFor(task.request.workflow_ref.prefix+';ModelForm');
-      const command=await wait('single_link_delete_toolbar_reachable',owned.command);
-      // A loading mask may appear after the owned selection click. Read only
-      // until it clears; never replay selection or accept changed graph/GUIDs.
-      const selectedGraph=await wait('owned_link_selection_graph_ready',async()=>{
-        try{return await read(page,task);}catch(error){
-          if(String(error.message).includes('Graph is blocked'))return null;
-          throw error;
-        }
-      },1000);
-      const stillSelected=await page.evaluate(tid=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const cells=d.FmxGraph.getSelectionCells();return cells.length===1&&cells[0].edge===true&&d.FmxGraph.view.getState(cells[0])?.shape?.node?.getAttribute('data-tid')===tid;},linkTid);
-      // Name every failed condition so a live refusal explains itself (D3a: four checks, one message).
-      const failed=[];
-      if(!stillSelected)failed.push('the owned link is no longer the single selection');
-      if(!sameGraph(before,selectedGraph))failed.push('the observed graph changed');
-      if(JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities))failed.push('native link identities changed');
-      if(await owned.command()!==command)failed.push('the delete command changed');
-      if(failed.length)throw new Error('Owned link selection or graph changed before deletion: '+failed.join('; '));
+      const refusal='Owned link selection or graph changed before deletion: ';
+      const {command,graph:selectedGraph}=await settledCommand('single_link_delete_toolbar_reachable',owned.command,async()=>{
+        // A loading mask may appear after the owned selection click. Read only
+        // until it clears; never replay selection or accept changed graph/GUIDs.
+        const selectedGraph=await wait('owned_link_selection_graph_ready',async()=>{
+          try{return await read(page,task);}catch(error){
+            if(String(error.message).includes('Graph is blocked'))return null;
+            throw error;
+          }
+        },1000);
+        const stillSelected=await page.evaluate(tid=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const cells=d.FmxGraph.getSelectionCells();return cells.length===1&&cells[0].edge===true&&d.FmxGraph.view.getState(cells[0])?.shape?.node?.getAttribute('data-tid')===tid;},linkTid);
+        // Name every failed condition so a live refusal explains itself (D3a: four checks, one message).
+        const failed=[];
+        if(!stillSelected)failed.push('the owned link is no longer the single selection');
+        if(!sameGraph(before,selectedGraph))failed.push('the observed graph changed');
+        if(JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities))failed.push('native link identities changed');
+        if(failed.length)throw new Error(refusal+failed.join('; '));
+        return selectedGraph;
+      },refusal+'the delete command changed');
       // Selection redraws node bodies. Rebind only after the complete graph,
       // native link GUIDs and exact single-edge selection have been preserved.
       gestureBefore=selectedGraph;
@@ -823,7 +858,8 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         if(!exactSelected||JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities))
           throw Error('Owned link identity changed before native confirmation');
       }
-      await yes.click({timeout:remaining()});transient=false;
+      // Only this answer deletes the link: what stopped earlier has asked at most.
+      deletionUnconfirmed=false;await yes.click({timeout:remaining()});transient=false;
     }else if(kind==='delete_node'){
       // Reuse the exact node selection, or select it by an owned body pixel
       // (never its Setting/Launch controls) before the Delete-selected command.
@@ -857,14 +893,17 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       await wait('owned_node_selection',selection,1000);
       const modelTid=task.request.workflow_ref.prefix+';ModelForm';
       const {command:deleteCommand,issue}=deleteCommandFor(modelTid);
-      const command=await wait('single_node_delete_toolbar_reachable',deleteCommand);
-      const selectedGraph=await wait('owned_node_selection_graph_ready',async()=>{
-        try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
-      },1000);
-      if(!sameGraph(before,selectedGraph)||await deleteCommand()!==command||!await selection())throw new Error('Owned node selection, graph or Delete command changed before deletion');
+      const refusal='Owned node selection, graph or Delete command changed before deletion';
+      const {command,graph:selectedGraph}=await settledCommand('single_node_delete_toolbar_reachable',deleteCommand,async()=>{
+        const selectedGraph=await wait('owned_node_selection_graph_ready',async()=>{
+          try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
+        },1000);
+        if(!sameGraph(before,selectedGraph)||!await selection())throw new Error(refusal);
+        return selectedGraph;
+      },refusal);
       await ensureContext();const timeout=remaining();
       gestureBefore=selectedGraph;
-      effectPossible=true;transient='delete';
+      effectPossible=true;deletionUnconfirmed=true;transient='delete';
       await issue(command,timeout);
       const message=questionLocator();
       await message.waitFor({state:'visible',timeout:Math.min(15000,remaining())});
@@ -882,7 +921,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       await wait('single_node_confirmation_reachable',async()=>{try{await point(yes);return true;}catch{return false;}});
       if((await message.textContent()).trim()!==text||!await selection())throw new Error('Single node confirmation or selection changed');
       deletion={confirmation_text:text.slice(0,200)};
-      await yes.click({timeout:remaining()});transient=false;
+      deletionUnconfirmed=false;await yes.click({timeout:remaining()});transient=false;
     }else if(kind==='group_nodes'||kind==='ungroup_node'){
       // One button: with several nodes selected it collapses them, with a submodel selected it expands it.
       const expand=kind==='ungroup_node',ids=expand?[p.ref.node_id]:p.refs.map(ref=>ref.node_id),title=expand?'Развернуть подмодель':'Свернуть узлы в подмодель',modelTid=task.request.workflow_ref.prefix+';ModelForm';
@@ -911,12 +950,14 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         const target=await button.isVisible()?button:more;
         try{await point(target);return target===button?'toolbar':'menu';}catch{return null;}
       };
-      const chosen=await wait(expand?'expand_command_reachable':'collapse_command_reachable',command,1000);
-      const selectedGraph=await wait('owned_group_selection_graph_ready',async()=>{
-        try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
-      },1000);
-      const unchanged=async()=>await selection()&&await command()===chosen;
-      if(!sameGraph(before,selectedGraph)||!await unchanged())throw Error('Owned selection, graph or command changed before the press');
+      const refusal='Owned selection, graph or command changed before the press';
+      const {command:chosen,graph:selectedGraph}=await settledCommand(expand?'expand_command_reachable':'collapse_command_reachable',command,async()=>{
+        const selectedGraph=await wait('owned_group_selection_graph_ready',async()=>{
+          try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
+        },1000);
+        if(!sameGraph(before,selectedGraph)||!await selection())throw Error(refusal);
+        return selectedGraph;
+      },refusal);
       gestureBefore=selectedGraph;
       if(chosen==='menu'){
         await more.click({timeout:remaining()});transient=true;
@@ -997,7 +1038,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       try{dropLinkGuids=await handle.jsonValue();}finally{await handle.dispose();}
     }
     outcome={status:'SUCCEEDED',effect_possible:true,after,...(collapseMessage?{message:collapseMessage}:{}),...(addOnly?{drop_link_guids:dropLinkGuids}:{})};
-  }catch(error){if(error.placement_navigation_unverified){effectPossible=true;placementNavigationUncertain=true;}outcome={...outcome,status:effectPossible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effectPossible,error:String(error.message),...(!effectPossible&&error.code==='NODE_GRAPH_CONFLICT'?{error_code:error.code}:{}),...(placementRefusal?{placement_refusal:placementRefusal}:{})};}
+  }catch(error){if(error.placement_navigation_unverified){effectPossible=true;placementNavigationUncertain=true;}outcome={...outcome,status:effectPossible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effectPossible,...(effectPossible&&deletionUnconfirmed?{deletion_unconfirmed:true}:{}),error:String(error.message),...(!effectPossible&&error.code==='NODE_GRAPH_CONFLICT'?{error_code:error.code}:{}),...(placementRefusal?{placement_refusal:placementRefusal}:{})};}
   finally{try{if(held){await page.mouse.up();held=false;}if(transient==='delete'){const open=await questionLocator().count()===1?await questionPrefix():null,cancel=find((open??'msgbox')+';tlb;no');if(open&&await cancel.isVisible())await cancel.click({timeout:3000});}else if(transient){
     if(outcome.error_code==='NODE_GRAPH_CONFLICT')throw Error('Transient UI ownership is unconfirmed after a graph conflict');
     await page.keyboard.press('Escape');
@@ -1022,13 +1063,16 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
   return outcome;
 }
 
-// Read-only mask settling is shared by link navigation and hover preparation.
-async function observeLinkGraph(page,task,read) {
+// Read-only mask settling is shared by link navigation, hover preparation and the first look of the steps that follow the
+// creation of a node. For these a dialog is a refusal at once: only a loading mask goes away by itself.
+export async function observeLinkGraph(page,task,read,{maskOnly=false}={}) {
   for(let attempt=0;attempt<3;attempt++){
     try{return await read(page,task);}catch(error){
       if(attempt===2||!String(error.message).includes('Graph is blocked'))throw error;
+      if(maskOnly&&await page.evaluate(()=>[...document.querySelectorAll('[role="dialog"]')].some(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden')))throw error;
       const timeout=Math.min(15000,Math.max(1,task.deadline-Date.now()));
-      await page.waitForFunction(()=>![...document.querySelectorAll('[role="dialog"],.bg-mask-message,.x-mask-msg')].some(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden'),null,{timeout});
+      await page.waitForFunction(selector=>![...document.querySelectorAll(selector)].some(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden'),
+        (maskOnly?'':'[role="dialog"],')+'.bg-mask-message,.x-mask-msg',{timeout}).catch(timedOut=>{throw maskOnly?error:timedOut;});
     }
   }
 }
@@ -1132,8 +1176,8 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
           if(tabs.length!==1||tabs[0]!==receipt.tab||!tabs[0].isConnected||!tabs[0].classList.contains('x-tab-active'))return 'tab';
           if(masks.length!==1||model.FView?.el?.dom!==masks[0]||!visible(masks[0]))return 'model_form';
           if(roots.length!==1||model.FDiagram?.FmxGraph?.container!==roots[0]||!masks[0].contains(roots[0]))return 'graph';
-          const sources=exact(e.getAttribute('data-tid'));
-          if(sources.length!==1||!roots[0].contains(sources[0]))return 'source';
+          const sources=exact(e.getAttribute('data-tid')).filter(e=>roots[0].contains(e));
+          if(sources.length!==1)return 'source';
           // Rebind only DOM drawings still owned by the same native controller,
           // workflow receipt and active tab. The full graph is checked before hover.
           element=sources[0];
@@ -1162,11 +1206,11 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
       const component=panel&&globalThis.Ext?.getCmp?.(panel.id);
       const roots=exact(request.workflow_ref.prefix+';ModelForm;cmpDiagram');
       const diagram=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController?.FDiagram;
-      const graph=diagram?.FmxGraph,root=roots[0],sources=exact(e.getAttribute('data-tid'));
+      const graph=diagram?.FmxGraph,root=roots[0],sources=exact(e.getAttribute('data-tid')).filter(e=>root?.contains(e));
       if(Date.now()>=deadline||location.origin!==origin||bg?.app?.Version!==build
         ||panels.length!==1||!panel.classList.contains('x-panel-status')||component?.el?.dom!==panel||component.modal===true
         ||!current.hit?.matches('.x-resizable-handle.x-resizable-handle-north')||current.hit.parentElement!==panel
-        ||roots.length!==1||graph?.container!==root||sources.length!==1||sources[0]!==element||!root.contains(element)
+        ||roots.length!==1||graph?.container!==root||sources.length!==1||sources[0]!==element
         ||[...document.querySelectorAll('[role="dialog"],[aria-modal="true"],.bg-mask-message,.x-mask-msg,.x-menu,.x-tip')].some(visible))return null;
       const owners=diagram.FNodes?.FCollection?.filter(n=>n.FGuid===sourceId);
       if(owners?.length!==1)return null;
@@ -1175,7 +1219,9 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
         &&graph.view.getState(p.FCell)?.shape?.node===element);
       if(ports.length!==1)return null;
       const v=root.getBoundingClientRect();
-      if(graph.getCellAt(current.x-v.x+root.scrollLeft,current.y-v.y+root.scrollTop)!==ports[0].FCell)return null;
+      // The drawing above proves the port. Inside a submodel its centre is 3 px off in the diagram: a link or nothing is there.
+      const hit=graph.getCellAt(current.x-v.x+root.scrollLeft,current.y-v.y+root.scrollTop);
+      if(hit&&hit.edge!==true&&hit!==ports[0].FCell)return null;
       return revealed?null:{reveal:true};
     },{request:task.request,origin:task.origin,build:task.build,deadline:maskDeadline,sourceId:task.effect.parameters?.edge?.source,revealed});
     if(point?.status==='NOT_APPLIED')return point;
@@ -1207,10 +1253,10 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
     try{
       const diagnostic=await page.evaluate(({sourceTid,rootTid})=>{
         const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
-        const roots=exact(rootTid),sources=exact(sourceTid);
-        if(roots.length!==1||sources.length!==1||!roots[0].contains(sources[0]))return {source_identity_changed:true,source_tid:sourceTid.slice(0,96),
-          root_matches:roots.length,source_matches:sources.length,
-          graph_source_matches:roots.length===1?sources.filter(e=>roots[0].contains(e)).length:null};
+        const roots=exact(rootTid),drawn=exact(sourceTid),sources=drawn.filter(e=>roots[0]?.contains(e));
+        if(roots.length!==1||sources.length!==1)return {source_identity_changed:true,source_tid:sourceTid.slice(0,96),
+          root_matches:roots.length,source_matches:drawn.length,
+          graph_source_matches:roots.length===1?sources.length:null};
         const e=sources[0],b=e.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2,hit=document.elementFromPoint(x,y);
         const describe=n=>n?{tag:n.tagName.toLowerCase().slice(0,24),tid:n.getAttribute('data-tid')?.slice(0,96)??null,
           role:n.getAttribute('role')?.slice(0,24)??null,class:n.getAttribute('class')?.slice(0,96)??null}:null;
@@ -1243,7 +1289,7 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
   return after;
 }
 
-export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,record=async()=>{},requireNoNativeWindow=false}) {
+export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,record=async()=>{},requireNoNativeWindow=false,answerClientError=async()=>null}) {
   if(build!=='7.4.2')throw new Error('Node target browser profile is verified only for Loginom 7.4.2');
   let request;
   const graphBlockers='[role="dialog"],.bg-mask-message,.x-mask-msg';
@@ -1255,7 +1301,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
   const observeGraph=async(value,deadline,{readBindings=false,releaseNode}={})=>{
       request=value;
       const renderDeadline=Math.min(deadline,Date.now()+15000);
-      let maskRefresh=0;
+      let maskRefresh=0,clientErrorAsked=false;
       for(;;){
         try{return await call(readCode(task({read_bindings:readBindings,release_node:releaseNode})),deadline);}
         catch(error){
@@ -1269,6 +1315,12 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
             await call('async page => {await page.evaluate(()=>new Promise(resolve=>{const timer=setTimeout(resolve,100);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(timer);resolve();}));}));return true;}',deadline);
             await new Promise(resolve=>setTimeout(resolve,80));
             continue;
+          }
+          if(!clientErrorAsked&&message.includes('Graph is blocked')){
+            clientErrorAsked=true;
+            const answered=await answerClientError(deadline);
+            if(answered?.status==='closed')continue;
+            if(answered)throw Error(clientErrorNote(answered));
           }
           if(requireNoNativeWindow&&message.includes('Graph is blocked by a native window'))
             throw Object.assign(Error('Graph is blocked by a native window. Close it, wait for the graph to settle, then inspect the same operation.'),
@@ -1355,7 +1407,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
         top:model(b.top,view.y,view.scroll.y,view.translate.y),bottom:model(b.bottom,view.y,view.scroll.y,view.translate.y)}));
   },${JSON.stringify(except??null)})`,deadline).catch(()=>null);
   // The place along the links for a new node, or for an existing one whose port another node covers.
-  const layoutPlace=async(value,graph,tid,deadline,reserved=[])=>{
+  const layoutPlace=async(value,graph,tid,deadline,reserved=[],connection)=>{
     const moving=value.target.kind==='existing'?value.target.ref.node_id:undefined,others=graph.nodes.filter(n=>n.ref.node_id!==moving);
     // On an empty canvas the grid search below picks the first visible place.
     if(!others.length||others.some(n=>!Number.isFinite(n.position?.x)||!Number.isFinite(n.position?.y)))return null;
@@ -1366,7 +1418,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       outputs:(n.outputs?.length??0)+(n.variable_outputs?.length??0)});
     return layoutPosition({nodes:others.map(n=>({id:n.ref.node_id,...n.position,height:size(n).height,scenario:n.type==='variables.user'||n.boundary_role!==undefined})),
       links:[...graph.links,...graph.variable_links??[]].map(e=>[e.source,e.target]).filter(ids=>!ids.includes(moving)),
-      sources:[...value.inputs,...value.variable_inputs??[]].map(i=>i.source.node_id),
+      sources:[...[...value.inputs,...value.variable_inputs??[]].map(i=>i.source.node_id),...connection?[connection]:[]],
       footprint:own?size(own):nodeFootprint({type:value.target.type,label:value.target.label}),
       obstacles:[...obstacles,...reserved.map(p=>({left:p.x-32,right:p.x+96,top:p.y-40,bottom:p.y+160}))],
       requested:own?undefined:value.target.position,min:NODE_POSITION_MIN});
@@ -1403,7 +1455,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       return call(`async page=>page.evaluate(${schemaRowCountEvent.toString()},${JSON.stringify(event)})`,deadline).catch(()=>false);
     },
     observeInputLink:(value,nodeId,deadline)=>call(readCode(task({request:value,read_only:true,capture_input_for:nodeId})),deadline),
-    async choosePosition(value,graph,deadline,signal,reserved){
+    async choosePosition(value,graph,deadline,signal,reserved,connection){
       // Only new REST auto-placement and its private implicit encoder (the
       // reserved argument) use the larger footprint; other nodes keep policy.
       const clearance=value.target.kind==='new'&&!value.target.position&&(['integration.rest_request','integration.soap_request','imports.database'].includes(value.target.type)||reserved!==undefined);
@@ -1413,7 +1465,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       const tid=value.workflow_ref.prefix+';ModelForm;cmpDiagram';
       // Lay the node out along its links first (D74). The grid search below knows only the visible canvas and stays
       // for a canvas whose drawings cannot be measured or leave no such place.
-      const laidOut=await layoutPlace(value,graph,tid,deadline,reserved);
+      const laidOut=await layoutPlace(value,graph,tid,deadline,reserved,connection);
       if(laidOut)return laidOut;
       if(value.target.kind==='new'&&value.target.position)return structuredClone(value.target.position);
       return call(`async page=>page.locator('[data-tid='+${JSON.stringify(JSON.stringify(tid))}+']').evaluate(e=>{
@@ -1532,7 +1584,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       const options={receipt_namespace:'node-target:'+request.document_id,receipt_id:effect.id,
         operation_id:effect.id,receipt_signature:createHash('sha256').update(JSON.stringify(effect)).digest('hex')};
       // Allow cleanup and receipt delivery after the original create deadline.
-      return await call(withBrowserReceipt(`(${mutateGraph.toString()})(page,${JSON.stringify(t)},${readGraph.toString()},${exportPaletteScroll.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${revealNodePlacement.toString()},${samePlacementGraph.toString()},${nodePlacementOverflow.toString()},${nodePlacementGap.toString()},{bind:${bindAddOnlyDrop.toString()},read:${readAddOnlyDrop.toString()},settle:${settleAddOnlyDrop.toString()}},${nativeMovePositionMatches.toString()})`,options),deadline,effect.kind==='create'?5000:0);
+      return await call(withBrowserReceipt(`(${mutateGraph.toString()})(page,${JSON.stringify(t)},${readGraph.toString()},${exportPaletteScroll.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${revealNodePlacement.toString()},${samePlacementGraph.toString()},${nodePlacementOverflow.toString()},${nodePlacementGap.toString()},{bind:${bindAddOnlyDrop.toString()},read:${readAddOnlyDrop.toString()},settle:${settleAddOnlyDrop.toString()}},${nativeMovePositionMatches.toString()},${ownedLinkPoint.toString()})`,options),deadline,effect.kind==='create'?5000:0);
       }finally{signal?.removeEventListener('abort',cancel);if(cancellation){await cancellation;await call(`async page=>{page[Symbol.for('loginom-dock.node-target-cancel')]?.delete(${JSON.stringify(effect.id)});return true;}`,Date.now()+3000);}}
     },
     readNodeGroup:(node_id,deadline)=>call(`async page=>(${readNodeGroup.toString()})(page,${JSON.stringify({request,node_id,origin,build,budget:Math.max(1,Math.min(20000,deadline-Date.now()))})})`,deadline),

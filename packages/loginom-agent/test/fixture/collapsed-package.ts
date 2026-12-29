@@ -7,6 +7,9 @@ const input = "da493381-d79a-3458-8192-b3fa1602118b"
 
 const output = "0227b0f2-f56a-3ccd-9002-2addf19da5bb"
 
+/** Two connections of the module: they feed a step through a service link and are not nodes of the workflow. */
+const outside = { Подключение: "00000000-0000-4000-8000-0000000000c1", Замена: "00000000-0000-4000-8000-0000000000c2" }
+
 const names = ["Продажи", "Сумма", "Отбор", "Группы", "Итог", "Проверка", "Подготовка продаж", "Расчёт"] as const
 
 type Name = (typeof names)[number]
@@ -31,7 +34,7 @@ const service = (id: string, label: string, ports = "") => `<Item Guid="${id}" D
 const link = (path: string) => {
   const [from, to] = path.split(" → ").map((end) => {
     const [name, port] = end.split(".")
-    const id = { Вход: input, Выход: output, Переменные: variables }[name] ?? guid(name)
+    const id = { Вход: input, Выход: output, Переменные: variables, ...outside }[name] ?? guid(name)
 
     return { id, port }
   })
@@ -39,8 +42,12 @@ const link = (path: string) => {
   return `<Item><SourcePort NodeGuid="${from.id}" PortGuid="${from.port ?? "out"}"/><TargetPort NodeGuid="${to.id}" PortGuid="${to.port ?? "in"}"/></Item>`
 }
 
-export const workflow = (nodes: string[], links: string[], own = "") =>
-  `<WorkFlow><Nodes>${nodes.join("")}</Nodes><Links>${links.map(link).join("")}</Links><ServiceNodes>${service(variables, "Переменные сценария")}${own}</ServiceNodes></WorkFlow>`
+export const workflow = (nodes: string[], links: string[], own = "") => {
+  const isOutside = (path: string) => path.split(" → ")[0] in outside
+
+  return `<WorkFlow><Nodes>${nodes.join("")}</Nodes><Links>${links.filter((path) => !isOutside(path)).map(link).join("")}</Links>
+    <ServiceNodes>${service(variables, "Переменные сценария")}${own}</ServiceNodes><ServiceLinks>${links.filter(isOutside).map(link).join("")}</ServiceLinks></WorkFlow>`
+}
 
 /** Each port of a submodel is also, under the same GUID, a port of the boundary node inside. */
 export const submodel = (name: Name, { in: inputs = [], out: outputs = [], x = 0 }: { in?: string[]; out?: string[]; x?: number }, nodes: string[], links: string[]) => {

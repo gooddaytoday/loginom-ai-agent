@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {validateJoinParameters,resolveJoinKeys,joinOutputFields} from '../lib/join-parameters.mjs';
+import {validateJoinParameters,resolveJoinKeys,joinOutputFields,requireJoinOutputLayout} from '../lib/join-parameters.mjs';
 const request={target:{kind:'new'},inputs:[{input:0},{input:1}],read:{ports:[0]},finish:'execute',mappings:[]};
 const valid=()=>({keys:[{left:'Key',right:'Id'},{left:'Part',right:'Section'}],case_sensitive:true,include_joined_keys:false});
 const fields=[['Key','Part','LValue'],['Id','Section','RValue']].map(names=>names.map((name,i)=>({name,label:name,type:i===1?'integer':'string'})));
@@ -33,4 +33,23 @@ for(const mode of ['inner','left','right','full','difference'])test('join '+mode
    :include_joined_keys?['Key','Part','LValue','Id','Section','RValue']:['Key','Part','LValue','RValue']);
   if(mode==='difference')assert.throws(()=>joinOutputFields(c,{changes:[{source:{kind:'configured_field',name:'RValue'},excluded:true}]}),/unknown source/);
  }
+});
+// Run 12f: a column was led through an existing join, and three requests were refused before one named what was missing.
+const existing={...request,target:{kind:'existing'},inputs:[]},column=name=>({kind:'configured_field',name});
+test('an existing join takes only what changes',()=>{
+ const mapping={direction:'input',port:1,fields:[{source:column('Id')},{source:column('New')}]};
+ for(const p of [{},{case_sensitive:false},{keys:valid().keys}])for(const change of [{mappings:[mapping]},{inputs:[{input:1}]}])assert.doesNotThrow(()=>validateJoinParameters(p,'left',{...existing,...change}));
+ assert.throws(()=>validateJoinParameters({keys:valid().keys},'left',request),/new join requires parameters\.case_sensitive, parameters\.include_joined_keys: keys:/);
+ assert.throws(()=>validateJoinParameters({...valid(),on:1},'left',existing),/Unknown join parameters: on/);
+});
+test('a join mapping refusal names the fields and the way',()=>{
+ const mappings=[{direction:'input',port:1,fields:[{source:column('Id')},{source:column('Debt'),excluded:true},{source:column('Age30'),excluded:true}]}];
+ assert.throws(()=>validateJoinParameters(valid(),'left',{...request,mappings}),/input 1: Debt, Age30.*"direction":"output","port":0,"changes":\[\{"source":\{"kind":"configured_field","name":"Debt"\},"excluded":true\}/);
+ assert.throws(()=>validateJoinParameters(valid(),'left',{...request,mappings:[{direction:'output',port:1}]}),/input 0, input 1 and output 0/);
+});
+test('a full output layout of a join is refused with the names that differ',()=>{
+ const columns=['Id','Sum','New'].map(name=>({name})),layout=(...names)=>({fields:names.map(n=>({source:column(n)}))});
+ assert.doesNotThrow(()=>requireJoinOutputLayout(layout('New','Id','Sum'),columns));assert.doesNotThrow(()=>requireJoinOutputLayout({changes:[]},columns));
+ assert.throws(()=>requireJoinOutputLayout(layout('Id','Sum'),columns),/incomplete, these are missing: New\. .* changes/);
+ assert.throws(()=>requireJoinOutputLayout(layout('Id','Id','Other'),columns),/missing: Sum, New, these are unknown or repeated: Id, Other/);
 });

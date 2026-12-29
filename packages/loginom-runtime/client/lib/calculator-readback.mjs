@@ -1,3 +1,4 @@
+import {sourcesWithoutColumn} from './mapping-coverage.mjs';
 // Project verified UI receipts, never request parameters or calculated values.
 const requireValue=(v,m)=>{if(!v)throw Error('Calculator readback: '+m);};
 const pick=(v,keys)=>Object.fromEntries(keys.map(k=>[k,v[k]]));
@@ -50,8 +51,9 @@ export function calculatorConfigurationReadback({node,phases,operation_id}) {
     &&(typeof f.excluded==='boolean'||direction==='input'&&f.excluded===undefined)&&['name','label','type','data_kind'].every(k=>typeof f[k]==='string'), 'mapping source differs');
    return {...pick(f,['index','name','label','type','data_kind']),excluded:f.excluded??false,source_name:source.name};
   });
-  requireValue(new Set(fields.map(f=>f.source_name)).size===mapping.source_fields.length&&fields.length===mapping.source_fields.length,'incomplete mapping');
-  return {port:0,autosync:mapping.autosync,fields};
+  const linked=new Set(mapping.target_fields.map(f=>(f.source??f.exclusion_source).record_id)),uncovered=sourcesWithoutColumn(mapping,linked);
+  requireValue(uncovered&&linked.size===fields.length,'incomplete mapping');
+  return {port:0,autosync:mapping.autosync,fields,...uncovered};
  };
  const input_mapping=projectMapping(incoming.value.native_mapping,'input'),output_mapping=projectMapping(m,'output');
  requireValue(incoming.value.source_identity_verified===true&&incoming.value.finish?.settings_applied===true

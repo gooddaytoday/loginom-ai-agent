@@ -40,14 +40,17 @@ import { ConversationSkillRpc, skillDraftMarker, skillDraftSchema, skillDraftToo
 import { Dashboard } from "./dashboard"
 import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
-import { packageListHandlers } from "./package-list"
+import { findPackages, packageListHandlers } from "./package-list"
 import { dashboardPage } from "./dashboard-page-tool"
 import { dashboardPageTool } from "./dashboard-page-contract"
 import { dashboardSources } from "./dashboard-sources"
 import { dashboardTools } from "./dashboard-tools"
 import { dataCommandMetadata, dataCommandText, readsDataFile } from "./data-commands"
+import { dataFacts } from "./data-facts"
+import { changedTotals, type DecisionsRecord, DecisionsReport, decisionsMarker, decisionsReportTool, validateDecisions } from "./decisions-contract"
 import { diagnostics } from "./diagnostics"
 import { dockHostFailure, dockTools } from "./dock"
+import { agentSaves } from "./draft-autosave"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts, userDownloadsFolder } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { blockChains, blockRefusal } from "./block-steps"
@@ -66,12 +69,15 @@ import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
 import {
+  changedFindings,
+  fixNumbersSource,
   type PackageFixRecord,
   PackageFixReport,
   type PackageReviewPlan,
   PackageReviewReport,
   packageFixMarker,
   packageFixReportTool,
+  packageFindTool,
   packageInspectTool,
   packageReviewMarker,
   packageReviewPlanMarker,
@@ -81,6 +87,8 @@ import {
   validateFixReport,
   inspectedDefaults,
   validateReviewFindings,
+  withoutWrongDetails,
+  wrongFindings,
 } from "./package-review-contract"
 import { registerPackageSchema } from "./package-schema"
 import { packageVariablesHandler } from "./package-variables"
@@ -124,9 +132,10 @@ import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 export { ownSkillsProfile }
 import { attemptsIn, stepFacts, stepShown } from "./step-attempts"
 import {
-  blocksOwed, blocksReminder, blocksSource,
-  calledOffReminder, calledOffSource, calledOffSteps, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  fixNotBegun, fixStartReminder, fixStartSource, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
+  calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, detailsSettled, stepsBeforeDecisions,
+  decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
+  fixNotBegun, fixNote, fixNumbersOld, fixNumbersReminder, fixStartReminder, fixStartSource, numbersDenied, numbersRead, numbersRecord, numbersUntold, openReport, resultsRead, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
@@ -219,6 +228,8 @@ const token = "loginom.runner"
 const wizardKey = (sessionID: string, messageID: string) => `wizard:${sessionID}:${messageID}`
 // Permission request metadata key of the product's own check of the rules (B2.6b).
 const marker = "loginom.permission.probe"
+// The same for a save nobody asked for: what would ask the person is not done.
+const unasked = "loginom.permission.unasked"
 
 // The product's one `loginom.permission` registration: the terminal policy of a closed network and «Разрешать в этом
 // разговоре» (B2.6a), whose contract the permission dock shares.
@@ -319,28 +330,37 @@ export default (
       skillDraft: boolean
       // What the review card sent to fix, in the turn it started.
       fixPlan: PackageReviewPlan | undefined
+      // What the model is told of that fix from its first request on.
+      fixNote: string | undefined
       scheduled: boolean
       // The dashboard skill is attached or loaded: it grants no Loginom access of its own.
       dashboardSkill: boolean
     }
     const turns = new Map<string, Promise<DeliveredTurn>>()
+    /** Every answer of the conversation, past any compaction. */
+    const storedMessages = async (sessionID: string) =>
+      (await Array.fromAsync(storedAssistants(Session.ID.make(sessionID)))).flat()
     const turn = (sessionID: string) => {
       const cached = turns.get(sessionID)
       if (cached) return cached
-      const read = ctx.session.experimental.activePrompt({ sessionID }).then(async (active): Promise<DeliveredTurn> => ({
-        task: active.user?.id ?? "",
-        profile: await deliveredProfile(sessionID, active),
-        steering: active.steering,
-        skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
-        fixPlan: active.inherited || active.user?.skills?.length
+      const read = ctx.session.experimental.activePrompt({ sessionID }).then(async (active): Promise<DeliveredTurn> => {
+        const fixPlan = active.inherited || active.user?.skills?.length
           ? undefined
-          : readPackageReviewPlan(active.user?.metadata?.[packageReviewPlanMarker]),
-        inherited: active.inherited,
-        scheduled: active.user?.metadata?.schedule !== undefined,
-        dashboardSkill:
-          active.user?.skills?.some((skill) => skill.id === "loginom-dashboard") === true ||
-          active.tools.some((call) => call.name === "skill" && call.input.id === "loginom-dashboard"),
-      }))
+          : readPackageReviewPlan(active.user?.metadata?.[packageReviewPlanMarker])
+        return {
+          task: active.user?.id ?? "",
+          profile: await deliveredProfile(sessionID, active),
+          steering: active.steering,
+          skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
+          fixPlan,
+          fixNote: fixPlan && fixNote(fixPlan, await storedMessages(sessionID)),
+          inherited: active.inherited,
+          scheduled: active.user?.metadata?.schedule !== undefined,
+          dashboardSkill:
+            active.user?.skills?.some((skill) => skill.id === "loginom-dashboard") === true ||
+            active.tools.some((call) => call.name === "skill" && call.input.id === "loginom-dashboard"),
+        }
+      })
       turns.set(sessionID, read)
       // A failed read is not kept, so the next check reads again.
       read.catch(() => turns.get(sessionID) === read && turns.delete(sessionID))
@@ -369,7 +389,6 @@ export default (
     // The task each session's Dock and repeat guard last prepared a step for.
     const tasks = new Map<string, string>()
     const attached = (current: Profile, id: unknown) => {
-      if (current === "package-review") return current
       const skill = catalog.find((entry) => entry.id === id)
       if (!skill) return current
       if (skillAllowed(skill.id)) return next(current, skill.id)
@@ -387,10 +406,18 @@ export default (
         (await ctx.storage.get(`package-improve:${sessionID}:${user.id}`)) !== undefined
       ) throw new Error("LOGINOM_WIZARD_RETIRED: Start a new Loginom request.")
       let current = next("default", wizard === "loginom-automation" ? wizard : undefined)
-      // An explicitly attached review keeps the entire task read-only, regardless of attachment order.
+      // An explicitly attached review keeps the entire task read-only, regardless of attachment order. One that the agent
+      // loads itself gives way to the next skill, as it does from one prompt to the next, until it has read a package:
+      // what stands in a package must not lead to the tools that change it.
       if (user.skills?.some((skill) => skill.id === "package-review")) current = attached(current, "package-review")
-      for (const skill of user.skills ?? []) current = attached(current, skill.id)
-      for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
+      else {
+        for (const skill of user.skills ?? []) current = attached(current, skill.id)
+        let inspected = false
+        for (const call of active.tools) {
+          if (call.name === packageInspectTool && current === "package-review") inspected = true
+          if (call.name === "skill" && !inspected) current = attached(current, call.input.id)
+        }
+      }
       // Owner decision skill-grant-persist-new-client, as 0.4 skill-activation-persist: a chat keeps its last skill grant
       // for its next prompts, a review its read-only tools. A scheduled wake never inherits it, and a review plan from
       // «Исправить» starts outside the review so that workflow-refactor can grant its edits.
@@ -426,6 +453,20 @@ export default (
       return plan?.selected.length
         ? { text: fixStartReminder(plan.selected.map((item) => item.title)), metadata: { source: fixStartSource } }
         : undefined
+    }
+    // Whether this turn says what it settled for the person: it may change a calculation, and the person reads its answer.
+    // A fix from the card has a report of its own.
+    const reportsDecisions = async (sessionID: string) => {
+      if (!permits(await profile(sessionID), decisionsReportTool) || (await turn(sessionID)).fixPlan) return false
+      const session = await ctx.session.get({ sessionID })
+      return session.parentID === undefined && session.agent !== planner
+    }
+    // What the report of this turn starts from. It is read from the whole conversation, past any compaction, so that the
+    // note, the reminder and the check name the same.
+    const decisionsState = async (sessionID: string, turn: Parameters<typeof decisionsBefore>[1]) => {
+      const stored = await storedMessages(sessionID)
+      const found = dataFacts(stored)
+      return { found, ...decisionsBefore(stored, turn, found) }
     }
     // A dashboard session sees none of its Location's MCP servers: no tools, resources or prompts (0.4 `allowsMcp`).
     await ctx.mcp.transform((editor) => {
@@ -564,17 +605,26 @@ export default (
         const messages = await ctx.session.turnMessages({ sessionID: event.sessionID, promptID })
         const steps = unfinishedSteps(messages)
         const calledOff = steps ? undefined : calledOffSteps(messages)
-        const loose = steps || calledOff ? undefined : blocksOwed(messages)
+        const fix = await fixToReport(event.sessionID)
+        // On the card the person chose which blocks to gather.
+        const loose = steps || calledOff || fix ? undefined : blocksOwed(messages)
         const reminder = steps
           ? { text: unfinishedReminder(steps), metadata: { source: unfinishedSource } }
           : calledOff
           ? { text: calledOffReminder(calledOff), metadata: { source: calledOffSource } }
           : loose
-          ? { text: blocksReminder(loose), metadata: { source: blocksSource } }
+          ? { text: blocksReminder(loose), metadata: { source: loose.gathered ? blocksLeftSource : blocksSource } }
+          : decisionsOwed(messages) && (await reportsDecisions(event.sessionID))
+            ? {
+                text: decisionsReminder(messages, await decisionsState(event.sessionID, messages)),
+                metadata: { source: decisionsSource },
+              }
           : reviewReportOwed(messages)
             ? { text: reviewReportReminder, metadata: { source: reviewReportSource } }
-          : fixReportOwed(messages) && (await fixToReport(event.sessionID))
+          : fixReportOwed(messages) && fix
             ? { text: fixReportReminder, metadata: { source: fixReportSource } }
+          : fix && fixNumbersOld(await storedMessages(event.sessionID), messages, fix.packagePath)
+            ? { text: fixNumbersReminder, metadata: { source: fixNumbersSource } }
             : fixNotBegun(messages)
               ? await startReminder(event.sessionID)
               : undefined
@@ -652,6 +702,7 @@ export default (
       call: { sessionID: string; agent?: string; messageID?: string; id?: string },
       action: string,
       resources = ["*"],
+      check = marker,
     ) =>
       ctx.permission
         .assert({
@@ -660,7 +711,7 @@ export default (
           action,
           resources,
           ...(call.messageID && call.id ? { source: { type: "tool", messageID: call.messageID, id: call.id } } : {}),
-          metadata: { [marker]: probe },
+          metadata: { [check]: probe },
         })
         .then(
           () => undefined,
@@ -723,6 +774,7 @@ export default (
       const packageAllowed =
         settled.effect === "ask" && canGrant && packageAction && packageGrants.get(packageAction)?.has(event.sessionID)
       event.effect = packageAllowed ? "allow" : settled.effect
+      if (event.effect === "ask" && event.metadata?.[unasked] === probe) event.effect = "deny"
       if (event.effect === "ask" && packageAction === serverPackageCopyPermission.action && event.metadata) {
         const input = event.metadata.input
         if (input && typeof input === "object" && "Пакет" in input && typeof input.Пакет === "string") {
@@ -802,11 +854,19 @@ export default (
       editor.add({
         name: packageInspectTool,
         description:
-          "Inspect a saved Loginom server package in a read-only headless browser. Returns saved modules, nodes, links, settings, statistics and exports without running or editing the package, finalNodes: the nodes that hold its results, the main one first, and blockSteps: the chains of steps that submodels can take.",
-        input: Schema.Struct({ path: PackagePath }),
+          "Inspect a saved Loginom package in a read-only headless browser. path: its full path in Loginom, from /user or /common. local_package_path instead of it: a .lgp file on this computer, such as one attached to a message; it is copied to the user's Loginom folder first, so pass it once and use the path of the copy from the answer. Returns saved modules, nodes, links, settings, statistics and exports without running or editing the package, finalNodes: the nodes that hold its results, the main one first, and blockSteps: the chains of steps that submodels can take.",
+        input: Schema.Struct({
+          path: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1024))),
+          local_package_path: Schema.optionalKey(Schema.NonEmptyString),
+        }),
         options: { codemode: false },
         execute: async (input, call) => {
           const signal = call.signal
+          const local = input.local_package_path
+          if ((input.path === undefined) === (local === undefined))
+            throw new Tool.Error({ message: `${packageInspectTool} takes exactly one of path and local_package_path.` })
+          if (input.path !== undefined && !Schema.is(PackagePath)(input.path))
+            throw dockHostFailure(Error("LOGINOM_PACKAGE_PATH_OUTSIDE"))
           const host = await hold(call.sessionID)
           signal.throwIfAborted()
           if (!host) throw dockHostFailure(refused.get(call.sessionID) ?? "LOGINOM_HOST_NOT_READY")
@@ -814,16 +874,53 @@ export default (
             throw dockHostFailure(error, host.generation)
           })
           signal.throwIfAborted()
-          const inspection = await host.packageInspect(input.path, signal).catch((error: unknown) => {
+          const refuse = (error: unknown): never => {
             signal.throwIfAborted()
             if (hostError(error) === "LOGINOM_CONFIG_REQUIRED") {
               throw new Tool.Error({ message: `LOGINOM_CONFIG_REQUIRED: Call ${connectionRequiredTool} and stop the review.` })
             }
             throw dockHostFailure(error, host.generation)
+          }
+          const copy = local === undefined ? undefined : await dock.copyPackage(local, call, host, refuse)
+          const inspection = await host.packageInspect(copy?.path ?? input.path!, signal).catch((error: unknown) => {
+            if (!copy) return refuse(error)
+            signal.throwIfAborted()
+            const failure = dockHostFailure(error, host.generation)
+            throw new Tool.Error({
+              message: `${failure.message} Пакет уже скопирован в Loginom: ${copy.path}. Повторяйте проверку с параметром path.`,
+              metadata: failure.metadata,
+            })
           })
           // The Host bounds this JSON. Generic text truncation would cut it in the middle of a value.
           const found = { finalNodes: finalNodes(inspection), blockSteps: blockChains(inspection) }
-          return { content: JSON.stringify({ ...found, ...inspection }), metadata: { truncated: inspection.truncated } }
+          return {
+            content: JSON.stringify({
+              ...(copy && {
+                note: "Copied to Loginom: use path below for the report and later calls. The inspection reads settings only; it needs none of the attached data files and compares nothing with them.",
+              }),
+              ...found,
+              ...inspection,
+              ...(copy && { name: copy.name }),
+            }),
+            metadata: { truncated: inspection.truncated },
+          }
+        },
+      })
+      editor.add({
+        name: packageFindTool,
+        description:
+          "Find saved Loginom packages by name. When the user names a package without its full path, call this before asking them for the path: the answer has the full paths for the tools that open or inspect a package. name: a part of the package name, in any case. folder: where to look, with its subfolders: /user is the user's own folder (default), /common the shared one. Returns up to 20 packages, the newest first. If several fit equally, ask the user which one and give their paths. It only reads.",
+        input: Schema.Struct({
+          name: Schema.String.check(Schema.isMaxLength(1024)),
+          folder: Schema.optionalKey(Schema.String),
+        }),
+        options: { codemode: false },
+        execute: async (input, { signal }) => {
+          const found = await findPackages(input, signal).catch((error: unknown) => {
+            signal.throwIfAborted()
+            throw dockHostFailure(error)
+          })
+          return { content: JSON.stringify(found) }
         },
       })
       editor.add({
@@ -845,7 +942,7 @@ export default (
       editor.add({
         name: packageFixReportTool,
         description:
-          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but Loginom refused the step that would show its result. failed: Loginom refused the change itself. Both need checkedBy of that refused step. An edit you have not started or not checked is not reported yet: do it first. text: one phrase in the user's language for a person who did not build the package, without codes or node internals.",
+          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but Loginom refused the step that would show its result. failed: Loginom refused the change itself. Both need checkedBy of that refused step. An edit you have not started or not checked is not reported yet: do it first. text: one phrase. before and after, for fixed and unchecked except tidy-scheme and group-blocks: how the original package calculates it and how the copy does now, as «за прошлый месяц» and «за весь год», at most 120 characters each, no result numbers. totals: when a finding needs those, up to five main numbers of the result, before and after as the answer writes them; beforeBy and afterBy are the operation_ids of the steps that read them before the first change of the calculation and after the last one in the saved copy. The application compares them. totalsMissing: instead of totals, one phrase why the numbers before or after were not calculated. All texts are in the user's language for a person who did not build the package: no formulas, GUIDs, codes, node internals or column names such as Column8.",
         input: PackageFixReport,
         options: { codemode: false },
         execute: async (report, call) => {
@@ -854,20 +951,74 @@ export default (
           if (!plan || !promptID)
             throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${packageFixReportTool} is not available in this task` })
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
-          const error =
-            validateFixReport(report, plan, (operationId) => stepShown(messages, operationId)) ??
-            openReport(messages, report, reviewedNodes(await ctx.session.context({ sessionID: call.sessionID })))
-          if (error) throw new Tool.Error({ message: error })
+          const stored = await storedMessages(call.sessionID)
+          const read = numbersRead(stored, messages, plan.packagePath, report.items)
+          const settled = detailsSettled(messages)
+          const taken = settled ? withoutWrongDetails(report, read) : report
+          const wrong = validateFixReport(taken, plan, (operationId) => stepShown(messages, operationId), settled ? undefined : read)
+          // Told together: after the work on what is still open one more report is enough.
+          const open = wrongFindings(report, plan)
+            ? undefined
+            : openReport(messages, report, reviewedNodes(await ctx.session.context({ sessionID: call.sessionID })))
+          // Said when the work is done: which steps have read the numbers may change until then.
+          const known = resultsRead([...stored, ...messages], read)
+          const untold = open || settled ? undefined : numbersUntold(messages, report, known)
+          if (open || wrong || untold) throw new Tool.Error({ message: [open, wrong, untold].filter(Boolean).join("\n") })
+          const totalsRead = !taken.totals?.length && changedFindings(taken.items).length ? numbersRecord(known) : undefined
+          const reason = taken.totalsMissing?.trim()
           return {
-            content: "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer.",
+            content:
+              "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer." +
+              (settled && validateFixReport(report, plan, () => true, read)
+                ? " What was still wrong in its words and numbers is left out, so the card does not show it."
+                : ""),
             metadata: {
               [packageFixMarker]: {
                 version: 1,
                 reviewTurnID: plan.reviewTurnID,
                 packagePath: plan.packagePath,
-                items: report.items,
+                items: taken.items,
+                ...(taken.totals?.length && { totals: taken.totals }),
+                ...(totalsRead && { totalsRead }),
+                ...(reason && !(totalsRead && numbersDenied(messages, reason, known)) && { totalsMissing: reason }),
               } satisfies PackageFixRecord,
             },
+          }
+        },
+      })
+      editor.add({
+        name: decisionsReportTool,
+        description:
+          "Report what you settled for the user in the calculation of this turn: once, after its last change and before the final answer. The user sees it under the answer. request: every condition of the user's request, one by one; done only when a step showed it. decisions: every rule you chose that the user did not name, such as which rows count, what becomes of empty, repeated and unmatched values, the period, units and rounding, the weightiest first; also what you found strange in the data yourself. effect: result when another choice would change a number or a conclusion, told when the user has settled it, otherwise detail. data: one item for each fact the application listed, with its id in fact: how the calculation treats it; effect none when it does not touch the result, told when the user has named the treatment. question: at most one, the choice whose other answer would move the result most, required when you chose the treatment of a listed fact that moves it; the answer does not wait for it. totals: up to five main numbers of the answer, name and value as the answer writes them; a later report gives them under the same names. conclusion: when a total is no longer what an earlier report said, why it changed and what that means for the user; the application shows both numbers itself, so do not repeat them. Every text: one phrase of at most 200 characters in the user's language and the words of their business, with the number of rows or the sum when you know it, without node names and codes.",
+        input: DecisionsReport,
+        options: { codemode: false },
+        execute: async (report, call) => {
+          const promptID = await task(call.sessionID)
+          if (!promptID || !(await reportsDecisions(call.sessionID)))
+            throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${decisionsReportTool} is not available in this task` })
+          const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
+          const open = stepsBeforeDecisions(messages)
+          if (open.length)
+            throw new Tool.Error({
+              message: `Not yet: the to-do list still has ${open.map((step) => `«${step}»`).join(", ")}. Do them now, or cancel what cannot be done and say why in the answer. Report once, right before the final answer.`,
+            })
+          // After the blocks the model tends to report once more, shorter: the user would lose the first one.
+          if (decisionsStand(messages))
+            return {
+              content:
+                "The user already sees the decisions of this calculation, and nothing in it has changed since. Go on with the answer.",
+            }
+          const { found, facts, totals } = await decisionsState(call.sessionID, messages)
+          // A fact answered before may be treated another way now: the model is free to say so.
+          const answered = found.filter((fact) => facts.includes(fact) || report.data.some((item) => item.fact === fact.id))
+          // What an earlier turn told about the data takes no line from what is new.
+          const data = report.data.map((item) => (facts.some((fact) => fact.id === item.fact) ? item : { ...item, effect: "none" as const }))
+          const error = validateDecisions({ ...report, data }, answered, totals)
+          if (error) throw new Tool.Error({ message: error })
+          const record: DecisionsRecord = { ...report, data, ...(totals && { changes: changedTotals(totals, report.totals) }) }
+          return {
+            content: "Decisions accepted: the user sees them under the answer. Do not list them again there; the answer itself stays complete.",
+            metadata: { [decisionsMarker]: record, [decisionsFactsMarker]: answered },
           }
         },
       })
@@ -893,6 +1044,20 @@ export default (
       refusal: (sessionID) => refused.get(sessionID),
       task,
       recordExport: receipts.record,
+      savesFreely: async (call) =>
+        !(await rules({ sessionID: call.sessionID, agent: call.agent, messageID: call.messageID, id: call.id }, "loginom_dock_action_run", ["*"], unasked)),
+      agentSaves: async (sessionID) => {
+        const id = Session.ID.make(sessionID)
+        const promptID = await task(sessionID)
+        const messages = promptID ? await ctx.session.turnMessages({ sessionID: id, promptID }) : []
+        return agentSaves(messages, storedAssistants(id, promptID || undefined))
+      },
+      decisionsNote: async (sessionID) => {
+        const promptID = await task(sessionID)
+        if (!promptID || !(await reportsDecisions(sessionID))) return
+        const messages = await ctx.session.turnMessages({ sessionID: Session.ID.make(sessionID), promptID })
+        return decisionsNoteOwed(messages) ? decisionsNote(messages, await decisionsState(sessionID, messages)) : undefined
+      },
       wrap: repeats.wrap,
     })
 
@@ -1070,6 +1235,7 @@ export default (
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
       if (!(await fixToReport(event.sessionID))) delete event.tools[packageFixReportTool]
+      if (!(await reportsDecisions(event.sessionID))) delete event.tools[decisionsReportTool]
       if (options.networkClosed()) for (const name of ["shell", "webfetch", "websearch"]) delete event.tools[name]
       dock.hide(event)
     }
@@ -1088,10 +1254,10 @@ export default (
         offered.set(event.sessionID, new Set(Object.keys(event.tools)))
         return
       }
-      if (
+      const starting =
         !current.steering && current.profile === "default" && current.fixPlan && event.tools.skill &&
         skillAllowed("workflow-refactor") && catalog.some((skill) => skill.id === "workflow-refactor")
-      ) {
+      if (starting) {
         event.system.push({
           type: "text",
           text: "The user submitted a package review plan. Use the skill tool to activate workflow-refactor before applying the selected improvements in the user prompt.",
@@ -1108,13 +1274,9 @@ export default (
         })
       }
       // The card's prompt has only the titles, and a compaction can take away the report with the IDs.
-      if (current.fixPlan && event.tools[packageFixReportTool]) {
-        const findings = current.fixPlan.selected.map((item) => `${item.findingId} — ${item.title}`)
-        event.system.push({
-          type: "text",
-          text: [`The findings of this fix for ${packageFixReportTool}, as findingId — title:`, ...findings].join("\n"),
-        })
-      }
+      // From the first request on: once the copy is edited, what the original gave can no longer be read.
+      if (current.fixNote && (event.tools[packageFixReportTool] || (starting && event.agent !== planner)))
+        event.system.push({ type: "text", text: current.fixNote })
       // The fallback for a chat without a kept grant, such as one from an earlier version (decision skill-grant-persist-new-client).
       const earlier = !current.steering && !current.inherited && !current.scheduled && current.profile === "default" &&
         !current.fixPlan && event.tools.skill ? activatedSkill(event.messages) : undefined
@@ -1568,13 +1730,14 @@ export default (
       }
     }
     const preparePackageRemovalInput = Schema.Struct({
-      ...savePackageInput.fields,
+      ...packageActionInput.fields,
+      targetId: Schema.optional(targetId),
       decision: Schema.optional(Schema.Literals(["clean", "discard"])),
     })
     const pendingPackageCloses = new Map<string, {
       sessionID: string
       path: string | null
-      targetId: string
+      targetId?: string
       decision: "clean" | "discard"
       expiresAt: number
     }>()

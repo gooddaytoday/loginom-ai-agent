@@ -47,7 +47,7 @@ test('confirmed launch polls past baseline groups before identifying the new gro
   node_processes:{verified:true,inventory_complete:true,show_completed:true,root_id:'root',node_context:{...node,verified:true},processes:[...baselineGroups,
    ...(identifySamples>=3?[{process_id:'9',record_id:'group',parent_id:null,state:'completed',error:false}]:[])]},
   ui:{elements:opened?[el(grid,['right_click']),el('ConsoleForm;btnClose'),...(menu?[el('mnContextMenu;mniShowCompletedProcesses',['click','press'])]:[])]:[el(button)]}});
- const channel={get launchConfirmed(){return launched;},observe:async o=>{
+ const channel={get launchIssued(){return launched;},observe:async o=>{
   if(!opened&&!launched&&o.readProcessControls)captured=true;
   if(o.pollExecution){
    while(identifySamples<3){
@@ -85,7 +85,8 @@ async function fixture({hide=true,replace=false,lost=false,failure=false,closeFa
       owner:{verified:true,node_id:ownerNode,source:'native_process_model_identity'}}:{})}]:[]},
   ui:{elements:[el(button),{...el('graph-node',['right_click']),graph_node:{part:'body'}},{...el('graph-node;Label;Label',['right_click']),graph_node:{part:'label'}},...(trainMenu?[{...el('mn;mniTrain'),label:'Обучить узел'}]:[]),...(opened?[el(grid,['right_click']),el('ConsoleForm;btnClose'),...(!cachedGroup||groupVisible?[el('child-row',['right_click'])]:[]),...(repaintGroup?[el('group-row'),el('group-expander')]:[]),...(cachedGroup?[{...el('ConsoleForm;ProgressForm;trpProgress;treepanel;tree',['scroll']),process_grid:{grid_id:'tree'},scroll:{ref:'ConsoleForm;ProgressForm;trpProgress;treepanel;tree',top:groupVisible?96:0,max_top:96}},...(groupVisible?[el('group-row'),el('group-expander')]:[])]:[])]:[]),
    ...(menu?[el('mnContextMenu;mniShowCompletedProcesses',['click','press']),el('mnContextMenu;mniShowNodeToProcess',['show_process_node'])]:[])]}});
- const channel={observe:async o=>{observations.push(o);if(deadlineFault&&o.condition==='new process selects the prepared graph node')throw Error('Original deadline expired');
+ let ended=0;
+ const channel={launchEnded(){ended++;},observe:async o=>{observations.push(o);if(deadlineFault&&o.condition==='new process selects the prepared graph node')throw Error('Original deadline expired');
   if(o.condition==='execution group rendering settled'){
    assert.equal(o.readProcesses,true);assert.equal(o.ready(state()),false);
    if(paintFault==='deadline')throw Error('Original deadline expired');
@@ -106,8 +107,13 @@ async function fixture({hide=true,replace=false,lost=false,failure=false,closeFa
  }};
  if(training)return {actions,run:()=>trainConfiguredNode(channel,node)};
  const driver=createNodeExecutionProcedure(channel,node,{verifyFailedChild});await driver.prepare();launched=true;await driver.identify();actions.length=0;
- return {driver,actions,observations};
+ return {driver,actions,observations,ended:()=>ended};
 }
+// A preflight and a preparation of settings have no phase of their own that would drop the run: its driver says that it is over.
+test('the driver reports the end of its launch once that end is confirmed, and only then',async()=>{
+ const done=await fixture();await done.driver.waitCompleted();assert.equal(done.ended(),1);
+ const lost=await fixture({lost:true});await assert.rejects(lost.driver.waitCompleted(),/lost Show reply/);assert.equal(lost.ended(),0);
+});
 for(const hide of [false,true])test('completion verifies the same process after Show Node, hidden console: '+hide,async()=>{
  const f=await fixture({hide}),r=await f.driver.waitCompleted();assert.equal(r.execution_id,'doc:root:1');assert.equal(r.owner_verified,true);
  assert.equal(f.actions.filter(a=>a.ref===button).length,hide?1:0);

@@ -719,6 +719,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['wizard','rpc','input_mapping_native_port_closed'],
   ['wizard','cli','unchanged_recovery'],['wizard','cli','focused_cancel_recovery'],
   ['dialog','cli','own_gesture_closes_retained_dialog'],['dialog','cli','own_dialog_close_then_input_before_close_confirmation'],
+  // Hunt run 02a: the dialog the release cancels is the column editor, with inputs of its own, and the stopped step read only it.
+  ['dialog','cli','own_gesture_closes_retained_editor'],['dialog','cli','own_editor_close_then_input_before_close_confirmation'],['dialog','cli','editor_input_before_recover'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
   ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
   // cr1 №2: the last Enrich gesture closed its own floating source list, or left it open.
@@ -753,16 +755,17 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const listEdit=fault==='own_list_closed_then_manual_input',listUnderDialog=fault==='own_list_closed_under_foreign_dialog';
   const listClick=fault==='own_list_closed_by_click',listRefused=fault==='own_list_closed_configuration_changed';
   const listElsewhere=fault==='own_list_closed_by_escape_elsewhere',listUnedited=listUnderDialog||listClick||listRefused||listElsewhere;
-  const beforeRecovery=fault==='manual_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder||uncaptured
+  const beforeRecovery=fault==='manual_input_before_recover'||fault==='editor_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder||uncaptured
    ||fault==='page_roundtrip_before_recover'||(inputMapping&&!closedInput)||(outputMapping&&!cleanOutputPort)||listEdit||listUnedited;
-  const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='own_dialog_close_then_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
+  const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='own_dialog_close_then_input_before_close_confirmation'||fault==='own_editor_close_then_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
    ||fault==='page_roundtrip_before_close_confirmation'||classRoundTrip||lateAutosync;
   const focusedCancel=fault==='focused_cancel_recovery';
   const decorateCancel=focusedCancel||fault==='manual_input_before_close_confirmation';
   // Live r03: release cancelled the retained lost-links question itself, then its
   // next guarded gesture compared against the closed question root.
-  const ownDialogEdit=fault==='own_dialog_close_then_input_before_close_confirmation';
-  const ownDialogClose=fault==='own_gesture_closes_retained_dialog'||ownDialogEdit;
+  const ownEditor=['own_gesture_closes_retained_editor','own_editor_close_then_input_before_close_confirmation','editor_input_before_recover'].includes(fault);
+  const ownDialogEdit=['own_dialog_close_then_input_before_close_confirmation','own_editor_close_then_input_before_close_confirmation'].includes(fault);
+  const ownDialogClose=['own_gesture_closes_retained_dialog','own_gesture_closes_retained_editor'].includes(fault)||ownDialogEdit;
   const unchangedRecovery=fault==='unchanged_recovery'||focusedCancel||cleanOutputPort||closedInput||ownDialogClose&&!ownDialogEdit||(closedList||openList)&&!listEdit&&!listUnedited;
   const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||unchangedRecovery;
   const page=await browser.newPage();
@@ -778,7 +781,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    +r.workflow_ref.navigation_path.map(({tid,label})=>'<span data-tid="'+tid+'">'+label+'</span>').join('')
    +'<div style="display:none" data-tid="'+prefix+';ModelForm;cmpDiagram"></div>'
    +'<div id="wizard" data-tid="'+wizardTid+'"><div id="screen">Settings <input id="condition" value="17"></div></div>'
-   +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':'')
+   +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation'+(ownEditor?'<input id="column-name" value="Price">':'')+'</div>':'')
    +(closedList||openList?'<div id="list" data-tid="'+wizardTid+';EnrichDataWizard;grdEnrichData;grd-1;tbl;celleditor;cbx;boundlist">Индекс</div>':''),
   }));
   await page.goto(origin+'/app');
@@ -890,7 +893,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    const ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
    ui.observer=new MutationObserver(records=>ui.captureMutations(records));
    ui.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});
-   const dialog=document.querySelector('#dialog');if(dialog)ui.ids.set(dialog,'dialog');
+   const dialog=document.querySelector('#dialog');if(dialog){ui.ids.set(dialog,'dialog');ui.refs.set('dialog',new WeakRef(dialog));}
    const list=document.querySelector('#list');if(list){ui.ids.set(list,'list');ui.refs.set('list',new WeakRef(list));}
    globalThis.changeOwner=()=>{node.FGuid='other';};
    globalThis.remountWizard=()=>{const replacement=root.cloneNode(true);root.replaceWith(replacement);model.FView.el.dom=replacement;};
@@ -996,7 +999,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
       wizard:{status:'observed',root_ref:'wizard'},ui:{elements:[],dialogs:[],masks:[],truncated:{dialogs:true,masks:true}}}
      :{prepared_node_context:prepared,dom_epoch:{document:'ui-doc'},active_tab_ref:'tab',
      wizard:{status:'observed',root_ref:'wizard'},ui:{dialogs:surface==='dialog'?[{ref:'dialog'}]:[],masks:[]},
-     ...(surface==='nested'?{observation_root:{ref:'screen'}}:openList?{observation_root:listRoot}:{})};
+     ...(surface==='nested'?{observation_root:{ref:'screen'}}:ownEditor?{observation_root:{ref:'dialog'}}:openList?{observation_root:listRoot}:{})};
     openReceipt={operation_id:ref.id,action_key:ref.action_key,action_revision:'1',phase:portDirection?'port_open':'observed',
      status:stoppedOpening?'AMBIGUOUS':'SUCCEEDED',cleanup_complete:!stoppedOpening,effect_possible:true,
      output:stoppedOpening?{verified:false,effect_possible:true,cleanup_complete:false}:output,
@@ -1073,6 +1076,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   else if(reorder)await page.locator('tbody').evaluate(rows=>rows.append(rows.firstElementChild));
   else if(pageEdit&&(beforeRecovery||earlyPage))await editCondition();
   else if(roundTrip&&beforeRecovery)await editOtherPage();
+  else if(fault==='editor_input_before_recover')await page.locator('#column-name').fill('Cost');
   else if(earlyInput||beforeRecovery&&!listUnedited)await page.locator('#condition').fill('42');
   if(openList)await page.locator('#list').evaluate(list=>list.remove());
   const recoveryArgs={...args,strategy:'abandon_operation',recovery_operation_id:'recover'};
@@ -1103,7 +1107,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
      {status:'changed',check:listEdit?'wizard_input_event':listUnderDialog?'snapshot_unavailable':listClick||listElsewhere?'snapshot_missing':'enrich_configuration_changed'});
    }
    assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
-   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip||lateAutosync||listUnedited?'17':'42');
+   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip||lateAutosync||listUnedited||fault==='editor_input_before_recover'?'17':'42');
    if(lateAutosync)assert.equal(await page.getByText('Auto sync').getAttribute('class'),'');
    if(roundTrip)assert.equal(await page.locator('#second-condition').inputValue(),'42');
    if(gridCheck)assert.equal(await page.locator('.x-grid-checkcolumn-checked').count(),1);
@@ -1334,6 +1338,7 @@ test('sample refuses a changed document or disconnected session without restorin
  const {runtime}=fixture({
   sampleRuntime:{nodeOutputRedactor:createRedactor(),nodeOutputPages:()=>[page],targetOrigin:origin,targetBuild:build},
   execute:async(code,{storageSession,onStorageIdentityRefusal}={})=>{
+   if(code.includes('function closeClientErrorWindow'))throw Error('No window of the client is open');
    const run=vm.runInNewContext('('+withStorageIdentity(code,binding,storageSession,undefined,onStorageIdentityRefusal)+')');
    let response;
    try{response={content:[{type:'text',text:JSON.stringify(await run(page))}]};}
@@ -2086,7 +2091,9 @@ test('unknown server stop preserves the unresolved execution and prevents anothe
  assert.equal(done.outcome.status,'AMBIGUOUS');assert.equal(done.outcome.output.pending_phase,'execute');
  assertJob(done);
  assert.equal(done.outcome.output.execution.execution_id,'doc:root:1');assert.equal(done.outcome.cleanup_complete,false);
- assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);assert.deepEqual(f.runtime.stopNodeApply('apply'),done);
+ assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+ // The old outcome would read as an answer to the stop, while the run may go on.
+ assert.throws(()=>f.runtime.stopNodeApply('apply'),/not confirmed as stopped/);assert.deepEqual(f.runtime.nodeApplyStatus('apply'),done);
  await assert.rejects(f.runtime.runNodeApply({...r,operation_id:'other'}),/pending/);
 });
 
@@ -2490,12 +2497,14 @@ const savedInputKinds={
    [column('Group'),column('Item'),column('Share','real','Непрерывный')]],
   parameters:key=>({ungroup:{keys:[{total:key==='Code'?'Group':key,support:'Group'}],value_field:'Total',item_field:'Item',share_field:'Share',rounding:{format:'none'},balance:'none'}})},
 };
-async function savedInputs(type,{inactive=[],cascade=false,run='completed',key='Code',deactivates=true}={}){
+async function savedInputs(type,{inactive=[],cascade=false,run='completed',key='Code',deactivates=true,parameters,replaced,fields}={}){
  const kind=savedInputKinds[type],nodeType='transform.'+type,config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
  const sources=[{document_id:'doc',workflow_id:'wf',node_id:'left'},{document_id:'doc',workflow_id:'wf',node_id:'right'}];
  const target={document_id:'doc',workflow_id:'wf',node_id:'transform'},rootTid=workflow.prefix+';WizrdMCF';
  const graphContext={...target,verified:true,surface:'graph',locked:false};
- const count={opens:0,closes:0},runs=[],idle=new Set(inactive);let open,opened,mutation,active=deactivates;
+ const fresh={document_id:'doc',workflow_id:'wf',node_id:'fresh'},previewRoot=workflow.prefix+';ModelForm;PreviewWindow',freshPort='MF;TF-1;Graph;fresh;Output_Data-0';
+ if(replaced!==undefined)sources.push(fresh);
+ const count={opens:0,closes:0},ports=[],runs=[],idle=new Set(inactive);let open,opened,mutation,preview=false,active=deactivates;
  const stored=port=>kind.fields[port].map((f,index)=>({...f,index,record_id:'r'+port+index,field_id:'f'+port+index}));
  const mapping=port=>{
   const all=stored(port),full={source_fields:all,target_fields:all.map(f=>({...f,source:f}))};
@@ -2507,24 +2516,31 @@ async function savedInputs(type,{inactive=[],cascade=false,run='completed',key='
   if(mutation){
    const receipt={...mutation,status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};mutation=undefined;
    if(receipt.action_key==='node.input_port.open.internal'){
-    open=Number(/"port":(\d+)/.exec(code)[1]);count.opens++;
+    open=Number(/"port":(\d+)/.exec(code)[1]);count.opens++;ports.push(open);
     const trace=active?[{event:'input_port_deactivation_issued'}]:[];active=false;trace.push({event:'input_port_wizard_verified'});
     opened={direction:'input',port:open,native_index:open,port_guid:'in-'+open,opening_operation_id:receipt.operation_id};
     return {...receipt,output:{...opened,...target,verified:true,surface:'wizard'},trace};
    }
-   count.closes++;open=undefined;
+   if(code.includes('"ref":"ui-fresh"'))preview=code.includes('"key":"F3"');
+   else if(code.includes('"ref":"ui-preview-close"'))preview=false;
+   else{count.closes++;open=undefined;}
    return {...receipt,action_revision:'1',phase:'verified',output:{},error:null,trace:[]};
   }
   if(code.includes('async page => (async function readGraph'))return structuredClone(f.graph);
   const asked=sources.find(source=>code.includes(JSON.stringify(source)));
   if(code.includes('readOutputContext'))return {verified:true,node_context:{...asked,verified:true,surface:'graph',locked:false},
    ports:[{index:0,native_index:0,active:!idle.has(asked.node_id),port_guid:'out-'+asked.node_id,tid:'MF;TF-1;Graph;'+asked.node_id+';Output_Data-0'}]};
+  if(code.includes('async function readNodePreviewSchema'))return preview?{verified:true,settings_changed:false,inventory_complete:true,node_id:'fresh',
+   port_guid:'out-fresh',port:0,root_tid:previewRoot,fields:fields.map((name,index)=>({index,record_id:'p'+index,name,label:name,type:name==='Share'?'real':'string'}))}:{verified:false,reason:'preview_absent'};
   if(code.includes('async function readNodeMapping'))return {verified:true,inventory_complete:true,source_identity_verified:true,
    mapping_wizard:'TuneDataSourceMappingWizard',node_context:wizardContext,...mapping(open)};
   const wizard=open===undefined?{status:'absent'}:{status:'observed',stage:'input_mapping',root_tid:rootTid,root_ref:'ui-wizard'};
   return {status:'SUCCEEDED',output:{origin:'http://localhost',loginom_build:'7.4.2',workflow_ref:workflow,dom_epoch:{document:'doc'},scan:{complete:true},
    wizard,prepared_node_context:open!==undefined?wizardContext:asked?{...asked,verified:true,surface:'graph',locked:false}:graphContext,
-   ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements:open===undefined?[]:[{tid:rootTid+';btnClose',ref:'ui-close',allowed_actions:['click']}]}}};
+   ...asked===fresh?{nodes:[{node_ref:{workflow_ref:workflow,node_label:'fresh'},bounding_box:{},ports:[{tid:freshPort,ui_ref:'ui-fresh'}]}]}:{},
+   ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements:[...open===undefined?[]:[{tid:rootTid+';btnClose',ref:'ui-close',allowed_actions:['click']}],
+     ...asked!==fresh?[]:[{tid:freshPort,ref:'ui-fresh',kind:'port',allowed_actions:['click','press']},
+      ...preview?[{tid:previewRoot+';p.h;close',ref:'ui-preview-close',allowed_actions:['click']}]:[]]]}}};
  };
  const runner={
   createDriver:()=>({prepare:async()=>{},waitCompleted:async()=>run==='completed'
@@ -2542,12 +2558,18 @@ async function savedInputs(type,{inactive=[],cascade=false,run='completed',key='
  const {validate}=createCandidateNodeSupport(config).nodeApplyHandlers.get(nodeType);
  f.handlers.set(nodeType,{...f.handler,modes:[kind.mode],validate});
  f.graph.nodes.push(...sources.map(ref=>({ref,label:ref.node_id,type:'imports.text',inputs:[],outputs:[0],locked:false})),{ref:target,type:nodeType,inputs:[0,1],outputs:[0],locked:false});
- f.graph.links.push(...sources.map((s,input)=>({source:s.node_id,target:target.node_id,input,output:0})));
+ f.graph.links.push(...sources.filter(s=>s!==fresh).map((s,input)=>({source:s.node_id,target:target.node_id,input,output:0})));
  f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,document_id:'doc',workflow_ref:workflow,effect_possible:false,cleanup_complete:true});
  f.adapter.activateWorkflow=f.adapter.verifyWorkflow;
- const r={...request(),target:{kind:'existing',type:nodeType,ref:target},mode:kind.mode,inputs:[],parameters:kind.parameters(key)};
+ f.adapter.mutate=async effect=>{
+  const {edge}=effect.parameters;f.calls.push(effect.kind);
+  f.graph.links=[...f.graph.links.filter(l=>l.input!==edge.input),...effect.kind==='connect'?[edge]:[]];
+  return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+ };
+ const r={...request(),target:{kind:'existing',type:nodeType,ref:target},mode:kind.mode,
+  inputs:replaced===undefined?[]:[{source:fresh,output:0,input:replaced,replace_existing:true}],parameters:parameters??kind.parameters(key)};
  const result=await f.runtime.runNodeApply(r);
- return {f,result,count,runs,target};
+ return {f,result,count,ports,runs,target};
 }
 
 for(const type of Object.keys(savedInputKinds))
@@ -2598,9 +2620,78 @@ test('saved inputs: '+type+' with an absent field is a clean failure naming it, 
  await gate.finish('dock_node_apply',{operation_id:'apply'},{structuredContent:result},step.step,new AbortController().signal);
  assert.equal(gate.admit('dock_node_apply',{operation_id:'corrected'}).blocked,undefined);
 });
+// Live 28.12: a finished enrichment was given a new source for one input and a key that only the new source has. The key was looked
+// for in the fields of the old source, so the correction the person had chosen was refused.
+const replacedInput={
+ join_data:{fields:['NewCode','Name'],parameters:key=>({keys:[{left:'Code',right:key}],case_sensitive:true,include_joined_keys:false})},
+ union_data:{fields:['NewCode'],parameters:key=>({prefixes,tables:[{port:1,fields:[{source:key,main:'Code'}]}]})},
+ col_union_data:{fields:['NewCode'],parameters:()=>({})},
+ enrich_data:{fields:['NewCode','Name'],parameters:key=>({enrichment:{prefixes,tables:[{port:1,keys:[{main:'Code',lookup:key}]}]}})},
+ replace_columns:{fields:['NewCode','Replacement'],parameters:key=>({output_mode:'replace',rules:[{field:{kind:'input_field',name:'Code'},type:'string',case_sensitive:true,
+  other:{mode:'keep'},external:{port:1,value:key,replacement:'Replacement',information:[],unused:[]}}]})},
+ ungroup_data:{fields:['Team','Item','Share'],parameters:key=>({ungroup:{keys:[{total:'Group',support:key==='NewCode'?'Team':key}],value_field:'Total',item_field:'Item',share_field:'Share',
+  rounding:{format:'none'},balance:'none'}})},
+};
+for(const [type,{fields,parameters}] of Object.entries(replacedInput))
+test('a replaced input is checked against its new source, the others as they are saved: '+type,async()=>{
+ const {f,result,ports}=await savedInputs(type,{replaced:1,fields,parameters:parameters('NewCode')});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(ports,[0]);assert.deepEqual(f.calls.filter(c=>['remove_link','connect'].includes(c)),['remove_link','connect']);
+ assert.deepEqual(f.graph.links.map(l=>[l.source,l.input]),[['left',0],['fresh',1]]);
+});
+for(const type of Object.keys(replacedInput).filter(t=>t!=='col_union_data'))
+test('a key that the new source lacks as well is refused with the fields of that source: '+type,async()=>{
+ const {fields,parameters}=replacedInput[type],{f,result}=await savedInputs(type,{replaced:1,fields,parameters:parameters('Absent')});
+ assert.equal(result.status,'FAILED',JSON.stringify(result.error));assert.equal(result.cleanup_complete,true);assert.equal(result.output.pending_phase,null);
+ assert.match(result.error.message,new RegExp('Visible input fields: input 0: (?:Code|Group).*; input 1 \\(new source\\): '+fields.join(', ')+'$'));
+ assert.deepEqual(f.graph.links.map(l=>l.source),['left','right']);assert.ok(!f.calls.includes('remove_link'));f.runtime.assertPreparationAllowed();
+});
 test('saved inputs: the absent join key is named',async()=>{
  const {result}=await savedInputs('join_data',{key:'Cod'});
  assert.match(result.error.message,/Join key is absent or ambiguous: input 0 has no single field "Cod"/);
+});
+
+// Live 28.12: a new enrichment with three inputs was made while the source of its third input was selected, so Loginom drew that link to
+// input 0 itself. Its removal stopped before the delete command; the release was refused and the conversation stayed locked.
+for(const seen of ['at once','only by the release'])test('a stopped removal of a link that Loginom drew itself is released with the node and its links, settled '+seen,async()=>{
+ const f=fixture(),ref=node_id=>({document_id:'doc',workflow_id:'wf',node_id}),ids=['main','sums','replies'];
+ f.handlers.set('transform.enrich_data',{...f.handler,modes:['left']});
+ f.graph.nodes.push(...ids.map(id=>({ref:ref(id),type:'transform.calculator',label:id,position:{x:16,y:16},inputs:[0],outputs:[0],locked:false})));
+ const receipt={status:'AMBIGUOUS',effect_possible:true,deletion_unconfirmed:true,cleanup_complete:true,
+  error:'Owned link selection or graph changed before deletion: the delete command changed (toolbar → unavailable)'};
+ const done={status:'SUCCEEDED',cleanup_complete:true,effect_possible:true},made=()=>f.graph.nodes.find(n=>n.ref.node_id==='new');
+ f.adapter.wait=async()=>{};
+ f.adapter.mutate=async({kind,parameters:p})=>{
+  f.calls.push(kind);
+  if(kind==='create'){
+   f.graph.nodes.push({ref:ref('new'),type:p.type,label:'Дополнение данных',position:p.position,inputs:[0,1],outputs:[0],locked:false});
+   f.graph.links.push({source:'replies',output:0,target:'new',input:0});
+  }else if(kind==='rename')made().label=p.label;
+  else{if(seen!=='at once')f.graph.interaction_ready=false;return structuredClone(receipt);}
+  return done;
+ };
+ f.adapter.reconcile=async()=>({completed:true,verified:true,cleanup_complete:true,receipt});
+ f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,document_id:'doc',workflow_ref:workflow,effect_possible:false,cleanup_complete:true});
+ f.adapter.activateWorkflow=f.adapter.verifyWorkflow;
+ await f.runtime.startNodeApply({...request(),target:{kind:'new',type:'transform.enrich_data',label:'Показатели',position:{x:320,y:280}},mode:'left',
+  inputs:ids.map((id,input)=>({source:ref(id),output:0,input}))});
+ let {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:5000});
+ const removals=f.calls.filter(c=>c==='remove_link').length;
+ if(seen==='at once')assert.match(outcome.error.message,/^Graph gesture refused before effect: Owned link selection/);
+ else{
+  assert.equal(outcome.status,'AMBIGUOUS');assert.equal(outcome.output.pending_phase,'target');f.graph.interaction_ready=true;
+  const released=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release'});
+  assert.equal(released.status,'SUCCEEDED',JSON.stringify(released.error));outcome=released.output.original_outcome;
+ }
+ assert.equal(removals,seen==='at once'?2:1);assert.deepEqual(f.calls.slice(0,3),['source','create','rename']);assert.equal(f.calls.length,3+removals);
+ const {output}=outcome;
+ assert.equal(output.status,'FAILED');assert.deepEqual(output.node,ref('new'));assert.equal(output.pending_phase,null);
+ assert.deepEqual(output.warnings.map(w=>w.slice(0,w.indexOf('.'))),[
+  ...ids.map((id,input)=>'The scheme has no link from output 0 of «'+id+'» ('+id+') to input '+input+' of this node'),
+  'Loginom itself linked output 0 of «replies» (replies) to input 0 of this node when it was made, and that link is still there']);
+ assert.match(output.warnings.at(-1),/replace_existing:true.*remove_inputs/);
+ assert.deepEqual(f.graph.links,[{source:'replies',output:0,target:'new',input:0}]);
+ f.runtime.assertPreparationAllowed();
 });
 
 test('fresh reopened graph is bound before source schema preflight',async()=>{

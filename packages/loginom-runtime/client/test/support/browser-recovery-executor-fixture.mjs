@@ -23,7 +23,7 @@ const proved = () => ({ verified: true, cleanup_complete: true, effect_possible:
 const blocked = () => { throw new NodeReleaseBlocked('A Loginom wizard of this node is open', 'Ask the user to close it with Cancel.'); };
 
 function fixture({ browserRecovery = true, release = blocked, releasePendingPhases, recoveryReleasePending,
-  nodeType = 'imports.text', stopPhase = 'finish', probePreparedPage, reopenNodePackage, now, record = e => e } = {}) {
+  nodeType = 'imports.text', stopPhase = 'finish', probePreparedPage, reopenNodePackage, provenLoss, closeLostWorkspace, now, record = e => e } = {}) {
   const calls = [], events = [];
   const graph = { complete: true, document_id: 'doc', workflow_ref: workflow, nodes: [], links: [], foreign_links: [] };
   if(reopenNodePackage)graph.interaction_ready=true;
@@ -54,7 +54,7 @@ function fixture({ browserRecovery = true, release = blocked, releasePendingPhas
     if (stopPhase === 'configure') throw Object.assign(Error('Managed source configuration stopped'), { receipt: { status: 'AMBIGUOUS' } });
     return result;
   } };
-  const runtime = createActionRuntime({ pinned: { actions, selectors: new Map(), pins: {} }, allowCandidate: true, browserRecovery, probePreparedPage, reopenNodePackage, now,
+  const runtime = createActionRuntime({ pinned: { actions, selectors: new Map(), pins: {} }, allowCandidate: true, browserRecovery, probePreparedPage, reopenNodePackage, provenLoss, closeLostWorkspace, now,
     // Only the page receipt ledger is read through this transport.
     execute: async code => {
       if (!state.receipt || !code.includes('receipt_read')) throw Error('Unexpected public transport');

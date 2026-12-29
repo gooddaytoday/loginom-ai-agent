@@ -15,5 +15,14 @@ test('collapse readback binds roles, output sources and five owned finished phas
  const {validateActionParameters}=await import('../lib/action-catalog.mjs');const {nodeApplyResultSchema}=await import('../lib/node-result-schema.mjs');assert.doesNotThrow(()=>validateActionParameters(nodeApplyResultSchema.properties.configuration.properties.readback,r));
 });
 test('collapse readback refuses foreign owners, unfinished receipts and incomplete output coverage',()=>{
- for(const change of [f=>f.phases[0].value.finish={settings_applied:true,node_context:{}},f=>f.phases[3].value.finish={settings_applied:true,node_context:{}},f=>f.phases[1].value.configuration.node_context={verified:true,node_id:'other'},f=>f.phases[4].receipt_id='other',f=>f.phases[3].value.native_mapping.target_fields.pop(),f=>f.phases[0].value.native_mapping.target_fields[0].name='Wrong',f=>f.phases[1].value.validation.status='not_validated']){const f=fixture();change(f);assert.throws(()=>collapseConfigurationReadback(f));}
+ for(const change of [f=>f.phases[0].value.finish={settings_applied:true,node_context:{}},f=>f.phases[3].value.finish={settings_applied:true,node_context:{}},f=>f.phases[1].value.configuration.node_context={verified:true,node_id:'other'},f=>f.phases[4].receipt_id='other',f=>Object.assign(f.phases[3].value.native_mapping,{autosync:true}).target_fields.pop(),f=>f.phases[0].value.native_mapping.target_fields[0].name='Wrong',f=>f.phases[1].value.validation.status='not_validated']){const f=fixture();change(f);assert.throws(()=>collapseConfigurationReadback(f));}
+});
+
+// Hunt run 05c, 27.12.2026: with autosync off a field that came to the source later has no column, and that is how the node is set.
+test('Collapse readback names the source fields without a column when autosync is off',()=>{
+ for(const autosync of [false,true]){
+  const f=fixture(),m=f.phases.find(p=>p.phase==='output_mapping').value.native_mapping,left=m.target_fields.pop(),source=left.source??left.exclusion_source;m.autosync=autosync;
+  if(autosync)assert.throws(()=>collapseConfigurationReadback(f));
+  else assert.deepEqual(collapseConfigurationReadback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
+ }
 });

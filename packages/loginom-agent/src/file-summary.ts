@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import { extname, isAbsolute, join } from "node:path"
+import { columnKind } from "./file-days"
 import { loadProfile, profileFile } from "./file-profile-core"
 import type { FileSummary } from "./file-summary-contract"
 
@@ -24,6 +25,9 @@ export async function summarizeFile(path: string, root: string, signal?: AbortSi
     // A single line without a header is prose with commas, not a table.
     if (!stored.columns.length || (stored.format !== "xlsx" && !stored.first_line_as_title && stored.quick_records < 2))
       return { status: "unreadable" }
+    // One name for all columns is a title merged over the table: the columns themselves are lower.
+    if (stored.columns.length > 1 && new Set(stored.columns.map((column) => column.name)).size === 1)
+      return { status: "unreadable" }
     // Only a wholly read file has a row count and a period.
     const whole =
       profile.format === "csv"
@@ -35,12 +39,7 @@ export async function summarizeFile(path: string, root: string, signal?: AbortSi
       return {
         name: column.label,
         dates,
-        kind:
-          column.type === "datetime" || dates
-            ? ("date" as const)
-            : column.type === "integer" || column.type === "real"
-              ? ("number" as const)
-              : ("text" as const),
+        kind: columnKind(column),
       }
     })
     const period = columns.find((column) => column.dates)?.dates

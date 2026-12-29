@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {configureVariablesToTableOutput} from '../lib/variables-vartodata-output.mjs';
+import {derivedOutputPage} from './support/derived-output-page.mjs';
 const variables=JSON.parse(readFileSync(new URL('../../../../docs/node-development/nodes/variables-vartodata/fixtures/variables.json',import.meta.url)));
 function fixture(change=()=>{},mode='columns'){
  const source_fields=variables.map(({name,label,type},index)=>({index,name,label,type,record_id:'s'+index,field_id:String(index),required:true}));
@@ -57,4 +58,52 @@ test('sources not yet retrieved after an upstream change are fetched once with t
  const r=await configureVariablesToTableOutput(channel,{mode:'rows',node_context:{...node,output_port:undefined}},{},{});
  assert.equal(fetched,true);assert.deepEqual(actions,['ref-rbLinks;DisplayEl','ref-btnGetSourceColumns','ref-rbTable;DisplayEl']);
  assert.deepEqual(r.native_mapping.source_fields.map(x=>x.name),['Name','DisplayName','Value']);
+});
+
+// Hunt run 03d, 2026-12-27: two columns had been excluded from the table, then their variables went away from the source and two new
+// ones came. Loginom keeps such an exclusion in the list without a source. Three attempts of four waited for the page until the
+// timeout and ended without a known outcome.
+const kept=['Place','Department','Average','Turnover','EarlyShare','Assessment','Balance','StartN','HireN','InN','OutN','FireN','EarlyN','EndN','DaysN'];
+function followFixture(options){
+ const page=derivedOutputPage({sources:[...kept,'Balance_1','TurnoverN'],active:kept,excluded:['Balance_Sum','Balance_Null'],...options});
+ return {...page,run:(requested={})=>configureVariablesToTableOutput(page.channel,{mode:'columns',node_context:{...page.node,output_port:undefined}},{},requested)};
+}
+const columns=r=>r.native_mapping.target_fields.map(f=>(f.excluded?'-':'')+f.name);
+for(const fetched of [true,false])
+test('the table follows its variables when the variables of excluded columns are gone (sources already listed: '+fetched+')',async()=>{
+ const f=followFixture({fetched}),r=await f.run();
+ assert.deepEqual(columns(r),[...kept,'Balance_1','TurnoverN']);assert.deepEqual(f.deleted(),['Balance_Sum','Balance_Null']);
+ assert.equal(r.effect_possible,true);assert.equal(r.native_mapping.autosync,false);
+ assert.deepEqual(r.followed_source,{added:['Balance_1','TurnoverN'],removed:['Balance_Sum','Balance_Null']});
+});
+test('a column whose variable was renamed gives way to the new one, and an exclusion that still has its variable stays',async()=>{
+ const f=followFixture({sources:['Place','BalanceNew','StartN','Spare'],active:['Place','Balance','StartN'],excluded:['Spare']}),r=await f.run();
+ assert.deepEqual(columns(r),['Place','StartN','BalanceNew','-Spare']);
+ assert.deepEqual(r.followed_source,{added:['BalanceNew'],removed:['Balance']});
+});
+test('a table that Loginom itself keeps in step is taken as it is after the read, and the reply names the change',async()=>{
+ const f=followFixture({sources:['Place','StartN','TurnoverN'],active:['Place','Balance_Null','StartN'],excluded:[],fetched:false,autosync:true}),r=await f.run();
+ assert.deepEqual(columns(r),['Place','StartN','TurnoverN']);assert.deepEqual(f.deleted(),[]);
+ assert.deepEqual(r.followed_source,{added:['TurnoverN'],removed:['Balance_Null']});assert.equal(r.native_mapping.autosync,true);
+ const gone=followFixture({sources:['Place','TurnoverN'],active:['Place'],excluded:['Balance_Null'],fetched:false,autosync:true}),after=await gone.run();
+ assert.deepEqual(columns(after),['Place','TurnoverN']);assert.deepEqual(gone.deleted(),['Balance_Null']);assert.equal(after.native_mapping.autosync,true);
+});
+test('reading the variables may change nothing else in the table',async()=>{
+ for(const [autosync,change] of [[false,m=>{m.target_fields[0].label='Другая';}],[true,m=>{m.target_fields[0].label='Другая';}],[true,m=>{m.target_fields[0].data_kind='Дискретный';}],
+  [false,m=>{m.target_fields.pop();}],[true,m=>{m.target_fields.shift();}],[true,m=>{m.autosync=false;}]]){
+  const f=followFixture({sources:['Place','Balance','StartN'],active:['Place','Balance','StartN'],excluded:[],fetched:false,autosync,spoil:(m,n)=>{if(n>=2)change(m);}});
+  await assert.rejects(f.run(),/changed the output definition/);assert.deepEqual(f.deleted(),[]);
+ }
+});
+test('a table that already follows its source is not touched',async()=>{
+ const f=followFixture({sources:[...kept,'Spare'],excluded:['Spare']}),r=await f.run();
+ assert.deepEqual(f.gestures,[]);assert.equal(r.effect_possible,false);assert.equal(r.followed_source,undefined);
+});
+test('only the column without a variable may go: any other change stops the step',async()=>{
+ for(const [change,reason] of [[m=>{m.target_fields[0].label='Другая';},/unrelated/],[m=>{m.autosync=true;},/changed port ownership or source/],
+  [m=>{m.source_fields=m.source_fields.slice(1);},/changed port ownership or source/]]){
+  // The change comes together with the first deletion.
+  const f=followFixture({spoil:(m,n)=>{if(n===2)change(m);}});
+  await assert.rejects(f.run(),reason);assert.deepEqual(f.deleted(),['Balance_Sum']);
+ }
 });

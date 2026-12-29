@@ -40,6 +40,16 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
   if(!['input','output'].includes(direction))throw Error('Invalid port direction');
   const b=task.binding,app=globalThis.bg?.app,p=globalThis.__loginomDockPreparationV1;
   const fail=m=>{throw Error(m);},exact=t=>[...document.querySelectorAll('[data-tid='+JSON.stringify(t)+']')];
+  // Inside a submodel Loginom draws the graph 3 px away from its own coordinates. At the smallest scales a port is 6 px wide,
+  // so its centre on the page is past the port for getCellAt, which names a link there or nothing. Its own drawing is the proof.
+  const drawnAs=(graph,port,dom)=>graph.view.getState(port.FCell)?.shape?.node===dom;
+  // A redrawn port loses its name to another drawing. That one stands where the port does beside the body of its node: the same
+  // distance on the page and in the diagram, give or take the rounding. The next port is several times farther.
+  const besideBody=(graph,node,port,dom)=>{
+   const own=graph.view.getState(port.FCell),body=graph.view.getState(node.FCell),box=dom.getBoundingClientRect(),bodyBox=body?.shape?.node?.getBoundingClientRect?.();
+   return !!own&&!!bodyBox&&[['x','width'],['y','height']].every(([at,size])=>{
+    const centre=b=>b[at]+b[size]/2;return Math.abs(centre(box)-centre(bodyBox)-centre(own)+centre(body))<=2;});
+  };
   if(location.origin!==task.origin||app?.Version!==task.build||p?.document!==document||p.id!==b.document_id)fail('Port opening document changed');
   const receipts=input?(p.inputPortOpenReceipts??=new Map()):(p.outputPortOpenReceipts??=new Map()),r=receipts.get(task.operation_id);
   if(r&&(r.request!==JSON.stringify(b)+':'+task.port||variables!==(r.kind==='variables')))fail('Port opening operation reused with another target');
@@ -235,7 +245,9 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
     if(index<0)fail('Control port native ordinal unavailable');
     if(box.width<=0||box.height<=0||exact(ptid).filter(e=>roots[0].contains(e)).length!==1)fail('Port DOM unavailable');
     const cell=d.FmxGraph.getCellAt(box.x-graphBox.x+roots[0].scrollLeft+box.width/2,box.y-graphBox.y+roots[0].scrollTop+box.height/2);
-    const matches=candidates.filter(port=>port.FCell===cell&&port.parent===node&&port.data);
+    const drawn=candidates.filter(port=>drawnAs(d.FmxGraph,port,dom));
+    const hit=candidates.filter(port=>port.FCell===cell);
+    const matches=(drawn.length===1?drawn:hit.length?hit:candidates.filter(port=>besideBody(d.FmxGraph,node,port,dom))).filter(port=>port.parent===node&&port.data);
     if(matches.length!==1)fail('Port native hit identity unavailable');
     ports.push({port:matches[0],dom,tid:ptid,index});
    }
@@ -296,7 +308,7 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
     ||drawings.length!==1)fail('Port changed before menu gesture');
    const dom=drawings[0],box=dom.getBoundingClientRect(),gb=graph.container.getBoundingClientRect();
    if(!graph.container.contains(dom)||box.width<=0||box.height<=0)fail('Port drawing unavailable');
-   if(graph.getCellAt(box.x-gb.x+graph.container.scrollLeft+box.width/2,box.y-gb.y+graph.container.scrollTop+box.height/2)!==r.port.FCell)fail('Port native hit changed');
+   if(!drawnAs(graph,r.port,dom)&&!besideBody(graph,r.node,r.port,dom)&&graph.getCellAt(box.x-gb.x+graph.container.scrollLeft+box.width/2,box.y-gb.y+graph.container.scrollTop+box.height/2)!==r.port.FCell)fail('Port native hit changed');
    // Hover may draw a transient SVG copy over a port. Use an observed point
    // directly; the following menu check must still bind the exact native port.
    const width=globalThis.innerWidth,height=globalThis.innerHeight;
@@ -594,6 +606,6 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
    try{await inspect('release_reserved');}catch{}
   }
   return {status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect,
-   error:String(error?.message??error).slice(0,500),trace};
+   error:String(error?.message??error).replace(/\n\s+at [\s\S]*$/,'').slice(0,500),trace};
  }
 }

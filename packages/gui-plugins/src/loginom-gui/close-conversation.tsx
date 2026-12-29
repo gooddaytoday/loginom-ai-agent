@@ -35,11 +35,12 @@ type PackageClose = {
   title: string
   path: string | null
   modified: boolean
+  unfinished?: boolean
   close: (decision: CloseDecision | "clean") => Promise<typeof PackageActionReply.Type>
   prepareDeferredClose: (decision: "discard" | "clean") => Promise<() => Promise<typeof PackageActionReply.Type>>
 }
 
-type WindowPackage = Pick<PackageClose, "title" | "path" | "modified"> & {
+type WindowPackage = Pick<PackageClose, "title" | "path" | "modified" | "unfinished"> & {
   close: (decision: CloseDecision | "clean") => Promise<typeof PackageActionReply.Type | undefined>
 }
 
@@ -105,25 +106,29 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       if (state.staleForSeconds === null && state.open === false) return
 
-      if (state.staleForSeconds !== null || state.open !== true || state.modified === null || !state.targetId)
+      const { path, targetId, unfinished = false } = state
+      const modified = unfinished || state.modified
+
+      if (!unfinished && (state.staleForSeconds !== null || state.open !== true || !targetId) || modified === null)
         return failure(ctx)
 
-      const { path, targetId, modified } = state
+      const bound = { ...input, path, ...(!unfinished && targetId && { targetId }) }
 
       return {
         target,
         title: session.title?.trim() || ctx.t("close.untitledConversation"),
         path,
         modified,
+        unfinished,
         close: (decision) =>
           server.client === client
-            ? rpc.close({ ...input, path, targetId, decision }, options).then(readReply)
+            ? rpc.close({ ...bound, decision }, options).then(readReply)
             : Promise.resolve({ status: "blocked" }),
         async prepareDeferredClose(decision) {
           if (server.client !== client) throw new Error("Conversation server changed")
 
           const ticket = await rpc.prepareDiscard(
-            { ...input, path, targetId, ...(decision === "clean" && { decision }) },
+            { ...bound, ...(decision === "clean" && { decision }) },
             options,
           )
 
@@ -343,7 +348,7 @@ function failure(ctx: Context, kind: "conversation" | "window" = "conversation")
 
 function ask(
   ctx: Context,
-  input: Pick<PackageClose, "title" | "path">,
+  input: Pick<PackageClose, "title" | "path" | "unfinished">,
   signal: AbortSignal,
   last: boolean,
   kind: "conversation" | "window" = "conversation",
@@ -380,7 +385,7 @@ function ask(
         <DialogHeader hideClose>
           <DialogTitleGroup
             title={ctx.t(kind === "window" ? "close.windowTitle" : "close.title")}
-            description={ctx.t("close.message", {
+            description={ctx.t(input.unfinished ? "close.unfinished" : "close.message", {
               package: input.path === null ? ctx.t("close.untitledPackage") : packageName(input.path),
               conversation: input.title,
             })}
@@ -388,9 +393,11 @@ function ask(
         </DialogHeader>
         <DialogBody>
           <div class="flex flex-wrap items-center gap-2 px-4 pb-4 pt-1">
-            <Button variant="contrast" disabled={busy()} onClick={() => dispatch({ type: "choose", decision: "save" })}>
-              {ctx.t("close.save")}
-            </Button>
+            <Show when={!input.unfinished}>
+              <Button variant="contrast" disabled={busy()} onClick={() => dispatch({ type: "choose", decision: "save" })}>
+                {ctx.t("close.save")}
+              </Button>
+            </Show>
             <Button
               variant="neutral"
               disabled={busy()}

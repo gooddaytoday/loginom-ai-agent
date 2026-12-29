@@ -216,3 +216,25 @@ for(const fault of ['disabled','duplicate','foreign_component','hidden','cover',
   assert.deepEqual(f.page.events,[]);
  });
 }
+
+// Live 2026-12-27: after No to the deactivation question a deep path keeps «node > Настройка», and the crumb of the scenario itself is
+// cut off. Back of the path bar leads to the scenario that is still open; it is offered only when its history says exactly that.
+for(const fault of [null,'other_history','no_history','foreign_bar','no_pending','disabled','wrong_button','window'])
+test('Back is offered only as the way from the unopened settings to the open scenario: '+fault,async()=>{
+ const f=fixture({longPath:true,vendor:'joindata'}),{page,owner,crumb}=f,base='MF;TF-5;',bar=page.document.querySelectorAll('[data-tid="'+base+'NavigationBar"]')[0];
+ const scenario={},settings={},native=page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.Node.data.node,read=page.context.Ext.getCmp;
+ page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab=()=>({Controller:{Node:{data:{node:scenario}}}});
+ if(fault!=='no_pending')owner.pending_wizard_node=owner.navigation_node;delete owner.navigation_node;native.ParentNode=scenario;
+ const last=page.add('a',crumb.attrs['data-tid']+'>Настройка','Настройка',{x:0,y:0,width:0,height:0},crumb.parentElement);last.style.display='none';
+ page.add('span',null,'',last.box,last).attrs.class='maptree-icon-wizard';
+ const back=page.add('a',base+'back','',{x:34,y:41,width:24,height:24},bar);back.id='native-back';back.attrs['data-qtip']=fault==='wrong_button'?'Вперед':'Назад';bar.id='native-bar';
+ page.add('span',null,'',{x:36,y:43,width:18,height:18},back).attrs.class='navigation-icon-back';
+ const items=[{data:{node:fault==='other_history'?{}:scenario}},{data:{node:settings}}];
+ page.context.Ext.getCmp=id=>id===back.id?{el:{dom:back},disabled:fault==='disabled'}
+  :id===bar.id?{el:{dom:fault==='foreign_bar'?{}:bar},FHistoryItems:fault==='no_history'?undefined:items,FHistoryIndex:1}:read(id);
+ if(fault==='window')page.add('div','msgbox','Вопрос',{x:400,y:300,width:300,height:150}).attrs.class='x-window';
+ const roots=await f.execute({mode:'observe',discover_roots:true}),root=roots.output.ui.elements.find(e=>e.tid===base+'NavigationBar;NavigationPanel');
+ const r=await f.execute({mode:'observe',root_ref:root.ref});assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));
+ const control=r.output.ui.elements.find(e=>e.tid===base+'back'&&e.allowed_actions.includes('click'));
+ assert.equal(!!control,fault===null,String(fault));
+});

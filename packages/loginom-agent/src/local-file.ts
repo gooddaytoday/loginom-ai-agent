@@ -497,6 +497,10 @@ export function permissionFailure(path: string, error: unknown) {
  * `loginom_file_admit`, any other data file is profiled first. Text, images and PDFs reach the model themselves.
  */
 export function referenceText(path: string) {
+  // Without this an attached package read as a data file: the agent looked for it in Loginom, saw no tool of the name it
+  // had been given and asked the person to put the files there.
+  if (path.toLowerCase().endsWith(".lgp"))
+    return `Attached Loginom package: ${path}. It is not in Loginom yet: do not search for it there or ask the user to put it there. To check it, activate package-review and call loginom_package_inspect with local_package_path. To open it, or only to put it into Loginom, activate loginom-automation and call loginom_dock_prepare with intent open_package and local_package_path. Copy it once: after either call use the path in Loginom from the answer. Data files attached with it get there by loginom_file_admit, then loginom_dock_artifact_deliver, offered after loginom_dock_prepare. No file bytes are included in this message.`
   const mime = FSUtil.mimeType(path)
   const binary = mime === "application/octet-stream" || mime === "application/vnd.ms-excel"
   if (!binary && (mime.startsWith("text/") || mime.startsWith("image/") || mime === "application/pdf")) return

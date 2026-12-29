@@ -86,7 +86,12 @@ function fixture({portIndex=0}={}){
   portTid=nodeTid+suffix;
   duplicateShape=alternate;
  };
- return {adapter,page,request,reopened,crumb,showNodeInNavigation,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
+ return {adapter,page,request,reopened,crumb,showNodeInNavigation,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},smallPort:(hit,away=0)=>{
+  // The boxes of a live node inside a submodel at the scale 0.42: the page is 3 px away from the diagram, give or take the rounding.
+  const box=(e,x,y,width,height)=>{e.getBoundingClientRect=()=>({x,y,width,height});};
+  duplicateShape=true;graph.getCellAt=()=>hit;box(body,103.2,103.7,24,32);box(portDom,126.6,114.9+away,6,10);box(alternatePortDom,126.6,114.9,6,10);
+  extraStates.set(node.FCell,{shape:{node:body},x:100,y:100,width:23.75,height:32.23});
+  extraStates.set(port.FCell,{shape:{node:alternatePortDom},x:123.3,y:111.6,width:6.36,height:10.18});},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
 }
 for(const readOnly of [false,true])test('reopened graph reads native bindings and the quiet package, readOnly='+readOnly,async()=>{
  const state=fixture().reopened(readOnly);
@@ -251,6 +256,12 @@ for(const direction of ['input','output'])test('tree_io binds '+direction+' Data
  assert.deepEqual(Array.from(graph.native_bindings[0][direction+'_kinds']),['tree']);
  f.alternateShape();assert.deepEqual(Array.from((await f.binding()).nodes[0][key]),[0]);
 });
+for(const [name,hit] of [['a link',{edge:true}],['nothing',null]])test('an alternate SVG of a small port with '+name+' at its centre is bound by its place beside the body',async()=>{
+ const f=fixture();f.smallPort(hit);
+ assert.deepEqual(Array.from((await f.read()).nodes[0].outputs),[0]);
+ const neighbour=fixture();neighbour.smallPort(hit,12);
+ await assert.rejects(neighbour.read(),/Visible port identity is not rendered/);
+});
 test('tree_io refuses an alternate tree SVG whose hit-test belongs to another native cell',async()=>{
  const f=fixture();f.tree();f.alternateShape();f.wrongHit();
  await assert.rejects(f.binding(),/Visible port identity/);
@@ -325,11 +336,11 @@ for(const icon of ['bg-vendor-icon-calcvariables','bg-vendor-icon-datatovariable
  const f=fixture();f.variable();f.node.FIconCls=icon;await f.read();
  f.rename('Output_Var-0');
  const after=f.labelDom.getAttribute().replace(';Label;Label','');
- f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['own-done',{state:'completed',outcome:{
+ f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['own-done',JSON.stringify({state:'completed',outcome:{
   status:'SUCCEEDED',action_key:'ui.act',cleanup_complete:true,
   output:{prepared_node_context:{verified:true,document_id:'doc',workflow_id:'wf',node_id:'n',surface:'graph',tid:after}},
   trace:[{event:'wizard_finish_graph_verified',previous_owner:{tid:'crumb>Calc'},node:{part:'body',node_label:after.split(';Graph;')[1]}}]
- }}]]);
+ }})]]);
  f.losePortTid();let paints=0;
  f.paintWith(()=>{paints++;f.rename('Output_Var-0');});
  const graph=await f.read();
@@ -354,7 +365,7 @@ for(const invalid of ['missing','running','ambiguous','foreign-node','foreign-do
  if(invalid==='foreign-guid')f.port.FGuid='foreign';
  if(invalid==='wrong-hit')f.wrongHit();
  if(invalid==='duplicate')f.duplicatePort();
- f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map(invalid==='missing'?[]:[['own-done',entry]]);
+ f.page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map(invalid==='missing'?[]:[['own-done',JSON.stringify(entry)]]);
  await assert.rejects(f.binding(),/Visible port identity/);
 });
 

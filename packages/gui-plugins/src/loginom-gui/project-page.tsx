@@ -9,13 +9,13 @@ import type { ManagedFolders } from "./folders"
 import type definition from "./index"
 import { InstructionsEditor } from "./instructions"
 import { ProjectDocuments } from "./project-documents"
-import { instructionsDraft } from "./project-memory"
+import type { ProjectMemory } from "./project-memory"
 
 type Folders = IpcClient<(typeof ManagedFolders)["spec"]>
 
 const pageSize = 20
 
-export default function ProjectPage(props: { input: NavigationProjectPageInput; folders: Folders }) {
+export default function ProjectPage(props: { input: NavigationProjectPageInput; folders: Folders; memory: ProjectMemory }) {
   const ctx = usePlugin<typeof definition>()
 
   return (
@@ -33,8 +33,8 @@ export default function ProjectPage(props: { input: NavigationProjectPageInput; 
       <Show when={props.input.project.directory} keyed>
         {(directory) => (
           <>
-            <Instructions directory={directory} title={props.input.project.title} folders={props.folders} />
-            <ProjectDocuments directory={directory} folders={props.folders} />
+            <Instructions directory={directory} title={props.input.project.title} folders={props.folders} memory={props.memory} />
+            <ProjectDocuments directory={directory} folders={props.folders} memory={props.memory} />
             <OtherFiles directory={directory} folders={props.folders} />
             <Conversations input={props.input} />
           </>
@@ -44,7 +44,7 @@ export default function ProjectPage(props: { input: NavigationProjectPageInput; 
   )
 }
 
-function Instructions(props: { directory: string; title: string; folders: Folders }) {
+function Instructions(props: { directory: string; title: string; folders: Folders; memory: ProjectMemory }) {
   const ctx = usePlugin<typeof definition>()
   const dialog = useDialog()
   const [revision, setRevision] = createSignal(0)
@@ -57,6 +57,7 @@ function Instructions(props: { directory: string; title: string; folders: Folder
   const edit = () => {
     const directory = props.directory
     const title = props.title
+    const draft = props.memory.instructionsDraft(directory)
     void dialog.show(
       () => (
         <Dialog>
@@ -68,7 +69,7 @@ function Instructions(props: { directory: string; title: string; folders: Folder
           </DialogHeader>
           <DialogBody>
             <InstructionsEditor
-              draft={instructionsDraft(directory)}
+              draft={draft}
               read={(signal) => props.folders.readProjectInstructions(directory, { signal })}
               save={async (value, signal) => {
                 await props.folders.saveProjectInstructions({ directory, text: value }, { signal })

@@ -4,7 +4,7 @@ import {validateImportSource} from './storage-policy.mjs';
 import {configureOutputFields,configureRequestedOutputAutosync,requestedOutputAutosync,reorderOutputFields,resolveConfiguredOutputMapping,outputsOutOfSync,resyncOutputFields} from './port-mapping-procedure.mjs';
 import {resolveTextImportEncoding} from './text-import-encoding.mjs';
 import {createNodeProcedure,NodeReadinessTimeout,NodeProcedureStepError} from './node-procedure.mjs';
-import {autoTypesRequested,textImportSourcePaths,textImportSourceMask,configureTextImportFields,configureTextImportPatch,validateTextImportFieldsRequest,validateTextImportPatch,isTextImportSourceReady,ImportColumnBindingError,ImportInitialSettingsError,previousTextImportStep} from './text-import-procedure.mjs';
+import {autoTypesRequested,textImportSourcePaths,textImportSourceMask,configureTextImportFields,configureTextImportPatch,validateTextImportFieldsRequest,validateTextImportPatch,isTextImportSourceReady,ImportColumnBindingError,ImportSourceMismatchError,ImportInitialSettingsError,previousTextImportStep} from './text-import-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {readOutputDefinitionPages,readImportDefinitionPages} from './import-definition-pages.mjs';
 import {makeRetainedImportSourceCode,makeRetainedImportFormatCode,verifyConfiguredImportContinuation,verifyMappedImportContinuation,finishedImportSurface,verifyFinishedImportContinuation,verifyWaitingExecutionContinuation} from './node-import-continuation.mjs';
@@ -515,7 +515,11 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
         if(!p.source&&operation.parameters?.bindings?.length&&operation.parameters.target.kind==='existing')return verified({source_kind:'current_bound_file'});
         const storage=p.source.kind==='storage'?await resolveStorageSource?.(p.source.server_source_ref)
           :p.source.kind==='verified_sources'?await Promise.all(p.source.sources.map(s=>s.kind==='storage'?resolveStorageSource?.(s.server_source_ref):undefined)):undefined;
-        if(operation.parameters?.bindings?.length&&storage)p={...p,settings:{...p.settings,source:{...p.settings.source,source_path:storage.destination}}};
+        // A patch that names no file keeps the saved one; the wizard then checks that it is the file of this reference. Empty
+        // settings change nothing: that is a rerun, and an Import bound to a variable has to be rerun without a source.
+        const unnamed=p.source.kind==='storage'&&operation.parameters?.target?.kind==='existing'&&Object.keys(p.settings??{}).length>0
+          &&!Object.hasOwn(p.settings.source??{},'source_path');
+        if(storage&&(operation.parameters?.bindings?.length||unnamed))p={...p,settings:{...p.settings,source:{...p.settings.source,source_path:storage.destination}}};
         try{sourceReceipt=verifyTextImportSource(p,p.source.kind==='storage'?[]:verifiedUploads(),p.source.kind==='storage'?undefined:uploadHistory?.(),storage);}
         catch(error){
           if(error.message==='Storage source exact destination differs'&&operation.parameters?.target?.kind==='existing'&&!operation.parameters.bindings?.length
@@ -600,7 +604,7 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
                 const owns=e=>e.wizard_combo?.field?.scope==='import_source'&&e.wizard_combo.field.name==='encoding'
                   &&e.wizard_combo.field.root_ref===s.wizard.root_ref
                   &&e.wizard_combo.field.owner_ref===s.wizard.import_source.fields.encoding.owner_ref;
-                await channel.perform({condition:'server preview code page picker',initialObservation:s,refreshWizardBusy:true,
+                await channel.perform({condition:'server preview code page picker',initialObservation:s,
                   ready:s=>s.wizard?.stage==='text_import_file',identity:s=>s.wizard.owner_context,
                   resolve:s=>({verb:'click',ref:one(s.ui.elements.filter(e=>owns(e)&&e.wizard_combo.kind==='picker'),'Preview code page picker required').ref})});
                 const options=await read('text_import_file','server preview code page option',s=>s.ui.elements.some(e=>owns(e)&&e.wizard_combo.kind==='option'&&e.wizard_combo.label===encoding.label));
@@ -699,7 +703,7 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
           if(!(error instanceof ImportColumnBindingError||readiness||initialSettings||refused)||operation.transportUncertain)throw error;
           const closed=await closePreparedWizard(channel);
           error.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
-            verification:initialSettings?'text_import_initial_settings_draft_discarded':readiness?'text_import_readiness_draft_discarded':refused?'text_import_refresh_draft_discarded':'text_import_binding_draft_discarded',proof:{closed}};
+            verification:error instanceof ImportSourceMismatchError?'text_import_other_file_draft_discarded':initialSettings?'text_import_initial_settings_draft_discarded':readiness?'text_import_readiness_draft_discarded':refused?'text_import_refresh_draft_discarded':'text_import_binding_draft_discarded',proof:{closed}};
           throw error;
         }
       },
@@ -734,8 +738,8 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
         }
         if(mappings.length) {
           const mapping=one(mappings,'One import output mapping required');
-          const resolved=resolveConfiguredOutputMapping(mapping,outputFields,native);
-          changes.push(await configureOutputFields(channel,mapping,outputFields));
+          const edited=await configureOutputFields(channel,mapping,outputFields);changes.push(edited);
+          const resolved=resolveConfiguredOutputMapping(mapping,outputFields,edited.definition??native);
           if(resolved.fields)changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));
           await configureRequestedOutputAutosync(channel,mapping,changes);
           native=(await channel.observe({condition:'requested import native output mapping',readMappings:true,ready:nativeReady})).node_mapping;
@@ -834,7 +838,7 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
             execution:structuredClone(ctx.execution),node:structuredClone(ctx.node)});
           requireValue(requested?.phase==='node_server_stop_requested'&&requested.operation_id===operation.id
             &&requested.execution?.execution_id===ctx.execution.execution_id,'Server stop request was not durably acknowledged');
-          return executionDriver.stop();
+          return executionReceipt=await executionDriver.stop();
         }
         return executionReceipt;
       },

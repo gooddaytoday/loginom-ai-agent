@@ -72,6 +72,31 @@ for(const [name,change] of Object.entries({
  assert.equal(r.status,'NOT_APPLIED',JSON.stringify(r));assert.equal(r.effect_possible,false);assert.equal(r.cleanup_complete,true);assert.equal(f.clicks.length,0);assert.equal(f.disposed,1);
  if(name.startsWith('epoch'))assert.equal(r.error.code,'UI_EPOCH_CHANGED');
 });
+// The prepared node waits for a node above it: the gesture goes to the row of its own launch.
+function waitingLaunch(verb) {
+ const f=fixture(verb);
+ Object.assign(f.group.data,{CanCancelProcess:true,Status:1,ProgressBarCls:'bg-progress-ptpsProcessing'});
+ Object.assign(f.record.data,{CanCancelProcess:false,Status:0,ProgressBarCls:'bg-progress-ptpsNotStarted'});
+ f.store.getAt=i=>i===1?f.group:null;for(const r of f.rows)r.attrs['data-recordid']='group';
+ Object.assign(f.task.proof,{record_id:'group',process_id:'1',waiting_process_id:'1.1',waiting_record_id:'record'});
+ return f;
+}
+for(const verb of ['right_click','cancel_process'])test('typed '+verb+' reaches the own launch whose child still waits',async()=>{
+ const f=waitingLaunch(verb),r=await runNodeProcessControl(f.page,f.task,f.readNode,inspectNodeProcessControl);
+ assert.equal(r.status,'SUCCEEDED',JSON.stringify(r));assert.equal(f.clicks.length,1);
+});
+for(const [name,change] of Object.entries({
+ 'a launch without the child of this node':f=>f.record.data.ModelNode={},
+ 'a child that has started':f=>Object.assign(f.record.data,{CanCancelProcess:true,ProgressBarCls:'bg-progress-ptpsProcessing'}),
+ 'a replaced child':f=>f.group.childNodes=[{...f.record,internalId:'other'}],
+ 'a second child of this node':f=>f.group.childNodes.push({...f.record,internalId:'twin',data:{...f.record.data,id:'1.2'}}),
+ 'a finished launch':f=>Object.assign(f.group.data,{CanCancelProcess:false,Status:3}),
+ 'another launch':f=>f.task.group_record_id='foreign',
+}))test('typed control refuses '+name+' without dispatch',async()=>{
+ const f=waitingLaunch('right_click');f.setHook(()=>change(f));
+ const r=await runNodeProcessControl(f.page,f.task,f.readNode,inspectNodeProcessControl);
+ assert.equal(r.status,'NOT_APPLIED',JSON.stringify(r));assert.equal(f.clicks.length,0);
+});
 test('cancel refuses another selected row even when the menu ref is unchanged',async()=>{
  const f=fixture('cancel_process');f.setHook(()=>f.rows[1].attrs.class='');
  const r=await runNodeProcessControl(f.page,f.task,f.readNode,inspectNodeProcessControl);assert.equal(r.status,'NOT_APPLIED');assert.equal(f.clicks.length,0);

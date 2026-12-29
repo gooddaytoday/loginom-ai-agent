@@ -1647,6 +1647,22 @@ test("a window that has to go asks about its unsaved package while another read 
   await expect(page.getByText("Не удалось проверить состояние пакета в Loginom.", { exact: true })).toHaveCount(0)
 })
 
+test("a window with an unfinished step closes without saving, and the question says what is lost", async ({ page }) => {
+  const loginom = await openLoginomWindowFixture(page)
+  await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
+  await loginom.leave(0, "unfinished")
+  const prompt = page.getByRole("dialog", { name: "Закрыть окно Loginom?" })
+  await expect(prompt).toContainText("остался незаконченный шаг. Он пропадёт вместе с изменениями пакета")
+  await expect(prompt.getByRole("button")).toHaveText(["Закрыть без сохранения", "Отмена"])
+  await prompt.getByRole("button", { name: "Закрыть без сохранения" }).click()
+  await expect(prompt).toBeHidden()
+  // No target: the package could not be read. The window itself is named by its opening.
+  expect(loginom.closeRequests).toEqual([
+    { input: expect.objectContaining({ decision: "discard", identity: expect.objectContaining({ generation: expect.any(Number) }) }) },
+  ])
+  expect(loginom.closeRequests[0]).not.toHaveProperty("input.targetId")
+})
+
 // Every way into a project opens the built-in navigation's project page, not Home filtered by the project.
 for (const entry of ["header", "sidebar name"] as const) {
   test(`the Loginom ${entry} opens the project page`, async ({ page }) => {

@@ -1,3 +1,4 @@
+import {operationFailureDiagnostic} from './browser-failure.mjs';
 // Restore only the original native session, through its observed 7.4.2 UI.
 // Native references stay in the prepared document; none enter logs or receipts.
 // This guard never retries the caller's code or clears an operation checkpoint.
@@ -46,6 +47,8 @@ export async function guardLoginomConnection(page, binding, storage) {
   const pinned=saveKey&&prep.saveConnectionGuard?.key===saveKey?prep.saveConnectionGuard.owner:undefined;
   const keyedSave=saveRecovery&&!!saveKey;
   let a=keyedSave?pinned:store.get(b.session_id);
+  // Loginom makes a new connection only for a new sign-in: the session that this work belongs to is over.
+  if(!keyedSave&&a&&a.connection!==c)return {reason:'identity'};
   const sameOwner=owner=>owner&&owner.document===document&&owner.connection===c&&owner.remote===c.FRemoteSession&&owner.session===c.FSession;
   const unchanged=()=>sameOwner(a)
    &&current&&(saveRecovery||a.packages.length===current.length&&a.packages.every((p,i)=>p.node===current[i].node&&p.path===current[i].path));
@@ -120,4 +123,106 @@ export async function guardLoginomConnection(page, binding, storage) {
   return f?.FMapTree?.FServerConnection?.Connected===true&&f.FReconnecting===false;
  },null,{timeout:10000});}catch{fail('awaiting_original_attempt');}
  const after=await inspect('verify');if(!after.connected)fail(after.reason);
+}
+
+const quietMs=10000,probeMs=5000,checkEveryMs=5000;
+// Long enough for an outage of five minutes. The deadline of the step still ends it earlier.
+const patienceMs=6*60000;
+// Asked from the window itself, so it goes the way of Loginom's own requests. The guard around every call restores the
+// original session first: an answer means that both the server and the session are there.
+const probeCode=`async page=>({status:'SUCCEEDED',action_key:'loginom.connection',action_revision:'1',phase:'observed',effect_possible:false,
+ cleanup_complete:true,error:null,trace:[],output:{reachable:await page.evaluate(ms=>fetch(location.href,{method:'HEAD',cache:'no-store',
+ credentials:'omit',redirect:'manual',signal:AbortSignal.timeout(ms)}).then(()=>true,()=>false),${probeMs})}})`;
+const clock=at=>new Date(at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+export const connectionLostText=since=>'Нет связи с Loginom с '+clock(since)+'. Ничего не сломано: всё сохранённое на месте, а несохранённая схема ждёт в окне Loginom, пока он держит сеанс. Работу можно продолжить, когда связь вернётся.';
+export const connectionBackText=({from,to})=>'Связь с Loginom пропадала с '+clock(from)+' до '+clock(to)+', шаг прервался. Сохранённое на месте, а что успело примениться, видно по схеме в окне Loginom.';
+export const sessionLostText='Loginom закрыл прежний сеанс этого окна: изменения после последнего сохранения пакета потеряны, сохранённый пакет на месте.';
+
+// Whether the window has lost the session it was prepared in, and with it the scheme that was not saved. Asked past the guard,
+// which waits for that very session. Two looks at the same state with a normal answer of the server in between: silence
+// proves nothing, and Loginom 7.4.2 keeps FReconnecting from the break until the session is restored or given up.
+// A connection closed in good order is final there: the client marks it finished and never asks the server for that session again.
+// The proof only reads: it presses nothing and opens nothing.
+export const sessionLossCode=binding=>`async page=>page.evaluate(${async function({origin,document_id}){
+ const main=()=>globalThis.bg?.app?.Application?.FInstance?.FMainForm,connection=()=>main()?.FMapTree?.FServerConnection;
+ const shown=element=>element?.checkVisibility()===true;
+ const look=()=>{
+  const form=main(),c=connection(),prep=globalThis.__loginomDockPreparationV1;
+  if(location.origin!==origin)return null;
+  if(prep?.id!==document_id)return performance.getEntriesByType('navigation')[0]?.type==='reload'?'reloaded':null;
+  if(!form)return 'signed_out';
+  if(c?.Connected===true)return [...prep.connectionGuard?.values()??[]].some(owner=>owner.connection!==c)?'signed_in_again':null;
+  if(c?.Connected!==false||form.FReconnecting===true)return null;
+  return form.FDisconnectedByLogin?'other_sign_in':form.FDisconnectedByDispatcher?'administrator':form.FDisconnectedByIdleTimeout?'idle':'closed';
+ };
+ const said=lost=>({lost,alive:connection()?.Connected===true}),first=look();if(!first)return said(null);
+ const answered=await fetch(location.href,{method:'HEAD',cache:'no-store',credentials:'omit',redirect:'manual',signal:AbortSignal.timeout(5000)}).then(reply=>reply.ok,()=>false);
+ if(!answered)return said(null);
+ await new Promise(resolve=>setTimeout(resolve,4000));
+ if(look()!==first||first==='signed_out'&&!shown(document.querySelector('[data-tid="LoginForm;Login;edtUsername"]')))return said(null);
+ return said(first);
+}},${JSON.stringify(binding)})`;
+
+// Watches the connection of one conversation. `lastReply` tells when Loginom last sent anything to its window; while it
+// keeps answering, nothing is asked. Without `lastReply` there is nothing to judge by, and calls go as before.
+export function createConnectionWatch({execute,lastReply,provenLoss,now=Date.now,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}) {
+ let since=null,outage=null;
+ const back=()=>{if(since!==null)outage={from:since,to:now()};since=null;return 'here';};
+ const lostError=cause=>Object.assign(Error(connectionLostText(since),{cause}),{code:'LOGINOM_CONNECTION_LOST'});
+ // 'here', 'lost', 'gone' (the window no longer holds the original session) or null when the window itself did not answer.
+ const look=async({from=0,force=false}={})=>{
+  const heard=Math.max(from,lastReply()??0);
+  // Once it was lost, only an answer behind the guard counts: the sign-in page answers too, without the session.
+  if(!force&&since===null&&now()-heard<quietMs)return 'here';
+  let reason;
+  try{reason=(await execute(probeCode,{timeout:25000})).output?.reachable===true?'here':'lost';}
+  catch(error){
+   const {code}=operationFailureDiagnostic(error);
+   if(code!=='LOGINOM_IDENTITY_CHANGED'&&code!=='LOGINOM_DISCONNECTED')return null;
+   if(await provenLoss?.())return 'gone';
+   if(code==='LOGINOM_IDENTITY_CHANGED')return provenLoss?null:'gone';
+   reason='lost';
+  }
+  if(reason==='here')return back();
+  since??=lastReply()??now();return reason;
+ };
+ return {
+  since:()=>since,
+  // The outage that ended after this moment, for a step that it broke off.
+  outageSince:at=>outage&&outage.to>=at?outage:null,
+  look:options=>lastReply?look(options):'here',
+  // Runs one browser call. A call that waits for the server learns nothing of a broken connection, and only a further
+  // call lets the guard restore the session, after which Loginom itself completes the request that waits.
+  async during(call) {
+   if(!lastReply)return call();
+   const from=now();let done=false,timer;
+   const pause=ms=>new Promise(resolve=>{timer=setTimeout(resolve,ms);timer.unref?.();});
+   const watch=async()=>{
+    for(let lostAt=null;;){
+     await pause(lostAt===null?quietMs:checkEveryMs);if(done)return new Promise(()=>{});
+     const state=await look({from});if(done)return new Promise(()=>{});
+     if(state==='gone')throw Object.assign(Error(sessionLostText),{code:'LOGINOM_SESSION_LOST'});
+     if(state==='lost'){lostAt??=now();if(now()-lostAt>=patienceMs)throw lostError();}else if(state==='here')lostAt=null;
+    }
+   };
+   const pending=call();
+   try{return await Promise.race([pending,watch()]);}
+   catch(error){
+    pending.catch(()=>{});
+    // The guard refused before the call itself: nothing ran.
+    if(operationFailureDiagnostic(error).code==='LOGINOM_DISCONNECTED'){since??=lastReply()??now();throw Object.assign(error,{notStarted:true});}
+    throw since!==null&&!/^LOGINOM_(CONNECTION|SESSION)_LOST$/.test(error?.code)?lostError(error):error;
+   }
+   finally{done=true;clearTimeout(timer);}
+  },
+  // Before a stopped step is judged or released: the session is restored if it can be, and a short outage is waited out.
+  async restored({waitMs=0,signal}={}) {
+   if(!lastReply)return 'here';
+   for(const until=now()+waitMs;;){
+    signal?.throwIfAborted();const state=await look({force:true});
+    if(state!=='lost'||now()+checkEveryMs>until)return state;
+    await wait(checkEveryMs);
+   }
+  },
+ };
 }

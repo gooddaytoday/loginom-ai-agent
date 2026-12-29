@@ -1,6 +1,6 @@
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {supernodeParametersSchema,validateSupernodeParameters} from './supernode-parameters.mjs';
-import {configureSupernode} from './supernode-procedure.mjs';
+import {configureSupernode,readObservedOutputs} from './supernode-procedure.mjs';
 import {supernodeConfigurationReadback} from './supernode-readback.mjs';
 import {createNodeProcedure} from './node-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
@@ -18,7 +18,7 @@ export function createSupernodeNodeSupport(config){
   configureAllOutputs:async(channel,_c,p)=>_c.mode==='variable_boundary'
    ?channel.configureSupernode({definitions:p.boundary?.input.definitions??null,read_only:!p.boundary})
    :verified({not_applicable:true,mappings:[]}),
-  configure:configureSupernode,
+  configure:configureSupernode,readOutputs:readObservedOutputs,
  });
  return {...support,nodeApplyDriverFactory:options=>({...support.nodeApplyDriverFactory(options),verifySource:async(_p,ctx)=>{
   const request=options.operation.parameters;

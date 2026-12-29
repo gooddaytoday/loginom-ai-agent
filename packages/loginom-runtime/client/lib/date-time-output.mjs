@@ -1,8 +1,9 @@
 import {DATE_TIME_OPERATIONS} from './date-time-parameters.mjs';
 import {expandOutputChanges} from './output-mapping-changes.mjs';
-import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
+import {openDerivedOutput} from './derived-output-page.mjs';
 import {configureOutputFields,configureOutputAutosync,configureRequestedOutputAutosync,requestedOutputAutosync,reorderOutputFields} from './port-mapping-procedure.mjs';
 import {ensureDateTimeRequestedOutputs} from './date-time-output-additions.mjs';
+import {namedFields,sourcesWithoutOutput} from './output-column-add.mjs';
 import {removeDateTimeOrphans} from './date-time-removal.mjs';
 const need=(v,m)=>{if(!v)throw Error('Date/time output: '+m);};
 const escape=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
@@ -16,7 +17,8 @@ export function resolveDateTimeGeneratedSource(c,field,t,sources){
 export function resolveDateTimeOutput(c,p,native,mapping={}){
  need(native?.verified&&native.inventory_complete&&native.source_identity_verified,'complete linked output required');
  const pairs=native.target_fields.map(f=>{const source=f.source??f.exclusion_source;need(source&&native.source_fields.some(s=>s.record_id===source.record_id),'output source missing');return {current:f,source,name:f.name,label:f.label,excluded:f.excluded};});
- need(new Set(pairs.map(p=>p.source.record_id)).size===native.source_fields.length&&pairs.length===native.source_fields.length,'output source bijection required');
+ need(new Set(pairs.map(p=>p.source.record_id)).size===pairs.length,'output source bijection required');
+ const bare=new Set(sourcesWithoutOutput(native).map(s=>s.name));
  const assigned=new Set();
  for(const field of p.fields??[])for(const t of field.transformations){
   const source=resolveDateTimeGeneratedSource(c,field,t,native.source_fields);
@@ -26,7 +28,7 @@ export function resolveDateTimeOutput(c,p,native,mapping={}){
  }
  let ordered=pairs;
  mapping=expandOutputChanges(mapping,pairs.map(p=>({source:{kind:'configured_field',name:p.name},name:p.name,label:p.label,excluded:p.excluded})));
- if(mapping.fields){need(mapping.fields.length===pairs.length,'explicit output mapping must account for all fields');const seen=new Set();ordered=mapping.fields.map(f=>{
+ if(mapping.fields){const fields=mapping.fields.filter(f=>!bare.has(f.source?.name));need(fields.length===pairs.length,'explicit output mapping must account for all fields');const seen=new Set();ordered=fields.map(f=>{
   const candidates=pairs.filter(p=>p.name===f.source?.name);need(f.source?.kind==='configured_field'&&candidates.length===1&&!seen.has(candidates[0]),'unique configured output reference required');const p=candidates[0];seen.add(p);
   const excluded=f.excluded??p.excluded;need(!excluded||!p.source.required,'generated date fields cannot be excluded');
   // Loginom shows an excluded record with the source name as both name and label.
@@ -37,11 +39,13 @@ export function resolveDateTimeOutput(c,p,native,mapping={}){
 }
 export async function configureDateTimeOutput(channel,c,p,mapping={},options={}){
  const ready=s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true;
- let initial=await channel.observe({condition:'date/time output mapping',readMappings:true,ready});initial=await ensureGroupingOutputSources(channel,initial);
+ // Only a column of the input can be excluded here; the generated ones are required.
+ const opened=await openDerivedOutput(channel,'date/time output mapping',m=>c.input_fields.every(f=>m.source_fields.some(s=>s.name===f.name)&&!m.absent_excluded_sources.includes(f.name)));
+ let initial=opened.state;
  const originalAutosync=initial.node_mapping.autosync;
  const removal=await removeDateTimeOrphans(channel,initial,options.removed??[]);initial=removal.state;
- const addition=await ensureDateTimeRequestedOutputs(channel,initial,c,p,resolveDateTimeGeneratedSource);initial=addition.state;
- const planned=resolveDateTimeOutput(c,p,initial.node_mapping,mapping),changes=[];
+ const addition=await ensureDateTimeRequestedOutputs(channel,initial,c,p,resolveDateTimeGeneratedSource,namedFields(mapping));initial=addition.state;
+ const planned=resolveDateTimeOutput(c,p,initial.node_mapping,mapping),changes=[...opened.changes];
  if(p.fields!==undefined||mapping.fields||mapping.changes){
   changes.push(await configureOutputFields(channel,{direction:'output',port:0,fields:planned.map(f=>({source:{kind:'configured_field',name:f.source.name},...(f.excluded?{}:{name:f.name,label:f.label}),excluded:f.excluded}))},initial.node_mapping.source_fields.map(f=>({...f,used:true}))));
   const edited=(await channel.observe({condition:'date/time mapped source identities',readMappings:true,ready})).node_mapping;

@@ -73,7 +73,11 @@ export async function configureGrouping(channel,p){
    s=await observe('grouping grid scrolled');const next=s.ui.elements.find(e=>e.scroll?.ref===scroll.ref)?.scroll;need(next&&direction*(next.top-scroll.top)>0,'Grouping grid did not scroll');
   }
  };
- for(const f of [...baseline.keys,...baseline.measures])if(wanted.get(f.name)!==f.disposition){
+ // Loginom's list takes the number of a field for its place: over a gap «Вверх» stands still or doubles a number, and a new
+ // field gets a number in use. Such a role is emptied from its end, where nothing is renumbered, and set up again below.
+ const sparse=baseline.sparse_roles??[],used=[...baseline.keys,...baseline.measures];
+ const leaving=[...used.filter(f=>!sparse.includes(f.disposition)&&wanted.get(f.name)!==f.disposition),...used.filter(f=>sparse.includes(f.disposition)).reverse()];
+ for(const f of leaving){
   const role=f.disposition===6?'group':'measure',s=await select(f.name,role);
   await channel.perform({condition:'remove unrequested grouping field',initialObservation:s,ready,identity:()=>({name:f.name,record_id:f.record_id}),resolve:s=>{
    const e=s.ui.elements.find(e=>e.grouping_field?.field_key===f.name&&e.grouping_field.role===role&&e.allowed_actions.includes('press'));need(e,'Selected grouping field absent');return {verb:'press',ref:e.ref,key:'Delete'};}});

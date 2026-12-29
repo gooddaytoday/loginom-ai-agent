@@ -20,7 +20,7 @@ const javascriptNativeError=object({kind:values('javascript_wizard'),stage:value
  ['kind','stage','node','source_sha256','tooltip','tooltip_truncated','dialog_text','dialog_text_truncated','dialog_closed','error_class','location']);
 const error=object({code:str,message:str,cause:object({code:str,message:str}),native:javascriptNativeError},['code','message']);
 const phase=values('validate','source','workflow','target','input_mapping','open','configure','node_finish','materialization_start','materialization_execute','output_mapping','finish','execute','read');
-const execution={anyOf:[object({status:values('not_requested','pending','completed','cancelled','unknown'),execution_id:nullable(str),stop_verified:bool,waited_ms:integer},['status','execution_id']),
+const execution={anyOf:[object({status:values('not_requested','pending','completed','cancelled','unknown'),execution_id:nullable(str),stop_verified:bool,started_at:str,waited_ms:integer,source_node:ref},['status','execution_id']),
  object({status:values('failed'),execution_id:str,failure_verified:{type:'boolean',const:true},root_id:str,group_id:str,group_record_id:str})]};
 const receipt=object({phase,receipt_id:str,status:values('pending','verified','not_requested'),effect_possible:bool});
 const legacyCell=object({type:str,is_null:bool,value:{type:['string','number','boolean','null']},decimal:str,
@@ -55,6 +55,10 @@ const output=object({status:values('not_refreshed','partial','complete'),evidenc
 const readbackColumn=object({index:integer,name:str,label:str,type:str,data_kind:str,used:bool});
 const readbackMappingField=object({index:integer,name:str,label:str,type:str,data_kind:str,source_name:str});
 const boundedFields=items=>({...array(items),maxItems:1000});
+const excludableField=object({...readbackMappingField.properties,excluded:bool});
+// Source fields that no column takes: possible only with autosync off, absent otherwise.
+const sourceFields=boundedFields(object({name:str,label:str,type:str}));
+const tableMapping=(port,field=readbackMappingField)=>object({port,autosync:bool,fields:boundedFields(field),sources_without_column:sourceFields},['port','autosync','fields']);
 const importConfigurationReadback=object({kind:values('text_import'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:3,maxItems:3},values_are:values('observed_ui_values'),
  source:object({source_path:str,connection:str,encoding:str,rows_to_skip:str,first_line_as_title:bool}),
@@ -74,9 +78,9 @@ const textImportTitleConfigurationReadback=object({...importConfigurationReadbac
 const calculatorConfigurationReadback=object({kind:values('calculator'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),mode:values('expression'),
  expressions:{...array(object({index:integer,name:str,label:str,type:str,formula:str,replace:bool,intermediate:bool,cached:bool,description:str})),minItems:1,maxItems:128},
- input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ input_mapping:tableMapping({type:'integer',const:0},excludableField),
  input_fields:boundedFields(object({name:str,label:str,type:str})),syntax_validation:values('accepted_by_loginom_next'),
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 const calculatorSyntaxConfigurationReadback=object({...calculatorConfigurationReadback.properties,syntax:values('expression','javascript')});
 const groupingConfigurationReadback=object({kind:values('grouping'),scope:values('observed_before_verified_finish'),node:ref,
@@ -86,7 +90,7 @@ const groupingConfigurationReadback=object({kind:values('grouping'),scope:values
   concat:object({separator:str,wrapper:str,unique:bool,sort:bool,direction:integer})},['name','label','type','order','functions'])),minItems:0,maxItems:256},
  options:object({pedDimCache:object({value:bool,switch_pressed:bool}),pedSortResult:object({value:bool,switch_pressed:bool})}),
  input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(readbackMappingField)}),
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 const sortingConfigurationReadback=object({kind:values('sorting'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),mode:values('keys'),
@@ -94,7 +98,7 @@ const sortingConfigurationReadback=object({kind:values('sorting'),scope:values('
  options:object({chkLocaleAware:object({value:bool,switch_pressed:bool}),chkBufferWhole:object({value:bool,switch_pressed:bool}),cbxMaxThreadCount:object({value:integer,switch_pressed:bool})}),
  comparison:object({mode:values('binary','user_locale'),locale:nullable(str),locale_verified:bool,case_insensitivity:values('latin_only','locale_dependent')}),
  input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(readbackMappingField)}),
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 const replacementValue=object({type:values('string','integer','real'),value:{type:['string','number','null']}});
 const replacementRule=object({field:object({kind:values('input_field'),name:str}),type:values('string','integer','real'),pairs:{...array(object({from:replacementValue,to:replacementValue})),maxItems:256},other:object({mode:values('keep','null','value'),value:replacementValue},['mode']),case_sensitive:bool,precision:{const:0}},['field','type','pairs','other']);
@@ -102,7 +106,7 @@ const replacementConfigurationReadback=object({kind:values('replacement'),scope:
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),mode:values('exact'),
  rules:{...array(replacementRule),minItems:1,maxItems:128},output_mode:values('replace','add'),
  input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(readbackMappingField)}),
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 const regexReplacementValue=object({type:values('string'),value:str});
 const regexReplacementRule=object({field:object({kind:values('input_field'),name:str}),type:values('string'),pairs:{...array(object({from:regexReplacementValue,to:regexReplacementValue})),minItems:1,maxItems:256},other:object({mode:values('keep','null')})});
@@ -127,7 +131,7 @@ const collapseConfigurationReadback=object({kind:values('collapse'),scope:values
  information:{...array(object({name:str,label:str,type:str,order:integer})),maxItems:128},
  transposed:{...array(object({name:str,label:str,type:str,order:integer})),minItems:1,maxItems:128},ignore_empty:bool,
  input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(readbackMappingField)}),
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 const reformConfigurationReadback=object({kind:values('field_parameters'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),
@@ -137,7 +141,7 @@ const reformConfigurationReadback=object({kind:values('field_parameters'),scope:
  caching:object({value:{type:'integer',minimum:0,maximum:3},display:str,variable:bool}),
  preservation:object({unrequested_fields:bool,unrequested_properties:bool,caching:bool}),
  input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,field_id:str}))}),
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 const parameterBindingReadback=object({parameter:str,mode:values('variable'),row_id:str,
  variable:{anyOf:[object({kind:values('control','variables'),input:integer,id:integer,name:str,type:values('integer','string','boolean'),is_null:{const:false}}),
@@ -147,43 +151,43 @@ const parameterBindingReadback=object({parameter:str,mode:values('variable'),row
 const filterConfigurationReadback=object({kind:values('row_filter'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),groups:{type:'array',minItems:1,maxItems:64,items:{type:'array',minItems:1,maxItems:128,items:{type:'object'}}},
  input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(readbackMappingField)}),
- output_mappings:{...array(object({port:{type:'integer',minimum:0,maximum:1},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))})),minItems:2,maxItems:2},
+ output_mappings:{...array(tableMapping({type:'integer',minimum:0,maximum:1},excludableField)),minItems:2,maxItems:2},
  package_persistence_verified:{type:'boolean',const:false}});
 const ungroupConfigurationReadback=object({kind:values('ungroup'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),mode:values('shares','computed','seasonal'),
  ungroup:object({keys:array(object({total:str,support:str})),value_field:str,item_field:str,share_field:str,rounding:object({format:values('none','precision','multiple'),value:integer},['format']),balance:values('none','last','proportional','equal'),
   total_order_field:str,support_order_field:str},['keys','value_field','item_field','share_field','rounding','balance']),
  seasonality:object({period:values('year'),multiplier:{type:'number'},index_count:integer,rare_density:{type:'number'},absent_periods:{type:'number'},novelty_periods:{type:'number'},max_history_periods:{type:'number'}}),
- input_mappings:{...array(object({port:{type:'integer',minimum:0,maximum:1},autosync:bool,fields:boundedFields(readbackMappingField)})),minItems:2,maxItems:2},
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ input_mappings:{...array(tableMapping({type:'integer',minimum:0,maximum:1})),minItems:2,maxItems:2},
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}},
  ['kind','scope','node','receipt_ids','values_are','mode','ungroup','input_mappings','output_mapping','package_persistence_verified']);
 const joinConfigurationReadback=object({kind:values('join'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),mode:values('inner','left','right','full','difference'),
  keys:{...array(object({left:str,right:str})),minItems:0,maxItems:1000},case_sensitive:bool,include_joined_keys:bool,
- input_mappings:{...array(object({port:{type:'integer',minimum:0,maximum:1},autosync:bool,fields:boundedFields(readbackMappingField)})),minItems:2,maxItems:2},
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ input_mappings:{...array(tableMapping({type:'integer',minimum:0,maximum:1})),minItems:2,maxItems:2},
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 joinConfigurationReadback.anyOf=[{properties:{mode:{const:'full'}}},{properties:{keys:{minItems:1}}}];
 const colUnionConfigurationReadback=object({kind:values('col_union'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{type:'array',items:str,minItems:5,maxItems:5},values_are:values('observed_ui_values'),mode:values('positional'),
  settings:object({row_count:values('minimum','maximum','input'),padding:values('null','repeat','last'),determining_input:values('main','attached','third')},['row_count','padding']),
- input_mappings:{type:'array',items:object({port:{type:'integer',minimum:0,maximum:2},autosync:bool,fields:{type:'array',items:readbackMappingField,maxItems:1000}}),minItems:2,maxItems:3},
- output_mapping:object({port:{const:0},autosync:bool,fields:{type:'array',items:object({...readbackMappingField.properties,excluded:bool}),maxItems:1000}}),package_persistence_verified:{const:false}});
+ input_mappings:{type:'array',items:tableMapping({type:'integer',minimum:0,maximum:2}),minItems:2,maxItems:3},
+ output_mapping:tableMapping({const:0},excludableField),package_persistence_verified:{const:false}});
 const enrichConfigurationReadback=object({kind:values('enrich'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{type:'array',items:str,minItems:5,maxItems:5},values_are:values('observed_ui_values'),mode:values('left'),
  prefixes:object({enabled:bool,name:str,label:str}),
  tables:{type:'array',items:object({port:{type:'integer',minimum:1,maximum:14},native_index:integer,
   keys:{type:'array',items:object({main:str,lookup:str}),minItems:1,maxItems:128}}),minItems:1,maxItems:14},
  input_mappings:{type:'array',items:object({port:{type:'integer',minimum:0,maximum:14},native_index:integer,port_guid:str,
-  source:object({node:ref,output:integer}),autosync:bool,fields:{type:'array',items:readbackMappingField,maxItems:1000}}),minItems:2,maxItems:15},
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:{type:'array',items:object({...readbackMappingField.properties,excluded:bool}),maxItems:1000}}),
+  source:object({node:ref,output:integer}),autosync:bool,fields:{type:'array',items:readbackMappingField,maxItems:1000},sources_without_column:sourceFields},['port','native_index','port_guid','source','autosync','fields']),minItems:2,maxItems:15},
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 const unionConfigurationReadback=object({kind:values('union'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),mode:values('append_all'),
  prefixes:object({enabled:bool,name:str,label:str}),tables:{...array(object({port:{type:'integer',minimum:1,maximum:14},fields:boundedFields(object({source:str,main:nullable(str)}))})),minItems:1,maxItems:14},
- input_mappings:{...array(object({port:{type:'integer',minimum:0,maximum:14},autosync:bool,fields:boundedFields(readbackMappingField)})),minItems:2,maxItems:15},
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ input_mappings:{...array(tableMapping({type:'integer',minimum:0,maximum:14})),minItems:2,maxItems:15},
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 const excelExportConfigurationReadback=object({kind:values('excel_export'),scope:values('observed_before_verified_finish'),node:ref,receipt_ids:{...array(str),minItems:3,maxItems:3},values_are:values('observed_ui_values'),destination:str,settings:object({destination:str,sheet_name:str,file_type:{type:'integer',enum:[0,1]},header:{type:'integer',enum:[0,1,2]},number_format:{type:'integer',enum:[0,1]},decimal_count:{type:'number'},divide_thousands:bool}),input_mapping:object({port:{const:0},autosync:bool,fields:boundedFields(readbackMappingField)}),package_persistence_verified:{const:false}});
 const exportConfigurationReadback=object({kind:values('text_export'),scope:values('observed_before_verified_finish'),node:ref,
@@ -206,7 +210,7 @@ const missingValuesConfigurationReadback=object({kind:values('missing_values'),s
   pedMaxNullsPercent:object({value:missingValuesThreshold,switch_pressed:disabled}),
   'RandSeedEdit;edtRandSeed':object({value:{type:'string',maxLength:32},switch_pressed:disabled})}),
  input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(readbackMappingField)}),
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:disabled});
 const missingValuesZeroConfigurationReadback=object({...missingValuesConfigurationReadback.properties,
  fields:{...missingValuesConfigurationReadback.properties.fields,items:{anyOf:[
@@ -237,7 +241,7 @@ const dateTimeConfigurationReadback=object({kind:values('date_time'),scope:value
  fields:{...boundedFields(object({name:str,matrix:{...array(object({index:integer,record_id:str,func:{type:'integer',minimum:0,maximum:18},iso:bool,
   first:bool,last:bool,number:bool,string:bool,string_format:str})),minItems:29,maxItems:29}})),minItems:1},
  input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(readbackMappingField)}),
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))}),
+ output_mapping:tableMapping({type:'integer',const:0},excludableField),
  package_persistence_verified:{type:'boolean',const:false}});
 const duplicatesConfigurationReadback=object({kind:values('duplicates'),scope:values('observed_before_verified_finish'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},values_are:values('observed_ui_values'),
@@ -269,7 +273,7 @@ const javascriptConfigurationReadback=object({...javascriptReadbackProperties,re
 const javascriptExecutedConfigurationReadback=object({...javascriptReadbackProperties,receipt_ids:{...array(str),minItems:12,maxItems:13},
  execution_effects:object({explicit_execute_requested:{type:'boolean',const:true},internal_execution_started:{type:'null'}}),
  input_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(readbackMappingField)}),
- output_mapping:object({port:{type:'integer',const:0},autosync:bool,fields:boundedFields(object({...readbackMappingField.properties,excluded:bool}))})});
+ output_mapping:tableMapping({type:'integer',const:0},excludableField)});
 const javascriptDeclaredConfigurationReadback=object({...javascriptExecutedConfigurationReadback.properties,
  schema_mode:values('declared'),columns:{...array(object({index:integer,name:str,label:str,
  type:values('integer','real','string','boolean','datetime'),data_kind:values('Неопределенное','Непрерывный','Дискретный'),
@@ -364,7 +368,8 @@ const variablesReplaceConfigurationReadback=object({kind:values('variables_repla
 const variablesToTableConfigurationReadback=object({kind:values('variables_to_table'),scope:values('observed_before_verified_finish'),values_are:values('observed_ui_values'),node:ref,
  receipt_ids:{...array(str),minItems:5,maxItems:5},mode:values('columns','rows'),
  variable_input:object({kind:values('variables'),source:ref,output:integer,input:{const:0},source_port_guid:str,target_port_guid:str}),
- output_mapping:object({port:{const:0},autosync:bool,fields:{...boundedFields(object({...readbackMappingField.properties,excluded:bool})),minItems:1,maxItems:128}}),
+ output_mapping:object({port:{const:0},autosync:bool,fields:{...boundedFields(object({...readbackMappingField.properties,excluded:bool})),minItems:1,maxItems:128},
+  followed_source:object({added:array(str),removed:array(str)})},['port','autosync','fields']),
  package_persistence_verified:{const:false}});
 const userVariablesConfigurationReadback=object({kind:values('user_variables'),mode:values('values'),scope:values('observed_after_verified_finish'),values_are:values('independent_owned_user_variables'),node:ref,receipt_ids:array(str),variables:nodeVariableOutputSchema.properties.variables,changed:array(str),removed:array(str),package_persistence_verified:{const:false}},['kind','mode','scope','values_are','node','receipt_ids','variables','changed','package_persistence_verified']);
 const dataToVarConfigurationReadback=object({kind:values('variables_from_table'),mode:values('aggregate'),scope:values('observed_before_verified_finish'),values_are:values('observed_ui_values'),node:ref,receipt_ids:array(str),fields:array(object({name:str,label:str,type:values('integer','real','string','boolean','datetime','variant'),order:integer,aggregations:array(values('sum','count','min','max','avg','median','mode','standard_deviation','unique_count','null_count','first','last','only','concat'))})),input_mapping:object({port:{const:0},autosync:bool,fields:array(object({index:integer,name:str,label:str,type:str,source_name:str}))}),output_port:{const:0},port_kind:values('variables'),package_persistence_verified:{const:false}});
@@ -372,7 +377,7 @@ const variablesColumnUnionConfigurationReadback=object({kind:values('variables_c
 const variablesColumnUnionThreeInputsConfigurationReadback=object({...variablesColumnUnionConfigurationReadback.properties,input_count:{const:3}},variablesColumnUnionConfigurationReadback.required);
 const variablesColumnUnionManualConfigurationReadback=object({...variablesColumnUnionConfigurationReadback.properties,mapping:values('manual'),fields:array(object({input:integer,source:str,name:str,label:str,type:values('integer','real','string','boolean')}))},[...variablesColumnUnionConfigurationReadback.required,'fields']);
 const externalReplacementRuleSchema=object({field:replacementRule.properties.field,type:values('string'),case_sensitive:bool,other:object({mode:values('keep','null')}),external:object({port:{const:1},value:str,replacement:str,information:array(str),unused:array(str)})});
-const externalReplacementConfigurationReadback=object({...replacementConfigurationReadback.properties,kind:values('replacement_external'),mode:values('external'),rules:array({anyOf:[externalReplacementRuleSchema,nearestReplacementRuleSchema,mixedReplacementRuleSchema]}),input_mappings:{...array(object({port:{type:'integer',minimum:0,maximum:1},autosync:bool,fields:boundedFields(readbackMappingField)})),minItems:2,maxItems:2},external_sources:array(object({field:str,source:str}))});
+const externalReplacementConfigurationReadback=object({...replacementConfigurationReadback.properties,kind:values('replacement_external'),mode:values('external'),rules:array({anyOf:[externalReplacementRuleSchema,nearestReplacementRuleSchema,mixedReplacementRuleSchema]}),input_mappings:{...array(tableMapping({type:'integer',minimum:0,maximum:1})),minItems:2,maxItems:2},external_sources:array(object({field:str,source:str}))});
 const supernodeConfigurationReadback=object({kind:values('supernode'),scope:values('observed_before_verified_finish'),values_are:values('observed_ui_values'),node:ref,receipt_ids:array(str),mode:values('tabular_boundary'),boundary:object({input:object({kind:values('table'),name:str,label:str,requirement:values('required')}),output:{type:'object',properties:{kind:{const:'table'},name:str,label:str},required:['kind','name','label'],additionalProperties:false}}),package_persistence_verified:{const:false}});
 const supernodeVariableConfigurationReadback={...supernodeConfigurationReadback,properties:{...supernodeConfigurationReadback.properties,mode:values('variable_boundary'),boundary:object({input:object({kind:values('variables'),name:str,label:str,port_guid:str,definitions:array(object({id:integer,index:integer,name:str,label:str,type:values('integer'),value:{type:'integer'},is_null:{const:false}}))}),output:supernodeConfigurationReadback.properties.boundary.properties.output})}};
 const supernodePortsConfigurationReadback=object({kind:values('supernode'),scope:values('observed_before_verified_finish'),values_are:values('observed_ui_values'),node:ref,receipt_ids:array(str),mode:values('tabular_boundary','variable_boundary'),ports:array(object({direction:values('input','output'),kind:values('table','variables'),name:str,label:str})),package_persistence_verified:{const:false}});

@@ -64,3 +64,24 @@ test('keys-only readback passes public result schema with complete key output ev
   const bad=structuredClone(fixture);mutate(bad);assert.throws(()=>groupingConfigurationReadback(bad));
  }
 });
+
+// Hunt run 05c, 27.12.2026: with autosync off a field that came to the source later has no column, and that is how the node is set.
+test('Grouping readback names the source fields without a column when autosync is off',()=>{
+ for(const autosync of [false,true]){
+  const f=JSON.parse(JSON.stringify(readbackFixture())),m=f.phases.find(p=>p.phase==='output_mapping').value.native_mapping,left=m.target_fields.pop(),source=left.source??left.exclusion_source;m.autosync=autosync;
+  if(autosync)assert.throws(()=>groupingConfigurationReadback(f));
+  else assert.deepEqual(groupingConfigurationReadback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
+ }
+});
+
+// Hunt finding 110: the input keeps a field that is gone above until the run after the new settings, which do not use it.
+test('Grouping readback leaves out an input field that is gone and not used, and refuses one that a key still uses',()=>{
+ const lost=used=>{const f=JSON.parse(JSON.stringify(readbackFixture())),input=f.phases[0].value.native_mapping,c=f.phases[1].value.configuration,name=used?'Text':'Old';
+  if(used)Object.assign(input.target_fields[1],{source:null});
+  else{input.target_fields.splice(1,0,{...input.target_fields[0],index:1,record_id:'old',name,label:name,source:null});input.target_fields[2].index=2;c.input_fields.splice(1,0,{name,label:name,type:'integer'});}
+  if(used)input.source_fields.pop();return f;};
+ const result=groupingConfigurationReadback(lost(false));
+ assert.deepEqual(result.input_mapping.fields.map(f=>[f.index,f.name]),[[0,'Key'],[2,'Text']]);
+ assert.doesNotThrow(()=>validateActionParameters(nodeApplyResultSchema.properties.configuration.properties.readback,result));
+ assert.throws(()=>groupingConfigurationReadback(lost(true)),/input source/);
+});

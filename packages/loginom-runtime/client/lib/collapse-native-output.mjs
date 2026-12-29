@@ -6,6 +6,7 @@ import {decodeVariantFrame} from './variant-native-decode.mjs';
 import {readNativeVariant,cancelNativeVariant,nativeVariantStatus} from './variant-native-read.mjs';
 import {adaptRead,nativeUserPort,temporalProfile} from './variant-native-values.mjs';
 import {verifiedNativeReadRefusal} from './native-read-refusal.mjs';
+import {showCutNode} from './node-graph-selection.mjs';
 const need=(x,m)=>{if(!x)throw Error(m);};
 export async function recordNativeProof(onRecord,operationId,proof) {
  // The journal canonicalizes URLs during redaction. Normalize the non-secret
@@ -38,8 +39,9 @@ export async function closeOwnedNativePreview(channel,ctx,port,root) {
  return {verified:true,cleanup_complete:true,preview_closed:true,port_guid:port.port_guid,node_context:returned.prepared_node_context};
 }
 async function activeNativeOutput(channel,{readPreview=false}={}) {
- const s=await channel.observe({condition:'exact output graph',readOutputs:true,readPreview,
+ const graph=()=>channel.observe({condition:'exact output graph',readOutputs:true,readPreview,
   ready:s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent'&&s.node_outputs?.verified===true});
+ const s=readPreview?await graph():await showCutNode(channel,await graph(),graph);
  const ports=s.node_outputs.ports.filter(p=>p.index===0);
  need(ports.length===1&&ports[0].active===true,'Active exact output required');
  return {state:s,port:ports[0]};

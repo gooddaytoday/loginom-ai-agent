@@ -6,6 +6,7 @@ export type Outcome =
   | { kind: "discarded" }
   | { kind: "stale" }
   | { kind: "unavailable" }
+  | { kind: "viewOnly" }
   | { kind: "pendingDiscard"; recorded: boolean }
   | { kind: "pendingSave"; fingerprint?: string }
   | { kind: "pendingUndo"; path: string; recordID: string }
@@ -18,7 +19,7 @@ export type Replacement = Omit<Extract<Status, { action: "replace-original" }>, 
 
 export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
 
-type Failure = "busy" | "originalBusy" | "exists" | "forbidden" | "saveForbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge" | "preflight" | "identityMismatch" | "originalRecovered"
+type Failure = "busy" | "originalBusy" | "exists" | "forbidden" | "saveForbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge" | "preflight" | "notCompared" | "refreshed" | "identityMismatch" | "originalRecovered"
 
 export type State = { outcome: Outcome; openFailed?: boolean } & (
   | { kind: "loading" }
@@ -29,6 +30,7 @@ export type State = { outcome: Outcome; openFailed?: boolean } & (
 )
 
 export type Event =
+  | { kind: "shown" }
   | { kind: "start"; action: Action }
   | { kind: "confirmed" }
   | { kind: "cancel" }
@@ -101,6 +103,10 @@ export function canRecover(outcome: Outcome, action?: Action) {
 }
 
 export function transition(state: State, event: Event): State {
+  // The state outlives its card. What an ended action was refused for may be over; an unconfirmed one is still in doubt.
+  if (event.kind === "shown")
+    return state.kind === "ready" && state.failure !== "unconfirmed" ? { kind: "ready", outcome: state.outcome } : state
+
   if (event.kind === "refresh") {
     // A status read can precede admission of a write whose response was lost.
     if (

@@ -120,7 +120,7 @@ function fieldsOf(input: Lock): MachinePolicy.Fields | undefined {
   }
 }
 
-const lockFields = new Set(["network", "loginom", "models", "allowed"])
+const lockFields = ["network", "loginom", "models", "allowed"]
 
 /**
  * Everything in the file besides the lock. `complete` is false when the app would lose or adopt something on its own: a
@@ -131,7 +131,7 @@ async function foreignFields(host: PolicyLockHost, current: MachinePolicy.Result
 
   if (current.state === "present") {
     return {
-      sound: Object.fromEntries(Object.entries(current.fields).filter(([name]) => !lockFields.has(name))),
+      sound: Object.fromEntries(Object.entries(current.fields).filter(([name]) => !lockFields.includes(name))),
       complete: true,
     }
   }
@@ -141,7 +141,7 @@ async function foreignFields(host: PolicyLockHost, current: MachinePolicy.Result
 
   if (!document) return { sound: {}, complete: false }
 
-  const entries = Object.entries(document).filter(([name]) => !lockFields.has(name))
+  const entries = Object.entries(document).filter(([name]) => !lockFields.includes(name))
 
   const sound = entries.flatMap(([name, value]) => {
     try {

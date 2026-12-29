@@ -53,6 +53,17 @@ export function boundInputMappingConflict(state,binding,requireControls=true) {
   ui.elements.filter(e=>e.tid?.replace(/^msgbox-\d+;/,'msgbox;')==='msgbox;tlb;'+name&&e.label===label&&e.signature?.dialog_ref===dialog.ref&&e.allowed_actions?.includes('click')).length===1);
 }
 
+// Loginom's own error message over this wizard. It only reports: OK is its single answer and changes nothing.
+export function boundNativeError(state,binding,requireControls=true) {
+ if(!wizardCloseDialogOwner(state,binding))return false;
+ const dialog=state.ui.dialogs[0],tid=dialog.identity?.anchor_tid;
+ if(dialog.native_error!==true||!/^msgbox(?:-\d+)?$/.test(tid??''))return false;
+ if(!requireControls)return true;
+ const buttons=state.ui.elements.filter(e=>e.tid?.startsWith(tid+';tlb;'));
+ return buttons.length===1&&buttons[0].tid===tid+';tlb;ok'&&buttons[0].label==='OK'
+  &&buttons[0].signature?.dialog_ref===dialog.ref&&buttons[0].allowed_actions?.includes('click')===true;
+}
+
 export function cancelledWizardReady(state,binding) {
  const node=state.prepared_node_context;
  return state.wizard?.status==='absent' && node?.verified===true && node.surface==='graph'
@@ -75,6 +86,34 @@ const ownedListOptions=(s,owner=s.wizard)=>{
    ||json&&e.role==='option'&&e.tid?.startsWith(jsonList+';')&&e.tid.slice(jsonList.length+1).length>0&&!e.tid.slice(jsonList.length+1).includes(';')));
 };
 
+// The small editor of one output column opens over this wizard's mapping page and is read as the sole observation root.
+// Only its own Cancel, bound to this wizard and to the single open dialog, is returned; an unapplied edit is dropped.
+const ownedColumnCancel=(s,binding)=>{
+ const editor=s.wizard?.column_parameters;
+ if(!wizardCloseDialogOwner(s,binding)||editor?.status!=='observed'||s.ui.dialogs[0].ref!==editor.root_ref)return null;
+ const controls=s.ui.elements.filter(e=>e.column_close?.scope==='output'&&e.column_close.mode==='cancel'
+  &&e.column_close.root_ref===editor.root_ref&&e.column_close.wizard_root_ref===binding.root_ref
+  &&e.signature?.dialog_ref===editor.root_ref&&e.allowed_actions?.includes('cancel_output_column'));
+ return controls.length===1?controls[0]:null;
+};
+
+// The small editor of one Calculator expression hides Close in the same way. Its Cancel is bound like that of a column.
+const ownedExpressionCancel=(s,binding)=>{
+ const editor=s.wizard?.expression_parameters;
+ if(!wizardCloseDialogOwner(s,binding)||editor?.status!=='observed'||s.ui.dialogs[0].ref!==editor.root_ref)return null;
+ const controls=s.ui.elements.filter(e=>e.expression_cancel?.root_ref===editor.root_ref&&e.expression_cancel.wizard_root_ref===binding.root_ref
+  &&e.signature?.dialog_ref===editor.root_ref&&e.allowed_actions?.includes('cancel_expression_parameters'));
+ return controls.length===1?controls[0]:null;
+};
+
+// The preview of the Calculator's formulas stays over the wizard when the step stops between opening and closing it.
+const ownedPreviewClose=(s,binding)=>{
+ const preview=s.wizard?.calculator_preview;
+ if(!wizardCloseDialogOwner(s,binding)||preview?.status!=='observed'||s.ui.dialogs[0].ref!==preview.root_ref)return null;
+ const controls=s.ui.elements.filter(e=>e.tid===preview.root_tid+';p.h;close'&&e.signature?.dialog_ref===preview.root_ref&&e.allowed_actions?.includes('click'));
+ return controls.length===1?controls[0]:null;
+};
+
 export async function closePreparedWizard(channel,{initialObservation}={}) {
  let s=initialObservation??await channel.observe({condition:'prepared wizard can be cancelled',
   ready:s=>closeControl(s)||ownedListOptions(s).length>0});
@@ -87,6 +126,36 @@ export async function closePreparedWizard(channel,{initialObservation}={}) {
    resolve:s=>({verb:'press',ref:ownedListOptions(s,binding)[0].ref,key:'Escape'})});
   s=await channel.observe({condition:'owned wizard list dismissed',
    ready:s=>same(wizardCloseBinding(s),binding)&&(closeControl(s)||ownedListOptions(s,binding).length>0)});
+ }
+ if(boundNativeError(s,binding)) {
+  await channel.perform({condition:'dismiss the Loginom error message before Close',initialObservation:s,
+   ready:s=>boundNativeError(s,binding),identity:()=>binding,
+   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>e.tid===s.ui.dialogs[0].identity.anchor_tid+';tlb;ok').ref})});
+  s=await channel.observe({condition:'Loginom error message dismissed',
+   ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&s.ui.masks.length===0&&closeControl(s)});
+ }
+ if(ownedColumnCancel(s,binding)) {
+  await channel.perform({condition:'cancel the owned column editor before Close',initialObservation:s,
+   ready:s=>!!ownedColumnCancel(s,binding),identity:()=>binding,
+   resolve:s=>({verb:'cancel_output_column',ref:ownedColumnCancel(s,binding).ref})});
+  s=await channel.observe({condition:'owned column editor cancelled',
+   ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&closeControl(s)});
+ }
+ if(ownedPreviewClose(s,binding)) {
+  await channel.perform({condition:'close the owned formula preview before Close',initialObservation:s,
+   ready:s=>!!ownedPreviewClose(s,binding),identity:()=>binding,resolve:s=>({verb:'click',ref:ownedPreviewClose(s,binding).ref})});
+  s=await channel.observe({condition:'owned formula preview closed',
+   ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&closeControl(s)});
+ }
+ if(ownedExpressionCancel(s,binding)) {
+  await channel.perform({condition:'cancel the owned expression editor before Close',initialObservation:s,
+   ready:s=>!!ownedExpressionCancel(s,binding),identity:()=>binding,
+   resolve:s=>({verb:'cancel_expression_parameters',ref:ownedExpressionCancel(s,binding).ref})}).catch(error=>{
+   // Loginom can redraw the expression row after Cancel. This close needs only the closed editor, which the next observation proves.
+   if(error.receipt?.error?.code!=='EXPRESSION_CANCEL_NOT_CONFIRMED'||error.receipt.cleanup_complete!==true)throw error;
+  });
+  s=await channel.observe({condition:'owned expression editor cancelled',
+   ready:s=>s.wizard?.status==='observed'&&same(wizardCloseBinding(s),binding)&&s.ui.dialogs.length===0&&closeControl(s)});
  }
  if(boundInputMappingConflict(s,binding)) {
   // Cancel only this exact owned mapping warning; neither affirmative answer

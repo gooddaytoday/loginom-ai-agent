@@ -79,7 +79,7 @@ test('table reread uses only its confirmed Save continuation through the browser
  const adapter={...f.adapter,observe:async(...args)=>({...await f.adapter.observe(...args),nodes:[{ref:node,type:'transform.filter_data',label:graphLabel,
   position:{x:100,y:100},inputs:[],outputs:[0]}]})};
  const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,onRecord:async e=>structuredClone(e),
-  execute:async()=>++saveCalls===1?{...save,status:'NOT_APPLIED',phase:'prepared',effect_possible:false,checkpoint:{workflow_ref:old}}:save,
+  execute:async code=>code.includes('function closeClientErrorWindow')?assert.fail('No window is open'):++saveCalls===1?{...save,status:'NOT_APPLIED',phase:'prepared',effect_possible:false,checkpoint:{workflow_ref:old}}:save,
   nodeTargetAdapterFactory:()=>adapter,nodeApplyHandlers:new Map([['transform.filter_data',{revision:'1',modes:['conditions'],validate(){},configure:async()=>verified({})}]]),
   nodeApplyDriverFactory:()=>({verifySource:async()=>verified({}),mapPorts:async()=>verified({}),openWizard:async()=>verified({}),
    finish:async mode=>verified({mode,execution_id:'exec'}),finishGraph:async mode=>{if(mode==='execute')executes++;return verified({mode,execution_id:'exec',execution_started:mode==='execute',settings_applied:false});},

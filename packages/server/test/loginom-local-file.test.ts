@@ -1209,7 +1209,12 @@ describe("loginom file profile tools (B2.5b1)", () => {
         const tool = tools(test.files, test.profiles)
         // A relative path resolves against the Location directory, not the service's working directory.
         const profile = yield* Effect.promise(() => tool.loginom_file_profile.execute({ path: "input.csv" }, ctx))
-        expect(profile.metadata).toEqual({ truncated: false })
+        // What the application itself counted stays next to the result, not in it.
+        expect(profile.metadata).toEqual({
+          truncated: false,
+          loginomDataTables: { path: file, tables: [{ rows: 2, odd: [] }] },
+        })
+        expect(String(profile.content)).not.toContain("tables")
         const profiled = content(profile)
         expect(profiled).toMatchObject({ format: "csv", identity: { canonical_path: file }, settings_complete: true })
         const scan = content(
@@ -1272,7 +1277,7 @@ describe("loginom file profile tools (B2.5b1)", () => {
         const profile = yield* Effect.promise(() => tool.loginom_file_profile.execute({ path: "wide16.xlsx" }, ctx))
         const profiled = content(profile)
         expect(profiled).toMatchObject({ format: "xlsx", columns_total: 16, settings_complete: true })
-        expect(profile.metadata).toEqual({ truncated: false })
+        expect(profile.metadata).toMatchObject({ truncated: false, loginomDataTables: { tables: [{ rows: 2 }] } })
         const scan = content(
           yield* Effect.promise(() => tool.loginom_file_scan.execute({ profile_id: profiled.profile_id }, ctx)),
         )

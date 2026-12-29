@@ -2,6 +2,8 @@ import { expect, test } from "bun:test"
 import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from "@zip.js/zip.js"
 import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import { dockToolResult } from "../src/dock"
+import { Option } from "effect"
+import { decodePackageChanges, nodeRows } from "../../gui-plugins/src/loginom-gui/package-changes-data"
 import { publishPackagePair, publishReviewFixture, reviewPackageFile } from "./fixture/package-review"
 
 async function packageFile(nodes: string, output?: string) {
@@ -81,6 +83,7 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   expect(unchanged.metadata?.loginomPackageChanges).toBeUndefined()
   // Compared and equal is not the same as not compared: a fix that changed nothing is told by it.
   expect(unchanged.metadata?.loginomPackageUnchanged).toBeUndefined()
+  expect(unchanged.metadata?.loginomCopyReviewSkipped).toBeUndefined()
   expect((await projectPackageReview({ ...packageCopyReview, copy: original }, true))?.edits).toEqual([])
   const equal = await dockToolResult(
     { content: [{ type: "text", text: "Saved again" }], _meta: { packageCopyUnchanged: true } },
@@ -102,6 +105,37 @@ test("keeps the comparison deadline notice on a confirmed Save in the timeline",
   expect(reply.content).toBe(JSON.stringify(receipt))
   expect(reply.metadata?.loginomCopyReviewDeferred).toBe(true)
   expect(reply.metadata?.loginomPackageChanges).toBeUndefined()
+})
+
+test("a saved copy leaves exactly one answer about its comparison on the step", async () => {
+  const review = {
+    packageName: "Продажи.lgp", copyPath: "/user/Продажи — правка агента.lgp", originalPath: "/user/Продажи.lgp",
+    revision: "c".repeat(64), edits: [{ kind: "node_configured", guid: "filter", label: "Фильтр" }],
+  }
+  const answer = async (_meta: Record<string, unknown>) => {
+    const { metadata } = await dockToolResult(
+      { content: [{ type: "text", text: JSON.stringify({ operation_id: "save-copy", status: "SUCCEEDED" }) }], _meta },
+      1,
+      { toolCallId: "call_save", packageReview: { sessionID: "ses_review", turnID: "msg_save" } },
+    )
+    const { generation, loginom, ...rest } = metadata ?? {}
+    return rest
+  }
+
+  expect(Object.keys(await answer({ packageCopyReview: review }))).toEqual(["loginomPackageChanges"])
+  // The Host's record that this version cannot read is a lost comparison too.
+  expect(await answer({ packageCopyReview: { ...review, edits: [{ kind: "node_split", guid: "filter" }] } }))
+    .toEqual({ loginomCopyReviewSkipped: "unreadable" })
+  expect(await answer({ packageCopyReview: null })).toEqual({ loginomCopyReviewSkipped: "unreadable" })
+  expect(await answer({ packageCopyUnchanged: true })).toEqual({ loginomPackageUnchanged: true })
+  expect(await answer({ loginomCopyReviewSkipped: "unchanged" })).toEqual({ loginomPackageUnchanged: true })
+  expect(await answer({ loginomCopyReviewDeferred: true })).toEqual({ loginomCopyReviewDeferred: true })
+  for (const reason of ["original_changed", "copy_unsaved", "copy_not_open", "too_large", "unreadable"])
+    expect(await answer({ loginomCopyReviewSkipped: reason })).toEqual({ loginomCopyReviewSkipped: reason })
+  // A reason of another runtime version is still a missing comparison.
+  expect(await answer({ loginomCopyReviewSkipped: "moon_phase" })).toEqual({ loginomCopyReviewSkipped: "failed" })
+  // The card from before an undone save still stands, and the step says nothing.
+  expect(await answer({})).toEqual({})
 })
 
 test("publishes the review for the pair of archives that exceeded the MCP response budget", async () => {
@@ -387,6 +421,21 @@ test("reports the label and port when a real service node link is removed", asyn
     targetPortName: "Управляющие переменные",
     soleInputLink: true,
   }])
+})
+
+test.each([
+  ["a cross table", "paired-change-dispersion-business", 'AggregationTypes="ctatCount ctatAvg ctatStdDev"', 'AggregationTypes="ctatMax"'],
+  ["field parameters", "wilson-conversion-interval-business", 'DataType="dtInteger" ChangedInfo="fpDataType"', 'DataType="dtString" ChangedInfo="fpDataType"'],
+  ["missing values", "wilson-conversion-interval-business", 'ActionNull="anZeroValue"', 'ActionNull="anMean"'],
+  ["an output field", "wilson-conversion-interval-business", '<Item Name="trials" DataType="dtFloat" DataKind="dkContinuous" OriginType="iotCustom">', '<Item Name="attempts" DataType="dtFloat" DataKind="dkContinuous" OriginType="iotCustom">'],
+])("the card says that %s changed when it has no words for the setting", async (_, task, from, to) => {
+  const bytes = await Bun.file(new URL(`../../../evals/tasks/analytic-business/${task}/reference.lgp`, import.meta.url)).bytes()
+  const copy = await campaignCopy(bytes, (xml) => xml.replace(from, to))
+  const reply = await publishPackagePair(Buffer.from(bytes).toString("base64"), copy, "ses_review", "msg_save")
+  const rows = nodeRows(Option.getOrThrow(decodePackageChanges(reply.metadata)).loginomPackageChanges, (key) => key)
+
+  expect(rows).toMatchObject([{ kind: "changed", reasons: [{ kind: "configured" }], settingsUnavailable: true }])
+  expect(rows[0].facts.filter((fact) => !fact.same)).toEqual([])
 })
 
 test("publishes a settings change when only the export variable binding differs", async () => {

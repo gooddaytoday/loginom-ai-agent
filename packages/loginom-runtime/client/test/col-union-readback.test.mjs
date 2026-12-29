@@ -39,3 +39,12 @@ test('production result schema accepts third-port readback and its determining s
  assert.equal(validate(result).valid,true);
  readback.input_mappings[2].port=3;assert.equal(validate(result).valid,false);
 });
+
+// Hunt run 05c, 27.12.2026: with autosync off a field that came to the source later has no column, and that is how the node is set.
+test('Column union readback names the source fields without a column when autosync is off',()=>{
+ for(const autosync of [false,true]){
+  const f=fixture(),m=f.phases.find(p=>p.phase==='output_mapping').value.native_mapping,left=m.target_fields.pop(),source=left.source??left.exclusion_source;m.autosync=autosync;
+  if(autosync)assert.throws(()=>colUnionConfigurationReadback(f));
+  else assert.deepEqual(colUnionConfigurationReadback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
+ }
+});

@@ -454,6 +454,11 @@ test("the copy question names the original's folder, or «Копии агент�
   // The runtime takes the first free number: the card says that a number may be added and does not guess which.
   expect(copyQuestion("/soap/Продажи — правка агента.lgp").input.Копия).toBe("Продажи — правка агента.lgp")
   expect(copyQuestion("/soap/Продажи — правка агента 9.lgp").input.Копия).toBe("Продажи — правка агента.lgp")
+  // An attached package is stored under a technical name, its copy is not.
+  expect(copyQuestion(`/soap/${"d".repeat(64)}-0-Закупки.lgp`)).toMatchObject({
+    loginomQuestion: "Сделать копию «Закупки.lgp» рядом с оригиналом?",
+    input: { Копия: "Закупки — правка агента.lgp" },
+  })
   expect(copyQuestion("/common/Team/План.lgp", "/soap")).toMatchObject({
     loginomQuestion: "Сделать копию «План.lgp» в «Копии агента»?",
     input: { Папка: "/soap/Копии агента" },

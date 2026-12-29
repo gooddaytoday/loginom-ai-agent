@@ -17,7 +17,7 @@ function fixture(){
 }
 test('Ungroup readback binds two inputs, complete output and exact receipts',()=>{const r=ungroupConfigurationReadback(fixture());assert.equal(r.kind,'ungroup');assert.equal(r.input_mappings.length,2);assert.deepEqual(r.output_mapping.fields.map(f=>f.name),['Group','Total','Total_Rounded','Item','OutputValue']);assert.equal(r.package_persistence_verified,false);});
 test('Ungroup readback rejects foreign or partial inputs, incomplete output and invented flags',()=>{
- for(const change of [f=>f.phases[0].value.ports[1].port=0,f=>f.phases[0].value.ports[1].native_mapping.node_context.node_id='foreign',f=>f.phases[0].value.ports[1].native_mapping.source_identity_verified=false,f=>f.phases[0].value.ports.pop(),f=>f.phases[1].value.configuration.method='seasonal',f=>f.phases[3].value.native_mapping.target_fields.pop(),f=>f.phases[3].value.finish={settings_applied:true,mode:'done',node_context:{}},f=>f.phases[4].receipt_id='other']){
+ for(const change of [f=>f.phases[0].value.ports[1].port=0,f=>f.phases[0].value.ports[1].native_mapping.node_context.node_id='foreign',f=>f.phases[0].value.ports[1].native_mapping.source_identity_verified=false,f=>f.phases[0].value.ports.pop(),f=>f.phases[1].value.configuration.method='seasonal',f=>Object.assign(f.phases[3].value.native_mapping,{autosync:true}).target_fields.pop(),f=>f.phases[3].value.finish={settings_applied:true,mode:'done',node_context:{}},f=>f.phases[4].receipt_id='other']){
   const f=fixture();change(f);assert.throws(()=>ungroupConfigurationReadback(f));
  }
 });
@@ -66,7 +66,16 @@ test('seasonal readback binds order fields, seasonality, excluded bands and the 
  const result=validate({operation_id:'op',status:'SUCCEEDED',effect_possible:true,phases:[],node:f.node,execution:{status:'not_requested',execution_id:null},output:{status:'not_refreshed',evidence_ref:null,ports:[]},
   package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'applied',readback:r}});
  assert.equal(result.valid,true,JSON.stringify(result));
- for(const change of [f=>delete f.phases[1].value.configuration.seasonality,f=>f.phases[1].value.configuration.ungroup.order_fields=[['Period'],[]],f=>f.phases[3].value.ports[1].native_mapping.target_fields.pop(),f=>f.phases[3].value.native_mapping.target_fields.pop()]){
+ for(const change of [f=>delete f.phases[1].value.configuration.seasonality,f=>f.phases[1].value.configuration.ungroup.order_fields=[['Period'],[]],f=>f.phases[3].value.ports[1].native_mapping.target_fields.pop(),f=>Object.assign(f.phases[3].value.native_mapping,{autosync:true}).target_fields.pop()]){
   const g=make();change(g);assert.throws(()=>ungroupConfigurationReadback(g));
+ }
+});
+
+// Hunt run 05c, 27.12.2026: with autosync off a field that came to the source later has no column, and that is how the node is set.
+test('Ungroup readback names the source fields without a column when autosync is off',()=>{
+ for(const autosync of [false,true]){
+  const f=fixture(),m=f.phases.find(p=>p.phase==='output_mapping').value.native_mapping,left=m.target_fields.pop(),source=left.source??left.exclusion_source;m.autosync=autosync;
+  if(autosync)assert.throws(()=>ungroupConfigurationReadback(f));
+  else assert.deepEqual(ungroupConfigurationReadback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
  }
 });

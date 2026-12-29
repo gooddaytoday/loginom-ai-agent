@@ -6,14 +6,14 @@ import {createStepRetry} from '../lib/step-retry.mjs';
 const apply='dock_node_apply';
 const save='dock_action_run';
 const signal=new AbortController().signal;
-function fixture({beforeObserve} = {}) {
+function fixture({beforeObserve,isAgentDraft} = {}) {
   const graph={document_id:'page',workflow_ref:{workflow_id:'workflow'},complete:true,interaction_ready:true,
     nodes:[{locked:false,label:'Импорт'}],links:[],foreign_links:[]};
   const window={status:'READY',document_id:'page',workflow_ref:graph.workflow_ref,graph,
     package_ref:{path:'/scenario.lgp'},modified:true};
   const receipts=new Map(),saves=new Map();
   let canProveNoWrite=false,doneVerified=false;
-  const retry=createStepRetry({
+  const retry=createStepRetry({isAgentDraft,
     workspace:()=>({document_id:window.document_id,workflow_ref:window.workflow_ref}),observe:async(_scope,_signal,continuationId)=>{
       return structuredClone(beforeObserve?.(window,continuationId)??window);
     },receipt:id=>receipts.get(id),rebound:()=>null,
@@ -103,6 +103,31 @@ test('a clean refusal can be retried straight away and carries the last confirme
   assert.deepEqual(await f.retry.check('refused',signal),{state:'unavailable',retryAvailable:false});
 });
 
+// The reply of a live Save under a taken name: Loginom asked about the overwrite, «Нет» was pressed and the file stayed.
+test('a Save refused because the file exists was not applied and holds nothing',async()=>{
+  const taken={status:'NOT_APPLIED',action_key:'package.save_checkpoint',phase:'applying',effect_possible:true,
+    output:{path:'/reports/Сводка.lgp',conflict:true},error:null,cleanup_complete:true};
+  const f=fixture();
+  assert.deepEqual(await f.finish(save,'taken',taken),
+    {outcome:'not_applied',retryAvailable:true,persistence:'step_unsaved',save:null});
+  assert.equal(f.retry.blockedOperation(),undefined);
+  f.saves.set('elsewhere',{path:'/reports/Сводка 2.lgp'});
+  assert.equal((await f.finish(save,'elsewhere',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true})).outcome,'completed');
+
+  // Without that proof the file may have been written.
+  for(const [id,unproved] of Object.entries({
+    cleanup:{...taken,cleanup_complete:false},
+    answer:{...taken,output:{path:taken.output.path}},
+    lost:{...taken,status:'AMBIGUOUS'},
+    mismatch:{...taken,error:{code:'SAVE_RESULT_MISMATCH'}},
+  })){
+    const other=fixture(),step=await other.finish(save,id,unproved);
+    assert.equal(step.outcome,'check_required',id);
+    assert.equal(step.reason,'unknown_write',id);
+    assert.equal(other.retry.blockedOperation().id,id);
+  }
+});
+
 test('a lost reply later confirmed successful cannot be replayed',async()=>{
   const f=fixture();
   await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
@@ -174,6 +199,22 @@ test('confirmed cleanup permits a fresh operation and keeps the edited draft blo
   assert.equal(blocked.operationId,'write');
   assert.equal(blocked.step.manualEditObserved,true);
   assert.ok(f.retry.admit(apply,{operation_id:'next'}).step);
+});
+
+// The window check takes everything Loginom redrew in a stopped wizard for the person's edit. The inspection that finds the
+// window untouched must keep its offer to release the step.
+for(const own of [false,true])test('an inspection keeps its offer only for a window nobody touched: '+own,async()=>{
+  let inspected=false;
+  const f=fixture({isAgentDraft:()=>inspected&&own,beforeObserve:(_window,id)=>id==='write'
+    ?{status:'NOT_READY',reason:'RETAINED_DRAFT_CHANGED'}:undefined});
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  await f.retry.check('write',signal);
+  inspected=true;
+  const next_steps=[{tool:'dock_operation_recover',arguments:{operation_id:'write',strategy:'abandon_operation'}},{tool:'dock_operation_inspect',arguments:{operation_id:'write'}}];
+  const reply=await f.retry.finish('dock_operation_inspect',{operation_id:'write'},{structuredContent:{status:'SUCCEEDED',action_key:'operation.inspect',
+    operation_id:'write',output:{state:'pending',recovery_options:['abandon_operation'],next_steps}}},undefined,signal);
+  assert.deepEqual(reply.structuredContent.output.recovery_options,own?['abandon_operation']:[]);
+  assert.equal(reply._meta.loginomFields.step.manualEditObserved,own?undefined:true);
 });
 
 for(const variant of ['released','direct','without_cleanup','mismatching_save','refused'])test('CLI recovery before Save: '+variant,async()=>{

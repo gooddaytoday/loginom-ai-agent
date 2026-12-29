@@ -1153,6 +1153,29 @@ test('6б: a later Save of the same draft keeps its layout', async () => {
   assert.deepEqual([page.storage.get('/user/data/packages/twice-2.lgp').nodes[0].x, page.storage.get('/user/data/packages/twice-2.lgp').nodes[0].y], [2400, 1700]);
 });
 
+test('a draft the product saves by itself keeps its layout, and the first Save the agent makes arranges it', async () => {
+  for (const anotherPackage of [false, true]) {
+    const page = await arrangePage(), path = '/user/data/packages/Отчёт черновик.lgp';
+    const engine = runtime(page, { getStorageBinding: () => page.storageBinding });
+    const save = (operationId, to) => engine.run('package.save_checkpoint', { path: to, conflict_policy: 'fail' }, { operationId });
+    const reason = outcome => outcome.trace.find(item => item.event === 'package_arrangement')?.reason;
+    const own = await save('autosave:1', path);
+    assert.equal(own.status, 'SUCCEEDED', JSON.stringify(own));
+    assert.equal(page.arrangements, 0);
+    assert.equal(reason(own), 'autosave');
+    if (anotherPackage) {
+      engine.notePackageChange();
+      assert.equal(reason(await save('opened', '/user/data/packages/opened.lgp')), 'saved_before');
+      assert.equal(page.arrangements, 0);
+      continue;
+    }
+    const result = await save('result', '/user/data/packages/result.lgp');
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(page.arrangements, 1);
+    assert.equal(reason(await save('again', '/user/data/packages/again.lgp')), 'saved_before');
+  }
+});
+
 test('6б: a node apply with an explicit position keeps the draft unarranged until the package changes', async () => {
   const page = await arrangePage();
   const engine = runtime(page, { getStorageBinding: () => page.storageBinding,
@@ -1477,6 +1500,24 @@ test('saved variable links still reject a changed input ordinal after reopen',as
   page.onReopen=item=>{item.edges[0]='Переменные_сценария|Output_Var-4|Приёмник|Input_Var-2';};
   const result=await run(page,'package.save_as',{path:'/user/data/packages/changed-variable.lgp',conflict_policy:'fail'});
   assert.equal(result.status,'AMBIGUOUS');assert.equal(result.output.graph_matches,false);
+});
+
+// A binding that failed leaves the node's control variable input drawn without a link. Loginom drops it on reopen.
+const reopenedWithout=async(port,link)=>{
+  const page=linkPage();
+  page.nodes[1].ports.push(port);
+  if(link){page.addNode('Переменные_сценария',0,0,['Output_Var-4']);page.edges=['Переменные_сценария|Output_Var-4|Приёмник|'+port];}
+  page.onReopen=item=>{item.nodes[1].ports=item.nodes[1].ports.filter(value=>value!==port);if(link)item.edges=[];};
+  return run(page,'package.save_as',{path:'/user/data/packages/lost-input.lgp',conflict_policy:'fail'});
+};
+test('a saved package is accepted when only an idle control variable input is gone after reopen',async()=>{
+  const outcome=await reopenedWithout('Input_ControlVar');
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));assert.equal(outcome.output.reopened,true);
+});
+for(const [name,port,link] of [['a linked control variable input','Input_ControlVar',true],['another input','Input_Data-7',false]])
+test('a reopened package that lost '+name+' is still refused',async()=>{
+  const outcome=await reopenedWithout(port,link);
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));assert.equal(outcome.output.graph_matches,false);
 });
 
 // D49: «Переменные в таблицу» draws its caption from its settings. After reopen,
@@ -3232,4 +3273,77 @@ test('a dropped node beside a caption with a vertical bar reports its incident a
   const outcome=await run(page,'node.add',parameters);
   assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome.error));
   assert.deepEqual(outcome.output.auto_created_links,[page.prefix+';Graph;'+link]);
+});
+
+test('a draft the product saves by itself is not reopened, whatever its nodes; the agent\'s Save still normalizes it', async () => {
+ for(const [operationId,reopened] of [['autosave:1',false],['save-result',true]]){
+  const page=await restSavePage([false]);
+  const engine=runtime(page,{getStorageBinding:()=>({...page.storageBinding,loginom_build:build})});
+  const outcome=await engine.run('package.save_checkpoint',{path:'/user/data/packages/rest.lgp',conflict_policy:'fail'},{operationId});
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.reopened,reopened);
+  assert.equal(outcome.output.workflow_preserved,!reopened);
+ }
+});
+
+// Loginom draws the two border nodes of a submodel without captions, and its nodes are linked to them.
+function submodelPage(page) {
+  const diagram = page.model.FDiagram, border = label => ({ FCell: { label } });
+  page.addNode('Входной_узел', 40, 40, ['Output_Data-0']);
+  page.addNode('Расчёт', 256, 40, ['Input_Data-0', 'Output_Data-0']);
+  page.addNode('Выходной_узел', 512, 40, ['Input_Data-0']);
+  page.edges.push('Входной_узел|Output_Data-0|Расчёт|Input_Data-0', 'Расчёт|Output_Data-0|Выходной_узел|Input_Data-0');
+  for (const node of page.nodes) if (/ной_узел$/.test(node.label)) node.captionHidden = true;
+  Object.assign(diagram, { FIsSubmodel: true, GenericInputNode: border('Входной_узел'), GenericOutputNode: border('Выходной_узел') });
+  diagram.FmxGraph.view.getState = cell => ({ shape: { node: diagram.FmxGraph.container.children
+    .find(element => element.tid === page.prefix + ';Graph;' + cell.label) } });
+  return page;
+}
+
+// The prepared workflow owns the open tab and the native session, as after dock_prepare.
+async function ownedSubmodelPage() {
+  const page = submodelPage(await restSavePage([true, true, false]));
+  const prepared = page.context.__loginomDockPreparationV1.receipts.get('prepared');
+  const connection = page.app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
+  prepared.tab.isConnected = true;
+  prepared.stepSession = { connection, nativeSession: connection.Session };
+  return page;
+}
+
+test('an open submodel is saved in place although its border nodes have no captions, without closing the package', async () => {
+  const page = await ownedSubmodelPage(), path = page.fileValue = page.packagePath = '/user/data/packages/submodel.lgp';
+  const saved = await run(page, 'package.save_checkpoint', { path, conflict_policy: 'replace' });
+  assert.equal(saved.status, 'SUCCEEDED', JSON.stringify(saved));
+  assert.equal(saved.output.reopened, false);
+  assert.equal(page.events.filter(event => event === 'native_save').length, 1);
+  assert.equal(page.storage.get(path).edges.length, page.edges.length);
+  const { links } = saved.trace.find(item => item.event === 'open_saved_package_observed').graph;
+  assert.equal(links.filter(link => link.includes('Расчёт')).length, 2, JSON.stringify(links));
+});
+
+test('a link to a node that is neither shown nor a border of the submodel still refuses the save', async () => {
+  const page = await ownedSubmodelPage(), path = page.fileValue = page.packagePath = '/user/data/packages/submodel.lgp';
+  page.model.FDiagram.GenericInputNode = null;
+  const refused = await run(page, 'package.save_checkpoint', { path, conflict_policy: 'replace' });
+  assert.notEqual(refused.status, 'SUCCEEDED');
+  assert.match(refused.error.message, /Graph link endpoint is absent/);
+  assert.equal(page.storage.size, 0);
+});
+
+test('a save that renames or reopens the package is refused from an open submodel before any gesture', async () => {
+  for (const [action, open, to] of [
+    ['package.save_checkpoint', null, 'new'], ['package.save_checkpoint', 'old', 'new'], ['package.save_as', 'old', 'new'], ['package.save_as', 'old', 'old'],
+  ]) {
+    const page = await ownedSubmodelPage(), file = name => '/user/data/packages/' + name + '.lgp';
+    page.packagePath = open && file(open);
+    const refused = await run(page, action, { path: file(to), conflict_policy: 'fail' });
+    assert.equal(refused.status, 'FAILED', JSON.stringify(refused));
+    assert.equal(refused.effect_possible, false);
+    assert.equal(refused.cleanup_complete, true);
+    assert.match(refused.error.message, /A submodel is open.*direction:"leave"/s);
+    // Under another name the save keeps the open file, so nothing may send it there.
+    assert.equal(/in place/.test(refused.error.message), open === to);
+    assert.equal(page.storage.size, 0);
+    assert.deepEqual(page.events.filter(event => event === 'native_save'), []);
+  }
 });

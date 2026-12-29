@@ -5,7 +5,8 @@ import {samePlacementGraph} from '../lib/node-placement.mjs';
 import {revealNodePlacement,nodePlacementViewport,nodePlacementPoint} from '../lib/node-placement.mjs';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
-for(const fault of ['none','clipped','foreign_panel','dialog','mask','menu','modal','unbound_panel','duplicate_source','native_cell','changed_graph','expired','cancelled'])test('console resize handle link source: '+fault,{
+// map_copy: the closed map of the scenario keeps a hidden drawing of the port under the same name
+for(const fault of ['none','map_copy','clipped','small_link','small_nothing','foreign_panel','dialog','mask','menu','modal','unbound_panel','duplicate_source','native_cell','changed_graph','expired','cancelled'])test('console resize handle link source: '+fault,{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:15000,
 },async()=>{
  const {chromium}=await import('playwright-core');
@@ -22,7 +23,7 @@ for(const fault of ['none','clipped','foreign_panel','dialog','mask','menu','mod
    const root=document.querySelector('#graph'),port=document.querySelector('#port'),panel=document.querySelector('#console');
    const node={FGuid:'source',FCell:{},FPorts:[]},cell={parent:node.FCell};
    node.FPorts=[{FCollection:[{parent:node,FGuid:'output',data:{},FType:1,FSubType:1,FCell:cell}]}];
-   const graph={container:root,view:{scale:1,translate:{x:0,y:0},getState:()=>({shape:{node:port}})},getCellAt:()=>fault==='native_cell'?{}:cell};
+   const graph={container:root,view:{scale:1,translate:{x:0,y:0},getState:()=>({shape:{node:port}})},getCellAt:()=>fault==='native_cell'?{}:fault==='small_link'?{edge:true}:fault==='small_nothing'?null:cell};
    globalThis.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:{FDiagram:{FmxGraph:graph,FNodes:{FCollection:[node]}}}}})}}}}}}};
    globalThis.Ext={getCmp:()=>({el:{dom:fault==='unbound_panel'?document.body:panel},modal:fault==='modal'})};
    if(fault==='clipped'){port.style.top='501px';document.querySelector('#handle').style.top='-6px';document.querySelector('#handle').style.height='40px';}
@@ -30,7 +31,8 @@ for(const fault of ['none','clipped','foreign_panel','dialog','mask','menu','mod
    if(fault==='dialog')panel.setAttribute('role','dialog');
    if(fault==='mask')panel.classList.add('bg-mask-message');
    if(fault==='menu')panel.classList.add('x-menu');
-   if(fault==='duplicate_source')document.body.append(port.cloneNode(true));
+   if(fault==='duplicate_source')root.append(port.cloneNode(true));
+   if(fault==='map_copy'){const map=document.createElement('div');map.style.display='none';map.append(port.cloneNode(true));map.firstChild.removeAttribute('id');document.body.append(map);}
   },fault);
   const graph={document_id:'doc',dom_epoch:1,nodes:[{ref:{node_id:'source'},position:{x:297,y:490},dom_epoch:2}],links:[]};
   let reads=0,moves=0,hover;
@@ -40,7 +42,7 @@ for(const fault of ['none','clipped','foreign_panel','dialog','mask','menu','mod
   if(fault==='cancelled')page[Symbol.for('loginom-dock.node-target-cancel')]=new Set(['connect']);
   const read=async()=>++reads>1&&fault==='changed_graph'?{...graph,dom_epoch:4}:graph;
   const run=()=>prepareLinkHover(page,task,read,samePlacementGraph,revealNodePlacement,nodePlacementViewport,nodePlacementPoint);
-  if(['none','clipped'].includes(fault)){
+  if(['none','map_copy','clipped','small_link','small_nothing'].includes(fault)){
    await run();assert.equal(moves,1);
    assert.equal(await page.locator('#graph').evaluate(e=>e.scrollTop>0),true);
    assert.equal(await page.locator('#port').evaluate((e,[x,y])=>{const hit=document.elementFromPoint(x,y);return hit===e||e.contains(hit);},hover),true);
@@ -48,7 +50,7 @@ for(const fault of ['none','clipped','foreign_panel','dialog','mask','menu','mod
  }finally{await browser.close();}
 });
 
-for(const fault of ['none','redraw','source_redraw','timeout','owner','tab','dialog','nested_dialog','foreign_mask','graph'])test('link hover settles only its exact native ModelForm mask: '+fault,{
+for(const fault of ['none','map_copy','redraw','source_redraw','timeout','owner','tab','dialog','nested_dialog','foreign_mask','graph'])test('link hover settles only its exact native ModelForm mask: '+fault,{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:10000,
 },async()=>{
  const {chromium}=await import('playwright-core');
@@ -71,6 +73,7 @@ for(const fault of ['none','redraw','source_redraw','timeout','owner','tab','dia
     workflowId:'workflow',phase:'verified',tab:document.querySelector('#tab'),nodeTargetWorkflowNode:workflow,
    }]])};
   });
+  if(fault==='map_copy')await page.evaluate(()=>{const map=document.createElement('div');map.style.display='none';map.append(document.querySelector('#port').cloneNode(true));map.firstChild.removeAttribute('id');document.body.append(map);});
   const graph={document_id:'doc',dom_epoch:1,nodes:[],links:[]};let reads=0,moves=0;
   await page.exposeFunction('maskHoverMove',()=>{moves++;});
   await page.evaluate(()=>document.addEventListener('mousemove',()=>window.maskHoverMove()));
@@ -92,7 +95,7 @@ for(const fault of ['none','redraw','source_redraw','timeout','owner','tab','dia
    },fault);
    return fault==='graph'&&reads>1?{...graph,dom_epoch:2}:graph;
   };
-  if(['none','redraw','source_redraw'].includes(fault)){
+  if(['none','map_copy','redraw','source_redraw'].includes(fault)){
    const started=Date.now();await prepareLinkHover(page,task,read,samePlacementGraph);
    assert.ok(Date.now()-started>=800);assert.equal(moves,1);assert.ok(reads>=3);
   }else{
@@ -154,14 +157,20 @@ test('covered link refusal preserves bounded real DOM blocker identity without a
    const diagnostic=JSON.parse(error.message.slice('Link hover source is covered: '.length));
    assert.equal(diagnostic.truncated,true);assert.ok(diagnostic.anchor.tid.length<96);return true;
   });
-  // The observed source_identity_changed branch must distinguish a missing
-  // source from an outline duplicate outside the prepared canvas.
+  // The copy that the closed map keeps outside the canvas says nothing about the source: the cover is still named.
   await page.locator('#port').evaluate(e=>document.body.append(e.cloneNode(true)));
   await assert.rejects(refuse(),error=>{
    const diagnostic=JSON.parse(error.message.slice('Link hover source is covered: '.length));
+   assert.equal(diagnostic.source_identity_changed,undefined);assert.equal(diagnostic.reachable,false);assert.ok(diagnostic.anchor);return true;
+  });
+  // The observed source_identity_changed branch: the source has left the canvas, and only that copy is there.
+  const wait=page.waitForTimeout.bind(page);let looks=0;
+  page.waitForTimeout=async ms=>{if(++looks===10)await page.locator('#graph #port').evaluate(e=>e.remove());return wait(ms);};
+  await assert.rejects(refuse(),error=>{
+   const diagnostic=JSON.parse(error.message.slice('Link hover source is covered: '.length));
    assert.equal(diagnostic.source_identity_changed,true);
-   assert.equal(diagnostic.root_matches,1);assert.equal(diagnostic.source_matches,2);
-   assert.equal(diagnostic.graph_source_matches,1);
+   assert.equal(diagnostic.root_matches,1);assert.equal(diagnostic.source_matches,1);
+   assert.equal(diagnostic.graph_source_matches,0);
    assert.ok(error.message.length<=1000);return true;
   });
   assert.equal(moves,0);assert.equal(clicks,0);

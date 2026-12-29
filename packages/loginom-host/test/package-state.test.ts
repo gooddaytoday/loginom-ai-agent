@@ -79,8 +79,9 @@ test("reads only the ready runtime owned by the conversation", async () => {
 
     await host.runtime(1, chat)
     expect(await host.packageState(sessionID)).toEqual(snapshot)
+    // Nothing is read from a window whose last step nobody settled, but it can still be closed without saving.
     host.markRuntimeStale(chat)
-    expect(await host.packageState(sessionID)).toBeNull()
+    expect(await host.packageState(sessionID)).toEqual({ ...closed, open: null, unfinished: true })
   } finally {
     await host.close()
     await rm(directory, { recursive: true, force: true })

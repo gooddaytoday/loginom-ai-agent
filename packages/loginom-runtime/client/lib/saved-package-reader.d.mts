@@ -36,6 +36,7 @@ export type SavedWorkflow = {
     source_port_guid: string
     target_node_guid: string
     target_port_guid: string
+    service: boolean
   }[]
 }
 export function readSavedWorkflow(root?: XmlElement, depth?: number): SavedWorkflow

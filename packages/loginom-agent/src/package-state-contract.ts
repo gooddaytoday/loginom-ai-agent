@@ -93,6 +93,8 @@ export const PackageSnapshot = Schema.Struct({
   copy: Schema.optionalKey(Schema.NullOr(PackageCopyPath)),
   staleForSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   targetId: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)))),
+  /** A step is running or nobody settled it: the window can only be closed without saving. */
+  unfinished: Schema.optionalKey(Schema.Boolean),
 })
 
 const strict = { parseOptions: { onExcessProperty: "error" } } as const
@@ -105,10 +107,12 @@ const closeFields = {
 }
 const closeTarget = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
 
-export const ClosePackageInput = Schema.Union([
-  Schema.Struct({ ...closeFields, decision: Schema.Literals(["clean", "cancel"]), targetId: Schema.optionalKey(closeTarget) }),
-  Schema.Struct({ ...closeFields, decision: Schema.Literals(["save", "discard"]), targetId: closeTarget }),
-])
+// Saving names its window. A «discard» without one closes only a window with an unfinished step: the Host decides.
+export const ClosePackageInput = Schema.Struct({
+  ...closeFields,
+  decision: Schema.Literals(["clean", "cancel", "save", "discard"]),
+  targetId: Schema.optionalKey(closeTarget),
+}).check(Schema.makeFilter((input) => input.decision !== "save" || input.targetId !== undefined))
 
 export const packageStateRpc = Rpc.define({
   id: "loginom.package-state",
@@ -152,7 +156,7 @@ export const packageStateRpc = Rpc.define({
       input: {
         type: "object",
         properties: { sessionID, path, targetId, workspaceID, decision: { enum: ["clean", "discard"] } },
-        required: ["sessionID", "path", "targetId"],
+        required: ["sessionID", "path"],
         additionalProperties: false,
       },
       output: uuid,

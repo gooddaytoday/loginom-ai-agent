@@ -17,7 +17,7 @@ Legacy: integer/string scalar и простой список целых/стро
 `target.type:"transform.filter_data"`, `mode:"conditions"`, `parameters.groups`.
 Источник — исполняемый `variables.calculator`, mode `expression`, либо
 `variables.from_table`, mode `aggregate`. Выполни источник до подключения
-и после изменения; имена и метки переменных должны совпадать.
+и после изменения. name — имя переменной, метка может быть другой.
 Builtin: `bindings`; сохранённый `{kind:"variable",name}` допустим на прежней позиции с тем же name.
 Повторное выполнение фильтра после смены источника: тот же NodeRef,
 `parameters:{}`, `inputs:[]`, `finish:"execute"`, `read.ports:[0,1]`.

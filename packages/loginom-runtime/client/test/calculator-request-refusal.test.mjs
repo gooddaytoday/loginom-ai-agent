@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRedactor} from '../lib/redact.mjs';
 import {createNodeProcedure} from '../lib/node-procedure.mjs';
-import {rejectUnchangedCalculatorDraft,verifiedCalculatorRequestRefusal,verifiedCalculatorSyntaxFailure} from '../lib/calculator-request-refusal.mjs';
+import {rejectUnchangedCalculatorDraft,verifiedCalculatorRequestRefusal,verifiedCalculatorSyntaxFailure,unknownFunctionHint} from '../lib/calculator-request-refusal.mjs';
 const node={document_id:'d',workflow_id:'w',node_id:'n'};
 const state=()=>({prepared_node_context:{verified:true,...node},wizard:{stage:'calculator'},node_calculator:{verified:true,inventory_complete:true,mode:'expression',input_fields:[{name:'X',label:'X',type:'integer'}],expressions:[{name:'E',label:'E',formula:'X*2',type:'real',replace:false,intermediate:false,cached:false,description:''}]}});
 function fixture(failure){
@@ -76,6 +76,18 @@ test('journal C parse-error dialog requires its confirmed OK before draft rollba
  await assert.rejects(rejectUnchangedCalculatorDraft(f.channel,f.baseline,f.error,f.ops),e=>e===f.error);
  assert.equal(verifiedCalculatorRequestRefusal(f.error.nodePhaseRefusal,node),true);
 });
+// Hunt run 03b: Loginom names the expression by its label, and a label is any text of the user's language.
+test('parse-error dialog that quotes the label of the expression is the same verified refusal',async()=>{
+ const f=syntaxFixture(),v=f.error.receipt.output.wizard.calculator_validation;
+ Object.assign(v,{source:'loginom_calculator_preview_error_dialog',field_name:'DeptKey',quoted_as:'Подразделение нормализованное',
+  message:'Loginom 7.4.2 Настройка прервана 1. Ошибка разбора выражения "Подразделение нормализованное" 1.1. Неизвестная функция'});
+ f.error.receipt.error.message=v.message;f.error.receipt.trace[0].message=v.message;
+ f.error.receipt.trace.push({event:'wizard_calculator_preview_error_dismissed',root_ref:'wizard',message:v.message});
+ assert.equal(verifiedCalculatorSyntaxFailure(f.error,f.baseline),true);
+ for(const change of [v=>v.quoted_as='Другое поле',v=>delete v.quoted_as,v=>v.field_name='не имя']){
+  const receipt=structuredClone(f.error.receipt);change(receipt.output.wizard.calculator_validation);assert.equal(verifiedCalculatorSyntaxFailure({receipt},f.baseline),false);
+ }
+});
 test('syntax phase proof excludes unrelated UI strings altered by journal normalization',async()=>{
  const f=syntaxFixture();f.error.receipt.output.origin='http://10.200.11.224';
  f.error.receipt.output.ui={elements:[{label:'{ "unrelated": true }'}]};
@@ -146,4 +158,23 @@ test('calculator rollback reobserves a replaced graph body: '+fault,async()=>{
   assert.equal(records.filter(e=>e.phase==='node_step_refresh_authorized'&&e.reason==='prepared_graph_body_replaced').length,1);
   assert.equal(verifiedCalculatorRequestRefusal(f.error.nodePhaseRefusal,node),true);
  }else assert.equal(f.error.nodePhaseRefusal,undefined);
+});
+
+test('an unknown function of the formula is named together with the Loginom one',()=>{
+ const said=name=>'Loginom 7.4.2\nНастройка прервана\n1. Ошибка разбора выражения "Ключ"\n1.1. Неизвестная функция: '+name+'\nТехнические подробности\nOK';
+ assert.equal(unknownFunctionHint(said('UPPERCASE')),'Loginom has no function UPPERCASE; use Upper. ');
+ assert.match(unknownFunctionHint(said('SUBSTRING')),/use SubStr\. $/);assert.match(unknownFunctionHint(said('LEN')),/use Count\. $/);
+ assert.match(unknownFunctionHint(said('FOOBAR')),/^Loginom has no function FOOBAR; .*Help/);
+ for(const text of ['',undefined,'1.1. Некорректный символ'])assert.equal(unknownFunctionHint(text),'');
+});
+
+// Live 2026-12-27: reopened, the wizard lists the field of the formula first. The list only shows what comes in.
+test('another order of the listed input fields is not a changed calculator, another field is',async()=>{
+ for(const change of ['order','field']){
+  const f=syntaxFixture(),fields=[{name:'X',label:'X',type:'integer'},{name:'Y',label:'Y',type:'string'}],retained=f.channel.observe;let reads=0;
+  f.baseline.node_calculator.input_fields=structuredClone(fields);
+  f.channel.observe=async()=>{const s=await retained();if(++reads>1)s.node_calculator.input_fields=change==='order'?[fields[1],fields[0]]:[fields[0],{...fields[1],type:'real'}];return s;};
+  await assert.rejects(rejectUnchangedCalculatorDraft(f.channel,f.baseline,f.error,f.ops));
+  assert.equal(!!f.error.nodePhaseRefusal&&verifiedCalculatorRequestRefusal(f.error.nodePhaseRefusal,node),change==='order',change);
+ }
 });

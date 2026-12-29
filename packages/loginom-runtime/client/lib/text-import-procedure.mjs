@@ -340,6 +340,16 @@ export class ImportColumnBindingError extends Error {
   }
 }
 
+// The file page of an existing import was only read.
+export class ImportSourceMismatchError extends ImportColumnBindingError {
+  constructor(saved,verified) {
+    super(null,[],[]);
+    this.name='ImportSourceMismatchError';
+    this.message='Existing source does not match the verified upload: parameters.source names '+verified+', and this Import reads '+String(saved).slice(0,300)
+      +'. Add settings.source.source_path to switch the file, or the same bindings when a variable names it';
+  }
+}
+
 // Refused after read-only observations of the existing «Все» node's format page.
 export class ImportAllModeColumnsError extends ImportColumnBindingError {
   constructor() {
@@ -361,7 +371,10 @@ export class ImportColumnCountError extends ImportColumnBindingError {
 function resolveImportSourceColumns(requested,observed) {
   const bound=requested.map(column=>{
     const key=column.source_name??column.name;
-    const candidates=observed.filter(field=>field.name===key||field.label===key);
+    let candidates=observed.filter(field=>field.name===key||field.label===key);
+    // A complete list may carry names of its own: then the heading repeated as the label is the reference to the source.
+    if(!candidates.length&&column.source_name===undefined&&requested.length===observed.length)
+      candidates=observed.filter(field=>field.label===column.label);
     if(candidates.length!==1)throw new ImportColumnBindingError(key,candidates,observed);
     // Later editor checks need the observed technical identity, not a guessed
     // transliteration or the original human-readable CSV heading.
@@ -579,7 +592,8 @@ async function configureImport(channel, parameters, owner,fieldsOnly,patch,bound
     validateInitialExistingImportSettings(requested,patch.verifiedSourcePath,true);
     return configureImport(channel,requested,owner,true,undefined,false,patch.verifiedSourcePath);
   }
-  if(patch && !boundSource && parameters.source.source_path===undefined)requireValue(sourceBaseline.fields.source_path.value===patch.verifiedSourcePath,'Existing source does not match the verified upload');
+  if(patch && !boundSource && parameters.source.source_path===undefined&&sourceBaseline.fields.source_path.value!==patch.verifiedSourcePath)
+    throw new ImportSourceMismatchError(sourceBaseline.fields.source_path.value,patch.verifiedSourcePath);
   let formatBaseline,columnBaseline;
   const capturePatchSchema=async()=>{
     await read('text_import_format','existing file parsing completed',state=>

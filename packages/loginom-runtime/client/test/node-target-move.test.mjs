@@ -108,8 +108,9 @@ for(const corruptAck of [false,true])test('move failure inspection ACK through r
  assert.deepEqual(f.calls,['verifySource','move']);
 });
 
-for(const lost of [false,true])test('#763 completed move mismatch releases apply without another drag, lost reply='+lost,async()=>{
- const f=fixture({lost}),before=structuredClone(f.graph);
+// Run 08b: a drag that stopped with an unclear receipt is judged by the scheme at rest too, so it ends in the same way.
+for(const [lost,receiptStatus] of [[false,'SUCCEEDED'],[true,'SUCCEEDED'],[false,'AMBIGUOUS'],[true,'AMBIGUOUS']])test('#763 completed move mismatch releases apply without another drag, lost reply='+lost+', receipt='+receiptStatus,async()=>{
+ const f=fixture({lost,receiptStatus}),before=structuredClone(f.graph);
  const first=await f.runtime.runNodeApply(f.request);
  if(lost){assert.equal(first.status,'AMBIGUOUS');assert.throws(()=>f.runtime.assertPreparationAllowed());}
  const outcome=lost?(await f.runtime.inspect({operationId:'move'})).output.outcome:first;
@@ -145,7 +146,7 @@ for(const [name,change] of [
  assert.ok(!f.events.some(e=>e.target_state?.move_mismatch));
 });
 
-for(const options of [{receiptStatus:'AMBIGUOUS'},{receiptStatus:'FAILED'},{cleanup:false},{lost:true,completed:false},{failJournal:true}])
+for(const options of [{receiptStatus:'FAILED'},{cleanup:false},{lost:true,completed:false},{failJournal:true}])
 test('#763 unknown completion or unacknowledged mismatch retains gate '+JSON.stringify(options),async()=>{
  const f=fixture(options);
  assert.equal((await f.runtime.runNodeApply(f.request)).status,'AMBIGUOUS');

@@ -20,7 +20,8 @@ function fixture(autosync=true){
  const configuration={node_context,input_fields:fields};
  const context={request:{target:{kind:'new'},bindings:[{}]},inputMapping:{verified:true,inventory_complete:true,
   node_context:{...node_context,input_port:{port:0}},target_fields:fields}};
- const finish=async(mode,isPort)=>{assert.equal(mode,'done');assert.equal(isPort,true);finished.push(port);port=undefined;return {verified:true,cleanup_complete:true};};
+ // A long list is left at its last columns, and only there is Done offered: live, a Filter behind 272 columns never got it.
+ const finish=async(mode,isPort,definition)=>{assert.equal(mode,'done');assert.equal(isPort,true);assert.equal(definition?.total_columns,fields.length);finished.push(port);port=undefined;return {verified:true,cleanup_complete:true};};
  return {channel,configuration,context,finish,gestures,opened,finished};
 }
 for(const kind of ['new','existing'])for(const autosync of [true,false])test(`${kind} bound Filter preserves native autosync=${autosync} with omitted output mapping`,async()=>{

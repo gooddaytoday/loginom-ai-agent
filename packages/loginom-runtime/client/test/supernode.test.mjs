@@ -29,6 +29,13 @@ test('Supernode boundary crosses the complete public apply schema and installed 
  assert.throws(()=>validateNodeApplyRequest({...request,target:{kind:'new',type:'transform.calculator'},mode:'expression'},nodeApplyHandlers));
 });
 
+test('any numbered table input of an existing Supernode passes the public schema and the production preflight',()=>{
+ const r={...request,target:{kind:'existing',type:'control.supernode',ref},parameters:{},inputs:[{source:{...ref,node_id:'outer'},output:0,input:3,replace_existing:true}]};
+ const {nodeApplyHandlers}=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
+ assert.doesNotThrow(()=>validateActionParameters(nodeApiTools.find(t=>t.name==='dock_node_apply').inputSchema,r));
+ assert.doesNotThrow(()=>validateNodeApplyRequest(r,nodeApplyHandlers));
+});
+
 test('integer variable boundary passes the public schema and production preflight',()=>{
  const r={...request,mode:'variable_boundary',parameters:{boundary:variableBoundary}};
  const support=createCandidateNodeSupport({targetOrigin:'https://app.loginom.ai',targetBuild:'7.4.2'});
@@ -57,7 +64,7 @@ test('native output boundary passes executor admission without enabling executio
  assert.doesNotThrow(()=>validateNodeApplyRequest(r,support.nodeApplyHandlers));
  let probes=0,browserCalls=0;
  const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,
-  ...support,execute:async()=>{browserCalls++;throw Error('Unexpected browser effect');},
+  ...support,execute:async code=>{if(!code.includes('function closeClientErrorWindow'))browserCalls++;throw Error('Unexpected browser effect');},
   nodeTargetAdapterFactory:()=>({verifyWorkflow:async value=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:value.document_id,workflow_ref:value.workflow_ref}),
    observe:async()=>{probes++;throw Error('native-boundary-probe');}}),onRecord:async e=>e});
  const result=await runtime.runNodeApply(r);

@@ -23,6 +23,7 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { WindowSnapshot } from "../src/windows"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
+import { savedPackage, savedPackageWithNodes } from "./fixture/text-import-package"
 import { dockToolResult, dockTools } from "../../loginom-agent/src/dock"
 import { exportReceipts } from "../../loginom-agent/src/export-receipts"
 
@@ -309,7 +310,7 @@ async function managedFixture() {
       export let nodeReply;
       export let markPrepared;
       export let editFilter;
-      export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
+      export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation, presentCopyReview}) {
         protect = protectOperation;
         let reviewingSave;
         let cleanupUnconfirmed = false;
@@ -336,7 +337,10 @@ async function managedFixture() {
             reviewingSave = undefined;
           }
         }
+        const {copyReview, copySkipped} = work();
+        if (copyReview) presentCopyReview(copyReview);
         return presentNodeReply({content:[{type:'text',text:status}],
+          ...(copySkipped ? {_meta:{loginomCopyReviewSkipped:copySkipped}} : {}),
           ...(work().trackFilter ? {structuredContent:{filter}} : {})}, options => status === 'SUCCEEDED'
           ? loginomSaveMetadata({operation_id,action_key,status,output:{package_ref:{path,active_identity:path}}}, {...options,savedFile})
           : {operationId:operation_id,state:'settled',status});
@@ -371,6 +375,7 @@ async function managedFixture() {
           if (action === 'save-version' && (typeof input.operationId === 'string' || typeof input.revision === 'string')) {
             return JSON.parse(await readFile(packageCopy.file, 'utf8'));
           }
+          if (action === 'review') return { reviewed: input.path };
           if (action !== 'replace-original' || input.confirmed !== true || input.sourcePath !== '/user/Edit.lgp') throw Error('unexpected copy action');
           if (!await packageCopy.storage.exists('/user/Plan.lgp')) throw Error('wrong Loginom window');
           const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp', recordID:'c'.repeat(64) };
@@ -703,6 +708,9 @@ async function managedDock(
     task,
     recordExport: receipts.record,
     refusal: () => undefined,
+    savesFreely: async () => false,
+    agentSaves: async () => new Map(),
+    decisionsNote: async () => undefined,
     wrap: (tool) => tool,
   })
   function tools() {
@@ -782,6 +790,60 @@ test("Host IPC reads the confirmed Save while its copy comparison is held", asyn
   }
 }, 25_000)
 
+test("a saved copy that was not compared names the reason on its step", async () => {
+  const { node, directory, work } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, true)
+  const task = SessionV1.MessageID.make("msg_unread_copy")
+  const path = "/user/Sales.lgp"
+  const window = { activeWork: false, unsettledWork: false, prepared: true }
+  const pair = async (...workflows: string[]) => ({
+    originalPath: "/user/Plan.lgp",
+    copyPath: path,
+    revision: "a".repeat(64),
+    original: Buffer.from(await savedPackageWithNodes('<Item Guid="import" DisplayName="Импорт"/>')).toString("base64"),
+    copy: Buffer.from(await savedPackage(...workflows)).toString("base64"),
+  })
+  const workflow = '<WorkFlow><Nodes><Item Guid="import" DisplayName="Продажи"/></Nodes></WorkFlow>'
+  try {
+    await waitForKnowledge(host)
+    const run = await LoginomHost.acquire(Session.ID.make("ses_unread_copy"))
+    if (!run) throw Error("Adapter unavailable")
+    await Bun.write(work, JSON.stringify(window))
+    await run.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
+    await run.call("dock_prepare", { intent: "open_package", package_path: path }, task)
+    await run.tools()
+    const save = async (operation_id: string, state: object) => {
+      await Bun.write(work, JSON.stringify({ ...window, ...state }))
+      const reply = await run.call(
+        "dock_action_run",
+        { action_key: "package.save_checkpoint", operation_id, status: "SUCCEEDED", path },
+        task,
+      )
+      const { content, metadata } = await dockToolResult(Schema.decodeUnknownSync(DockReply)(reply), run.generation, {
+        toolCallId: operation_id,
+        packageReview: { sessionID: "ses_unread_copy", turnID: "msg_save" },
+      })
+      expect(content).toBe("SUCCEEDED")
+      return Object.keys(metadata ?? {}).filter((key) => /Package|CopyReview/.test(key)).map((key) => [key, metadata?.[key]])
+    }
+
+    // More modules than a comparison reads: the runtime delivered the pair, and the Host cannot use it.
+    expect(await save("unreadable", { copyReview: await pair(...Array<string>(51).fill(workflow)) }))
+      .toEqual([["loginomCopyReviewSkipped", "unreadable"]])
+    expect(await save("refused", { copyReview: { ...(await pair(workflow)), revision: "short" } }))
+      .toEqual([["loginomCopyReviewSkipped", "unreadable"]])
+    // What the runtime itself found on the way passes through the Host.
+    expect(await save("changed-original", { copySkipped: "original_changed" }))
+      .toEqual([["loginomCopyReviewSkipped", "original_changed"]])
+    expect(await save("readable", { copyReview: await pair(workflow) }))
+      .toEqual([["loginomPackageChanges", expect.objectContaining({ copyPath: path })]])
+    expect(await save("ordinary", {})).toEqual([])
+    await run.release()
+  } finally {
+    await close()
+  }
+}, 25_000)
+
 test("a lost sample reply allows Save and the next step after replacing an empty window", async () => {
   const { node, directory, work } = await managedFixture()
   const { host, close } = await managedHost(directory, node, true)
@@ -829,6 +891,38 @@ test("a lost sample reply allows Save and the next step after replacing an empty
     })
     expect(await next.call("dock_prepare", prepare, task)).not.toHaveProperty("_meta.loginomWindowRestarted")
     expect(host.journal.pending()).toEqual([])
+    await next.release()
+  } finally {
+    await close()
+  }
+}, 30_000)
+
+// Finding 108: the process of a window ran out of memory. The next one opened the saved file and said nothing.
+test("a window whose process died is reported by the first prepare after it, once", async () => {
+  const { node, directory, work } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, true)
+  const task = SessionV1.MessageID.make("msg_died")
+  const prepare = { intent: "open_package", package_path: "/user/Sales.lgp" }
+  try {
+    await waitForKnowledge(host)
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true }))
+    const session = Session.ID.make("ses_died")
+    const bind = async () => {
+      const adapter = await LoginomHost.acquire(session)
+      if (!adapter) throw Error("Adapter unavailable")
+      await adapter.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
+      return adapter
+    }
+    const first = await bind()
+    expect(await first.call("dock_prepare", prepare, task)).not.toHaveProperty("_meta.loginomWindowRestarted")
+    const runtime = await host.runtime(1, chatId(session))
+    Bun.spawnSync(["pkill", "-KILL", "-f", join(directory, "runtime/src/managed-entry.mjs")])
+    await runtime.exited
+    await first.release()
+    // Also when the person's next message starts a new turn.
+    const next = await bind()
+    expect(await next.call("dock_prepare", prepare, task)).toHaveProperty("_meta.loginomWindowRestarted", true)
+    expect(await next.call("dock_prepare", prepare, task)).not.toHaveProperty("_meta.loginomWindowRestarted")
     await next.release()
   } finally {
     await close()
@@ -1319,7 +1413,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     try {
       expect(await runtime.request("packageSchema")).toBeNull()
       expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true, busy: lastBusy })
-      expect(await runtime.request("packageState", undefined, 1000)).toEqual({ staleForSeconds: 2 })
+      expect(await runtime.request("packageState", undefined, 1000)).toEqual({ staleForSeconds: 2, unfinished: true })
       expect(await runtime.request("placeWindow", windowBounds)).toBe("unchanged")
       expect(await runtime.request("showWindow")).toBe(platform)
       expect(await runtime.request("checkStepState", { operationId: "pending" })).toEqual({
@@ -1434,6 +1528,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp", recordID: "c".repeat(64) },
         })
       }
+      expect(await updated.request("packageCopy", { action: "review", path: "/user/Edit.lgp" })).toEqual({ output: { reviewed: "/user/Edit.lgp" } })
+      for (const invalid of [{ action: "review" }, { action: "begin" }])
+        await expect(updated.request("packageCopy", invalid)).rejects.toThrow("LOGINOM_REQUEST_INVALID")
     } finally {
       await updated.close()
     }

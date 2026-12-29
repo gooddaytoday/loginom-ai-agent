@@ -47,6 +47,8 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         return { content: [{ type: 'text', text }] };
       }
       assert.equal(request.name, 'browser_run_code_unsafe');
+      // A function that the page keeps for later calls is no step of the workspace.
+      if(request.arguments.code.includes("return 'kept'"))return {content:[{type:'text',text:'### Result\n"kept"'}]};
       browserCalls.push(request);
       const code = request.arguments.code;
       if(nativeReloadReply&&code.includes('"recoveryAccount":"user"')){

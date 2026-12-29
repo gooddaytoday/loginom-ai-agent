@@ -222,6 +222,65 @@ test("late type violation outside confirmed windows carries exact coordinates", 
   })
 })
 
+// The first date (13.12) tells the order of day and month, so 02.12 in the same column is a date too. The scan called it
+// a type violation, which took the receipt from every large file with such dates.
+test("a date with an ambiguous day fits a column whose order of day and month is known", async () => {
+  await fixture("date;amount\n13.12.2025;1\n02.12.2025;2\n12/13/2025;3\n31.02.2025;4\n", async (path, dir) => {
+    const p = await csvProfile(path, dir)
+    expect(p.columns[0]).toMatchObject({ type: "datetime", date_format: "dd/mm/yyyy" })
+    const scan = await scanFile(p.profile_id, dir)
+    expect(scan.violations).toEqual({
+      rows: 2,
+      columns: [
+        {
+          column: 1,
+          expected_type: "datetime",
+          got: "datetime",
+          rows: 1,
+          first_rows: [4],
+          examples: ["12/13/2025"],
+        },
+        {
+          column: 1,
+          expected_type: "datetime",
+          got: "string",
+          rows: 1,
+          first_rows: [5],
+          examples: ["31.02.2025"],
+        },
+      ],
+    })
+  })
+})
+
+// Hunt 02b (27.12.2026): the runtime refused the switch to the full file, because one totals row took the receipt away.
+test("rows that do not fit the types are counted, sampled and explained, and the scan still proves the row count", async () => {
+  const head = "date;pieces;amount\n" + "2026-10-25;7;1,25\n".repeat(250000)
+  const tail = "2026-10-25;1,5;1,25\nИтого;1750001,5;312501,25\nВсего\n"
+  await fixture(head + tail, async (path, dir) => {
+    const p = await csvProfile(path, dir)
+    expect(p.status).toBe("partial")
+    const scan = await scanFile(p.profile_id, dir)
+    expect(scan.records).toBe(250003)
+    expect(scan.violations).toEqual({
+      rows: 3,
+      columns: [
+        { column: 2, expected_type: "integer", got: "real", rows: 1, first_rows: [250002], examples: ["1,5"] },
+        { column: 1, expected_type: "datetime", got: "string", rows: 1, first_rows: [250003], examples: ["Итого"] },
+        { column: 2, expected_type: "3 fields", rows: 1, first_rows: [250004], examples: ["1 fields"] },
+      ],
+    })
+    // Here the type is wrong, not the row: a live import turns 2.5 into 2 from XLSX and into NULL from CSV.
+    expect(scan.next_step).toContain("declare column 2 real")
+    for (const part of ["NULL", "transform.filter_data", "source_switch", "another file"])
+      expect(scan.next_step).toContain(part)
+    expect((await exactScanReceipt(p.profile_id, dir))?.records).toBe(250003)
+    const sample = await sampleFile(p.profile_id, dir, { max_records: 20 })
+    expect(sample.manifest.records).toBe(20)
+    expect((await readFile(sample.path, "utf8")).endsWith(";7;1,25\n" + tail)).toBe(true)
+  })
+})
+
 test("deterministic sample copies original byte slices and respects byte cap", async () => {
   await fixture(
     "\ufeffregion;amount\r\n" + Array.from({ length: 200 }, (_, i) => `N${i};${i},25\r\n`).join(""),
@@ -386,5 +445,67 @@ test("D28 option: a whole small CSV profile says the sample cycle does not apply
     const p = await csvProfile(path, dir)
     expect(p.status).toBe("partial")
     expect("next_step" in p).toBe(false)
+  })
+})
+
+// Run 12d (27.12): an export doubled 43 invoices of 3215, the profile read them all and said nothing, and the debt came
+// out 4.15 million too high. Not in `anomalies`: the text import card takes the profile's settings only when it is empty.
+test("a wholly read CSV names the rows that repeat another row completely", async () => {
+  const input =
+    'report\nnumber;client;amount\nA-1;North;10\nA-2;"South";20\n\nA-1;North;10\nA-1;East;10\nA-2;South;20\n;;\n;;\n\nA-1;North;10'
+  await fixture(input, async (path, dir) => {
+    const p = await csvProfile(path, dir, { rows_to_skip: 1, first_line_as_title: true })
+    expect(p.notes).toEqual([
+      expect.stringContaining("Rows that repeat another row in every column: 3 (line 6 repeats line 3, line 8 repeats line 4, …)"),
+    ])
+    expect(p.notes![0]).toContain("do not drop them silently")
+    expect(p.anomalies.join()).not.toContain("repeat")
+    expect((await csvPage(p.profile_id, dir)).notes).toEqual(p.notes)
+  })
+})
+
+test("the scan counts the repeated rows of a CSV that the profile read in part", async () => {
+  const rows = Array.from({ length: 300000 }, (_, i) => `A-${i};North;1,25\n`).join("")
+  await fixture(`number;client;amount\n${rows}A-7;North;1,25\nA-299999;North;1,25\n`, async (path, dir) => {
+    const p = await csvProfile(path, dir)
+    expect(p.status).toBe("partial")
+    expect(p.notes).toBeUndefined()
+    const scan = await scanFile(p.profile_id, dir)
+    expect(scan.records).toBe(300002)
+    expect(scan.notes).toEqual([
+      expect.stringContaining("Rows that repeat another row in every column: 2 (line 300002 repeats line 9, line 300003 repeats line 300001)."),
+    ])
+    expect((await csvPage(p.profile_id, dir)).scan?.notes).toEqual(scan.notes)
+    const stop = new AbortController()
+    stop.abort()
+    expect((await scanFile(p.profile_id, dir, { signal: stop.signal })).notes).toBeUndefined()
+  })
+})
+
+test("a CSV without repeated rows says nothing about them", async () => {
+  await fixture("number;client;amount\nA-1;North;10\nA-1;North;11\nA-11;North;0\n1;1;\n;1;1\n\n\n", async (path, dir) => {
+    const p = await csvProfile(path, dir)
+    expect(p.notes).toBeUndefined()
+    expect((await scanFile(p.profile_id, dir)).notes).toBeUndefined()
+  })
+})
+
+test("a scan that reaches its limit of different rows says that the count is a lower bound", async () => {
+  const input = "number\nA-1\nA-2\nA-3\nA-1\nA-3\nA-2\n"
+  await fixture(input, async (path, dir) => {
+    const p = await csvProfile(path, dir, { delimiter: ";", first_line_as_title: true })
+    const notes = async (different_rows: number) =>
+      (await scanFile(p.profile_id, dir, { different_rows })).notes?.join() ?? ""
+    expect(await notes(3)).toContain("in every column: 3 (line 5 repeats line 2, line 6 repeats line 4, …). Either")
+    const bounded = await notes(2)
+    expect(bounded).toContain("in every column: at least 2 (line 5 repeats line 2, line 7 repeats line 3).")
+    expect(bounded).toContain("only with the first 2 different rows")
+  })
+  await fixture("number\nA-1\nA-2\nA-2\n", async (path, dir) => {
+    const p = await csvProfile(path, dir, { delimiter: ";", first_line_as_title: true })
+    const [note] = (await scanFile(p.profile_id, dir, { different_rows: 1 })).notes ?? []
+    expect(note).toContain("none found")
+    expect(note).toContain("only with the first 1 different rows")
+    expect(note).not.toContain("Either")
   })
 })

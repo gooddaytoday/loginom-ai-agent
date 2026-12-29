@@ -33,7 +33,7 @@ export function nodePlacementViewport(element,nodeId) {
    // The open comment tooltip is positioned independently of the node.
    const note=tid+';Note';
    // Existing Export settings open targets the full native body, not its label/ports.
-   const footprint=id?.body_only===true?[body]:id?.ports_only===true
+   const footprint=id?.body_only===true?[body]:id?.connection_only===true?drawings.filter(e=>/^(?:Input|Output)_Connection-0$/.test(e.getAttribute('data-tid').slice(tid.length+1))):id?.ports_only===true
     ?drawings.filter(e=>/^(?:(?:Input|Output)_(?:Data(?:Tree)?|Var)-\d+|Input_ControlVar)$/.test(e.getAttribute('data-tid').slice(tid.length+1)))
     :drawings.filter(e=>{const part=e.getAttribute('data-tid');return part!==note&&!part.startsWith(note+';');});
    const bounds=footprint.map(e=>e.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0);
@@ -45,7 +45,8 @@ export function nodePlacementViewport(element,nodeId) {
   nodeBounds={x,y,width:Math.max(...boxes.map(r=>r.x+r.width))-x,height:Math.max(...boxes.map(r=>r.y+r.height))-y};
  }
  return {...(nodeBounds?{node_bounds:nodeBounds}:{}),x:b.x,y:b.y,width:b.width,height:b.height,viewportWidth:innerWidth,viewportHeight:innerHeight,
-  scale:g.view.scale,translate:{x:g.view.translate.x,y:g.view.translate.y},scroll:{x:element.scrollLeft,y:element.scrollTop}};
+  scale:g.view.scale,translate:{x:g.view.translate.x,y:g.view.translate.y},scroll:{x:element.scrollLeft,y:element.scrollTop},
+  scroll_end:{x:element.scrollLeft+element.clientWidth>=element.scrollWidth-1,y:element.scrollTop+element.clientHeight>=element.scrollHeight-1}};
 }
 export function nodePlacementPoint(view,position) {
  if(![view.x,view.y,view.scale,view.translate?.x,view.translate?.y,view.scroll?.x,view.scroll?.y,position?.x,position?.y].every(Number.isFinite)||view.scale<=0)throw Error('Invalid native canvas transform');
@@ -113,8 +114,7 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
   return {x:bounds.x+Math.min(dx,0),y:bounds.y+Math.min(dy,0),width:bounds.width+Math.abs(dx),height:bounds.height+Math.abs(dy)};
  };
  const inset=v=>destination?{left:v.scroll.x>0?24:8,top:v.scroll.y>0?24:8,right:40,bottom:40}:{left:8,top:8,right:8,bottom:8};
- const inside=(b,v)=>{
-  const m=inset(v);
+ const inside=(b,v,m=inset(v))=>{
   // The complete drawing may sit exactly at the eight CSS pixel inset.
   return b.x>=Math.max(v.x,0)+m.left&&b.y>=Math.max(v.y,0)+m.top
    &&b.x+b.width<=Math.min(v.x+v.width,v.viewportWidth)-m.right&&b.y+b.height<=Math.min(v.y+v.height,v.viewportHeight)-m.bottom;
@@ -210,6 +210,14 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
     await gesture(()=>zoom.click({timeout:remaining()}),grow?'zoom_in':'zoom_out');steps++;
     const end=Math.min(Date.now()+1500,Date.now()+remaining());
     do {view=await root.evaluate(readViewport,nodeId);if(view.scale!==old)break;await page.waitForTimeout(Math.min(50,Math.max(0,end-Date.now())));}while(Date.now()<end);
+    // While a node is selected, the native zoom redraws the scheme but leaves the canvas at the size of the previous scale.
+    // The next change of the model, often in the middle of a drag, corrects that size and shifts the scheme under the pointer.
+    // Only the view is touched here: the same native call that Loginom itself makes after a zoom without a selection.
+    await root.evaluate(element=>{
+     const g=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram?.FmxGraph;
+     if(g?.container===element)g.sizeDidChange?.();
+    });
+    view=await root.evaluate(readViewport,nodeId);
     await guard();
     navigationSteps[navigationSteps.length-1].after=view;
     if(!(grow?view.scale>old:view.scale<old)){
@@ -231,17 +239,20 @@ export async function revealNodePlacement({page,root,position,prefix,guard,remai
  }
  if(error)throw error;
  await guard();view=await root.evaluate(readViewport,nodeId);point=project(view,position);
- const fully=within(view,point),suggested=destination&&!fully?reachableDestination(view):null;
+ // Loginom ends the canvas just past the last node, inside a submodel 3 px closer to it. After the smallest scale and the full
+ // scroll less than eight pixels can remain there, with the whole drawing in view and nothing further to scroll to.
+ const fully=within(view,point)||nodeId!==undefined&&!destination
+  &&inside(footprint(view,point),view,{left:8,top:8,right:view.scroll_end?.x?0:8,bottom:view.scroll_end?.y?0:8}),suggested=destination&&!fully?reachableDestination(view):null;
  return {view,point,zoom_steps:steps,outline_closed:opened,fully_visible:fully,navigation_steps:navigationSteps,...(suggested?{suggested_destination:suggested}:{})};
 }
 
 // View navigation only: retain the prepared document and every graph setting.
-export async function revealPreparedGraphNode(page,args,read,reveal,readViewport,project,sameGraph) {
+export async function revealPreparedGraphNode(page,args,read,reveal,readViewport,project,sameGraph,observe=(page,task,read)=>read(page,task)) {
  const need=(v,m)=>{if(!v)throw Error('Prepared node viewport: '+m);};
  const task={request:{document_id:args.binding.document_id,workflow_ref:args.binding.workflow_ref},
   types:args.types,origin:args.origin,build:args.build};
  const remaining=()=>{const n=args.deadline-Date.now();need(n>0,'deadline');return n;};
- remaining();const before=await read(page,task),ref=args.binding.node;
+ remaining();const before=await observe(page,{...task,deadline:args.deadline},read,{maskOnly:true}),ref=args.binding.node;
  need(before.complete===true&&before.interaction_ready===true,'complete idle graph');
  const nodes=before.nodes.filter(n=>n.ref.node_id===ref.node_id);
  need(nodes.length===1&&nodes[0].locked===false&&['document_id','workflow_id','node_id'].every(k=>nodes[0].ref[k]===ref[k]),'node owner');
@@ -250,7 +261,7 @@ export async function revealPreparedGraphNode(page,args,read,reveal,readViewport
  const root=page.locator('[data-tid='+JSON.stringify(args.binding.workflow_ref.prefix+';ModelForm;cmpDiagram')+']');
  need(await root.count()===1&&await root.isVisible(),'owned canvas');
  const guard=async()=>{remaining();need(sameGraph(before,await read(page,task)),'graph changed during navigation');};
- const navigation=await reveal({page,root,position,nodeId:args.target==='body'?{node_id:ref.node_id,body_only:true}:ref.node_id,prefix:args.binding.workflow_ref.prefix,
+ const navigation=await reveal({page,root,position,nodeId:args.target==='body'?{node_id:ref.node_id,body_only:true}:ref.node_id,prefix:args.binding.workflow_ref.prefix,scrollNode:args.scroll===true,
   remaining,guard,readViewport,project});
  await guard();const visible=navigation.fully_visible===true;
  return {status:visible?'SUCCEEDED':'FAILED',verified:visible,node:ref,graph_unchanged:true,settings_applied:false,

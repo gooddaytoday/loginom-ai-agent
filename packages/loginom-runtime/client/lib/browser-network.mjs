@@ -231,8 +231,17 @@ async function attachTargets(connection, state) {
     if (page && sessions.has(sessionId)) await rules;
   };
   const { sessionId } = await connection.rootSession.send('Target.attachToBrowserTarget');
-  const browser = connection.rootSession.createChildSession(sessionId, events(() => browser));
+  const targets = events(() => browser);
+  const browser = connection.rootSession.createChildSession(sessionId, (method, params) => {
+    if (method !== 'Fetch.requestPaused') return targets(method, params);
+    const { requestId, request } = params;
+    void (allowsAddress(state.network, request.url) ? browser.send('Fetch.continueRequest', { requestId })
+      : browser.send('Fetch.failRequest', { requestId, errorReason: 'InternetDisconnected' })).catch(() => undefined);
+  });
   try {
+    // Chromium holds a new window, but not its first request: that leaves as soon as the opener asks for it, and the rules of
+    // the window are late whenever this process is busy. So a document of any window waits here, before there is a window.
+    await browser.send('Fetch.enable', { patterns: [{ urlPattern: '*', resourceType: 'Document' }] });
     await browser.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
       filter: [{ type: 'browser', exclude: true }, { type: 'tab', exclude: true }, {}] });
     await Promise.all(opened);

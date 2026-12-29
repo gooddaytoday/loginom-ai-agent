@@ -27,6 +27,7 @@ type ReviewNode = {
   x: number
   y: number
   settings: string
+  columns: Awaited<ReturnType<typeof columnSettings>>
   fileFingerprint?: string
   rawFilterConditions?: ReturnType<typeof readFilterCondition>[]
   facts: ReviewNodeFacts
@@ -37,8 +38,8 @@ async function sha256Hex(value: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 
-function attributeValues(element?: XmlElement) {
-  return JSON.stringify(Array.from(element?.attributes ?? [])
+function attributeValues(element?: XmlElement, except?: string) {
+  return JSON.stringify(Array.from(element?.attributes ?? []).filter(({ localName }) => localName !== except)
     .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort())
 }
 
@@ -52,6 +53,56 @@ function settingText(element: XmlElement): string {
     nodeType === 1 || (nodeType === 3 && /^[ \t\r\n]*$/.test(nodeValue ?? "")))
   if (!nested.length || !indentedOnly) return String(element)
   return `<${element.localName}${attributeValues(element)}>${nested.map(settingText).join("")}</${element.localName}>`
+}
+
+/** What a node sets in its input and output columns, by the field that each comes from, in the order in which the node has them. */
+async function columnSettings(component: XmlElement | undefined, engine: XmlElement | undefined) {
+  const tables = (section: string) => items(child(component, section)).map((socket) => child(child(socket, "Socket"), "DataSource"))
+  const inputs = tables("InputSockets").flatMap((table, input) =>
+    items(child(table, "ColumnDefs")).map((column) => {
+      const name = column.getAttribute("Name") ?? ""
+      const source = column.getAttribute("InputColumnInfoName") || name
+      const usage = column.getAttribute("UsageType") ?? ""
+      const extensions = items(child(column, "Extensions")).flatMap((item) => child(item, "Extension") ?? [])
+      return {
+        key: JSON.stringify(["input", input, source]),
+        group: `input ${usage}`,
+        order: Number(extensions[0]?.getAttribute("Order") ?? 0),
+        own: JSON.stringify([usage, name === source ? "" : name,
+          extensions.map((extension) => [attributeValues(extension, "Order"), children(extension).map(settingText)])]),
+        // A kind without extensions lists only the columns that its engine names, and not always all of them.
+        used: extensions.length > 0 && usage !== "" && usage !== "utUseless",
+      }
+    }))
+  // An output that does not follow its source lists every field and gets a new one only by hand, but the fields of a sliding
+  // cross table come from the data. One that follows lists only the fields that the node changed. Both name those left out,
+  // and in the first kind that can be a new field that nobody has chosen yet.
+  const outputs = tables("OutputSockets").flatMap((table, output) => {
+    const manual = table?.getAttribute("SyncThroughColumns") !== "true"
+    const key = (field: string | null) => JSON.stringify(["output", output, field])
+    return [
+      { key: key(null), group: "output", order: 0, own: `manual ${manual}`, used: false },
+      ...items(child(table, "PatternDefs")).map((field) =>
+        ({ key: key(field.getAttribute("Name")), group: "left out", order: 0, own: "left out", used: !manual })),
+      ...items(child(table, "ColumnDefs")).map((column, index) => {
+        const name = column.getAttribute("Name")
+        const mapping = child(child(items(child(column, "Extensions"))[0], "Extension"), "Mapping")
+        const custom = column.getAttribute("OriginType") === "iotCustom"
+        return {
+          key: key(mapping?.getAttribute("Source") || name),
+          group: `shown ${output}`,
+          order: manual ? index : 0,
+          own: custom ? JSON.stringify(["shown", name, column.getAttribute("DisplayName")]) : "shown",
+          used: custom || (manual && engine?.getAttribute("SlidingUniqueValues") !== "true"),
+        }
+      }),
+    ]
+  })
+  // After its source changes the type of a field that the node uses, Loginom adds the field once more as an unused column.
+  const ordered = [...inputs, ...outputs]
+    .filter(({ key, used }, _, all) => used || !all.some((other) => other.used && other.key === key))
+    .toSorted((a, b) => a.group.localeCompare(b.group) || a.order - b.order || a.key.localeCompare(b.key))
+  return new Map(await Promise.all(ordered.map(async ({ key, own, used }) => [key, { own: await sha256Hex(own), used }] as const)))
 }
 
 /** The key of a node whose GUID is repeated in the package: `owner` is the submodel or module that holds the node. */
@@ -75,7 +126,9 @@ export async function reviewGraphs(packages: readonly Uint8Array[]) {
       return [guid, { ...node, guid }]
     }))
     const links = new Map(graph.links.map(({ owner, link }) => {
-      const source_node_guid = key(link.source_node_guid, owner)
+      const source = key(link.source_node_guid, owner)
+      // A service link may start outside the workflow, at a module connection or at a node of another package: no owner holds it.
+      const source_node_guid = link.service && !nodes.has(source) ? link.source_node_guid : source
       const target_node_guid = key(link.target_node_guid, owner)
       return [
         JSON.stringify([source_node_guid, link.source_port_guid, target_node_guid, link.target_port_guid]),
@@ -84,7 +137,7 @@ export async function reviewGraphs(packages: readonly Uint8Array[]) {
     }))
 
     if (nodes.size !== graph.nodes.length || links.size !== graph.links.length ||
-        [...links.values()].some((link) => !nodes.has(link.source_node_guid) || !nodes.has(link.target_node_guid)))
+        [...links.values()].some((link) => !nodes.has(link.target_node_guid) || (!link.service && !nodes.has(link.source_node_guid))))
       throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
     return { nodes, links }
   })
@@ -116,12 +169,14 @@ function readReviewGraph(bytes: Uint8Array) {
       const rawFilterConditions = filter && items(filter).map(readFilterCondition)
       const facts = reviewNodeFacts(node.element, component, engine, engine_type, file, rawFilterConditions, captions)
       const settings = await sha256Hex(
-        attributeValues(engine) +
+        // A cross table that has collected its categories says so here; its setting is SlidingUniqueValues.
+        attributeValues(engine, "Trained") +
         children(engine).filter((field) => field.localName !== "ModelUnit").map(settingText).join("") +
         JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(settingText).sort()) +
         JSON.stringify([facts.grouping_fields, facts.ports]),
       )
-      nodes.push({ owner, node: { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, rawFilterConditions, facts } })
+      const columns = await columnSettings(component, engine)
+      nodes.push({ owner, node: { guid, label: label.slice(0, 160), x, y, settings, columns, fileFingerprint, rawFilterConditions, facts } })
     }
 
     async function visit(graph: SavedWorkflow, owner: string) {

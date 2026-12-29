@@ -41,9 +41,11 @@ function fixture(phase='target',type='imports.text'){
         }
         if(phase==='target_source_child'){
           state.preflightCalls=(state.preflightCalls??0)+1;
-          assert.ok(events.find(e=>e.phase==='node_target_checkpoint'&&e.target_state.last_graph));
+          assert.ok(state.anyTarget||events.find(e=>e.phase==='node_target_checkpoint'&&e.target_state.last_graph));
+          if(state.preflightChanged)operation.nodeApply.target_preflight_effect_possible=true;
+          if(state.sourcesRun)operation.sourcesRun=state.sourcesRun;
           operation.nodeEffectPossible=true;operation.cleanupConfirmed=false;
-          operation.lastReceipt={id:'apply:n1',operation_id:'apply:n1',action_key:'ui.act',signature:'signature'};
+          operation.lastReceipt={id:'apply:n1',operation_id:'apply:n1',action_key:state.stepKey??'ui.act',signature:'signature'};
           if(state.preflightSuccess)return ok();
         }
         throw Error('Injected preflight failure before creation');
@@ -113,9 +115,9 @@ test('handoff reads the original target ledger without a parent receipt: '+fault
   assert.equal(f.state.operation.lastReceipt,undefined);assert.equal(f.state.operation.nodeApply.node,null);
   const effect=f.state.operation.targetPhase.pending,key='node-target:doc/'+effect.id;
   const ledger=new Map(),page={[Symbol.for('loginom-dock.operation-receipts.v1')]:ledger},timeouts=[];let reads=0;
-  if(fault!=='missing')ledger.set(key,{state:['running','unknown'].includes(fault)?fault:'completed',
+  if(fault!=='missing')ledger.set(key,JSON.stringify({state:['running','unknown'].includes(fault)?fault:'completed',
     signature:fault==='identity'?'foreign':createHash('sha256').update(JSON.stringify({...effect,receipt:undefined})).digest('hex'),
-    outcome:{status:'SUCCEEDED',cleanup_complete:fault!=='cleanup'}});
+    outcome:{status:'SUCCEEDED',cleanup_complete:fault!=='cleanup'}}));
   const adapter=createNodeTargetBrowserAdapter({origin:'http://example.test',build:'7.4.2',execute:async(code,options)=>{
     if(code.includes('"receipt_read":true')){reads++;timeouts.push(options.timeout);assert.ok(options.timeout>0);
       return runInNewContext('('+code+')(page)',{page});}
@@ -151,12 +153,12 @@ test('public target release after a lost create reply: '+(fault??'proved refusal
   await browser.observe(f.request,Date.now()+10000);
   f.adapter.mutate=async effect=>{
     f.calls.push(effect.kind);
-    page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['node-target:doc/'+effect.id,{
+    page[Symbol.for('loginom-dock.operation-receipts.v1')]=new Map([['node-target:doc/'+effect.id,JSON.stringify({
       state:fault==='unknown receipt'?'unknown':'completed',
       signature:createHash('sha256').update(JSON.stringify(effect)).digest('hex'),
       outcome:{status:'NOT_APPLIED',cleanup_complete:true,effect_possible:fault==='effect possible',
         error:'Graph deadline'},
-    }]]);
+    })]]);
     throw Error('MCP error -32001: Request timed out');
   };
   f.adapter.reconcile=browser.reconcile;
@@ -381,10 +383,18 @@ test('early existing-output read retains the public read continuation',async()=>
   assert.deepEqual(f.calls,[]);
 });
 
-test('target preflight refusal before creation releases without inventing a target ref',async()=>{
-  const f=fixture('target_before_create');await stop(f);
-  assert.equal(f.state.operation.nodeApply.pending.phase,'target');
-  assert.equal(f.state.operation.targetPhase,undefined);
+test('a check that failed before any gesture ends at once as not applied, without inventing a target ref',async()=>{
+  const f=fixture('target_before_create');f.runtime.startNodeApply(f.request);
+  const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+  assert.deepEqual([outcome.status,outcome.effect_possible,outcome.cleanup_complete],['NOT_APPLIED',false,true],outcome.error.message);
+  assert.equal(outcome.output.node,null);assert.equal(outcome.output.pending_phase,null);assert.equal(f.state.operation.targetPhase,undefined);
+  assert.match(outcome.output.next_step?.instruction??outcome.error.message,/NEW operation_id/);
+  assert.equal(f.runtime.hasUnsettledWork(),false);assert.deepEqual(f.calls,[]);
+});
+test('the same check keeps its phase when the scheme is not quiet, and is released later without a target ref',async()=>{
+  const f=fixture('target_before_create'),observe=f.adapter.observe;let quiet=false;
+  f.adapter.observe=async(...args)=>({...await observe(...args),interaction_ready:quiet});
+  await stop(f);assert.equal(f.state.operation.nodeApply.pending.phase,'target');quiet=true;
   const result=await release(f);
   assert.equal(result.status,'SUCCEEDED');assert.equal(result.output.original_outcome.output.node,null);
   assert.match(result.output.original_outcome.output.next_step.instruction,/did not create/);
@@ -454,6 +464,37 @@ for(const fault of ['none','foreign-source','foreign-port'])test('existing Impor
     assert.throws(()=>f.runtime.assertPreparationAllowed());
   }
   assert.deepEqual(f.calls,[]);
+});
+
+// Every type checks its inputs through the same place. A step that looks and was refused before the act ends the request; a step
+// whose effect is not on the scheme, an unknown one, and one after a recorded change of a node stay for the release.
+for(const kind of ['new','existing'])for(const [type,key,status,ends] of [['transform.join_data','node.input_port.open.internal','NOT_APPLIED',true],
+ ['transform.union_data','node.input_port.open.internal','NOT_APPLIED',true],['transform.enrich_data','ui.act','NOT_APPLIED',true],['transform.group_data','ui.act','NOT_APPLIED',true],
+ ['transform.group_data','ui.act','SUCCEEDED',true],['transform.group_data','ui.act','menu opened',false],
+ ['transform.join_data','ui.act','AMBIGUOUS',false],['transform.join_data','ui.act','changed',false],['imports.database','node.database.reference.internal','NOT_APPLIED',false]])
+test('a check of the inputs stopped by a step refused before the act, or before its next step: '+[kind,type,key,status].join(' '),async()=>{
+  const f=fixture('target_source_child',type),known=['SUCCEEDED','menu opened'].includes(status),refused=status!=='AMBIGUOUS'&&!known;
+  if(kind==='existing'){
+    f.request.target={kind,type,ref:node};
+    f.state.graph.nodes.push({ref:node,type,label:'Target',inputs:[0],outputs:[0],position:{x:320,y:280},locked:false});
+  }
+  f.state.anyTarget=true;f.state.stepKey=key;f.state.preflightChanged=status==='changed';
+  f.state.receiptResult={state:'completed',receipt:{status:refused?'NOT_APPLIED':known?'SUCCEEDED':status,action_key:key,action_revision:'1',operation_id:'apply:n1',phase:'preconditions',
+    effect_possible:!refused,output:{},error:known?null:{code:'UI_REFERENCE_OBSCURED',message:'covered'},
+    trace:known?[{event:'ui_gesture_applied',verb:status==='SUCCEEDED'?'click':'right_click'}]:[],cleanup_complete:true}};
+  f.runtime.startNodeApply(f.request);
+  const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+  assert.deepEqual([outcome.status,outcome.cleanup_complete],ends?['NOT_APPLIED',true]:['AMBIGUOUS',false],JSON.stringify(outcome.error));
+  assert.equal(f.runtime.hasUnsettledWork(),!ends);assert.deepEqual(f.calls,[]);
+});
+
+test('an edit not applied after its source had run names that run instead of saying that nothing happened',async()=>{
+  const f=fixture('target_source_child','transform.group_data');f.state.anyTarget=true;f.state.sourcesRun=['Порядок'];
+  f.state.receiptResult={state:'completed',receipt:{status:'SUCCEEDED',action_key:'ui.act',action_revision:'1',operation_id:'apply:n1',phase:'completed',
+    effect_possible:true,output:{},error:null,trace:[{event:'ui_gesture_applied',verb:'click'}],cleanup_complete:true}};
+  f.runtime.startNodeApply(f.request);
+  const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+  assert.equal(outcome.status,'NOT_APPLIED');assert.match(outcome.error.message,/source node «Порядок» was run for this check and stays calculated.*Nothing was created or changed beside that/);
 });
 
 test('completed parent callback without cleanup admits handoff but retains strict early release',async()=>{
@@ -549,13 +590,17 @@ for(const transport of [false,true])test('LAB-506 mask refusal releases settled 
   }
   const result=await mutate(effect);f.state.graph.nodes.find(n=>n.ref.node_id==='created').inputs=[0];return result;
  };
- await stop(f);
+ let settled;
+ if(transport)await stop(f);
+ else {f.runtime.startNodeApply(f.request);settled=(await f.runtime.waitNodeApply('apply',{timeoutMs:1000})).outcome;}
  assert.equal(f.calls.filter(k=>k==='create').length,1);assert.equal(f.state.graph.links.length,0);
  const target=f.state.operation.targetPhase;
  if(transport){assert.equal(target.pending.kind,'connect');assert.equal((await release(f)).error.code,'NODE_RELEASE_REFUSED');}
  else{
   assert.equal(target.pending,null);assert.equal(target.refusals.length,3);
-  const result=await release(f);assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  // Run 05c: nobody has to release it by hand. The answer names the node that stands and the link that is not there.
+  assert.deepEqual([settled.status,settled.output.pending_phase,settled.output.node.node_id],['FAILED',null,'created'],JSON.stringify(settled));
+  assert.match(settled.output.error.message,/MODELFORM_MASK_CONTEXT_CHANGED/);assert.ok(settled.output.warnings.some(w=>w.includes('no link from output 0 of «Source»')));
   f.runtime.assertPreparationAllowed();
  }
 });
@@ -592,14 +637,14 @@ test('an unreachable replacement is a plain refusal that keeps the link and bloc
   assert.deepEqual(f.calls,[]);assert.deepEqual(f.state.graph,before);
   assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
 });
-test('a connect refused after a verified removal can be abandoned',async()=>{
+test('a connect refused after a verified removal is settled at once',async()=>{
   const f=relinkFixture({reachable:true});
   f.runtime.startNodeApply(f.request);
   const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
   assert.notEqual(job.outcome.status,'SUCCEEDED');assert.match(JSON.stringify(job.outcome),/ports are unreachable/);
   assert.equal(f.state.operation.targetPhase.pending,null);
-  const result=await release(f);
-  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.deepEqual([job.outcome.status,job.outcome.output.pending_phase,job.outcome.output.node.node_id],['FAILED',null,'target']);
+  assert.ok(job.outcome.output.warnings.some(w=>w.includes('no link from output 0 of «Filter»')),JSON.stringify(job.outcome.output.warnings));
   assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
   // 2.4: the proved refusal also tried once to reconnect the removed link.
   assert.deepEqual(f.calls,['remove_link','connect','connect']);

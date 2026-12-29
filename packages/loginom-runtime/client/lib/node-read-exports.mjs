@@ -102,12 +102,16 @@ export function hiddenExports({ exports, hidden }, targets, { nodes, links } = {
  * the live model. Reads only; `failed` when anything is out of reach, because a partial package must not pass for a whole one.
  * A node says its kind by its vendor name: Loginom throws when asked about an interface its server does not know.
  */
-export async function readPackageGraph({ documentId, budgetMs }) {
+export async function readPackageGraph({ documentId, workflowId, budgetMs }) {
   const bg = globalThis.bg, app = bg?.app, form = app?.Application?.FInstance?.FMainForm;
   const card = form?.Items?.Workspace?.getActiveTab(), connection = form?.FMapTree?.FServerConnection, session = connection?.Session;
+  const isPackage = node => !!app?.PackageTreeNode && node instanceof app.PackageTreeNode;
   let pack = card?.Controller?.Node?.data?.node;
-  for (let depth = 0; pack && !(app?.PackageTreeNode && pack instanceof app.PackageTreeNode) && depth < 32; depth++) pack = pack.ParentNode;
-  const model = app?.PackageTreeNode && pack instanceof app.PackageTreeNode ? pack.Package : undefined;
+  for (let depth = 0; pack && !isPackage(pack) && depth < 32; depth++) pack = pack.ParentNode;
+  // An upload leaves Files in front. The prepared package stays open behind it, and the step itself brings it back.
+  if (!isPackage(pack)) pack = [...globalThis.__loginomDockPreparationV1?.receipts?.values() ?? []]
+    .find(receipt => receipt.phase === 'verified' && receipt.workflowId === workflowId && receipt.tab?.isConnected)?.packageNode;
+  const model = isPackage(pack) ? pack.Package : undefined;
   const deadline = Date.now() + budgetMs;
   const rpc = async read => {
     if (Date.now() >= deadline || !model?.$S || !session || globalThis.__loginomDockPreparationV1?.id !== documentId

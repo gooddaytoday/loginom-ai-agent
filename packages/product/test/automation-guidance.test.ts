@@ -225,6 +225,14 @@ test("tree guidance retains the native link and documents separate Dock read lim
   }
 })
 
+// Hunt 02b (27.12.2026): «успешный scan без ошибок типов» left no way to the full file for an export with totals under the
+// table, and the agent asked the person to repair the file. Loginom imports such rows, with NULL in the cell.
+test("rows that do not fit the column types do not stop the switch to the full file", async () => {
+  const large = await Bun.file(new URL("../skills/loginom-automation/references/large-files.md", import.meta.url)).text()
+  expect(large).not.toMatch(/без\s+ошибок\s+типов|ошибка\s+конвертации/)
+  expect(large).toMatch(/`violations`[\s\S]{0,200}NULL[\s\S]{0,120}`next_step`[\s\S]{0,60}другой\s+файл\s+не\s+проси/)
+})
+
 test("relocated large-file and JavaScript rules stay reachable from the entry", async () => {
   const references = new URL("../skills/loginom-automation/references/", import.meta.url)
   const large = await Bun.file(new URL("large-files.md", references)).text()

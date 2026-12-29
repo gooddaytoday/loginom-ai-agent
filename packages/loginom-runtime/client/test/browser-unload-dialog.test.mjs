@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createContext,runInContext} from 'node:vm';
-import {runBrowserCapability} from '../lib/browser-unload-dialog.mjs';
+import {collectRunCode,runBrowserCapability} from '../lib/browser-unload-dialog.mjs';
 import {parseCapabilityResult} from '../lib/executor.mjs';
 
 const outcome=id=>({status:'SUCCEEDED',action_key:'ui.act',action_revision:'1',operation_id:id,phase:'done',
@@ -69,4 +69,13 @@ test('a page that keeps asking to leave ends uncertain without repeating the ste
   assert.throws(()=>parseCapabilityResult(response),/returned no typed result/);
   assert.equal(f.state.clicks,1);
   f.state.open=null;
+});
+
+test('a run named by its caller outlives the checks made since, and its late result is collected',async()=>{
+  const f=fixture(),slow='async page=>page.answer',late=outcome('read');let answer;
+  f.page.answer=new Promise(resolve=>{answer=resolve;});
+  const pending=runBrowserCapability(f.browser,slow,{runId:'read'});answer(late);await pending;
+  for(let i=0;i<12;i++)await runBrowserCapability(f.browser,step,{});
+  const response=await runBrowserCapability(f.browser,collectRunCode('read'),{});
+  assert.equal(parseCapabilityResult(response).operation_id,'read');
 });

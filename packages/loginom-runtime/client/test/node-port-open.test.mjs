@@ -1307,3 +1307,33 @@ test('REST variables input graph wait reaches the original deadline before any g
  const r=await f.run();assert.equal(r.status,'NOT_APPLIED',r.error);assert.match(r.error,/opening deadline/);
  assert.equal(r.effect_possible,false);assert.equal(r.cleanup_complete,true);assert.equal(f.gestures.length,0);assert.equal(waits,201);
 });
+
+test('the refusal of a port keeps its reason without the stack of the page',async()=>{
+ const f=fixture('input'),evaluate=f.page.evaluate;
+ f.page.evaluate=(fn,arg)=>{if(arg.mode==='begin')throw Error('page.evaluate: Error: Port opening graph binding\n    at fail (eval at evaluate (:367:30), <anonymous>:7:24)\n    at UtilityScript.evaluate (<anonymous>:369:16)');return evaluate(fn,arg);};
+ const r=await f.run();assert.equal(r.status,'NOT_APPLIED');assert.equal(r.error,'page.evaluate: Error: Port opening graph binding');
+});
+
+// Run 12d, body 24 and 22 px wide: inside a submodel Loginom draws the graph 3 px away from its own coordinates, so at the centre of a port
+// 6 px wide the diagram named the port's own link or nothing, and the opening was refused before any gesture.
+for(const direction of ['input','output'])for(const hit of ['link','nothing'])test('a small port is known by its drawing when the diagram finds '+hit+' at its centre: '+direction,async()=>{
+ const f=fixture(direction);f.graph.FDiagram.FmxGraph.getCellAt=()=>hit==='link'?{edge:true}:null;
+ const r=await f.run();assert.equal(r.status,'SUCCEEDED',r.error);assert.equal(r.port_guid,'port');assert.equal(f.gestures.length,2);
+});
+for(const hit of ['link','nothing'])test('a drawing of no port is refused when the diagram finds '+hit,async()=>{
+ const f=fixture('input'),g=f.graph.FDiagram.FmxGraph,state=g.view.getState;g.getCellAt=()=>hit==='link'?{edge:true}:null;
+ g.view.getState=c=>c===f.port.FCell?{cell:c,shape:{node:{}}}:state(c);
+ const r=await f.run();assert.equal(r.status,'NOT_APPLIED');assert.match(r.error,/Port native hit identity unavailable/);assert.equal(f.gestures.length,0);
+});
+
+// The live filter A inside a submodel at the scale 0.386: Loginom has redrawn its output, the labelled drawing is no longer that
+// of the native cell, and the diagram finds nothing at its centre. Its place beside the body of the node still tells the port.
+for(const [name,away] of [['its own place',0],['the place of the next port',10.8]])test('a redrawn small port at '+name+' is '+(away?'refused':'opened'),async()=>{
+ const f=fixture('output'),g=f.graph.FDiagram.FmxGraph,box=(e,x,y,width,height)=>{e.getBoundingClientRect=()=>({x,y,width,height});};
+ const body=g.view.getState(f.node.FCell).shape.node;box(body,374,218,22,29);box(f.portDom,395,222+away,6,9);
+ g.getCellAt=()=>null;
+ g.view.getState=c=>c===f.node.FCell?{cell:c,shape:{node:body},x:371,y:215,width:21.6,height:29.3}:{cell:c,shape:{node:{}},x:392.2,y:218.6,width:5.8,height:9.3};
+ const r=await f.run();
+ assert.equal(r.status,away?'NOT_APPLIED':'SUCCEEDED',r.error);assert.equal(f.gestures.length,away?0:2);
+ if(away)assert.match(r.error,/Port native hit identity unavailable/);
+});

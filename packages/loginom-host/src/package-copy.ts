@@ -1,7 +1,7 @@
 import { SessionID } from "@opencode/schema/session-id"
 import { Schema } from "effect"
 import { PackagePath, PackageViewRequest } from "./package-access"
-import { CopyRevision, PackageReview } from "./package-review"
+import { CopyReviewSkip, CopyRevision, PackageReview } from "./package-review"
 
 export { CopyRevision } from "./package-review"
 const CopyRecordID = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
@@ -19,6 +19,7 @@ export const CopyCardRequest = Schema.Struct({ sessionID: SessionID, ...CopyCard
 export const CopyStatusRequest = Schema.Struct({
   ...CopyCardRequest.fields, generation: Schema.optionalKey(PackageViewRequest.fields.generation),
 })
+export const CopyCompareRequest = Schema.Struct({ sessionID: SessionID, copyPath: PackagePath })
 // Review may need a cold package-reader session for each of the two archives.
 export const packageCopyReviewTimeout = 250_000
 
@@ -90,6 +91,18 @@ export const CopySaveCheck = Schema.Union([Schema.Struct({ kind: Schema.Literal(
 const SavedCopyReview = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("changed"), value: PackageReview }),
   Schema.Struct({ kind: Schema.Literal("unavailable") }),
+])
+// `review` names the card in the runtime's record, and `value.revision` binds the files: after one more Save they differ, and
+// the actions need both. `viewOnly` stands instead of it when the runtime refuses every action by this revision.
+// `unsaved`: whether the conversation's window holds changes that the files do not have; absent when nobody could tell.
+export const CopyComparison = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("changed"), value: PackageReview, review: Schema.optionalKey(CopyRevision),
+    originalChanged: Schema.optionalKey(Schema.Literal(true)), viewOnly: Schema.optionalKey(Schema.Literal(true)),
+    unsaved: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({ kind: Schema.Literal("unchanged"), unsaved: Schema.optionalKey(Schema.Literal(false)) }),
+  Schema.Struct({ kind: Schema.Literal("skipped"), reason: CopyReviewSkip }),
 ])
 const recoveryNotice = { recovered: Schema.optionalKey(CopyRestore) }
 export const CopyStatus = Schema.Union([

@@ -43,6 +43,7 @@ const continuedRefusal=(step,receipt)=>!step.save&&failedWithCleanup(receipt)&&r
     ||receipt.output.next_step.tool==='dock_action_run'&&receipt.output.checkpoint_kind!=='local_node_released');
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)
   &&receipt.effect_possible===false&&receipt.cleanup_complete===true;
+export const provesNoEffect=(reply,id)=>typeof id==='string'&&noEffect(replyReceipt(reply,id));
 // Declining the exact overwrite prompt proves that Save did not write the file.
 // The receipt can still retain a possible effect from an earlier UI gesture.
 const saveConflict=receipt=>!saveMismatch(receipt)&&receipt?.status==='NOT_APPLIED'&&receipt.cleanup_complete===true
@@ -83,7 +84,7 @@ function inspectedOutcome(reply,id) {
     &&result.output?.state==='resolved'&&result.output.cleanup_confirmed===true&&original?.operation_id===id)return original;
 }
 
-export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,manualGraphEditObserved,settleEditedDraft,settleQuietStep,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
+export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,isAgentDraft,manualGraphEditObserved,settleEditedDraft,settleQuietStep,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
   const steps=new Map();
   let blocked, completed, saved;
   let sequence=0;
@@ -102,7 +103,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
   };
 
   function refuseDraft(step) {
-    if(step.agentDraft)return;
+    if(step.agentDraft||isAgentDraft?.(step.id))return;
     if(!step.retainedDraftChanged){
       step.retainedDraftChanged=true;
       markEditedDraft?.(step.id);
@@ -111,6 +112,9 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
   }
 
   function admit(name,args) {
+    // Only a stop that ended the step itself stands for the check of its result: compare what the step had answered before.
+    const asked=name==='dock_node_stop'&&steps.get(args?.operation_id);
+    if(asked)asked.beforeStop=receipt(asked.id);
     if(!stepWriteTool(name,args))return;
     const id=args?.operation_id;
     const original=steps.get(id);
@@ -138,11 +142,13 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
   async function finish(name,args,reply,admitted,signal,checkedWindow) {
     const value=reply?.structuredContent;
     // Status and wait carry the original ID even when their own request was refused.
-    const id=admitted?.id??((stepWriteTool(name,args)||['dock_node_status','dock_node_wait','dock_operation_inspect','dock_operation_recover'].includes(name))
+    const id=admitted?.id??((stepWriteTool(name,args)||['dock_node_status','dock_node_wait','dock_node_stop','dock_operation_inspect','dock_operation_recover'].includes(name))
       ?args?.operation_id:undefined);
     const step=steps.get(id);
     if(!step)return reply;
     if(isEditedDraft?.(id))refuseDraft(step);
+    // This call found that nobody touched the window: an earlier window check saw only what Loginom redrew.
+    else if(isAgentDraft?.(id))delete step.retainedDraftChanged;
     const current=receipt(id)??replyReceipt(reply,id);
     const rejection=!current&&step.save&&admitted===step?replyReceipt(reply,null):undefined;
     if(rejection?.request_rejected===true&&rejection.action_key==='request.validate'&&rejection.effect_possible===false){
@@ -189,7 +195,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(current?.error?.code==='NODE_GRAPH_CONFLICT') {
         step.outcome='check_required';
         step.reason='graph_conflict';
-      } else if(step.unapplied||!unsettled()&&!current&&reply?.isError===true){
+      } else if(step.unapplied||step.save&&saveConflict(current)||!unsettled()&&!current&&reply?.isError===true){
         step.outcome='not_applied';
       } else {
         step.outcome='check_required';
@@ -204,7 +210,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(blocked===step&&reply&&!reply.isError){
       const inspected=name==='dock_operation_inspect'?inspectedOutcome(reply,id):undefined;
       // Inspection can settle the original as released, after which recovery refuses it.
-      const released=name==='dock_operation_recover'&&failedWithCleanup(current)&&recoveredFailure(reply,args)
+      const released=(name==='dock_operation_recover'&&recoveredFailure(reply,args)||name==='dock_node_stop'&&step.beforeStop!==current)&&failedWithCleanup(current)
         ||inspected&&(failedWithCleanup(current)&&failedWithCleanup(inspected)||noEffect(current)&&noEffect(inspected)
           ||step.save&&saveConflict(current)&&saveConflict(inspected));
       if(released)step.releasedReceipt=current;
@@ -215,6 +221,11 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(released||name==='dock_operation_inspect'&&(step.retainedDraftChanged||step.releasedReceipt===current&&current
         ||isEditedDraft?.(id)||offersResume(reply,id)||advice?.some(next=>next.tool==='dock_operation_inspect'))){
         await check(id,signal);
+        // Loginom redraws the scheme for a moment after a cancelled run, and that does not hold the step released with it.
+        for(let left=6;left&&name==='dock_node_stop'&&released&&blocked===step&&!signal?.aborted;left--){
+          await new Promise(resolve=>setTimeout(resolve,500));
+          await check(id,signal);
+        }
         if(name==='dock_operation_inspect'&&step.outcome==='released'&&inspectReleasedDraft)
           reply=await inspectReleasedDraft(id,signal).catch(()=>reply);
       }

@@ -6,9 +6,10 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from "solid-js"
 import { collapsedNodes, holderOf, linkKey } from "../collapsed-nodes"
 import { schemaNodeChanges, workflowAt } from "../compare-schemas"
-import { FactsTable, PackageChangesCard } from "../package-changes"
+import { PackageChangesCard } from "../package-changes"
 import type { ReplacementRequests } from "../package-changes-replacements"
-import { nodeRows } from "../package-changes-data"
+import { nodeRows, shownChanges } from "../package-changes-data"
+import { FactsTable } from "../package-changes-rows"
 import type { PackageChangeActions } from "../package-changes-model"
 import type { PackageViewConnection } from "../package-view"
 import type { PackageSelection } from "../contract"
@@ -339,7 +340,7 @@ function WorkflowView(props: {
   const rows = createMemo(() => {
     const current = changes()
 
-    return new Map(current ? nodeRows(current, props.t, i18n.locale()).map((row) => [guid(row.guid) ?? row.guid, row]) : [])
+    return new Map(current ? nodeRows(shownChanges(current), props.t, i18n.locale()).map((row) => [guid(row.guid) ?? row.guid, row]) : [])
   })
 
   const marks = createMemo(() => {

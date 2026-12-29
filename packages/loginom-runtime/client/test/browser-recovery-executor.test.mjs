@@ -157,6 +157,7 @@ for(const failPublish of [false,true])test('verified reopened graph releases con
   const ref={document_id:'new-doc',workflow_ref:newWorkflow};
   const graph={complete:true,interaction_ready:true,...ref,nodes:[],links:[],foreign_links:[]};
   const f=fixture({stopPhase:'configure',nodeType:'transform.filter_data',
+    provenLoss:async()=>true,closeLostWorkspace:async()=>assert.fail('the reload has its own way back'),
     probePreparedPage:async()=>({ok:false,reason:'prepared document changed'}),
     reopenNodePackage:async()=>({first:graph,second:graph,ref,readOnly:false,reloaded:true,
       publish:async recordRelease=>{

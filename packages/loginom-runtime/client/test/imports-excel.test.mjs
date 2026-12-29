@@ -55,6 +55,15 @@ test('Excel admits 16/64 fields and 11/1000 header rows, rejects 65/1001 before 
  assert.throws(()=>excelSchemaSnapshot(fixture.phases[0].value.configuration,fixture.phases[2].value.native_mapping),/LOGINOM_IMPORT_SCHEMA_CHANGED/);
  assert.equal(excelParametersSchema.properties.excel.properties.header_rows.maximum,1000);
 });
+test('Excel columns are matched by position, so two may share a source name, and a title over the table makes it long',()=>{
+ const title='Оборотно-сальдовая ведомость по счёту 41.01 за 2026 год. '.repeat(4);
+ const columns=['Товар','Товар',title+'|Сумма'].map((source_name,i)=>({source_name,name:'C'+i,label:'Поле '+i,type:'string'}));
+ const check=columns=>validateExcelParameters({...parameters,excel:{...parameters.excel,header_rows:2,columns}},'xlsx',request);
+ assert.doesNotThrow(()=>check(columns));
+ assert.throws(()=>check([columns[0],{...columns[1],name:'C0'}]),/duplicate/);
+ assert.throws(()=>check([{...columns[0],source_name:'x'.repeat(501)}]),/label\/header/);
+ assert.equal(excelParametersSchema.properties.excel.properties.columns.items.properties.source_name.maxLength,500);
+});
 test('existing Excel source switch admits only file/sheet and backend scan/save IDs',()=>{
  const p={source:parameters.source,excel:{source_path:'/worker/full.xlsx',sheet_name:'Sales'},source_switch:{profile_id:'profile',save_operation_id:'save'}};
  const r={...request,target:{kind:'existing'}};

@@ -25,7 +25,7 @@ function fixture(value,kind='data'){
  return {context,diagram,handler,graph,target,source,root,document,page,browser,preparation,read:()=>readNodeTargetLinkValidation(page,context,{source_port:{kind,index:0},target_port:{kind,index:0}})};
 }
 
-function restServiceLink(mode='ready'){
+function restServiceLink(mode='ready',elsewhere=[]){
  const f=fixture(true,'connection'),moves=[];let clock=1000,down=false,upCalls=0,drops=0,point,shift=0,entered=false,edge;
  const rootTid='wf;ModelForm;cmpDiagram',edgeTid='wf;Graph;Source|Output_Connection-0|Target|Input_Connection-0';
  f.source.port.FCell.id='115';f.target.port.FCell.id='237';f.source.port.FCell.edges=[];
@@ -45,10 +45,11 @@ function restServiceLink(mode='ready'){
  const edgeElement={getAttribute:()=>edgeTid},getState=f.graph.view.getState;
  f.graph.view.getState=cell=>cell===f.source.node.FCell?{shape:{node:{getAttribute:()=> 'wf;Graph;Source'}}}
   :cell===f.target.node.FCell?{shape:{node:{getAttribute:()=> 'wf;Graph;Target'}}}:cell===edge?{shape:{node:edgeElement}}:getState(cell);
- const locator=selector=>{
-  const elements=()=>selector.includes('|Input_Connection-0')?edge?[edgeElement]:[]
+ const locator=(selector,scheme=false)=>{
+  // elsewhere: links drawn outside this scheme, in the closed map of the scenario or on another tab
+  const elements=()=>selector.includes('|Input_Connection-0')?[...edge?[edgeElement]:[],...scheme?[]:elsewhere.map(tid=>({getAttribute:()=>tid}))]
    :[f.source,f.target].filter(p=>selector.includes(JSON.stringify(p.tid))).map(p=>p.element);
-  return {locator,count:async()=>elements().length,evaluate:async(fn,arg)=>vm.runInContext('('+fn.toString()+')',f.browser)(elements()[0],arg),
+  return {locator:child=>locator(child,selector==='[data-tid='+JSON.stringify(rootTid)+']'),count:async()=>elements().length,evaluate:async(fn,arg)=>vm.runInContext('('+fn.toString()+')',f.browser)(elements()[0],arg),
    evaluateAll:async(fn,arg)=>vm.runInContext('('+fn.toString()+')',f.browser)(elements(),arg)};
  };
  f.page.locator=locator;f.browser.Date=class extends Date{static now(){return clock;}};
@@ -79,6 +80,12 @@ for(const mode of ['ready','shifted','unready','pending'])test('serialized REST 
  assert.equal(f.drops,1);assert.equal(f.upCalls,1);assert.equal(f.down,false);
  assert.equal(f.moves.length,['ready','pending'].includes(mode)?2:3);
 });
+// The copy kept by the closed map can still show a link that is gone, and a request of the same name can stand on another tab.
+for(const [place,tid] of [['the closed map','wf;Graph;Old|Output_Connection-0|Target|Input_Connection-0'],['another tab','MF;TF-2;Graph;Other|Output_Connection-0|Target|Input_Connection-0']])
+test('a link drawn outside the scheme does not occupy the connection input: '+place,async()=>{
+ const f=restServiceLink('ready',[tid]),result=await f.run();
+ assert.equal(result.verified,true,result.error);assert.equal(f.drops,1);
+});
 for(const mode of ['source_cover','target_cover','covered','cover_owner_changed'])test('REST service link starts only with reachable owned ports: '+mode,async()=>{
  const f=restServiceLink(mode),result=await f.run();
  if(['covered','cover_owner_changed'].includes(mode)){
@@ -100,13 +107,13 @@ test('REST link refusal preserves the blocked ports and actual DOM hit in its re
   receiptOptions:(_id,_key,signature)=>({receipt_namespace:'test',receipt_signature:signature}),
   onRecord:async entry=>{if(entry.phase==='node_step_completed')completed.push(entry.outcome);return entry;}},
  f.task,'link',makeRestLinkCode,{connection:f.task.connection,dom_epoch:f.task.dom_epoch},{}),/REST link port is covered/);
- const {state,outcome}=f.page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/rest:n1');
+ const {state,outcome}=JSON.parse(f.page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/rest:n1'));
  assert.equal(state,'completed');
  assert.equal(outcome.status,'NOT_APPLIED');
  assert.equal(outcome.effect_possible,false);
  assert.equal(outcome.cleanup_complete,true);
  assert.deepEqual(structuredClone(outcome.output.blocked_ports),{source:{tag:'div',tid:'wf;DragMask',class:'x-mask rest-mask'},target:null});
- assert.deepEqual(completed,[outcome]);
+ assert.deepEqual(structuredClone(completed),[outcome]);
  assert.equal(f.moves.length,0);
  assert.equal(f.upCalls,0);
 });
@@ -156,7 +163,7 @@ test('drag owner condition and safe observations survive the browser receipt and
  assert.equal(page.upCalls,1);assert.equal(page.down,false);
  assert.match(result.error.message,/changed: graph_mouse_down,connection_first; observed=/);
  assert.equal(result.trace.find(e=>e.event==='action_failed').message,result.error.message);
- const receipt=page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/drag');
+ const receipt=JSON.parse(page[Symbol.for('loginom-dock.operation-receipts.v1')].get('test/drag'));
  assert.equal(receipt.state,'completed');assert.equal(receipt.outcome.error.message,result.error.message);
  const directory=await mkdtemp(join(tmpdir(),'drag-owner-'));
  try{

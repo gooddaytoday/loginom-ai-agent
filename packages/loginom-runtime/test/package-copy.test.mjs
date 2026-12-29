@@ -1,146 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
 import { createPackageCopy, PackageCopyError } from '../client/lib/package-copy.mjs';
 import { child, items, withSavedPackage } from '../client/lib/saved-package-reader.mjs';
 import { replacementFingerprint } from '../src/package-copy-source.mjs';
-import { packageCopyStorage } from '../src/package-copy-storage.mjs';
 import { readPackageCopyStatus } from '../src/package-copy-source.mjs';
-
-const original = '/user/Продажи.lgp';
-const backupPath = '/user/Продажи — до правки.lgp';
-const firstVersion = '/user/Продажи — v2.lgp';
-const edited = 'edited binary package';
-const end = Buffer.alloc(22);
-end.writeUInt32LE(0x06054b50);
-const fixtureBytes = value => typeof value === 'string' ? Buffer.concat([Buffer.from(value), end]) : value;
-const fixturePayload = value => {
-  if (!Buffer.isBuffer(value)) return value;
-  const marker = value.indexOf(end.subarray(0, 4));
-  return marker >= 0 ? value.subarray(0, marker).toString() : value;
-};
-
-class FixtureFiles extends Map {
-  get(path) { return fixturePayload(super.get(path)); }
-  raw(path) { return super.get(path); }
-  bytes(path) { return fixtureBytes(super.get(path)); }
-}
-
-async function fixture(t, {originalBytes = 'original package', copyBytes = edited, start = true} = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'package-copy-'));
-  t.after(() => rm(directory, {recursive:true, force:true}));
-  const files = new FixtureFiles([[original, originalBytes]]);
-  const folders = new Set(['/user']);
-  const events = [];
-  const native = {
-    DirectoryExists: path => folders.has(path),
-    CreateDirectory: path => Boolean(folders.add(path)),
-    FileInfoList: {
-      GetFileInfoItemsEx: path => [...files.keys()].filter(file => file.startsWith(path))
-        .map(file => file.slice(path.length)).filter(name => !name.includes('/') && name.endsWith('.lgp'))
-        .map(FileName => ({FileName})),
-    },
-    FileExists: path => files.has(path),
-    GetFileInfo: path => files.has(path) ? {Size:files.bytes(path).length, Attributes:0, Time:new Date('2026-11-27T15:00:00Z')} : null,
-    OpenFile(path) {
-      const stored = files.bytes(path);
-      let cursor = 0;
-      return {ReadBuffer(buffer) {
-        buffer.set(stored.subarray(cursor, cursor + buffer.length));
-        cursor += buffer.length;
-      }};
-    },
-    CreateFile(path) {
-      files.set(path, Buffer.alloc(0));
-      return {WriteBuffer(buffer) { files.set(path, Buffer.concat([files.raw(path), buffer])); }};
-    },
-    CopyFile(source, target, overwrite, recursive) {
-      assert.equal(overwrite, false);
-      assert.equal(recursive, false);
-      if (files.has(target)) return false;
-      files.set(target, files.raw(source));
-      return true;
-    },
-    MoveFile(part, target, overwrite) {
-      assert.equal(overwrite, false);
-      if (files.has(target)) throw Error('System error, (OS Code 17): File exists');
-      files.set(target, files.raw(part));
-      return files.delete(part);
-    },
-    DeleteFile: path => files.delete(path),
-  };
-  const form = {FReconnecting:false, FMapTree:{
-    FServerConnection:{Connected:true, UserName:'user', Session:{get_FileStorage:() => native}},
-    PackageNodes:{Count:0},
-  }};
-  const browser = {
-    origin:'http://localhost', pathname:'/',
-  };
-  function evaluate(callback, argument, extra) {
-    const body = extra === undefined ? '(callback)(argument)' : '(callback)(argument, extra)';
-    return runInNewContext(body.replace('(callback)', '(' + callback.toString() + ')'), {
-      argument, extra, location:browser, btoa, atob, Date,
-      ReleaseObject: value => value.release?.(),
-      bg:{
-        app:{Version:'7.4.2', Application:{FInstance:{FMainForm:form}}},
-        TBGFileInfoAttributes:{fiaNormalFilesOnly:1,fiaReadOnly:1,fiaHidden:2},
-        TBGFileOpenMode:{fomRead:0},
-        TBGShareFileMode:{sfmShareDenyWrite:1},
-        selectAllAsync: items => cb => cb(items),
-        forEach: (items, cb) => items.forEach(cb),
-      },
-    });
-  }
-  const storage = packageCopyStorage({
-    evaluate,
-    async evaluateHandle(callback, argument) {
-      const value = await evaluate(callback, argument);
-      return {evaluate:(fn, extra) => evaluate(fn, value, extra), dispose:async () => {}};
-    },
-  }, {url:'http://localhost/', account:'user'});
-  if (typeof originalBytes === 'string') storage.checkReplacementIdentity = async () => {};
-  const save = {
-    checkpoint: async () => {},
-    prepareSave: async (source, sourceHash, path, previous) => {
-      assert.equal(await storage.digest(source), sourceHash);
-      assert.equal(await storage.digest(path), previous);
-      return async () => {
-        assert.ok(files.has(backupPath));
-        files.set(path.slice(0,-4) + '.~lgp', files.get(path));
-        files.set(path, files.get(source));
-        return storage.digest(path);
-      };
-    },
-  };
-  const originalWorkspace = storage.workspace;
-  const journal = join(directory, 'receipts.json');
-  let openCopy;
-  let modified = false;
-  const runtime = () => createPackageCopy({
-    file:journal, root:'/user', storage,
-    record: async event => events.push(event),
-    checkpoint: (...args) => save.checkpoint(...args),
-    prepareSave: (...args) => save.prepareSave(...args),
-  });
-  const server = runtime();
-  if (!start) return {files, events, runtime, server, storage, journal};
-  const {path:copy, revision} = await server.execute('begin', {originalPath:original});
-  assert.equal(copy, '/user/Продажи — правка агента.lgp');
-  assert.equal(files.get(copy), files.get(original));
-  files.set(copy, copyBytes);
-  return {files, native, events, runtime, server, copy, revision, storage, save, journal,
-    status: revision => readPackageCopyStatus(journal, {copyPath:copy, revision}), review(dirty = false) {
-    openCopy = copy;
-    modified = dirty;
-    storage.workspace = path => path === openCopy ? Promise.resolve({modified}) : originalWorkspace(path);
-    return server.execute('review', {path:copy});
-  }};
-}
+import { backupPath, edited, end, firstVersion, fixture, fixturePayload, original } from './support/package-copy-fixture.mjs';
 
 const stageDFixtures = new URL('../../../docs/testing/loginom-ai-agent/stage-d/fixtures/', import.meta.url);
 
@@ -466,13 +333,45 @@ test('after undo, comparing unchanged files leaves the same card able to publish
   const first = await server.execute('save-version', {revision:previous.revision});
   await server.execute('undo-save', {path:first.path, recordID:first.recordID});
 
-  assert.equal(await server.execute('review', {path:copy, deadlineAt:Date.now()+10_000}), null);
+  assert.deepEqual(await server.execute('review', {path:copy, deadlineAt:Date.now()+10_000}), {cardKept:true});
   assert.deepEqual(await status(previous.revision), {kind:'draft'});
   const published = await server.execute('save-version', {revision:previous.revision});
   assert.equal(published.path, first.path);
   assert.notEqual(published.recordID, first.recordID);
   await assert.rejects(server.execute('undo-save', {path:first.path, recordID:first.recordID}), {code:'copy_changed'});
   assert.deepEqual(await status(previous.revision), {kind:'saved', ...published});
+});
+
+for (const [cause, skipped, arrange] of [
+  ['the original changed', 'original_changed', ({files}) => { files.set(original, 'concurrent original'); }],
+  ['an old record kept no snapshot of the original', 'original_changed', ({edit}) => edit(state => { delete state.copy.baseline; })],
+  ['the original is gone', 'original_missing', ({files}) => { files.delete(original); }],
+  ['the copy is gone', 'copy_missing', ({files, copy}) => { files.delete(copy); }],
+  ['both files are equal', 'unchanged', ({files, copy}) => { files.set(copy, files.get(original)); }],
+  ['both files are equal, but the open copy has unsaved changes', 'copy_unsaved', ({files, copy}) => { files.set(copy, files.get(original)); }],
+  ['a write is not settled', 'busy', ({edit}) => edit(state => { state.pending = {action:'save-version', paths:[]}; })],
+  ['the save into the next copy is not settled', 'busy', async ({server, copy}) => server.nextCopy(await server.nextCopy(copy))],
+  ['the copy was discarded', 'closed', async ({server, revision}) => { await server.execute('discard', {revision}); }],
+  ['the copy replaced the original', 'closed', async ({server, copy}) => {
+    await server.execute('replace-original', {confirmed:true, sourcePath:copy});
+  }],
+]) test('a comparison that is not made names its reason: ' + cause, async t => {
+  const state = await fixture(t);
+  const {server, copy, storage, journal} = state;
+  const path = await arrange({...state, async edit(change) {
+    const saved = JSON.parse(await readFile(journal, 'utf8'));
+    change(saved);
+    await writeFile(journal, JSON.stringify(saved));
+  }}) ?? copy;
+  storage.workspace = async () => ({modified:skipped === 'copy_unsaved'});
+  assert.deepEqual(await server.execute('review', {path, deadlineAt:Date.now()+10_000}), {skipped});
+});
+
+test('a comparison without time or without the open copy names no reason for the files', async t => {
+  const {server, copy, storage} = await fixture(t);
+  await assert.rejects(server.execute('review', {path:copy, deadlineAt:Date.now()}), {code:'deadline'});
+  storage.workspace = async () => null;
+  await assert.rejects(server.execute('review', {path:copy, deadlineAt:Date.now()+10_000}), {code:'state_check_required'});
 });
 
 test('the confirmed revision refuses another client’s save or dirty edit without writing the original', async t => {
@@ -489,11 +388,11 @@ test('the confirmed revision refuses another client’s save or dirty edit witho
   await assert.rejects(runtime().execute('save-version', {revision:report.revision}), {code:'copy_changed'});
   await assert.rejects(runtime().execute('discard', {revision:report.revision}), {code:'copy_changed'});
   files.set(copy, edited);
-  assert.equal(await review(true), null);
+  assert.deepEqual(await review(true), {skipped:'copy_unsaved'});
   await assert.rejects(runtime().execute('replace-original', confirmed), {code:'copy_changed'});
   await review();
   files.set(original, 'concurrent original');
-  assert.equal(await review(), null);
+  assert.deepEqual(await review(), {skipped:'original_changed'});
   await assert.rejects(runtime().execute('replace-original', confirmed), {code:'copy_changed'});
   assert.equal(files.get(original), 'concurrent original');
   assert.equal(files.has(backupPath), false);
@@ -1284,6 +1183,46 @@ test('an own package is copied beside its original', async t => {
   assert.equal(files.get(result.path), 'nested original');
 });
 
+// Run p2b: an attached package lies in Loginom as <sha256>-<number>-<name>. The copy repeated the prefix, and the person did not
+// recognise the corrected file in Loginom. The original keeps its technical name: it is addressed by it.
+const uploaded = (digit, name) => '/user/' + digit.repeat(64) + '-0-' + name + '.lgp';
+test('the copy and the version of an uploaded package have the name the person knows', async t => {
+  const {files, server, journal, storage} = await fixture(t, {start:false});
+  const source = uploaded('d', 'Закупки');
+  files.set(source, 'uploaded package');
+  const copy = await server.execute('begin', {originalPath:source});
+  assert.deepEqual([copy.originalPath, copy.path], [source, '/user/Закупки — правка агента.lgp']);
+  assert.equal(files.get(copy.path), 'uploaded package');
+  // Another conversation, another upload of the same name: its own copy, and nothing already there is touched.
+  const other = uploaded('e', 'Закупки');
+  files.set(other, 'another package');
+  const second = await createPackageCopy({file:journal + '.other', root:'/user', storage, record:async () => {}, checkpoint:async () => {}})
+    .execute('begin', {originalPath:other});
+  assert.deepEqual([second.originalPath, second.path], [other, '/user/Закупки — правка агента 2.lgp']);
+  assert.deepEqual([source, copy.path, other, second.path].map(path => files.get(path)),
+    ['uploaded package', 'uploaded package', 'another package', 'another package']);
+  assert.equal((await server.execute('begin', {originalPath:source})).path, copy.path);
+  assert.equal((await server.execute('save-version')).path, '/user/Закупки — v2.lgp');
+});
+test('a copy an earlier build made under the long name is still the copy of its conversation', async t => {
+  const {files, runtime, journal, storage} = await fixture(t, {start:false});
+  const source = uploaded('d', 'Закупки'), long = uploaded('d', 'Закупки — правка агента');
+  files.set(source, 'uploaded package');
+  files.set(long, 'edited by the earlier build');
+  const revision = 'c'.repeat(64);
+  await writeFile(journal, JSON.stringify({versions:{}, backups:{},
+    copy:{original:source, path:long, revision, baseline:await storage.digest(source), reviewID:'b'.repeat(64)}}));
+  const before = [...files.keys()].sort();
+  for (const originalPath of [source, long])
+    assert.deepEqual(await runtime().execute('begin', {originalPath}), {originalPath:source, path:long, revision});
+  assert.deepEqual([...files.keys()].sort(), before);
+  // A new conversation goes on from that file under the readable name.
+  const next = await createPackageCopy({file:journal + '.next', root:'/user', storage, record:async () => {}, checkpoint:async () => {}})
+    .execute('begin', {originalPath:long});
+  assert.deepEqual([next.originalPath, next.path], [long, '/user/Закупки — правка агента.lgp']);
+  assert.equal(files.get(next.path), 'edited by the earlier build');
+});
+
 test('a readable common source is copied into the private drafts directory', async t => {
   const {files, server, revision} = await fixture(t);
   await server.execute('discard', {revision});
@@ -2019,6 +1958,51 @@ test('a next copy whose reply was lost is settled, not doubled', async t => {
   storage.copy = write;
   assert.deepEqual(await runtime().execute('begin', {originalPath:next.path}), next);
   assert.deepEqual([...files.keys()].sort(), [original, copy, next.path].sort());
+});
+
+// The person accepted the file of the first turn and asked for more. Loginom's own Save As writes the next copy, so the
+// open scenario keeps its references; the journal follows it, also when the reply to that save was lost.
+for (const [name, settle] of [
+  ['a confirmed save', async ({server, next}) => { await server.nextCopySaved(next, true); return server; }],
+  ['a save whose reply was lost with the window', async ({runtime}) => runtime()],
+]) test('work after a result goes on in the next copy and the result stays: ' + name, async t => {
+  const {files, server, runtime, copy, journal, status, storage, revision} = await fixture(t);
+  const result = files.get(copy), next = '/user/Продажи — правка агента 2.lgp';
+  assert.equal(await server.nextCopy(copy), next);
+  assert.equal(await server.nextCopy(next), next);
+  files.set(next, 'work of the second turn');
+  const after = await settle({server, runtime, next});
+  assert.equal(await after.editAccess(next), 'draft');
+  assert.equal(files.get(copy), result);
+  assert.equal(files.get(original), 'original package');
+  // The result opens here to be looked at, and no button of a card can change or delete it.
+  assert.equal(await after.guard(copy), undefined);
+  assert.equal(await after.editAccess(copy), 'blocked');
+  assert.equal((await after.namedSource(copy)).path, next);
+  assert.equal((await status(revision)).kind, 'stale');
+  const {recordID} = JSON.parse(await readFile(journal, 'utf8')).versions[copy];
+  await assert.rejects(after.execute('undo-save', {path:copy, recordID}), {code:'copy_changed'});
+  assert.equal(files.get(copy), result);
+  // The card of the second turn compares with the original as the first copy took it.
+  const {workspace} = storage;
+  storage.workspace = async path => path === next ? {modified:false, running:false, readOnly:false} : workspace(path);
+  const card = await after.execute('review', {path:next});
+  assert.deepEqual([card.originalPath, card.copyPath], [original, next]);
+  assert.equal(await after.nextCopy(next), '/user/Продажи — правка агента 3.lgp');
+});
+
+test('a next copy that Loginom did not write leaves the conversation in its copy, whoever takes the name', async t => {
+  for (const settle of [server => server.nextCopySaved('/user/Продажи — правка агента 2.lgp', false), (_, runtime) => runtime().editAccess(original)]) {
+    const {files, server, runtime, copy} = await fixture(t);
+    const next = await server.nextCopy(copy);
+    await server.nextCopy(next);
+    await settle(server, runtime);
+    files.set(next, 'someone else');
+    const after = runtime();
+    assert.equal(await after.editAccess(copy), 'draft');
+    assert.equal(await after.editAccess(next), 'blocked');
+    assert.equal(await after.nextCopy(copy), '/user/Продажи — правка агента 3.lgp');
+  }
 });
 
 test('a copy of an earlier conversation\'s copy takes the next number', async t => {

@@ -7,6 +7,19 @@ export async function readFilterContext(page,binding,readNode=readPreparedNodeCo
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'filter_node_changed'};
  return {...result,node_context:after};
 }
+// The wizard knows a control variable only by its label; requests and readbacks use its name from the connected port mapping.
+export function nameFilterVariables({node_filter:native,ui},mapping){
+ const variables=native.control_variables??[],name=v=>mapping.fields.find(f=>f.index===v.index&&f.label===v.name)?.name??v.name;
+ for(const r of native.rows??[]){
+  const ref=[r.value,r.values].find(x=>x?.kind==='variable'),v=ref&&variables.find(v=>v.name===ref.name&&v.type===(ref===r.values?'string':r.type));
+  if(v)ref.name=name(v);
+ }
+ for(const {filter_cell:c} of ui.elements){
+  const v=c?.part==='variable_option'&&variables.find(v=>v.index===c.variable_index);
+  if(v)c.variable_name=name(v);
+ }
+ for(const v of variables)v.name=name(v);
+}
 // Read cached local model data only, never getters on RPC proxies. The grid
 // includes OR pseudo-records which are absent from the persisted filter list.
 export function readFilterBrowser(prefix){

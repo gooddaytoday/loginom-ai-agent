@@ -2,8 +2,8 @@ import { createHash } from "node:crypto"
 import { posix } from "node:path"
 import { replacementFingerprint } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { PackagePath } from "./package-access"
-import { CopyRevision } from "./package-copy"
-import { PackageReview, PackageRun, type PackageReviewSchemas } from "./package-review"
+import { type CopyComparison, CopyRevision } from "./package-copy"
+import { type CopyReviewSkip, PackageReview, PackageRun, type PackageReviewSchemas } from "./package-review"
 import { projectVerifiedSavePair } from "./package-review-schema"
 import { Option, Schema } from "effect"
 
@@ -18,10 +18,25 @@ const inputKey = (link: SavedLink) => JSON.stringify([link.target_node_guid, lin
 const maxSchemaBytes = 64 * 1024
 const jsonBytes = (value: PackageReviewSchemas | HistoryNode) => Buffer.byteLength(JSON.stringify(value), "utf8")
 
-const archive = Schema.NonEmptyString.check(Schema.isMaxLength(Math.ceil((2 * 1024 * 1024) / 3) * 4))
+const maxArchiveBytes = 2 * 1024 * 1024
+const archive = Schema.NonEmptyString.check(Schema.isMaxLength(Math.ceil(maxArchiveBytes / 3) * 4))
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 const draftReview = Schema.Struct({ copy: Schema.Struct({
   original: PackagePath, path: PackagePath, baseline: CopyRevision, reviewID: CopyRevision, review: CopyRevision,
 }) })
+const copyRecord = Schema.Struct({
+  pending: Schema.optionalKey(Schema.Unknown),
+  copy: Schema.optionalKey(Schema.Struct({
+    original: PackagePath,
+    path: PackagePath,
+    next: Schema.optionalKey(Schema.Unknown),
+    baseline: Schema.optionalKey(CopyRevision),
+    reviewID: Schema.optionalKey(CopyRevision),
+    review: Schema.optionalKey(CopyRevision),
+    discarded: Schema.optionalKey(Schema.Unknown),
+    replacement: Schema.optionalKey(Schema.Unknown),
+  })),
+})
 
 export async function refreshPackageReview(
   copyPath: string,
@@ -37,17 +52,68 @@ export async function refreshPackageReview(
   if (!copy) return unavailable
 
   const originalPath = entry.original
-  const copyHash = createHash("sha256").update(copy).digest("hex")
+  const copyHash = sha256(copy)
   const current = replacementFingerprint({ originalPath, copyPath, originalHash: entry.baseline, copyHash, reviewID: entry.reviewID })
   if (current === revision) return
 
   const original = await read(originalPath)
-  if (!original || createHash("sha256").update(original).digest("hex") !== entry.baseline) return unavailable
+  if (!original || sha256(original) !== entry.baseline) return unavailable
 
   const value = await projectPackageReview({
     originalPath, copyPath, revision: current, original: original.toString("base64"), copy: copy.toString("base64"),
   }, true)
   return value ? { kind: "changed" as const, value } : unavailable
+}
+
+/** Compares the saved files of a copy on the person's request, by the copy's record. Only the runtime writes that record. */
+export async function comparePackageCopy(
+  copyPath: string,
+  journal: unknown,
+  { home, canonical, read, review, unsaved }: {
+    home: string
+    canonical(path: string): string
+    read(path: string): Promise<Buffer | null>
+    /** Lets the conversation's open window review the copy, if there is one, and returns the record after it. */
+    review(path: string): Promise<unknown>
+    unsaved(): Promise<boolean | undefined>
+  },
+): Promise<typeof CopyComparison.Type> {
+  const skipped = (reason: typeof CopyReviewSkip.Type) => ({ kind: "skipped" as const, reason })
+  const { pending, copy } = Schema.decodeUnknownSync(copyRecord)(journal)
+  const path = canonical(copyPath)
+  const found = copy !== undefined && canonical(copy.path) === path
+
+  // The record keeps the last copy only: an earlier one of this account is closed, one of another account was never here.
+  if (!found && (!(copy || pending) || !(path.startsWith(home) || path.startsWith("/common/")))) return skipped("other_connection")
+  if (pending || (typeof copy?.next === "string" && canonical(copy.next) === path)) return skipped("busy")
+  if (!found || copy.discarded || copy.replacement) return skipped("closed")
+
+  const original = await read(copy.original).catch(() => null)
+  const saved = original && await read(copy.path).catch(() => null)
+  if (!original || !saved) return skipped("unreadable")
+  if (Math.max(original.length, saved.length) > maxArchiveBytes) return skipped("too_large")
+
+  const files = { originalPath: copy.original, copyPath: copy.path, originalHash: sha256(original), copyHash: sha256(saved) }
+  const originalChanged = files.originalHash !== copy.baseline
+  // Another review of a reviewed copy would take the actions from the card that the conversation already has.
+  const record = copy.review || originalChanged ? copy
+    : Schema.decodeUnknownSync(copyRecord)(await review(copy.path)).copy
+  const recorded = originalChanged ? undefined : record?.review
+  const value = await projectPackageReview({
+    originalPath: copy.original, copyPath: copy.path, original: original.toString("base64"), copy: saved.toString("base64"),
+    // The runtime replaces the original by the revision of the files as they are now, a changed original too. Where it must
+    // not, the revision is one that it never computes: its own review IDs are random or absent.
+    revision: replacementFingerprint({ ...files, reviewID: recorded ? record?.reviewID : "view-only" }),
+  }, true)
+  if (!value) return skipped("unreadable")
+
+  const dirty = await unsaved()
+  if (!value.edits.length) return dirty ? skipped("copy_unsaved") : { kind: "unchanged", ...(dirty === false && { unsaved: dirty }) }
+  return {
+    kind: "changed", value,
+    ...(recorded ? { review: recorded } : { viewOnly: true, ...(originalChanged && { originalChanged }) }),
+    ...(dirty !== undefined && { unsaved: dirty }),
+  }
 }
 const review = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -90,7 +156,8 @@ export async function projectPackageReview(value: unknown, includeEmpty = false)
     if (previous.x !== x || previous.y !== y)
       edits.push({ kind: "node_moved", guid, label, from: { x: previous.x, y: previous.y }, to: { x, y } })
 
-    if (previous.settings !== next.settings) edits.push({ kind: "node_configured", guid, label })
+    if (previous.settings !== next.settings || columnsChanged(previous.columns, next.columns))
+      edits.push({ kind: "node_configured", guid, label })
   }
 
   for (const [guid, { label }] of before.nodes)
@@ -179,6 +246,21 @@ export async function projectPackageReview(value: unknown, includeEmpty = false)
       comparison: { original: comparison.original, copy: comparison.copy, ...(outputName && { outputName }) },
     } : {}),
   }
+}
+
+/**
+ * Loginom repeats the name, label, type and kind of a column in every node below its source, and adds, drops and renames it
+ * there too. So the two versions of a node are compared by what it sets itself in the columns that both have. A column that
+ * only the copy has counts when the node already set or used it, because Loginom adds one without a setting; not when it has
+ * the settings of a column that is gone, because then the source has renamed it.
+ */
+function columnsChanged(before: ReviewNode["columns"], after: ReviewNode["columns"]) {
+  const shared = (own: ReviewNode["columns"], other: ReviewNode["columns"]) =>
+    JSON.stringify([...own].flatMap(([key, column]) => (other.has(key) ? [[key, column.own]] : [])))
+  if (shared(before, after) !== shared(after, before)) return true
+
+  const gone = new Set([...before].flatMap(([key, column]) => (after.has(key) ? [] : [column.own])))
+  return [...after].some(([key, column]) => column.used && !before.has(key) && !gone.has(column.own))
 }
 
 function guidKey(guid: string) {

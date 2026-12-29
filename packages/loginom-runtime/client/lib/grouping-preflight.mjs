@@ -1,6 +1,6 @@
 import {showMissingValuesMappingTable} from './missing-values-output.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
-import {selectPreparedGraphNode} from './node-graph-selection.mjs';
+import {selectPreparedGraphNode,selectSourcePort,showCutSource} from './node-graph-selection.mjs';
 import {readCalculatorOutputMapping} from './calculator-output-source.mjs';
 import {managedJavascriptPreviewAdmission} from './javascript-output-preview.mjs';
 import {makeJavascriptManagedSelectionReadCode,dispatchManagedJavascriptBody} from './javascript-managed-selection.mjs';
@@ -175,7 +175,8 @@ export async function preflightGroupingSource(options,ctx,config){
  const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,preparedNodeContext:binding,
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
  const graph=s=>s.prepared_node_context?.surface==='graph'&&s.wizard?.status==='absent';
- let s=await channel.observe({condition:'upstream graph before grouping validation',readOutputs:true,ready:s=>graph(s)&&s.node_outputs?.verified===true});
+ const upstream=()=>channel.observe({condition:'upstream graph before grouping validation',readOutputs:true,ready:s=>graph(s)&&s.node_outputs?.verified===true});
+ let s=await showCutSource(channel,await upstream(),upstream);
  const ports=s.node_outputs.ports.filter(p=>p.index===input.output);
  if(ports.length!==1){
   // This refusal precedes even the upstream preview gesture, target creation
@@ -194,7 +195,7 @@ export async function preflightGroupingSource(options,ctx,config){
   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
  }
  const script=s.ui.elements.filter(e=>e.tid===port.tid&&e.signature?.native_graph?.status==='script');
- const admission=script.length===1?managedJavascriptPreviewAdmission(options.nodeHistory?.(),binding,port):null;
+ const admission=script.length===1?managedJavascriptPreviewAdmission(options.nodeHistory?.(),binding,port,operation.scriptsRun):null;
  let preview;
  if(admission){
   // C1 can leave another REST branch's JS selected. Use the existing owned
@@ -226,8 +227,7 @@ export async function preflightGroupingSource(options,ctx,config){
  if(!admission){
   const portControl=s=>s.ui.elements.filter(e=>e.tid===port.tid&&e.allowed_actions.includes('click'));
   need(portControl(s).length===1,'Upstream port is not interactable');
-  await channel.perform({condition:'select upstream output for schema preview',initialObservation:s,ready:s=>graph(s)&&portControl(s).length===1,identity:()=>({node:input.source,port_guid:port.port_guid}),resolve:s=>({verb:'click',ref:portControl(s)[0].ref})});
-  s=await channel.observe({condition:'selected upstream output preview command',ready:s=>graph(s)&&s.ui.elements.some(e=>e.tid===port.tid&&e.allowed_actions.includes('press'))});
+  s=await selectSourcePort(channel,s,port,input.source);
   preview=await openNodeSchemaPreview(options,ctx,config,channel,binding,port,s);
  }
 

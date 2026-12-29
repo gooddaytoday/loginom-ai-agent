@@ -1,3 +1,4 @@
+import {sourcesWithoutColumn} from './mapping-coverage.mjs';
 const need=(v,m)=>{if(!v)throw Error('Collapse readback: '+m);};
 const pick=(v,keys)=>Object.fromEntries(keys.map(k=>[k,v[k]]));
 export function collapseConfigurationReadback({node,phases,operation_id}){
@@ -22,7 +23,7 @@ export function collapseConfigurationReadback({node,phases,operation_id}){
   linked.add(source.record_id);
   return {...pick(f,['index','name','label','type','data_kind','excluded']),source_name:source.name};
  });
- need(linked.size===m.source_fields.length,'derived source coverage');
+ const uncovered=sourcesWithoutColumn(m,linked);need(uncovered,'derived source coverage');
  return {kind:'collapse',scope:'observed_before_verified_finish',values_are:'observed_ui_values',node:structuredClone(node),receipt_ids:[input,configured,saved,mapped,finished].map(p=>p.receipt_id),mode:'unpivot',
-  information:c.information.map(f=>pick(f,['name','label','type','order'])),transposed:c.transposed.map(f=>pick(f,['name','label','type','order'])),ignore_empty:c.skip_null.value,input_mapping:{port:0,autosync:im.autosync,fields:inputFields},output_mapping:{port:0,autosync:m.autosync,fields:output},package_persistence_verified:false};
+  information:c.information.map(f=>pick(f,['name','label','type','order'])),transposed:c.transposed.map(f=>pick(f,['name','label','type','order'])),ignore_empty:c.skip_null.value,input_mapping:{port:0,autosync:im.autosync,fields:inputFields},output_mapping:{port:0,autosync:m.autosync,fields:output,...uncovered},package_persistence_verified:false};
 }

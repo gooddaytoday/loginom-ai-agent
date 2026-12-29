@@ -1195,19 +1195,20 @@ async function lostReplies(run: (input: {
       const send = result => process.send({id,result});
       if (operation === 'start') return send({protocol:1,generation:input.generation,chat:input.chat,ready:true});
       if (operation === 'close') return process.send({id,result:{closed:true}}, () => process.disconnect());
-      if (operation === 'list') return send({prepared:true,tools:['dock_node_apply','dock_action_run','dock_operation_inspect']
+      if (operation === 'list') return send({prepared:true,tools:['dock_node_apply','dock_action_run','dock_operation_inspect','dock_operation_recover']
         .map(name=>({name,inputSchema:{type:'object'}}))});
       if (operation === 'write-outcome.prepare') return send(input.name === 'dock_prepare' ? {effect:'read'} :
         writeIntent(input, workspace, {owner,knownOperation:()=>false}));
       if (operation !== 'call') return;
       if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
       const operationId = input.arguments.operation_id;
-      appendFileSync(${JSON.stringify(log)}, operationId + '\\n');
+      appendFileSync(${JSON.stringify(log)}, operationId + (input.keptResults ? ' keeps ' + input.keptResults : '') + '\\n');
       if (operationId === 'runs') { send({result:{operation_id:operationId,state:'running'},recoveryPending:false,activeWork:true}); return process.disconnect(); }
       if (operationId.startsWith('lost')) return process.exit(1);
-      const stuck = operationId.startsWith('stuck') && input.name !== 'dock_operation_inspect';
+      const stuck = operationId.startsWith('stuck') && !input.name.startsWith('dock_operation_');
       const step = {outcome:stuck ? 'check_required' : 'completed',retryAvailable:false,persistence:'unknown',save:null};
       send({result:{_meta:{loginomFields:{operationId,state:'settled',step}}},recoveryPending:stuck,activeWork:false,
+        ...(input.name === 'dock_operation_recover' ? {workspaceLost:operationId.endsWith('gone')} : {}),
         ...(input.reportOwner ? {writeOwner:owner} : {})});
     });
   `)
@@ -1267,8 +1268,9 @@ test("after a lost reply the model is told to look, and its next step in the sam
       _meta: { loginomFields: { operationId: "next-node", step: { outcome: "completed" } } },
     })
     await expect(call("dock_action_run", { operation_id: "save", action_key: "package.save_checkpoint",
-      parameters: { path: "/user/report.lgp" } })).resolves.toHaveProperty("_meta")
-    expect(await calls()).toEqual(["lost-node", "next-node", "save"])
+      parameters: { path: "/user/report.lgp" } }, { keptResults: ["/user/report.lgp"] })).resolves.toHaveProperty("_meta")
+    // The runtime learns from the save itself that the file holds a result of an earlier turn.
+    expect(await calls()).toEqual(["lost-node", "next-node", "save keeps /user/report.lgp"])
   }), 15000)
 
 test("a window that died while a step ran sends the model to look, not to an empty error", () =>
@@ -1289,6 +1291,20 @@ test("an inspection settles the record of its step and keeps the window for the 
     await host.retireRuntime(chat)
     expect(host.hasRuntime(generation, chat)).toBe(true)
     expect(await host.runtime(1, chat)).toBe(before)
+  }), 15000)
+
+test.each(["gone", "kept"])("a window whose session is over is replaced within the turn, any other release keeps it: %s", (end) =>
+  lostReplies(async ({ host, chat, call, prepare, calls }) => {
+    const before = await host.runtime(1, chat)
+    await call("dock_node_apply", { operation_id: "stuck-" + end })
+    await expect(call("dock_operation_recover", { operation_id: "stuck-" + end, recovery_operation_id: "release", strategy: "abandon_operation" }))
+      .resolves.toHaveProperty("_meta")
+    expect(host.hasRuntime(1, chat)).toBe(end === "kept")
+    if (end === "gone") await prepare()
+    await call("dock_node_apply", { operation_id: "next-node" })
+    expect(await host.runtime(1, chat) === before).toBe(end === "kept")
+    expect(host.writes!.pending(chat)).toEqual([])
+    expect(await calls()).toEqual(["stuck-" + end, "stuck-" + end, "next-node"])
   }), 15000)
 
 test("only the user's answer sends data outside again after a lost reply", () =>

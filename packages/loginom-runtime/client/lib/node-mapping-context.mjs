@@ -170,7 +170,7 @@ export function readMappingBrowser(request) {
       const matches=sources.filter(s=>s.data.Name===target.data.Name&&s.data.DataType===target.data.DataType);
       // A reopened, unexecuted Calculator fetches no source for its unused inputs. Their
       // excluded outputs keep the inventory but never prove a mapping (verified stays false).
-      const absent=form==='DerivedDataSourceOutputSocketWizard'&&sources.length>0&&!sources.some(s=>s.data.Name===target.data.Name);
+      const absent=['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard'].includes(form)&&sources.length>0&&!sources.some(s=>s.data.Name===target.data.Name);
       if(source!=null||target.data.Required!==false||target.data.IsDerived!==false
         ||target.data.SourceDisplayName!==null||target.data.SourceDataType!==null||target.data.DataKind!==0
         ||(sources.length>0&&!absent&&(matches.length!==1||matches[0].data.Required!==false||matches[0].data.ConnectedRecord!=null)))
@@ -195,7 +195,7 @@ export function readMappingBrowser(request) {
   if(sources.some(s=>s.data.ConnectedRecord!=null&&(!targets.includes(s.data.ConnectedRecord)
     ||s.data.ConnectedRecord.data.ConnectedRecord!==s)))return fail('mapping_reverse_record');
   const linkModes=exact(base+'rbLinks');
-  const links=grouped&&linkModes.length===1&&linkModes[0].classList.contains('x-form-cb-checked');
+  const links=(grouped||input)&&linkModes.length===1&&linkModes[0].classList.contains('x-form-cb-checked');
   let sourceSelection;
   if(links){
     const radio=globalThis.Ext?.getCmp?.(linkModes[0].id),table=exact(base+'rbTable');

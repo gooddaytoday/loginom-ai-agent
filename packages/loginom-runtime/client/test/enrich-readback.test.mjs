@@ -14,7 +14,7 @@ function fixture(lookups=1){
 }
 test('Enrich readback binds two inputs, complete output and exact receipts',()=>{const r=enrichConfigurationReadback(fixture());assert.equal(r.kind,'enrich');assert.equal(r.input_mappings.length,2);assert.deepEqual(r.output_mapping.fields.map(f=>f.name),['Key','Left','Right']);assert.equal(r.package_persistence_verified,false);});
 test('Enrich readback rejects foreign or partial inputs, incomplete output and invented flags',()=>{
- for(const change of [f=>f.phases[0].value.ports[1].port=0,f=>f.phases[0].value.ports[1].native_mapping.node_context.node_id='foreign',f=>f.phases[0].value.ports[1].native_mapping.source_identity_verified=false,f=>f.phases[0].value.ports.pop(),f=>delete f.phases[1].value.configuration.prefixes.enabled,f=>f.phases[3].value.native_mapping.target_fields.pop(),f=>f.phases[3].value.finish={settings_applied:true,mode:'done',node_context:{}},f=>f.phases[4].receipt_id='other']){
+ for(const change of [f=>f.phases[0].value.ports[1].port=0,f=>f.phases[0].value.ports[1].native_mapping.node_context.node_id='foreign',f=>f.phases[0].value.ports[1].native_mapping.source_identity_verified=false,f=>f.phases[0].value.ports.pop(),f=>delete f.phases[1].value.configuration.prefixes.enabled,f=>Object.assign(f.phases[3].value.native_mapping,{autosync:true}).target_fields.pop(),f=>f.phases[3].value.finish={settings_applied:true,mode:'done',node_context:{}},f=>f.phases[4].receipt_id='other']){
   const f=fixture();change(f);assert.throws(()=>enrichConfigurationReadback(f));
  }
 });
@@ -37,4 +37,13 @@ test('Enrich readback binds four lookups and registers them in the public schema
   assert.doesNotThrow(()=>validateActionParameters(schema,r));
  }
  const f=fixture(4);f.phases[0].value.ports.pop();assert.throws(()=>enrichConfigurationReadback(f));
+});
+
+// Hunt run 05c, 27.12.2026: with autosync off a field that came to the source later has no column, and that is how the node is set.
+test('Enrich readback names the source fields without a column when autosync is off',()=>{
+ for(const autosync of [false,true]){
+  const f=fixture(),m=f.phases.find(p=>p.phase==='output_mapping').value.native_mapping,left=m.target_fields.pop(),source=left.source??left.exclusion_source;m.autosync=autosync;
+  if(autosync)assert.throws(()=>enrichConfigurationReadback(f));
+  else assert.deepEqual(enrichConfigurationReadback(f).output_mapping.sources_without_column,[{name:source.name,label:source.label,type:source.type}]);
+ }
 });

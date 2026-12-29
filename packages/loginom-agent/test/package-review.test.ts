@@ -5,9 +5,11 @@ import {
   type PackageFixItem,
   PackageFixStatus,
   packageFixReportTool,
+  packageFindTool,
   packageInspectTool,
   PackageReviewFinding,
   inspectedDefaults,
+  type NumbersRead,
   type PackageReviewPlan,
   type PackageReviewReport,
   packageReviewReportTool,
@@ -16,8 +18,10 @@ import {
   readPackageReviewReport,
   reviewedNodes,
   tidySchemeFindingId,
+  totalChanged,
   validateFixReport,
   validateReviewFindings,
+  withoutWrongDetails,
 } from "../src/package-review-contract"
 import { planningCall } from "../src/planning"
 import { stepShown } from "../src/step-attempts"
@@ -325,10 +329,11 @@ describe("package review report and plan", () => {
 
   test("a fix report names every sent finding once and proves what it calls fixed", () => {
     const sent = { ...plan, selected: [{ findingId: "period", title: "a" }, { findingId: "naming", title: "b" }] }
-    const fixed = { findingId: "period", status: "fixed" as const, text: "4 118 строк до и после", checkedBy: "op-check" }
+    const words = { before: "за прошлый месяц", after: "за весь год" }
+    const fixed = { findingId: "period", status: "fixed" as const, text: "4 118 строк до и после", checkedBy: "op-check", ...words }
     const failed = { findingId: "naming", status: "failed" as const, text: "Loginom не принял название" }
     const shown = (operationId: string) => operationId === "op-check"
-    const validate = (...items: (typeof PackageFixItem.Type)[]) => validateFixReport({ version: 1, items }, sent, shown)
+    const validate = (...items: (typeof PackageFixItem.Type)[]) => validateFixReport({ version: 1, items, totalsMissing: "Не считал" }, sent, shown, () => undefined)
 
     expect(validate(fixed, failed)).toBeUndefined()
     expect(validate(fixed)).toContain("no item for: naming")
@@ -342,6 +347,142 @@ describe("package review report and plan", () => {
     const record = { version: 1, reviewTurnID: "msg_review", packagePath: "/user/a.lgp", items: [fixed, failed] }
     expect(readPackageFixRecord(record)).toEqual(record as never)
     expect(readPackageFixRecord({ ...record, items: [{ ...fixed, status: "done" }] })).toBeUndefined()
+  })
+
+  test("a change is told in words, before and after, and one refusal names every finding without them", () => {
+    const ids = ["period", "returns", "naming", tidySchemeFindingId, groupBlocksFindingId]
+    const sent = { ...plan, selected: ids.map((findingId) => ({ findingId, title: findingId })) }
+    const bare = [
+      { findingId: "period", status: "fixed" as const, text: "12 месяцев вместо одного", checkedBy: "op" },
+      { findingId: "returns", status: "unchecked" as const, text: "Возвратов в данных нет" },
+      { findingId: "naming", status: "failed" as const, text: "Loginom не принял название" },
+      { findingId: tidySchemeFindingId, status: "fixed" as const, text: "2 узла получили названия", checkedBy: "op" },
+      { findingId: groupBlocksFindingId, status: "unchecked" as const, text: "Собран 1 блок из 2" },
+    ]
+    const words = { before: "за прошлый месяц", after: "за весь год" }
+    const told = (period: object, returns: object = words, rest: object = {}) =>
+      validateFixReport({ version: 1, items: bare.map((item, index) => ({ ...item, ...([period, returns][index] ?? rest) })), totalsMissing: "Не считал" }, sent, () => true, () => undefined)
+
+    // A change that failed and the offers have nothing to say here.
+    expect(told(words)).toBeUndefined()
+    expect(told({}, {})).toMatch(/without before or after: period, returns\..*send the whole report again/)
+    expect(told({ before: words.before }, { ...words, after: " " })).toContain("without before or after: period, returns.")
+    expect(told({ before: "За год", after: "за год " })).toContain("before and after say the same: period.")
+    expect(told({ ...words, before: "я".repeat(121) })).toContain("longer than 120 characters: period.")
+    expect(told({ before: "я".repeat(120), after: "ю".repeat(120) })).toBeUndefined()
+    expect(told(words, words, { before: "я".repeat(121) })).toContain(`longer than 120 characters: naming, ${tidySchemeFindingId}, ${groupBlocksFindingId}.`)
+    // Different faults come back together: a refusal that names one makes the model repair only that one.
+    expect(told({}, { before: "по дням", after: "по дням" })).toMatch(/without before or after: period; before and after say the same: returns\./)
+  })
+
+  describe("the main numbers of the result", () => {
+    const words = { before: "за прошлый месяц", after: "за весь год" }
+    const period = { findingId: "period", status: "fixed" as const, text: "12 месяцев вместо одного", ...words, checkedBy: "last" }
+    const waved = { findingId: "period", status: "failed" as const, text: "Loginom не принял правку" }
+    const names = { findingId: tidySchemeFindingId, status: "fixed" as const, text: "2 узла получили названия", checkedBy: "last" }
+    const revenue = { name: "Выручка", before: "4 118", after: "12 640", beforeBy: "first", afterBy: "last" }
+    // Where the steps of the fix stand: a read of the original, a read of the finished copy, and one between them.
+    const steps: Record<string, NonNullable<ReturnType<NumbersRead>>> = {
+      first: { original: true, current: false },
+      ahead: { original: false, current: false, unsaved: true },
+      behind: { original: false, current: false, behind: true },
+      between: { original: false, current: false },
+      last: { original: false, current: true },
+    }
+    const told = (numbers: object, ...items: (typeof PackageFixItem.Type)[]) =>
+      validateFixReport(
+        { version: 1, items, ...numbers },
+        { ...plan, selected: items.map(({ findingId }) => ({ findingId, title: findingId })) },
+        (id) => id === "last",
+        (id) => steps[id],
+      )
+    const missing = { totalsMissing: "Сервис курсов не ответил, прежний итог не посчитан" }
+
+    test("are told before and after, or one phrase says why they are not", () => {
+      expect(told({ totals: [revenue] }, period)).toBeUndefined()
+      expect(told(missing, period)).toBeUndefined()
+      expect(told({}, period)).toMatch(/totals is missing.*totalsMissing.*send the whole report again/)
+      expect(told({ totals: [], totalsMissing: " " }, period)).toContain("totals is missing")
+      expect(told({ totals: [revenue], ...missing }, period)).toContain("not both")
+      expect(told({ totalsMissing: "я".repeat(241) }, period)).toContain("240")
+      expect(told({}, { ...period, status: "unchecked" })).toContain("totals is missing")
+    })
+
+    test("are not asked for when only names and blocks were given, or every change failed", () => {
+      expect(told({}, names)).toBeUndefined()
+      expect(told({}, waved)).toBeUndefined()
+      expect(told({}, waved, names)).toBeUndefined()
+    })
+
+    test("are at most five, each with its own name and both values", () => {
+      const many = ["Долг", "Просрочка", "Возвраты", "Скидки", "Остаток"].map((name) => ({ ...revenue, name }))
+      expect(told({ totals: many }, period)).toBeUndefined()
+      expect(told({ totals: [...many, revenue] }, period)).toContain("more than 5 numbers, leave out: «Выручка».")
+      expect(told({ totals: [revenue, { ...revenue, name: " выручка" }] }, period)).toContain("the same name twice: « выручка»")
+      expect(told({ totals: [{ ...revenue, after: "" }] }, period)).toContain("without name, before or after: «Выручка»")
+    })
+
+    test("come from steps that read the original before the first change and the copy after the last one", () => {
+      expect(told({ totals: [{ ...revenue, beforeBy: "elsewhere" }] }, period)).toMatch(/beforeBy is no successful step of this fix[^:]*before the review[^:]*totalsMissing[^:]*: «Выручка» \(elsewhere\)/)
+      expect(told({ totals: [{ ...revenue, afterBy: "elsewhere" }] }, period)).toMatch(/afterBy is no successful step of this fix[^:]*Loginom refuses[^:]*totalsMissing[^:]*: «Выручка» \(elsewhere\)/)
+      // The original can no longer be read in the copy, so the way out is not another run.
+      expect(told({ totals: [{ ...revenue, beforeBy: "between" }] }, period)).toMatch(/not before the first change[^:]*totalsMissing[^:]*: «Выручка» \(between\)/)
+      expect(told({ totals: [{ ...revenue, afterBy: "first" }] }, period)).toMatch(/not after the last change[^:]*read[^:]*again now with a new operation_id[^:]*Loginom refuses[^:]*totalsMissing[^:]*: «Выручка» \(first\)/)
+    })
+
+    test("of a change that is not in the file yet ask for a save, not for another run", () => {
+      const refused = told({ totals: [{ ...revenue, afterBy: "ahead" }] }, period)
+      expect(refused).toMatch(/not in the file yet[^:]*save the copy[^:]*run nothing[^:]*: «Выручка» \(ahead\)/)
+      expect(refused).not.toContain("again now")
+    })
+
+    test("from before a change that is done but not in the file ask for a save first, and for one read after it", () => {
+      const refused = told({ totals: [{ ...revenue, afterBy: "behind" }] }, period)
+      expect(refused).toMatch(/calls done and the file does not have yet[^:]*save the copy[^:]*if its comparison shows that change, read these numbers again[^:]*totalsMissing[^:]*: «Выручка» \(behind\)/)
+      expect(refused).not.toMatch(/run nothing|again now/)
+    })
+
+    test("come back together with everything else that is wrong, so that one repair is enough", () => {
+      const refused = told({ totals: [{ ...revenue, beforeBy: "last", afterBy: "first" }] }, { ...period, before: "", checkedBy: "never" })
+      expect(refused).toContain('Finding period: "fixed" needs checkedBy')
+      expect(refused).toContain("without before or after: period")
+      expect(refused).toContain("not before the first change")
+      expect(refused).toContain("not after the last change")
+      expect(refused?.match(/send the whole report again/g)).toHaveLength(1)
+    })
+
+    test("are left out with the wrong words when the report is taken without them, and the results stay", () => {
+      const read = (id: string) => steps[id]
+      const taken = (numbers: object, ...items: (typeof PackageFixItem.Type)[]) => withoutWrongDetails({ version: 1, items, ...numbers }, read)
+      const { before: _before, after: _after, ...plain } = period
+      const good = { version: 1 as const, items: [period, waved, names], totals: [revenue] }
+      expect(withoutWrongDetails(good, read)).toEqual(good)
+      expect(taken(missing, { ...period, after: " " })).toEqual({ version: 1, items: [plain], ...missing })
+      // One wrong number casts doubt on what the others say together: «не изменились» would hide it.
+      expect(taken({ totals: [revenue, { ...revenue, name: "Долг", afterBy: "first" }] }, period)).toEqual({ version: 1, items: [period] })
+      expect(taken({ totals: [revenue], ...missing }, period)).toEqual({ version: 1, items: [period], totals: [revenue] })
+      expect(taken({ totals: [{ ...revenue, beforeBy: "last" }], ...missing }, period)).toEqual({ version: 1, items: [period], ...missing })
+      expect(taken({}, { ...plain, text: "я".repeat(300) }).items[0]?.text).toBe(`${"я".repeat(239)}…`)
+    })
+
+    test("are compared by the application, and a space between the digits is no change", () => {
+      expect(totalChanged(revenue)).toBe(true)
+      expect(totalChanged({ before: "8\u00a0275 000", after: "8 275\u202f000" })).toBe(false)
+    })
+
+    test("are kept in the record, and a record of an earlier version has none", () => {
+      const record = { version: 1, reviewTurnID: "msg_review", packagePath: "/user/a.lgp", items: [period] }
+      expect(readPackageFixRecord(record)).toEqual(record as never)
+      expect(readPackageFixRecord({ ...record, totals: [revenue] })).toEqual({ ...record, totals: [revenue] } as never)
+      expect(readPackageFixRecord({ ...record, ...missing })).toEqual({ ...record, ...missing } as never)
+    })
+  })
+
+  test("a fix record is read without the words, as earlier versions kept it, and with a field that a later one adds", () => {
+    const item = { findingId: "period", status: "fixed" as const, text: "4 118 строк до и после", checkedBy: "op" }
+    const record = { version: 1, reviewTurnID: "msg_review", packagePath: "/user/a.lgp", items: [item] }
+    expect(readPackageFixRecord(record)).toEqual(record as never)
+    expect(readPackageFixRecord({ ...record, later: 1, items: [{ ...item, later: "x" }] })).toEqual(record as never)
   })
 
   test("the nodes of a finding are taken from the latest review in the conversation", () => {
@@ -365,7 +506,7 @@ describe("package review report and plan", () => {
     const messages = [{ type: "assistant", id: "a", time: { completed: 1 }, content }] as Parameters<typeof stepShown>[0]
     const item = { findingId: groupBlocksFindingId, status: "fixed" as const, text: "7 шагов собраны в 2 блока, пересчитал: 12 строк." }
     const validate = (checkedBy: string) =>
-      validateFixReport({ version: 1, items: [{ ...item, checkedBy }] }, sent, (id) => stepShown(messages, id))
+      validateFixReport({ version: 1, items: [{ ...item, checkedBy }] }, sent, (id) => stepShown(messages, id), () => undefined)
 
     expect(validate("same-name")).toBeUndefined()
     expect(validate("block-of-the-earlier-turn")).toContain('"unchecked"')
@@ -407,8 +548,10 @@ describe("package review and workflow refactor skills", () => {
   test("a fix is reported by finding, after the save, and the answer does not repeat it", async () => {
     const skill = await read("workflow-refactor")
     expect(skill.indexOf(packageFixReportTool)).toBeGreaterThan(skill.indexOf("package.save_checkpoint"))
-    for (const word of ["findingId", "checkedBy", ...PackageFixStatus.literals]) expect(skill).toContain(`\`${word}\``)
+    for (const word of ["findingId", "checkedBy", "before", "after", "totals", "beforeBy", "afterBy", "totalsMissing", ...PackageFixStatus.literals]) expect(skill).toContain(`\`${word}\``)
     expect(skill).toMatch(/продолжает прежнее исправление[^\n]*в той же копии/)
+    // The card shows the main numbers. A request from the chat has no card, so there the table is the only place for them.
+    expect(skill).toMatch(/таблица «Было» и «Стало»[^\n]*больше, чем вошло в `totals`[^\n]*`loginom_package_fix_report` нет/)
     expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(40_000)
   })
 
@@ -502,12 +645,24 @@ describe("package review and workflow refactor skills", () => {
       expect(name.split(" ").length).toBeLessThanOrEqual(5)
     }
   })
+
+  // Hunt p1a (27.12.2026): the person attached the package and its data files, and was asked to put them into Loginom.
+  test("the review skill checks an attached package itself and does not ask for its data", async () => {
+    const skill = await read("package-review")
+    expect(skill).toMatch(/приложен[^\n]*`loginom_package_inspect\(\{ local_package_path \}\)`/)
+    expect(skill).toMatch(/файлы данных[^\n]*не загружай/)
+    expect(skill).toMatch(/проверка читает настройки[^\n]*не считала/)
+    // Hunt p2a: the person also asked to put the files into the folder, which is not the work of this skill.
+    expect(skill).toMatch(/загрузить файлы[^\n]*skill `loginom-automation`[^\n]*снова[^\n]*`package-review`/)
+    expect(new TextEncoder().encode(skill).length).toBeLessThanOrEqual(17_000)
+  })
 })
 
 describe("package review and workflow refactor access", () => {
   test("package-review can only use review tools, help, diagnostics and user interaction", () => {
     for (const tool of [
       packageInspectTool,
+      packageFindTool,
       packageReviewReportTool,
       "loginom_connection_required",
       "loginom_find",
@@ -546,6 +701,7 @@ describe("package review and workflow refactor access", () => {
   test("workflow-refactor can use automation tools and inspection", () => {
     for (const tool of [
       packageInspectTool,
+      packageFindTool,
       "loginom_dock_prepare",
       "loginom_dock_node_apply",
       "loginom_dock_action_run",
@@ -559,13 +715,15 @@ describe("package review and workflow refactor access", () => {
       expect(permits("workflow-refactor", tool)).toBe(false)
   })
 
-  test("the report tool belongs to package-review and inspection also works in automation", () => {
+  test("the report tool belongs to package-review; inspection and the search by name also work in automation", () => {
     for (const profile of ["default", "loginom-automation", "workflow-refactor", "loginom-dashboard"] as const)
       expect(permits(profile, packageReviewReportTool)).toBe(false)
 
-    expect(permits("loginom-automation", packageInspectTool)).toBe(true)
-    expect(permits("default", packageInspectTool)).toBe(false)
-    expect(permits("loginom-dashboard", packageInspectTool)).toBe(false)
+    for (const tool of [packageInspectTool, packageFindTool]) {
+      expect(permits("loginom-automation", tool)).toBe(true)
+      expect(permits("default", tool)).toBe(false)
+      expect(permits("loginom-dashboard", tool)).toBe(false)
+    }
   })
 
   test("a fix is reported only by a task that works in Loginom, never by a review, a plan or a dashboard", () => {

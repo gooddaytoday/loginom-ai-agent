@@ -18,6 +18,18 @@ function readBlockingWindows({refs,origin,build}) {
   if(state?.document!==document)return {status:'document_changed'};
   const roots=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog')];
   const short=v=>typeof v==='string'?v.slice(0,512):null;
+  const shown=e=>{const box=e.getBoundingClientRect();return box.width>0&&box.height>0&&getComputedStyle(e).visibility!=='hidden';};
+  const words=text=>(text??'').replace(/\s+/g,' ').trim();
+  // What a person sees in the window. Only a message box gives its text: other dialogs can list files or data.
+  const face=(root,component)=>{
+    const title=words([...root.querySelectorAll('[role="heading"],.x-title-text')].find(shown)?.textContent).slice(0,120);
+    const buttons=[...new Set([...root.querySelectorAll('[data-tid*=";tlb;"],.x-btn')].filter(shown).map(e=>words(e.textContent).slice(0,60)).filter(Boolean))].slice(0,6);
+    if(component?.xtype!=='messagebox')return {title,buttons};
+    let text=words(root.innerText??root.textContent);
+    if(title&&text.startsWith(title))text=text.slice(title.length).trim();
+    for(const label of [...buttons].reverse())if(text.endsWith(label))text=text.slice(0,-label.length).trim();
+    return {title,text:text.slice(0,400),buttons};
+  };
   return {status:'observed',viewport:{width:innerWidth,height:innerHeight,scroll_x:globalThis.scrollX??null,scroll_y:globalThis.scrollY??null,
     visual_offset_top:globalThis.visualViewport?.offsetTop??null,visual_offset_left:globalThis.visualViewport?.offsetLeft??null},
     windows:refs.map(ref=>{
@@ -26,7 +38,7 @@ function readBlockingWindows({refs,origin,build}) {
       const root=found[0],box=root.getBoundingClientRect(),style=getComputedStyle(root);
       const component=globalThis.Ext?.getCmp?.(root.id??root.getAttribute('id')),prep=globalThis.__loginomDockPreparationV1;
       return {ref,status:'observed',tid:short(root.getAttribute('data-tid')),id:short(root.id??root.getAttribute('id')),
-        class_name:short(root.getAttribute('class')),bounding_box:{x:box.x,y:box.y,width:box.width,height:box.height},
+        ...face(root,component),class_name:short(root.getAttribute('class')),bounding_box:{x:box.x,y:box.y,width:box.width,height:box.height},
         style:Object.fromEntries(['display','visibility','opacity','position','top','left','width','height','transform','zIndex'].map(k=>[k,short(style[k])])),
         native_owner:{class_name:short(component?.$className),xtype:short(component?.xtype),exact_dom:component?.el?.dom===root,
           hidden:typeof component?.hidden==='boolean'?component.hidden:null,
@@ -336,7 +348,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if (dom.length >= maxElements) throw scanLimitError('elements','Selected region or global guards exceed the scan budget');
       seenElements.add(element);dom.push(element);
     };
-    const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
+    const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";WizrdMCF;btnClose"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
     // E2E utils/selectors.Format: whitespace -> underscore, comma removed.
     // This finds candidates, not filesystem identity or absence. CSS hex escapes
     // keep arbitrary filename characters data rather than selector syntax.
@@ -371,7 +383,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       const index=Number(match[1]),offset=columnPage?.offset??0;
       return index>=offset&&index<offset+(columnPage?.limit??8);
     };
-    const definitionFilter=definitionPrefix?{acceptNode:element=>{
+    // Rows and column headers of a preview are data, not controls: the schema and the messages are read from the client's own
+    // stores. A formula preview draws every field the formulas use in all its rows, and a header of a node preview is 28
+    // elements: formulas over 24 fields, or 210 columns, filled the budget of a step.
+    const previewData=/^MF;TF(?:-\d+)?;(?:ModelForm;PreviewWindow;PreviewForm;DataSetForm;(?:grdDataTable|normalHeaderCt)|WizrdMCF;CalcPreviewForm;(?:grdPreview|grdVars|CodeConsole))$/;
+    const definitionFilter=definitionPrefix||omitTableCells===true?{acceptNode:element=>{
       charge();const tid=element.getAttribute('data-tid')??'',base=definitionPrefix+';WizrdMCF;';
       // Reopened logistic wizards retain thousands of nodes in prior cards.
       // Keep the active page and fixed global guards within the same budget.
@@ -386,11 +402,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       if(new RegExp('^'+definitionPrefix+';ViewsForm;BrowseView(?:-[0-9]+)?;grdData$').test(tid)) {
         omittedRegions.add('table_data_cells');return 2;
       }
-      if(tid===definitionPrefix+';ModelForm;PreviewWindow;PreviewForm;DataSetForm;grdDataTable') {
-        // Prepared node procedures read the preview schema through its owned
-        // native column store. Data rows are not controls or schema evidence;
-        // their size must not prevent closing this temporary preview.
+      if(previewData.test(tid)) {
         omittedRegions.add('preview_data_cells');return 2;
+      }
+      if(tid===base+'CalcDataWizard;grdFields;tbl') {
+        omittedRegions.add('calculator_field_rows');return 2; // Its native store gives the fields.
       }
       if(tid===base+'ImportTextFileParamsWizard;ColumnDefsTuning;grdData') {
         omittedRegions.add('import_data_preview');return 2; // FILTER_REJECT: subtree is not configuration.
@@ -427,7 +443,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const wizardButtons=['btnPrev','btnNext','btnDone','btnExecute','btnClose','btnError'];
     // Breadcrumb labels are fixed global context even for a narrow file row;
     // including buttons without their labels loses the observed directory.
-    const wizardSelectors=['[data-tid*=";WizrdMCF;PythonColumnsWizard;BooleanPropEdit;"]','[data-tid$=";WizrdMCF;PythonCodeWizard;cmpCodeCM"]','[data-tid*=";WizrdMCF;ColUnionDataWizard;"]','[data-tid*=";WizrdMCF;VariablesToDataWizard;"]','[data-tid*=";WizrdMCF;CoarseClassesWizard-1;"]','[data-tid*=";WizrdMCF;CoarseClassesWizard-2;"]','[data-tid="EditDataTreeNodeDefForm"] input','[data-tid*=";WizrdMCF;DataToTreeWizard;"]','[data-tid*=";WizrdMCF;TreeToJSONWizard;"]','[data-tid^="EditDataTreeNodeDefForm"]','[data-tid*=";WizrdMCF;AssnRulesWizard;"]','[data-tid*=";WizrdMCF;UngroupDataWizard;"]','[data-tid*=";WizrdMCF;UngroupDataWizard-1;"]','[data-tid*=";WizrdMCF;SmoothingWizard;"]','[data-tid*=";WizrdMCF;MethodSettingsWizard-1;"]','[data-tid^="MethodSettingFrame;"]','[data-tid*=";WizrdMCF;AutoCorrelationWizard;"]','[data-tid*=";WizrdMCF;JSONToTreeWizard;"]','[data-tid*=";WizrdMCF;TreeToDataWizard;"]','[data-tid*=";WizrdMCF;SlidingWindowWizard;"]','[data-tid$=";WizrdMCF;ColumnsEditForm"]','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType"]','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType"] input','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType;trg_picker"]','[data-tid$=";WizrdMCF;ColumnsEditForm;btnApply"]','[data-tid$=";WizrdMCF;ColumnsEditForm;btnCancel"]',...(definitionPrefix?['[data-tid='+JSON.stringify(definitionPrefix+';ModelForm;btnToggleActivateCurrent')+']','[data-tid='+JSON.stringify(definitionPrefix+';up')+']']:[]),'[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;edtFileName"] .x-form-error-msg', '[data-tid$=";ModelForm;cmpDiagram"]','[data-tid$=";NavigationBar;NavigationPanel"]','[data-tid*=";cnrNaviMode;b.s_"]','[data-tid*=";cnrNaviMode;b.s"] .x-btn-inner-default-toolbar-small','[data-tid$=";WizrdMCF"]','[data-tid$=";WizrdMCF;cardWizardPanel;p.h;p.t"]',
+    const wizardSelectors=['[data-tid*=";WizrdMCF;PythonColumnsWizard;BooleanPropEdit;"]','[data-tid$=";WizrdMCF;PythonCodeWizard;cmpCodeCM"]','[data-tid*=";WizrdMCF;ColUnionDataWizard;"]','[data-tid*=";WizrdMCF;VariablesToDataWizard;"]','[data-tid*=";WizrdMCF;CoarseClassesWizard-1;"]','[data-tid*=";WizrdMCF;CoarseClassesWizard-2;"]','[data-tid="EditDataTreeNodeDefForm"] input','[data-tid*=";WizrdMCF;DataToTreeWizard;"]','[data-tid*=";WizrdMCF;TreeToJSONWizard;"]','[data-tid^="EditDataTreeNodeDefForm"]','[data-tid*=";WizrdMCF;AssnRulesWizard;"]','[data-tid*=";WizrdMCF;UngroupDataWizard;"]','[data-tid*=";WizrdMCF;UngroupDataWizard-1;"]','[data-tid*=";WizrdMCF;SmoothingWizard;"]','[data-tid*=";WizrdMCF;MethodSettingsWizard-1;"]','[data-tid^="MethodSettingFrame;"]','[data-tid*=";WizrdMCF;AutoCorrelationWizard;"]','[data-tid*=";WizrdMCF;JSONToTreeWizard;"]','[data-tid*=";WizrdMCF;TreeToDataWizard;"]','[data-tid*=";WizrdMCF;SlidingWindowWizard;"]','[data-tid$=";WizrdMCF;ColumnsEditForm"]','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType"]','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType"] input','[data-tid$=";WizrdMCF;ColumnsEditForm;cbxNormType;trg_picker"]','[data-tid$=";WizrdMCF;ColumnsEditForm;btnApply"]','[data-tid$=";WizrdMCF;ColumnsEditForm;btnCancel"]',...(definitionPrefix?['[data-tid='+JSON.stringify(definitionPrefix+';ModelForm;btnToggleActivateCurrent')+']','[data-tid='+JSON.stringify(definitionPrefix+';up')+']','[data-tid='+JSON.stringify(definitionPrefix+';back')+']']:[]),'[data-tid$=";WizrdMCF;ImportTextFilePreviewWizard;edtFileName"] .x-form-error-msg', '[data-tid$=";ModelForm;cmpDiagram"]','[data-tid$=";NavigationBar;NavigationPanel"]','[data-tid*=";cnrNaviMode;b.s_"]','[data-tid*=";cnrNaviMode;b.s"] .x-btn-inner-default-toolbar-small','[data-tid$=";WizrdMCF"]','[data-tid$=";WizrdMCF;cardWizardPanel;p.h;p.t"]',
       ...Object.values(wizardMarkers).flat().map(suffix=>'[data-tid$=";WizrdMCF'+suffix+'"]'),
       '[data-tid$=";WizrdMCF;ReplaceColumnsWizard;btnTypeChange"]','[data-tid$=";WizrdMCF;ReplaceColumnsWizard;grdDataList"]',
       // Its grid identifies the stage; this separate guard identifies the
@@ -866,12 +882,16 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       }
       return storageInventories.get(grid);
     };
+    // A script node is closed to every ordinary gesture, so its code is reached through its own procedure only. The node of
+    // the running step still has to be selected before its launch: one click on its body, which opens nothing.
+    const ownScriptBody = element => { const native=nativeGraphControl(element);
+      return native?.status==='script'&&!!preparedNodeId&&native.node_id===preparedNodeId&&graphNodeOf(element)?.part==='body'; };
     const controlCodeIdentity = element => {
       const tid=getTid(element),stem=workflow?.prefix+';FileStorageForm;colName_';
       let controlTid=tid??'';
       // Native graph types own this permission; the caption embedded in a
       // verified non-script node's tid is data. Keep name/id and editor guards.
-      if(nativeGraphControl(element)?.status==='non_script')controlTid=graphPrefix;
+      if(nativeGraphControl(element)?.status==='non_script'||ownScriptBody(element))controlTid=graphPrefix;
       // colName_<filename> is data in a readonly storage cell, not an editor
       // identity. Keep name/id and all other dangerous-control guards intact.
       if(workflow&&element.tagName==='TD'&&!element.isContentEditable&&!element.closest('[contenteditable="true"]')&&tid?.startsWith(stem)){
@@ -897,7 +917,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       // submission belongs to dock_artifact_upload and its pinned grant.
       || !!element.closest('[data-tid$=";FileStorageForm;btnUpload"]')
       || element.matches('input[type="url"],input[type="file"],input[type="hidden"]')
-      || nativeGraphControl(element)?.status!=='non_script' && nativeGraphControl(element)!==null
+      || nativeGraphControl(element)?.status!=='non_script' && nativeGraphControl(element)!==null && !ownScriptBody(element)
       // A native-bound Python node body/label/settings control is named
       // "Python" by Loginom; its code editor stays behind the owned wizard.
       || /(?:^|[;_ -])(?:script|javascript|python|codeeditor)(?:[;_ -]|$)/i.test(controlCodeIdentity(element))
@@ -927,11 +947,18 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       Object.assign(checks,{caption_nonempty:!!caption,caption_bounded:caption.length<=241,message_nonempty:!!message.trim(),message_bounded:message.length<=4096});
       return finish(Object.values(checks).every(Boolean)?{kind:'error',caption,message}:null);
     };
+    // Loginom reports its own errors in the box of ErrorMsg. Questions live in other boxes.
+    const nativeError=element=>{
+      const own=(o,k)=>o&&Object.getOwnPropertyDescriptor(o,k)?.value;
+      const box=/^msgbox(?:-\d+)?$/.test(getTid(element)??'')?own(own(globalThis.bg?.ext?.errormessage?.ErrorMsg,'FInstance'),'FMessageBox'):null;
+      return !!box&&own(own(box,'el'),'dom')===element&&globalThis.Ext?.getCmp?.(element.id)===box;
+    };
     const dialogs = dialogElements.map(element => ({ ref: refOf(element), title: short(element.getAttribute('aria-label') ?? select('[role="heading"],.x-title-text').find(item => element.contains(item))?.textContent),
         text: getTid(element)==='toast'&&element.classList.contains('bg-notify-msg-color-error')?''
           :textOf(element, downloadToastObservation&&getTid(element)==='toast'),
         ...(downloadToastObservation&&getTid(element)==='toast'?{class_name:short(element.getAttribute('class'),512)}:{}),
         ...(errorToast(element)?{error_toast:errorToast(element)}:{}),
+        ...(nativeError(element)?{native_error:true}:{}),
         ...(nodeErrorToastObservation&&getTid(element)==='toast'?{error_toast_diagnostic:errorToastDiagnostics.get(element)}:{}),
         bounding_box: boxOf(element), z_index: Number(getComputedStyle(element).zIndex) || 0, identity: identityOf(element) }));
     const dialogRef = element => {
@@ -1032,7 +1059,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const ports=collections.flat();
           const boundaryRole=value(diagram,'FIsSubmodel')===true&&(value(diagram,'GenericInputNode')===node?'input':value(diagram,'GenericOutputNode')===node?'output':null);
           if(boundaryRole&&icon==='bg-vendor-icon-nullvendor'&&data&&ports.every(p=>value(p,'parent')===node&&value(value(p,'FCell'),'parent')===cell&&value(p,'FType')===(boundaryRole==='input'?1:0)))nativeBoundaryRoles.set(guid,boundaryRole);
-          const portCells=new Map(),portGuids=new Map();
+          let portDrawings;const portCells=new Map(),portGuids=new Map();
           for(const p of ports){charge();const c=value(p,'FCell'),g=value(p,'FGuid');portCells.set(c,(portCells.get(c)??0)+1);portGuids.set(g,(portGuids.get(g)??0)+1);}
           for(const port of ports){
             charge();const portCell=value(port,'FCell'),portGuid=value(port,'FGuid'),type=value(port,'FType'),subtype=value(port,'FSubType');
@@ -1042,7 +1069,21 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
             if(value(port,'parent')!==node||!portCell||typeof portCell!=='object'||value(portCell,'parent')!==cell
               ||portCells.get(portCell)!==1||typeof portGuid!=='string'||!portGuid||portGuid.length>128||portGuids.get(portGuid)!==1
               ||![0,1].includes(type)||!Number.isInteger(subtype)||subtype<1||subtype>9)continue;
-            const element=value(value(getState.call(view,portCell),'shape'),'node'),portTid=getTid(element);
+            const drawn=getState.call(view,portCell);
+            let element=value(value(drawn,'shape'),'node');
+            if(element&&!getTid(element)){
+              // Loginom draws a port anew and leaves its name with another drawing. That one stands where the port does beside the
+              // body of its node: the same distance on the page and in the diagram, give or take the rounding.
+              const body=boxOf(shape),centre=(b,at,size)=>value(b,at)+value(b,size)/2;
+              if(!portDrawings){
+                const taken=new Set(ports.map(p=>value(value(getState.call(view,value(p,'FCell')),'shape'),'node')));
+                portDrawings=nativeGraphElements.filter(e=>{charge();return /;(?:Input|Output)_[^;]+$/.test(getTid(e))&&getTid(e).startsWith(tid+';')&&unique(e)&&visible(e)&&!taken.has(e);});
+              }
+              const named=portDrawings.filter(e=>getTid(e).startsWith(tid+';'+(type===0?'Input_':'Output_'))
+                &&[['x','width'],['y','height']].every(([at,size])=>Math.abs(centre(boxOf(e),at,size)-centre(body,at,size)-centre(drawn,at,size)+centre(rendered,at,size))<=2));
+              element=named.length===1?named[0]:null;
+            }
+            const portTid=getTid(element);
             if(!portTid?.startsWith(tid+';'+(type===0?'Input_':'Output_')))continue;
             const portData=value(port,'data');retain(element,[...identity,port,portCell,...(portData&&typeof portData==='object'?[portData]:[])],icon);
             const suffix=portTid.slice(tid.length+1),variable=/^(Input|Output)_Var-(\d+)$/.exec(suffix),control=suffix==='Input_ControlVar';
@@ -1139,7 +1180,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       // components to this graph GUID; verify that exact component still
       // belongs to the active workflow before retaining its overflow caption.
       const pending=component?._node?.data?.node;
-      if(wizard.status==='absent'&&['bg-vendor-icon-calcvariables','bg-vendor-icon-importtextfile','bg-vendor-icon-importexcelfile'].some(c=>icons[0].classList.contains(c))
+      // Any node can be cut off, the deeper its workflow the sooner: its crumb carries the icon of the same node on the scheme.
+      const drawn=(app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController?.FDiagram?.FNodes?.FCollection??[]).filter(n=>n.FGuid===preparedNodeId);
+      if(wizard.status==='absent'&&drawn.length===1&&!!drawn[0].FIconCls&&icons[0].classList.contains(drawn[0].FIconCls)
         &&preparedPendingWizardNode?.tid===getTid(element)&&preparedPendingWizardNode.label===element.textContent.trim()
         &&app?.ModelNodeTreeNode&&pending instanceof app.ModelNodeTreeNode&&pending.FGuid===preparedNodeId
         &&component?.el?.dom===element&&node&&pending.ParentNode===node)return true;
@@ -2800,8 +2843,9 @@ function readRenderedInputMapping(observation) {
     if (discoverRoots) {
       const regions=regionElements.filter(element=>visible(element) && !sensitive(element) && scopeOf(element)!=='inactive_workflow')
         // Deliver the current wizard root before its tables, so a changing form
-        // can be read narrowly without paging through those tables first.
-        .sort((a,b)=>{const rank=e=>getTid(e)===workflow?.prefix+';WizrdMCF'?0:wizardCombos.has((getTid(e)??'').replace(/;boundlist$/,'')) && (getTid(e)??'').endsWith(';boundlist')?1:getTid(e)===workflow?.prefix+';FileStorageForm;pnlFileStorage;tbl'?2:(getTid(e)??'').endsWith(';MapTreeForm;tree')?3:4;return rank(a)-rank(b);});
+        // can be read narrowly without paging through those tables first. Its Close button
+        // and an open window follow: every row of a long list is a table and would push them past the end.
+        .sort((a,b)=>{const rank=e=>getTid(e)===workflow?.prefix+';WizrdMCF'?0:e.matches('[data-tid$=";WizrdMCF;btnClose"],[role="dialog"],.x-window,.bg-dialog')?1:wizardCombos.has((getTid(e)??'').replace(/;boundlist$/,'')) && (getTid(e)??'').endsWith(';boundlist')?1:getTid(e)===workflow?.prefix+';FileStorageForm;pnlFileStorage;tbl'?2:(getTid(e)??'').endsWith(';MapTreeForm;tree')?3:4;return rank(a)-rank(b);});
       const elements=regions.slice(0,240).map(element=>({ref:refOf(element),tid:getTid(element),identity:identityOf(element),
         kind:'region',label:textOf(element),scope:scopeOf(element),visible:true,enabled:enabled(element),allowed_actions:[],
         signature:{tag:element.tagName.toLowerCase()},bounding_box:boxOf(element)}));
@@ -2975,13 +3019,21 @@ function readRenderedInputMapping(observation) {
         else valid=false;
         const row=selectedProcesses[0],record=records.get(row.record_id),d=record?.data;
         const selected=[...grid.querySelectorAll('table.x-grid-item')].filter(e=>e.classList.contains('x-grid-item-selected'));
-        const states=typeof d?.ProgressBarCls==='string'?d.ProgressBarCls.split(/\s+/).filter(t=>t.startsWith('bg-progress-ptps')):[];
-        if(valid&&owners.length===1&&owners[0].data&&d?.ModelNode===owners[0].data
+        const statesOf=d=>typeof d?.ProgressBarCls==='string'?d.ProgressBarCls.split(/\s+/).filter(t=>t.startsWith('bg-progress-ptps')):[];
+        const states=statesOf(d);
+        if(valid&&owners.length===1&&owners[0].data
           &&selected.length===1&&selected[0].getAttribute('data-recordid')===row.record_id
-          &&String(d.id).includes('.')&&d.CanCancelProcess===true&&d.Status!==3
-          &&states.length===1&&['bg-progress-ptpsProcessing','bg-progress-ptpsNotResponding'].includes(states[0]))
-          cancellation={root_id:String(root.internalId),record_id:row.record_id,process_id:String(d.id),node_id:preparedNodeId,
-            owner_verified:true,can_cancel:true,source:'native_process_model_identity'};
+          &&d?.CanCancelProcess===true&&d.Status!==3
+          &&states.length===1&&['bg-progress-ptpsProcessing','bg-progress-ptpsNotResponding'].includes(states[0])) {
+          // A running group is offered only through the one child of the prepared node that still waits in it.
+          const own=(record.childNodes??[]).filter(r=>r.data?.ModelNode===owners[0].data);
+          const waiting=!String(d.id).includes('.')&&d.loaded===true&&own.length===1&&own[0].data.CanCancelProcess===false
+            &&statesOf(own[0].data).join()==='bg-progress-ptpsNotStarted'?own[0]:null;
+          if(String(d.id).includes('.')?d.ModelNode===owners[0].data:waiting)
+            cancellation={root_id:String(root.internalId),record_id:row.record_id,process_id:String(d.id),node_id:preparedNodeId,
+              owner_verified:true,can_cancel:true,source:'native_process_model_identity',
+              ...(waiting?{waiting_process_id:String(waiting.data.id),waiting_record_id:String(waiting.internalId)}:{})};
+        }
       }
       for(const action of ['mniShowNodeToProcess','mniShowCompletedProcesses',...(cancellation?['mniCancel']:[])]) {
         const tid='mnContextMenu;'+action,items=tids.get(tid)??[];
@@ -3441,7 +3493,8 @@ function readRenderedInputMapping(observation) {
       }
     }
     // Expose only native-bound source cells for exact manual output creation.
-    if(!discoverRoots&&wizard.stage==='output_mapping')for(const form of ['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard']){
+    if(!discoverRoots&&['output_mapping','input_mapping'].includes(wizard.stage))for(const form of wizard.stage==='input_mapping'?['TuneDataSourceMappingWizard']
+      :['DerivedDataSourceOutputSocketWizard','DerivedDataSourceMappingEngineOutputPortWizard']){
       const base=wizard.root_tid+';'+form+';',modes=tids.get(base+'rbLinks')??[],grids=tids.get(base+'grdSourceColumns;tbl')??[];
       if(modes.length!==1||!modes[0].classList.contains('x-form-cb-checked')||grids.length!==1)continue;
       const grid=grids[0],view=globalThis.Ext?.getCmp?.(grid.id),store=view?.getStore?.(),records=store?.getData?.()?.items;
@@ -3549,6 +3602,16 @@ function readRenderedInputMapping(observation) {
           &&e.closest('[data-tid='+JSON.stringify(workflow.prefix+';NavigationBar')+']')
           &&e.querySelectorAll('.navigation-icon-up').length===1&&visible(e)&&!sensitive(e);
       }):[];
+    // The path still names settings that were not opened, while its scenario is on the screen (No to the deactivation question).
+    // Back is that way only when the previous step of this very path bar is the scenario that is open.
+    const navigationBack=wizard.status==='absent'&&!dialogs.length&&preparedPendingWizardNode&&preparedNativeNodeId===preparedNodeId
+      &&(tids.get(workflow?.prefix+';back')??[]).length===1?tids.get(workflow.prefix+';back').filter(e=>{
+        const component=globalThis.Ext?.getCmp?.(e.id),owner=e.closest('[data-tid='+JSON.stringify(workflow.prefix+';NavigationBar')+']');
+        const bar=owner&&globalThis.Ext?.getCmp?.(owner.id),open=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.Node?.data?.node;
+        return component?.el?.dom===e&&component.disabled!==true&&e.getAttribute('data-qtip')==='Назад'
+          &&bar?.el?.dom===owner&&!!open&&bar.FHistoryItems?.[bar.FHistoryIndex-1]?.data?.node===open
+          &&e.querySelectorAll('.navigation-icon-back').length===1&&visible(e)&&!sensitive(e);
+      }):[];
     const slidingWindowControl=element=>{
       if(wizard.stage!=='sliding_window')return false;
       const tid=getTid(element)??'',base=wizard.root_tid+';SlidingWindowWizard;';
@@ -3566,7 +3629,7 @@ function readRenderedInputMapping(observation) {
       &&(/;(?:pedSamplingMethod|pedTestPriorityPosition);ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'')
         || /;(?:StratifiedMethodForm;grdStratifiedGrid;headercontainer;UsageFlag_[^;]+|BiasedMethodForm;colDisplayName_[^;]+|BiasedMethodForm;colBiasedValue_[^;]+)$/.test(getTid(element)??'')
         || /;SizeGridForm;col(?:SizeType|AbsoluteSize)_[^;]+$|;SequenceMethodForm;col[^;]+$/.test(getTid(element)??''))
-      || wizard.stage==='col_union'&&/;ColUnionDataWizard;colDisplayText_[012]$/.test(getTid(element)??'') || wizard.stage==='auto_correlation'&&/;AutoCorrelationWizard;pedDomainCalc;ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || wizard.stage==='corr_analysis'&&/;CorrAnalysisWizard;colChk(?:First|Second)Set_[^;]+$/.test(getTid(element)??'') || slidingWindowControl(element) || navigationUp.length===1&&element===navigationUp[0] || wizard.stage==='lin_regression'&&(getTid(element)??'')===wizard.root_tid+';LinRegressionWizard;pedRegressionMethod;ValueControl;trg_picker' || wizard.stage==='normalization'&&((getTid(element)??'').startsWith(wizard.root_tid+';NormTuneWizard;colDisplayName_')||getTid(element)===wizard.root_tid+';ColumnsEditForm;cbxNormType;trg_picker'||(getTid(element)??'').startsWith(wizard.root_tid+';NormTuneWizard;NormSettingsForm;DiscreteNormParamsForm;cbxReferenceType;')&&/;(?:trg_picker|boundlist;Первое_в_списке)$/.test(getTid(element)??'')) || /;WizrdMCF;CrossTabWizard;pedDisplayNameSeparator;ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || crossTableCells.has(state.ids.get(element)) || collapseCells.has(state.ids.get(element)) || missingValuesCells.has(state.ids.get(element)) || dateTimeCells.has(state.ids.get(element)) || smoothingCells.has(state.ids.get(element)) || elimOutlierCells.has(state.ids.get(element)) || !!graphNodeOf(element) || /;btnProduceType;mn;dpt(?:Default|Supplement|Replace)$/.test(getTid(element)??'') || replacementCells.has(state.ids.get(element)) || enrichCells.has(state.ids.get(element)) || unionCells.has(state.ids.get(element)) || ungroupCells.has(state.ids.get(element)) || joinCells.has(state.ids.get(element)) || /^MF;TF(?:-\d+)?;ModelForm;PreviewWindow;p\.h;close$/.test(getTid(element)??'') || element===storageRoot || filterCells.has(state.ids.get(element)) || reformColumnCells.has(state.ids.get(element)) || outputColumnCells.has(state.ids.get(element)) || tableScrollers.has(state.ids.get(element)) || viewerControls.has(state.ids.get(element)) || /;ViewsForm;colVendors_Визуализаторы>[^;]+;TreeText$/.test(getTid(element)??'') || processGridControls.has(state.ids.get(element)) || processExpanders.has(state.ids.get(element)) || outputScroller(element) || importScroller(element) || processCells.has(state.ids.get(element)) || processMenuControls.has(state.ids.get(element)) || sortingCells.has(state.ids.get(element)) || groupingCells.has(state.ids.get(element)) || datatovarCells.has(state.ids.get(element)) || !!comboPart(element) || importColumnCellRefs.has(state.ids.get(element)) || element.matches('button,input,textarea,select,[contenteditable="true"],[role="button"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[role="tab"],[role="treeitem"],[role="option"],[role="spinbutton"]')
+      || wizard.stage==='col_union'&&/;ColUnionDataWizard;colDisplayText_[012]$/.test(getTid(element)??'') || wizard.stage==='auto_correlation'&&/;AutoCorrelationWizard;pedDomainCalc;ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || wizard.stage==='corr_analysis'&&/;CorrAnalysisWizard;colChk(?:First|Second)Set_[^;]+$/.test(getTid(element)??'') || slidingWindowControl(element) || [navigationUp,navigationBack].some(way=>way.length===1&&element===way[0]) || wizard.stage==='lin_regression'&&(getTid(element)??'')===wizard.root_tid+';LinRegressionWizard;pedRegressionMethod;ValueControl;trg_picker' || wizard.stage==='normalization'&&((getTid(element)??'').startsWith(wizard.root_tid+';NormTuneWizard;colDisplayName_')||getTid(element)===wizard.root_tid+';ColumnsEditForm;cbxNormType;trg_picker'||(getTid(element)??'').startsWith(wizard.root_tid+';NormTuneWizard;NormSettingsForm;DiscreteNormParamsForm;cbxReferenceType;')&&/;(?:trg_picker|boundlist;Первое_в_списке)$/.test(getTid(element)??'')) || /;WizrdMCF;CrossTabWizard;pedDisplayNameSeparator;ValueControl;(?:trg_picker|boundlist;[^;]+)$/.test(getTid(element)??'') || crossTableCells.has(state.ids.get(element)) || collapseCells.has(state.ids.get(element)) || missingValuesCells.has(state.ids.get(element)) || dateTimeCells.has(state.ids.get(element)) || smoothingCells.has(state.ids.get(element)) || elimOutlierCells.has(state.ids.get(element)) || !!graphNodeOf(element) || /;btnProduceType;mn;dpt(?:Default|Supplement|Replace)$/.test(getTid(element)??'') || replacementCells.has(state.ids.get(element)) || enrichCells.has(state.ids.get(element)) || unionCells.has(state.ids.get(element)) || ungroupCells.has(state.ids.get(element)) || joinCells.has(state.ids.get(element)) || /^MF;TF(?:-\d+)?;ModelForm;PreviewWindow;p\.h;close$/.test(getTid(element)??'') || element===storageRoot || filterCells.has(state.ids.get(element)) || reformColumnCells.has(state.ids.get(element)) || outputColumnCells.has(state.ids.get(element)) || tableScrollers.has(state.ids.get(element)) || viewerControls.has(state.ids.get(element)) || /;ViewsForm;colVendors_Визуализаторы>[^;]+;TreeText$/.test(getTid(element)??'') || processGridControls.has(state.ids.get(element)) || processExpanders.has(state.ids.get(element)) || outputScroller(element) || importScroller(element) || processCells.has(state.ids.get(element)) || processMenuControls.has(state.ids.get(element)) || sortingCells.has(state.ids.get(element)) || groupingCells.has(state.ids.get(element)) || datatovarCells.has(state.ids.get(element)) || !!comboPart(element) || importColumnCellRefs.has(state.ids.get(element)) || element.matches('button,input,textarea,select,[contenteditable="true"],[role="button"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[role="tab"],[role="treeitem"],[role="option"],[role="spinbutton"]')
       || wizard.calculator_preview?.status==='observed'&&getTid(element)===wizard.calculator_preview.root_tid+';p.h;close'
       || /;(?:Input|Output)_[^;]+$|;Label;Label$|;Graph;[^;]+$|;btn[^;]+$|;edt[^;]+$|;mi[^;]+$|;tb(?:-\d+)?$|;CalcDataWizard;btnCalcMode;mn;cm(?:Expression|JavaScript)$/.test(getTid(element) ?? '')
       // Pinned E2E bg/selectors.ts:272,279,286: palette tree labels and
@@ -3658,7 +3721,7 @@ function readRenderedInputMapping(observation) {
       // Preserve a real uniquely labelled node whose actual name is Vertex.
       .filter(element=>!ownedGraph(element) || getTid(element)!==graphPrefix+'Vertex' || graphNodeOf(element))
       .filter(element=>!element.closest('[data-tid="mnContextMenu"]') || processMenuControls.has(state.ids.get(element))).filter(element=>!selectedRoot || selectedRoot===element || selectedRoot.contains(element)
-        ||navigationUp.length===1&&element===navigationUp[0]&&getTid(selectedRoot)===definitionPrefix+';NavigationBar;NavigationPanel'
+        ||[navigationUp,navigationBack].some(way=>way.length===1&&element===way[0])&&getTid(selectedRoot)===definitionPrefix+';NavigationBar;NavigationPanel'
         ||preparedNodeId&&getTid(selectedRoot)===definitionPrefix+';ModelForm;cmpDiagram'&&getTid(element)===definitionPrefix+';ModelForm;btnToggleActivateCurrent')
       .sort((left, right) => controlPriority(left) - controlPriority(right));
     const checkStateOf = element => {
@@ -3822,9 +3885,12 @@ function readRenderedInputMapping(observation) {
       const deactivate=native.tooltip==='Выполнить узел'&&element.getAttribute('data-qtip')==='Деактивировать узел'
         &&element.querySelectorAll('.bg-icon-stop').length===1;
       if(!execute&&!deactivate)return null;
+      // A graph redrawn as a whole after a wizard closes gives its nodes their new status and leaves this caption as it
+      // was. The press follows the status: under «Деактивировать узел» of an inactive node it would launch the node.
+      const status=matches[0].GetStatus?.(),active=Number.isInteger(status)?status===1:deactivate;
       const dom=d.FmxGraph.view?.getState?.(matches[0].FCell)?.shape?.node;
       if(!dom||!d.FmxGraph.container.contains(dom)||getTid(dom)!==workflow.prefix+';Graph;'+getTid(dom)?.split(';Graph;')[1])return null;
-      return {node_id:preparedNodeId,node_ref:refOf(dom),mode:execute?'execute':'deactivate',source:'native_selected_graph_node'};
+      return {node_id:preparedNodeId,node_ref:refOf(dom),mode:active?'deactivate':'execute',source:'native_selected_graph_node'};
     };
     // Large graphs can fill the compact page before its workflow toolbar or
     // the prepared predecessor's ports. Reserve their exact bound controls,
@@ -3855,6 +3921,11 @@ function readRenderedInputMapping(observation) {
       const centerOnly=(wideImport&&!importCell||wideTextOutputGrid&&!wideOutputCell)&&wizardForms[0].contains(element);
       const interaction = interactionOf(element, dateTimeCells.get(state.ids.get(element))?.role==='format_cell' ? hit=>!hit.closest('img.x-grid-checkcolumn') : undefined,
         importCell||wideOutputCell?scrollHitBounds(element.parentElement):undefined,centerOnly);
+      // A graph part under a panel beside the diagram, unlike one under a tooltip, is reached by moving the view.
+      if(interaction.state==='point_not_observed'&&ownedGraph(element)){
+        const area=boxOf(graphContainer),box=boxOf(element),x=box.x+box.width/2-area.x,y=box.y+box.height/2-area.y;
+        if(x<0||y<0||x>=area.width||y>=area.height)interaction.beyond_diagram=true;
+      }
       const checkState=checkStateOf(element);
       const calculatorEditor=calculatorEditorOf(element);
       const combo=comboPart(element);
@@ -4021,7 +4092,7 @@ function readRenderedInputMapping(observation) {
         enabled: isEnabled, visible: true, interaction, bounding_box: boxOf(element),
         // A bounded prefix is not a sufficient value precondition. A dedicated
         // large-field driver must establish its own complete read/write contract.
-        allowed_actions: datatovarField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : ungroupField ? (allowed&&interaction.state==='point_observed'?['click','double_click','right_click','drag','press',...(scroll?['scroll']:[])]:[]) : smoothingCell ? (allowed && interaction.state==='point_observed' ? ['click',...(smoothingCell.part==='algorithm'?['double_click','press']:[]),...(scroll?['scroll']:[])] : []) : elimOutlierCell ? (allowed&&interaction.state==='point_observed'?['click',...(scroll?['scroll']:[])]:[]) : crossTableField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : collapseField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[])]:[]) : missingValuesField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[])]:[]) : dateTimeCell ? (allowed&&interaction.state==='point_observed'?['click',...(dateTimeCell.role==='format_editor'?['fill','press']:[]),...(scroll?['scroll']:[])]:[]) : replacementField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : enrichField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[]),...(horizontalScroll?['scroll_horizontal']:[])]:[]) : unionField ? (allowed&&interaction.state==='point_observed'?['click','right_click','press',...(scroll?['scroll']:[]),...(horizontalScroll?['scroll_horizontal']:[])]:[]) : joinField ? (allowed&&interaction.state==='point_observed'?['click','right_click','drag','press',...(scroll?['scroll']:[])]:[]) : filterCell ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(editable?['fill']:[]),...(scroll?['scroll']:[])]:[]) : tid===workflow?.prefix+';ModelForm;btnToggleActivateCurrent' ? (allowed&&graphExecution&&interaction.state==='point_observed'?[graphExecution.mode==='execute'?'execute_graph_node':'deactivate_graph_node']:[]) : element===storageRoot ? (allowed && interaction.state==='point_observed'?['click']:[]) : reformColumnField ? (allowed && interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : outputColumn ? (allowed && interaction.state==='point_observed'?['click','double_click','press']:[]) : tableScroller ? (allowed && interaction.state==='point_observed'?[...(scroll?.ref===refOf(element)?['scroll']:[]),...(horizontalScroll?.ref===refOf(element)?['scroll_horizontal']:[])]:[]) : viewerControl ? (allowed && interaction.state==='point_observed' ? [viewerControl.kind==='enter'?'enter_table':'click'] : []) : processGrid || processExpander ? (allowed && interaction.state==='point_observed' ? (processGrid?['right_click','press',...(scroll?.ref===refOf(element)?['scroll']:[])]:['click']) : []) : outputScroller(element) ? (allowed && scroll && scroll.ref===refOf(element) && interaction.state==='point_observed'?['scroll']:[]) : importScroller(element) ? (allowed && horizontalScroll && interaction.state==='point_observed'?['scroll_horizontal']:[]) : processRow || processMenu ? (allowed && interaction.state==='point_observed' ? (processRow?['click','right_click','press']:processMenu.action==='mniCancel'?['cancel_process']:['click','press',...(processMenu.action==='mniShowNodeToProcess'?['show_process_node']:[])]) : []) : sortingField ? (allowed && interaction.state==='point_observed' ? ['click',...(sortingField.part==='field'?['double_click','press']:[]),...(scroll?['scroll']:[])] : []) : groupingField ? (allowed && interaction.state==='point_observed' ? ['click','double_click','press',...(scroll?['scroll']:[])] : []) : expressionWritable ? ['replace_expression'] : allowed && !valueTruncated ? ['click', 'double_click', 'right_click', 'press', 'drag', ...(editable ? ['fill',...(wizardFields.has(element)?['set_wizard_field']:[])] : []), ...(checkState ? ['set_checked'] : []), ...(wizardStep?['wizard_step']:[]), ...(closeConfirmation?['confirm_wizard_close']:[]), ...(deactivationConfirmation?['confirm_wizard_deactivation']:[]), ...(openWizard?['open_wizard','begin_wizard']:[]),...(openNodeViews?['open_node_views']:[]),...(graphExecution?[graphExecution.mode==='execute'?'execute_graph_node':'deactivate_graph_node']:[]), ...(finishWizard?[finishWizard.mode==='execute'?'execute_wizard':'finish_wizard']:[]), ...(columnClose?[columnClose.mode+'_'+columnClose.scope+'_column']:[]), ...(expressionApply?['apply_expression_parameters']:[]), ...(expressionCancel?['cancel_expression_parameters']:[]), ...(combo?.kind==='option'?['select_wizard_option']:[]), ...(scroll && interaction.state === 'point_observed' ? ['scroll'] : []), ...(horizontalScroll && interaction.state==='point_observed'?['scroll_horizontal']:[])] : [] };
+        allowed_actions: ownScriptBody(element) ? (allowed&&interaction.state==='point_observed'?['click']:[]) : datatovarField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : ungroupField ? (allowed&&interaction.state==='point_observed'?['click','double_click','right_click','drag','press',...(scroll?['scroll']:[])]:[]) : smoothingCell ? (allowed && interaction.state==='point_observed' ? ['click',...(smoothingCell.part==='algorithm'?['double_click','press']:[]),...(scroll?['scroll']:[])] : []) : elimOutlierCell ? (allowed&&interaction.state==='point_observed'?['click',...(scroll?['scroll']:[])]:[]) : crossTableField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : collapseField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[])]:[]) : missingValuesField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[])]:[]) : dateTimeCell ? (allowed&&interaction.state==='point_observed'?['click',...(dateTimeCell.role==='format_editor'?['fill','press']:[]),...(scroll?['scroll']:[])]:[]) : replacementField ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : enrichField ? (allowed&&interaction.state==='point_observed'?['click','press',...(scroll?['scroll']:[]),...(horizontalScroll?['scroll_horizontal']:[])]:[]) : unionField ? (allowed&&interaction.state==='point_observed'?['click','right_click','press',...(scroll?['scroll']:[]),...(horizontalScroll?['scroll_horizontal']:[])]:[]) : joinField ? (allowed&&interaction.state==='point_observed'?['click','right_click','drag','press',...(scroll?['scroll']:[])]:[]) : filterCell ? (allowed&&interaction.state==='point_observed'?['click','double_click','press',...(editable?['fill']:[]),...(scroll?['scroll']:[])]:[]) : tid===workflow?.prefix+';ModelForm;btnToggleActivateCurrent' ? (allowed&&graphExecution&&interaction.state==='point_observed'?[graphExecution.mode==='execute'?'execute_graph_node':'deactivate_graph_node']:[]) : element===storageRoot ? (allowed && interaction.state==='point_observed'?['click']:[]) : reformColumnField ? (allowed && interaction.state==='point_observed'?['click','double_click','press',...(scroll?['scroll']:[])]:[]) : outputColumn ? (allowed && interaction.state==='point_observed'?['click','double_click','press']:[]) : tableScroller ? (allowed && interaction.state==='point_observed'?[...(scroll?.ref===refOf(element)?['scroll']:[]),...(horizontalScroll?.ref===refOf(element)?['scroll_horizontal']:[])]:[]) : viewerControl ? (allowed && interaction.state==='point_observed' ? [viewerControl.kind==='enter'?'enter_table':'click'] : []) : processGrid || processExpander ? (allowed && interaction.state==='point_observed' ? (processGrid?['right_click','press',...(scroll?.ref===refOf(element)?['scroll']:[])]:['click']) : []) : outputScroller(element) ? (allowed && scroll && scroll.ref===refOf(element) && interaction.state==='point_observed'?['scroll']:[]) : importScroller(element) ? (allowed && horizontalScroll && interaction.state==='point_observed'?['scroll_horizontal']:[]) : processRow || processMenu ? (allowed && interaction.state==='point_observed' ? (processRow?['click','right_click','press']:processMenu.action==='mniCancel'?['cancel_process']:['click','press',...(processMenu.action==='mniShowNodeToProcess'?['show_process_node']:[])]) : []) : sortingField ? (allowed && interaction.state==='point_observed' ? ['click',...(sortingField.part==='field'?['double_click','press']:[]),...(scroll?['scroll']:[])] : []) : groupingField ? (allowed && interaction.state==='point_observed' ? ['click','double_click','press',...(scroll?['scroll']:[])] : []) : expressionWritable ? ['replace_expression'] : allowed && !valueTruncated ? ['click', 'double_click', 'right_click', 'press', 'drag', ...(editable ? ['fill',...(wizardFields.has(element)?['set_wizard_field']:[])] : []), ...(checkState ? ['set_checked'] : []), ...(wizardStep?['wizard_step']:[]), ...(closeConfirmation?['confirm_wizard_close']:[]), ...(deactivationConfirmation?['confirm_wizard_deactivation']:[]), ...(openWizard?['open_wizard','begin_wizard']:[]),...(openNodeViews?['open_node_views']:[]),...(graphExecution?[graphExecution.mode==='execute'?'execute_graph_node':'deactivate_graph_node']:[]), ...(finishWizard?[finishWizard.mode==='execute'?'execute_wizard':'finish_wizard']:[]), ...(columnClose?[columnClose.mode+'_'+columnClose.scope+'_column']:[]), ...(expressionApply?['apply_expression_parameters']:[]), ...(expressionCancel?['cancel_expression_parameters']:[]), ...(combo?.kind==='option'?['select_wizard_option']:[]), ...(scroll && interaction.state === 'point_observed' ? ['scroll'] : []), ...(horizontalScroll && interaction.state==='point_observed'?['scroll_horizontal']:[])] : [] };
     });
     scanStage='data_views';
     // VariablesNode has no visible Label cell and cannot be selected like a
@@ -4805,7 +4876,9 @@ function readRenderedInputMapping(observation) {
     const scopedGraph=current.scope==='graph'&&observedGraph?.status==='observed'
       &&typeof observedGraph.native_prefix==='string'&&current.tid?.startsWith(observedGraph.native_prefix)
       &&current.identity.anchor_tid?.startsWith(observedGraph.native_prefix)?observedGraph:null;
-    const locator = locatorFor(current.identity,scopedGraph);
+    // An observation of one window does not see a hidden window of the same name (the preview of the scenario around a
+    // submodel). The reference below still proves the element.
+    const named = locatorFor(current.identity,scopedGraph), locator = await named.count() > 1 ? named.filter({visible:true}) : named;
     if (await locator.count() !== 1) fail('UI_REFERENCE_STALE', 'Observed control is no longer unique');
     const handle = await locator.elementHandle({ timeout: timeout() });
     if (!handle) fail('UI_REFERENCE_STALE', 'Observed control is detached');
@@ -4840,13 +4913,15 @@ function readRenderedInputMapping(observation) {
     const validExtents = box && (isGraphLink ? box.width >= 0 && box.height >= 0 && (box.width > 0 || box.height > 0) : box.width > 0 && box.height > 0);
     if (!box?.styles_visible || !validExtents || ['x', 'y', 'width', 'height'].some(key => !Number.isFinite(box[key])
       || Math.abs(box[key] - current.bounding_box[key]) > 0.75)) fail('UI_REFERENCE_STALE', 'Observed control geometry changed');
-    // Buffered rows and graph controls can be clipped or covered at their centre.
+    // Buffered rows and graph controls can be clipped or covered at their centre, a wizard input by a hint.
     // Hit-test and dispatch the same freshly observed point, including body selection.
     const formatCell = current.date_time_cell?.role==='format_cell';
-    const point = (formatCell || current.process_row || current.output_column || current.reform_column || current.import_definition_cell || current.storage_entry || current.viewer_card || current.wizard_open || current.kind==='port'&&current.scope==='graph' || current.graph_node?.part==='visualizers' || current.graph_node?.part==='body'&&verb==='click') && current.interaction?.state==='point_observed'
+    const point = (formatCell || current.process_row || current.output_column || current.reform_column || current.import_definition_cell || current.storage_entry || current.viewer_card || current.wizard_open || current.wizard_field || current.kind==='port'&&current.scope==='graph' || current.graph_node?.part==='visualizers' || current.graph_node?.part==='body'&&verb==='click') && current.interaction?.state==='point_observed'
       ? current.interaction.point : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     if (!isGraphLink && viewport && (point.x < 0 || point.y < 0 || point.x >= viewport.width || point.y >= viewport.height)) fail('UI_REFERENCE_OFFSCREEN', 'Observed control is outside the viewport');
-    const hit = await handle.evaluate((element, { point, viewport, isGraphLink, formatCell }) => {
+    // A hint over the middle hides it for as long as the pointer rests, and the control still has the free point that was observed.
+    const beside = !isGraphLink && verb!=='drag' && current.interaction?.state==='point_observed' ? current.interaction.point : null;
+    const hit = await handle.evaluate((element, { point, beside, viewport, isGraphLink, formatCell }) => {
       let checked = 0;
       const ownsPoint = candidate => {
         if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y) || candidate.x < 0 || candidate.y < 0
@@ -4856,6 +4931,11 @@ function readRenderedInputMapping(observation) {
         return (target === element || element.contains(target)) && !(formatCell && target?.closest?.('img.x-grid-checkcolumn'));
       };
       if (ownsPoint(point)) return { point, source: 'box_center', candidates_checked: checked };
+      if (beside && ownsPoint(beside)) {
+        // Beside its middle a cell can hold a control of its own; a button is one control all over.
+        const inner = document.elementFromPoint(beside.x, beside.y).closest('[data-tid],a,button,input,img');
+        if (element.matches('a,button') || !inner || inner === element || !element.contains(inner)) return { point: beside, source: 'observed_point', candidates_checked: checked };
+      }
       if (!isGraphLink) return null;
       // A bent SVG link can have empty space at its rectangle center. Sample
       // only its actual geometry, transformed into the current viewport. These
@@ -4877,7 +4957,7 @@ function readRenderedInputMapping(observation) {
         } catch { /* Detached or malformed SVG geometry is never a click target. */ }
       }
       return null;
-    }, { point, viewport, isGraphLink, formatCell });
+    }, { point, beside, viewport, isGraphLink, formatCell });
     if (!hit) {
       if(!effectPossible&&task.snapshot?.wizard?.status==='observed') {
         const waits=trace.filter(e=>e.event==='ui_mask_wait_started').length;
@@ -5477,7 +5557,9 @@ function readRenderedInputMapping(observation) {
                   questionReads++;record('wizard_question_wait',{attempt:questionReads});
                   await page.waitForTimeout(Math.min(100,timeout()));timeout();continue;
                 }
-                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region');
+                const [window]=fresh.ui.dialogs.filter(d=>d.identity?.anchor_tid!=='toast');
+                fail('WIZARD_CONTEXT_CHANGED','The original document and workspace changed while reading the wizard region'
+                  +(window?.text&&window.text!=='[outside selected root]'?'. Loginom shows: «'+window.text.slice(0,300)+'»':''));
               }
               return fresh;
             } catch(error) {
@@ -5536,6 +5618,7 @@ function readRenderedInputMapping(observation) {
           // by the action deadline; the read budget counts only other unsettled states.
           const computing=s=>!s.ui.dialogs.length&&s.ui.masks.length>0
             &&s.ui.masks.every(m=>m.kind==='busy'&&!m.dialog_ref&&m.target_tid===current.wizard.root_tid);
+          let errorText,errorLooks=0;
           for(let attempt=0;attempt<60&&owned(observed)&&!accepted(observed);attempt+=computing(observed)?0:1) {
             if(observed.ui.dialogs.length===1&&/^msgbox(?:-[0-9]+)?$/.test(observed.ui.dialogs[0].identity?.anchor_tid??'')) {
               const dialog=observed.ui.dialogs[0],wizardRoot=postActionRoot,dialogTid=dialog.identity.anchor_tid;
@@ -5557,17 +5640,23 @@ function readRenderedInputMapping(observation) {
                 const expressions=task.snapshot.node_calculator?.expressions?.filter(e=>e.name===nameOrLabel||e.label===nameOrLabel);
                 if(!owned(popup)||popup.ui.masks.length||popup.ui.dialogs.length!==1||popup.ui.dialogs[0].ref!==dialog.ref
                   ||popup.ui.dialogs[0].title!=='Loginom '+current.loginom_build||buttons.length!==1
-                  ||!nameOrLabel||task.snapshot.node_calculator?.verified!==true||expressions?.length!==1)break;
+                  ||!nameOrLabel||task.snapshot.node_calculator?.verified!==true||expressions?.length!==1
+                  ||message!==(errorText??=message))break;
                 const checked=await readUi();
-                if(!owned(checked)||checked.ui.masks.length||!same(checked.ui.dialogs,popup.ui.dialogs)
-                  ||!same(checked.dom_epoch,popup.dom_epoch)||await readError()!==message)break;
-                const target=await checkedHandle(buttons[0],checked.ui.elements.find(e=>e.ref===buttons[0].ref),'click');
-                if(!same(await boundNode(),current.prepared_node_context))break;
+                if(!owned(checked)||checked.ui.masks.length||!same(checked.ui.dialogs.map(d=>d.ref),[dialog.ref])||await readError()!==message)break;
+                // The message box repaints for a moment after it opens, and a hint can lie over OK. The same box with
+                // the same text is looked at again; another window or text is never answered.
+                const target=await checkedHandle(buttons[0],checked.ui.elements.find(e=>e.ref===buttons[0].ref),'click').catch(error=>{
+                  if(['UI_REFERENCE_STALE','UI_REFERENCE_OBSCURED'].includes(error?.code))return null;throw error;});
+                if(!same(await boundNode(),current.prepared_node_context)||await readError()!==message)break;
                 const epoch=await page.evaluate(()=>{const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
                   state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
-                if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','Calculator preview error changed before OK');
+                if(!target||!same(checked.dom_epoch,popup.dom_epoch)||!same(checked.dom_epoch,epoch)) {
+                  if(++errorLooks>=10)fail('UI_EPOCH_CHANGED','Calculator preview error changed before OK');
+                  await page.waitForTimeout(Math.min(100,timeout()));continue;
+                }
                 timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
-                calculatorDialogFailure={status:'observed',root_ref:current.wizard.root_ref,message,field_name:expressions[0].name,source:'loginom_calculator_preview_error_dialog'};
+                calculatorDialogFailure={status:'observed',root_ref:current.wizard.root_ref,message,field_name:expressions[0].name,quoted_as:nameOrLabel,source:'loginom_calculator_preview_error_dialog'};
                 record('wizard_calculator_preview_error_dismissed',{root_ref:current.wizard.root_ref,message});
               } finally {postActionRoot=wizardRoot;}
               if(calculatorDialogFailure) {

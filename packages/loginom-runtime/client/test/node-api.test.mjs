@@ -31,9 +31,11 @@ test('model schema inventory pins W1 variable inputs and excludes private cold w
  // A caption says what comes out of the node, proved by the node's own settings, with last and only as they are (+490 full, +245 compact).
  // dock_node_group moves finished nodes into a submodel (+1414 full, +1023 compact).
  // dock_node_ungroup expands a submodel again (+1360 full, +969 compact).
+ // The source name of an Excel column takes a title above the table, up to 500 characters (+21 full, 0 compact).
+ // An existing join keeps what a request leaves out, and a named new source field gets its column (+134 full, +67 compact).
  for(const [tools,bytes,hash] of [
-  [nodeApiTools,226311,'9ec0ead9758af5fc4f382965a2a0ba95537a6d337f734dbce4382d2d24c9fd5a'],
-  [nodeApiTools.map(userNodeTool),17749,'5a96061111ba11aa3e19c8b02ede7a2ba12b31205bb4e32ace7b8797c19fb753'],
+  [nodeApiTools,226466,'ee85985ab453bdeb5c4ce26bbd706847b98ffca462e1c548eda50f015eb6840b'],
+  [nodeApiTools.map(userNodeTool),17816,'44a4f5ce058edc53b4ad0e8e38ef8beeb35a3380aa6ad1311d12c13f4155ba94'],
  ]){
   const json=JSON.stringify(tools.map(t=>t.inputSchema));
   assert.equal(Buffer.byteLength(json),bytes);

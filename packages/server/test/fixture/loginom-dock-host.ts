@@ -95,7 +95,8 @@ export function scriptedHost(
       return reply({ tools: options.catalog?.(state.generation) ?? [] })
     }
     if (request.method === "packageUploadTarget") {
-      if (run.scope?.profile !== "loginom-automation") return fail("LOGINOM_SCOPE_DENIED")
+      const profile = run.scope?.profile
+      if (profile !== "package-review" && !HostTaskScope.isAutomationProfile(profile)) return fail("LOGINOM_SCOPE_DENIED")
       const folder = "/sales-user"
       return reply({
         generation: state.generation,
@@ -105,7 +106,7 @@ export function scriptedHost(
       })
     }
     if (request.method === "admit") {
-      if (run.scope?.profile !== "loginom-automation" || !run.prepared) return fail("LOGINOM_SCOPE_DENIED")
+      if (!HostTaskScope.isAutomationProfile(run.scope?.profile) || !run.prepared) return fail("LOGINOM_SCOPE_DENIED")
       const files = input.files as { name: string }[]
       return reply(
         options.admit?.(files) ??

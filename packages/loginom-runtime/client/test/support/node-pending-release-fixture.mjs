@@ -51,11 +51,11 @@ async function stoppedFinishWithRelease() {
  return {...f,job,recover};
 }
 
-async function stoppedFinishWithGuard({receiptState='completed',beforeTarget=false}={}) {
+async function stoppedFinishWithGuard({receiptState='completed',beforeTarget=false,release=false}={}) {
  const input=request(),id=input.operation_id,scope={document_id:node.document_id,workflow_ref:workflow};
  const browserReceipt={operation_id:id+':finish',action_key:'ui.act',action_revision:'1',status:'SUCCEEDED',
   phase:'observed',effect_possible:true,cleanup_complete:true,output:{},error:null,trace:[]};
- const f=fixture({execute:async code=>{
+ const f=fixture({...(release&&{release:proved()}),execute:async code=>{
   assert.match(code,/"receipt_read":true/);
   return {...browserReceipt,operation_id:id,action_key:'operation.receipt',output:{state:receiptState,receipt:browserReceipt}};
  }});

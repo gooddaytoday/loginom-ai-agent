@@ -1,3 +1,5 @@
+import {columnlessNotices} from '../lib/mapping-coverage.mjs';
+import {releaseGraph} from '../lib/node-pending-release.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyNode,releaseNodeApply,validateNodeApplyRequest} from '../lib/node-apply.mjs';
@@ -459,12 +461,6 @@ test('configuration projection uses accepted receipts once and survives replay',
  const result=await f.run();assert.equal(result.status,'SUCCEEDED');assert.equal(projections,1);
  assert.deepEqual(result.configuration.readback.node,result.node);
  assert.deepEqual(await f.run(),result);assert.equal(projections,1);
-});
-test('failed configuration projection cannot create a successful checkpoint',async()=>{
- const f=fixture();f.handlers.get('imports.text').configurationReadback=()=>{throw Error('Incomplete observed settings')};
- const result=await f.run();assert.equal(result.status,'FAILED');
- assert.equal(result.error.code,'NODE_CONFIGURATION_READBACK_FAILED');
- assert.equal(f.records.at(-1).phase,'node_checkpoint');
 });
 test('unsupported parameters reject before journal or graph',async()=>{
  const f=fixture(),p=request();p.parameters.unsupported=true;await assert.rejects(f.run(p),/unsupported/);assert.equal(f.calls.length,0);assert.equal(f.records.length,0);
@@ -1095,8 +1091,22 @@ for(const mode of ['done','close'])test('actual generic JS lifecycle '+mode+' om
  assert.ok(result.phases.every(p=>!['materialization_start','materialization_execute','output_mapping','execute','read'].includes(p.phase)));
 });
 
-for(const finish of ['done','execute'])test('final configuration readback failure checkpoints verified effects without stranding the operation: '+finish,async()=>{
+// Hunt run 05c, 27.12.2026: the calculator ran, 71 rows were read, and only the description of its columns failed. The agent told the
+// person that the settings could not be confirmed. Such a step has succeeded; what is missing goes into a warning.
+test('a node that ran and was read succeeds with a warning when its settings cannot be described',async()=>{
+ const f=fixture(),p=request();let reads=0;
+ f.handlers.get('imports.text').configurationReadback=()=>{reads++;throw Error('Sorting readback: derived source coverage');};
+ const result=await f.run(p);
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));assert.equal(result.error,undefined);
+ assert.equal(result.checkpoint_kind,'local_node_checkpoint');assert.equal(result.next_step,undefined);
+ assert.deepEqual(result.configuration,{status:'applied'});assert.equal(result.execution.status,'completed');assert.equal(result.output.status,'complete');
+ assert.equal(result.warnings.length,1);assert.match(result.warnings[0],/could not be described.*Sorting readback: derived source coverage/);
+ assert.deepEqual(f.records.at(-1).result,result);
+ const calls=[...f.calls];assert.deepEqual(await f.run(p),result);assert.deepEqual(f.calls,calls);assert.equal(reads,1);
+});
+for(const [finish,type] of [['done','imports.text'],['execute','programming.javascript']])test('final configuration readback failure checkpoints verified effects without stranding the operation: '+finish+' '+type,async()=>{
  const f=fixture(),p=request();p.finish=finish;if(finish==='done')p.read.ports=[];
+ if(type!=='imports.text'){p.target.type=type;f.handlers.set(type,f.handlers.get('imports.text'));}
  let reads=0;
  f.handlers.get('imports.text').configurationReadback=()=>{reads++;throw Error('Sorting readback: derived source coverage');};
  const result=await f.run(p);
@@ -1113,11 +1123,21 @@ for(const finish of ['done','execute'])test('final configuration readback failur
  assert.match(result.next_step.instruction,/Do not resume/);
  const calls=[...f.calls];assert.deepEqual(await f.run(p),result);assert.deepEqual(f.calls,calls);assert.equal(reads,1);
 });
+test('a proven release of a stopped output read does not depend on the description of the settings',async()=>{
+ const f=fixture(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ f.handlers.get('imports.text').configurationReadback=()=>{throw Error('Calculator readback: incomplete mapping');};
+ f.drivers.readOutput=async()=>{throw Error('Output read stopped');};
+ assert.equal((await f.run()).status,'AMBIGUOUS');
+ f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{wizard_closed:false}});
+ const released=await releaseNodeApply({operation:f.operation,handlers:f.handlers,drivers:f.drivers,record:async e=>structuredClone(e)});
+ assert.equal(released.checkpoint_kind,'local_node_released');assert.equal(released.cleanup_complete,true);
+ assert.deepEqual(released.configuration,{status:'applied'});assert.equal(released.execution.status,'completed');
+});
 test('failed final readback cannot certify settlement without an exact durable checkpoint ACK',async()=>{
  for(const corrupt of [false,true]){
   const f=fixture({failJournal:corrupt?undefined:'node_checkpoint'});
   f.handlers.get('imports.text').configurationReadback=()=>{throw Error('readback rejected');};
-  const result=await f.run(request(),corrupt?{record:async e=>e.phase==='node_checkpoint'?{...e,result:{...e.result,status:'SUCCEEDED'}}:e}:{});
+  const result=await f.run(request(),corrupt?{record:async e=>e.phase==='node_checkpoint'?{...e,result:{...e.result,status:'FAILED'}}:e}:{});
   assert.equal(result.status,'AMBIGUOUS');assert.match(result.error.message,/disk unavailable|acknowledgement differs/);
   assert.equal(f.operation.nodeApply.result,undefined);
  }
@@ -1141,15 +1161,137 @@ for(const code of ['BINDING_TYPE_MISMATCH','BINDING_NULL_UNSUPPORTED'])test('bin
  const r=await f.run();assert.equal(r.error.code,code);assert.equal(r.status,'NOT_APPLIED');assert.equal(r.effect_possible,false);
 });
 // LAB-1963: a REST variable-port refusal before any gesture keeps no draft; release the node through the same proof.
-for(const fault of [null,'other-node','transport','receipt','effect','phase','journal'])test('REST no-effect variable mapping refusal is released through guarded release: '+fault,async()=>{
+// Run 05c: so does every refusal before the act, whatever node or step it belongs to.
+for(let fault of [null,'other-node','transport','receipt','effect','phase','journal'])test('REST no-effect variable mapping refusal is released through guarded release: '+fault,async()=>{
  const f=fixture({failJournal:fault==='journal'?'node_operation_released':undefined}),p=request();p.target.type=fault==='other-node'?'imports.text':'integration.rest_request';p.mode='request';f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['request']});
  f.drivers.mapPorts=async()=>{f.operation.lastReceipt={id:'apply1:n8',operation_id:'apply1:n8',action_key:'node.variables.variable_mapping.internal'};
   if(fault==='transport')f.operation.transportUncertain=true;
   const effect=fault==='effect';
   throw Object.assign(Error('Port opening blocked'),{receipt:{operation_id:fault==='receipt'?'other':'apply1:n8',action_key:'node.variables.variable_mapping.internal',phase:fault==='phase'?'variable_mapping_read':'variable_mapping',status:effect?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effect,cleanup_complete:!effect,output:{status:effect?'AMBIGUOUS':'NOT_APPLIED',verified:false,effect_possible:effect,cleanup_complete:!effect,error:'page.evaluate: Error: Port opening blocked'},error:{code:'CROSSTABLE_VARIABLE_STEP_UNCONFIRMED',message:'page.evaluate: Error: Port opening blocked'}}});};
  f.drivers.releasePending=async()=>{f.calls.push('release-rest-variable-refusal');return {verified:true,cleanup_complete:true,node_context:{document_id:'doc',workflow_id:'workflow',node_id:'node1'},cleanup:{wizard_closed:false}};};
+ const general=['other-node','phase'].includes(fault);if(general)fault=null;
  const r=await f.run(p);assert.equal(r.status,fault?'AMBIGUOUS':'FAILED',JSON.stringify(r.error));assert.equal(r.cleanup_complete,!fault);assert.equal(r.pending_phase,fault?'input_mapping':null);assert.equal(r.error.code,'NODE_APPLY_STOPPED');
  assert.equal(f.calls.includes('release-rest-variable-refusal'),!fault||fault==='journal');assert.ok(!f.calls.includes('configure')&&!f.calls.includes('execute'));
+});
+// Run p3a: «Выполнить» of an existing node had no free point, nothing was pressed, and the step called its outcome unknown.
+const covered=(verb,receipt={})=>Object.assign(Error('Node procedure step did not confirm completion; inspect before retry: no free point'),{verb,
+ receipt:{operation_id:'apply1:n8',action_key:'ui.act',phase:'preconditions',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:{code:'UI_REFERENCE_OBSCURED',message:'no free point'},...receipt}});
+const stopping=(phase,error,{unproved=false,unchanged=false}={})=>{
+ const f=fixture(),p=request(),released={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ if(unchanged){Object.assign(p,{target:{kind:'existing',type:'imports.text',ref:released},parameters:{settings:{}},inputs:[],mappings:[]});
+  f.drivers.prepareTarget=async()=>({verified:true,cleanup_complete:true,effect_possible:false,node:released});}
+ const stop=async()=>{throw error;};
+ if(phase==='configure')f.handlers.get('imports.text').configure=stop;else f.drivers[{input_mapping:'mapPorts',open:'openWizard',finish:'finish'}[phase]]=stop;
+ f.drivers.finishGraph=stop;
+ f.drivers.releasePending=async()=>{if(unproved)throw Error('the node is not quiet');return {verified:true,cleanup_complete:true,node_context:released,cleanup:{wizard_closed:phase!=='finish'}};};
+ return f.run(p);
+};
+for(const phase of ['input_mapping','open','configure','finish'])test('a step whose control never came free ends with its reason and leaves nothing to release: '+phase,async()=>{
+ const r=await stopping(phase,covered(phase==='finish'?'execute_graph_node':'click'));
+ assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],['FAILED',true,null],JSON.stringify(r.error));
+ assert.equal(r.node.node_id,'node1');assert.match(r.error.message,/no free point/);assert.equal(r.execution.status,'not_requested');
+});
+test('an unchanged node whose Execute was never pressed is not applied',async()=>{
+ const r=await stopping('finish',covered('execute_graph_node'),{unchanged:true});
+ assert.deepEqual([r.status,r.effect_possible,r.cleanup_complete,r.execution.status],['NOT_APPLIED',false,true,'not_requested'],JSON.stringify(r.error));
+});
+test('a covered control after the launch leaves the execution unknown',async()=>{
+ const r=await stopping('finish',covered('click'),{unchanged:true});
+ assert.deepEqual([r.status,r.effect_possible,r.execution.status],['FAILED',true,'unknown'],JSON.stringify(r.error));
+});
+for(const [name,receipt,options] of [['an applied gesture',{trace:[{event:'ui_gesture_applied'}]}],['an unknown act',{status:'AMBIGUOUS',effect_possible:true}],
+ ['an unfinished cleanup',{cleanup_complete:false}],['a node that is not proved quiet',{},{unproved:true}]])
+test('a stopped step keeps its phase for the inspection: '+name,async()=>{
+ const r=await stopping('finish',covered('execute_graph_node',receipt),options);
+ assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],['AMBIGUOUS',false,'finish'],JSON.stringify(r.error));
+});
+// Run 05c: every gesture before the refused one only selected a node, yet the step called its outcome unknown and had to be released by hand.
+const graph05c={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:{workflow_id:'workflow'},links:[],foreign_links:[],
+ nodes:[{ref:{document_id:'doc',workflow_id:'workflow',node_id:'node1'},type:'imports.text',label:'Чеки',position:{x:8,y:8},inputs:[],outputs:[0],locked:false,dom_epoch:3}]};
+const looking=async(phase,{verb='click',kind='existing',type='imports.text',keys=['ui.act','node.viewport.reveal.internal','node.variables.user_runtime_read.internal'],changed=false,graph=graph05c,receipts=[],closed=false}={})=>{
+ const f=fixture(),p=request(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ if(kind==='existing')Object.assign(p,{target:{kind,type,ref:node},inputs:[]});
+ f.drivers.prepareTarget=async()=>({verified:true,cleanup_complete:true,effect_possible:kind==='new',node});
+ Object.assign(f.operation,{stepKeys:new Set(keys),nodeChangePossible:changed,targetPhase:{pending:null,receipts,final_graph:graph05c}});
+ const stop=async()=>{throw covered(verb,{error:{code:'UI_REFERENCE_STALE',message:'Observed control is detached'}});};
+ if(phase==='configure')f.handlers.get('imports.text').configure=stop;else f.drivers[{input_mapping:'mapPorts',open:'openWizard',finish:'finish'}[phase]]=stop;
+ f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:node,graph:releaseGraph(graph),effect_possible:closed,cleanup:{wizard_closed:closed}});
+ return f.run(p);
+};
+for(const phase of ['input_mapping','open'])test('a gesture refused before anything changed ends as not applied: '+phase,async()=>{
+ const r=await looking(phase);
+ assert.deepEqual([r.status,r.effect_possible,r.cleanup_complete,r.pending_phase,r.configuration.status],['NOT_APPLIED',false,true,null,'not_requested'],JSON.stringify(r.error));
+ assert.match(r.error.message,/refused before it acted: Observed control is detached\. The scheme is unchanged\. Nothing was created or changed, so no inspection or release is needed\. Repeat this request with a NEW operation_id\./);
+ assert.equal(r.next_step.tool,'dock_node_apply');assert.match(r.next_step.instruction,/Repeat this request/);assert.equal(r.error.cause.code,'UI_REFERENCE_STALE');
+});
+for(const [name,options] of [['a node was created',{kind:'new',receipts:[{kind:'create',verified:true}]}],['a wizard was opened',{changed:true}],['a step of another kind ran',{keys:['ui.act','node.rest.configure.internal']}],
+ ['the release closed a wizard',{closed:true}],['the scheme differs',{graph:{...graph05c,links:[{source:'a',output:0,target:'b',input:0}]}}]])
+test('a refused gesture names what stands when '+name,async()=>{
+ const r=await looking('open',options);
+ assert.deepEqual([r.status,r.effect_possible,r.cleanup_complete,r.pending_phase],['FAILED',true,true,null],JSON.stringify(r.error));
+ assert.equal(r.node.node_id,'node1');assert.match(r.error.message,/refused before it acted: Observed control is detached/);
+});
+test('a run that never came to its launch says so',async()=>{
+ const renamed=await looking('finish',{receipts:[{kind:'rename',verified:true}]});
+ assert.deepEqual([renamed.status,renamed.execution.status],['FAILED','not_requested'],JSON.stringify(renamed.error));
+ const later=await looking('finish',{receipts:[{kind:'rename',verified:true}],changed:true});
+ assert.deepEqual([later.status,later.execution.status],['FAILED','unknown']);
+});
+test('a new node stays named when a later gesture on the scheme was refused',async()=>{
+ const f=fixture(),node={document_id:'doc',workflow_id:'workflow',node_id:'node1'};
+ for(const settled of [true,false]){
+  const g=fixture();g.drivers.prepareTarget=async()=>{throw Object.assign(Error('Graph gesture refused before effect: the ports do not fit'),settled?{refusedStep:true}:{});};
+  const r=await g.run(request(),{releaseStoppedTarget:async()=>({verified:true,cleanup_complete:true,target_state:'found',node,warnings:['no link']})});
+  assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],settled?['FAILED',true,null]:['AMBIGUOUS',false,'target'],JSON.stringify(r.error));
+  if(settled){assert.equal(r.node.node_id,'node1');assert.match(r.error.message,/ports do not fit/);assert.deepEqual(r.warnings,['no link']);assert.match(r.next_step.instruction,/node1/);}
+ }
+});
+// Run 08b: a new node may stand past the requested place, and the reply says so.
+test('a warning of the target phase reaches the reply',async()=>{
+ const f=fixture(),prepare=f.drivers.prepareTarget;
+ f.drivers.prepareTarget=async(...args)=>{const v=await prepare(...args);return {...v,target:{...v.target,warnings:['The new node stands elsewhere.']}};};
+ const r=await f.run();assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));assert.ok(r.warnings.includes('The new node stands elsewhere.'),JSON.stringify(r.warnings));
+});
+// Finding 96: an excluded column left the output list because it has no source any more. Filter reports each of its two outputs.
+test('the answer says that a replaced input took every field of its new source',async()=>{
+ const f=fixture();
+ f.drivers.mapPorts=async mappings=>{f.calls.push('mapPorts:'+mappings.length);return {verified:true,cleanup_complete:true,effect_possible:true,synchronized_inputs:[{port:1,added:['Note','TaxNo']}]};};
+ const result=await f.run();
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ const told=result.warnings.filter(w=>/^Input 1 of this node now has every field of its new source: /.test(w));
+ assert.equal(told.length,1,JSON.stringify(result.warnings));assert.match(told[0],/previous set of columns was not kept.*New there: «Note», «TaxNo»\./);
+});
+for(const [name,value,said] of [['one output',{changes:[{gone_columns:['Old']},{verified:true}]},/without a source: «Old»\./],
+ ['two outputs',{ports:[{port:0,changes:[{gone_columns:['Old','Older']}]},{port:1,changes:[{gone_columns:['Old']}]}]},/without a source: «Old», «Older»\./],
+ ['the page inside the wizard',{inline_mapping:{gone_columns:['Old']}},/without a source: «Old»\./],
+ ['nothing gone',{inline_mapping:{gone_columns:[]},changes:[{verified:true}],ports:[{port:0,changes:[]}]},null]])
+test('the reply names an excluded column that lost its source: '+name,async()=>{
+ const f=fixture(),map=f.drivers.mapPorts;f.drivers.mapPorts=async(...args)=>({...await map(...args),...value});
+ const r=await f.run();assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));
+ if(said)assert.match(r.warnings.join(' '),said);else assert.deepEqual(r.warnings,[]);
+});
+// Run 12f: the new column was on no output, and the replies did not say so.
+test('the reply names a source field without a column and gives the mapping that adds it',()=>{
+ const f={name:'New',label:'Новое',type:'real'},saved=n=>Array.from({length:n},(_,i)=>({name:'Own'+i,source_name:'F'+i})),configured=name=>({source:{kind:'configured_field',name}});
+ const input=n=>({port:1,autosync:false,fields:saved(n),sources_without_column:[f]}),ready=t=>JSON.parse(t.slice(t.indexOf('mappings:')+9,t.lastIndexOf('. The other columns')));
+ const notices=columnlessNotices({input_mappings:[{port:0,autosync:true,fields:[]},input(2)],output_mapping:{port:0,autosync:false,fields:[],sources_without_column:[f,...Array(9).fill({name:'X',label:'x',type:'real'})]}});
+ assert.equal(notices.length,2);assert.match(notices[0],/^Input 1 has no column for New \(«Новое»\): /);assert.match(notices[1],/^Output 0 has no column for New .* and 2 more source fields: /);
+ assert.deepEqual(notices.map(ready),[[{direction:'input',port:1,fields:['F0','F1','New'].map(configured)}],[{direction:'output',port:0,changes:[{...configured('New'),excluded:false}]}]]);
+ assert.match(columnlessNotices({input_mapping:input(21)})[0],/with an input mapping whose fields list every field/);
+ assert.deepEqual(columnlessNotices({output_mapping:{port:0,fields:[]}}),[]);assert.deepEqual(columnlessNotices(undefined),[]);
+});
+// Run 03c: a read of variables that was refused before its first gesture opened nothing, so only its reason is left.
+for(const [name,receipt] of [['refused before the first gesture',{}],['opened its preview',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false}],['another step',{action_key:'node.variables.user_values.internal'}]])
+test('a read of variables that '+name,async()=>{
+ const f=fixture(),r=request();r.read.variable_ports=[0];
+ f.drivers.waitExecution=async()=>({verified:true,cleanup_complete:true,status:'completed',execution_id:'execution1',owner_verified:true,process_id:'1.1',process_record_id:'p'});
+ f.drivers.readOutput=async()=>{f.operation.cleanupConfirmed=receipt.cleanup_complete??true;throw Object.assign(Error('Node procedure step did not confirm completion; inspect before retry: port gone'),{name:'NodeProcedureStepError',
+  receipt:{operation_id:'apply1:n8',action_key:'node.variables.variable_output.internal',phase:'variable_output',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:{code:'X',message:'port gone'},...receipt}});};
+ f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:{document_id:'doc',workflow_id:'workflow',node_id:'node1'},cleanup:{wizard_closed:false}});
+ const out=await f.run(r),settled=name!=='opened its preview';
+ assert.deepEqual([out.status,out.cleanup_complete,out.pending_phase],settled?['FAILED',true,null]:['AMBIGUOUS',false,'read'],JSON.stringify(out.error));
+ assert.match(out.error.message,/port gone/);assert.equal(out.execution.status,'completed');
+ if(settled)assert.match(out.error.message,name==='another step'?/refused before it acted/:/variables were not read/);
 });
 for(const field of ['created','configured','executed','unconnected_verified'])test('add_only needs verified '+field+' in the target receipt',async()=>{
  const f=fixture(),prepare=f.drivers.prepareTarget;
@@ -1252,6 +1394,7 @@ test('D47 the retyped route no longer offers restoring the type, and the duplica
  const r=await f.run(p);
  assert.doesNotMatch(r.next_step.instruction,/keep the upstream type/);
  assert.match(r.next_step.instruction,/restoring the upstream type does not either/);
+ assert.match(r.next_step.instruction,/the node then runs again, but only as it was saved/);
  const g=fixture(),q=groupingRequest();q.parameters={};q.inputs=[];
  g.handlers.set(q.target.type,{...g.handlers.get('imports.text'),modes:['aggregate']});
  const duplicates=[{name:'consumption',type:'integer',twin:'COL6',source:'consumption'}];
@@ -1296,16 +1439,29 @@ test('D46 a failed input materialization of an existing node ends FAILED with th
   assert.equal((await g.run(q)).status,'AMBIGUOUS');
  }
 });
+// Hunt finding 110: the field that the old settings used is gone. The refusal names it, and the route is the same node with new settings.
+test('a Grouping whose field is gone from the input ends FAILED with its own words and the route to the same node',async()=>{
+ const f=fixture(),p=groupingRequest(),message='This Grouping was not changed: its input no longer has «Balance»';p.parameters={};
+ f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});
+ f.drivers.mapPorts=async()=>{throw Object.assign(Error(message),{nodePhaseRefusal:{phase:'input_mapping',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
+  verification:'tabular_input_materialization_failed',proof:{verified:true,settings_unchanged:true,cleanup_complete:true,gone:['Balance'],closed:{verified:true,cleanup_complete:true,settings_applied:false,draft_discarded:true}}}});};
+ const r=await f.run(p);assert.deepEqual([r.status,r.cleanup_complete,r.pending_phase],['FAILED',true,null]);assert.equal(r.error.message,message);
+ assert.match(r.next_step.instruction,/Correct the indicated settings/);assert.doesNotMatch(r.next_step.instruction,/before reading its input/);
+});
 test('D18 a released grouping execution failure names the explicit input that complete settings require',async()=>{
  const f=fixture(),p=groupingRequest(),message='Loginom сообщил после запуска: Порт "Входной источник данных" не настроен';
  p.inputs=[];p.parameters={};p.target.label='Итоги по регионам';
  f.handlers.set(p.target.type,{...f.handlers.get('imports.text'),modes:['aggregate']});
- f.drivers.finish=async()=>{throw Object.assign(Error(message),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_post_launch_error_toast'}}});};
+ f.drivers.finish=async()=>{throw Object.assign(Error(message),{nodeExecutionFailure:{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_post_launch_error_toast',message:'Порт "Входной источник данных" не настроен'}}});};
  f.drivers.releasePending=async()=>({verified:true,cleanup_complete:true,node_context:groupingNode,cleanup:{wizard_closed:false}});
  const r=await f.run(p);assert.equal(r.status,'FAILED');assert.equal(r.error.code,'NODE_EXECUTION_FAILED');
  assert.doesNotMatch(r.next_step.instruction,/inputs:\[\] \(existing links stay\), supplying the complete intended settings/);
  assert.doesNotMatch(r.next_step.instruction,/parameters:\{\} with inputs:\[\]/);
  assert.match(r.next_step.instruction,/and complete group_by and measures with one explicit input zero naming the observed source\/output/);
+ // Loginom's words name the port, not the reason.
+ assert.match(r.warnings.join(' '),/no longer in its input/);
+ // Proven live: with the previous type above the node runs again as it was saved; settings sent first are refused.
+ assert.match(r.warnings.join(' '),/changed at a node above, set the previous type there first: this node then runs again as it was saved.*Otherwise compare the settings/);
 });
 
 // D24 live P08 №1 (Beta 2, ses_d846f24f1ffeu6HIUxACCPEmxW): header_rows 4 named the Excel columns differently from the

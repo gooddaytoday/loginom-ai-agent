@@ -46,6 +46,10 @@ test('original session recovery makes one gesture and invokes caller once',async
  assert.equal(await f.run(),2);assert.equal(f.state.clicks,1);
  await f.run();assert.equal(f.state.clicks,1);
 });
+test('a new sign-in in the same window is not the session this work belongs to',async()=>{
+ const f=fixture();await f.run();f.form.FMapTree.FServerConnection={...f.c};
+ await assert.rejects(f.run(),/Loginom account or document changed/);assert.equal(f.state.effects,1);
+});
 for(const changed of ['account','document','connection','remote','session','package','path','dialog'])test('recovery refuses changed '+changed+' before any gesture',async()=>{
  const f=fixture();await f.run();f.c.Connected=false;
  if(changed==='account')f.c.UserName='other';

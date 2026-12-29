@@ -1,6 +1,7 @@
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
+import {mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,10 +11,11 @@ import * as executor from '../../lib/executor.mjs';
 import { nodeApiTools } from '../../lib/node-api.mjs';
 import * as workspace from '../../lib/workspace.mjs';
 import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
+import {PackageCopyError} from '../../lib/package-copy.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {build,linkPage} from './executor-fixture.mjs';
-import { packagePublication } from '../../../src/package-copy-source.mjs';
+import { packagePublication, replacementFingerprint } from '../../../src/package-copy-source.mjs';
 import { runtimeCallTimeout } from '../../../src/call-timeout.mjs';
 import {packageSwitchAnswer} from './package-switch-answer.mjs';
 
@@ -24,7 +26,7 @@ const path='/test-2/packages/result.lgp';
 const reopenedWorkflow={tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2',prefix:'MF;TF-2',
   workflow_id:'own-workflow',navigation_path:[{tid:'MF;TF-2',label:'Workflow'}]};
 const f={stateReads:0,modified:false,saveCalls:0,reopened:false,cleanupCalls:0,cleanups:[]};
-let reopenSavedPackage;
+let reopenSavedPackage,runtimeOptions;
 class ExternalClient {
   constructor(identity){this.browser=identity.name==='loginom-dock-browser';}
   async connect(t){this.transport=t;}
@@ -34,6 +36,7 @@ class ExternalClient {
     if(!this.browser)return {content:[{type:'text',text:f.catalog.files.get(request.arguments.uris[0])}]};
     if(f.copyBlock)f.copyBlock.browserCalls++;
     const code=request.arguments.code;
+    if(code.includes('other_sign_in'))return {content:[{type:'text',text:'### Result\n'+JSON.stringify({lost:f.sessionLost??null,alive:f.signedInAgain===true})+'\n### Ran Playwright code\n'}]};
     let value=packageSwitchAnswer(code,{modified:f.switchModified===true});
     if(value){(f.switches??=[]).push([value.reason,value.closed]);}
     else if(code.includes('"recoveryAccount":"test-2"')){
@@ -48,13 +51,15 @@ class ExternalClient {
         phase:'observed',effect_possible:false,error:null,trace:[],output:{package_modified:false}};
     else if(code.includes('"bindOpenOnly":true')){
       const {operationId}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
-      value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
+      value={status:f.bindingLost?'NOT_READY':'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
         document_id:'own-doc',operation_id:operationId,created_draft:false,effect_possible:false,
         workflow_ref:f.boundWorkflow??reopenedWorkflow,
-        package_ref:{path,persisted:true,read_only:false}};
+        package_ref:{path:f.copy?.active??path,persisted:true,read_only:false}};
     }
     else if(code.includes('async function prepareWorkspace')){
-      const {operationId,packagePath,intent,workflowRef}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
+      const {operationId,packagePath,intent,workflowRef,identityOnly}=JSON.parse(/\(page, (\{.*\})\)(?:\)\(page\);\s*\})?$/s.exec(code.slice(code.lastIndexOf('(page, {')))[1]);
+      if(identityOnly)return {content:[{type:'text',text:JSON.stringify({status:'BOUND',authenticated:true,target_verified:true,target:f.catalog.compatibility,
+        loginom_account:'test-2',document_id:'own-doc',operation_id:operationId,created_draft:false,effect_possible:false,trace:[]})}]};
       // The page answers an ID for good with the preparation that first came under it (inspectPage in workspace.mjs).
       const asked=JSON.stringify([intent,packagePath,workflowRef]),known=f.receipts?.get(operationId);
       f.receipts?.set(operationId,known??asked);
@@ -114,10 +119,11 @@ mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExport
   }}});
 mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports:{...executor,createActionRuntime:options=>{
   if(f.recoveryPage)return executor.createActionRuntime(options);
-  reopenSavedPackage=options.reopenNodePackage;
+  reopenSavedPackage=options.reopenNodePackage;runtimeOptions=options;
   return {
     tools:[...executor.executorTools,...nodeApiTools],describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     nodeFeedFacts:()=>undefined,stoppedOperation:()=>undefined,
+    deliverPackageArtifact:async()=>({outcome:{status:'SUCCEEDED',cleanup_complete:true,upload_completion_verified:true,...f.uploaded}}),
     stepCheckBusy:()=>false,stepReceipt:()=>undefined,stepContinuationWindow:()=>undefined,
     requestFailure:error=>({status:'FAILED',action_key:'request.validate',action_revision:'1',phase:'request_rejected',
       operation_id:null,effect_possible:false,request_rejected:true,output:{},
@@ -126,6 +132,11 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       if(f.copy){
         if(key==='package.save_checkpoint'){
           const destination=parameters.path;
+          if(f.copy.content){
+            assert.equal(f.copy.files.has(destination),parameters.conflict_policy==='replace');
+            f.copy.files.set(destination,f.copy.content);
+            f.copy.active=destination;
+          }
           assert.equal(f.copy.active,destination);
           f.copy.submitSave?.();
           f.saved={status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
@@ -134,6 +145,8 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
               {event:'postcondition_verified',proof:'awaited_save_flow_same_open_workflow'}],
             output:{package_ref:{kind:'package',path:destination,active_identity:destination},reopened:false,workflow_preserved:true,
               save_completed:true,persisted_content_verified:false}};
+          if(f.copy.content)f.saved.output.workflow_continuations=[{document_id:'own-doc',
+            previous_workflow_ref:f.boundWorkflow,workflow_ref:f.boundWorkflow}];
           return f.lost?{...f.saved,status:'AMBIGUOUS',output:{}}:f.saved;
         }
         assert.equal(key,'package.save_as');
@@ -216,24 +229,42 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
 // Seen live: Loginom calls a renamed or copied package modified as soon as it opens for writing. The agent cannot save a
 // package that is not its copy, so the refusal of the switch ended in asking the person to close it.
 // `touches`: when the person last touched the window. `modified`: Loginom's answer right after the opening, then later.
-for(const [label,{closes=false,touches=()=>0,adopted=false,modified=[true,true],recovery=false}] of [
+const ownChange=['dock_action_run',{action_key:'package.save_checkpoint',operation_id:'own-change',parameters:{path:'/test-2/packages/Отчёт — копия.lgp',conflict_policy:'replace'}}];
+// `uploaded`: the agent uploaded the person's package itself, so it may edit it. `step`: a call of the agent after the opening.
+for(const [label,{closes=false,touches=()=>0,adopted=false,modified=[true,true],recovery=false,uploaded=false,again=false,step,says}] of [
   ['nobody touched its window',{closes:true}],
+  // Hunt run p1a, 2026-12-27: the correction of an attached package ended here before it began.
+  ['the agent uploaded it itself and only looked at it',{closes:true,uploaded:true,step:['dock_workspace_observe',{scope:'graph'}]}],
+  ['the agent uploaded it itself and then sent a file',{closes:true,uploaded:true,step:['dock_artifact_deliver',{operation_id:'data'}]}],
+  // Hunt run 03b, 2026-12-27: a copy saved under a new name was opened twice in a row, and the second time forgot the first.
+  ['the agent opened it twice',{closes:true,again:true}],
+  ['the agent opened it twice and its change was refused before any effect',{closes:true,again:true,step:['dock_node_apply',{operation_id:'refused'}]}],
+  ['the agent changed it and opened it again',{uploaded:true,again:true,step:ownChange,says:/dock_action_run own-change/}],
+  ['the agent opened it twice and the person touched its window between',{again:true,touches:later=>later?Date.now():0,says:/the user worked in the Loginom window/}],
+  ['the agent uploaded it and changed it',{uploaded:true,step:ownChange,says:/dock_action_run own-change/}],
+  ['the agent uploaded it and the person touched its window later',{uploaded:true,touches:later=>later?Date.now():0,says:/the user worked in the Loginom window/}],
+  ['the agent uploaded it and the window guard has no answer later',{uploaded:true,touches:later=>later?undefined:0,says:/cannot tell whether the user/}],
+  ['the agent uploaded it and it changed later',{uploaded:true,modified:[false,true]}],
   ['the person touched its window after it opened',{touches:()=>Date.now()}],
+  ['the person touched its window later',{touches:later=>later?Date.now():0,says:/the user worked in the Loginom window/}],
   ['the window guard has no answer',{touches:()=>undefined}],
   ['the person had it open with edits before the agent came',{adopted:true}],
   ['it opened unmodified and changed later',{modified:[false,true]}],
   ['Loginom did not answer right after the opening',{modified:[undefined,true]}],
   ['the agent worked in it by hand in browser recovery',{recovery:true}],
 ])
-test('a package that is not the agent\'s and opens as modified '+(closes?'closes':'stays open')+' for a switch when '+label,async t=>{
+test('a package that opens as modified '+(closes?'closes':'stays open')+' for a switch when '+label,async t=>{
   const root='/test-2/packages',renamed=root+'/Отчёт — копия.lgp',next=root+'/Next.lgp';
   const files=new Map([[renamed,'renamed'],[next,'next']]),closed=[],answers=[...modified];
+  let later=false;
   f.copy={files,opened:[],active:adopted?renamed:null,opening:null};f.switches=[];f.switchModified=true;
   const directory=await mkdtemp(join(tmpdir(),'switch-untouched-'));
   t.after(async()=>{delete f.copy;delete f.switches;delete f.switchModified;await rm(directory,{recursive:true,force:true});});
   const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
   const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
-    artifactStore:{list:()=>[],async releaseUploads(){}}};
+    artifactStore:{list:()=>[],async releaseUploads(){},
+      getUploadGrant:()=>({artifact_id:'package',name:'Отчёт — копия.lgp',bytes:7,sha256:'c'.repeat(64),upload:{grant_id:'grant',destination:renamed,overwrite:'reject'}})}};
+  if(uploaded){f.uploaded={destination:renamed,bytes:7,source_sha256:'c'.repeat(64)};t.after(()=>{delete f.uploaded;});}
   const storage={
     digest:async file=>files.get(file)??null,ensureDirectory:async()=>{},busy:async file=>f.copy.active===file,
     workspace:async file=>{
@@ -251,13 +282,18 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
     endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
     browserRecovery:recovery,storageDirectories:{inputs:'/test-2/inputs',packages:root,exports:'/test-2/exports'}},session,{
     browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root,storage},
-    personTouched:async since=>{const at=touches();return at===undefined?undefined:at>=since;},
+    personTouched:async since=>{const at=touches(later);return at===undefined?undefined:at>=since;},
   });
   const client=new AgentClient({name:'switch-untouched',version:'1'});
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     const prepare=async args=>JSON.parse((await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',...args}})).content[0].text);
-    assert.equal((await prepare({package_path:renamed,operation_id:'read-it'})).prepared,true);
+    const opened=uploaded?JSON.parse((await bridge.prepareLocalPackage({intent:'open_package',operation_id:'read-it'},{artifactID:'package',uploadGrantID:'grant'},
+      {signal:new AbortController().signal})).content[0].text):await prepare({package_path:renamed,operation_id:'read-it'});
+    assert.equal(opened.prepared,true,JSON.stringify(opened));
+    later=true;
+    if(step)await client.callTool({name:step[0],arguments:step[1]}).catch(()=>{});
+    if(again)assert.equal((await prepare({package_path:renamed,operation_id:'read-again'})).prepared,true);
     if(recovery){
       const recover=async args=>(await client.callTool({name:'dock_browser_recovery',arguments:{operation_id:'stuck-read',...args}})).structuredContent;
       f.recoverable='stuck-read';t.after(()=>{delete f.recoverable;});
@@ -267,8 +303,9 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
     const copy=await prepare({package_path:renamed,operation_id:'edit-it',copy_for_edit:true});
     if(!closes){
       assert.deepEqual([copy.status,copy.code,copy.effect_possible],['NOT_APPLIED','PREVIOUS_PACKAGE_UNSAVED',false]);
-      // The agent may not save this package, so the refusal does not send it there.
-      assert.doesNotMatch(copy.message,/save_checkpoint/);
+      // The refusal sends the agent to Save only for a package it may save.
+      if(uploaded)assert.match(copy.message,/save_checkpoint/);else assert.doesNotMatch(copy.message,/save_checkpoint/);
+      if(says)assert.match(copy.message,says);
       assert.match(copy.message,/ask the user/);
       assert.deepEqual(closed,[]);
       assert.deepEqual([...files.keys()],[renamed,next]);
@@ -288,6 +325,56 @@ test('a package that is not the agent\'s and opens as modified '+(closes?'closes
     const refused=await prepare({package_path:next,operation_id:'another'});
     assert.equal(refused.code,'PREVIOUS_PACKAGE_UNSAVED',JSON.stringify(refused));
     assert.deepEqual(closed,[[renamed,true]]);
+  }finally{await client.close();await bridge.close();}
+});
+
+// Finding 103: Loginom ended the session of the window, so its unsaved scheme and every reference to it are gone.
+for(const [label,{file='/test-2/packages/Отчёт.lgp',touched=false,save,window='replaced',says,alive}] of [
+  ['a saved package',{says:/^This is the last saved file of this work\. All earlier document_id/}],
+  ['a draft that was never saved',{file:null,says:/^This work was never saved, so its draft is gone/}],
+  ['a save under way',{save:'/test-2/packages/Новый.lgp',says:/^The save to this file was under way .* read its scheme first.* If the file does not exist, open \/test-2\/packages\/Отчёт\.lgp\./}],
+  ['a window the person works in',{touched:true,window:'kept',says:/^The user may be working in the Loginom window, so it stays open/}],
+  ['a window the person signed in to again',{alive:true,window:'kept',says:/^This is the last saved file/}],
+  ['a window nobody can answer for',{touched:null,window:'kept',says:/^The user may be working in the Loginom window/}],
+])test('a lost session names the file to open: '+label,async t=>{
+  f.lost=save!==undefined;f.sessionLost=undefined;let person=touched;
+  const directory=await mkdtemp(join(tmpdir(),'lost-session-'));
+  t.after(async()=>{delete f.sessionLost;delete f.signedInAgain;f.lost=false;await rm(directory,{recursive:true,force:true});});
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
+    storageDirectories:{inputs:'/test-2/inputs',packages:'/test-2/packages',exports:'/test-2/exports'}},session,
+    {browserTransport:new ExternalTransport(),personTouched:async()=>person});
+  const client=new AgentClient({name:'lost-session',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const call=async(name,args)=>JSON.parse((await client.callTool({name,arguments:args})).content[0].text);
+    const open=operation_id=>call('dock_prepare',file?{intent:'open_package',package_path:file,operation_id}:{intent:'new_draft',operation_id});
+    const opened=await open('open-it');assert.equal(opened.prepared,true,JSON.stringify(opened));
+    if(save)await call('dock_action_run',{action_key:'package.save_checkpoint',parameters:{path:save,conflict_policy:'fail'},operation_id:'cut-save'});
+    assert.equal(await runtimeOptions.provenLoss(),false);assert.equal(bridge.workspaceLost(),false);
+    f.sessionLost=alive?'signed_in_again':'signed_out';f.signedInAgain=alive;
+    let next;
+    // Without an operation of its own the loss is met by the next preparation, which opens nothing in the dead window.
+    if(label==='a saved package'){
+      const refused=await open('open-again');assert.deepEqual([refused.code,refused.prepared,refused.effect_possible],['LOGINOM_SESSION_LOST',false,false]);next=refused.next_step;
+    }else{assert.equal(await runtimeOptions.provenLoss(),true);next=await runtimeOptions.closeLostWorkspace({operationId:save&&'cut-save',since:Date.now()});}
+    assert.deepEqual([next.tool,next.arguments],['dock_prepare',save||file?{intent:'open_package',package_path:save??file}:{intent:'new_draft'}]);
+    assert.match(next.instruction,says);assert.match(next.instruction,/tell the user which file you opened/);
+    assert.equal(bridge.workspaceLost(),window==='replaced');
+    if(alive){
+      // The live session stays, and the work goes on in the same window.
+      const again=await open('go-on');assert.equal(again.prepared,true,JSON.stringify(again));assert.equal(bridge.workspaceLost(),false);return;
+    }
+    if(window==='kept'){
+      // The person has finished: the same file is named, and now the window can go.
+      person=false;const again=await open('later');assert.deepEqual([again.code,again.next_step.arguments],['LOGINOM_SESSION_LOST',next.arguments]);
+      assert.match(again.next_step.instruction,/^This is the last saved file/);assert.equal(bridge.workspaceLost(),true);
+    }
+    const {document_id,workflow_ref}=opened.workspace;
+    const old=await call('dock_workspace_observe',{scope:'graph'});assert.notEqual(old.status,'SUCCEEDED',JSON.stringify(old));
+    assert.equal(session.metadata.workspacePreparation,undefined);assert.ok(document_id&&workflow_ref);
   }finally{await client.close();await bridge.close();}
 });
 
@@ -923,6 +1010,11 @@ test('Close of an unprepared conversation keeps a window that still holds a pack
   }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
+const comparisonNotices = reply => reply.content.filter(block => block.text?.includes('dock_saved_package_comparison'))
+  .map(block => JSON.parse(block.text));
+const comparisonRecords = async audit => (await readFile(audit, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+  .filter(row => row.phase === 'saved_package_comparison');
+
 for (const releaseAt of [449_999, 450_000, 'storage error']) {
   const failsOnce = releaseAt === 'storage error';
   test(`confirmed Save and inspection survive copy review interrupted at ${releaseAt}`, {timeout: 6000}, async t => {
@@ -1005,8 +1097,7 @@ for (const releaseAt of [449_999, 450_000, 'storage error']) {
       assert.equal(initial.outcome.status, 'SUCCEEDED');
       assert.equal(reply._meta?.loginomCopyReviewDeferred, true);
       assert.equal(await bridge.inspectReviewingSave(operation_id), undefined);
-      const notice = reply.content.slice(1).filter(block => block.text?.includes('dock_saved_package_comparison'))
-        .map(block => JSON.parse(block.text))[0];
+      const [notice] = comparisonNotices(reply);
       assert.equal(notice.reason, failsOnce ? 'comparison_failed' : 'deadline');
       assert.equal(notice.next_step.tool, 'dock_operation_inspect');
       assert.deepEqual(notice.next_step.arguments, {operation_id});
@@ -1024,6 +1115,9 @@ for (const releaseAt of [449_999, 450_000, 'storage error']) {
       assert.equal(reviews.length, 1);
       assert.equal(reviews[0].copyPath, draft);
       assert.equal(submissions, 1);
+      await bridge.close();
+      assert.deepEqual((await comparisonRecords(join(directory, 'execution-events.jsonl'))).map(({status, reason}) => ({status, reason})),
+        [{status: 'deferred', reason: notice.reason}, {status: 'delivered', reason: undefined}]);
     } finally {
       releaseRead.resolve();
       await client.close();
@@ -1031,6 +1125,237 @@ for (const releaseAt of [449_999, 450_000, 'storage error']) {
     }
   });
 }
+
+// Runs one test in the opened agent copy. `files` is what Loginom answers; a test changes it between the calls.
+async function withAgentCopy(t, run) {
+  const directory = await mkdtemp(join(tmpdir(), 'save-review-reason-'));
+  const original = '/test-2/packages/Plan.lgp';
+  const draft = '/test-2/packages/Копии агента/Plan.lgp';
+  const file = join(directory, 'package-copy.json');
+  const audit = join(directory, 'execution-events.jsonl');
+  const reviews = [];
+  const files = {original: 'original-hash', copy: 'draft-hash', modified: false, kept: []};
+  const record = change => writeFileSync(file, JSON.stringify({versions: {}, backups: {}, ...change,
+    copy: change?.copy === null ? undefined : {original, path: draft, baseline: 'original-hash', ...change?.copy}}));
+  f.lost = false;
+  f.stateReads = 1;
+  f.copy = {opened: [], submitSave() {}};
+  t.after(async () => { delete f.copy; await rm(directory, {recursive:true, force:true}); });
+  const resources = await createBundledSkillFixture(t);
+  f.catalog = await createActionCatalogFixture(target);
+  record();
+  const storage = {
+    async read(path) {
+      files.onRead?.();
+      const hash = path === original ? files.original : files.copy;
+      return hash && {hash, data: 'b3JpZ2luYWw='};
+    },
+    workspace: async () => ({modified: files.modified}),
+    digest: async () => files.copy,
+    names: async () => ['Plan.lgp'],
+    busy: async () => false,
+  };
+  const session = {directory, metadata:{client:'test', sessionId:'own-session', clientRevision:'a'.repeat(64)}, async save(){},
+    artifactStore:{list:()=>[], async releaseUploads(){}}};
+  const bridge = await createBridge({resources:resources.resources, actionManifestUri:f.catalog.manifestUri,
+    actionManifestSha256:f.catalog.manifestSha256, mode:'executor-replay', resultProfile:'user-v1', apiKey:'test-only',
+    endpoint:'https://dock.invalid/mcp', stateDir:directory, loginomUrl:'http://loginom.invalid/app',
+    storageDirectories:{inputs:'/test-2/inputs', packages:'/test-2/packages', exports:'/test-2/exports'}}, session, {
+    browserTransport:new ExternalTransport(), packageCopy:{file, root:'/test-2/packages', storage,
+      keptResults: () => files.kept}, presentCopyReview: value => reviews.push(value),
+  });
+  const client = new AgentClient({name:'save-review-reason', version:'1'});
+  const call = async (name, args, options) => {
+    const reply = await client.callTool({name, arguments:args}, undefined, options);
+    return {receipt: JSON.parse(reply.content[0].text), meta: reply._meta ?? {}, notices: comparisonNotices(reply),
+      text: JSON.stringify(reply.content)};
+  };
+  try {
+    const [a,b] = InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(b);
+    await client.connect(a);
+    await call('dock_prepare', {intent:'open_package', package_path:draft, operation_id:'prepare-copy'});
+    await run({files, record, reviews, original, draft, audit, file, bridge, call, close: () => bridge.close(),
+      save: (operation_id, options, parameters = {path:draft, conflict_policy:'replace'}) =>
+        call('dock_action_run', {action_key:'package.save_checkpoint', operation_id, parameters}, options)});
+  } finally {
+    await client.close();
+    await bridge.close();
+  }
+}
+
+for (const [reason, arrange] of [
+  ['original_changed', ({files}) => { files.original = 'changed-hash'; }],
+  ['original_missing', ({files}) => { files.original = null; }],
+  ['copy_missing', ({files}) => { files.copy = null; }],
+  ['copy_unsaved', ({files}) => { files.modified = true; }],
+  ['unchanged', ({files}) => { files.copy = 'original-hash'; }],
+  ['too_large', ({files}) => { files.onRead = () => { throw new PackageCopyError('package_too_large'); }; }],
+  // These two can only begin while Loginom is saving: before it, the Save itself is refused.
+  ['busy', ({record}) => { f.copy.submitSave = () => record({pending: {action: 'save-version', paths: []}}); }],
+  ['closed', ({record}) => { f.copy.submitSave = () => record({copy: {discarded: true}}); }],
+])
+test(`a confirmed Save says why its copy was not compared: ${reason}`, {timeout: 6000}, t => withAgentCopy(t, async copy => {
+  arrange(copy);
+  const {receipt, meta, notices: [notice, ...others]} = await copy.save('skipped-review');
+  assert.equal(receipt.status, 'SUCCEEDED');
+  assert.equal(meta.loginomCopyReviewSkipped, reason);
+  assert.equal(meta.loginomCopyReviewDeferred, undefined);
+  assert.deepEqual(others, []);
+  assert.equal(notice.status, 'skipped');
+  assert.equal(notice.reason, reason);
+  // Only another Save helps an unsaved copy. For the rest it would change nothing, so the person hears the reason.
+  if (reason === 'copy_unsaved') {
+    assert.equal(notice.next_step.tool, 'dock_action_run');
+    assert.deepEqual(notice.next_step.arguments,
+      {action_key: 'package.save_checkpoint', parameters: {path: copy.draft, conflict_policy: 'replace'}});
+    assert.match(notice.next_step.instruction, /NEW operation_id/);
+  } else {
+    assert.equal(notice.next_step, undefined);
+    assert.match(notice.instruction, /not compared with the original: \w.*Do not repeat Save/);
+    assert.doesNotMatch(notice.instruction, /undefined/);
+  }
+  assert.deepEqual(copy.reviews, []);
+  await copy.close();
+  const rows = await comparisonRecords(copy.audit);
+  assert.deepEqual(rows.map(({operation_id, status, reason}) => ({operation_id, status, reason})),
+    [{operation_id: 'skipped-review', status: 'skipped', reason}]);
+  assert.doesNotMatch(JSON.stringify(rows), /Plan|-hash/);
+}));
+
+test('a confirmed Save says why its copy was not compared: control, nothing is in the way', {timeout: 6000}, t => withAgentCopy(t,
+  async ({reviews, audit, close, save}) => {
+    const {meta, notices} = await save('compared');
+    assert.deepEqual([meta.loginomCopyReviewSkipped, meta.loginomCopyReviewDeferred, notices], [undefined, undefined, []]);
+    assert.equal(reviews.length, 1);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(row => row.status), ['delivered']);
+  }));
+
+// The save itself went through; only the window lost its binding to the new file. A new package is saved the same way.
+for (const owned of [true, false])
+test(owned ? 'a confirmed Save says why its copy was not compared: copy_not_open'
+  : 'a new package saved without a bound window is no copy and gets no comparison label', {timeout: 6000}, t => withAgentCopy(t,
+  async ({files, record, reviews, draft, audit, call, close, save}) => {
+    const path = '/test-2/packages/Plan — правка агента.lgp';
+    f.copy.files = new Map([[draft, 'first turn']]);
+    f.copy.content = 'second turn';
+    f.boundWorkflow = {...reopenedWorkflow, navigation_path: ['Server', 'Packages', 'Plan', 'Module', 'Workflow']
+      .map((label, index) => ({tid: 'MF;TF-2;b.s_' + index, label}))};
+    f.receipts = new Map();
+    f.bindingLost = true;
+    t.after(() => { delete f.boundWorkflow; delete f.receipts; delete f.bindingLost; });
+    files.modified = true;
+    f.copy.submitSave = () => { files.modified = false; };
+    if (owned) files.kept.push(draft);
+    else {
+      record({copy: null});
+      assert.equal((await call('dock_prepare', {intent: 'new_draft', operation_id: 'new-package'})).receipt.prepared, true);
+    }
+    const {receipt, meta, text, notices: [notice]} = await save('unbound-save', undefined, {path, conflict_policy: 'fail'});
+    assert.equal(receipt.status, 'SUCCEEDED', JSON.stringify(receipt));
+    assert.match(text, /unbound/);
+    assert.equal(meta.loginomCopyReviewSkipped, owned ? 'copy_not_open' : undefined);
+    if (!owned) {
+      assert.equal(notice, undefined);
+      await close();
+      assert.deepEqual(await comparisonRecords(audit), []);
+      return;
+    }
+    assert.equal(notice.reason, 'copy_not_open');
+    assert.match(notice.next_step.instruction, /NEW operation_id/);
+    // The advice leads to the comparison.
+    f.bindingLost = false;
+    assert.equal((await call(notice.next_step.tool, notice.next_step.arguments)).receipt.prepared, true);
+    assert.deepEqual((await save('bound-save', undefined, {path, conflict_policy: 'replace'})).notices, []);
+    assert.deepEqual(reviews.map(review => review.copyPath), [path]);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(({status, reason}) => reason ?? status), ['copy_not_open', 'delivered']);
+  }));
+
+test('a copy whose first Save was not compared is reviewed at the person’s request, though it cannot be saved again', {timeout: 6000},
+  t => withAgentCopy(t, async ({files, file, draft, bridge, save}) => {
+    const reviewed = async () => JSON.parse(await readFile(file, 'utf8')).copy.review;
+    const review = () => bridge.packageCopy('review', {path: draft, deadlineAt: Date.now() + 5_000}, new AbortController().signal);
+    files.onRead = () => { throw Error('FileStorage read failed'); };
+    assert.equal((await save('uncompared')).meta.loginomCopyReviewDeferred, true);
+    delete files.onRead;
+    // The next turn: the file is a result that the person has read about, and nothing has changed since.
+    files.kept.push(draft);
+    assert.equal((await save('once-more')).receipt.error?.code, 'RESULT_KEPT');
+    assert.equal(await reviewed(), undefined);
+
+    files.modified = true;
+    assert.deepEqual(await review(), {skipped: 'copy_unsaved'});
+    assert.equal(await reviewed(), undefined);
+    files.modified = false;
+    const {revision} = await review();
+    assert.match(revision, /^[a-f0-9]{64}$/);
+    assert.equal(await reviewed(), revision);
+  }));
+
+// The Save reply was lost. The executor then proves the Save by the unmodified package, without the events of the save flow.
+test('a Save that only its inspection confirmed compares the copy too', {timeout: 6000}, t => withAgentCopy(t,
+  async ({reviews, audit, call, close, save}) => {
+    f.lost = true;
+    assert.equal((await save('lost-reply')).receipt.status, 'AMBIGUOUS');
+    f.lost = false;
+    f.saved = {...f.saved, trace: [{event: 'save_result_observed'},
+      {event: 'save_continuations_observed', continuations: [], reopened: false, native_identity_verified: true},
+      {event: 'postcondition_verified', proof: 'save_receipt_and_unmodified_native_package'}]};
+    const {notices} = await call('dock_operation_inspect', {operation_id: 'lost-reply'});
+    assert.deepEqual(notices, []);
+    assert.equal(reviews.length, 1);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(row => row.status), ['delivered']);
+  }));
+
+test('inspecting a Save compares its copy once Loginom no longer calls it modified', {timeout: 6000}, t => withAgentCopy(t,
+  async ({files, reviews, audit, call, close, save}) => {
+    files.modified = true;
+    assert.equal((await save('unsaved-copy')).meta.loginomCopyReviewSkipped, 'copy_unsaved');
+    files.modified = false;
+    const {meta, notices} = await call('dock_operation_inspect', {operation_id: 'unsaved-copy'});
+    assert.equal(meta.loginomCopyReviewSkipped, undefined);
+    assert.deepEqual(notices, []);
+    assert.equal(reviews.length, 1);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(row => row.status), ['skipped', 'delivered']);
+  }));
+
+test('a Save of unchanged files after an undo leaves the card it already has and reports nothing missing', {timeout: 6000}, t => withAgentCopy(t,
+  async ({record, reviews, original, draft, audit, close, save}) => {
+    const review = replacementFingerprint({originalPath: original, copyPath: draft, originalHash: 'original-hash',
+      copyHash: 'draft-hash', reviewID: 'card'});
+    record({copy: {reviewID: 'card', review}, versions: {'/test-2/packages/Plan — v2.lgp': {review, undone: true}}});
+    const {meta, notices} = await save('same-files');
+    assert.deepEqual([meta.loginomCopyReviewSkipped, meta.loginomCopyReviewDeferred, notices, reviews], [undefined, undefined, [], []]);
+    await close();
+    assert.deepEqual((await comparisonRecords(audit)).map(row => row.status), ['card_kept']);
+  }));
+
+test('a comparison stopped by the user is recorded as cancelled, not as late', {timeout: 6000}, t => withAgentCopy(t,
+  async ({files, reviews, audit, close, save}) => {
+    const stop = new AbortController();
+    files.onRead = () => stop.abort();
+    await assert.rejects(save('stopped-review', {signal: stop.signal}));
+    await close();
+    assert.deepEqual(reviews, []);
+    assert.deepEqual((await comparisonRecords(audit)).map(({status, reason}) => ({status, reason})), [{status: 'cancelled', reason: undefined}]);
+  }));
+
+test('a comparison that the audit journal cannot record still reaches the Save reply', {timeout: 6000}, t => withAgentCopy(t,
+  async ({files, reviews, audit, save}) => {
+    files.onRead = () => {
+      rmSync(audit, {recursive:true, force:true});
+      mkdirSync(audit);
+    };
+    const {receipt, meta, notices} = await save('unrecorded-review');
+    assert.equal(receipt.status, 'SUCCEEDED');
+    assert.equal(meta.loginomCopyReviewSkipped, undefined);
+    assert.deepEqual(notices, []);
+    assert.equal(reviews.length, 1);
+  }));
 
 for (const source of ['draft', 'saved version'])
 test(`the bridge replaces from a ${source} and restores the previous package`,{timeout:6000},async t=>{
@@ -1229,10 +1554,16 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
     const saved=await trackedSave(ownPath,'shared-copy-save');
     assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
     assert.equal(saved._meta.loginomFields.step.save.path,ownPath);
+    assert.equal(saved._meta.loginom.operationId,'shared-copy-save');
+    assert.equal(saved._meta.loginomCopyReviewSkipped,'unchanged');
     assert.equal(files.get(shared),'shared original');
     const quitCopySave=await saveAtQuit(ownPath);
     assert.equal(quitCopySave.status,'saved');
     assert.equal(quitCopySave.lastSave.path,ownPath);
+    // Three saves of the edited copy, then two of one still equal to its original. The first quit Save was no copy.
+    await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'shared-copy-save'}});
+    assert.deepEqual((await comparisonRecords(join(directory,'execution-events.jsonl'))).map(({status,reason})=>reason??status),
+      ['delivered','delivered','delivered','unchanged','unchanged']);
     files.set(ownPath,'shared edited');
     const changed=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:ownPath},signal);
     assert.equal(changed.path,shared);
@@ -1241,7 +1572,9 @@ test(`the bridge replaces from a ${source} and restores the previous package`,{t
   }finally{await client.close();await bridge.close();}
 });
 
-test('an agent copy with unsaved changes is saved in place before it gets a new name',{timeout:6000},async t=>{
+for(const kept of [false,true])
+test(kept?'the result of an earlier turn stays: the first save after it goes to the next copy'
+  :'an agent copy with unsaved changes is saved in place before it gets a new name',{timeout:6000},async t=>{
   f.lost=false;
   f.stateReads=1;
   const shared='/common/Team/Shared.lgp';
@@ -1249,6 +1582,7 @@ test('an agent copy with unsaved changes is saved in place before it gets a new 
   const files=new Map([[shared,'shared original']]);
   f.copy={files,opened:[],active:null,opening:null};
   let modified=true;
+  const results=[];
   const directory=await mkdtemp(join(tmpdir(),'package-copy-rename-bridge-'));
   t.after(async()=>{delete f.copy;await rm(directory,{recursive:true,force:true});});
   const resources=await createBundledSkillFixture(t);
@@ -1276,7 +1610,7 @@ test('an agent copy with unsaved changes is saved in place before it gets a new 
     actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
     endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
     storageDirectories:{inputs:'/test-2/inputs',packages:'/test-2/packages',exports:'/test-2/exports'}},session,{
-    browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root:'/test-2/packages',storage},
+    browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root:'/test-2/packages',storage,keptResults:()=>results},
     presentCopyReview:()=>{},
     presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})}),
   });
@@ -1291,6 +1625,45 @@ test('an agent copy with unsaved changes is saved in place before it gets a new 
     assert.ok(ownPath&&ownPath!==shared,JSON.stringify(prepared._meta?.loginomFields));
     const signal=new AbortController().signal;
     const run=args=>bridge.trackedStep('dock_action_run',args,()=>client.callTool({name:'dock_action_run',arguments:args}),signal);
+    if(kept){
+      const save=async(action_key,path,conflict_policy)=>
+        JSON.parse((await run({action_key,operation_id:randomUUID(),parameters:{path,conflict_policy}})).content[0].text);
+      // The first turn saves its result, the person accepts it, and the second turn has changed the open scenario.
+      assert.equal((await save('package.save_checkpoint',ownPath,'replace')).status,'SUCCEEDED');
+      const accepted=files.get(ownPath);
+      results.push(ownPath);
+      f.copy.content='second turn';
+      f.boundWorkflow={...reopenedWorkflow,navigation_path:['Server','Packages','Shared','Module','Workflow']
+        .map((label,index)=>({tid:'MF;TF-2;b.s_'+index,label}))};
+      t.after(()=>delete f.boundWorkflow);
+      const next=ownPath.replace('.lgp',' 2.lgp');
+      for(const [action,path,policy,then] of [['package.save_checkpoint',ownPath,'replace',/^((?!repeat).)*$/s],['package.save_as',renamed,'fail',/Then repeat/]]) {
+        const refusal=await save(action,path,policy);
+        assert.equal(refusal.error?.code,'RESULT_KEPT',JSON.stringify(refusal));
+        assert.equal(refusal.effect_possible,false);
+        assert.deepEqual(refusal.next_step.arguments,{action_key:'package.save_checkpoint',parameters:{path:next,conflict_policy:'fail'}});
+        assert.match(refusal.next_step.instruction,then);
+      }
+      const saved=await save('package.save_checkpoint',next,'fail');
+      assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved));
+      assert.equal(files.get(ownPath),accepted);
+      assert.equal(files.get(next),'second turn');
+      // The rest of the turn is saved there in place, and only then gets the name the person asked for.
+      f.copy.content='second turn, more';
+      assert.equal((await save('package.save_checkpoint',next,'replace')).status,'SUCCEEDED');
+      modified=false;
+      assert.equal((await save('package.save_as',renamed,'fail')).output.saved_copy?.path,renamed);
+      assert.deepEqual([ownPath,next,renamed].map(file=>files.get(file)),[accepted,'second turn, more','second turn, more']);
+      assert.equal(files.get(shared),'shared original');
+      // With nothing changed there is nothing to save. A save that went through would make the file work of this turn.
+      results.push(next);
+      f.copy.content='nothing may write this';
+      const idle=await save('package.save_checkpoint',next,'replace');
+      assert.deepEqual([idle.error?.code,idle.next_step],['RESULT_KEPT',undefined],JSON.stringify(idle));
+      assert.equal((await save('package.save_as',renamed.replace('.lgp',' 2.lgp'),'fail')).status,'SUCCEEDED');
+      assert.equal(files.get(next),'second turn, more');
+      return;
+    }
     const previousSave=f.saved;
     // The user keeps the original and asks for the result under a new name.
     const refused=await run({action_key:'package.save_as',operation_id:'shared-new-name',

@@ -9,6 +9,9 @@ import {verifiedNativeReadRefusal,verifiedExportReadRefusal,verifiedJavascriptUi
 import {verifiedJavascriptExistingSchemaRefusal} from './javascript-existing-schema-refusal.mjs';
 import {verifiedJavascriptWizardRefusal} from './javascript-wizard-recovery.mjs';
 import {verifiedJavascriptSourcePolicyRefusal,verifiedJavascriptEffectsSourceRefusal,JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT} from './javascript-source-policy-refusal.mjs';
+import {plainPageError} from './page-error.mjs';
+import {columnlessNotices} from './mapping-coverage.mjs';
+import {releaseGraph} from './node-pending-release.mjs';
 import {NODE_ADD_ONLY_MODE, NODE_CONTRACT_REVISION, nodeFieldNamePattern, validateNodeTargetRequest} from './node-contracts.mjs';
 import {NODE_READ_MODE,nodeReadHandler,isUnchangedTextImportExecution,isUnchangedTransformExecution,captionOnlyRename} from './node-read-contract.mjs';
 
@@ -224,7 +227,7 @@ export async function reconcileNodeWorkflow({operation,adapter,record,now=Date.n
   return true;
 }
 
-export async function applyNode({request, operation, handlers, drivers, record,
+export async function applyNode({request, operation, handlers, drivers, record, releaseStoppedTarget,
   signal, stopSignal, now=Date.now, resume=false, deadlineAt=Infinity, admissionUncertainty, nextReceiptSequence}) {
   request=structuredClone(request);
   const {graph,handler}=validateNodeApplyRequest(request,handlers);
@@ -426,7 +429,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
       }
       if(name==='configure'&&request.target.type==='imports.text'
-        &&['text_import_binding_draft_discarded','text_import_readiness_draft_discarded','text_import_refresh_draft_discarded','text_import_initial_settings_draft_discarded'].includes(refusal?.verification)&&refusal.phase===name
+        &&['text_import_other_file_draft_discarded','text_import_binding_draft_discarded','text_import_readiness_draft_discarded','text_import_refresh_draft_discarded','text_import_initial_settings_draft_discarded'].includes(refusal?.verification)&&refusal.phase===name
         &&refusal.status==='FAILED'&&refusal.effect_possible===true&&refusal.cleanup_complete===true
         &&refusal.settings_unchanged===true&&importClosed?.verified===true&&importClosed.cleanup_complete===true
         &&importClosed.draft_discarded===true&&importClosed.settings_applied===false
@@ -439,7 +442,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         // retry must name source_path explicitly; an existing node keeps its own.
         const draftOnly=['text_import_readiness_draft_discarded','text_import_refresh_draft_discarded'].includes(refusal.verification);
         state.correctable_import_request=refusal.verification==='text_import_initial_settings_draft_discarded'||draftOnly&&request.target.kind==='new'?'initial_settings'
-          :draftOnly?'readiness':'binding';
+          :draftOnly?'readiness':refusal.verification==='text_import_other_file_draft_discarded'?'other_file':'binding';
       }
       if(name==='configure'&&request.target.type==='imports.excel'&&['excel_import_source_names_refused','excel_import_wizard_unresponsive'].includes(refusal?.verification)&&refusal.phase===name
         &&refusal.status==='FAILED'&&refusal.effect_possible===true&&refusal.cleanup_complete===true&&refusal.settings_unchanged===true
@@ -496,7 +499,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
         if(retypedInput)state.input_retyped_refusal=structuredClone(refusal.proof.retyped);
         if(duplicateInput)state.input_duplicate_refusal=structuredClone(refusal.proof.duplicates);
         if(materializationFailed&&refusal.proof.run_unasked)state.input_run_unasked=true;
-        else if(materializationFailed)state.input_materialization_refusal=String(refusal.proof.execution?.error?.message||'failed').slice(0,300);
+        else if(materializationFailed&&!refusal.proof.gone)state.input_materialization_refusal=String(refusal.proof.execution?.error?.message||'failed').slice(0,300);
       }
       const replacementClosed=refusal?.proof?.closed;
       const regressionRefusal=['datamining.lin_regression','datamining.log_regression','preprocessing.binning','preprocessing.coarse_classes','datamining.clustering','datamining.assn_rules','research.factor_analysis'].includes(request.target.type)&&request.mode==='apply'
@@ -586,12 +589,14 @@ export async function applyNode({request, operation, handlers, drivers, record,
             &&['document_id','workflow_id','node_id'].every(k=>value.node?.[k]===state.node[k])&&id(value.root_id)&&id(value.group_id)&&id(value.group_record_id)
             &&value.execution_id===state.node.document_id+':'+value.root_id+':'+value.group_id
             &&value.error?.code==='NODE_EXECUTION_FAILED'&&typeof value.error.message==='string'&&value.error.message.trim().length>0&&value.error.message.length<=1000), 'Execution has no verified terminal outcome')});
+      // The end of this launch is confirmed: there is nothing left to stop.
+      delete operation.launchedRun;
       if(execution.status==='failed') {
         state.execution={status:'failed',execution_id:execution.execution_id,failure_verified:true,
           root_id:execution.root_id,group_id:execution.group_id,group_record_id:execution.group_record_id};
         const result={operation_id:operation.id,status:'FAILED',effect_possible:state.effect_possible,
           phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
-          package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:readingOnly?'not_requested':'applied'},
+          package_saved:false,cleanup_complete:true,warnings:stepWarnings(state),configuration:{status:readingOnly?'not_requested':'applied'},
           checkpoint_kind:'local_node_failed',persisted_package_verified:false,error:execution.error,
           next_step:correctNodeRequest(request,state.node)};
         await acknowledge({phase:'node_checkpoint',signature,result});state.result=structuredClone(result);
@@ -601,9 +606,11 @@ export async function applyNode({request, operation, handlers, drivers, record,
         state.execution={status:'cancelled',execution_id:execution.execution_id,stop_verified:true};
         const result={operation_id:operation.id,status:'FAILED',effect_possible:state.effect_possible,
           phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
-          package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:readingOnly?'not_requested':'applied'},
+          package_saved:false,cleanup_complete:true,warnings:stepWarnings(state),configuration:{status:readingOnly?'not_requested':'applied'},
           checkpoint_kind:'local_node_stopped',persisted_package_verified:false,
-          error:{code:'NODE_EXECUTION_CANCELLED',message:'The identified server execution was cancelled; configured node retained'}};
+          error:{code:'NODE_EXECUTION_CANCELLED',message:'The identified server execution was cancelled; configured node retained'},
+          next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
+            instruction:'The calculation was stopped as asked. The node keeps its settings and is free, and no operation is pending: go on with other edits. Launch it again only if the task needs its result, with a NEW operation_id.'}};
         await acknowledge({phase:'node_checkpoint',signature,result});state.result=structuredClone(result);
         return result;
       }
@@ -635,7 +642,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
     if(request.mode===NODE_ADD_ONLY_MODE||captionOnlyRename(request)||request.remove_inputs?.length){
       const result={operation_id:operation.id,status:'SUCCEEDED',effect_possible:state.effect_possible,
         phases:state.phases.map(({value,...p})=>p),node:state.node,...removedLinks(target),execution:state.execution,output:state.output,
-        package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:'not_requested'},
+        package_saved:false,cleanup_complete:true,warnings:stepWarnings(state),configuration:{status:'not_requested'},
         checkpoint_kind:'local_node_checkpoint',persisted_package_verified:false};
       await acknowledge({phase:'node_checkpoint',signature,result});
       state.result=structuredClone(result);
@@ -678,7 +685,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
     }else if(materialize){
       const first=await phase('materialization_start',ctx=>drivers.materializeOutput(ctx),{verify:value=>requireValue(
         value.mode==='execute'&&id(value.execution_id),'Materialization requires a fresh execution identity')});
-      state.execution={status:'pending',execution_id:first.execution_id};
+      state.execution={...launchedAt(state),status:'pending',execution_id:first.execution_id};
+      if(operation.launchedRun)operation.launchedRun.execution_id=first.execution_id;
       const terminal=await waitForExecution('materialization_execute');
       if(terminal)return terminal;
     }
@@ -705,7 +713,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
       if(request.finish==='close')requireValue(value.draft_discarded===true && value.settings_applied===false,'Close must discard draft settings');
     }});
     if(request.finish==='execute'||existingOutputRead) {
-      state.execution={status:'pending',execution_id:finish.execution_id};
+      state.execution={...launchedAt(state),status:'pending',execution_id:finish.execution_id};
+      if(operation.launchedRun)operation.launchedRun.execution_id=finish.execution_id;
       const terminal=await waitForExecution('execute');
       if(terminal)return terminal;
       // Output reading has its own work (formats, paging, restoration). The
@@ -742,13 +751,13 @@ export async function applyNode({request, operation, handlers, drivers, record,
       ...(target.target?.replaced_links?.length?{replaced_links:target.target.replaced_links.map(r=>Object.fromEntries(['removed','created'].map(k=>[k,
         Object.fromEntries(['source','output','target','input'].map(f=>[f,r[k][f]]))])))}:{}),...removedLinks(target),
       execution:state.execution,output:state.output,package_saved:false,cleanup_complete:true,
-      warnings:request.target.type==='imports.text'&&typeof finish.node_label==='string'
+      warnings:[...stepWarnings(state),...request.target.type==='imports.text'&&typeof finish.node_label==='string'
         ?['Import node '+JSON.stringify(state.node)+' has observed caption '+JSON.stringify(finish.node_label)+' after Finish.'
           +(request.target.label!==undefined&&finish.node_label!==request.target.label&&request.parameters.settings?.node_title===undefined
           ?' If the user requested a different caption, '
           +'use a NEW dock_node_apply operation_id on this SAME existing node with target.label set to the requested caption, '
           +'parameters:{settings:{}}, inputs:[], mappings:[], finish:"execute" and read.ports:[0]. This preserves the saved import configuration without uploading again.'
-          :'')]:[],
+          :'')]:[]],
       configuration:{status:readingOnly?'not_requested':request.finish==='close'?'discarded':'applied'},
       checkpoint_kind:request.finish==='close'?'local_node_cancellation':'local_node_checkpoint',persisted_package_verified:false};
     if(request.target.kind==='new'&&request.parameters.preview_only===true&&state.output?.server_profile)result.next_step={
@@ -764,21 +773,34 @@ export async function applyNode({request, operation, handlers, drivers, record,
         result.configuration.readback=handler.configurationReadback({node:state.node,phases:state.phases,operation_id:operation.id});
         const bindings=state.phases.find(p=>p.phase==='node_finish')?.value?.bindings;
         if(['row_filter','grouping','sorting'].includes(result.configuration.readback.kind)&&bindings)result.configuration.bindings=structuredClone(bindings);
+        result.warnings.push(...columnlessNotices(result.configuration.readback));
       }catch(error){
         // Projection uses only accepted receipts. Its failure cannot make the
         // completed UI phases uncertain or strand a quiet node without a phase.
-        result.status='FAILED';result.checkpoint_kind='local_node_failed';result.pending_phase=null;
-        result.error={code:'NODE_CONFIGURATION_READBACK_FAILED',message:String(error.message).slice(0,1000)};
-        result.next_step={tool:'dock_action_run',original_operation_id:operation.id,
-          instruction:'All node phases and cleanup are verified, but the final configuration readback failed. The execution and output receipts are retained. '
-            +'Do not resume this operation, repeat Execute, or recreate the node. Saving or another action is allowed; '
-            +'use package.save_checkpoint with a NEW operation_id and the task package path to save the current scenario, and report the readback failure.'};
+        const reason=String(error.message).slice(0,1000);
+        // The node ran with these settings and its phases are verified, so only their description is missing. A script is
+        // different: its readback proves which code ran.
+        if(state.execution.status==='completed'&&request.target.type!=='programming.javascript')result.warnings.push(
+          'The node is configured and executed, but its settings could not be described in configuration.readback: '+reason
+          +'. Nothing has to be repeated because of this; read a setting separately only if the task needs it.');
+        else {
+          result.status='FAILED';result.checkpoint_kind='local_node_failed';result.pending_phase=null;
+          result.error={code:'NODE_CONFIGURATION_READBACK_FAILED',message:reason};
+          result.next_step={tool:'dock_action_run',original_operation_id:operation.id,
+            instruction:'All node phases and cleanup are verified, but the final configuration readback failed. The execution and output receipts are retained. '
+              +'Do not resume this operation, repeat Execute, or recreate the node. Saving or another action is allowed; '
+              +'use package.save_checkpoint with a NEW operation_id and the task package path to save the current scenario, and report the readback failure.'};
+        }
       }
     }
     await acknowledge({phase:'node_checkpoint',signature,result});state.result=structuredClone(result);
     return result;
   } catch(error) {
     const boundary=state.phases.at(-1);
+    if(/UI_SCAN_LIMIT|scan budget exceeded/.test(error.message)){
+      const fields=state.phases.find(p=>p.phase==='input_mapping')?.value?.definition?.total_columns;
+      error.message+=`. A page of this node is too large to read${fields?`: the node receives ${fields} fields`:''}. Fields it does not need can be excluded before it with transform.reform_columns.`;
+    }
     const draftDeadline=Math.min(state.deadline,state.configure_deadline??state.deadline);
     if(request.target.type==='programming.javascript'&&request.mode==='script'
       &&!state.pending&&state.cleanup_complete&&!operation.transportUncertain
@@ -792,8 +814,15 @@ export async function applyNode({request, operation, handlers, drivers, record,
       await acknowledge({phase:'node_draft_cleanup_required',signature,receipt});
       state.node=node;state.pending=receipt;state.cleanup_complete=false;
     }
+    // The gesture was refused before the act: this step did nothing, and all before it is confirmed. The receipt is of the last step.
+    const refused=error.receipt?.status==='NOT_APPLIED'&&(!operation.lastReceipt?.operation_id||error.receipt.operation_id===operation.lastReceipt.operation_id)
+      &&error.receipt.effect_possible===false&&error.receipt.cleanup_complete===true
+      &&!error.receipt.trace?.some(e=>['ui_preconditions_verified','ui_gesture_applied'].includes(e.event));
+    const unread=refused&&state.pending?.phase==='read'&&error.receipt.action_key==='node.variables.variable_output.internal';
+    const looked=refused&&onlyLooked(operation,state,request);
     const releaseNow=failure=>{
-      const release=()=>releaseNodeApply({operation,handlers,drivers,record,signal,failure});
+      const release=()=>releaseNodeApply({operation,handlers,drivers,record,signal,failure,
+        releaseBeforeTarget:releaseStoppedTarget,launchRefused:refused&&(['execute_graph_node','execute_wizard'].includes(error.verb)||stepsLooked(operation,state)),looked});
       return operation.releaseOwnDraft?operation.releaseOwnDraft(release):release();
     };
     if(calculatorVariableMappingRefusal(operation,error.receipt)||restVariableMappingNoEffectRefusal(operation,error.receipt)||unionWizardOpeningRefusal(operation,error.receipt)
@@ -824,12 +853,18 @@ export async function applyNode({request, operation, handlers, drivers, record,
     // draft at once, so the answer is the reason and the next request.
     // A stopped gesture, a lost reply, an expired or cancelled step keep their phase for the inspection, and so do an
     // export, whose release cannot tell whether a file was written, and JavaScript, which proves its own refusals.
-    if(['input_mapping','open','configure','output_mapping','read'].includes(state.pending?.phase)&&!operation.transportUncertain
-      &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED')
+    if((looked||['input_mapping','open','configure','output_mapping','read',...(refused?['node_finish','finish']:[])].includes(state.pending?.phase))&&!operation.transportUncertain
+      &&operation.cleanupConfirmed!==false&&(!error.receipt&&!error.code&&error.name==='Error'||error.receipt?.error?.code==='WIZARD_PAGE_REFUSED'||refused)
       &&!signal?.aborted&&now()<(state.pending.phase==='read'?state.deadline:draftDeadline)
-      &&!state.output_mapping_refusal&&!['exports.text','exports.excel','exports.lgd','programming.javascript'].includes(request.target.type)){
-      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)});}
+      &&!state.output_mapping_refusal&&(looked||!['exports.text','exports.excel','exports.lgd','programming.javascript'].includes(request.target.type))){
+      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:(unread?'The variables were not read, and nothing was opened: '+error.receipt.error?.message
+        :refused?'The step stopped at a gesture that was refused before it acted: '+(error.receipt.error?.message??error.message):String(error.message)).slice(0,1000),...(refused?refusalCause(error):{})});}
       catch { /* Without the proof of a quiet node the phase stays pending. */ }
+    }
+    // A later gesture on the scheme was refused before the act. What was made before it stands and is named at once.
+    if(error.refusedStep===true&&state.pending?.phase==='target'&&!state.node&&releaseStoppedTarget&&!operation.transportUncertain&&!signal?.aborted){
+      try{return await releaseNow({code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)});}
+      catch { /* Without the proof of the scheme the phase stays pending. */ }
     }
     // A cancelled output reread has no unresolved launch. Release only after
     // its driver proves settled browser cleanup and the same quiet graph.
@@ -881,7 +916,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
           instruction:'The input draft was closed unchanged and no phase is pending; saving the package and work on other nodes are allowed. '
             +'An upstream type change orphaned the saved input field(s) '+state.input_retyped_refusal.map(f=>f.name+' ('+f.type+' -> '+f.source_type+')').join(', ')
             +'. Re-executing upstream nodes, repeating the same input link, input autosync or complete settings cannot rebind them, '
-            +'and restoring the upstream type does not either: Loginom keeps the added field beside the saved one. '
+            +'and restoring the upstream type does not either: Loginom keeps the added field beside the saved one (the node then runs again, but only as it was saved). '
             +'Replace the node: first create a NEW '+request.target.type
             +' with a NEW operation_id from the same upstream output with the complete intended settings and label, then dock_node_delete the old node '
             +JSON.stringify(state.node)+' and reconnect any nodes it fed to the new one.'}
@@ -891,7 +926,10 @@ export async function applyNode({request, operation, handlers, drivers, record,
       // A read-only check refused before any target gesture, so there is no node to correct or inspect.
       ...(state.pre_target_refusal&&state.verified_refusal&&state.cleanup_complete&&!state.pending&&!state.node&&!createdTarget
         ?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,instruction:preTargetRefusalInstruction(request,state.pre_target_refusal)}}:{}),
-      ...(state.correctable_import_request&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
+      ...(state.correctable_import_request==='other_file'&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
+        instruction:'The import wizard draft was discarded, the settings are as they were and the SAME node is back in the graph. Repeat the same request with a NEW operation_id and either settings.source.source_path of the verified file, to switch to it, '
+          +'or a reference to the file this Import reads, to keep it: take it with dock_storage_source by the path in the error. Target:'+JSON.stringify({kind:'existing',type:'imports.text',ref:state.node})+'. Do not recreate the node or reupload the file.'}}
+        :state.correctable_import_request&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
         instruction:'The import wizard draft was discarded and the SAME node is back in the graph. '+(state.correctable_import_request==='initial_settings'
           ?'This node has no saved source. Supply complete settings.source with explicit source_path equal to the verified upload destination, encoding, rows_to_skip and first_line_as_title, complete settings.format and either nonempty settings.columns with at least one used field or auto_detect_columns=new/all without columns. Submit a NEW operation_id with target:'
           :state.correctable_import_request==='readiness'
@@ -916,9 +954,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
         instruction:'Nothing was changed. Read the current links with dock_workspace_observe and name the exact existing table link into this node: remove_inputs[].source, output and input must match the single link on that input. If no link remains there, report that it is already disconnected. Otherwise retry with a NEW operation_id; do not delete or recreate nodes.'}}:{}),
       pending_phase:state.pending?.phase??null,error:state.output_mapping_refusal??(state.javascript_wizard_refusal&&state.verified_refusal
         ?{code:'JAVASCRIPT_WIZARD_SOURCE_REJECTED',message:String(error.message).slice(0,1000),native:state.javascript_wizard_refusal.native}
-        :error.nodeExecutionFailure??{code:treeSeparatorRefused?'REQUEST_REJECTED':state.existing_read_refusal||error.code==='NODE_GRAPH_CONFLICT'?error.code:state.javascript_declared_output_required?JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT:/^(BINDING_PARAMETER_UNSUPPORTED|BINDING_CONFLICT|BINDING_VARIABLE_MISSING|BINDING_TYPE_MISMATCH|BINDING_NULL_UNSUPPORTED|BINDING_VALUE_INVALID|BINDING_PORT_MISMATCH|BINDING_SOURCE_UNVERIFIED|UNION_AUTO_MATCH_AMBIGUOUS|LOGINOM_IMPORT_SCHEMA_CHANGED|LOGINOM_ROW_COUNT_MISMATCH|LOGINOM_ROW_COUNT_UNAVAILABLE|LOGINOM_FILE_CHANGED|NODE_LABEL_NOT_PRESERVED|LINK_REMOVAL_REFUSED):/.exec(String(error.message))?.[1]??'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000),
-        ...(typeof error.receipt?.error?.code==='string'&&typeof error.receipt.error.message==='string'?{cause:{code:error.receipt.error.code.slice(0,120),
-          message:String(error.receipt.error.message??'').slice(0,240)}}:{})})};
+        :error.nodeExecutionFailure??{code:treeSeparatorRefused?'REQUEST_REJECTED':state.existing_read_refusal||error.code==='NODE_GRAPH_CONFLICT'?error.code:state.javascript_declared_output_required?JAVASCRIPT_EFFECTS_REQUIRE_DECLARED_OUTPUT:/^(BINDING_PARAMETER_UNSUPPORTED|BINDING_CONFLICT|BINDING_VARIABLE_MISSING|BINDING_TYPE_MISMATCH|BINDING_NULL_UNSUPPORTED|BINDING_VALUE_INVALID|BINDING_PORT_MISMATCH|BINDING_SOURCE_UNVERIFIED|UNION_AUTO_MATCH_AMBIGUOUS|LOGINOM_IMPORT_SCHEMA_CHANGED|LOGINOM_ROW_COUNT_MISMATCH|LOGINOM_ROW_COUNT_UNAVAILABLE|LOGINOM_FILE_CHANGED|NODE_LABEL_NOT_PRESERVED|LINK_REMOVAL_REFUSED):/.exec(String(error.message))?.[1]??'NODE_APPLY_STOPPED',message:plainPageError(error.message).slice(0,1000),
+        ...refusalCause(error)})};
   }
 }
 
@@ -926,7 +963,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
  * release proof clears the phase; verified phases keep their facts, while an
  * unverified commit or launch is reported as unknown rather than inferred.
  */
-export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,editedDraft=false,cancelledRead=false}) {
+export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,editedDraft=false,cancelledRead=false,launchRefused=false,looked=false}) {
   const state=operation.nodeApply,pending=state?.pending??(!state?.node&&state?.target_reconciled?{phase:'target'}:null),request=state?.request;
   requireValue(!cancelledRead||pending?.phase==='read'&&request?.mode===NODE_READ_MODE
     &&request.target.type==='programming.javascript','Only a stopped JavaScript output reread can complete as cancelled');
@@ -940,7 +977,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
       phases:state.phases.map(({value,...p})=>p),node:proof.node,execution:state.execution,output:state.output,
       package_saved:false,cleanup_complete:true,configuration:{status:request.mode===NODE_ADD_ONLY_MODE&&proof.node?'unknown':'not_requested'},warnings:proof.warnings??[],
       checkpoint_kind:'local_node_released',persisted_package_verified:false,pending_phase:null,released_phase:pending.phase,
-      error:{code:'NODE_OPERATION_RELEASED',message:'Early node phase released after confirmed browser completion and a quiet original graph; the stopped phase was not repeated.'},
+      error:failure??proof.failure??{code:'NODE_OPERATION_RELEASED',message:'Early node phase released after confirmed browser completion and a quiet original graph; the stopped phase was not repeated.'},
       next_step:request.mode===NODE_READ_MODE?{tool:'dock_node_read',original_operation_id:operation.id,
         instruction:'The early read was released without reading output. Call dock_node_read with a NEW operation_id and source_operation_id:'
           +JSON.stringify(request.parameters.source_operation_id)+'. Do not reconfigure or recreate its existing node.'}
@@ -955,6 +992,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     const saved=await record(event);
     requireValue(saved&&hash(Object.fromEntries(Object.keys(event).map(k=>[k,saved[k]])))===hash(journalCopy(event,saved)),'Node phase journal acknowledgement differs');
     state.pending=null;state.cleanup_complete=true;state.result=structuredClone(result);
+    delete operation.launchedRun;
     return result;
   }
   requireValue(pending&&state.node&&!state.result&&typeof drivers?.releasePending==='function',
@@ -966,7 +1004,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   const nodeRemoved=editedDraft&&proof.node_removed===true;
   const verified=name=>state.phases.some(p=>p.phase===name);
   const committed=request.finish!=='close'&&(verified('finish')||handler.output_wizard==='separate'&&verified('node_finish')&&verified('output_mapping'));
-  const launch=['materialization_start','materialization_execute','execute'].includes(pending.phase)||pending.phase==='finish'&&request.finish==='execute';
+  const launch=!launchRefused&&(['materialization_start','materialization_execute','execute'].includes(pending.phase)||pending.phase==='finish'&&request.finish==='execute');
   const readingOnly=request.mode===NODE_READ_MODE||isUnchangedTextImportExecution(request)||handler?.unchangedExecution?.(request)===true||isUnchangedTransformExecution(request,handler);
   // Export release proves only workspace cleanup. An unconfirmed launch may
   // already have written a file; never infer its settings or offer a replay.
@@ -975,8 +1013,9 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   // settings or any internal JavaScript materialization effects.
   const javascriptDraft=request.target.type==='programming.javascript'&&request.mode==='script'
     &&(pending.boundary_settled===true||['input_mapping','open','configure','node_finish'].includes(pending.phase));
-  const configuration=readingOnly?{status:'not_requested'}:nodeRemoved||exportRelease||javascriptDraft?{status:'unknown'}:committed?{status:'applied',...(verified('finish')&&handler.configurationReadback
-    ?{readback:handler.configurationReadback({node:state.node,phases:state.phases,operation_id:operation.id})}:{})}
+  // Settings that cannot be described must not hold a proven release.
+  const described=()=>{try{return {readback:handler.configurationReadback({node:state.node,phases:state.phases,operation_id:operation.id})};}catch{return {};}};
+  const configuration=readingOnly?{status:'not_requested'}:nodeRemoved||exportRelease||javascriptDraft?{status:'unknown'}:committed?{status:'applied',...(verified('finish')&&handler.configurationReadback?described():{})}
     // Another input's wizard may already have been committed inside the same phase.
     :{status:proof.cleanup.wizard_closed&&!verified('node_finish')&&!operation.wizardCommitted?'discarded':'unknown'};
   const execution=exportRelease||javascriptDraft?{status:'unknown',execution_id:state.execution.execution_id??null}
@@ -985,14 +1024,19 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   // A released reread keeps its source unless that schema was observed stale.
   const readSource=readingOnly&&!state.read_schema_changed?request.parameters.source_operation_id
     :pending.phase==='read'&&execution.status==='completed'&&configuration.readback?operation.id:null;
-  const result={operation_id:operation.id,status:'FAILED',effect_possible:true,phases:state.phases.map(({value,...p})=>p),
+  const untouched=looked&&proof.effect_possible===false&&!!proof.graph&&hash(releaseGraph(operation.targetPhase.final_graph))===hash(proof.graph);
+  const nothingDone=untouched||launchRefused&&readingOnly&&state.phases.every(p=>p.effect_possible===false);
+  const result={operation_id:operation.id,status:nothingDone?'NOT_APPLIED':'FAILED',effect_possible:!nothingDone,phases:state.phases.map(({value,...p})=>p),
     node:nodeRemoved?null:state.node,execution,output:state.output,package_saved:false,cleanup_complete:true,
     warnings:[...(proof.cleanup.wizard_closed?['The unsaved wizard draft of this node was cancelled during release.']:[]),
+      ...(/^Порт ".+" не настроен$/.test(failure?.native?.message??'')?['Loginom often says this when a field that the saved settings of the node use is no longer in its input: removed, renamed or of another type. '
+        +'If its type was changed at a node above, set the previous type there first: this node then runs again as it was saved, while settings sent to it now are refused. '
+        +'Otherwise compare the settings with the fields of the source and send settings over the present fields; an unchanged run then fails again.']:[]),
       ...(!readingOnly&&proof.cleanup.read_view_restored?['The output Table view opened for reading was restored and closed during release.']:[]),
       ...(proof.cleanup.views_returned?[readingOnly?'The node visualizers were left during release.'
         :'The node visualizers opened for reading were left during release; a Table visualizer added by the stopped read may remain on its output port.']:[])],
     configuration,checkpoint_kind:'local_node_released',persisted_package_verified:false,pending_phase:null,released_phase:pending.phase,
-    error:failure??state.output_mapping_refusal??(cancelledRead?{code:'NODE_READ_CANCELLED',message:'The local output read was cancelled after confirmed cleanup on the same quiet graph; the completed execution is retained.'}
+    error:failure??proof.failure??state.output_mapping_refusal??(cancelledRead?{code:'NODE_READ_CANCELLED',message:'The local output read was cancelled after confirmed cleanup on the same quiet graph; the completed execution is retained.'}
       :{code:'NODE_OPERATION_RELEASED',message:'Phase '+pending.phase+' stopped without a verified receipt. The operation was released after Dock proved the node rests unlocked on an unchanged quiet graph; nothing of the stopped phase was repeated.'}),
     next_step:editedDraft?{original_operation_id:operation.id,
       instruction:(nodeRemoved?'The original node is no longer on the current scenario graph. Its draft cannot be saved to that node.'
@@ -1026,26 +1070,57 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
             +' complete group_by and measures with one explicit input zero naming the observed source/output (the existing link stays); the input fields are then checked before any launch'
           :' and inputs:[] (existing links stay), supplying the complete intended settings for an existing node of this type')
         +'; choose finish:"execute" when output is needed. Saving the package and work on other nodes are allowed now.'}};
+  if(untouched){
+    const instruction='Nothing was created or changed, so no inspection or release is needed. Repeat this request with a NEW operation_id.';
+    Object.assign(result,{warnings:[],execution:state.execution,configuration:{status:'not_requested'},error:{...result.error,message:result.error.message+'. The scheme is unchanged. '+instruction},
+      next_step:{tool:request.mode===NODE_READ_MODE?'dock_node_read':'dock_node_apply',original_operation_id:operation.id,instruction}});
+  }
   const event={operation_id:operation.id,action_key:'node.apply',action_revision:NODE_CONTRACT_REVISION,
     phase:'node_operation_released',signature:state.signature,receipt:{...pending,proof},result};
   const saved=await record(event);
   requireValue(saved&&hash(Object.fromEntries(Object.keys(event).map(k=>[k,saved[k]])))===hash(journalCopy(event,saved)),'Node phase journal acknowledgement differs');
-  state.pending=null;state.cleanup_complete=true;state.effect_possible=true;state.result=structuredClone(result);
+  state.pending=null;state.cleanup_complete=true;state.effect_possible=!nothingDone;state.result=structuredClone(result);
+  delete operation.launchedRun;
   return result;
 }
 
 // The receipt names each removed link by its public endpoints only.
+// Every step so far only selected a node, moved the view or read the scenario variables, and the target phase only found the existing node.
+const LOOKS=new Set(['ui.act','node.viewport.reveal.internal','node.variables.user_runtime_read.internal']);
+const stepsLooked=(operation,state)=>operation.stepKeys instanceof Set&&[...operation.stepKeys].every(key=>LOOKS.has(key))&&operation.nodeChangePossible!==true
+  &&state.phases.every(p=>['workflow','target'].includes(p.phase)||p.effect_possible===false);
+const onlyLooked=(operation,state,request)=>stepsLooked(operation,state)&&request.target.kind==='existing'&&state.target_preflight_effect_possible!==true
+  &&state.execution.status==='not_requested'&&state.phases.some(p=>p.phase==='target'&&p.effect_possible===false)
+  &&!!operation.targetPhase?.final_graph&&!operation.targetPhase.pending&&!operation.targetPhase.receipts?.length;
+const refusalCause=error=>typeof error.receipt?.error?.code==='string'&&typeof error.receipt.error.message==='string'?{cause:{code:error.receipt.error.code.slice(0,120),message:String(error.receipt.error.message??'').slice(0,240)}}:{};
+const launchedAt=({execution})=>execution.status==='pending'&&execution.started_at?{started_at:execution.started_at}:{};
+const targetWarnings=state=>state.phases.find(p=>p.phase==='target')?.value?.target?.warnings??[];
+// An output driver removed excluded columns that lost their source above the node or in its settings.
+const goneColumnWarnings=state=>{
+  const mapped=state.phases.flatMap(({value})=>[value,...Array.isArray(value?.ports)?value.ports:[]]);
+  const names=[...new Set(mapped.flatMap(v=>[v?.inline_mapping,...Array.isArray(v?.changes)?v.changes:[]].flatMap(c=>c?.gone_columns??[])))].map(name=>'«'+name+'»');
+  return names.length?['Excluded from the output of this node earlier and now without a source: '+names.join(', ')+'. Dock removed this from the output list, '
+    +'where Loginom had kept it; the output table does not change by this.']:[];
+};
+// An input without automatic synchronization could not take its new source as it stood (saved-inputs.mjs).
+const synchronizedInputWarnings=state=>[...new Set(state.phases.flatMap(({value})=>value?.synchronized_inputs??[]).map(({port,added})=>'Input '+port+' of this node now has every field of its new source: '
+  +'its automatic synchronization is off, and with the columns it had this request could not go through, so its previous set of columns was not kept.'
+  +(added.length?' New there: '+added.slice(0,12).map(name=>'«'+name+'»').join(', ')+(added.length>12?' and '+(added.length-12)+' more':'')+'.':'')
+  +' Tell the user, who may have left some of them out on purpose.'))];
+const stepWarnings=state=>[...targetWarnings(state),...goneColumnWarnings(state),...synchronizedInputWarnings(state),...(state.below_warnings??[])];
 const removedLinks=target=>target.target?.removed_links?.length
   ?{removed_links:target.target.removed_links.map(link=>Object.fromEntries(['source','output','target','input'].map(f=>[f,link[f]])))}:{};
 
 const PRE_TARGET_REFUSALS=['reform_mapped_preflight_completed','missing_values_preflight_completed','crosstable_preflight_completed',
-  'saved_input_preflight_completed','source_activation_failed','rest_saved_connection_refused'];
+  'saved_input_preflight_completed','source_activation_failed','rest_saved_connection_refused','database_connection_refused'];
 
 function preTargetRefusalInstruction(request,kind) {
   const target=JSON.stringify(request.target);
   if(kind==='rest_saved_connection_refused')return 'The existing REST and its saved connection were not changed; opening its settings may have left it inactive. '
     +'No phase is pending, so no inspection or release is needed. Do what the error names, each step with a NEW operation_id: repeat on target:'+target+' with its own connection.name, or, when another REST shares that connection, replace this node. '
     +'To keep everything as it is, repeat with its saved connection values.';
+  if(kind==='database_connection_refused')return 'The import node was not created or changed, and the scenario was reread as it was before. No phase is pending, so no inspection or release is needed; '
+    +'saving and other steps are allowed. Do what the error names, each step with a NEW operation_id.';
   if(kind==='crosstable_fields')return (request.target.kind==='new'?'No CrossTable node was created':'The existing CrossTable was not changed')
     +': the request failed the upstream field check, whose output editor was cancelled unchanged and whose activity was restored (re-executing it if needed). No phase is pending, so no inspection or release is needed. Correct the request as the error describes (a non-discrete column needs the transform.reform_columns step it names, then the CrossTable input from that node) and submit it with a NEW operation_id and target:'
     +target+'.';

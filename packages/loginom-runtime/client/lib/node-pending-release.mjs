@@ -1,6 +1,7 @@
 import {closePreparedWizard,wizardCloseBinding} from './node-wizard-close.mjs';
+import {launchGoesOn,stopLaunchedExecution} from './node-execution-procedure.mjs';
 import {returnFromNodeViews} from './node-output-procedure.mjs';
-import {boundWizardDeactivationConfirmation} from './node-wizard-open.mjs';
+import {boundWizardDeactivationConfirmation,boundOpeningNotice} from './node-wizard-open.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
 
 const requireValue=(value,message)=>{if(!value)throw new Error(message);};
@@ -96,29 +97,35 @@ export function unionWizardOpeningRefusal(operation,receipt){
 function deactivationOpeningBinding(operation,r){
  const state=operation.nodeApply,ref=operation.lastReceipt,n=r?.output?.prepared_node_context;
  const gestures=r?.trace?.filter(e=>e.event==='ui_gesture_applied')??[];
- if(operation.transportUncertain||state?.pending?.phase!=='open'||!['imports.text','imports.excel','variables.calculator'].includes(state.request.target?.type)
-  ||r?.action_key!=='ui.act'||ref?.action_key!=='ui.act'||typeof ref.operation_id!=='string'||r.operation_id!==ref.operation_id
+ // The settings of any node are opened in several phases, and the work can stop before the question is answered.
+ const opened=gestures.length===1&&gestures[0].verb==='begin_wizard'&&r.effect_possible===true
+  &&(r.status==='AMBIGUOUS'&&r.error?.code==='WIZARD_CONTEXT_CHANGED'||r.status==='SUCCEEDED')
+  &&r.trace.filter(e=>e.event==='ui_preconditions_verified'&&e.verb==='begin_wizard').length===1;
+ const refusedAnswer=r?.status==='NOT_APPLIED'&&r.effect_possible===false&&Array.isArray(r.trace)&&!r.trace.some(e=>e.event==='ui_gesture_applied');
+ if(operation.transportUncertain||!state?.pending||!opened&&!refusedAnswer||r?.action_key!=='ui.act'||ref?.action_key!=='ui.act'||typeof ref.operation_id!=='string'||r.operation_id!==ref.operation_id
   ||r.operation_id!==ref.id||!r.operation_id.startsWith(operation.id+':n')
-  ||r.status!=='AMBIGUOUS'||r.effect_possible!==true||r.cleanup_complete!==true||r.error?.code!=='WIZARD_CONTEXT_CHANGED'
-  ||gestures.length!==1||gestures[0].verb!=='begin_wizard'
-  ||r.trace.filter(e=>e.event==='ui_preconditions_verified'&&e.verb==='begin_wizard').length!==1
-  ||!sameNode(n,state.node)||n.surface!=='graph'||n.locked!==false||typeof n.tid!=='string'
-  ||typeof n.pending_wizard_node?.tid!=='string'||!n.pending_wizard_node.label)return null;
- const s=r.output,path=s.workflow_navigation?.path;
+  ||r.cleanup_complete!==true
+  ||!sameNode(n,state.node)||n.surface!=='graph'||n.locked!==false||typeof n.tid!=='string')return null;
+ const s=r.output,path=s.workflow_navigation?.path,crumb=n.pending_wizard_node;
  if(s.authenticated!==true||s.workflow_navigation?.status!=='observed'||!path?.length
   ||!same(path,state.request.workflow_ref.navigation_path)
-  ||!(same(s.workflow_navigation.current_path,[...path,n.pending_wizard_node])||same(s.workflow_navigation.current_path,path))
-  ||!n.pending_wizard_node.tid.startsWith(path.at(-1).tid+'>')
+  ||!(crumb&&same(s.workflow_navigation.current_path,[...path,crumb])||same(s.workflow_navigation.current_path,path))
   ||typeof s.dom_epoch?.document!=='string'||typeof s.active_tab_ref!=='string'||s.ui?.dialogs?.length!==1)return null;
  const binding={kind:'deactivation',release_opening:{node:n,workflow_ref:s.workflow_ref,document:s.dom_epoch.document,
   origin:s.origin,build:s.loginom_build,active_tab_ref:s.active_tab_ref,package_identity:s.package_identity,
   navigation:s.workflow_navigation,dialog:s.ui.dialogs[0],native_pending_overflow:true}};
- return boundWizardDeactivationConfirmation(s,binding)?structuredClone(binding):null;
+ const asked=typeof crumb?.tid==='string'&&!!crumb.label&&crumb.tid.startsWith(path.at(-1).tid+'>')&&boundWizardDeactivationConfirmation(s,binding);
+ return asked||boundOpeningNotice(s,binding)?structuredClone(binding):null;
 }
 
 export function variablesCalculatorDeactivationRefusal(operation,receipt){
  return operation.nodeApply?.request?.target?.type==='variables.calculator'&&!!deactivationOpeningBinding(operation,receipt);
 }
+
+// The words of the window that blocks the release, when they were read; otherwise the general advice.
+const askAboutWindow=(error,otherwise)=>error.windowWords
+ ?'Loginom shows '+error.windowWords+'. Tell the user these words, ask them to answer this window in Loginom themselves with the answer that changes nothing and to return to this scenario graph.'+retry
+ :otherwise;
 
 export class NodeReleaseBlocked extends Error {
  constructor(message,userAction) {super(message);this.userAction=userAction;}
@@ -175,6 +182,25 @@ async function closeOwnProcessConsoleMenu(channel,node){
   throw new NodeReleaseBlocked('The process console menu of this operation was not closed: '+String(error.message).slice(0,300),
    'Ask the user to dismiss the open process console menu with Escape and return to this scenario graph.'+retry);
  }
+}
+
+// After No, Loginom 7.4.2 shows the scheme again but leaves «node > Настройка» in the path, also when a person has answered.
+// Every later step would miss its workflow. The crumb of the scenario brings the path back and opens nothing. A deep path can
+// cut that crumb off too: then Back of the same path bar, which is offered only when it leads to this open scenario.
+async function leaveUnopenedSettings(channel,node,path){
+ const graph=s=>sameNode(s.prepared_node_context,node)&&s.prepared_node_context.surface==='graph'&&s.wizard?.status==='absent'&&s.ui?.dialogs?.length===0;
+ const left=s=>graph(s)&&!!s.prepared_node_context.pending_wizard_node,{tid,label}=path.at(-1);
+ const crumbs=s=>{
+  const own=s.ui.elements.filter(e=>e.tid===tid&&e.label===label&&e.allowed_actions?.includes('click')&&e.interaction?.state==='point_observed');
+  return own.length?own:s.ui.elements.filter(e=>e.tid===s.workflow_ref?.prefix+';back'&&e.allowed_actions?.includes('click'));
+ };
+ if(!left(await channel.observe({condition:'scheme after the unopened settings',ready:graph})))return;
+ const s=await channel.observe({condition:'path after the unopened settings',readNavigation:true,ready:left});
+ if(crumbs(s).length!==1)throw new NodeReleaseBlocked('The path still names the settings that were not opened, and its scenario crumb is not visible',
+  'Ask the user to click «'+label+'» in the path above the scheme in Loginom, so that the path ends with this scenario.'+retry);
+ await channel.perform({condition:'return the path from the unopened settings to the scenario',initialObservation:s,ready:s=>left(s)&&crumbs(s).length===1,
+  identity:()=>({node,path}),resolve:s=>({verb:'click',ref:crumbs(s)[0].ref})});
+ await channel.observe({condition:'path returned to the scenario',readNavigation:true,ready:s=>graph(s)&&!left(s)});
 }
 
 const inputWizardBlocked=message=>Object.assign(new NodeReleaseBlocked(message,
@@ -276,10 +302,15 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    if(isTextExportInputOpening(operation)&&inputOpening)
     requireValue(inputOpening.port===0&&inputOpening.native_index===0,'The stopped export input opening port identity changed');
   }
+  // A read of variables changes nothing on the scheme: it opens the port menu and the preview. When their closing was not
+  // proved in the step, the proof of the quiet scheme below decides, and it refuses a visible menu or window.
+  const variableRead=state.pending.phase==='read'&&operation.lastReceipt.action_key==='node.variables.variable_output.internal'
+   &&r?.action_key===operation.lastReceipt.action_key&&r.phase==='variable_output'&&r.status==='AMBIGUOUS'&&r.cleanup_complete===false
+   &&r.output?.verified===false&&r.output.native_pending!==true;
   const draft=restDraft||exportDraft||wizardDraft||variableDraft||!!inputOpening||!!completedPortOpening;
   draftReceipt=draft;
   const mappingReadCleanup=response?.state==='completed'&&await settleImportMappingRead({operation,channel,receipt:r});
-  requireValue(response?.state==='completed'&&(r?.cleanup_complete===true||draft||mappingReadCleanup?.cleanup_complete===true),
+  requireValue(response?.state==='completed'&&(r?.cleanup_complete===true||draft||variableRead||mappingReadCleanup?.cleanup_complete===true),
    'The last browser gesture of this operation has no confirmed cleanup');
   const n=r.output?.prepared_node_context,w=r.output?.wizard;
   if(unionWizardOpeningRefusal(operation,r))settleWizard={node:n,graph_only:true,union_opening:true,
@@ -325,8 +356,17 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  const verifyRelease=async()=>{
   const proof=await verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
   if(inputRelease)await channel.reconcileInputPortOpening(inputRelease.reference,inputRelease.opening,{release:true});
-  return proof;
+  return failure?{...proof,failure}:proof;
  };
+ // Beside its own run, a step can leave a run of another node that it needed for its settings.
+ const failure=await endSourceRun(operation,{deadline});
+ if(operation.stopSignal?.aborted&&runGoesOn(operation)){
+  const stopped=await stopLaunchedExecution(operation.launchedRun);
+  // A run that has ended by itself was not read: its result stays unknown, and so does that of an earlier launch of this step.
+  state.execution=stopped?{status:'cancelled',execution_id:stopped.execution_id,stop_verified:true}
+   :{status:'unknown',execution_id:operation.launchedRun.execution_id??null};
+  operation.launchedRun.over=true;
+ }
  if(restoreRead)cleanup.read_view_restored=await restoreRead();
  if(inputOpeningRefused)return verifyRelease();
  // A heavy wizard can exceed the observation budget; only the user can then
@@ -334,9 +374,9 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  const observeSurface=()=>channel.observe({condition:'stopped node release surface',releaseWizard:true,
   ...(openingConfirmation??ownQuestion?{wizardConfirmation:openingConfirmation??ownQuestion}:{}),...(settleWizard?{settleWizard}:{}),
   ready:s=>['absent','observed'].includes(s.wizard?.status)}).catch(error=>{
-   const message='The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300);
+   const message='The Loginom workspace could not be observed for release: '+String(error.message).slice(0,700);
    throw inputRelease?.opening.surface==='wizard'?inputWizardBlocked(message):new NodeReleaseBlocked(message,
-    'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
+    askAboutWindow(error,'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry));});
  // Loginom 7.4.2 shows a refused Calculator variable mapping in a wizard that the
  // generic observer neither stages nor owns; only its opening receipt binds it.
  // Close it through the mapping's own Close/confirm sequence, or accept that the
@@ -347,8 +387,8 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   const mappings=requestedVariableMappings(state),icon=NODE_TYPES[state.request.target?.type]?.icon_class;
   const draft=await channel.observe({condition:'refused variable mapping surface',
    ready:s=>['absent','observed'].includes(s.wizard?.status)}).catch(error=>{
-    throw new NodeReleaseBlocked('The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300),
-     'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
+    throw new NodeReleaseBlocked('The Loginom workspace could not be observed for release: '+String(error.message).slice(0,700),
+     askAboutWindow(error,'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry));});
   if(draft.wizard.status==='observed'){
    requireValue(mappings.length===1&&icon&&sameNode(draft.prepared_node_context,node)&&draft.prepared_node_context.surface==='wizard'
     &&draft.prepared_node_context.input_port?.node_icon_class===icon
@@ -372,9 +412,10 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  if(beforeSettlement)requireValue(same(beforeSettlement,await readReleaseGraph(operation,node,settleWizard.deadline,now)),
   'The graph changed while the original wizard gesture settled; no cleanup was authorized');
  if(openingConfirmation){
+  // No to the question, OK to a notice: neither changes anything.
   await channel.perform({condition:'cancel only the stopped opening deactivation question',initialObservation:current,
-   ready:s=>boundWizardDeactivationConfirmation(s,openingConfirmation),identity:()=>openingConfirmation,
-   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>/^msgbox(?:-\d+)?;tlb;cancel$/.test(e.tid??'')&&e.signature?.dialog_ref===s.ui.dialogs[0].ref).ref})});
+   ready:s=>boundWizardDeactivationConfirmation(s,openingConfirmation)||boundOpeningNotice(s,openingConfirmation),identity:()=>openingConfirmation,
+   resolve:s=>({verb:'click',ref:s.ui.elements.find(e=>(boundOpeningNotice(s,openingConfirmation)?/^msgbox(?:-\d+)?;tlb;ok$/:/^msgbox(?:-\d+)?;tlb;cancel$/).test(e.tid??'')&&e.signature?.dialog_ref===s.ui.dialogs[0].ref).ref})});
  }
  if(draftReceipt)requireValue(current.ui?.dialogs?.length===0&&current.ui?.masks?.length===0,
   'The stopped draft has a blocking dialog or mask');
@@ -407,6 +448,8 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  if(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='views'&&sameNode(current.prepared_node_context,node))
   cleanup.views_returned=(await returnFromNodeViews(channel,node)).returned;
  if(consoleMenu)await closeOwnProcessConsoleMenu(channel,node);
+ if(openingConfirmation||current.wizard.status==='absent'&&sameNode(current.prepared_node_context,node)&&current.prepared_node_context.pending_wizard_node)
+  await leaveUnopenedSettings(channel,node,state.request.workflow_ref.navigation_path);
  return verifyRelease();
 }
 
@@ -481,17 +524,52 @@ export async function verifyRecoveredPendingNode({operation,channel,readReceipt,
  return proof;
 }
 
+// The step launched its node and has no terminal receipt of that run.
+const runGoesOn=operation=>!!operation.launchedRun&&!operation.launchedRun.source&&!operation.launchedRun.over;
+const sourceName=run=>run.label===undefined?'a node that this step had to run before its edit':'the source node «'+run.label+'» feeding this node';
+export const sourceStopped=run=>'The calculation of '+sourceName(run)+' was stopped as asked, so nothing was changed in this node: '
+ +'without that calculation Loginom shows only a part of its fields. This edit has to wait until the source can be calculated in time: go on with the other work and name it in the summary.';
+// A person has deleted the launched node: it answers no question about its run, and waiting for one would hold the step for good.
+export const launchedNodeGone=(run,graph)=>graph?.complete===true&&graph.document_id===run.node.document_id&&graph.workflow_ref?.workflow_id===run.node.workflow_id
+ &&!graph.nodes.some(n=>n.ref.node_id===run.node.node_id);
+// The step has left while the source it had started goes on. A request to stop ends that run; a release only finds it ended.
+export async function endSourceRun(operation,{signal,deadline}){
+ const run=operation.launchedRun;
+ if(!run?.source)return undefined;
+ operation.deadline=deadline;
+ if(!run.over){
+  const {document_id,workflow_ref}=operation.nodeApply.request;
+  run.gone=run.over=launchedNodeGone(run,await operation.nodeTargetAdapter.observe({document_id,workflow_ref},deadline,signal).catch(()=>null));
+ }
+ if(!run.over)await run.channel.withSignal(signal,async()=>{
+  if(operation.stopSignal?.aborted)run.stopped=!!await stopLaunchedExecution(run);
+  else if(await launchGoesOn(run))
+   throw Object.assign(new NodeReleaseBlocked('The calculation of '+sourceName(run)+' is still running. '
+    +'Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
+  run.over=true;
+ });
+ // That run is over: it no longer casts doubt on the scheme read next.
+ operation.nodeApply.target_preflight_effect_possible=run.prior;
+ return {code:'NODE_APPLY_STOPPED',message:run.stopped?sourceStopped(run):run.gone?'Loginom no longer shows '+sourceName(run)+', which this step had started: it is no longer in this scenario. Nothing was changed in this node. '
+   +'Observe the current scenario, then repeat this request over the sources it has, with a NEW operation_id.':'The step stopped waiting for the calculation of '+sourceName(run)
+  +', so nothing was changed in this node. That calculation has ended since. Repeat this request with a NEW operation_id.'};
+}
+
 async function verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation}) {
  requireValue(now()<deadline,'Original release graph deadline elapsed');
  const quiet=s=>s.wizard?.status==='absent'&&s.prepared_node_context?.surface==='graph'
   &&sameNode(s.prepared_node_context,node)&&s.prepared_node_context.locked===false
   &&s.ui?.dialogs?.length===0&&s.ui?.masks?.length===0;
+ // Its own run keeps the node locked on the same quiet graph: no window is open, so there is nothing to close.
+ const calculated=s=>runGoesOn(operation)&&s.prepared_node_context?.locked===true
+  &&quiet({...s,prepared_node_context:{...s.prepared_node_context,locked:false}});
  let first;
- try{first=await channel.observe({condition:'released node rests on its unlocked graph',quietGraph:true,ready:quiet});}
+ try{first=await channel.observe({condition:'released node rests on its unlocked graph',quietGraph:true,ready:s=>quiet(s)||calculated(s)});}
  catch(error){
-  throw new NodeReleaseBlocked('The node is not on a quiet unlocked graph: '+String(error.message).slice(0,300),
-   'Ask the user to dismiss any open port context menu. Warn them that unsaved wizard settings will be lost if they use Cancel to close an open Loginom dialog or wizard, then ask them to return to this scenario graph without saving.'+retry);
+  throw new NodeReleaseBlocked('The node is not on a quiet unlocked graph: '+String(error.message).slice(0,700),
+   askAboutWindow(error,'Ask the user to dismiss any open port context menu. Warn them that unsaved wizard settings will be lost if they use Cancel to close an open Loginom dialog or wizard, then ask them to return to this scenario graph without saving.'+retry));
  }
+ if(calculated(first)||runGoesOn(operation)&&await launchGoesOn(operation.launchedRun))throw Object.assign(new NodeReleaseBlocked('The calculation of this node is still running. Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
  const graph=await readReleaseGraph(operation,node,deadline,now);
  const second=await channel.observe({condition:'released node graph remains quiet',quietGraph:true,ready:quiet});
  requireValue(same(graph,await readReleaseGraph(operation,node,deadline,now))&&same(first.prepared_node_context,second.prepared_node_context),
@@ -526,6 +604,7 @@ async function readReleaseGraph(operation,node,deadline,now) {
  requireValue(now()<deadline,'Original release graph deadline elapsed');
  requireValue(g?.complete===true&&g.document_id===node.document_id&&g.workflow_ref?.workflow_id===node.workflow_id,
   'A complete graph of the released node is required');
- return {nodes:g.nodes.map(({ref,type,label,position,inputs,outputs})=>({ref,type,label,position,inputs,outputs})),
-  links:g.links,foreign_links:g.foreign_links};
+ return releaseGraph(g);
 }
+export const releaseGraph=g=>({nodes:g.nodes.map(({ref,type,label,position,inputs,outputs})=>({ref,type,label,position,inputs,outputs})),
+ links:g.links,foreign_links:g.foreign_links});

@@ -1,4 +1,5 @@
 import {resolveEnrichTables} from './enrich-parameters.mjs';
+import {advanceInputColumns} from './saved-inputs.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 // Generic gestures recheck the box centre. A quarter-point exposed at a
@@ -7,6 +8,7 @@ const centered=e=>e.interaction?.state==='point_observed'&&e.bounding_box&&e.int
  &&Math.abs(e.interaction.point.x-e.bounding_box.x-e.bounding_box.width/2)<0.75
  &&Math.abs(e.interaction.point.y-e.bounding_box.y-e.bounding_box.height/2)<0.75;
 export const enrichReady=s=>s.wizard?.stage==='enrich'&&s.node_enrich?.verified===true;
+export const advanceEnrichInputColumns=(channel,request)=>advanceInputColumns(channel,request,{name:'Enrich',stage:'enrich',read:{readEnrich:true},ready:enrichReady});
 const semantic=c=>({input_fields:c.input_fields,mappings:c.mappings,prefixes:c.prefixes,node_context:c.node_context});
 const control=(s,tid,verb)=>{const es=s.ui.elements.filter(e=>e.tid===tid&&e.allowed_actions.includes(verb));need(es.length===1,'Enrich control unavailable: '+tid);return es[0];};
 const cellTid=(s,port,name,part)=>s.wizard.root_tid+';EnrichDataWizard;normalHeaderCt;'+(part==='check'?'chk':'col')+port+'_'+name;

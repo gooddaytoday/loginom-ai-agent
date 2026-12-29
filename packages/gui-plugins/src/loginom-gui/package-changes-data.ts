@@ -5,6 +5,7 @@ import { compareFacts, peerLabel, portLabel, snapshotFacts, type Direction, type
 import { Option, Schema } from "effect"
 import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 import { guid, SchemaPair } from "./package-schema/contract"
+import type { SessionMessageAssistant } from "@opencode/client/promise"
 
 const metadata = Schema.Struct({
   loginomPackageChanges: Schema.Struct({
@@ -15,9 +16,72 @@ const metadata = Schema.Struct({
   }),
 })
 
-export type PackageChanges = typeof metadata.Type.loginomPackageChanges
+/** A comparison that the person asked for again. The page alone has it: nothing of it is in the conversation. */
+type ComparedAgain = {
+  /** The last answer of the conversation at that moment: the actions of the card need it to be the last one still. */
+  seen: string
+  /** The runtime refuses every action: it has not reviewed these files, or the open copy has changes that they do not have. */
+  viewOnly?: true
+}
+
+export type PackageChanges = typeof metadata.Type.loginomPackageChanges & {
+  again?: ComparedAgain
+  /** What the files say now, after a later Save. The journal still knows the card by the revision above. */
+  fresh?: typeof PackageReview.Type
+  /** What became of the original since the copy was made from it. The runtime then refuses every action of the draft. */
+  original?: "changed" | "missing"
+}
+
+/** The comparison to show: of the files as they are now, as far as the page knows them. */
+export function shownChanges({ fresh, ...changes }: PackageChanges): PackageChanges {
+  const { v, sessionID, turnID, again, original } = changes
+
+  return fresh ? { ...fresh, v, sessionID, turnID, again, original } : changes
+}
 
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
+
+/**
+ * The latest comparison that a confirmed Save left in these messages, with the key that its actions are kept under.
+ * `deferred`: a Save after it, or the only one, was not compared. A later Save that was compared without a single edit
+ * took back what the comparisons before it tell.
+ */
+export function latestChanges(
+  session: { readonly id: string; readonly key: string; readonly directory: string },
+  messages: readonly SessionMessageAssistant[],
+  wanted: (review: PackageChanges) => boolean = () => true,
+) {
+  let deferred = false
+  let original: PackageChanges["original"]
+
+  for (const message of messages.toReversed()) {
+    for (const part of message.content.toReversed()) {
+      if (part.type !== "tool" || part.state.status !== "completed") continue
+      const review: PackageChanges | undefined = Option.getOrUndefined(decodePackageChanges(part.state.metadata))?.loginomPackageChanges
+
+      if (review?.sessionID === session.id && review.turnID === message.id &&
+          (review.edits.length || review.summary) && wanted(review)) {
+        return {
+          key: JSON.stringify([session.key, session.directory, message.id, part.id, review.revision]),
+          review: original ? { ...review, original } : review,
+          deferred,
+        }
+      }
+
+      if (part.state.metadata?.loginomPackageUnchanged === true) return { deferred }
+
+      const skipped = part.state.metadata?.loginomCopyReviewSkipped
+
+      if (part.state.metadata?.loginomCopyReviewDeferred === true || skipped !== undefined) deferred = true
+
+      if (skipped === "original_changed") original ??= "changed"
+
+      if (skipped === "original_missing") original ??= "missing"
+    }
+  }
+
+  return { deferred }
+}
 
 export type ChangesWithSchema = PackageChanges & { schemaDiff: SchemaPair }
 
@@ -38,7 +102,7 @@ type Edit = PackageChanges["edits"][number]
 type EditLink = Extract<Edit, { link: unknown }>["link"]
 
 /** A GUID that the package repeats is written as `guid@holder` in the comparison. */
-function place(value: string) {
+export function place(value: string) {
   const [node, holder] = value.split("@")
 
   return { node: guid(node) ?? node, holder }
@@ -162,7 +226,8 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
     const { source, target, output, input } = entry.link
     // The submodel's own row tells a link that Loginom rerouted.
     const told = (end: string) => !moved?.isGone(end) && (!moved?.whole(entry.link) || !!moved.of(end))
-    const from = told(source) ? row(source, entry.sourceLabel) : undefined
+    // A source outside the scenario has no name in the comparison and is no step of its own.
+    const from = entry.sourceLabel && told(source) ? row(source, entry.sourceLabel) : undefined
     const to = told(target) ? row(target, entry.targetLabel) : undefined
     from?.links.push({
       kind: entry.kind, direction: "output", port: output, portName: entry.sourcePortName,
@@ -185,7 +250,8 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
   const coords = ({ x, y }: Position) => `${x}, ${y}`
 
   return [...rows].map(([guid, row]) => {
-    const steps = moved?.of(guid)?.map((node) => uploadName(node.label))
+    const inside = moved?.of(guid)
+    const steps = inside?.map((node) => uploadName(node.label))
     const snapshots = steps ? actual : joined
     const before = snapshots?.before.get(guid)
     const after = snapshots?.after.get(guid)
@@ -228,6 +294,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts, locale = "r
       label: uploadName(row.label),
       kind: row.kind,
       steps: steps?.length,
+      stepGuids: inside?.flatMap((node) => node.guid ?? []),
       reasons: row.reasons,
       component: after?.component ?? before?.component,
       facts,
@@ -289,7 +356,7 @@ function linkFallback(links: LinkChange[], t: TranslateFacts) {
   const facts: FactRow[] = []
 
   const peer = (link: LinkChange) => t(link.direction === "input" ? "facts.from" : "facts.to", {
-    nodes: peerLabel(link.peer || t("facts.node"), t, link.peerPortName),
+    nodes: peerLabel(link.peer, t, link.peerPortName),
   })
 
   for (const links of inputs.values()) {

@@ -26,6 +26,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import type { Permission } from "@opencode/schema/permission"
 import { Wildcard } from "@opencode/util/wildcard"
+import { uploadName } from "./activity"
 
 export type { Kind } from "@loginom-ai-agent/product/permissions"
 
@@ -150,19 +151,20 @@ const repeats = "loginomRepeat"
 const copySuffix = / — правка агента(?: \d+)?$/u
 export const copyQuestion = (packagePath: string, personalFolder?: string) => {
   const shared = packagePath.startsWith("/common/")
+  const name = uploadName(posix.basename(packagePath))
   const own = personalFolder && packagePath.startsWith("/user/")
     ? personalFolder + packagePath.slice("/user".length)
     : packagePath
   return {
     [question]: shared
-      ? `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`
-      : `Сделать копию «${posix.basename(packagePath)}» рядом с оригиналом?`,
+      ? `Сделать копию «${name}» в «Копии агента»?`
+      : `Сделать копию «${name}» рядом с оригиналом?`,
     input: {
       Пакет: packagePath,
       Папка: !shared
         ? posix.dirname(own)
         : personalFolder ? posix.join(personalFolder, "Копии агента") : "Копии агента",
-      Копия: `${posix.basename(packagePath).slice(0, -4).replace(copySuffix, "")} — правка агента.lgp`,
+      Копия: `${name.slice(0, -4).replace(copySuffix, "")} — правка агента.lgp`,
     },
   }
 }

@@ -1,4 +1,5 @@
 import {readTableFormatDefinitions,revealTableFormatField} from './table-format-pages.mjs';
+import {showCutNode} from './node-graph-selection.mjs';
 const requireValue=(v,m)=>{if(!v)throw Error(m);};
 const one=(xs,m)=>{requireValue(xs.length===1,m);return xs[0];};
 const tableRef=t=>({view_guid:t.view_guid,port_guid:t.port_guid,table_tid:t.table_tid});
@@ -122,9 +123,12 @@ export async function openNewOutputTable(channel,port,{openViews}={}) {
     // remain mandatory. No UI capabilities are fabricated or broadened.
     await openViews({state:s,output});
   } else {
-    if(s.node_outputs.node_selected!==true||!s.ui.elements.some(e=>e.allowed_actions.includes('open_node_views')))
+    const views=s=>s.ui.elements.some(e=>e.allowed_actions.includes('open_node_views'));
+    s=await showCutNode(channel,s,()=>observe('prepared graph node revealed for its visualizers',s=>s.node_outputs?.verified&&s.node_outputs.surface==='graph'));
+    if(s.node_outputs.node_selected!==true||!views(s))
       await perform(s,'select prepared graph node',e=>e.graph_node?.part==='body'&&e.tid===nodeTid);
-    s=await observe('prepared node visualizers',s=>s.ui.elements.some(e=>e.allowed_actions.includes('open_node_views')));
+    s=await observe('prepared node visualizers',views);
+    s=await showCutNode(channel,s,()=>observe('prepared node visualizers revealed',views));
     await perform(s,'open prepared node visualizers',e=>e.allowed_actions.includes('open_node_views'),'open_node_views');
   }
   s=await observe('prepared port visualizer cards',s=>s.node_outputs?.verified&&s.node_outputs.surface==='views'&&s.ui.elements.some(e=>e.viewer_vendor?.kind==='table'));

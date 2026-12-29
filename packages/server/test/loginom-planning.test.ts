@@ -392,7 +392,7 @@ it.live(
       expect((yield* app.calls(session)).filter((call) => call.state.status !== "completed")).toEqual([])
       const [first] = yield* app.requests(session)
       const offered = first.tools.map((tool) => tool.name)
-      expect(offered).toEqual(expect.arrayContaining(["question", "todowrite", "skill", "loginom_package_inspect"]))
+      expect(offered).toEqual(expect.arrayContaining(["question", "todowrite", "skill", "loginom_package_inspect", "loginom_package_find"]))
       expect(offered.filter((name) => ["write", "edit", "shell", "execute", "future_tool"].includes(name))).toEqual([])
       expect(offered.filter((name) => dockChanges.includes(name.slice("loginom_".length)))).toEqual([])
     }),

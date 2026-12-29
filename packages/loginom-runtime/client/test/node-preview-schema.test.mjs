@@ -67,6 +67,14 @@ test('inactive cached dataset roots cannot shadow the single visible preview sch
  hidden[0].checkVisibility=()=>true;assert.equal(f.read().verified,false);
 });
 
+// Run 03b: the scenario around a submodel keeps its own preview window in the page, hidden, under the same data-tid.
+test('a hidden preview window of the outer scenario does not hide the shown one',()=>{
+ const f=fixture(),outer=f.el(f.root.tid);outer.checkVisibility=()=>false;
+ assert.equal(f.read().verified,true);
+ f.manager.FPreviewWindow.FView.el.dom=outer;assert.equal(f.read().verified,false);
+ f.manager.FPreviewWindow.FView.el.dom=f.root;outer.checkVisibility=()=>true;assert.equal(f.read().verified,false);
+});
+
 test('multi-output preview ignores cached foreign graphs but rejects duplicates in its bound graph',()=>{
  const f=fixture(),graphRoot=f.el('MF;TF-1;ModelForm;cmpDiagram'),nodeRoot=f.el('MF;TF-1;Graph;Filter',graphRoot);
  f.node.FCell={};f.port.FCell={};

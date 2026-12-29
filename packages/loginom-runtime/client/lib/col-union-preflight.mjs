@@ -5,7 +5,7 @@ import {preflightTabularSource} from './sorting-preflight.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {effectiveColUnionInput} from './col-union-mappings.mjs';
 import {validateColUnionSchemas} from './col-union-parameters.mjs';
-import {savedInputRefusal} from './saved-inputs.mjs';
+import {inputSchemaOrigin,savedInputRefusal} from './saved-inputs.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 export function validateColUnionGraphInputs(request,graph){
  for(const input of request.inputs){
@@ -24,11 +24,6 @@ export function colUnionInputPorts(request,existing,graph){
  need(request.parameters.col_union?.determining_input!=='third'||count===3,'Third determining input requires input 2');
  return ports;
 }
-export function colUnionInputSchemaOrigin(existing,graph,port){
- // An allocated port can still be free. Its empty mapping wizard has no
- // upstream schema; inspect the requested source before making the new link.
- return existing&&graph.links.some(e=>e.target===existing.ref.node_id&&e.input===port)?'existing_mapping':'requested_source';
-}
 export async function preflightColUnion(options,ctx,config){
  const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
  if(request.finish==='close')return {verified:true,not_applicable:true};
@@ -42,8 +37,9 @@ export async function preflightColUnion(options,ctx,config){
   ports=colUnionInputPorts(request,existing,graph);
  }catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  for(const port of ports){
-  if(colUnionInputSchemaOrigin(existing,graph,port)==='requested_source'){
+  if(inputSchemaOrigin(request,graph,port)==='requested_source'){
    proofs.push(await preflightTabularSource(options,ctx,config,{required:true,inputPort:port,existingSource:true,label:'col_union_input_'+port,resolve:(p,fields)=>{schemas[port]=fields;}}));
+   saved.push({port,fields:schemas[port]});
   }else{
    const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,
     preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:request.target.ref},
@@ -56,8 +52,7 @@ export async function preflightColUnion(options,ctx,config){
   }
  }
  try{validateColUnionSchemas(request,schemas);}catch(error){
-  if(saved.length)throw savedInputRefusal(error,operation,saved);
-  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+  throw savedInputRefusal(error,operation,saved);
  }
  operation.colUnionInputCount=ports.length;
  return {verified:true,proofs};

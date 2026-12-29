@@ -958,7 +958,7 @@ test('D78 OK receipt is retained and an ACK loss cannot repeat the gesture',asyn
  };
  const first=await f.runFailed();assert.equal(first.status,'BLOCKED');assert.equal(f.state.dismissals,1);
  const ledger=f.page[Symbol.for('loginom-dock.operation-receipts.v1')];
- assert.equal(ledger.size,1);assert.equal([...ledger.values()][0].state,'unknown');
+ assert.equal(ledger.size,1);assert.equal(JSON.parse([...ledger.values()][0]).state,'unknown');
  f.state.openError=true; // No acknowledgement and the same modal is still visible.
  const second=await f.runFailed();assert.equal(second.status,'BLOCKED');assert.equal(f.state.dismissals,1);
  assert.equal(f.events.includes('close'),false);assert.equal(f.events.includes('logout'),false);

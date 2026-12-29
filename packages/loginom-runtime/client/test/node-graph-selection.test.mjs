@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {preparedGraphSelection} from '../lib/node-graph-selection.mjs';
+import {edges,graphEdgeFixture} from './support/graph-edge-fixture.mjs';
 const state=()=>({prepared_node_context:{verified:true,surface:'graph',tid:'Graph;Node'},ui:{elements:[
  {tid:'Graph;Node',ref:'body',graph_node:{part:'body'},allowed_actions:['click'],interaction:{state:'point_observed'}},
  {tid:'Graph;Node;Label;Label',ref:'label',graph_node:{part:'label'},allowed_actions:['click'],interaction:{state:'point_observed'}}]}});
@@ -67,20 +68,6 @@ test('body replacement recovery is opt-in for source selection',async()=>{
  }
 });
 
-test('import selection waits only for its exact owned graph loading mask',async()=>{
- const {isPreparedGraphBusy}=await import('../lib/node-graph-selection.mjs');
- const x=replacement();x.receipt.output.ui.elements[0].ref='old';
- x.observation.graph_identity.container_ref=x.receipt.output.graph_identity.container_ref='graph-root';
- x.receipt.output.ui.elements[0].interaction={state:'point_not_observed',covering:[{tid:'MF;TF-1;ModelForm'}]};
- x.receipt.output.ui.masks=[{kind:'busy',target_tid:'MF;TF-1;ModelForm',dialog_ref:null,graph_loading_owner_ref:'graph-root'}];
- x.observation.workflow_ref.prefix=x.receipt.output.workflow_ref.prefix='MF;TF-1';
- assert.equal(isPreparedGraphBusy(x),true);
- for(const mutate of [x=>x.receipt.output.ui.masks[0].graph_loading_owner_ref='foreign',
-  x=>x.receipt.output.ui.dialogs.push({}),x=>x.receipt.output.prepared_node_context.node_id='foreign',
-  x=>x.receipt.output.ui.elements[0].signature.tag='rect',x=>x.receipt.output.ui.masks.push({}),
-  x=>x.receipt.output.ui.truncated.masks=true]){const copy=structuredClone(x);mutate(copy);assert.equal(isPreparedGraphBusy(copy),false);}
-});
-
 // D50 live A10 №5 (package check without the agent): the existing «Переменные в таблицу» lay to the right of a 1280 px
 // window (x 1380), so neither its body nor its label had a selection point and the run ended AMBIGUOUS. A prepared node
 // outside the visible graph is revealed first, as port opening and execution already do, and then selected.
@@ -97,4 +84,24 @@ test('D50 a prepared node outside the visible graph is revealed before it is sel
  // A visible node is selected without navigation.
  const visible=[];await selectPreparedGraphNode({...channel,revealGraphNode:async()=>visible.push('reveal'),perform:async o=>visible.push(o.resolve(o.initialObservation))},state(),'select');
  assert.deepEqual(visible,[{verb:'click',ref:'body'}]);
+});
+
+// Hunt run 01a: the node lay across the right edge after a zoom to another node; the sliver of its body was clicked, and
+// the settings button drawn by that click was past the window. At the bottom only the drawn controls show the cut: they
+// are checked where they are used.
+test('a node cut by the edge of the diagram is shown whole before it is selected',async()=>{
+ const {selectPreparedGraphNode}=await import('../lib/node-graph-selection.mjs');
+ for(const [edge,place] of Object.entries(edges)){
+  if(edge==='bottom')continue;
+  const f=graphEdgeFixture(place);await selectPreparedGraphNode(f.channel,f.state(),'select');
+  assert.deepEqual(f.calls,['reveal','click body'],edge);assert.ok(f.state().ui.elements.every(e=>e.interaction.state==='point_observed'),edge);
+ }
+});
+test('what lies over the diagram, the note, the label and a loading mask are not its edge',async()=>{
+ const {isPreparedNodeCut}=await import('../lib/node-graph-selection.mjs');
+ const covered=extra=>{const s=graphEdgeFixture({x:700,selected:true}).state();
+  s.ui.elements.find(e=>e.ref===';Setting').interaction={state:'point_not_observed',point:null,covering:[{tag:'u',tid:null,anchor_tid:'ttip',role:null}],...extra};return s;};
+ assert.equal(isPreparedNodeCut(covered({})),false);assert.equal(isPreparedNodeCut(covered({beyond_diagram:true})),true);
+ const masked=covered({beyond_diagram:true});masked.ui.masks=[{kind:'busy'}];assert.equal(isPreparedNodeCut(masked),false);
+ const note=graphEdgeFixture({x:700}).state();for(const name of [';Note',';Note;Text',';Label;Label'])note.ui.elements.push({tid:'MF;TF-1;Graph;Sum'+name,interaction:{state:'outside_viewport'}});assert.equal(isPreparedNodeCut(note),false);
 });
