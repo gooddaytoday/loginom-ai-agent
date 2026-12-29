@@ -2436,6 +2436,57 @@ test('PAL-31 confirms Подмодель with distinct row and node GUIDs and a 
   assert.deepEqual(clicks, addClicks);
 });
 
+test('PAL-31 enforces the 200-node insertion limit and rechecks the graph at the menu', async t => {
+  for (const [title, count, graphChanges] of [
+    ['199 nodes allow one confirmed insertion', 199, false],
+    ['200 nodes refuse all clicks', 200, false],
+    ['201 nodes refuse all clicks', 201, false],
+    ['a change while opening the menu prevents insertion', 199, true],
+  ]) await t.test(title, async () => {
+    const path = ['Трансформация', 'Калькулятор'];
+    const iconCls = 'bg-vendor-icon-calcdata';
+    const vendor = {component:'calculator'};
+    const data = {guid:'calculator-row', iconCls, vendor};
+    const node = {FGuid:'inserted-calculator', FIconCls:iconCls, GetData:() => ({Vendor:vendor, DisplayName:path[1]})};
+    const {run, address, diagram, globals, page, clicks, addClicks} = await paletteItemFixture({path, data, node});
+    globals.bg.ObjectEquals = (left, right) => left.component === right.component;
+    const nodes = diagram.FNodes.FCollection;
+    const links = diagram.FLinks.FCollection;
+    for (let i = 0; i < count; i++) nodes.push({FGuid:'node-' + i, FCell:{geometry:{x:64 + i * 80, y:64}}});
+    links.push({FGuid:'link-0', FSourcePort:{parent:nodes[0], FGuid:'out-0'}, FTargetPort:{parent:nodes[1], FGuid:'in-1'}});
+    const before = structuredClone({nodes, links});
+    if (graphChanges) {
+      const click = page.mouse.click;
+      page.mouse.click = async (x, y, options) => {
+        await click(x, y, options);
+        if (options?.button === 'right') nodes[0].FCell.geometry.x += 8;
+      };
+      before.nodes[0].FCell.geometry.x += 8;
+    }
+
+    const result = await run('palette_item', {action:'add', ...address});
+    if (count >= 200) {
+      assert.deepEqual({status:result.status, effect:result.effect_possible, clicks:clicks.length, nodes:nodes.length},
+        {status:'NOT_APPLIED', effect:false, clicks:0, nodes:count});
+      assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+    } else if (graphChanges) {
+      assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+      assert.match(result.error.message, /The scenario graph changed before inserting/);
+      assert.deepEqual(clicks, addClicks.slice(0, -1));
+    } else {
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(result.output.guid, 'calculator-row');
+      assert.deepEqual(result.output.added, {node_id:'inserted-calculator', x:72, y:72, selected:true, label:path[1]});
+      assert.equal(result.output.package_saved, false);
+      assert.deepEqual(clicks, addClicks);
+      assert.equal(nodes.length, 200);
+      assert.equal(nodes.at(-1), node);
+    }
+    assert.deepEqual({nodes:nodes.slice(0, count), links}, before);
+    if (graphChanges) assert.equal(nodes.length, count);
+  });
+});
+
 test('PAL-31 waits for delayed Калькулятор vendor and icon after a single add click', async () => {
   const path = ['Трансформация', 'Калькулятор'];
   const iconCls = 'bg-vendor-icon-calcdata';

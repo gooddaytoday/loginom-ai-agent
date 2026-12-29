@@ -180,12 +180,14 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
   };
   if (phase === 'row') {
     if (action === 'add') rt.need(match.row.leaf, 'Choose a component leaf before inserting');
+    const graph = action === 'add' ? inventory(rt, state.model) : null;
+    if (graph) rt.need(graph.nodes.length < 200, 'Adding a node would exceed the 200-node graph limit');
     const text = rowText();
     const cell = text?.closest('td') ?? text;
     return {
       point: rt.hitPoint(text) ?? rt.hitPoint(cell), guid: match.row.guid, selected,
       emptyPackage: emptyPackageFolder(text),
-      graph: action === 'add' ? inventory(rt, state.model) : null,
+      graph,
     };
   }
 
