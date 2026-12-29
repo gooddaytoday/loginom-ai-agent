@@ -29,7 +29,8 @@ def rules(baskets):
 
 
 def decimal_text(value):
-    with localcontext(prec=17):
+    with localcontext() as ctx:
+        ctx.prec = 17
         return format((Decimal(value.numerator) / Decimal(value.denominator)).normalize(), "f")
 
 
