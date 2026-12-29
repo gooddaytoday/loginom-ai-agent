@@ -30,10 +30,11 @@ METRIC_LABEL = re.compile(
     re.IGNORECASE,
 )
 NUMBER = r"[+-]?\d+(?:[.,]\d+)?"
-RATIO = rf"(?:{SPACE}+(?:из|of|out of){SPACE}+(?P<total>{NUMBER}))?"
-COUNT = rf"(?P<value>{NUMBER}){RATIO}"
+RATIO = rf"{SPACE}+(?:из|of|out of){SPACE}+(?P<total>{NUMBER})"
+COUNT = rf"(?P<value>{NUMBER})(?:{RATIO})?"
 LABEL_SEPARATOR = rf"{SPACE}*(?:[:=|—–]|-(?={SPACE})){SPACE}*"
 COUNT_END = rf"(?!\w|[.,]\d|{SPACE}*%)"
+RATIO_AFTER_LABEL = re.compile(rf"{RATIO}{COUNT_END}", re.IGNORECASE)
 COUNT_AFTER_LABEL = re.compile(rf"{LABEL_SEPARATOR}{COUNT}{COUNT_END}", re.IGNORECASE)
 COUNT_BEFORE = re.compile(rf"(?<![\w.,+-]){COUNT}{SPACE}+$", re.IGNORECASE)
 COUNT_AFTER_SPACE = re.compile(rf"{SPACE}+{COUNT}{COUNT_END}", re.IGNORECASE)
@@ -93,8 +94,13 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
         reported[metric].add(Decimal(count["value"].replace(",", ".")))
         if count["total"] is not None:
             reported["rows"].add(Decimal(count["total"].replace(",", ".")))
+        after_count = max(end, count.end())
+        if count.re is COUNT_BEFORE:
+            ratio = RATIO_AFTER_LABEL.match(text, end)
+            if ratio:
+                reported["rows"].add(Decimal(ratio["total"].replace(",", ".")))
+                after_count = ratio.end()
         if metric in percentages:
-            after_count = max(end, count.end())
             percent = (
                 PERCENT_AFTER_COUNT.match(text, after_count) or PERCENT_AFTER_CONNECTOR.match(text, after_count)
             )
@@ -114,22 +120,35 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
 
 def check_case(events, package_path):
     node_id, columns, row_count, complete_rows, completeness = fixture_summary()
+    # Bind usable outputs to their exact calls while auditing calls without usable output too.
+    prepared = {
+        id(inputs): out
+        for _, inputs, out in oc.prepared_smoke_outputs(events, package_path, TOOL, require_action=False)
+        if all(
+            str(source.get("node_id")).strip("{}").lower() == node_id.lower()
+            and source.get("output_port") == "Output_Data-0"
+            for source in (inputs, out)
+        )
+        and ("view_guid" not in inputs
+             or str(inputs["view_guid"]).strip("{}").lower() == str(out.get("view_guid")).strip("{}").lower())
+    }
     card = None
     summary = {}
-    for _, inputs, out in oc.prepared_smoke_outputs(events, package_path, TOOL, require_action=False):
-        if any(
-            str(source.get("node_id")).strip("{}").lower() != node_id.lower()
-            or source.get("output_port") != "Output_Data-0"
-            for source in (inputs, out)
-        ):
+    for call in oc.find_tool_calls(events, TOOL):
+        inputs = call["input"]
+        action = inputs.get("action")
+        out = prepared.get(id(inputs))
+        if action == "read":
+            if out is not None and card == card_key(out) and out.get("active_tab") == "summary":
+                summary = out
             continue
-        if "view_guid" in inputs and (
-            str(inputs["view_guid"]).strip("{}").lower() != str(out.get("view_guid")).strip("{}").lower()
-        ):
-            continue
-        action = inputs["action"]
-        reply_card = card_key(out)
-        if action == "configure" and (inputs.get("discard_dialog") is True or inputs.get("calculate") is False):
+        receipt = call["receipt"] or {}
+        if out is not None and action in ("calculate", "configure"):
+            reply_card = card_key(out)
+            if action == "calculate" or (inputs.get("discard_dialog") is not True and inputs.get("calculate") is not False):
+                card = reply_card if ready(out) and out.get("view_guid") else None
+                summary = {}
+                continue
             if card == reply_card:
                 fields = out.get("fields")
                 deselects_fields = (
@@ -138,16 +157,17 @@ def check_case(events, package_path):
                     isinstance(fields, list)
                     and any(isinstance(field, dict) and field.get("selected") is False for field in fields)
                 )
-                if (out.get("changed") is True or out.get("summary_ready") is False
-                        or out.get("ready") is False or out.get("calculating") is True or deselects_fields):
-                    card = None
-                    summary = {}
-            continue
-        if action in {"calculate", "configure"}:
-            card = reply_card if ready(out) and out.get("view_guid") else None
+                if (ready(out) and receipt.get("effect_possible") is not True and out.get("changed") is not True
+                        and out.get("summary_ready") is not False and not deselects_fields):
+                    continue
+                card = None
+                summary = {}
+                continue
+        status = receipt.get("status")
+        if (not oc.smoke_receipt_matches_call(call) or status in ("AMBIGUOUS", "FAILED")
+                or (status != "NOT_APPLIED" and receipt.get("effect_possible") is not False)):
+            card = None
             summary = {}
-        elif action == "read" and card == reply_card and out.get("active_tab") == "summary":
-            summary = out
     dataset = summary.get("dataset") or {}
     fields = summary.get("fields")
     field_names = sorted(str(row.get("name")) for row in fields

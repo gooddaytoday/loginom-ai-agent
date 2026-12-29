@@ -32,12 +32,12 @@ def quality_events(**read_override):
     ]
 
 
-def configure_event(*, snapshot=None, **options):
+def configure_event(*, snapshot=None, status="SUCCEEDED", **options):
     calc = quality_events()[0]["part"]["state"]
     return smoke_event("dock_visualizer_data_quality", {
         **{key: value for key, value in calc["input"].items() if key != "operation_id"},
         "action": "configure", **options,
-    }, {**json.loads(calc["output"])["output"], **(snapshot or {})})
+    }, {**json.loads(calc["output"])["output"], **(snapshot or {})}, status=status)
 
 
 REPORT = "Количество записей: 5; количество полей: 2 (RecordId, Amount); полных записей: 4 (80%)."
@@ -112,6 +112,45 @@ class QualityOracleTest(unittest.TestCase):
                 result = evaluate_quality([*quality_events(), event])
                 self.assertEqual(result["verdict"], expected, result["failures"])
 
+    def test_unconfirmed_configuration_requires_recalculation_and_readback(self):
+        for status in ("AMBIGUOUS", "FAILED"):
+            event = configure_event(status=status, calculate=False, deselect_all=True)
+            state = event["part"]["state"]
+            state["output"] = json.dumps({**json.loads(state["output"]), "effect_possible": True})
+            stale = quality_events() + [event]
+            for followup, expected in (
+                ([], "FAIL"),
+                (quality_events()[1:], "FAIL"),
+                (quality_events()[:1], "FAIL"),
+                (quality_events(), "PASS"),
+            ):
+                with self.subTest(status=status, followup=len(followup), expected=expected):
+                    result = evaluate_quality(stale + followup)
+                    self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_audits_non_read_calls_without_a_verified_no_effect_receipt(self):
+        for action, receipt_patch, expected in (
+            ("configure", None, "FAIL"),
+            ("configure", {"operation_id": "unrelated-operation"}, "FAIL"),
+            ("configure", {"status": "NOT_APPLIED", "effect_possible": False}, "PASS"),
+            ("configure", {"status": "FAILED", "effect_possible": False}, "FAIL"),
+            ("configure", {"effect_possible": False}, "PASS"),
+            ("configure", {"effect_possible": True}, "FAIL"),
+            ("view", {"effect_possible": True}, "FAIL"),
+            ("view", {"effect_possible": False}, "PASS"),
+            ("read", None, "PASS"),
+        ):
+            with self.subTest(action=action, receipt_patch=receipt_patch):
+                options = {"calculate": False} if action == "configure" else {}
+                event = configure_event(action=action, **options)
+                state = event["part"]["state"]
+                if receipt_patch is None:
+                    del state["output"]
+                else:
+                    state["output"] = json.dumps({**json.loads(state["output"]), **receipt_patch})
+                result = evaluate_quality(quality_events() + [event])
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
     def test_checks_reported_counts_percentage_and_field_names(self):
         for text, expected in (
             (REPORT, "PASS"),
@@ -155,6 +194,20 @@ class QualityOracleTest(unittest.TestCase):
         ):
             with self.subTest(suffix=suffix):
                 result = evaluate_quality(quality_events(), REPORT + suffix)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_checks_total_and_percentage_after_a_label_with_a_leading_count(self):
+        for suffix, expected in (
+            ("1 неполная строка из 6 (20%).", "FAIL"),
+            ("1 неполная строка из 5 (90%).", "FAIL"),
+            ("1 неполная строка из 5 (20%).", "PASS"),
+            ("4 полные записи из 6 (80%).", "FAIL"),
+            ("1 incomplete row of 6 (20%).", "FAIL"),
+            ("4 complete records out of 5 (80%).", "PASS"),
+            ("1 неполная строка из 5, то есть 90%.", "FAIL"),
+        ):
+            with self.subTest(suffix=suffix):
+                result = evaluate_quality(quality_events(), f"{REPORT} {suffix}")
                 self.assertEqual(result["verdict"], expected, result["failures"])
 
     def test_checks_qualified_complete_counts_in_markdown_table(self):
