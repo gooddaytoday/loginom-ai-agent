@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -237,13 +237,62 @@ test('rollback rejects any non-canonical registry.mjs suffix and unexpected doma
     assert.equal(readFileSync(regUnexpectedPath, 'utf8'), regUnexpectedBefore);
   }
 
-  // Positive case: canonical helper block with CRLF and trailing blank lines succeeds and removes only the 25 expected files.
+  // Positive case: canonical helper block + domain modules + index-*.md + SKILL.md with CRLF succeeds
+  // and reports the dependent split-layout checks that require matching reverts.
   const dirOk = cloneFixture(t);
   const opsOk = join(dirOk, 'packages/loginom-runtime/client/lib/studio-ops');
+  const skillOk = join(dirOk, 'packages/product/skills/loginom-automation');
+  const studioOk = join(skillOk, 'references/studio');
   const regOkPath = join(opsOk, 'registry.mjs');
   writeFileSync(regOkPath, `${readFileSync(regOkPath, 'utf8').replaceAll('\n', '\r\n')}\r\n\r\n`, 'utf8');
+  for (const name of readdirSync(opsOk).filter(n => /^registry-.+\.mjs$/.test(n))) {
+    const p = join(opsOk, name);
+    writeFileSync(p, readFileSync(p, 'utf8').replaceAll('\n', '\r\n'), 'utf8');
+  }
+  for (const name of readdirSync(studioOk).filter(n => /^index-.+\.md$/.test(n))) {
+    const p = join(studioOk, name);
+    writeFileSync(p, readFileSync(p, 'utf8').replaceAll('\n', '\r\n'), 'utf8');
+  }
+  const skillOkPath = join(skillOk, 'SKILL.md');
+  writeFileSync(skillOkPath, readFileSync(skillOkPath, 'utf8').replaceAll('\n', '\r\n'), 'utf8');
   const report = rollbackStudioRouting(dirOk, {with2249: false});
   assert.equal(report.symbols, 106);
+  assert.deepEqual(report.followUpRevert, [
+    'packages/loginom-runtime/client/test/studio-ops-contracts.test.mjs',
+    'packages/product/test/skill-budget.test.ts',
+    '.github/workflows/test.yml',
+    'scripts/studio-capabilities/merge-gate.py',
+  ]);
   assert.equal(readdirSync(opsOk).some(n => /^registry-.+\.(?:mjs|manifest\.json)$/.test(n)), false);
   assert.equal(existsSync(join(opsOk, 'core-reserved-identities.json')), false);
+});
+
+test('rollback rejects trailing code in domain registry and preserves tree when destination is a directory', t => {
+  for (const with2249 of [false, true]) {
+    const dir = cloneFixture(t);
+    const opsDir = join(dir, 'packages/loginom-runtime/client/lib/studio-ops');
+    const stPath = join(opsDir, 'registry-storage.mjs');
+    const regPath = join(opsDir, 'registry.mjs');
+    const regBefore = readFileSync(regPath, 'utf8');
+    writeFileSync(stPath, `${readFileSync(stPath, 'utf8')}\nexport const customHelper = 42;\n`, 'utf8');
+    assert.throws(() => rollbackStudioRouting(dir, {with2249}), /unexpected trailing code/);
+    assert.equal(readFileSync(regPath, 'utf8'), regBefore);
+    assert.equal(readdirSync(opsDir).filter(n => /^registry-.+\.mjs$/.test(n)).length, 12);
+  }
+
+  // Directory obstructing references/studio-operations.md must fail before any write/delete and allow retry.
+  const dirEisdir = cloneFixture(t);
+  const opsE = join(dirEisdir, 'packages/loginom-runtime/client/lib/studio-ops');
+  const skillE = join(dirEisdir, 'packages/product/skills/loginom-automation');
+  const regEBefore = readFileSync(join(opsE, 'registry.mjs'), 'utf8');
+  const skillEBefore = readFileSync(join(skillE, 'SKILL.md'), 'utf8');
+  const blocker = join(skillE, 'references/studio-operations.md');
+  mkdirSync(blocker, {recursive: true});
+  assert.throws(() => rollbackStudioRouting(dirEisdir, {with2249: true}), /Cannot overwrite non-regular file/);
+  assert.equal(readFileSync(join(opsE, 'registry.mjs'), 'utf8'), regEBefore);
+  assert.equal(readFileSync(join(skillE, 'SKILL.md'), 'utf8'), skillEBefore);
+  assert.equal(readdirSync(opsE).filter(n => /^registry-.+\.mjs$/.test(n)).length, 12);
+  rmSync(blocker, {recursive: true, force: true});
+  const retryReport = rollbackStudioRouting(dirEisdir, {with2249: true});
+  assert.equal(retryReport.symbols, 106);
 });

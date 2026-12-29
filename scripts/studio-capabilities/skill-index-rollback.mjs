@@ -1,7 +1,30 @@
 #!/usr/bin/env node
-import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+// Roll back the 12-domain SKILL.md and studio-ops registry split.
+// Post-rollback follow-up: revert the dependent split-layout checks listed in report.followUpRevert.
+import {existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+
+const FOLLOW_UP_REVERT = [
+  'packages/loginom-runtime/client/test/studio-ops-contracts.test.mjs',
+  'packages/product/test/skill-budget.test.ts',
+  '.github/workflows/test.yml',
+  'scripts/studio-capabilities/merge-gate.py',
+];
+
+function ensureRegularOrMissing(filePath) {
+  let stat;
+  try {
+    stat = lstatSync(filePath);
+  } catch (err) {
+    if (err.code === 'ENOENT') return false;
+    throw err;
+  }
+  if (!stat.isFile()) {
+    throw new Error(`Cannot overwrite non-regular file at ${filePath}`);
+  }
+  return true;
+}
 
 const DOMAIN_FILES = [
   ['registry-storage.mjs', 'STORAGE_STUDIO_OPS'],
@@ -91,12 +114,15 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   const orderedSymbols = [];
   for (const [fileName, expectedExport] of DOMAIN_FILES) {
     const filePath = join(opsDir, fileName);
-    const text = readFileSync(filePath, 'utf8');
+    const text = readFileSync(filePath, 'utf8').replaceAll('\r\n', '\n');
     const declMarker = `export const ${expectedExport} = Object.freeze([`;
     const declIdx = text.indexOf(declMarker);
     const endIdx = declIdx >= 0 ? text.indexOf(']);', declIdx + declMarker.length) : -1;
     if (declIdx < 0 || endIdx < 0) {
       throw new Error(`Invalid domain registry ${fileName}: missing ${declMarker} ... ]);`);
+    }
+    if (text.slice(endIdx + 3).trim() !== '') {
+      throw new Error(`Invalid domain registry ${fileName}: unexpected trailing code after ]);`);
     }
     const importsPart = text.slice(0, declIdx);
     const domainSymbols = new Set();
@@ -162,7 +188,7 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   const routes = [];
   const seenTargets = new Set();
   for (const indexName of indexFiles) {
-    const content = readFileSync(join(studioDir, indexName), 'utf8');
+    const content = readFileSync(join(studioDir, indexName), 'utf8').replaceAll('\r\n', '\n');
     for (const line of content.split('\n')) {
       if (!line.startsWith('|') || line.startsWith('| ---') || line.startsWith('| Area')) continue;
       const matches = [...line.matchAll(LINK_RE)];
@@ -191,7 +217,7 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   if (!existsSync(skillPath)) {
     throw new Error('Missing SKILL.md');
   }
-  const skillTxt = readFileSync(skillPath, 'utf8');
+  const skillTxt = readFileSync(skillPath, 'utf8').replaceAll('\r\n', '\n');
   const startMarker = '## Studio Operations\n';
   const tableMarker = '| Domain | Index |\n';
   const endMarker = '\nUse exact Studio labels in the references and in observed identities.';
@@ -215,6 +241,7 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     skillBytes: 0,
     maxSkillBytes,
     requiredSkillCapDelta: 0,
+    followUpRevert: [...FOLLOW_UP_REVERT],
   };
 
   const pendingWrites = [];
@@ -258,20 +285,66 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     report.requiredSkillCapDelta = report.skillBytes - maxSkillBytes;
   }
 
-  // --- Phase 2: All validations succeeded; apply writes and removals. ---
-  writeFileSync(rootPath, monoRegistry, 'utf8');
-  for (const name of expectedOpsFiles) {
-    rmSync(join(opsDir, name), {force: true});
-  }
+  // Validate all destination types before mutating anything on disk.
+  ensureRegularOrMissing(rootPath);
+  ensureRegularOrMissing(skillPath);
+  const refsDirPath = join(skillDir, 'references');
   if (pendingWrites.length > 0) {
-    mkdirSync(join(skillDir, 'references'), {recursive: true});
-    for (const [dest, body] of pendingWrites) {
-      writeFileSync(dest, body, 'utf8');
+    try {
+      const refsStat = lstatSync(refsDirPath);
+      if (!refsStat.isDirectory()) {
+        throw new Error(`Cannot write rollback references: ${refsDirPath} is not a directory`);
+      }
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
     }
   }
-  writeFileSync(skillPath, nextSkill, 'utf8');
-  for (const indexName of indexFiles) {
-    rmSync(join(studioDir, indexName), {force: true});
+  const existingPending = new Set();
+  for (const [dest] of pendingWrites) {
+    if (ensureRegularOrMissing(dest)) existingPending.add(dest);
+  }
+
+  // Snapshot original file contents so any Phase 2 failure restores the original tree intact.
+  const snapshots = new Map();
+  const snapshotFile = (filePath) => {
+    if (existsSync(filePath)) snapshots.set(filePath, readFileSync(filePath));
+  };
+  snapshotFile(rootPath);
+  snapshotFile(skillPath);
+  for (const [dest] of pendingWrites) {
+    if (existingPending.has(dest)) snapshotFile(dest);
+  }
+  const opsPathsToRemove = [...expectedOpsFiles].map(name => join(opsDir, name));
+  const indexPathsToRemove = indexFiles.map(name => join(studioDir, name));
+  for (const p of [...opsPathsToRemove, ...indexPathsToRemove]) {
+    snapshotFile(p);
+  }
+  const newPaths = pendingWrites.map(([dest]) => dest).filter(dest => !existingPending.has(dest));
+
+  // --- Phase 2: Write new/updated files first, then remove old files; roll back on any failure. ---
+  try {
+    if (pendingWrites.length > 0) {
+      mkdirSync(refsDirPath, {recursive: true});
+      for (const [dest, body] of pendingWrites) {
+        writeFileSync(dest, body, 'utf8');
+      }
+    }
+    writeFileSync(skillPath, nextSkill, 'utf8');
+    writeFileSync(rootPath, monoRegistry, 'utf8');
+    for (const p of opsPathsToRemove) {
+      rmSync(p, {force: true});
+    }
+    for (const p of indexPathsToRemove) {
+      rmSync(p, {force: true});
+    }
+  } catch (err) {
+    for (const p of newPaths) {
+      rmSync(p, {force: true});
+    }
+    for (const [p, buf] of snapshots) {
+      writeFileSync(p, buf);
+    }
+    throw err;
   }
 
   return report;

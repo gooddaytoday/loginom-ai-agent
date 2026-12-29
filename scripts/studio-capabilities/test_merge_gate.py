@@ -3005,6 +3005,61 @@ class MergeGateTest(unittest.TestCase):
                     tb_up, tb_head, gate.file_changes(tb_base, tb_head), gate.file_changes(tb_base, tb_up),
                 )
 
+        # Lexical scanner: ignore comments/strings/raw templates, keep comments between from and specifier,
+        # handle ${...} dynamic imports, regex literals, division, and URL query/fragment/percent encoding.
+        sample_js = (
+            "// import {fake1} from './fake1.mjs';\n"
+            "/* export {fake2} from './fake2.mjs'; */\n"
+            "const s = \"import {fake3} from './fake3.mjs'\";\n"
+            "const t = `import {fake4} from './fake4.mjs' ${import('./dyn-in-tpl.mjs')}`;\n"
+            "const re = /'/g;\n"
+            "const ratio = a / b;\n"
+            "import {real1} from /* note */ './real1.mjs';\n"
+            "export {real2} /* note */ from './real2.mjs';\n"
+            "export * as ns from './real3.mjs?view=1#frag';\n"
+            "import './helper%2dmapping.mjs';\n"
+            "const meta = import.meta.url;\n"
+            "const obj = { import: 1 };\n"
+            "obj.import('./not-import.mjs');\n"
+        ).encode("utf-8")
+        self.assertEqual(
+            gate._direct_client_imports(sample_js),
+            [
+                "./dyn-in-tpl.mjs",
+                "./real1.mjs",
+                "./real2.mjs",
+                "./real3.mjs?view=1#frag",
+                "./helper%2dmapping.mjs",
+            ],
+        )
+
+        # Comments do not trigger false CLOSURE_DEP; query/percent-encoded imports DO trigger CLOSURE_DEP.
+        check_pair(
+            {STUDIO_OPS + "op-a.mjs": "export const a = 2;\n"},
+            {STUDIO_OPS + "comment-only.mjs": "// import {a} from './op-a.mjs';\nexport const c = 1;\n"},
+        )
+        git("checkout", "-q", "--detach", merge_base)
+        url_base = commit(self.domain_repo_files({
+            STUDIO_OPS + "helper-mapping.mjs": "export const h = 1;\n",
+            STUDIO_OPS + "helper.mjs": "export const x = 1;\n",
+        }))
+        for label, imp_expr in (
+            ("query_spec", "import {x} from './helper.mjs?view=1';\n"),
+            ("fragment_spec", "import {x} from './helper.mjs#part';\n"),
+            ("percent_spec", "import {h} from './helper%2dmapping.mjs';\n"),
+        ):
+            target_file = STUDIO_OPS + ("helper-mapping.mjs" if "percent" in label else "helper.mjs")
+            git("checkout", "-q", "--detach", url_base)
+            u_up = commit({target_file: "export const changed = 2;\n"})
+            git("checkout", "-q", "--detach", url_base)
+            u_head = commit({STUDIO_OPS + "url-consumer.mjs": imp_expr})
+            with self.subTest(case=label):
+                with patch.object(gate, "ROOT", root):
+                    with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+                        gate.verify_client_import_closure(
+                            u_up, u_head, gate.file_changes(url_base, u_head), gate.file_changes(url_base, u_up),
+                        )
+
     def test_merged_skill_links_reachability_and_dock_tool_contracts(self):
         root, git, commit = self.git_fixture()
         base_files = self.domain_repo_files()

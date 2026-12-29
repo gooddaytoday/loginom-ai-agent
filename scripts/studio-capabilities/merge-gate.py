@@ -53,9 +53,11 @@ CLOSURE_TRAVERSAL_BARRIERS = CLOSURE_HARD_BARRIERS | DOMAIN_REG_FILES
 CLOSURE_ONE_HOP_BARRIERS = frozenset({CLIENT_LIB + "bridge.mjs", CLIENT_LIB + "executor.mjs"})
 NON_TOOL_DOCK_IDENTIFIERS = frozenset({"dock_bottom", "dock_saved_package_state"})
 MANIFEST_KEYS = frozenset({"module", "symbol", "tool", "action_key"})
-RELATIVE_ESM_IMPORT = re.compile(
-    r"""(?:(?:import|export)\s+(?:[^'"]*?\s+from\s+)?|import\s*\(\s*)['"]((?:\./|\.\./)[^'"]+)['"]"""
-)
+JS_REGEX_PREFIX_KEYWORDS = frozenset({
+    "return", "typeof", "case", "in", "of", "throw", "new", "void",
+    "delete", "yield", "await", "else", "do", "instanceof", "export", "default",
+})
+JS_REGEX_PREFIX_PUNCT = frozenset("([{,;:=!?&|^~+-*%<>/")
 MARKDOWN_LINK = re.compile(r'\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)')
 EXTERNAL_SCHEME = re.compile(r"^(?:https?:|viking:|mailto:|#)", re.I)
 DOCK_TOKEN = re.compile(r"(?:loginom_)?(dock_[a-z0-9_]+)(\*(?!\*))?")
@@ -753,9 +755,189 @@ def verify_merged_registry_structure(target_base, head, pr_changes, upstream_cha
     return all_tools
 
 
+def _scan_js_tokens(text):
+    n = len(text)
+    i = 0
+    brace_depth = 0
+    template_braces = []
+    regex_allowed = True
+
+    def skip_template_chunk(pos):
+        nonlocal brace_depth
+        while pos < n:
+            ch = text[pos]
+            if ch == "\\":
+                pos += 2
+                continue
+            if ch == "`":
+                return pos + 1, False
+            if ch == "$" and pos + 1 < n and text[pos + 1] == "{":
+                brace_depth += 1
+                template_braces.append(brace_depth)
+                return pos + 2, True
+            pos += 1
+        return pos, False
+
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl < 0 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            buf = []
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    nxt = text[i + 1]
+                    i += 2
+                    if nxt == "x" and i + 2 <= n:
+                        buf.append(chr(int(text[i:i + 2], 16)) if re.fullmatch(r"[0-9a-fA-F]{2}", text[i:i + 2]) else nxt)
+                        i += 2 if re.fullmatch(r"[0-9a-fA-F]{2}", text[i:i + 2]) else 0
+                    elif nxt == "u" and i < n and text[i] == "{":
+                        close = text.find("}", i + 1)
+                        hex_val = text[i + 1:close] if close > i + 1 else ""
+                        if hex_val and re.fullmatch(r"[0-9a-fA-F]+", hex_val):
+                            buf.append(chr(int(hex_val, 16)))
+                            i = close + 1
+                        else:
+                            buf.append(nxt)
+                    elif nxt == "u" and i + 4 <= n and re.fullmatch(r"[0-9a-fA-F]{4}", text[i:i + 4]):
+                        buf.append(chr(int(text[i:i + 4], 16)))
+                        i += 4
+                    else:
+                        buf.append({"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt))
+                    continue
+                if c == quote:
+                    i += 1
+                    break
+                buf.append(c)
+                i += 1
+            yield ("STRING", "".join(buf))
+            regex_allowed = False
+            continue
+        if ch == "`":
+            i, regex_allowed = skip_template_chunk(i + 1)
+            continue
+        if ch == "/" and regex_allowed:
+            j = i + 1
+            in_class = False
+            closed = False
+            while j < n:
+                c = text[j]
+                if c == "\\":
+                    j += 2
+                    continue
+                if c == "\n":
+                    break
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "/" and not in_class:
+                    j += 1
+                    while j < n and text[j].isalpha():
+                        j += 1
+                    closed = True
+                    break
+                j += 1
+            if closed:
+                i = j
+                regex_allowed = False
+                continue
+        if ch.isalpha() or ch in ("_", "$"):
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] in ("_", "$")):
+                j += 1
+            ident = text[i:j]
+            yield ("IDENT", ident)
+            regex_allowed = ident in JS_REGEX_PREFIX_KEYWORDS
+            i = j
+            continue
+        if ch.isdigit():
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] in ("_", ".")):
+                j += 1
+            yield ("NUM", text[i:j])
+            regex_allowed = False
+            i = j
+            continue
+        if ch in ("+", "-") and i + 1 < n and text[i + 1] == ch:
+            yield ("PUNCT", ch + ch)
+            regex_allowed = False
+            i += 2
+            continue
+        if ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            if template_braces and brace_depth == template_braces[-1]:
+                template_braces.pop()
+                brace_depth -= 1
+                i, regex_allowed = skip_template_chunk(i + 1)
+                continue
+            brace_depth = max(0, brace_depth - 1)
+        yield ("PUNCT", ch)
+        regex_allowed = ch in JS_REGEX_PREFIX_PUNCT
+        i += 1
+
+
 def _direct_client_imports(source_bytes):
-    text = source_bytes.decode("utf-8", errors="ignore")
-    return [m.group(1) for m in RELATIVE_ESM_IMPORT.finditer(text)]
+    tokens = list(_scan_js_tokens(source_bytes.decode("utf-8", errors="ignore")))
+    n = len(tokens)
+    imports = []
+
+    def add(spec):
+        if spec.startswith(("./", "../")):
+            imports.append(spec)
+
+    for i, (kind, value) in enumerate(tokens):
+        if kind != "IDENT":
+            continue
+        prev = tokens[i - 1] if i > 0 else None
+        if prev == ("PUNCT", "."):
+            continue
+        if value == "import" and i + 1 < n:
+            nxt_kind, nxt_val = tokens[i + 1]
+            if (nxt_kind, nxt_val) == ("PUNCT", "."):
+                continue
+            if (nxt_kind, nxt_val) == ("PUNCT", "("):
+                if i + 3 < n and tokens[i + 2][0] == "STRING" and tokens[i + 3] in (("PUNCT", ")"), ("PUNCT", ",")):
+                    add(tokens[i + 2][1])
+                continue
+            if nxt_kind == "STRING":
+                add(nxt_val)
+                continue
+            j = i + 1
+            while j < n and tokens[j] not in (("PUNCT", ";"), ("PUNCT", "="), ("PUNCT", "("), ("PUNCT", ")")):
+                if tokens[j] == ("IDENT", "from"):
+                    if j + 1 < n and tokens[j + 1][0] == "STRING":
+                        add(tokens[j + 1][1])
+                    break
+                j += 1
+        elif value == "export" and i + 1 < n:
+            nxt = tokens[i + 1]
+            if nxt == ("PUNCT", "*"):
+                j = i + 2
+                if j + 1 < n and tokens[j] == ("IDENT", "as") and tokens[j + 1][0] == "IDENT":
+                    j += 2
+                if j + 1 < n and tokens[j] == ("IDENT", "from") and tokens[j + 1][0] == "STRING":
+                    add(tokens[j + 1][1])
+            elif nxt == ("PUNCT", "{"):
+                j = i + 2
+                while j < n and tokens[j] not in (("PUNCT", "}"), ("PUNCT", ";"), ("PUNCT", "=")):
+                    j += 1
+                if j + 2 < n and tokens[j] == ("PUNCT", "}") and tokens[j + 1] == ("IDENT", "from") and tokens[j + 2][0] == "STRING":
+                    add(tokens[j + 2][1])
+    return imports
 
 
 def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
@@ -779,7 +961,10 @@ def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
                 raw = b""
             cache[path] = raw
         for rel in _direct_client_imports(cache[path]):
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), rel))
+            rel_path = unquote(urlsplit(rel).path)
+            if not rel_path or rel_path.startswith("/") or "\x00" in rel_path:
+                continue
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), rel_path))
             if not target.startswith(CLIENT_LIB):
                 continue
             seen.add(target)
