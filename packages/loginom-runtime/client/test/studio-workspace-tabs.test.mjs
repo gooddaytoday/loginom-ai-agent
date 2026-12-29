@@ -278,6 +278,81 @@ test('closing one clean saved package cascades only its cards and preserves anot
   assert.deepEqual(result.output.packages.map(pkg => pkg.path), ['/other/demo.lgp']);
 });
 
+test('closing the last package waits for the same new HomePage to be clear', async t => {
+  for (const [name, status, expectedPolls] of [
+    ['new HomePage', 'SUCCEEDED', 1],
+    ['foreign mask', 'AMBIGUOUS', 0],
+    ['non-nested masks', 'AMBIGUOUS', 0],
+    ['empty card', 'AMBIGUOUS', 0],
+    ['replaced card', 'AMBIGUOUS', 1],
+    ['replaced form', 'AMBIGUOUS', 1],
+    ['another package remains', 'AMBIGUOUS', 0],
+  ]) {
+    await t.test(name, async () => {
+      const f = workspaceFixture();
+      const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+      if (name !== 'non-nested masks') root.appendChild(f.workspace.el.dom);
+      f.pkg.Package = {};
+      f.pkg.HasRunningNodes = () => false;
+      f.prepReceipt.stepSession.nativeSession.IsPackageModified = () => false;
+      const other = Object.assign(new f.globals.bg.app.PackageTreeNode(), {
+        PackageName: 'other', PackageFileName: 'other/demo.lgp', ReadOnly: true,
+      });
+      const remaining = name === 'another package remains' ? [other] : [];
+      f.main.FMapTree.PackageNodes = {Count: remaining.length + 1, Items: index => [f.pkg, ...remaining][index]};
+      let closes = 0;
+      let polls = 0;
+      f.main.FMapTree.ClosePackage = async (target, save, closeTabs) => {
+        closes++;
+        assert.deepEqual([target, save, closeTabs], [f.pkg, false, true]);
+        f.items.shift();
+        f.tab.remove();
+        f.card.el.dom.remove();
+        f.main.FMapTree.PackageNodes = {Count: remaining.length, Items: index => remaining[index]};
+        const home = f.addTab('-2', 'Начало', 'homepage');
+        f.activate(home);
+        const card = home.el.dom;
+        const form = cardForm(home);
+        if (name === 'empty card') form.remove();
+        card.classList.add('bg-mask-message');
+        if (name === 'foreign mask') f.addElement(card, 'div', {className: 'bg-mask-message'});
+        if (name === 'non-nested masks') root.classList.add('bg-mask-message');
+        f.globals.setTimeout = resume => {
+          polls++;
+          assert.equal(closes, 1);
+          card.classList.remove('bg-mask-message');
+          if (name === 'replaced card') {
+            f.items.pop();
+            home.tab.el.dom.remove();
+            card.remove();
+            f.activate(f.addTab('-2', 'Начало', 'homepage'));
+          }
+          if (name === 'replaced form') {
+            form.remove();
+            home.Controller.FController.FView.el.dom = f.addElement(card, 'div', {tid: 'MF;TF-2;HomePage'});
+          }
+          queueMicrotask(resume);
+        };
+        return true;
+      };
+      const result = await workspaceTransition(f, 'close_package', {tab_tid: scenarioTid});
+      assert.equal(closes, 1);
+      assert.equal(result.status, status, JSON.stringify(result.error));
+      assert.equal(polls, expectedPolls);
+      if (status === 'AMBIGUOUS') {
+        assert.equal(result.error.code, 'WORKSPACE_CLOSE_SCOPE_CHANGED');
+        assert.equal(result.cleanup_complete, false);
+        return;
+      }
+      assert.equal(result.output.close_result, 'package_unloaded');
+      assert.deepEqual(result.output.packages, []);
+      assert.equal(result.output.active_tab_tid, barTid + ';tb-2');
+      assert.deepEqual(result.output.tabs.map(tab => tab.form_tid), ['MF;TF-2;HomePage']);
+      assert.equal(result.output.blocked, false);
+    });
+  }
+});
+
 test('Home opens from an empty strip and reuses the same card on a second invocation', async () => {
   const f = workspaceFixture();
   f.tab.remove();
@@ -991,31 +1066,69 @@ test('cancelling the Home create and open pickers with either modifier preserves
   }
 });
 
-test('Ctrl-create from Home opens a new unsaved scenario while keeping the original Home in the background', async () => {
-  const f = workspaceFixture();
-  const home = f.addTab('', 'Начало', 'homepage');
-  f.activate(home);
-  const control = f.addElement(home.Controller.FController.FView.el.dom, 'button', {
-    tid: 'MF;TF;HomePage;btnCreateUnsavedPackage', ext: {},
-  });
-  control.dispatchEvent = event => {
-    assert.equal(event.ctrlKey, true);
-    const draft = Object.assign(new f.globals.bg.app.PackageTreeNode(), {PackageName: 'Package1', ReadOnly: false});
-    f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, draft][index]};
-    f.activate(f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: draft}));
-  };
-  const before = await invoke(f, 'inspect');
-  const result = await invoke(f, 'home_create_draft', {observation_id: before.output.observation_id, modifier: 'ctrl'});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.equal(result.output.active_tab_tid, barTid + ';tb-3');
-  assert.equal(result.output.tabs.find(tab => tab.card_tid === 'MF;TF').active, false);
-  assert.deepEqual(result.output.packages[1], {name: 'Package1', path: null, read_only: false});
-  assert.equal(result.output.package_saved, false);
+test('Ctrl-create from Home opens a new unsaved scenario while keeping the original Home in the background', async t => {
+  for (const [name, placeMask, waits] of [
+    ['clean', () => null, false],
+    ['confirmed ModelForm', (_f, _home, target) => cardForm(target), true],
+    ['foreign card', f => f.card.el.dom, false],
+    ['unready target', (_f, _home, target) => target.el.dom, false],
+    ['sibling cards', (_f, home, target) => {
+      home.el.dom.style.display = '';
+      home.el.dom.classList.add('bg-mask-message');
+      return target.el.dom;
+    }, false],
+  ]) {
+    await t.test(name, async () => {
+      const f = workspaceFixture();
+      const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+      root.appendChild(f.workspace.el.dom);
+      const home = f.addTab('', 'Начало', 'homepage');
+      f.activate(home);
+      const control = f.addElement(cardForm(home), 'button', {
+        tid: 'MF;TF;HomePage;btnCreateUnsavedPackage', ext: {},
+      });
+      let clicks = 0;
+      let polls = 0;
+      control.dispatchEvent = event => {
+        clicks++;
+        assert.equal(event.ctrlKey, true);
+        const draft = Object.assign(new f.globals.bg.app.PackageTreeNode(), {PackageName: 'Package1', ReadOnly: false});
+        f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, draft][index]};
+        const target = f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: draft});
+        f.activate(target);
+        if (name === 'unready target') cardForm(target).remove();
+        if (name === 'foreign card') f.card.el.dom.style.display = '';
+        const mask = placeMask(f, home, target);
+        mask?.classList.add('bg-mask-message');
+        f.globals.setTimeout = resume => {
+          polls++;
+          assert.equal(clicks, 1);
+          mask?.classList.remove('bg-mask-message');
+          home.el.dom.classList.remove('bg-mask-message');
+          queueMicrotask(resume);
+        };
+      };
+      const result = await workspaceTransition(f, 'home_create_draft', {modifier: 'ctrl'});
+      assert.equal(clicks, 1);
+      if (name !== 'clean' && !waits) {
+        assert.equal(result.status, 'AMBIGUOUS');
+        assert.equal(result.error.code, 'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
+        assert.equal(polls, 0);
+        return;
+      }
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(polls, waits ? 1 : 0);
+      assert.equal(result.output.blocked, false);
+      assert.equal(result.output.active_tab_tid, barTid + ';tb-3');
+      assert.equal(result.output.tabs.find(tab => tab.card_tid === 'MF;TF').active, false);
+      assert.deepEqual(result.output.packages[1], {name: 'Package1', path: null, read_only: false});
+      assert.equal(result.output.package_saved, false);
+    });
+  }
 });
 
-function recentFixture() {
-  const f = workspaceFixture();
-  const home = f.addTab('', 'Начало', 'homepage');
+function recentFixture(f = workspaceFixture(), suffix = '') {
+  const home = f.addTab(suffix, 'Начало', 'homepage');
   f.activate(home);
   const recent = ['/analyst/demo.lgp', '/analyst/copy.lgp'].map((path, index) => ({data: {
     id: 'recent-' + index, UserName: 'analyst', Favorite: false, PackageName: 'demo',
@@ -1026,7 +1139,8 @@ function recentFixture() {
   };
   const chainedStore = {...store, $className: 'Ext.data.ChainedStore', getSource: () => store, getRange: () => recent};
   const root = home.Controller.FController.FView.el.dom;
-  const grid = f.addElement(root, 'div', {tid: 'MF;TF;HomePage;grdRecentPackages', ext: {
+  const formTid = root.getAttribute('data-tid');
+  const grid = f.addElement(root, 'div', {tid: formTid + ';grdRecentPackages', ext: {
     $className: 'Ext.grid.Panel',
     getStore: () => chainedStore,
     getView: () => view,
@@ -1034,7 +1148,7 @@ function recentFixture() {
   }});
   const rows = new Map(recent.map((record, index) => {
     const row = f.addElement(grid, 'table');
-    const cell = f.addElement(row, 'td', {tid: 'MF;TF;HomePage;colPackageName_' + index,
+    const cell = f.addElement(row, 'td', {tid: formTid + ';colPackageName_' + index,
       text: record.data.PackageName, attrs: {'data-qtip': record.data.FilePath}});
     cell.rect = {x: 400, y: 170 + index * 30, width: 100, height: 20};
     return [record, {row, cell}];
@@ -1347,7 +1461,11 @@ test('plain Home picker opens the exact assigned file and replaces Home with its
   const root = f.home.Controller.FController.FView.el.dom;
   const openButton = f.addElement(root, 'button', {tid: 'MF;TF;HomePage;btnOpenPackage', ext: {}});
   const path = '/analyst/copy.lgp';
+  const gestures = {picker: 0, open: 0};
+  let pickerPolls = 0;
+  let formPolls = 0;
   openButton.click = () => {
+    gestures.picker++;
     const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
     const picker = f.addElement(f.document.body, 'div', {
       tid: 'OpenDialogForm', className: 'x-window', ext: {
@@ -1362,6 +1480,8 @@ test('plain Home picker opens the exact assigned file and replaces Home with its
         field.value = value;
         mainRoot.classList.add('bg-mask-message');
         f.globals.setTimeout = resume => {
+          pickerPolls++;
+          assert.deepEqual(gestures, {picker: 1, open: 0});
           mainRoot.classList.remove('bg-mask-message');
           queueMicrotask(resume);
         };
@@ -1371,15 +1491,9 @@ test('plain Home picker opens the exact assigned file and replaces Home with its
     field = f.addElement(fieldHost, 'input');
     const open = f.addElement(picker, 'button', {tid: 'OpenDialogForm;btnOpen', text: 'Открыть', ext: {}});
     open.click = () => {
+      gestures.open++;
       assert.equal(field.value, path);
       assert.equal(mainRoot.classList.contains('bg-mask-message'), false);
-      mainRoot.classList.add('bg-mask-message');
-      f.globals.setTimeout = resume => {
-        mainRoot.classList.remove('bg-mask-message');
-        picker.remove();
-        mask.remove();
-        queueMicrotask(resume);
-      };
       f.home.tab.el.dom.remove();
       f.home.el.dom.remove();
       f.items.splice(f.items.indexOf(f.home.tab), 1);
@@ -1387,7 +1501,23 @@ test('plain Home picker opens the exact assigned file and replaces Home with its
         PackageName: 'copy', PackageFileName: path, ReadOnly: false,
       });
       f.main.FMapTree.PackageNodes = {Count: 2, Items: index => [f.pkg, pkg][index]};
-      f.activate(f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: pkg}));
+      const target = f.addTab('-3', 'Сценарий', 'workflow', {ParentNode: pkg});
+      f.activate(target);
+      mainRoot.classList.add('bg-mask-message');
+      f.globals.setTimeout = resume => {
+        assert.deepEqual(gestures, {picker: 1, open: 1});
+        const form = cardForm(target);
+        if (++formPolls === 1) {
+          mainRoot.classList.remove('bg-mask-message');
+          picker.remove();
+          mask.remove();
+          form.classList.add('bg-mask-message');
+        } else {
+          assert.equal(formPolls, 2);
+          form.classList.remove('bg-mask-message');
+        }
+        queueMicrotask(resume);
+      };
     };
   };
   const observed = await invoke(f, 'inspect');
@@ -1395,13 +1525,18 @@ test('plain Home picker opens the exact assigned file and replaces Home with its
     observation_id: observed.output.observation_id, modifier: 'plain', package_path: path,
   });
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(gestures, {picker: 1, open: 1});
+  assert.equal(pickerPolls, 1);
+  assert.equal(formPolls, 2);
+  assert.equal(result.output.blocked, false);
   assert.equal(result.output.tabs.find(tab => tab.active).package_path, path);
   assert.equal(result.output.tabs.some(tab => tab.form_tid.endsWith(';HomePage')), false);
 });
 
-function addPackagesList(f, records) {
-  const tab = f.addTab('-8', 'Пакеты', 'packages', null, 'PackagesListForm');
+function addPackagesList(f, records, suffix = '-8') {
+  const tab = f.addTab(suffix, 'Пакеты', 'packages', null, 'PackagesListForm');
   const root = tab.Controller.FController.FView.el.dom;
+  const formTid = root.getAttribute('data-tid');
   const store = {$className: 'Ext.data.Store', isLoading: () => false, isLoaded: () => false,
     getRange: () => records, getCount: () => records.length, getData: () => ({items: records}),
   };
@@ -1409,17 +1544,17 @@ function addPackagesList(f, records) {
   const view = {getNode: record => rows.get(record), getRecord: row => records.find(record => rows.get(record) === row)};
   let selected = [];
   const selection = {getSelection: () => selected, select: record => { selected = [record]; }};
-  const grid = f.addElement(root, 'div', {tid: 'MF;TF-8;PackagesListForm;grdPackagesList', ext: {
+  const grid = f.addElement(root, 'div', {tid: formTid + ';grdPackagesList', ext: {
     $className: 'Ext.grid.Panel', getStore: () => store, getView: () => view, getSelectionModel: () => selection,
   }});
   for (const [index, record] of records.entries()) {
     const row = f.addElement(grid, 'table');
-    const cell = f.addElement(row, 'td', {tid: 'MF;TF-8;PackagesListForm;colName_' + index, text: record.data.Name});
+    const cell = f.addElement(row, 'td', {tid: formTid + ';colName_' + index, text: record.data.Name});
     cell.rect = {x: 400, y: 170 + index * 30, width: 100, height: 20};
     rows.set(record, row);
   }
   for (const name of ['btnCreate', 'btnOpen', 'btnAutoSave', 'btnSave', 'btnSaveAll', 'btnEdit', 'btnClose', 'btnCloseAll']) {
-    f.addElement(root, 'button', {tid: 'MF;TF-8;PackagesListForm;' + name,
+    f.addElement(root, 'button', {tid: formTid + ';' + name,
       ext: {disabled: !['btnCreate', 'btnOpen', 'btnAutoSave'].includes(name)}});
   }
   return {tab, grid, rows, selection};
@@ -1498,8 +1633,8 @@ test('a Packages row waits for the owner of the same newly activated card', asyn
 });
 
 function addPackagesNavigator(f, opened = () => {}, linked = (_root, _panel, _mask, finish) => finish(), closed = null) {
-  const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp', PackageNode: f.pkg}};
-  const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+  const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: f.pkg.PackageFileName, PackageNode: f.pkg}};
+  const root = f.document.querySelectorAll('[data-tid="MF"]')[0] ?? f.addElement(f.document.body, 'div', {tid: 'MF'});
   const toggle = f.addElement(root, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
   const gestures = {navigator: 0, link: 0};
   let list;
@@ -1579,6 +1714,92 @@ test('Packages waits out the main-form mask with Home ready and clicks its link 
   assert.equal(result.output.package_saved, false);
   assert.deepEqual(await run(request), result);
   assert.deepEqual(gestures, {navigator: 1, link: 1});
+});
+
+test('LAB-8803 WTAB-21 plain waits for nested masks after the navigator closes itself', async () => {
+  const f = recentFixture(workspaceFixture(null), '-2');
+  f.globals.location.hash = '';
+  f.recent.length = 0;
+  addRecentCleanMask(f, f.home);
+  f.activate(f.card);
+  const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+  root.appendChild(f.workspace.el.dom);
+  const avatar = f.addElement(root, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnAvatar', ext: {}});
+  let homeClicks = 0;
+  avatar.click = () => {
+    const menu = f.addElement(root, 'div', {tid: 'MF;AppMenuForm', className: 'x-window', ext: {}});
+    const choice = f.addElement(menu, 'button', {tid: 'MF;AppMenuForm;btnHomePage', text: 'Начало', ext: {}});
+    choice.click = () => {
+      homeClicks++;
+      menu.remove();
+      f.activate(f.home);
+    };
+  };
+  const run = workspaceRuntime(f);
+  const before = await run({command: 'inspect', operation_id: 'observe'});
+  const home = await run({command: 'home', operation_id: 'home', observation_id: before.output.observation_id});
+  assert.equal(home.status, 'SUCCEEDED', JSON.stringify(home.error));
+  assert.equal(homeClicks, 1);
+  assert.deepEqual(home.output.recent, []);
+
+  const frames = [];
+  const maskClass = 'bg-mask-message';
+  const gestures = addPackagesNavigator(f, (main, panel) => {
+    main.classList.add(maskClass);
+    const link = panel.querySelectorAll('[data-tid="MF;MapTreeForm;colNavigation_Сервер>Пакеты;TreeText"]')[0];
+    frames.push(() => {
+      assert.deepEqual(gestures, {navigator: 1, link: 0});
+      main.classList.remove(maskClass);
+      assert.equal(f.document.elementFromPoint(390, 180), link);
+    });
+  }, (main, panel, backdrop, _finish, record) => {
+    main.classList.add(maskClass);
+    frames.push(() => {
+      panel.remove();
+      backdrop.remove();
+      const {tab} = addPackagesList(f, [record], '-3');
+      const icon = tab.tab.el.dom.querySelectorAll('.maptree-icon-packages')[0];
+      const card = tab.el.dom;
+      const form = cardForm(tab);
+      icon.classList.remove('maptree-icon-packages');
+      icon.classList.add('x-tab-icon-el', 'icon-tab');
+      form.remove();
+      f.activate(tab);
+      frames.push(
+        () => card.classList.add(maskClass),
+        () => {
+          card.appendChild(form);
+          icon.classList.add('maptree-icon-packages');
+          form.classList.add(maskClass);
+        },
+        () => main.classList.remove(maskClass),
+        () => card.classList.remove(maskClass),
+        () => form.classList.remove(maskClass),
+      );
+    });
+  });
+  f.globals.setTimeout = resume => {
+    assert.equal(gestures.navigator, 1);
+    assert.ok(frames.length, 'all scheduled frames have settled');
+    frames.shift()();
+    queueMicrotask(resume);
+  };
+
+  const observed = await run({command: 'inspect', operation_id: 'observe-home'});
+  assert.equal(observed.status, 'SUCCEEDED', JSON.stringify(observed.error));
+  assert.equal(observed.output.active_tab_tid, barTid + ';tb-2');
+  const result = await run({command: 'packages', operation_id: 'packages', modifier: 'plain',
+    observation_id: observed.output.observation_id});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(frames, []);
+  assert.deepEqual(gestures, {navigator: 1, link: 1});
+  assert.equal(result.output.active_tab_tid, barTid + ';tb-3');
+  assert.equal(result.output.tabs.find(tab => tab.active).form_tid, 'MF;TF-3;PackagesListForm');
+  assert.equal(result.output.package_list.rows[0].package_index, 0);
+  assert.deepEqual(result.output.packages, before.output.packages);
+  const fresh = await run({command: 'inspect', operation_id: 'fresh'});
+  assert.equal(fresh.status, 'SUCCEEDED', JSON.stringify(fresh.error));
+  assert.equal(fresh.output.blocked, false);
 });
 
 test('WTAB-21 waits for the main mask that appears after following Packages', async t => {
@@ -1700,6 +1921,7 @@ test('Packages accepts only the same unfinished list card after the gesture', as
 test('Packages distinguishes a persistent transition from a foreign blocker after following the link', async t => {
   const cases = [
     ['persistent main mask', null],
+    ['persistent nested masks', null],
     ['foreign mask', f => f.addElement(f.document.body, 'div', {className: 'x-mask'})],
     ['foreign dialog', f => f.showErrorDialog()],
     ['panel replaced', (f, root, panel) => {
@@ -1715,23 +1937,39 @@ test('Packages distinguishes a persistent transition from a foreign blocker afte
       let polls = 0;
       let clock = Date.now();
       f.globals.Date = class extends Date { static now() { return clock; } };
+      f.workspaceContext.now = () => clock;
+      const start = clock;
       f.globals.setTimeout = (resume, delay) => {
         polls++;
+        assert.deepEqual(gestures, {navigator: 1, link: 1});
         clock += delay;
         queueMicrotask(resume);
       };
-      const gestures = addPackagesNavigator(f, undefined, (root, panel) => {
+      const gestures = addPackagesNavigator(f, undefined, (root, panel, _backdrop, finish) => {
         root.classList.add('bg-mask-message');
+        if (name === 'persistent nested masks') {
+          root.appendChild(f.workspace.el.dom);
+          finish();
+          const target = f.workspace.getActiveTab();
+          target.el.dom.classList.add('bg-mask-message');
+          cardForm(target).classList.add('bg-mask-message');
+        }
         change?.(f, root, panel);
       });
-      const before = await invoke(f, 'inspect');
+      const run = workspaceRuntime(f);
+      const before = await run({command: 'inspect', operation_id: 'observe'});
       assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before.error));
-      const result = await invoke(f, 'packages', {modifier: 'plain', observation_id: before.output.observation_id});
+      const request = {command: 'packages', operation_id: 'packages', modifier: 'plain',
+        observation_id: before.output.observation_id};
+      const result = await run(request);
       assert.equal(result.status, 'AMBIGUOUS');
       assert.equal(result.error.code, change ? 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED' : 'WORKSPACE_PACKAGE_LIST_UNCONFIRMED');
       assert.equal(result.cleanup_complete, false);
+      assert.deepEqual(await run(request), result);
       assert.deepEqual(gestures, {navigator: 1, link: 1});
-      assert.ok(change ? polls === 0 : polls > 1);
+      const timeout = findStudioOp('dock_workspace_tabs').action.timeout_ms;
+      assert.equal(polls, change ? 0 : Math.ceil(timeout / 25) - 1);
+      assert.equal(clock - start, polls * 25);
     });
   }
 });
@@ -2528,25 +2766,52 @@ test('select accepts only an exact connected mask root in the active document', 
       form.classList.add('bg-mask-message');
       form.setAttribute('role', 'presentation');
     },
-    'MF and card': ({root, target}) => {
+    'non-nested MF and card': ({root, target}) => {
       root.classList.add('bg-mask-message');
       target.el.dom.classList.add('bg-mask-message');
     },
-    'card and form': ({target, form}) => {
+    'nested MF and card': ({root, target}) => {
+      root.classList.add('bg-mask-message');
+      target.el.dom.classList.add('bg-mask-message');
+    },
+    'nested card and form': ({target, form}) => {
       target.el.dom.classList.add('bg-mask-message');
       form.classList.add('bg-mask-message');
+    },
+    'MF and two sibling tabs': ({f, root, target}) => {
+      f.card.el.dom.style.display = '';
+      for (const mask of [root, f.card.el.dom, target.el.dom]) mask.classList.add('bg-mask-message');
+    },
+    'MF and unrelated card': ({root, foreign}) => {
+      root.classList.add('bg-mask-message');
+      foreign.el.dom.classList.add('bg-mask-message');
+    },
+    'duplicate mask node': ({f, form}) => {
+      form.classList.add('bg-mask-message');
+      const query = f.document.querySelectorAll.bind(f.document);
+      f.document.querySelectorAll = selector => {
+        const nodes = query(selector);
+        return selector === '.bg-mask-message,.x-mask,.x-mask-msg' && nodes.includes(form) ? [...nodes, form] : nodes;
+      };
     },
   };
   for (const [name, placeMask] of Object.entries(cases)) {
     await t.test(name, async () => {
       const f = workspaceFixture();
       const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+      if (name !== 'non-nested MF and card') root.appendChild(f.workspace.el.dom);
       const target = f.addTab('-2', 'Начало', 'homepage');
       const foreign = f.addTab('-3', 'О программе', 'about', null, 'About');
       const activate = target.tab.el.dom.click;
       let gestures = 0;
       let polls = 0;
-      f.globals.setTimeout = resume => { polls++; queueMicrotask(resume); };
+      f.globals.setTimeout = resume => {
+        polls++;
+        assert.equal(gestures, 1);
+        for (const mask of root.querySelectorAll('.bg-mask-message')) mask.classList.remove('bg-mask-message');
+        root.classList.remove('bg-mask-message');
+        queueMicrotask(resume);
+      };
       target.tab.el.dom.click = () => {
         gestures++;
         activate();
@@ -2554,10 +2819,13 @@ test('select accepts only an exact connected mask root in the active document', 
         placeMask({f, root, target, foreign, form: cardForm(target)});
       };
       const result = await workspaceTransition(f, 'select', {tab_tid: barTid + ';tb-2'});
-      assert.equal(result.status, name === 'no mask' ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result.error));
-      if (name !== 'no mask') assert.equal(result.error.code, 'WORKSPACE_UI_BLOCKED');
+      const waits = name.startsWith('nested ');
+      const succeeds = name === 'no mask' || waits;
+      assert.equal(result.status, succeeds ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result.error));
+      if (succeeds) assert.equal(result.output.blocked, false);
+      else assert.equal(result.error.code, 'WORKSPACE_UI_BLOCKED');
       assert.equal(gestures, 1);
-      assert.equal(polls, 0);
+      assert.equal(polls, waits ? 1 : 0);
     });
   }
 });

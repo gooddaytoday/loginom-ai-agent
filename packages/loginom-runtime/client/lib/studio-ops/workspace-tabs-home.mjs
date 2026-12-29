@@ -69,9 +69,9 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
       // At the unchanged Home, a plain click has no target until its package is identified.
       if (atOrigin && (input.modifier === 'plain' && pkg?.path !== path
         || onDialog && !sameSnapshot(before, next))) roots = state.maskRoots();
-      if (targetReady && active.output.form_tid === active.output.card_tid + ';ModelForm'
-        && active.chain.length <= 3) roots = state.maskRoots(origin, active);
     }
+    if (targetReady && active.output.form_tid === active.output.card_tid + ';ModelForm'
+      && active.chain.length <= 3) roots = state.maskRoots(origin, active);
     const masks = state.withoutRecentCleanMask(active, withoutBackdrop(blockingMasks, leaving?.backdrop));
     if (!state.readyAfterMask(masks, roots, openScope) || ui.visible(leaving?.element) || ui.visible(leaving?.backdrop)) return false;
     return targetReady;

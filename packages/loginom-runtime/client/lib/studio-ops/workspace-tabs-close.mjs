@@ -54,7 +54,7 @@ export async function closeWorkspaceTab(ctx) {
       && (next.hash === before.hash || !next.hash && !sameEntry(before.active, next.active)), scope);
     closing = present;
     trackHome(home);
-    return present.length === 0;
+    return {closed: present.length === 0, home};
   };
   const roots = state.maskRoots(target);
   const message = dialog => ui.text(ui.inside(dialog, 'msgbox;cnt;cnt;cmp') ?? ui.inside(dialog, 'msgbox;cnt;cnt'));
@@ -99,8 +99,10 @@ export async function closeWorkspaceTab(ctx) {
     need(closed === true, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
     const after = await wait(next => {
       const unloaded = !next.packages.includes(pkg);
-      inspectAfter(next, unloaded, true);
-      return state.quiet(next, roots, scope) && unloaded;
+      const {home} = inspectAfter(next, unloaded, true);
+      const transitionRoots = unloaded && !next.packages.length && home && home === next.active
+        ? state.maskRoots(home) : roots;
+      return state.quiet(next, transitionRoots, scope) && unloaded;
     }, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
     return {after, closeResult: 'package_unloaded'};
   }
@@ -108,7 +110,7 @@ export async function closeWorkspaceTab(ctx) {
   dispatch(() => close.click());
   const first = last ? {pattern: firstQuestion} : null;
   const removed = await wait(next => {
-    const closed = inspectAfter(next, false, true);
+    const {closed} = inspectAfter(next, false, true);
     return quiet(next, first) && closed && (!last || !!first.dialog);
   }, 'WORKSPACE_TAB_CLOSE_UNCONFIRMED');
   if (!last) return {after: removed, closeResult: 'tab_closed'};

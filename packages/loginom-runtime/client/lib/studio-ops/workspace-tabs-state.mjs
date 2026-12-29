@@ -34,9 +34,10 @@ export function workspaceTabsState(ui, task) {
       && tid(mask) === null && mask.getAttribute('role') === 'presentation' && mask.matches('.x-border-box'));
   const readyAfterMask = (masks, allowedRoots, code) => {
     if (!masks.length) return true;
-    const [mask] = masks;
-    need(masks.length === 1 && allowedRoots.has(mask) && mask.isConnected && mask.ownerDocument === document
-      && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && mask.getAttribute('role') === null, code);
+    need(new Set(masks).size === masks.length
+      && masks.every(mask => allowedRoots.has(mask) && mask.isConnected && mask.ownerDocument === document
+        && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && mask.getAttribute('role') === null), code);
+    need(masks.every((a, index) => masks.slice(index + 1).every(b => a.contains(b) || b.contains(a))), code);
     return false;
   };
   const maskRoots = (...entries) => {
