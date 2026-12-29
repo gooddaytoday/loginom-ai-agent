@@ -1,3 +1,5 @@
+export const crossTableChecks = ["input", "crosstable", "graph", "export", "result", "sequence"]
+
 export const nodeCaseIds = [
   "crosstable-fixed-sum", "crosstable-sliding-average", "crosstable-reconfigure",
   "crosstable-multi-row-keys", "crosstable-min-max", "crosstable-sliding-source-refresh",
@@ -36,4 +38,55 @@ export function nodeCase(id: string) {
     mode: ["crosstable-sliding-average", "crosstable-sliding-source-refresh", "crosstable-local-variable-bindings"].includes(id) ? "sliding" : "fixed",
     native: coverage || ["crosstable-multi-row-keys", "crosstable-min-max", "crosstable-sliding-source-refresh"].includes(id),
   }
+}
+
+export type GenericNodeCase = {
+  type: string
+  mode: "lag" | "positional" | "left" | "columns" | "shares"
+  variant?: "named" | "composite" | "diff" | "null-shares"
+  engine: string
+  imports: Record<string, Record<string, string>>
+  output?: Record<string, string>
+}
+
+export const genericNodeCases: Record<string, GenericNodeCase> = {
+  "sliding-window-lag": {
+    type: "transform.sliding_window", mode: "lag", engine: "TBGSlidingWindowEngine",
+    imports: { "sales.csv": { Month: "string", Sales: "integer", Price: "real" } },
+    output: { Month: "string", Sales_H_3: "integer", Sales_H_2: "integer", Sales_H_1: "integer", Sales: "integer",
+      Sales_F_1: "integer", Price_H_1: "real", Price: "real" },
+  },
+  "col-union-positional": {
+    type: "transform.col_union_data", mode: "positional", engine: "TBGColUnionData",
+    imports: { "main.csv": { RowID: "integer", Code: "string", Amount: "real" }, "attached.csv": { AttachedID: "integer", Code: "string" } },
+    output: { RowID: "integer", MainCode: "string", Amount: "real", AttachedID: "integer", AttachedCode: "string" },
+  },
+  "enrich-data-left": {
+    type: "transform.enrich_data", mode: "left", engine: "TBGEnrichDataEngine",
+    imports: { "main.csv": { RowID: "integer", Key: "integer", Amount: "real", Note: "string" },
+      "ref-b-duplicates.csv": { Key: "integer", Name: "string", Rate: "real" } },
+    output: { RowID: "integer", Key: "integer", Amount: "real", Note: "string", RefName: "string", RefRate: "real" },
+  },
+  "variables-to-table-columns": { type: "variables.to_table", mode: "columns", engine: "TBGVariablesToDataEngine", imports: {} },
+  "transform-colunion-named": {
+    type: "transform.col_union_data", mode: "positional", variant: "named", engine: "TBGColUnionData",
+    imports: { "named-main.csv": { RowID: "integer", Code: "string", Amount: "real" }, "named-attached.csv": { Code: "string", Rate: "real" } },
+    output: { RowID: "integer", AttachedCode: "string", MainCode: "string", Rate: "real", Amount: "real" },
+  },
+  "transform-enrich-composite": {
+    type: "transform.enrich_data", mode: "left", variant: "composite", engine: "TBGEnrichDataEngine",
+    imports: { "composite-main.csv": { RowID: "integer", Code: "integer", Zone: "string" },
+      "composite-ref.csv": { Code: "integer", Zone: "string", Name: "string" } },
+    output: { RowID: "integer", Code: "integer", Zone: "string", RefName: "string" },
+  },
+  "transform-slidingwindow-diff": {
+    type: "transform.sliding_window", mode: "lag", variant: "diff", engine: "TBGSlidingWindowEngine",
+    imports: { "series.csv": { RowID: "integer", Value: "integer" } },
+    output: { RowID: "integer", Value_H_1: "integer", Value: "integer", Diff: "integer" },
+  },
+  "transform-ungroupdata-null": {
+    type: "transform.ungroup_data", mode: "shares", variant: "null-shares", engine: "TBGUngroupDataEngine",
+    imports: { "null-totals.csv": { Group: "string", Total: "real" }, "edge-shares.csv": { Group: "string", Item: "string", Share: "real" } },
+    output: { Group: "string", Total: "real", Total_Rounded: "real", Item: "string", OutputValue: "real" },
+  },
 }

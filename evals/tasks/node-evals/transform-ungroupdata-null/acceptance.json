@@ -1,0 +1,19 @@
+{
+  "required_type_fragments": [
+    "TBGImportTextFile",
+    "TBGUngroupDataEngine",
+    "TBGExportTextFile"
+  ],
+  "linked_nodes": true,
+  "path": {
+    "to": "TBGExportTextFile",
+    "from": "TBGImportTextFile"
+  },
+  "inputs": {
+    "type_fragment": "TBGImportTextFile",
+    "suffixes": [
+      "null-totals.csv",
+      "edge-shares.csv"
+    ]
+  }
+}

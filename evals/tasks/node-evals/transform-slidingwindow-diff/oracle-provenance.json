@@ -1,0 +1,13 @@
+{
+  "task_id": "transform-slidingwindow-diff",
+  "source_base": "ff80229766cc4c7ddc50142a40cdc263df69b1b3",
+  "sha256": {
+    "task.json": "0e61531d662d6b19ceb331ea4039ec992b6174b2c38898e71b9afb53a3a22d01",
+    "prompt.md": "ea5574dfca6db335966a13e7dfae0a4ec6ccd2b96d33818de289cc1d2a5006f9",
+    "acceptance.json": "f342cc61893e7fa1961cad4b3a35687a9b5a48120ec63c203e63e679f68841ab",
+    "oracle.py": "833890b1e3e906834c1fbc9a9c0fdc2e6415195458a86de7ef28adbebee94fc4",
+    "oracle.csv": "b072272350d8da848e5a9251e5a010efd3f0f78f2fe43950d80e3538a654c58b",
+    "inputs/series.csv": "6fb4c13075c9f1fa5cda9ca5205f7c863a80293126b70b90812fd6d358818b22",
+    "window-oracle.csv": "0c2d27c766d0e900f0337adb5098bb535311478c29db52882880c3e1b319498c"
+  }
+}

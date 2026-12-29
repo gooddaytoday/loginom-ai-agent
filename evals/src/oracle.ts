@@ -2,7 +2,9 @@ import path from "node:path"
 import { readdir } from "node:fs/promises"
 import type { Task } from "./task"
 
-export async function checkOracle(task: Pick<Task, "dir" | "oracle" | "oracleTolerance">, artifactDir: string) {
+type CsvContract = { columns: Readonly<Record<string, string>>; ordered: boolean }
+
+export async function checkOracle(task: Pick<Task, "dir" | "oracle" | "oracleTolerance">, artifactDir: string, contract?: CsvContract) {
   if (!task.oracle) return { passed: null, error: null }
   const files = (await readdir(path.join(artifactDir, "results")).catch((error: unknown) => {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return []
@@ -13,10 +15,11 @@ export async function checkOracle(task: Pick<Task, "dir" | "oracle" | "oracleTol
     await Bun.file(path.join(task.dir, task.oracle)).text(),
     await Bun.file(path.join(artifactDir, "results", files[0] ?? "")).text(),
     task.oracleTolerance,
+    contract,
   )
 }
 
-export function compareCsv(expected: string, actual: string, tolerance = 0.01) {
+export function compareCsv(expected: string, actual: string, tolerance = 0.01, contract?: CsvContract) {
   const reference = parseCsv(expected)
   if ("error" in reference) throw new Error(`Некорректный oracle CSV: ${reference.error}`)
   const result = parseCsv(actual)
@@ -25,12 +28,21 @@ export function compareCsv(expected: string, actual: string, tolerance = 0.01) {
   const right = result.rows
   const columns = left[0] ?? []
   const header = right[0] ?? []
-  // Порядок колонок выгрузки не входит в задание: колонки сопоставляются по точным именам.
+  if (contract) {
+    const schema = Object.keys(contract.columns)
+    if (schema.length !== columns.length || columns.some((name, i) =>
+      !Object.hasOwn(contract.columns, name) || contract.ordered && schema[i] !== name)) {
+      throw new Error("Колонки oracle CSV не совпадают с контрактом")
+    }
+  }
   const missing = columns.filter((name) => !header.includes(name))
   const extra = header.filter((name) => !columns.includes(name))
   if (missing.length || extra.length) {
     const listed = [missing.length ? `нет ${names(missing)}` : "", extra.length ? `лишние ${names(extra)}` : ""]
     return { passed: false, error: `Колонки результата не совпадают с oracle: ${listed.filter(Boolean).join("; ")}` }
+  }
+  if (contract?.ordered && columns.some((name, i) => name !== header[i])) {
+    return { passed: false, error: "Порядок колонок результата не совпадает с oracle" }
   }
   if (left.length !== right.length) return { passed: false, error: "Количество строк результата не совпадает с oracle" }
   const positions = columns.map((name) => header.indexOf(name))
@@ -40,10 +52,14 @@ export function compareCsv(expected: string, actual: string, tolerance = 0.01) {
     for (const [column, value] of row.entries()) {
       const found = right[index]?.[positions[column] ?? -1] ?? ""
       if (value === found) continue
-      const expectedNumber = number(value)
-      const actualNumber = number(found)
-      if (index > 0 && expectedNumber !== undefined && actualNumber !== undefined &&
-        Math.abs(expectedNumber - actualNumber) <= tolerance + (tolerance ? Number.EPSILON * Math.max(1, Math.abs(expectedNumber), Math.abs(actualNumber)) : 0)) continue
+      const type = contract?.columns[columns[column]!]
+      if (type === "integer" && /^[+-]?\d+$/.test(value) && /^[+-]?\d+$/.test(found) && BigInt(value) === BigInt(found)) continue
+      if (type === undefined || type === "real") {
+        const expectedNumber = number(value)
+        const actualNumber = number(found)
+        if (expectedNumber !== undefined && actualNumber !== undefined &&
+          Math.abs(expectedNumber - actualNumber) <= tolerance + (tolerance ? Number.EPSILON * Math.max(1, Math.abs(expectedNumber), Math.abs(actualNumber)) : 0)) continue
+      }
       return { passed: false, error: `Строка ${index}, колонка ${left[0]?.[column]}: результат не совпадает с oracle` }
     }
   }
