@@ -679,6 +679,10 @@ test("a save that Loginom refused wrote nothing, one with an unknown outcome or 
   const current = (...parts: Part[]) => readBy([step("base"), set("edit"), step("check"), compared("save", "total"), set("more"), ...parts])("check")?.current
   expect(current()).toBe(true)
   expect(current(outcomeOf("not_applied", "NOT_APPLIED"))).toBe(true)
+  // Not one save went through, so the file has none of the changes that the numbers after them are of.
+  const never = [step("base"), set("edit"), step("check")]
+  expect(readBy([...never, outcomeOf("not_applied", "NOT_APPLIED")])("check")).toEqual({ original: false, current: false, unsaved: true })
+  expect(readBy(never)("check")).toEqual({ original: false, current: true })
   expect(current(outcomeOf("check_required", "AMBIGUOUS"))).toBe(false)
   expect(current(saving({ status: "error", error: { message: "LOGINOM_CALL_UNCERTAIN" } }))).toBe(false)
   const own = (note: string) =>

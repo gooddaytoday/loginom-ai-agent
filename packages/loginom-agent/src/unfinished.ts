@@ -412,9 +412,10 @@ const byPerson = (calls: readonly Call[]) =>
 const placeOf = (calls: readonly Call[], operationId?: unknown) =>
   calls.findIndex(({ name, state }) => !isPoll(name) && state.status !== "streaming" && state.input.operation_id === operationId)
 
+const isSave = ({ state }: Call) => state.status !== "streaming" && String(state.input.action_key).startsWith("package.save")
 /** Whether the file of the package may hold the draft as this call left it: after a save that Loginom did not refuse, or one by the application itself. */
 const mayHaveSaved = (call: Call) =>
-  call.state.status !== "streaming" && String(call.state.input.action_key).startsWith("package.save")
+  isSave(call)
     ? facts(call)?.step?.outcome !== "not_applied"
     : replyTexts(call).some(savedItself)
 
@@ -443,7 +444,9 @@ export function numbersRead(
     ...byPerson(calls).filter(({ at }) => !foreign(at)),
   ].toSorted((one, other) => one.at - other.at)
   const file = calls.findLastIndex((call, at) => !foreign(at) && mayHaveSaved(call))
-  const saved = changed.filter(({ at }) => file < 0 || at <= file)
+  // Until the first try the file will get what is in the window. After a refused one nobody can say that.
+  const untried = file < 0 && !calls.some((call, at) => !foreign(at) && isSave(call))
+  const saved = changed.filter(({ at }) => untried || at <= file)
   const ahead = changed.find((edit) => !saved.includes(edit))?.at ?? Infinity
   const done = changedFindings(items).some(({ checkedBy }) => checkedBy && placeOf(calls, checkedBy) >= ahead)
   const compared = calls.flatMap((call, at) => {
