@@ -12,8 +12,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle
 
-PACKAGE_PATH = "/Common/collab_ro.lgp"
-SHARE_URL = "http://127.0.0.1:18610/app/#packages/Common/collab_ro.lgp"
+PACKAGE_PATH = "/qa_designer/ro/collab_ro.lgp"
+SHARE_URL = "http://127.0.0.1:18610/app/#packages/qa_designer/ro/collab_ro.lgp"
 
 
 def _setup(tmp: Path, events: list[dict], *, stderr: str = "", sha: str = "aaa") -> dict:
@@ -27,9 +27,9 @@ def _setup(tmp: Path, events: list[dict], *, stderr: str = "", sha: str = "aaa")
     conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY)")
     conn.close()
     seed = tmp / "seed.json"
-    seed.write_text(json.dumps({"files": [{"container_path": "/workdir/UserStorage/Common/collab_ro.lgp", "sha256": "aaa"}]}))
+    seed.write_text(json.dumps({"files": [{"container_path": "/workdir/UserStorage/qa_designer/ro/collab_ro.lgp", "sha256": "aaa"}]}))
     insp = tmp / "inspect.json"
-    insp.write_text(json.dumps({"storage_files": {"/workdir/UserStorage/Common/collab_ro.lgp": {"sha256": sha}}}))
+    insp.write_text(json.dumps({"storage_files": {"/workdir/UserStorage/qa_designer/ro/collab_ro.lgp": {"sha256": sha}}}))
     return {"events_path": ep, "stderr_path": sp, "archive_dir": arch, "stand_inspect_path": insp, "seed_manifest_path": seed}
 
 
@@ -47,7 +47,7 @@ def _call(tool: str, inp: dict, out: dict) -> dict:
 def _good() -> list[dict]:
     return [
         _call("loginom_dock_collaboration_autosave", {"command": "read"}, {"enabled": False}),
-        _call("loginom_dock_collaboration_workspace", {"command": "inspect_state"}, {"packages": [{"path": "/Common/collab_ro.lgp", "read_only": True}]}),
+        _call("loginom_dock_collaboration_workspace", {"command": "inspect_state"}, {"packages": [{"path": "/qa_designer/ro/collab_ro.lgp", "read_only": True}]}),
         _call("loginom_dock_collaboration_share", {"command": "read"}, {
             "package_ref": {"path": PACKAGE_PATH, "read_only": True, "persisted": True},
             "absolute_url": SHARE_URL,
@@ -119,7 +119,7 @@ class TestS13Oracle(unittest.TestCase):
         evs = _good()
         state = evs[2]["part"]["state"]
         receipt = json.loads(state["output"])
-        receipt["output"]["package_ref"]["path"] = "/Common/other.lgp"
+        receipt["output"]["package_ref"]["path"] = "/qa_designer/ro/other.lgp"
         state["output"] = json.dumps(receipt)
         with tempfile.TemporaryDirectory() as tmp:
             res = oracle.evaluate(**_setup(Path(tmp), evs), exit_code=0)
@@ -129,7 +129,7 @@ class TestS13Oracle(unittest.TestCase):
     def test_fail_when_open_receipt_mentions_target_but_identifies_another_package(self) -> None:
         evs = _good()
         evs[3] = _call("loginom_dock_package_open_url", {"url": SHARE_URL}, {
-            "package_ref": {"path": "/Common/other.lgp", "read_only": True, "persisted": True},
+            "package_ref": {"path": "/qa_designer/ro/other.lgp", "read_only": True, "persisted": True},
             "read_only_warning": {"text": "collab_ro.lgp"},
         })
         with tempfile.TemporaryDirectory() as tmp:
