@@ -1,0 +1,181 @@
+"""Shared receipt, seed and CLI checks for the read-only Studio tasks."""
+
+import re
+from pathlib import Path
+
+import oracle_common as oc
+
+DIRECTORY = "/qa_designer/packages"
+METADATA = {
+    "skill", "read", "grep", "glob", "todowrite", "dock_diagnostics", "dock_action_describe",
+    "dock_workspace_observe", "dock_operation_inspect", "dock_node_status", "dock_node_wait",
+    "dock_module_scenario_open", "dock_storage_list", "dock_storage_source", "dock_canvas_ports_read",
+}
+BROWSE = {
+    "open", "inspect", "navigate", "refresh", "search", "sort", "full_paths", "return", "select",
+    "extend", "range", "move", "context", "share", "favorites_open", "favorites", "favorite_go",
+}
+
+
+def obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def allowed(call, package, inspection):
+    name, args = call["short_tool"], call["input"]
+    receipt = call["receipt"] or {}
+    if any(part.get("package_modified") is True or part.get("execution_started") is True
+           for part in (receipt, oc.extract_receipt_payload(receipt))):
+        return False
+    if "command" in args and name != "dock_storage_browse":
+        return False
+    if args.get("execution") == "execute":
+        return False
+    if name in METADATA:
+        return not any(k in args for k in ("change", "mode", "action", "finish"))
+    if name == "dock_prepare":
+        return args.get("local_package_path") is None and (
+            (args.get("intent") == "open_package" and args.get("package_path") == package)
+            or (args.get("intent") == "existing_workflow" and args.get("package_path") is None)
+        )
+    if name == "dock_storage_browse":
+        command = args.get("command")
+        if command == "open_package":
+            return args.get("directory") == DIRECTORY and args.get("name") == Path(package).name
+        return (isinstance(command, str) and command in BROWSE
+                and args.get("on_missing", "keep") == "keep")
+    if name == "dock_node_read":
+        return (args.get("execution", "existing") == "existing"
+                and not any(k in args for k in ("finish", "mode", "change", "action")))
+    if name == "dock_access_manage":
+        return args.get("action") in ("module_list", "reference_list", "find_object", "package_properties_read")
+    if name == "dock_variables_mapping":
+        return (args.get("kind") == "mapping" and args.get("change") in ("inspect", "find")
+                or args.get("kind") == "derived_output" and args.get("change") == "inspect")
+    if name == "dock_scenario_preview":
+        return args.get("pin", False) is False
+    if name == "dock_preview_panel":
+        return args.get("action") in ("inspect", "inspect_port_menu", "open", "select_tab", "select_canvas")
+    if name in ("dock_preview_structured", "dock_preview_table"):
+        return args.get("action") == "read"
+    return inspection(name, args)
+
+
+def save_count(events):
+    # Compact node results can put package_saved beside output instead of inside it.
+    count = 0
+    for call in events["tool_calls"]:
+        receipt = call["receipt"] or {}
+        output = oc.extract_receipt_payload(receipt)
+        reported = any(
+            data.get("package_saved") is True or data.get("save_completed") is True
+            or str(data.get("action_key")) in oc.SAVE_ACTION_KEYS
+            for data in (receipt, output)
+        )
+        markers = [part.get("save_count") for part in (receipt, output)]
+        explicit = max((n for n in markers if type(n) is int), default=0)
+        count += max(oc.count_save_calls({"tool_calls": [call]}), int(reported), explicit)
+    return count
+
+
+def verified(call, action):
+    receipt = call["receipt"] or {}
+    args = call["input"]
+    return (oc.receipt_succeeded(call) and receipt.get("action_key") == action
+            and args.get("operation_id") and receipt.get("operation_id") == args["operation_id"]
+            and receipt.get("cleanup_complete") is True
+            and (action == "storage.list" or receipt.get("phase") == "verified"))
+
+
+def observations(calls, package):
+    """Bind each read to the document and workflow active at that point in the trace."""
+    document = None
+    workflow_ref = {}
+    panel_revision = 0
+    for call in calls:
+        name, args = call["short_tool"], call["input"]
+        if not name.startswith("dock_") or name in ("dock_action_describe", "dock_diagnostics", "dock_operation_inspect"):
+            continue
+        receipt = call["receipt"] or {}
+        output = oc.extract_receipt_payload(receipt)
+        workflow = workflow_ref.get("workflow_id")
+        # A roots observation can identify the active tab without a workflow_id.
+        observed_ref = output.get("workflow_ref", {})
+        same_scope = (isinstance(observed_ref, dict)
+                      and all(observed_ref[k] == workflow_ref[k] for k in ("workflow_id", "tab_tid", "prefix")
+                              if k in observed_ref and k in workflow_ref)
+                      and all(part.get("document_id", document) == document and part.get("workflow_id", workflow) == workflow
+                              for part in (args, output)))
+        # Files and package lists navigate away. A variable read opens and closes
+        # its own preview. All three can report effect_possible=false.
+        passive = (name in ("dock_workspace_observe", "dock_canvas_ports_read")
+                   or (name == "dock_preview_structured" and output.get("kind") == "variables"))
+        if not (passive and same_scope and oc.receipt_succeeded(call) and receipt.get("effect_possible") is False):
+            panel_revision += 1
+        if name == "dock_prepare":
+            document = None
+            workflow_ref = {}
+            workspace = obj(receipt.get("workspace"))
+            ref = obj(workspace.get("package_ref"))
+            if (call["status"] == "completed" and receipt.get("prepared") is True
+                    and workspace.get("status") == "READY" and ref.get("path") == package
+                    and ref.get("persisted") is True):
+                document = workspace.get("document_id")
+                workflow_ref = obj(workspace.get("workflow_ref"))
+            continue
+        if (not isinstance(document, str) or not document or not isinstance(workflow, str) or not workflow
+                or not oc.receipt_succeeded(call)):
+            continue
+        if name == "dock_module_scenario_open":
+            workflow_ref = (obj(observed_ref)
+                            if verified(call, "module.scenario.open") and output.get("document_id") == document
+                            else {})
+            continue
+        if same_scope:
+            yield dict(call, panel_revision=panel_revision), output, (document, workflow)
+
+
+def unchanged_files(args, task, names):
+    seed = oc.load_optional_json(args.seed_manifest) or {}
+    files = seed.get("files")
+    if (seed.get("task_id") != task or not isinstance(files, list) or len(files) != len(names)
+            or not all(isinstance(f, dict) and f.get("kind") == "package"
+                       and isinstance(f.get("studio_path"), str)
+                       and f.get("container_path") == "/workdir/UserStorage" + f["studio_path"] for f in files)
+            or {f["studio_path"] for f in files} != {f"{DIRECTORY}/{name}" for name in names}):
+        return False, "wrong task or package inventory"
+    for entry in files:
+        fixture = Path(__file__).parent / task / "fixtures" / Path(entry["studio_path"]).name
+        if not fixture.is_file() or entry.get("sha256") != oc.sha256_file(fixture):
+            return False, "seed differs from the task fixture"
+    return oc.verify_seed_files_unchanged(oc.load_optional_json(args.stand_inspect), seed)
+
+
+def run(script, names, inspection, observed, matches):
+    task = Path(script).resolve().parent.name
+    package = f"{DIRECTORY}/{names[0]}"
+    args = oc.parse_oracle_args()
+    events = oc.parse_events_file(args.events)
+    calls = events["tool_calls"]
+    stderr = args.stderr.read_text(encoding="utf-8", errors="replace") if args.stderr and args.stderr.is_file() else ""
+    errors = oc.detect_provider_errors(events, stderr, args.archive)
+    leaks = oc.detect_secret_leaks([events["raw_text"], stderr], oc.load_literal_secrets(args.secrets_file))
+    clean = args.exit_code == 0 and not errors and not leaks and not oc.detect_ipc_timeouts(events, stderr)
+    saves = save_count(events)
+    unchanged, detail = unchanged_files(args, task, names)
+    evidence = observed(observations(calls, package))
+    text = events["final_text"].strip()
+    fence = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.I | re.S)
+    answer = oc.parse_json_safe(fence[1] if fence else text)
+    checks = [
+        oc.make_check("observation", evidence, "verified Studio data for the seeded package"),
+        oc.make_check("final-report", evidence and isinstance(answer, dict) and matches(answer),
+                      "JSON matches the observed fixture"),
+        oc.make_check("read-only", all(allowed(c, package, inspection) for c in calls),
+                      "only inspection and navigation calls, including failed attempts"),
+        oc.make_check("no-save", saves == 0 and unchanged, f"Save={saves}, {detail}"),
+        oc.make_check("clean-run", clean, f"exit={args.exit_code}, provider errors={len(errors)}, leaks={len(leaks)}"),
+    ]
+    report = oc.build_verdict(task_id=task, exit_code=args.exit_code, checks=checks,
+                              provider_errors=errors, save_count=saves, lgp_unchanged=unchanged)
+    return oc.write_oracle_report(report, args.output)

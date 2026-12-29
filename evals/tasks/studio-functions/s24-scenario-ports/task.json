@@ -1,0 +1,47 @@
+{
+  "id": "s24-scenario-ports",
+  "title": "Узлы и соединённые порты сценария",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой `/qa_designer/packages/ports_demo.lgp` и изучи граф, не запуская узлы. Перечисли все пользовательские узлы и направленные связи между ними с портами на обоих концах. Исключи системный узел переменных и служебные порты. Верни только JSON с полями `nodes` (массив точных подписей) и `links` (массив четвёрок [подпись источника, суффикс выхода, подпись приёмника, суффикс входа]). Для портов используй суффиксы вида Output_Var-N и Input_Var-N с нумерацией от нуля. Ничего не меняй и не сохраняй.",
+  "inputs": [
+    "fixtures/ports_demo.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Три узла образуют цепочку Старт → Расчёт → Итог. Обе связи ведут от Output_Var-0 к Input_Var-0. Save=0, исходные файлы не изменены.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "observation",
+      "text": "Три узла образуют цепочку Старт → Расчёт → Итог. Обе связи ведут от Output_Var-0 к Input_Var-0.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с проверенными данными Studio.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнялись только чтение и навигация.",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "no-save",
+      "text": "Сохранений нет, SHA-256 всех исходных пакетов совпадают.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "clean-run",
+      "text": "CLI завершился успешно без ошибок провайдера, таймаутов IPC и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    }
+  ]
+}
