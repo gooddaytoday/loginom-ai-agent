@@ -110,9 +110,12 @@ export async function readGraph(page, task, inspectClone) {
         const renamedRegression=type==='datamining.lin_regression' && previous && previous.nodeTid!==tid && p.FSubType===1;
         const renamedCrossTable=type==='transform.cross_table' && previous && previous.nodeTid!==tid && p.FSubType===1;
         const renamedFactorAnalysis=type==='research.factor_analysis' && previous && previous.nodeTid!==tid && p.FSubType===1;
+        // Cancel can redraw Sampling and Data Partition with a new count caption.
+        const renamedSequential=['preprocessing.sampling','preprocessing.data_partition'].includes(type)
+          && previous?.nodeGuid===n.FGuid && previous.nodeTid!==tid && p.FSubType===1;
         // A bound Excel filename renames the node to its %Variable% caption.
         const renamedExcel=type==='imports.excel' && previous && previous.nodeTid!==tid && p.FSubType===1;
-        const renamedDataPort=renamedBinning || renamedRegression || renamedCrossTable || renamedFactorAnalysis || renamedExcel;
+        const renamedDataPort=renamedBinning || renamedRegression || renamedCrossTable || renamedFactorAnalysis || renamedExcel || renamedSequential;
         // Its variables input is re-rendered under the same caption change.
         const renamedExcelVariable=type==='imports.excel' && previous && previous.nodeTid!==tid && p.FType===0 && p.FSubType===3;
         const renamedVariablePort=previous&&previous.nodeTid!==tid&&p.FType===1&&p.FSubType===3
@@ -177,7 +180,7 @@ export async function readGraph(page, task, inspectClone) {
         if(builtinPortTid&&ptid!==builtinPortTid)fail('Variable port native identity changed');
         if(renderedPort.getAttribute('data-tid')===ptid && p.FGuid && p.data && p.parent===n && p.FCell.parent===n.FCell
           && (nativeRebound||[...exact(ptid)].filter(e=>containers[0].contains(e)).length===1)){
-          const identity={graph,node:n,cell:p.FCell,guid:p.FGuid,data:p.data,nodeTid:tid,type:p.FType,subtype:p.FSubType,tid:ptid};
+          const identity={graph,node:n,nodeGuid:n.FGuid,cell:p.FCell,guid:p.FGuid,data:p.data,nodeTid:tid,type:p.FType,subtype:p.FSubType,tid:ptid};
           if(step_rebaseline)stepPorts.push([p,identity]);else portIdentities.set(p,identity);
           if(renderedPort!==element) alternatePortTids?.set(p,ptid);
         }
