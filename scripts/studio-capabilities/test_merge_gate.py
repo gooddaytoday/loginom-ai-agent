@@ -3055,6 +3055,13 @@ class MergeGateTest(unittest.TestCase):
             ("of_ident_div", "const of = 10;\nconst n = of / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
             ("dyn_import_concat", "await import('./helper.mjs' + '?v=' + Date.now());\n", ["./helper.mjs"]),
             ("raw_invalid_unicode", "String.raw`\\u{110000}`; import './helper.mjs';\n", ["./helper.mjs"]),
+            ("else_block_regex", "const text = \"'\"; if (text) {} else {}\n/['\"]/.test(text) && await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("label_block_regex", "lbl: {}\n/'/.test('x'); await import('./helper.mjs');\n''\n", ["./helper.mjs"]),
+            ("do_block_regex", "do {} while (false); /'/.test('x'); await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("for_of_regex", "const text = \"'\"; for (const q of /['\"]/.exec(text) ?? []) await import('./helper.mjs');\n", ["./helper.mjs"]),
+            ("tpl_obj_div", "const s = `${{valueOf: () => 6} / (await import('./helper.mjs')).x}`;\n", ["./helper.mjs"]),
+            ("ternary_obj_div", "const x = a ? {k: 1} : {valueOf: () => 6} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("u2028_in_string", "const s = 'x\u2028y'; import './helper.mjs';\n", ["./helper.mjs"]),
         )
         for label, src, expected in edge_cases:
             with self.subTest(edge=label):

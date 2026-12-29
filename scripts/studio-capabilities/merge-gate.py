@@ -57,7 +57,10 @@ JS_REGEX_PREFIX_KEYWORDS = frozenset({
     "return", "typeof", "case", "in", "throw", "new", "void",
     "delete", "yield", "await", "else", "do", "instanceof", "export", "default",
 })
-JS_OBJ_PREFIX_PUNCT = frozenset("=([,:?+-*/%!~&|^<>")
+JS_OBJ_PREFIX_KEYWORDS = frozenset({
+    "return", "typeof", "in", "throw", "new", "void", "delete", "yield", "await", "instanceof",
+})
+JS_OBJ_PREFIX_PUNCT = frozenset("=([,?+-*/%!~&|^<>")
 JS_REGEX_PREFIX_PUNCT = frozenset("([{,;:=!?&|^~+-*%<>/")
 MARKDOWN_LINK = re.compile(r'\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)')
 EXTERNAL_SCHEME = re.compile(r"^(?:https?:|viking:|mailto:|#)", re.I)
@@ -763,6 +766,8 @@ def _scan_js_tokens(text):
     template_braces = []
     paren_stack = []
     brace_stack = []
+    ternary_depth = 0
+    colon_was_expr = False
     regex_allowed = True
     prev_tok = None
     prev_prev_tok = None
@@ -836,7 +841,7 @@ def _scan_js_tokens(text):
                     i, decoded = decode_escape(i + 1)
                     buf.append(decoded)
                     continue
-                if c == quote_ch or c in ("\n", "\r", "\u2028", "\u2029"):
+                if c == quote_ch or c in ("\n", "\r"):
                     if c == quote_ch:
                         i += 1
                     break
@@ -888,7 +893,10 @@ def _scan_js_tokens(text):
             ident = text[i:j]
             is_member = prev_tok == ("PUNCT", ".")
             yield emit(("IDENT", ident))
-            regex_allowed = (ident in JS_REGEX_PREFIX_KEYWORDS) and not is_member
+            regex_allowed = (
+                (ident in JS_REGEX_PREFIX_KEYWORDS)
+                or (ident == "of" and bool(paren_stack) and paren_stack[-1] == "for")
+            ) and not is_member
             i = j
             continue
         if ch.isdigit():
@@ -909,20 +917,43 @@ def _scan_js_tokens(text):
             regex_allowed = True
             i += 2
             continue
+        if text[i:i + 2] == "??":
+            yield emit(("PUNCT", "??"))
+            regex_allowed = True
+            i += 2
+            continue
+        if text[i:i + 2] == "?." and not (i + 2 < n and text[i + 2].isdigit()):
+            yield emit(("PUNCT", "?."))
+            regex_allowed = False
+            i += 2
+            continue
+        if ch == "?":
+            ternary_depth += 1
+        elif ch == ":":
+            if brace_stack and brace_stack[-1] == "obj":
+                colon_was_expr = True
+            elif ternary_depth > 0:
+                colon_was_expr = True
+                ternary_depth -= 1
+            else:
+                colon_was_expr = False
         if ch in ("+", "-") and i + 1 < n and text[i + 1] == ch:
             yield emit(("PUNCT", ch + ch))
             regex_allowed = False
             i += 2
             continue
         if ch == "(":
-            ctx = (
-                "cond"
-                if (
-                    prev_tok in (("IDENT", "if"), ("IDENT", "while"), ("IDENT", "for"), ("IDENT", "with"), ("IDENT", "catch"))
-                    and prev_prev_tok != ("PUNCT", ".")
-                ) or (prev_tok == ("IDENT", "await") and prev_prev_tok == ("IDENT", "for"))
-                else "expr"
-            )
+            if (prev_tok == ("IDENT", "for") and prev_prev_tok != ("PUNCT", ".")) or (
+                prev_tok == ("IDENT", "await") and prev_prev_tok == ("IDENT", "for")
+            ):
+                ctx = "for"
+            elif (
+                prev_tok in (("IDENT", "if"), ("IDENT", "while"), ("IDENT", "with"), ("IDENT", "catch"))
+                and prev_prev_tok != ("PUNCT", ".")
+            ):
+                ctx = "cond"
+            else:
+                ctx = "expr"
             paren_stack.append(ctx)
             yield emit(("PUNCT", ch))
             regex_allowed = True
@@ -931,7 +962,7 @@ def _scan_js_tokens(text):
         if ch == ")":
             ctx = paren_stack.pop() if paren_stack else "expr"
             yield emit(("PUNCT", ch))
-            regex_allowed = ctx == "cond"
+            regex_allowed = ctx in ("cond", "for")
             i += 1
             continue
         if ch == "{":
@@ -939,8 +970,17 @@ def _scan_js_tokens(text):
             is_obj = (
                 prev_tok is not None
                 and (
-                    (prev_tok[0] == "PUNCT" and (prev_tok[1] in JS_OBJ_PREFIX_PUNCT or prev_tok[1] == "..."))
-                    or (prev_tok[0] == "IDENT" and prev_tok[1] in JS_REGEX_PREFIX_KEYWORDS and prev_prev_tok != ("PUNCT", "."))
+                    prev_tok[0] in ("TEMPLATE_HEAD", "TEMPLATE_MIDDLE")
+                    or (
+                        prev_tok[0] == "PUNCT"
+                        and (
+                            prev_tok[1] in JS_OBJ_PREFIX_PUNCT
+                            or prev_tok[1] in ("...", "??")
+                            or (prev_tok[1] == ":" and colon_was_expr)
+                        )
+                    )
+                    or (prev_tok[0] == "IDENT" and prev_tok[1] in JS_OBJ_PREFIX_KEYWORDS and prev_prev_tok != ("PUNCT", "."))
+                    or (prev_tok == ("IDENT", "default") and prev_prev_tok == ("IDENT", "export"))
                 )
             )
             brace_stack.append("obj" if is_obj else "block")
