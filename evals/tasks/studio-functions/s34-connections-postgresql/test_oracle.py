@@ -1,4 +1,7 @@
+from hashlib import sha256
 from pathlib import Path
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 from oracle import ADDRESS, CARD_ID, LABEL, PACKAGE
 import oracle_test_support
@@ -21,6 +24,25 @@ class PostgresOracleTest(oracle_test_support.OracleTest):
         }
         output.update(output_patch or {})
         return [receipt_tool("dock_connection_postgres", "connection.postgres", args, output)]
+
+    def test_fixture_serializes_native_postgres_connection(self):
+        fixture = self.case / "fixtures" / PACKAGE
+        with ZipFile(fixture) as archive:
+            unit = ElementTree.fromstring(archive.read("Unit_0/Unit.xml"))
+
+        card, = unit.findall("Connections/Nodes/Item")
+        self.assertEqual(card.get("Guid"), CARD_ID)
+        self.assertEqual(card.get("DisplayName"), LABEL)
+        self.assertEqual(card.get("VendorGuid"), "769c3c38-7773-403a-910c-35fa9de063f5")
+        database = card.find("Component/Engine/Connection/Database")
+        self.assertEqual(database.get("{http://www.w3.org/2001/XMLSchema-instance}type"),
+                         "TBGPostgresUniDACDatabase")
+        self.assertEqual(database.get("DatabasePath"), ADDRESS)
+        self.assertEqual(database.get("UserName"), "")
+        self.assertIsNone(database.find("PSW"))
+        self.assertIsNotNone(database.find("SSLOptions"))
+        self.assertEqual(sha256(fixture.read_bytes()).hexdigest(),
+                         "af54e755f07c41ec4dc46bbd331b7b153262f4e60054e08503d2094ee42060b4")
 
     def test_inspect_only_connection_dialog_is_allowed(self):
         self.assert_verdict(evidence=self.evidence(args_patch={"connection_dialog": {"action": "inspect"}}),

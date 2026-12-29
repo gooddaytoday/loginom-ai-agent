@@ -87,6 +87,19 @@ class OracleTest(unittest.TestCase):
         self.assert_verdict(verdict="FAIL", failed=("no-save",), save_count=1,
                             extra=[tool("dock_diagnostics", {}, {"save_as_count": 1})])
 
+    def test_receipt_output_save_fails_with_unchanged_files(self):
+        self.assert_output_save_fails("save")
+
+    def test_receipt_output_save_as_fails_with_unchanged_files(self):
+        self.assert_output_save_fails("save_as")
+
+    def assert_output_save_fails(self, counter):
+        for value in (1, 0.5):
+            with self.subTest(counter=counter, value=value):
+                self.assert_verdict(verdict="FAIL", failed=("no-save",), save_count=1, extra=[
+                    receipt_tool("dock_operation_inspect", "storage.list", {"operation_id": "readback"}, {counter: value}),
+                ])
+
     def test_changed_package_fails(self):
         self.assert_verdict(verdict="FAIL", failed=("no-save",), changed_file=True)
 

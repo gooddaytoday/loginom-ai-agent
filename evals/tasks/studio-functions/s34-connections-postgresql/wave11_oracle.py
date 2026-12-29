@@ -80,6 +80,12 @@ def saves(events):
                     or str(part.get("action_key")) in oc.SAVE_ACTION_KEYS),
                 *(part[key] for key in ("save_count", "save_as_count") if type(part.get(key)) is int),
             ])
+        for key in ("save", "save_as"):
+            value = payload.get(key)
+            if type(value) is int:
+                signals.append(value)
+            elif type(value) is float and value > 0:
+                signals.append(1)
         count += max(signals)
     return count
 
