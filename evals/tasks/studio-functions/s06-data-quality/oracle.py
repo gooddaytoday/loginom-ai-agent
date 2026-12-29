@@ -55,8 +55,7 @@ METRIC_LABEL = re.compile(
     re.IGNORECASE,
 )
 NEXT_METRIC = re.compile(
-    rf"{SPACE}+{METRIC_PREFIX}(?:{INCOMPLETE_SHARE_LABEL}|{INCOMPLETE_LABEL}|{SHARE_LABEL}"
-    rf"|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL})(?!\w)",
+    rf"{SPACE}+{METRIC_PREFIX}(?:{INCOMPLETE_LABEL}|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL})(?!\w)",
     re.IGNORECASE,
 )
 RATIO_TOTAL = rf"{RATIO_CONNECTOR}{SPACE}+(?P<total>{NUMBER})"
@@ -106,18 +105,19 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
     expected = {"rows": row_count, "columns": len(columns), "complete": complete_rows}
     reported = {metric: set() for metric in (*expected, "incomplete")}
     percentages = {"complete": set(), "incomplete": set()}
+    consumed_end = 0
     for label in METRIC_LABEL.finditer(text):
         metric = label.lastgroup
         end = label.end()
         share_metric = "complete" if metric == "share" else metric
-        if share_metric in percentages:
-            percent = PERCENT_AFTER_LABEL.match(text, end)
-            if percent:
-                percentages[share_metric].add(Decimal(percent[1].replace(",", ".")))
+        percent_after_label = PERCENT_AFTER_LABEL.match(text, end) if share_metric in percentages else None
+        if percent_after_label:
+            percentages[share_metric].add(Decimal(percent_after_label[1].replace(",", ".")))
         if metric not in reported:
+            consumed_end = max(consumed_end, percent_after_label.end() if percent_after_label else end)
             continue
         after = COUNT_AFTER_LABEL.match(text, end)
-        before = COUNT_BEFORE.search(text, 0, label.start())
+        before = COUNT_BEFORE.search(text, consumed_end, label.start())
         # A dash can introduce the next metric or the result of a percentage calculation.
         if after and after["total"] is None and after[0].lstrip().startswith(("—", "–", "-")):
             if NEXT_METRIC.match(text, after.end()) or (
@@ -128,6 +128,7 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
         if count is None and metric in percentages:
             count = COUNT_AFTER_PERCENT.match(text, end)
         if count is None:
+            consumed_end = max(consumed_end, percent_after_label.end() if percent_after_label else end)
             continue
         counts = (before, after) if before and after else (count,)
         for match in counts:
@@ -142,12 +143,14 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
             if ratio:
                 reported["rows"].add(Decimal(ratio["total"].replace(",", ".")))
                 after_count = ratio.end()
+        percent = None
         if metric in percentages:
             percent = (
                 PERCENT_AFTER_COUNT.match(text, after_count) or PERCENT_AFTER_CONNECTOR.match(text, after_count)
             )
             if percent:
                 percentages[metric].add(Decimal(percent[1].replace(",", ".")))
+        consumed_end = max(consumed_end, after_count, percent.end() if percent else 0)
     complete_share = Decimal(completeness.removesuffix("%").replace(",", "."))
     incomplete_counts = reported["incomplete"]
     incomplete_shares = percentages["incomplete"]

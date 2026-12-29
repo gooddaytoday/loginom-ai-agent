@@ -455,6 +455,55 @@ class QualityOracleTest(unittest.TestCase):
                 result = evaluate_quality(quality_events(), report)
                 self.assertEqual(result["verdict"], "PASS", result["failures"])
 
+    def test_accepts_space_separated_russian_markdown_metrics(self):
+        report = "**Записей:** 5   **Полей:** 2 (RecordId, Amount). **Полных записей:** 4 (80%)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_accepts_space_separated_english_markdown_metrics(self):
+        report = "**Rows:** 5   **Columns:** 2 (RecordId, Amount). **Complete rows:** 4 (80%)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_accepts_space_separated_metrics_without_colons(self):
+        report = "Записей 5   Полей 2 (RecordId, Amount). Полных записей 4 (80%)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_accepts_ratio_before_space_separated_column_metric(self):
+        report = "Полных записей: 4 из 5   Полей: 2 (RecordId, Amount). Доля полных записей: 80%."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_accepts_leading_column_count_after_row_count(self):
+        report = "Записей: 5   2 поля (RecordId, Amount). Полных записей: 4 (80%)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_rejects_conflicting_complete_counts_without_ratio(self):
+        report = "4 полные записи — 3. Записей: 5, полей: 2 (RecordId, Amount). Доля полных записей: 80%."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "FAIL", result["failures"])
+        self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
+    def test_rejects_conflicting_incomplete_counts_without_ratio(self):
+        report = "1 неполная запись — 2. Записей: 5, полей: 2 (RecordId, Amount). Полных записей: 4 (80%)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "FAIL", result["failures"])
+        self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
+    def test_rejects_conflicting_row_count_before_share_label(self):
+        report = "5 записей — 6 доля полных записей. Полей: 2 (RecordId, Amount). Полных записей: 4 (80%)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "FAIL", result["failures"])
+        self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
+    def test_rejects_conflicting_space_separated_row_metrics(self):
+        report = "Записей: 5   6 записей   Полей: 2 (RecordId, Amount). Полных записей: 4 (80%)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "FAIL", result["failures"])
+        self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
     def test_checks_counts_on_both_sides_of_the_complete_label(self):
         for leading_count, expected in ((3, "FAIL"), (4, "PASS")):
             with self.subTest(leading_count=leading_count):
