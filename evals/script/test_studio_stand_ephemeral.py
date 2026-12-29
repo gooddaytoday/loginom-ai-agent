@@ -1,0 +1,340 @@
+"""Unit tests for studio-stand-ephemeral.py."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).resolve().parent / "studio-stand-ephemeral.py"
+SPEC = importlib.util.spec_from_file_location("studio_stand_ephemeral", SCRIPT_PATH)
+assert SPEC and SPEC.loader
+MOD = importlib.util.module_from_spec(SPEC)
+sys.modules["studio_stand_ephemeral"] = MOD
+SPEC.loader.exec_module(MOD)
+
+
+class FakeRunner:
+    def __init__(self, *, fail_on: str | None = None, mount_leak: bool = False, bad_label: bool = False) -> None:
+        self.calls: list[list[str]] = []
+        self.fail_on = fail_on
+        self.mount_leak = mount_leak
+        self.bad_label = bad_label
+
+    def run(self, args: list[str], *, check: bool = True, input_bytes: bytes | None = None, env=None) -> str:
+        self.calls.append(list(args))
+        joined = " ".join(args)
+        if self.fail_on and self.fail_on in joined:
+            raise MOD.StandError(f"forced failure on {self.fail_on}")
+        if args[:3] == ["docker", "network", "ls"]:
+            return "net1\n"
+        if args[:3] == ["docker", "network", "inspect"]:
+            if len(args) > 3 and args[3].startswith(MOD.EPHEMERAL_PREFIX):
+                return json.dumps([{"Labels": {MOD.LABEL_MANAGED: "false" if self.bad_label else "true", MOD.LABEL_RUN_ID: "demo-1"}}])
+            return "10.249.10.0/24 "
+        if args[:2] == ["ip", "-4"]:
+            return "10.249.11.0/24 dev eth0\n"
+        if args[:2] == ["docker", "inspect"]:
+            cname = args[2]
+            return json.dumps([{
+                "Id": "a" * 64,
+                "Name": "/" + cname,
+                "Mounts": [{"Source": "/bad"}] if self.mount_leak else [],
+                "Config": {"Labels": {MOD.LABEL_MANAGED: "false" if self.bad_label else "true", MOD.LABEL_RUN_ID: "demo-1"}},
+            }])
+        if args[:2] == ["docker", "exec"] and "/proc/net/tcp" in joined:
+            return "0: 00000000:1F90 00000000:0000 0A\n"
+        if args[:2] == ["docker", "exec"] and "Users.cfg" in joined:
+            return '<Users><Item Name="qa_designer" Password="HASH_MUST_NOT_APPEAR" IsDesigner="true" IsViewer="true"/></Users>'
+        if args[:2] == ["docker", "exec"] and "Settings.cfg" in joined:
+            return "<Settings/>"
+        if args[:2] == ["docker", "exec"] and "SharedDirectories.cfg" in joined:
+            return "<SharedDirectories/>"
+        if args[:2] == ["docker", "exec"] and "find /workdir/UserStorage" in joined:
+            return "/workdir/UserStorage/qa_designer/packages/a.lgp\t" + "b" * 64 + "\t12\n"
+        return ""
+
+    def http_get_status(self, url: str, timeout: int = 5) -> int:
+        return 200
+
+    def ws_upgrade_ok(self, port: int, timeout: int = 5) -> bool:
+        return True
+
+
+class TestStudioStandEphemeral(unittest.TestCase):
+    def test_validate_port_and_run_id(self) -> None:
+        for bad_port in (80, 18500, 18530, 18609, 18650, 32768):
+            with self.assertRaises(MOD.StandError):
+                MOD.validate_port(bad_port)
+        self.assertEqual(MOD.validate_port(18610), 18610)
+        self.assertEqual(MOD.validate_port(18649), 18649)
+        for bad_id in ("", "Bad_ID", "-start", "a", "x" * 40):
+            with self.assertRaises(MOD.StandError):
+                MOD.validate_run_id(bad_id)
+
+    def test_up_uses_free_subnet_no_mounts_and_aliases(self) -> None:
+        runner = FakeRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            res = MOD.cmd_up(runner, run_id="demo-1", port=18610, state_dir=state, provision_users=False)
+            self.assertEqual(res["status"], "ready")
+            self.assertEqual(res["subnet"], "10.249.12.0/24")
+            create_cmd = next(c for c in runner.calls if c[:2] == ["docker", "create"])
+            self.assertIn("server", create_cmd)
+            self.assertIn("loginom-server-7.4.2-test", create_cmd)
+            self.assertNotIn("-v", create_cmd)
+            self.assertNotIn("--volume", create_cmd)
+            self.assertNotIn("--mount", create_cmd)
+            run_http = next(c for c in runner.calls if c[:3] == ["docker", "run", "-d"])
+            self.assertIn("127.0.0.1:18610:80", run_http)
+            self.assertNotIn("-v", run_http)
+            self.assertNotIn("--mount", run_http)
+            meta = json.loads((state / "stand.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["port"], 18610)
+            self.assertFalse((state / "stand-pending.json").exists())
+            self.assertNotIn("password", json.dumps(meta).lower())
+
+    def test_keyboard_interrupt_during_readiness_rolls_back(self) -> None:
+        class InterruptedRunner(FakeRunner):
+            def http_get_status(self, url, timeout=5):
+                raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            runner = InterruptedRunner()
+            with self.assertRaises(KeyboardInterrupt):
+                MOD.cmd_up(runner, run_id="demo-1", port=18610, state_dir=state, provision_users=False)
+            names = MOD.stand_names("demo-1")
+            for name in (names["http"], names["server"]):
+                self.assertIn(["docker", "rm", "-f", name], runner.calls)
+            self.assertIn(["docker", "network", "rm", names["network"]], runner.calls)
+            self.assertFalse((state / "stand-pending.json").exists())
+            self.assertEqual(MOD.cmd_teardown(runner, state_dir=state, run_id=None)["status"], "noop")
+
+    def test_teardown_recovers_after_up_dies_before_stand_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            proc = subprocess.run([sys.executable, "-c", """
+import os
+import sys
+from pathlib import Path
+from test_studio_stand_ephemeral import FakeRunner, MOD
+
+class KilledRunner(FakeRunner):
+    def http_get_status(self, url, timeout=5):
+        os._exit(137)
+
+MOD.cmd_up(KilledRunner(), run_id="demo-1", port=18610, state_dir=Path(sys.argv[1]), provision_users=False)
+""", str(state)], cwd=SCRIPT_PATH.parent, check=False)
+            self.assertEqual(proc.returncode, 137)
+            self.assertFalse((state / "stand.json").exists())
+            runner = FakeRunner()
+            result = MOD.cmd_teardown(runner, state_dir=state, run_id=None)
+            names = MOD.stand_names("demo-1")
+            self.assertEqual(result.get("removed_containers"), [names["http"], names["server"]])
+            self.assertTrue(result["removed_network"])
+            self.assertFalse((state / "stand-pending.json").exists())
+            self.assertEqual(MOD.cmd_teardown(runner, state_dir=state, run_id=None)["status"], "noop")
+
+    def test_up_rolls_back_on_failure(self) -> None:
+        runner = FakeRunner(fail_on="docker start")
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            with self.assertRaises(MOD.StandError):
+                MOD.cmd_up(runner, run_id="demo-1", port=18610, state_dir=state, provision_users=False)
+            self.assertTrue(any(c[:3] == ["docker", "rm", "-f"] for c in runner.calls))
+            self.assertTrue(any(c[:3] == ["docker", "network", "rm"] for c in runner.calls))
+
+    def test_rollback_skips_missing_http_and_removes_server_and_network(self) -> None:
+        class PartialStandRunner(FakeRunner):
+            def run(self, args, **kwargs):
+                if args[:2] == ["docker", "inspect"] and args[2].endswith("-http"):
+                    self.calls.append(args)
+                    return "[]\n"
+                return super().run(args, **kwargs)
+
+        runner = PartialStandRunner(fail_on="docker start")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(MOD.StandError, "forced failure on docker start"):
+                MOD.cmd_up(runner, run_id="demo-1", port=18610, state_dir=Path(tmp), provision_users=False)
+            names = MOD.stand_names("demo-1")
+            self.assertIn(["docker", "rm", "-f", names["server"]], runner.calls)
+            self.assertIn(["docker", "network", "rm", names["network"]], runner.calls)
+
+    def test_teardown_accepts_missing_network(self) -> None:
+        class NoNetworkRunner(FakeRunner):
+            def run(self, args, **kwargs):
+                if args[:3] == ["docker", "network", "inspect"]:
+                    return "[]\n"
+                return super().run(args, **kwargs)
+
+        res = MOD.cmd_teardown(NoNetworkRunner(), state_dir=None, run_id="demo-1")
+        self.assertFalse(res["removed_network"])
+        self.assertEqual(len(res["removed_containers"]), 2)
+
+    def test_up_reports_rollback_failure(self) -> None:
+        runner = FakeRunner(fail_on="docker start", bad_label=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(MOD.StandError, "rollback failed.*refusing to remove"):
+                MOD.cmd_up(runner, run_id="demo-1", port=18610, state_dir=Path(tmp), provision_users=False)
+
+    def test_teardown_refuses_unlabeled_container(self) -> None:
+        runner = FakeRunner(bad_label=True)
+        with self.assertRaises(MOD.StandError):
+            MOD.cmd_teardown(runner, state_dir=None, run_id="demo-1")
+
+    def test_seed_s04_respects_the_package_relative_csv_path(self) -> None:
+        class SeedRunner(FakeRunner):
+            def __init__(self):
+                super().__init__()
+                self.files = {}
+
+            def run(self, args, **kwargs):
+                if args[:3] == ["docker", "cp", "-"]:
+                    with tarfile.open(fileobj=io.BytesIO(kwargs["input_bytes"])) as tar:
+                        for member in tar:
+                            if member.isfile():
+                                self.files[f"/workdir/{member.name}"] = tar.extractfile(member).read()
+                    return ""
+                if args[:2] == ["docker", "exec"] and args[3:5] == ["find", "/workdir/UserStorage"]:
+                    return "\n".join(f"{p}\t{hashlib.sha256(data).hexdigest()}\t{len(data)}" for p, data in self.files.items())
+                return super().run(args, **kwargs)
+
+        runner = SeedRunner()
+        task_dir = SCRIPT_PATH.parent.parent / "tasks" / "studio-functions" / "s04-table-layout"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "stand.json").write_text(json.dumps({
+                "server_container": "demo-server", "run_id": "demo-1", "port": 18610,
+            }))
+            MOD.cmd_seed(runner, state_dir=state, task_dir=task_dir)
+            manifest = json.loads((state / "seed-manifest.json").read_text())
+            package = Path(next(f["container_path"] for f in manifest["files"] if f["kind"] == "package"))
+            with zipfile.ZipFile(io.BytesIO(runner.files[str(package)])) as archive:
+                unit = ET.fromstring(archive.read("Unit_0/Unit.xml"))
+            relative_csv = next(element.attrib["FileName"] for element in unit.iter()
+                                if element.attrib.get("FileName", "").endswith("sales_sample.csv"))
+            expected = str(package.parent / relative_csv)
+            self.assertIn(expected, list(runner.files))
+            self.assertIn(expected, [f["container_path"] for f in manifest["files"]])
+
+    def test_seed_s09_fails_when_predecessor_cannot_be_created(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            task_dir = state / "s09-scheduler"
+            (task_dir / "fixtures").mkdir(parents=True)
+            (state / "stand.json").write_text(json.dumps({
+                "server_container": "demo-server", "run_id": "demo-1", "port": 18610,
+                "url": "http://127.0.0.1:18610/app/",
+            }))
+            credentials = state / "credentials"
+            credentials.mkdir()
+            (credentials / "qa_designer.json").write_text(json.dumps({
+                "username": "qa_designer", "password": "test-only",
+            }))
+
+            docker = state / "docker"
+            docker.write_text("#!/bin/sh\nexit 0\n")
+            docker.chmod(0o700)
+            helper = state / "node"
+            helper.write_text("#!/bin/sh\necho 'predecessor UI timeout' >&2\nexit 1\n")
+            helper.chmod(0o700)
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "seed", "--state-dir", str(state), "--task-dir", str(task_dir)],
+                env={
+                    **os.environ,
+                    "PATH": f"{state}{os.pathsep}{os.defpath}",
+                    "STUDIO_EPHEMERAL_NODE": str(helper),
+                    "STUDIO_EPHEMERAL_BROWSER": str(helper),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("predecessor UI timeout", json.loads(result.stderr)["error"])
+            self.assertFalse((state / "seed-manifest.json").exists())
+
+    def test_inspect_redacts_passwords_and_detects_changed_lgp(self) -> None:
+        runner = FakeRunner()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            state.mkdir()
+            (state / "stand.json").write_text(json.dumps({
+                "run_id": "demo-1",
+                "port": 18610,
+                "url": "http://127.0.0.1:18610/app/",
+                "server_container": "loginom-studio-qa-ephemeral-demo-1-server",
+            }))
+            (state / "seed-manifest.json").write_text(json.dumps({
+                "files": [{"container_path": "/workdir/UserStorage/qa_designer/packages/a.lgp", "sha256": "c" * 64}],
+            }))
+            out = Path(tmp) / "inspect.json"
+            res = MOD.cmd_inspect(runner, state_dir=state, output=out, include_scheduler=False)
+            self.assertFalse(res["all_unchanged"])
+            raw = out.read_text(encoding="utf-8")
+            self.assertNotIn("HASH_MUST_NOT_APPEAR", raw)
+            parsed = json.loads(raw)
+            self.assertEqual(parsed["users"][0]["name"], "qa_designer")
+            self.assertTrue(parsed["users"][0]["has_password"])
+            self.assertEqual(parsed["seed_comparison"]["changed_files"], ["/workdir/UserStorage/qa_designer/packages/a.lgp"])
+
+    def test_scheduler_snapshot_reads_job_editor_end_time(self) -> None:
+        self.assertIn("end_time: readScheduleDate('edtEndTime')", MOD.INSPECT_SCHEDULER_JS)
+
+    def test_inspect_exits_nonzero_when_required_evidence_is_unavailable(self) -> None:
+        cases = [
+            ("s09-scheduler", "exit 0", "echo 'scheduler UI timeout test-only' >&2; exit 1", True, "scheduler UI timeout"),
+            ("s09-scheduler", "exit 0", """echo '{"available": false}'""", True, "scheduler snapshot"),
+            ("s09-scheduler", "exit 0", "exit 0", False, "credentials missing"),
+            ("s01-access-manage", "echo 'container unavailable' >&2; exit 1", "exit 0", False, "container unavailable"),
+        ]
+        for task_id, docker_body, node_body, has_credentials, error in cases:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp)
+                (state / "stand.json").write_text(json.dumps({
+                    "server_container": "demo-server", "run_id": "demo-1", "port": 18610,
+                    "url": "http://127.0.0.1:18610/app/",
+                }))
+                (state / "seed-manifest.json").write_text(json.dumps({"task_id": task_id}))
+                if has_credentials:
+                    (state / "credentials").mkdir()
+                    (state / "credentials" / "qa_designer.json").write_text(json.dumps({
+                        "username": "qa_designer", "password": "test-only",
+                    }))
+                for name, body in (("docker", docker_body), ("node", node_body)):
+                    executable = state / name
+                    executable.write_text(f"#!/bin/sh\n{body}\n")
+                    executable.chmod(0o700)
+
+                out = state / "inspect.json"
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT_PATH), "inspect", "--state-dir", str(state), "--output", str(out)],
+                    env={
+                        **os.environ,
+                        "PATH": f"{state}{os.pathsep}{os.defpath}",
+                        "STUDIO_EPHEMERAL_NODE": str(state / "node"),
+                        "STUDIO_EPHEMERAL_BROWSER": str(state / "node"),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(error, json.loads(result.stderr)["error"])
+                self.assertNotIn("test-only", result.stderr)
+                self.assertFalse(out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

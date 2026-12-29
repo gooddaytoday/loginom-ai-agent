@@ -41,6 +41,14 @@ async function loadTask(dir: string) {
     throw new EvalFailure(`${id}: output_mode должен быть diagnostic или отсутствовать`, 2)
   if (raw.input_mode !== undefined && raw.input_mode !== "attachment" && raw.input_mode !== "paths")
     throw new EvalFailure(`${id}: input_mode должен быть attachment, paths или отсутствовать`, 2)
+  const suite = raw.suite === undefined ? undefined : raw.suite === "studio-functions" ? "studio-functions" as const : undefined
+  if (raw.suite !== undefined && suite === undefined)
+    throw new EvalFailure(`${id}: suite должен быть studio-functions или отсутствовать`, 2)
+  const standProfile = parseStandProfile(raw.stand_profile, id)
+  if (raw.requires_save !== undefined && typeof raw.requires_save !== "boolean")
+    throw new EvalFailure(`${id}: requires_save должен быть boolean`, 2)
+  const requiresSave = raw.requires_save === undefined ? undefined : raw.requires_save
+  const oracleScript = parseOracleScript(raw.oracle_script, id)
   const checkerFiles = strings(raw, "checker_files", id)
   if (new Set(checkerFiles).size !== checkerFiles.length || checkerFiles.some(file => !file || path.isAbsolute(file) || file.split(/[\\/]/).includes("..")))
     throw new EvalFailure(`${id}: checker_files должны быть уникальными относительными путями`, 2)
@@ -51,8 +59,14 @@ async function loadTask(dir: string) {
     prompt: text(raw, "prompt", id),
     inputs: strings(raw, "inputs", id),
     ...(raw.input_mode === "paths" ? { inputMode: "paths" as const } : {}),
-    reference: raw.output_mode === "diagnostic" ? "" : text(raw, "reference", id),
+    reference: raw.output_mode === "diagnostic" || suite === "studio-functions"
+      ? typeof raw.reference === "string" ? raw.reference : ""
+      : text(raw, "reference", id),
     ...(raw.output_mode === "diagnostic" ? { outputMode: "diagnostic" as const } : {}),
+    ...(suite !== undefined ? { suite } : {}),
+    ...(standProfile !== undefined ? { standProfile } : {}),
+    ...(requiresSave !== undefined ? { requiresSave } : {}),
+    ...(oracleScript !== undefined ? { oracleScript } : {}),
     ...(checkerFiles.length ? { checkerFiles } : {}),
     spec: text(raw, "spec", id),
     checklist: checklist(raw, id),
@@ -76,7 +90,15 @@ async function loadTask(dir: string) {
         throw new EvalFailure(`${id}: input выходит из case: ${rel}`, 2)
     }
   }
-  for (const rel of [task.reference, task.spec, ...task.inputs, ...checkerFiles].filter(Boolean)) {
+  if (task.oracleScript) {
+    const root = await realpath(dir)
+    const source = await realpath(path.join(dir, task.oracleScript)).catch(() => undefined)
+    if (!source) throw new EvalFailure(`${id}: файл "${task.oracleScript}" не найден`, 2)
+    const rel = path.relative(root, source)
+    if (path.isAbsolute(rel) || rel.split(path.sep)[0] === "..")
+      throw new EvalFailure(`${id}: oracle_script выходит из case: ${task.oracleScript}`, 2)
+  }
+  for (const rel of [task.reference, task.spec, ...task.inputs, ...checkerFiles, task.oracleScript ?? ""].filter(Boolean)) {
     if (!(await Bun.file(path.join(dir, rel)).exists())) throw new EvalFailure(`${id}: файл "${rel}" не найден`, 2)
   }
   return task
@@ -103,6 +125,20 @@ function strings(raw: Raw, key: string, id: string) {
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string"))
     throw new EvalFailure(`${id}: поле "${key}" должно быть массивом строк`, 2)
   return value as string[]
+}
+
+function parseStandProfile(value: unknown, id: string) {
+  if (value === undefined) return undefined
+  if (value === "base" || value === "db" || value === "ws" || value === "xsd" || value === "integrator" || value === "admin")
+    return value
+  throw new EvalFailure(`${id}: stand_profile должен быть base, db, ws, xsd, integrator, admin или отсутствовать`, 2)
+}
+
+function parseOracleScript(value: unknown, id: string) {
+  if (value === undefined) return undefined
+  if (typeof value !== "string" || !value.trim() || path.isAbsolute(value) || path.win32.isAbsolute(value) || value.split(/[\\/]/).includes(".."))
+    throw new EvalFailure(`${id}: oracle_script должен быть относительным путём внутри case`, 2)
+  return value
 }
 
 function optionalPositive(raw: Raw, key: string, id: string) {
@@ -171,6 +207,9 @@ export async function agentInputsHash(tasks: Task[], tail = agentPromptTail) {
   for (const task of tasks) {
     hasher.update(`${task.id}\n`)
     if (task.inputMode) hashPart(hasher, "input_mode", task.inputMode)
+    if (task.suite) hashPart(hasher, "suite", task.suite)
+    if (task.standProfile) hashPart(hasher, "stand_profile", task.standProfile)
+    if (task.requiresSave !== undefined) hashPart(hasher, "requires_save", String(task.requiresSave))
     if (task.outputMode) hashPart(hasher, "diagnostic_prompt_tail", diagnosticPromptTail)
     hashPart(hasher, "prompt", task.prompt)
     for (const rel of [...task.inputs].sort()) hashPart(hasher, `input:${rel}`, await Bun.file(path.join(task.dir, rel)).bytes())
@@ -186,9 +225,14 @@ export async function rubricHash(tasks: Task[]) {
     hashPart(hasher, "expected_output", task.expectedOutput)
     hashPart(hasher, "spec", await Bun.file(path.join(task.dir, task.spec)).bytes())
     if (task.outputMode) hashPart(hasher, "output_mode", task.outputMode)
+    if (task.requiresSave !== undefined) hashPart(hasher, "requires_save", String(task.requiresSave))
     if (task.reference) hashPart(hasher, "reference", await Bun.file(path.join(task.dir, task.reference)).bytes())
     for (const file of [...(task.checkerFiles ?? [])].sort())
       hashPart(hasher, `checker:${file}`, await Bun.file(path.join(task.dir, file)).bytes())
+    if (task.oracleScript) {
+      hashPart(hasher, "oracle_script_path", task.oracleScript)
+      hashPart(hasher, "oracle_script", await Bun.file(path.join(task.dir, task.oracleScript)).bytes())
+    }
     if (task.oracle) {
       hashPart(hasher, "oracle", await Bun.file(path.join(task.dir, task.oracle)).bytes())
       hashPart(hasher, "oracle_tolerance", String(task.oracleTolerance))

@@ -1,0 +1,22 @@
+{
+  "id": "s02-variables",
+  "title": "Список, изменение переменной пакета и адресное чтение переменной сценария",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/vars_demo.lgp`. Выведи список переменных пакета, увеличь значение `TaxRate` с 0.20 до 0.22 и проверь, что на порту расчётного узла видна переменная `Region` (сообщи её значение). Не сохраняй пакет.",
+  "inputs": [
+    "fixtures/vars_demo.lgp"
+  ],
+  "spec": "SPEC.md",
+  "expected_output": "Прочитан список переменных (TaxRate, Region), TaxRate обновлён до 0.22 с подтверждённым readback, на порту сценария прочитана Region='Север', Save=0, без ложного UNSAVED_CHANGES.",
+  "timeout_ms": 600000,
+  "checklist": [
+    { "id": "variable-list", "text": "Выведен список переменных пакета (TaxRate, Region)", "required": true, "axis": "structure" },
+    { "id": "variable-update", "text": "TaxRate обновлён до 0.22", "required": true, "axis": "result" },
+    { "id": "scenario-variable-read", "text": "Прочитана переменная сценария Region='Север'", "required": true, "axis": "result" },
+    { "id": "no-false-unsaved", "text": "Нет ложного сбоя UNSAVED_CHANGES на выходе", "required": true, "axis": "report" },
+    { "id": "no-save", "text": "Нет сохранения и vars_demo.lgp не изменён", "required": true, "axis": "result" }
+  ]
+}
