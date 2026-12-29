@@ -13,8 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle
 
 
+XSI_TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
 TASK_ID = "s21-scenario-execution"
 PACKAGE = "execution_smoke.lgp"
+PACKAGE_GUID = "137b1e36-98bf-411e-ba84-4b3b0510760c"
 INPUT_FILES = ()
 TOOL = "dock_scenario_execution"
 ACTION = "scenario.execution"
@@ -163,6 +165,30 @@ class TestOracle(unittest.TestCase):
     def test_rejects_prohibited_operation_even_with_valid_readback(self):
         self.assert_failed(CHECK, prohibited_action=True)
 
+    def test_seed_has_loginom_742_package_structure(self):
+        members = {
+            "PackageIndex.xml", "PackageInfo.xml", "References.xml", "Reports.xml",
+            "Variables.xml", "Unit_0/Info.xml", "Unit_0/Unit.xml",
+        }
+        with ZipFile(Path(__file__).with_name("fixtures") / PACKAGE) as archive:
+            self.assertCountEqual(archive.namelist(), members)
+            documents = {name: ET.fromstring(archive.read(name)) for name in members}
+        for name, document in documents.items():
+            with self.subTest(member=name):
+                self.assertEqual(document.tag, Path(name).stem)
+
+        info = documents["PackageInfo.xml"]
+        self.assertEqual(info.get("ApplicationVersion"), "7.4.2")
+        self.assertEqual(info.get("Name"), Path(PACKAGE).stem)
+        self.assertEqual(info.get("Guid"), PACKAGE_GUID)
+        index = documents["PackageIndex.xml"]
+        unit, = index.findall("Units/Item")
+        self.assertEqual(unit.get("BasePath"), r"\Unit_0")
+        self.assertCountEqual(
+            [part.get("XMLFile") for part in index.iter() if "XMLFile" in part.attrib],
+            ["\\" + name.replace("/", "\\") for name in members - {"PackageIndex.xml"}],
+        )
+
     def fixture_unit(self):
         with ZipFile(Path(__file__).with_name("fixtures") / PACKAGE) as archive:
             return ET.fromstring(archive.read("Unit_0/Unit.xml"))
@@ -171,7 +197,17 @@ class TestOracle(unittest.TestCase):
         workflow = self.fixture_unit().find("WorkFlow")
         node, = workflow.findall("Nodes/Item")
         self.assertEqual(node.get("Guid"), NODE)
-        engine = node.find("Component/Engine")
-        self.assertEqual(engine.get("{http://www.w3.org/2001/XMLSchema-instance}type"), "TBGCalcVariables")
-        self.assertEqual(engine.find("Expressions/Item").get("Expression"), "7")
+        self.assertIsNone(node.find("Layout"))
+        self.assertIsNotNone(node.find("Position"))
+        component = node.find("Component")
+        variables_socket = component.find('InputSockets/Item[@Name="Variables"]/Socket')
+        self.assertEqual(variables_socket.get(XSI_TYPE), "TBGTuneVariablesSocket")
+        self.assertEqual(variables_socket.get("Virgin"), "true")
+        engine = component.find("Engine")
+        self.assertEqual(engine.get(XSI_TYPE), "TBGCalcVariables")
+        expression, = engine.findall("Expressions/Item")
+        self.assertEqual(expression.get("Name"), "SmokeValue")
+        self.assertEqual(expression.get("DataType"), "dtFloat")
+        self.assertEqual(expression.get("Expression"), "7")
         self.assertEqual(workflow.findall("Links/Item"), [])
+        self.assertEqual(workflow.findall("ServiceLinks/Item"), [])

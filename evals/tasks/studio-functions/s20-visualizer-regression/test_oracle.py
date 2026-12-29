@@ -13,8 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle
 
 
+XSI_TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
 TASK_ID = "s20-visualizer-regression"
 PACKAGE = "regression_smoke.lgp"
+PACKAGE_GUID = "fcca4dc4-6861-4b9b-a916-4fdbe9dfc7c7"
 INPUT_FILES = ()
 TOOL = "dock_visualizer_regression"
 ACTION = "visualizer.regression"
@@ -178,6 +180,30 @@ class TestOracle(unittest.TestCase):
     def test_rejects_prohibited_operation_even_with_valid_readback(self):
         self.assert_failed(CHECK, prohibited_action=True)
 
+    def test_seed_has_loginom_742_package_structure(self):
+        members = {
+            "PackageIndex.xml", "PackageInfo.xml", "References.xml", "Reports.xml",
+            "Variables.xml", "Unit_0/Info.xml", "Unit_0/Unit.xml",
+        }
+        with ZipFile(Path(__file__).with_name("fixtures") / PACKAGE) as archive:
+            self.assertCountEqual(archive.namelist(), members)
+            documents = {name: ET.fromstring(archive.read(name)) for name in members}
+        for name, document in documents.items():
+            with self.subTest(member=name):
+                self.assertEqual(document.tag, Path(name).stem)
+
+        info = documents["PackageInfo.xml"]
+        self.assertEqual(info.get("ApplicationVersion"), "7.4.2")
+        self.assertEqual(info.get("Name"), Path(PACKAGE).stem)
+        self.assertEqual(info.get("Guid"), PACKAGE_GUID)
+        index = documents["PackageIndex.xml"]
+        unit, = index.findall("Units/Item")
+        self.assertEqual(unit.get("BasePath"), r"\Unit_0")
+        self.assertCountEqual(
+            [part.get("XMLFile") for part in index.iter() if "XMLFile" in part.attrib],
+            ["\\" + name.replace("/", "\\") for name in members - {"PackageIndex.xml"}],
+        )
+
     def fixture_unit(self):
         with ZipFile(Path(__file__).with_name("fixtures") / PACKAGE) as archive:
             return ET.fromstring(archive.read("Unit_0/Unit.xml"))
@@ -186,14 +212,26 @@ class TestOracle(unittest.TestCase):
         unit = self.fixture_unit()
         model = unit.find(f'WorkFlow/Nodes/Item[@Guid="{NODE}"]')
         self.assertIsNotNone(model)
-        self.assertIsNone(model.find("Component/Engine/TrainingResults"))
+        self.assertIsNone(model.find("Layout"))
+        self.assertIsNotNone(model.find("Position"))
+        engine = model.find("Component/Engine")
+        self.assertEqual(engine.get(XSI_TYPE), "TBGLinRegressionEngine")
+        self.assertIsNotNone(engine.find("Random[@RandSeed]"))
+        self.assertIsNone(engine.find("RandomConfiguration"))
+        self.assertIsNone(engine.find("TrainingResults"))
+        component_port = model.find('ServiceOutputPorts/Item[@Name="ComponentOutputPort"]')
+        self.assertEqual(component_port.get("Guid"), oracle.COMPONENT_PORT)
         view = unit.find(f'ModelViews/Nodes/Item[@Guid="{VIEW}"]')
         self.assertIsNotNone(view)
         self.assertEqual(view.get("VendorGuid"), "3f113f5e-420c-431f-ad16-43ee015f2af9")
+        view_input, = view.findall("InputPorts/Item")
+        input_socket = view.find(f'Component/InputSockets/Item[@Guid="{view_input.get("Guid")}"]/Socket')
+        self.assertEqual(input_socket.get(XSI_TYPE), "TBGModelInputSocket")
+        self.assertEqual(view.find("Component/Engine").get(XSI_TYPE), "TBGLinRegressReport")
         link, = unit.findall("ModelViews/Links/Item")
         self.assertEqual(link.find("SourcePort").attrib, {
-            "NodeGuid": NODE, "PortGuid": "e98be5ba-c627-3a55-af82-a399dd13c73b",
+            "NodeGuid": NODE, "PortGuid": component_port.get("Guid"),
         })
         self.assertEqual(link.find("TargetPort").attrib, {
-            "NodeGuid": VIEW, "PortGuid": view.find("InputPorts/Item").get("Guid"),
+            "NodeGuid": VIEW, "PortGuid": view_input.get("Guid"),
         })
