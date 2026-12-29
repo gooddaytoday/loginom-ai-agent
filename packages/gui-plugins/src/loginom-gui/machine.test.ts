@@ -35,7 +35,7 @@ function form(status: Status & { reachable?: boolean } = fresh) {
 }
 
 function check(state = form()) {
-  return transition(state, { type: "submit", submit: "check", now: 1000 })
+  return transition(state, { type: "submit" })
 }
 
 test("the form opens with the administrator's Loginom and asks only for the sign-in", () => {
@@ -65,12 +65,14 @@ test("the form opens with the administrator's Loginom and asks only for the sign
 test("a refusal rereads the connection, so the form shows the address the administrator changed meanwhile", () => {
   const signed = { ...fresh, administratorAddress: "https://loginom.example/app/", publicStandDisabled: true } as const
   const typed = transition(form(signed), { type: "edit", patch: { username: "analyst", password: "secret" } }).state
-  const checking = transition(typed, { type: "submit", submit: "save", now: 1000 }).state
+  const checking = transition(typed, { type: "submit" }).state
+
   const refused = transition(checking, {
     type: "checked",
     attempt: checking.attempt,
     result: { ok: false, issue: "addressNotAllowed" },
   })
+
   expect(refused.effects).toEqual([{ type: "status", attempt: refused.state.attempt }])
   const next = "https://next.example/app/"
 
@@ -276,27 +278,179 @@ test("a rejected password stays on its field and allows another check", () => {
   expect(check(rejected).effects).toMatchObject([{ type: "check" }])
 })
 
-test("a verified draft is unsaved until Save and changes invalidate the check", () => {
+test("changes made during the check of Save discard its result", () => {
   const checking = check().state
-  const result = { type: "checked", attempt: checking.attempt, result: validation } as const
-  const verified = transition(checking, result)
-  expect(verified.effects).toEqual([])
-  expect(view(verified.state).message).toBe("verified")
-  const saved = transition(verified.state, { type: "submit", submit: "save", now: 3000 })
-  expect(saved.effects).toMatchObject([{ type: "save", input: { revision: 0, validationId: "checked" } }])
+  const edited = transition(checking, { type: "edit", patch: { username: "other" } })
+  expect(edited.effects).toEqual([{ type: "cancel" }])
+  expect(transition(edited.state, { type: "checked", attempt: checking.attempt, result: validation }).state).toBe(edited.state)
+  expect(check(edited.state).effects).toMatchObject([{ type: "check", input: { username: "other" } }])
+})
 
-  const edited = transition(checking, { type: "edit", patch: { username: "other" } }).state
-  expect(transition(edited, result).state).toBe(edited)
-  expect(transition(edited, { type: "submit", submit: "save", now: 3000 }).effects).toMatchObject([
-    { type: "check", input: { username: "other" } },
-  ])
-  expect(transition(verified.state, { type: "submit", submit: "save", now: 5000 }).effects).toMatchObject([
-    { type: "check" },
-  ])
+const analyst = {
+  ...fresh,
+  revision: 3,
+  generation: 2,
+  url: "https://loginom.example/app/",
+  username: "analyst",
+  folder: "/analyst",
+  hasPassword: true,
+  state: "ready",
+} satisfies Status
+
+const reviewer = { username: "reviewer", password: "secret" }
+
+test("Save is offered only when there is something to save, and the form always says what is saved", () => {
+  const saved = form(analyst)
+  expect(view(saved)).toMatchObject({ dirty: false, canSave: false, summary: "connected" })
+
+  const typed = transition(saved, { type: "edit", patch: reviewer }).state
+  expect(view(typed)).toMatchObject({ dirty: true, canSave: true, summary: "unsaved" })
+  // The same values, typed again, change nothing.
+  const same = transition(saved, { type: "edit", patch: { url: "https://loginom.example/app/ ", username: " analyst" } })
+  expect(view(same.state)).toMatchObject({ dirty: false, canSave: false, summary: "connected" })
+
+  const discarded = transition(typed, { type: "discard" }).state
+  expect(view(discarded)).toMatchObject({ dirty: false, summary: "connected", draft: { username: "analyst", password: "" } })
+})
+
+test("nobody has connected yet: the offered connection can be saved as it is, and an empty form has no changes", () => {
+  expect(view(form())).toMatchObject({ dirty: false, canSave: true, summary: undefined })
+  const blank = transition(form(), { type: "reset", blank: true }).state
+  expect(view(blank)).toMatchObject({ dirty: false, draft: { url: "", username: "" } })
+})
+
+test("discarding later changes returns to the connection just saved, also while it is slow to start", () => {
+  const typed = transition(form(analyst), { type: "edit", patch: reviewer }).state
+  const checking = transition(typed, { type: "submit" }).state
+  const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
+  const result = { ok: true, value: { ...analyst, revision: 4, state: "starting" } } as const
+  const waiting = transition(saving, { type: "saved", now: 1000, attempt: saving.attempt, result }).state
+  const slow = transition(waiting, { type: "status", now: 16_000, attempt: waiting.attempt, result }).state
+  expect(view(slow)).toMatchObject({ busy: false, dirty: false, awaitingActivation: true })
+
+  const edited = transition(slow, { type: "edit", patch: { username: "third", password: "next" } }).state
+  expect(view(edited)).toMatchObject({ dirty: true, awaitingActivation: true })
+  const discarded = transition(edited, { type: "discard" }).state
+  expect(view(discarded)).toMatchObject({ dirty: false, awaitingActivation: true, draft: { username: "reviewer", password: "", noPassword: false } })
+
+  // The service still finishes that Save, and the form reports it.
+  const reading = transition(discarded, { type: "refresh", now: 17_000, background: true, preserveDraft: true }).state
+  const applied = { ok: true, value: { ...analyst, revision: 4, generation: 3, username: "reviewer", folder: "/reviewer" } } as const
+  const done = transition(reading, { type: "status", now: 17_000, attempt: reading.attempt, result: applied })
+  expect(view(done.state)).toMatchObject({ dirty: false, summary: "saved", connected: { username: "reviewer" } })
+  expect(done.effects).toMatchObject([{ type: "activated" }])
+})
+
+test("a form opened blank stays blank and unchanged when the person comes back with an address", () => {
+  const value = { ...fresh, revision: 1, generation: 1, state: "ready" } as const
+  let state = transition(form(value), { type: "reset", blank: true }).state
+
+  for (const now of [2000, 3000]) {
+    const reading = transition(state, { type: "refresh", now, background: true, preserveDraft: true }).state
+    state = transition(reading, { type: "status", now, attempt: reading.attempt, result: { ok: true, value } }).state
+    expect(view(state)).toMatchObject({ dirty: false, draft: { url: "", username: "" }, connected: { username: "user" } })
+  }
+})
+
+test("clearing the fields of a saved connection is a change that can be taken back", () => {
+  const cleared = transition(form(analyst), { type: "edit", patch: { url: "", username: "" } }).state
+  expect(view(cleared)).toMatchObject({ dirty: true, canSave: true, summary: "unsaved", connected: { username: "analyst" } })
+  expect(view(transition(cleared, { type: "discard" }).state)).toMatchObject({ dirty: false, draft: { username: "analyst" } })
+  // The form that opens with no address to offer is as it was.
+  expect(view(form({ ...fresh, publicStandDisabled: true }))).toMatchObject({ dirty: false, draft: { url: "" } })
+})
+
+test("Save reports the sign-in it checks, then that the connection is saved, until the next change", () => {
+  const typed = transition(form(analyst), { type: "edit", patch: reviewer }).state
+  const checking = transition(typed, { type: "submit" }).state
+  expect(view(checking)).toMatchObject({ summary: "checking", canSave: false })
+  // Stop returns to the same draft.
+  const stopped = transition(checking, { type: "edit", patch: {} })
+  expect(stopped.effects).toEqual([{ type: "cancel" }])
+  expect(view(stopped.state)).toMatchObject({ summary: "unsaved", canSave: true, draft: reviewer })
+
+  const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
+  expect(view(saving)).toMatchObject({ summary: "saving", canSave: false })
+  const value = { ...analyst, revision: 4, generation: 3, username: "reviewer", folder: "/reviewer" }
+  const done = transition(saving, { type: "saved", now: 1000, attempt: saving.attempt, result: { ok: true, value } }).state
+  expect(view(done)).toMatchObject({ summary: "saved", dirty: false, canSave: false, connected: { username: "reviewer" } })
+
+  expect(view(transition(done, { type: "edit", patch: { username: "next" } }).state).summary).toBe("unsaved")
+  expect(view(transition(done, { type: "reset" }).state).summary).toBe("connected")
+})
+
+test.each(["credentialsRejected", "loginUnavailable", "checkFailed", "networkClosed"] as const)(
+  "a refused sign-in (%s) says that nothing was saved",
+  (issue) => {
+    const checking = check(transition(form(analyst), { type: "edit", patch: reviewer }).state).state
+    const refused = transition(checking, { type: "checked", attempt: checking.attempt, result: { ok: false, issue } }).state
+    expect(view(refused)).toMatchObject({ summary: "refused", canSave: true, connected: { username: "analyst" } })
+  },
+)
+
+test("a connection saved while the agent works is not called unsaved, and later changes are", () => {
+  const typed = transition(form(analyst), { type: "edit", patch: { ...reviewer, url: "https://next.example/app/" } }).state
+  const checking = transition(typed, { type: "submit" }).state
+  const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
+  // Until the agent finishes, the service still names the connection it works with.
+  const value = { ...analyst, revision: 4, state: "pending", application: { state: "pending", tasks: 1 } } as const
+  const result = { ok: true, value } as const
+  const waiting = transition(saving, { type: "saved", now: 1000, attempt: saving.attempt, result }).state
+  const polled = transition(waiting, { type: "status", now: 2000, attempt: waiting.attempt, result }).state
+
+  for (const state of [waiting, polled])
+    expect(view(state)).toMatchObject({
+      dirty: false, summary: undefined, waitingTasks: 1, draft: { url: "https://next.example/app/", username: "reviewer" },
+    })
+
+  const edited = transition(polled, { type: "edit", patch: { username: "third" } }).state
+  expect(view(edited)).toMatchObject({ dirty: true, summary: "unsaved" })
+
+  // A change taken back leaves the saved connection in the form, not the one that the agent still works with.
+  const back = transition(edited, { type: "edit", patch: { username: "reviewer" } }).state
+  const read = transition(back, { type: "status", now: 3000, attempt: back.attempt, result }).state
+  expect(view(read)).toMatchObject({
+    dirty: false, summary: undefined, waitingTasks: 1, draft: { url: "https://next.example/app/", username: "reviewer" },
+  })
+  const applied = { ok: true, value: { ...analyst, revision: 4, generation: 3, url: "https://next.example/app/", username: "reviewer", folder: "/reviewer" } } as const
+  const done = transition(read, { type: "status", now: 4000, attempt: read.attempt, result: applied }).state
+  expect(view(done)).toMatchObject({ dirty: false, summary: "saved", connected: { username: "reviewer" } })
+})
+
+test("a notice that could not be dismissed says nothing of the sign-in", () => {
+  const noticed = form({ ...analyst, pendingOutcome: "pendingNotApplied", pendingNotice: "notice" })
+  const dismissing = transition(noticed, { type: "acknowledge" }).state
+
+  const kept = transition(dismissing, {
+    type: "status", attempt: dismissing.attempt, now: 2000, result: { ok: false, issue: "acknowledgeFailed" },
+  }).state
+
+  expect(view(kept)).toMatchObject({ issue: "acknowledgeFailed", summary: "connected" })
+})
+
+test("a lost answer to Save does not claim that nothing was saved", () => {
+  const typed = transition(form(analyst), { type: "edit", patch: reviewer }).state
+  const checking = transition(typed, { type: "submit" }).state
+  const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
+  const lost = { ok: false, issue: "saveFailed" } as const
+  const refreshing = transition(saving, { type: "saved", attempt: saving.attempt, now: 2000, result: lost }).state
+
+  const unknown = transition(refreshing, {
+    type: "status", attempt: refreshing.attempt, now: 3000, result: { ok: false, issue: "unavailable" },
+  }).state
+
+  expect(view(unknown)).toMatchObject({ issue: "saveFailed", summary: undefined })
+})
+
+test("rereading the connection replaces a draft that nobody changed", () => {
+  const refreshing = transition(form(analyst), { type: "refresh", now: 2000 }).state
+  const value = { ...analyst, revision: 4, generation: 3, username: "reviewer" }
+  const read = transition(refreshing, { type: "status", attempt: refreshing.attempt, now: 3000, result: { ok: true, value } })
+  expect(view(read.state)).toMatchObject({ dirty: false, summary: "connected", draft: { username: "reviewer" } })
 })
 
 test("Save checks first and reports pending activation until the service applies the connection", () => {
-  const checking = transition(form(), { type: "submit", submit: "save", now: 1000 }).state
+  const checking = transition(form(), { type: "submit" }).state
   const saved = transition(checking, { type: "checked", attempt: checking.attempt, result: validation })
   expect(saved.effects).toMatchObject([{ type: "save", input: { validationId: "checked" } }])
 
@@ -454,6 +608,7 @@ test("a connection that worked is not shown as working once its service is gone 
   const works = form({ ...fresh, generation: 1, state: "ready", hasPassword: true })
   expect(view(works).connected).toBeDefined()
   const polled = transition(works, { type: "refresh", now: 5000, background: true }).state
+
   const reply = (result: Extract<Parameters<typeof transition>[1], { type: "status" }>["result"]) =>
     transition(polled, { type: "status", attempt: polled.attempt, now: 5001, result })
 
@@ -461,12 +616,14 @@ test("a connection that worked is not shown as working once its service is gone 
   expect(view(restarting.state)).toMatchObject({ connected: undefined, message: "serviceStarting" })
   // It keeps asking, and the connection comes back by itself.
   expect(restarting.effects).toMatchObject([{ type: "status" }])
+
   const back = transition(restarting.state, {
     type: "status",
     attempt: restarting.state.attempt,
     now: 6000,
     result: { ok: true, value: { ...fresh, generation: 1, state: "ready", hasPassword: true } },
   }).state
+
   expect(view(back).connected).toBeDefined()
 
   const gone = reply({ ok: false, issue: "unavailable", reason: "LOGINOM_HOST_CLOSED" }).state
@@ -488,7 +645,7 @@ test("the form displays the secure storage issue on startup and after Save", () 
     const failed = transition(loading, { type: "status", attempt: loading.attempt, now: 2000, result }).state
     expect(view(failed)).toMatchObject({ issue: result.issue, retry: true, loading: false })
 
-    const checking = transition(form(), { type: "submit", submit: "save", now: 1000 }).state
+    const checking = transition(form(), { type: "submit" }).state
     const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
     const refused = transition(saving, { type: "saved", attempt: saving.attempt, now: 2000, result }).state
     expect(view(refused)).toMatchObject({ issue: result.issue, busy: false, connected: undefined })
@@ -519,8 +676,7 @@ test("a disconnected check preserves the address and username for a retry", () =
 
 test("a lost Save reply refreshes the revision before another check", () => {
   const checking = check().state
-  const verified = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
-  const saving = transition(verified, { type: "submit", submit: "save", now: 3000 }).state
+  const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
 
   const refreshing = transition(saving, {
     type: "saved",
@@ -666,7 +822,7 @@ test("polling is bounded and keeps edits made while the connection is pending", 
 })
 
 test.each([false, true])("a late ready status activates the saved connection unless explicitly reset (%s)", (reset) => {
-  const checking = transition(form(), { type: "submit", submit: "save", now: 1000 }).state
+  const checking = transition(form(), { type: "submit" }).state
   const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
   const pending = { ok: true, value: { ...fresh, revision: 1, state: "pending" } } as const
   const applying = transition(saving, { type: "saved", attempt: saving.attempt, now: 1000, result: pending }).state

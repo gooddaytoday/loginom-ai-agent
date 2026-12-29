@@ -83,7 +83,7 @@ async function fixture(
         const cache=join(message.input.stateDir,'http-cache');
         const cacheHit=message.input.validationHttpCache===true && existsSync(join(cache,'fixture-hit'));
         if(message.input.validationHttpCache===true){mkdirSync(cache,{recursive:true});writeFileSync(join(cache,'fixture-hit'),'owned fixture cache');}
-        writeFileSync(stagingMarker, JSON.stringify({validation:message.input.validation,pid:process.pid,httpCache:message.input.validationHttpCache===true,cacheHit}));
+        writeFileSync(stagingMarker, JSON.stringify({validation:message.input.validation,headless:message.input.headless,pid:process.pid,httpCache:message.input.validationHttpCache===true,cacheHit}));
         renameSync(stagingMarker, marker);
         if (!${holdStart}) ready();
       }
@@ -132,6 +132,29 @@ test("validation shares only HTTP cache for identical credentials and clears it 
     await expect(access(join(f.root, "validation/http-cache"))).rejects.toMatchObject({ code: "ENOENT" })
   } finally { await f.close() }
 })
+
+test.each([
+  { client: "Desktop", desktopWindow: true, headless: true },
+  { client: "a command line started with a window", desktopWindow: false, headless: false },
+])("$client checks a sign-in with headless=$headless", async ({ desktopWindow, headless }) => {
+  const f = await fixture("")
+  const host = await launchNodeHost({
+    node: process.env.LOGINOM_AI_AGENT_TEST_NODE!,
+    entry: await buildNodeHost(join(f.resources, "host")),
+    root: f.root,
+    resources: f.resources,
+    headless: false,
+    desktopWindow,
+    environment: {},
+  })
+  try {
+    await host.request("connection.check", f.candidate)
+    expect(JSON.parse(await readFile(f.marker, "utf8"))).toMatchObject({ validation: true, headless })
+  } finally {
+    await host.close()
+    await f.close()
+  }
+}, 15_000)
 
 test("overlapping validation uses a fresh cache without blocking the first check", async () => {
   const f = await fixture("", "held")

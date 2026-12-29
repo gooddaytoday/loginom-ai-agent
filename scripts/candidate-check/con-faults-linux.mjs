@@ -137,9 +137,11 @@ async function initialize(name) {
   }
   await settings()
   await setCandidate("first-user")
-  if (name === "con01-ready" || name === "con02-files-503") await validated()
+  const count = fixture.logins.length
   await button("Save", "Сохранить").click()
   await poll(async () => (await connection()).state, "ready")
+  if (name === "con01-ready" || name === "con02-files-503")
+    assert.equal(fixture.logins.length, count + 1, "Expected Save to check the sign-in once")
   const files = await readdir(join(profile, "XDG_DATA_HOME"), { recursive: true })
   const pointers = files.filter((file) => file.endsWith("/loginom/connection/connection.json"))
   assert.equal(pointers.length, 1, "Expected one service connection store in the isolated profile")
@@ -173,13 +175,13 @@ async function closeApplication() {
   }
 }
 
-async function call(path, body) {
+async function call(path, body, timeout = 20_000) {
   const response = await fetch(new URL(path, backend.url), {
     method: body === undefined ? "GET" : "POST",
     headers: { "content-type": "application/json", "x-opencode-directory": encodeURIComponent(workspace),
       authorization: `Basic ${Buffer.from(`loginom-ai-agent:${backend.password}`).toString("base64")}` },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(timeout),
   })
   if (!response.ok) throw Error(`Backend returned ${response.status} for ${path}: ${(await response.text()).slice(0, 400)}`)
   return response.status === 204 ? undefined : await response.json()
@@ -234,11 +236,14 @@ async function ui02() {
   console.log("UI-02 evidence: default indicator offers public stand Connect; 2/2 entrances for the saved fixture before and after cold restart")
 }
 
+/** Signs in with the saved connection. The form has only Save, for changes, so this sends the check that Save starts with. */
 async function validated() {
   const count = fixture.logins.length
-  await button("Check", "Проверить").click()
-  await expect(form.getByText(/Checked, not yet saved|Проверено, ещё не сохранено/i)).toBeVisible({ timeout: 120_000 })
-  assert.equal(fixture.logins.length, count + 1, "Expected a successful Loginom sign-in on Check")
+  const { revision, url, username, hasPassword } = await connection()
+  const input = { revision, url, username, password: { operation: hasPassword ? "preserve" : "empty" } }
+  const { output } = await call(statusPath.replace(/status(?=\?|$)/, "check"), { input }, 120_000)
+  assert.equal(output.ok, true, `The saved sign-in was refused: ${output.issue}`)
+  assert.equal(fixture.logins.length, count + 1, "Expected a successful Loginom sign-in on the check")
 }
 
 async function con01() {
@@ -288,16 +293,7 @@ async function con04() {
   const password = () => form.locator('input[type="password"]')
   await restart()
   await expect(password()).toHaveValue("")
-  await validated()
-  const [saved] = await Promise.all([
-    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.connection/save" &&
-      response.request().method() === "POST"),
-    button("Save", "Сохранить").click(),
-  ])
-  const { output } = await saved.json()
-  assert.equal(output.ok, true, "Saving with the existing password must succeed")
-  await restart()
-  await expect(password()).toHaveValue("")
+  await expect(button("Save", "Сохранить")).toBeDisabled()
   await validated()
   expectedPassword = "fixture-replacement"
   await password().fill(expectedPassword)
@@ -318,7 +314,7 @@ async function con04() {
   await expect(password()).toBeDisabled()
   await validated()
   await screenshot("con04-no-password")
-  console.log("CON-04 evidence: 4/4 sign-ins verified after cold starts")
+  console.log("CON-04 evidence: 3/3 sign-ins verified after cold starts")
 }
 
 async function con03() {
@@ -335,14 +331,13 @@ async function con03() {
   await checkError(/sign-in page is unavailable|Страница входа Loginom недоступна/i, "con03-network")
   await setCandidate("second-user", fixture.url, "incorrect-fixture-password")
   await checkError(/rejected the sign-in|отклонил вход/i, "con03-signin")
-  await setCandidate("first-user")
-  await button("Check", "Проверить").click()
-  await expect(form.getByText(/Checked, not yet saved|Проверено, ещё не сохранено/i)).toBeVisible({ timeout: 120_000 })
+  await button("Discard changes", "Отменить").click()
+  await validated()
   assert.equal((await active()).generation, 1)
   console.log("CON-03 evidence: three distinct errors, generation=1, original settings revalidated")
 
   async function checkError(message, label) {
-    await button("Check", "Проверить").click()
+    await button("Save", "Сохранить").click()
     await expect(form.getByText(message).first()).toBeVisible({ timeout: 120_000 })
     assert.equal((await active()).generation, 1)
     assert.equal((await connection()).generation, 1)
@@ -352,8 +347,6 @@ async function con03() {
 
 async function con08(name) {
   await setCandidate("second-user")
-  await button("Check", "Проверить").click()
-  await expect(form.getByText(/Checked, not yet saved|Проверено, ещё не сохранено/i)).toBeVisible({ timeout: 120_000 })
   if (name === "lost-runtime") {
     const old = join(root, "knowledge/1")
     const pids = (await readdir("/proc")).filter((entry) => /^\d+$/.test(entry))
@@ -485,8 +478,7 @@ async function con07() {
 
 async function log01() {
   currentStep = "Loginom validation"
-  await button("Check", "Проверить").click()
-  await expect(form.getByText(/Checked, not yet saved|Проверено, ещё не сохранено/)).toBeVisible({ timeout: 90_000 })
+  await validated()
   const turnOperation = "log01-open-" + randomUUID()
   const { data: session } = await call("/api/session", {
     title: "LOG-01 fixture",

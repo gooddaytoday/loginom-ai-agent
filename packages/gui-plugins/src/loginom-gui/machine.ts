@@ -7,7 +7,6 @@ import {
   type Recovery,
   type Status,
   type StatusResult,
-  type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Product } from "@loginom-ai-agent/product"
 import { Schema } from "effect"
@@ -238,7 +237,7 @@ export function transitionUpload(state: UploadState, event: UploadEvent): Upload
   return state
 }
 
-type Draft = { url: string; username: string; password: string; noPassword: boolean }
+export type Draft = { url: string; username: string; password: string; noPassword: boolean }
 
 type ConnectionStatus = Status & { reachable?: boolean }
 
@@ -256,9 +255,8 @@ type State = { attempt: number } & (
   | { type: "disposed" }
   | { type: "unavailable"; issue?: "secretServiceUnavailable" | "keychainUnavailable" }
   | (StatusRead & { type: "loading"; until: number; starting: boolean })
-  | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut"; submitted?: Submitted })
-  | (Form & { type: "checking"; submit: "check" | "save" })
-  | (Form & { type: "verified"; validation: Validation })
+  | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut"; submitted?: Submitted; saved?: boolean })
+  | (Form & { type: "checking" })
   | (Form & { type: "saving"; submitted: SavedIdentity })
   | (Form & StatusRead & { type: "refreshing"; issue?: Issue; edited: boolean; background?: boolean; submitted?: Submitted })
   | (Form & StatusRead & { type: "applying"; until: number; edited: boolean; submitted?: Submitted })
@@ -275,7 +273,8 @@ type Event =
   | { type: "recover"; input: Recovery }
   | { type: "application"; revision: number; generation: number; now: number }
   | { type: "edit"; patch: Partial<Draft> }
-  | { type: "submit"; submit: "check" | "save"; now: number }
+  | { type: "discard" }
+  | { type: "submit" }
   | { type: "status"; attempt: number; result: StatusResult | { ok: true; value: ConnectionStatus } | undefined; now: number }
   | { type: "saved"; attempt: number; result: StatusResult; now: number }
   | { type: "recovered"; attempt: number; result: StatusResult | undefined; now: number }
@@ -347,6 +346,31 @@ function form(status: ConnectionStatus): Form {
         !status.keychainKeyMissing,
     },
   }
+}
+
+const sameAddress = (typed: string, saved: string) => (URL.parse(typed.trim())?.href ?? typed.trim()) === saved
+
+/** The saved connection as the form shows it. While it waits for the agent or starts, the status still names the old one. */
+function savedDraft({ status, submitted }: Pick<Form, "status"> & { submitted?: Submitted }): Draft {
+  if (submitted?.kind !== "save") return form(status).draft
+
+  return { url: submitted.url, username: submitted.username, password: "", noPassword: !submitted.hasPassword }
+}
+
+/** The person's words differ from the saved connection. The form opened blank holds none. */
+function changed(state: Form & { submitted?: Submitted }) {
+  const { draft } = state
+
+  if (draft === blankDraft) return false
+
+  const saved = savedDraft(state)
+
+  return (
+    !sameAddress(draft.url, saved.url) ||
+    draft.username.trim() !== saved.username ||
+    !!draft.password ||
+    draft.noPassword !== saved.noPassword
+  )
 }
 
 function preservesPassword({ status, draft }: Form) {
@@ -526,9 +550,10 @@ function advance(state: State, event: Event): Transition {
         },
         effects: [{ type: "cancel" }, { type: "status", attempt, timeout: applicationWait }],
       }
-    case "edit": {
+    case "edit":
+    case "discard": {
       if (!("draft" in state) || state.type === "saving") return keep
-      const draft = { ...state.draft, ...event.patch }
+      const draft = event.type === "discard" ? savedDraft(state) : { ...state.draft, ...event.patch }
 
       if (draft.noPassword) draft.password = ""
 
@@ -543,18 +568,13 @@ function advance(state: State, event: Event): Transition {
     }
 
     case "submit": {
-      if (state.type !== "editing" && state.type !== "verified") return keep
-
-      if (state.status.recoveryPending) return keep
-
-      if (event.submit === "save" && state.type === "verified" && event.now < state.validation.expiresAt)
-        return save(state, state.validation.validationId)
+      if (state.type !== "editing" || state.status.recoveryPending) return keep
       const candidate = draftCandidate(state)
 
       if ("issue" in candidate) return failed(state, candidate.issue)
 
       return {
-        state: { type: "checking", attempt, draft: state.draft, status: state.status, submit: event.submit },
+        state: { type: "checking", attempt, draft: state.draft, status: state.status },
         effects: [{ type: "check", attempt, input: candidate }],
       }
     }
@@ -562,16 +582,7 @@ function advance(state: State, event: Event): Transition {
     case "checked":
       if (state.type !== "checking" || event.attempt !== state.attempt) return keep
 
-      if (event.result.ok) {
-        const validation = event.result.value
-
-        if (state.submit === "save") return save(state, validation.validationId)
-
-        return {
-          state: { type: "verified", attempt, draft: state.draft, status: state.status, validation },
-          effects: [],
-        }
-      }
+      if (event.result.ok) return save(state, event.result.value.validationId)
 
       // The network, or the administrator's Loginom, may have changed under the open form.
       if (refused(event.result.issue)) return refresh(state, attempt, { issue: event.result.issue })
@@ -661,16 +672,19 @@ function advance(state: State, event: Event): Transition {
       const recovered =
         state.type === "refreshing" && (confirmed || (submitted && (waiting(status) || status.recoveryPending)))
 
+      // A change that the person took back is no edit: the form goes on with what was saved. A form opened blank stays so.
       const edited =
-        (state.type === "applying" && state.edited) ||
-        (state.type === "refreshing" && (state.edited || (!state.background && !recovered)))
+        ((state.type === "applying" && state.edited) ||
+          (state.type === "refreshing" && (state.edited || (!state.background && !recovered)))) &&
+        (state.draft === blankDraft || changed(state))
 
-      const kept = "draft" in state && edited ? state.draft : form(status).draft
-      const draft = { ...kept, url: fixedAddress(status) ?? kept.url }
+      const kept = edited ? state.draft : form(status).draft
+      const url = fixedAddress(status) ?? kept.url
+      const draft = url === kept.url ? kept : { ...kept, url }
 
       if (waiting(status)) {
-        const pendingDraft =
-          state.type === "saving" || (recovered && !edited) ? { ...state.draft, password: "" } : draft
+        const waits = recovered || (state.type === "applying" && submitted?.kind === "save")
+        const pendingDraft = state.type === "saving" || (waits && !edited) ? { ...state.draft, password: "" } : draft
 
         // Restarting the retained connection is a service startup (Host, Runtime, browser, sign-in), so it gets the
         // startup wait once, when it begins; repeated replies in that state do not extend it.
@@ -695,6 +709,7 @@ function advance(state: State, event: Event): Transition {
         state: {
           type: "editing", attempt, status, draft, issue,
           submitted: pendingRecovery ? submitted : undefined,
+          saved: !!activated && submitted?.kind === "save",
         },
         effects: activated ? [{ type: "activated", status }] : [],
       }
@@ -752,8 +767,6 @@ function message(state: State) {
 
   if (state.type === "unavailable") return state.issue ? undefined : "serviceUnavailable"
 
-  if (state.type === "verified") return "verified"
-
   if (!("status" in state)) return
 
   if (state.status.recoveryPending) return "recoveryPending"
@@ -766,14 +779,50 @@ function message(state: State) {
 
   if (state.status.failed) return "activationFailed"
 
-  if (state.status.state === "ready" && state.status.application?.state === "applied") return "applied"
-
   if (state.type === "applying")
     return state.status.state === "pending" && !state.status.application ? "pending" : "starting"
 
   if (waiting(state.status)) return "applicationPaused"
 
   if (state.status.state !== "ready") return "disconnected"
+}
+
+/** The service did not say whether the last Save went through, or what is saved now. */
+const uncertain: readonly unknown[] = ["saveFailed", "unavailable", "changed"] satisfies Issue[]
+
+/** The check before Save ended here, so nothing was saved. */
+const notSaved: readonly unknown[] = [
+  "invalidAddress",
+  "addressNotAllowed",
+  "publicStandClosed",
+  "invalidUsername",
+  "passwordRequired",
+  "knowledgeAuthFailed",
+  "credentialsRejected",
+  "loginUnavailable",
+  "networkClosed",
+  "logoutUnconfirmed",
+  "checkFailed",
+  "expired",
+] satisfies Issue[]
+
+/** What the form says of the saved connection and of the person's changes to it. */
+export type Summary = "connected" | "checking" | "saving" | "saved" | "unsaved" | "refused"
+
+function summary(state: State, connected: boolean): Summary | undefined {
+  if (!("draft" in state)) return
+
+  if (state.type === "checking" || state.type === "saving") return state.type
+
+  const issue = state.type === "editing" ? state.issue : undefined
+
+  if (uncertain.includes(issue)) return
+
+  if (changed(state)) return notSaved.includes(issue) ? "refused" : "unsaved"
+
+  if (!connected) return
+
+  return state.type === "editing" && state.saved ? "saved" : "connected"
 }
 
 export function view(state: State) {
@@ -783,6 +832,11 @@ export function view(state: State) {
   const connected = form?.status.state === "ready" && !form.status.browserFailed && !form.status.recoveryPending
     ? form.status
     : undefined
+
+  const busy =
+    state.type === "checking" || state.type === "saving" || state.type === "applying" || state.type === "refreshing"
+
+  const dirty = !!form && changed(form)
 
   return {
     draft: form?.draft,
@@ -825,8 +879,11 @@ export function view(state: State) {
         : undefined,
     passwordSaved: form && preservesPassword(form),
     readOnly: state.type === "saving",
-    busy:
-      state.type === "checking" || state.type === "saving" || state.type === "applying" || state.type === "refreshing",
+    busy,
+    dirty,
+    // Saving checks the sign-in and connects, so a connection that does not work can be saved again as it is.
+    canSave: !!form && !busy && !form.status.recoveryPending && (dirty || !connected),
+    summary: summary(state, !!connected),
     checking: state.type === "checking",
     saving: state.type === "saving",
     retry:

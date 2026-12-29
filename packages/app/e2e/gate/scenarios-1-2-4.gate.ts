@@ -32,8 +32,6 @@ test("Сценарий 1. Первый запуск", async ({ page, baseURL }, 
       await settings.getByRole("textbox", { name: "Пользователь", exact: true }).fill(gateLoginom.username)
       await settings.getByRole("checkbox", { name: "Пароль не нужен", exact: true }).press("Space")
       await settings.getByLabel("Пароль", { exact: true }).fill(gateLoginom.password)
-      await settings.getByRole("button", { name: "Проверить", exact: true }).click()
-      await expect(settings.getByRole("status")).toContainText("Проверено, ещё не сохранено")
       await settings.getByRole("button", { name: "Сохранить", exact: true }).click()
       const connected = settings
         .getByRole("status")

@@ -20,7 +20,7 @@ import {
   type Accessor,
 } from "solid-js"
 import type definition from "./index"
-import { namesSaved } from "./machine"
+import { namesSaved, type Draft } from "./machine"
 import { failureText } from "./network/refusal"
 import { profileService } from "./target"
 
@@ -59,6 +59,10 @@ export function createConnection(
   }
 
   let settingsOpen = false
+  // Changes the person left without saving them wait for the next visit, until the application closes.
+  let unsaved: Draft | undefined
+  // The draft that the last Save took: a chat connects with the saved one while other changes wait in the settings.
+  let sent: Draft | undefined
   let confirmingRecovery = false
   let visibleChips = 0
   let visibleDiagrams = 0
@@ -156,6 +160,8 @@ export function createConnection(
   }
 
   function activated(status: Status) {
+    if (unsaved === sent) unsaved = undefined
+
     setConnectionVersion((value) => value + 1)
     const action = intent()
     setIntent(undefined)
@@ -183,6 +189,7 @@ export function createConnection(
         const messages = await target.message.list(cursor ? { sessionID, cursor } : { sessionID, order: "desc" }, {
           signal,
         })
+
         const latest = messages.data.find((message) => message.type === "user" || message.type === "synthetic")
 
         if (latest) {
@@ -219,7 +226,8 @@ export function createConnection(
 
     setIntent(turn ? { source: "card", client: target, turn } : { source: "pill", client: target })
     dispatch({ type: "reset" })
-    dispatch({ type: "submit", submit: "save", now: Date.now() })
+    sent = page().draft
+    dispatch({ type: "submit" })
   }
 
   async function recover(turn?: Turn) {
@@ -261,7 +269,8 @@ export function createConnection(
           onSave={() => {
             if (!settingsOrigin()) setIntent(undefined)
 
-            dispatch({ type: "submit", submit: "save", now: Date.now() })
+            sent = page().draft
+            dispatch({ type: "submit" })
           }}
           onRecover={recover}
           canCancelContinue={() => {
@@ -278,10 +287,13 @@ export function createConnection(
             const fromCard = settingsOrigin()
             dispatch({ type: "reset", blank: fromCard && !savedServer() })
 
+            if (unsaved) dispatch({ type: "edit", patch: unsaved })
+
             if (!fromCard && client()) dispatch({ type: "refresh", now: Date.now() })
           }}
           onClose={() => {
             settingsOpen = false
+            unsaved = page().dirty ? page().draft : undefined
 
             if (page().awaitingActivation || page().checking) return
 

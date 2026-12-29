@@ -345,8 +345,6 @@ test("settings-ux: open Loginom from the sidebar, check and save settings", asyn
   const user = settings.getByRole("textbox", { name: /^(Username|Пользователь)$/ })
   await expectWindow(user).toHaveValue("user")
   await user.fill("analyst")
-  await settings.getByRole("button", { name: /^(Check|Проверить)$/ }).click()
-  await expectWindow(settings.getByText(/^(Checked, not yet saved|Проверено, ещё не сохранено)$/)).toBeVisible()
   await settings.getByRole("button", { name: /^(Save|Сохранить)$/ }).click()
   await expectWindow(
     settings.getByText(/^(Connected as analyst · folder|Подключён как analyst · папка) \/analyst$/),
