@@ -3,6 +3,12 @@ export function readProcessesTree(ui, panel, base, clean) {
   const grids = ['treepanel;tree', 'grd;tbl'].map(suffix => one(exact(base + 'trpProgress;' + suffix, panel)));
   if (grids.some(grid => !grid)) return null;
   const [left, right] = grids;
+  const cellBases = [...new Set([base, 'ConsoleForm;ProgressForm;'])];
+  const cellPrefix = (tid, column) => {
+    const suffix = 'col' + column + '_';
+    const prefix = cellBases.find(candidate => tid.startsWith(candidate + suffix));
+    return prefix && prefix + suffix;
+  };
   const views = grids.map(native);
   const store = views[0]?.getStore?.();
   const root = store?.getRoot?.() ?? store?.getRootNode?.();
@@ -48,12 +54,21 @@ export function readProcessesTree(ui, panel, base, clean) {
       const leftCells = locked ? all('td[data-tid]', locked) : [];
       const rightCells = normal ? all('td[data-tid]', normal) : [];
       const cell = (name, cells = rightCells) => one(cells
-        .filter(el => el.getAttribute('data-tid').startsWith(base + 'col' + name + '_')));
-      const cellPath = (element, column) => element?.getAttribute('data-tid').slice((base + 'col' + column + '_').length);
+        .filter(el => cellPrefix(el.getAttribute('data-tid'), name)));
+      const cellPath = (element, column) => {
+        if (!element) return null;
+        const tid = element.getAttribute('data-tid');
+        const prefix = cellPrefix(tid, column);
+        return prefix ? tid.slice(prefix.length) : null;
+      };
       const number = cell('Id', leftCells);
       const caption = cell('Process', leftCells);
       const progress = cell('Progress');
       const finish = cell('ProgressFinish');
+      const percent = cell('Percent');
+      const start = cell('ProgressStart');
+      const processTime = cell('ProcessTime');
+      const safeRightCells = [percent, progress, start, finish, processTime].filter(Boolean);
       const stateClasses = String(d.ProgressBarCls ?? '').split(/\s+/).filter(cls => /^bg-progress-ptps\w+$/.test(cls));
       const status = Number.isInteger(d.Status) ? d.Status : null;
       const lost = stateClasses.includes('bg-progress-ptpsNotResponding')
@@ -75,6 +90,10 @@ export function readProcessesTree(ui, panel, base, clean) {
       const marked = (row, cls) => Boolean(row?.classList.contains(cls));
       const selectedLeft = marked(locked, 'x-grid-item-selected');
       const selectedRight = marked(normal, 'x-grid-item-selected');
+      const focused = el => Boolean(el && (marked(el, 'x-grid-item-focused')
+        || all('td.x-grid-item-focused', el).length > 0 || el.contains(document.activeElement)));
+      const focusedLeft = focused(locked);
+      const focusedRight = focused(normal);
       const expander = caption && one(all('.x-tree-expander', caption));
       const nodeText = caption && one(exact(caption.getAttribute('data-tid') + ';TreeText', caption));
       const error = cell('ErrorDetails');
@@ -91,17 +110,16 @@ export function readProcessesTree(ui, panel, base, clean) {
         path: rooted ? clean(path, 240) : null,
         rendered: rooted, rendered_left: Boolean(locked), rendered_right: Boolean(normal),
         selected: selectedLeft && selectedRight, selected_left: selectedLeft, selected_right: selectedRight,
-        focused: pair.some(el => el && (marked(el, 'x-grid-item-focused')
-          || all('td.x-grid-item-focused', el).length > 0 || el.contains(document.activeElement))),
+        focused: focusedLeft || focusedRight, focused_left: focusedLeft, focused_right: focusedRight,
         expanded: boolean(d.expanded), loaded: boolean(d.loaded), loading: d.loading === true, leaf: d.leaf === true,
         visible_in_model: boolean(d.visible), deleted: d.Deleted === true, child_count: record.childNodes?.length ?? 0,
         status_code: status, state, progress_class: stateClasses[0] ?? null,
         progress_width: progress ? one(all('.x-progress-bar', progress))?.style.width || null : null,
         infinite: boolean(d.InfiniteProcess), percent: typeof d.Percent === 'string' || typeof d.Percent === 'number'
           ? clean(String(d.Percent), 24) : null,
-        percent_completed: numeric(d.PercentCompleted), percent_text: cleanText(cell('Percent'), 24),
-        start_text: cleanText(cell('ProgressStart')), finish_time: finishTime, finish_text: finishText,
-        process_time: numeric(d.ProcessTime), process_time_text: cleanText(cell('ProcessTime')),
+        percent_completed: numeric(d.PercentCompleted), percent_text: cleanText(percent, 24),
+        start_text: cleanText(start), finish_time: finishTime, finish_text: finishText,
+        process_time: numeric(d.ProcessTime), process_time_text: cleanText(processTime),
         remaining_ms: numeric(d.RemainingMs),
         finish_display: remainingCell && finishText ? (/^осталось:/i.test(finishText) ? 'remaining' : /^вычисление/i.test(finishText) ? 'calculating' : 'text')
           : finishText ? (finishTime ? 'finished' : 'text') : finish ? 'blank' : null,
@@ -110,7 +128,7 @@ export function readProcessesTree(ui, panel, base, clean) {
         has_model_node: Boolean(d.ModelNode), has_exception: Boolean(d.ExceptionInfo?.Message || d.ExceptionInfo?.ExceptionClass),
         error_details: typeof d.ErrorDetails === 'string' ? clean(d.ErrorDetails, 320) : null,
       };
-      rows.set(id, {row, record, locked, normal, number, percentCell: cell('Percent'), caption, nodeText, expander, error,
+      rows.set(id, {row, record, locked, normal, number, safeRightCells, caption, nodeText, expander, error,
         stop, remove});
       walk(record, id, group, depth + 1);
     }

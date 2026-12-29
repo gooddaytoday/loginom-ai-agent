@@ -31,14 +31,14 @@ function fixture(options) {
   const handle = value => {
     handles++;
     return {
-      async evaluate(fn, arg) { return structuredClone(await invoke(fn, value, arg)); },
-      async evaluateHandle(fn, arg) { return handle(observe(await invoke(fn, value, arg))); },
+      async evaluate(fn, arg) { return structuredClone(observe(await invoke(fn, value, arg))); },
+      async evaluateHandle(fn, arg) { return handle(await invoke(fn, value, arg)); },
       async dispose() { handles--; },
     };
   };
   f.page.evaluate = async (expression, arg) => structuredClone(observe(await (typeof expression === 'string'
     ? runInContext(expression, browser) : invoke(expression, arg))));
-  f.page.evaluateHandle = async expression => handle(observe(await runInContext(expression, browser)));
+  f.page.evaluateHandle = async expression => handle(await runInContext(expression, browser));
   f.page.waitForTimeout = async ms => { elapsed += ms; };
   const runtime = createActionRuntime({pinned: {actions: new Map(), selectors: new Map()},
     studioWorkspace: f.workspaceContext.studioWorkspace,
@@ -344,6 +344,7 @@ function massFixture(onQuestion = () => {}, prefix = 'msgbox') {
   const icon = f.addElement(header, 'div', {className: 'bg-icon-stop_all-before'});
   header.rect = icon.rect = {x: 400, y: 440, width: 40, height: 28};
   const clicks = [];
+  let opens = 0;
   let dialog;
   let menu, bulkStop, rowStop;
   const stopCell = group.cell(group.normal, 'ActionStop', 220);
@@ -358,6 +359,7 @@ function massFixture(onQuestion = () => {}, prefix = 'msgbox') {
   f.page.mouse = {click(x, y, options) {
     const hit = f.document.elementFromPoint(x, y);
     if (options?.button === 'right') {
+      opens++;
       f.mutateDocument();
       group.locked.classList.add('x-grid-item-selected');
       group.normal.classList.add('x-grid-item-selected');
@@ -388,8 +390,8 @@ function massFixture(onQuestion = () => {}, prefix = 'msgbox') {
       dialog.mask.remove();
     }
   }};
-  return {...f, tree, group, clicks,
-    control: via => ({row: stop, header: icon, menu: bulkStop, cancel: rowStop, yes: dialog?.yesButton})[via]};
+  return {...f, tree, group, clicks, opens: () => opens,
+    control: via => ({row: stop, header: icon, menu: bulkStop, cancel: rowStop, yes: dialog?.yesButton, no: dialog?.no})[via]};
 }
 
 function changeControl(f, match, change) {
@@ -418,98 +420,144 @@ function replaceRecord(f, parent = f.tree.root) {
   parent.childNodes[0] = replacement;
 }
 
-test('row cancellation requires a stable version, control and native record before a single Stop', async () => {
-  for (const change of [null, 'revision', 'control', 'record']) {
-    const f = massFixture();
-    const {output} = await f.run('inspect');
-    if (change) changeControl(f, proof => proof.target, {
-      revision: f.mutateDocument, control: () => replaceControl(f, f.control('row')), record: () => replaceRecord(f),
-    }[change]);
-    const result = await f.run('cancel', {target: output.tree.rows[0].target});
-    assert.equal(result.status, change ? 'NOT_APPLIED' : 'SUCCEEDED', change ?? JSON.stringify(result.error));
-    assert.deepEqual(f.clicks, change ? [] : ['bg-icon-stop'], change);
-    assert.equal(f.handles(), 0);
-  }
-});
+function tickProcess(f) {
+  f.group.record.data.ProcessTime = (f.group.record.data.ProcessTime ?? 0) + 1;
+  f.addElement(f.document.body, 'div', {text: 'Execution in progress'}).rect = {x: 900, y: 30, width: 90, height: 20};
+  f.mutateDocument();
+}
 
-test('cancellation initializes the shared document version in a prepared session without prior UI observation', async () => {
+function moveControl(element) {
+  element.rect = {...element.rect, x: element.rect.x + 8};
+}
+
+function replaceOwner(f) {
+  f.prepReceipt.stepSession = {...f.prepReceipt.stepSession};
+}
+
+for (const via of ['row', 'menu']) {
+  test('cancel via ' + via + ' tolerates progress ticks but refuses changed controls, geometry or ownership', async () => {
+    for (const change of ['tick', 'control', 'record', 'geometry', 'owner']) {
+      const f = massFixture();
+      const {output} = await f.run('inspect');
+      const control = () => f.control(via === 'menu' ? 'cancel' : 'row');
+      const clicked = via === 'menu' ? 'mnContextMenu;mniCancel' : 'bg-icon-stop';
+      changeControl(f, proof => via === 'menu' ? proof.eligible : proof.target, {
+        tick: () => tickProcess(f), control: () => replaceControl(f, control()), record: () => replaceRecord(f),
+        geometry: () => moveControl(control()), owner: () => replaceOwner(f),
+      }[change]);
+      const result = await f.run('cancel', {via, target: output.tree.rows[0].target});
+      assert.equal(result.status, change === 'tick' ? 'SUCCEEDED' : 'NOT_APPLIED', change);
+      assert.deepEqual(f.clicks, change === 'tick' ? [clicked] : [], change);
+      assert.equal(f.opens(), via === 'menu' ? 1 : 0, change);
+      assert.equal(f.handles(), 0, change);
+    }
+  });
+}
+
+test('cancellation needs no prior workspace observation or new document observer', async () => {
   const f = massFixture();
   f.setIdentity(undefined);
   f.document.documentElement = f.document.body;
-  const observed = [];
+  let observations = 0;
   f.globals.MutationObserver = class {
-    observe(root) { observed.push(root); }
+    observe() { observations++; }
     takeRecords() { return []; }
   };
   const {output} = await f.run('inspect');
   const result = await f.run('cancel', {target: output.tree.rows[0].target});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.deepEqual(observed, [f.document.documentElement]);
+  assert.equal(observations, 0);
   assert.deepEqual(f.clicks, ['bg-icon-stop']);
   assert.equal(f.handles(), 0);
 });
 
-test('menu cancellation requires a stable version, control and native record before a single Stop', async () => {
-  for (const change of [null, 'revision', 'control', 'record']) {
-    const f = massFixture();
-    const {output} = await f.run('inspect');
-    if (change) changeControl(f, proof => proof.eligible, {
-      revision: f.mutateDocument, control: () => replaceControl(f, f.control('cancel')), record: () => replaceRecord(f),
-    }[change]);
-    const result = await f.run('cancel', {via: 'menu', target: output.tree.rows[0].target});
-    assert.equal(result.status, change ? 'NOT_APPLIED' : 'SUCCEEDED', change ?? JSON.stringify(result.error));
-    assert.deepEqual(f.clicks, change ? [] : ['mnContextMenu;mniCancel'], change);
-    assert.equal(f.handles(), 0);
-  }
-});
-
 test('mass cancel from the header and menu refuses a stale Stop control before opening a question', async () => {
   for (const via of ['header', 'menu']) {
-    for (const change of ['revision', 'control', 'record']) {
+    for (const change of ['control', 'record', 'geometry', 'owner']) {
       const f = massFixture();
       changeControl(f, proof => proof.eligible, {
-        revision: f.mutateDocument, control: () => replaceControl(f, f.control(via)), record: () => replaceRecord(f),
+        control: () => replaceControl(f, f.control(via)), record: () => replaceRecord(f),
+        geometry: () => moveControl(f.control(via)), owner: () => replaceOwner(f),
       }[change]);
       const result = await f.run('cancel_all', {via, answer: 'yes'});
       assert.equal(result.status, 'NOT_APPLIED', via + ' ' + change);
       assert.deepEqual(f.clicks, [], via + ' ' + change);
+      assert.equal(f.opens(), via === 'menu' ? 1 : 0);
       assert.equal(f.handles(), 0);
     }
   }
 });
 
-test('mass cancel gives exactly one Yes only while the dialog version and live targets match', async () => {
+test('mass cancel refuses replacement of the confirmed control, owner, record or descendant', async () => {
   for (const via of ['header', 'menu']) {
     const stop = via === 'header' ? 'bg-icon-stop_all-before' : 'mnContextMenu;mniCancelAllProcesses';
-    for (const change of [null, 'revision', 'control', 'record', 'child', 'opening']) {
+    for (const change of ['control', 'record', 'child', 'opening', 'geometry', 'owner']) {
       const f = massFixture(tree => {
         if (change === 'opening') replaceRecord({tree});
       });
       if (change === 'child') f.tree.addRecord('1.1', {leaf: true}, {parent: f.group.record});
-      if (change && change !== 'opening') changeControl(f, proof => proof.question, {
-        revision: f.mutateDocument, control: () => replaceControl(f, f.control('yes')), record: () => replaceRecord(f),
-        child: () => replaceRecord(f, f.group.record),
-      }[change]);
+      let samples = 0;
+      f.onControl(proof => {
+        if (!proof.question || change === 'opening' || ++samples !== (change === 'geometry' ? 2 : 1)) return;
+        const changes = {
+          control: () => replaceControl(f, f.control('yes')), record: () => replaceRecord(f),
+          child: () => replaceRecord(f, f.group.record), geometry: () => moveControl(f.control('yes')),
+          owner: () => replaceOwner(f),
+        };
+        changes[change]();
+      });
       const result = await f.run('cancel_all', {via, answer: 'yes'});
-      assert.equal(result.status, change ? 'AMBIGUOUS' : 'SUCCEEDED', via + ' ' + change);
-      assert.deepEqual(f.clicks, change ? [stop] : [stop, 'msgbox;tlb;yes'], via + ' ' + change);
-      assert.equal(f.tree.root.childNodes[0].data.Status, change ? 1 : 4);
+      assert.equal(result.status, 'AMBIGUOUS', via + ' ' + change);
+      assert.equal(result.effect_possible, true, change);
+      assert.deepEqual(f.clicks, [stop], via + ' ' + change);
+      assert.equal(f.opens(), via === 'menu' ? 1 : 0);
+      assert.equal(f.tree.root.childNodes[0].data.Status, 1);
       assert.equal(f.handles(), 0);
     }
   }
 });
 
-test('mass cancel verifies the visible question before answering No and leaves the active run alone', async () => {
+test('mass cancel stabilizes Yes and No on the same MessageBox while process rows update', async () => {
   for (const via of ['header', 'menu']) {
-    const f = massFixture();
-    const stop = via === 'header' ? 'bg-icon-stop_all-before' : 'mnContextMenu;mniCancelAllProcesses';
-    const result = await f.run('cancel_all', {via, answer: 'no'});
-    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-    assert.deepEqual(f.clicks, [stop, 'msgbox;tlb;no']);
-    assert.equal(f.group.record.data.Status, 1);
-    assert.equal(result.output.command.answer, 'no');
-    assert.equal(f.handles(), 0);
+    for (const answer of ['yes', 'no']) {
+      const f = massFixture();
+      const stop = via === 'header' ? 'bg-icon-stop_all-before' : 'mnContextMenu;mniCancelAllProcesses';
+      let samples = 0;
+      f.onControl(proof => {
+        if (proof.eligible || proof.question) tickProcess(f);
+        if (!proof.question || ++samples !== 1) return;
+        moveControl(f.control(answer));
+        const normal = f.group.normal;
+        const replacement = f.addElement(f.tree.right, 'table', {attrs: normal.attrs});
+        replacement.rect = normal.rect;
+        replacement.appendChild(normal.children[0]);
+        normal.remove();
+      });
+      const result = await f.run('cancel_all', {via, answer});
+      assert.equal(result.status, 'SUCCEEDED', via + ' ' + answer + ' ' + JSON.stringify(result.error));
+      assert.ok(samples >= 3, 'a moving button must be sampled again before the click');
+      assert.deepEqual(f.clicks, [stop, 'msgbox;tlb;' + answer]);
+      assert.equal(f.opens(), via === 'menu' ? 1 : 0);
+      assert.equal(f.group.record.data.Status, answer === 'yes' ? 4 : 1);
+      assert.equal(result.output.command.answer, answer);
+      assert.equal(f.handles(), 0);
+    }
   }
+});
+
+test('mass cancel leaves a moving confirmation unanswered when its deadline expires', async () => {
+  const f = massFixture();
+  const wait = f.page.waitForTimeout;
+  f.page.waitForTimeout = () => wait(20_000);
+  f.onControl(proof => {
+    if (proof.question) moveControl(f.control('no'));
+  });
+  const result = await f.run('cancel_all', {via: 'header', answer: 'no'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.effect_possible, true);
+  assert.deepEqual(f.clicks, ['bg-icon-stop_all-before']);
+  assert.equal(f.control('no').isConnected, true);
+  assert.equal(f.handles(), 0);
 });
 
 test('declines the bulk question when a new root starts before the Yes click', async () => {
@@ -889,6 +937,132 @@ test('history restores the same failed group while a numbered error toast remain
   assert.equal(toast.isConnected, true);
 });
 
+function historyToggle(f, tree, {show = false, onToggle, onOpen = () => {}}) {
+  let menu, item;
+  const clicks = [];
+  f.page.keyboard = {press(key) {
+    assert.equal(key, 'Escape');
+    menu.remove();
+  }};
+  f.page.mouse = {click(x, y, options) {
+    if (options?.button !== 'right') {
+      assert.equal(f.document.elementFromPoint(x, y), item);
+      clicks.push('toggle');
+      show = !show;
+      menu.remove();
+      onToggle();
+      return;
+    }
+    clicks.push('open');
+    onOpen(show);
+    const row = tree.left.querySelectorAll('table')[0];
+    if (row) {
+      row.classList.add('x-grid-item-selected');
+      tree.right.querySelectorAll('table')[0].classList.add('x-grid-item-selected');
+    }
+    menu = f.addElement(f.document.body, 'div', {tid: 'mnContextMenu', className: 'x-menu'});
+    item = f.addElement(menu, 'button', {tid: 'mnContextMenu;mniShowCompletedProcesses',
+      className: show ? 'x-menu-item-checked' : 'x-menu-item-unchecked'});
+    item.rect = {x: 150, y: 30, width: 200, height: 28};
+  }};
+  return clicks;
+}
+
+test('history waits for a changing tree before reopening its menu', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  let reloading = false;
+  const counts = [];
+  const addCompleted = number => tree.addRecord(String(number), {Status: 3, leaf: true});
+  f.onControl(proof => {
+    if (!reloading || !Object.hasOwn(proof, 'selected')) return;
+    counts.push(tree.flattened.length);
+    if (tree.flattened.length === 0) {
+      for (let number = 1; number <= 4; number++) addCompleted(number);
+    } else if (tree.flattened.length === 4) {
+      addCompleted(5);
+      reloading = false;
+    }
+  });
+  const clicks = historyToggle(f, tree, {onToggle: () => { reloading = true; },
+    onOpen: show => assert.equal(tree.flattened.length, show ? 5 : 0)});
+  const result = await f.run('set_history', {show_completed: true});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(counts, [0, 4]);
+  assert.equal(result.output.tree.store_count, 5);
+  assert.deepEqual(clicks, ['open', 'toggle', 'open']);
+  assert.equal(f.handles(), 0);
+});
+
+test('history accepts a masked reload followed by an empty tree when hiding five rows', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  const completed = Array.from({length: 5}, (_, i) => tree.addRecord(String(i + 1), {Status: 3, leaf: true}));
+  let toggled = false;
+  let mask;
+  let waits = 0;
+  tree.store.isLoading = () => Boolean(mask?.isConnected);
+  f.onControl(proof => {
+    if (toggled && !mask && Object.hasOwn(proof, 'selected')) {
+      mask = f.addElement(tree.panel, 'div', {className: 'x-mask'});
+    }
+  });
+  const wait = f.page.waitForTimeout;
+  f.page.waitForTimeout = ms => {
+    if (mask?.isConnected) waits++;
+    mask?.remove();
+    return wait(ms);
+  };
+  const clicks = historyToggle(f, tree, {show: true, onToggle() {
+    toggled = true;
+    tree.flattened.length = 0;
+    for (const {record, locked, normal} of completed) {
+      record.data.visible = false;
+      locked.remove();
+      normal.remove();
+    }
+  }});
+  const result = await f.run('set_history', {show_completed: false});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.tree.store_count, 0);
+  assert.equal(result.output.command.show_completed, false);
+  assert.deepEqual(clicks, ['open', 'toggle', 'open']);
+  assert.equal(waits, 1);
+  assert.equal(f.handles(), 0);
+});
+
+test('history preserves the toggle effect and refuses verification clicks after ownership loss, foreign dialogs or timeout', async () => {
+  for (const change of ['session', 'owner', 'panel', 'dialog', 'deadline']) {
+    const f = fixture();
+    const tree = mounted(f);
+    const clicks = historyToggle(f, tree, {onToggle() {
+      if (change === 'deadline') {
+        tree.store.isLoading = () => true;
+        const wait = f.page.waitForTimeout;
+        f.page.waitForTimeout = () => wait(20_000);
+        return;
+      }
+      changeControl(f, proof => Object.hasOwn(proof, 'selected'), () => {
+        if (change === 'session') {
+          const owner = f.prepReceipt.stepSession;
+          owner.nativeSession = owner.connection.Session = {...owner.nativeSession};
+        }
+        if (change === 'owner') f.prepReceipt.stepSession = {...f.prepReceipt.stepSession};
+        if (change === 'panel') {
+          tree.panel.remove();
+          mounted(f);
+        }
+        if (change === 'dialog') f.showErrorDialog('Another request');
+      });
+    }});
+    const result = await f.run('set_history', {show_completed: true});
+    assert.equal(result.status, 'AMBIGUOUS', change);
+    assert.equal(result.effect_possible, true, change);
+    assert.deepEqual(clicks, ['open', 'toggle'], change);
+    assert.equal(f.handles(), 0, change);
+  }
+});
+
 test('reads and closes the selected error from its menu alongside two separate error toasts', async () => {
   const f = fixture();
   const tree = mounted(f);
@@ -1210,6 +1384,210 @@ test('deletes the addressed group only after its waiting descendants are termina
   assert.equal(result.output.command.outcomes[0].state, 'removed');
 });
 
+test('clear and delete verify an empty tree after history reopens and the result reloads', async () => {
+  for (const action of ['clear', 'delete']) {
+    const f = fixture();
+    const tree = mounted(f);
+    const completed = {Status: 3, CanDeleteProcess: true};
+    const group = tree.addRecord('1', completed);
+    const rows = [group];
+    for (let i = 1; i < 5; i++) {
+      rows.push(action === 'clear' ? tree.addRecord(String(i + 1), completed)
+        : tree.addRecord('1.' + i, {...completed, leaf: true}, {parent: group.record}));
+    }
+    const header = f.addElement(tree.form, 'div', {tid: 'ConsoleForm;ProgressForm;colActionDelete',
+      className: 'bg-icon-delete_all-before'});
+    header.rect = {x: 400, y: 440, width: 40, height: 28};
+    const deleteCell = group.cell(group.normal, 'ActionDelete', 230);
+    const remove = f.addElement(deleteCell, 'div', {className: 'bg-icon-delete'});
+    remove.rect = deleteCell.rect;
+
+    let menu, dialog;
+    let loading = false;
+    let resultWaits = 0;
+    let opened = 0;
+    const clicks = [];
+    tree.store.isLoading = () => loading;
+    const wait = f.page.waitForTimeout;
+    f.page.waitForTimeout = ms => {
+      if (loading) resultWaits++;
+      loading = false;
+      return wait(ms);
+    };
+    f.page.keyboard = {press(key) {
+      assert.equal(key, 'Escape');
+      menu.remove();
+      if (opened === 2) loading = true;
+    }};
+    f.page.mouse = {click(x, y, options) {
+      const hit = f.document.elementFromPoint(x, y);
+      if (options?.button === 'right') {
+        opened++;
+        assert.equal(tree.flattened.length, opened === 1 ? 5 : 0);
+        if (opened === 1) {
+          group.locked.classList.add('x-grid-item-selected');
+          group.normal.classList.add('x-grid-item-selected');
+        }
+        menu = f.addElement(f.document.body, 'div', {tid: 'mnContextMenu', className: 'x-menu'});
+        f.addElement(menu, 'button', {tid: 'mnContextMenu;mniShowCompletedProcesses', className: 'x-menu-item-checked'});
+        clicks.push('open');
+        return;
+      }
+      if (hit === header) {
+        assert.equal(action, 'clear');
+        dialog = showProcessQuestion(f, 'Очистить описания завершенных процессов?', 'msgbox');
+        clicks.push('clear');
+        return;
+      }
+      if (action === 'clear') {
+        assert.equal(hit, dialog.yesButton);
+        dialog.dialog.remove();
+        dialog.mask.remove();
+        clicks.push('yes');
+      } else {
+        assert.equal(hit, remove);
+        clicks.push('delete');
+      }
+      for (const {locked, normal} of rows) {
+        locked.remove();
+        normal.remove();
+      }
+      tree.root.childNodes.length = 0;
+      tree.flattened.length = 0;
+    }};
+    const before = await f.run('inspect');
+    assert.equal(before.output.tree.store_count, 5);
+    const result = await f.run(action, action === 'clear' ? {via: 'header', answer: 'yes'}
+      : {target: before.output.tree.rows[0].target});
+    assert.equal(result.status, 'SUCCEEDED', action + ' ' + JSON.stringify(result.error));
+    assert.equal(result.output.tree.store_count, 0, action);
+    assert.deepEqual(result.output.command.outcomes.map(outcome => outcome.state),
+      Array(action === 'clear' ? 5 : 1).fill('removed'), action);
+    assert.deepEqual(clicks, action === 'clear' ? ['open', 'clear', 'yes', 'open'] : ['open', 'delete', 'open']);
+    assert.equal(resultWaits, 1, action);
+    assert.equal(f.handles(), 0, action);
+  }
+});
+
+test('selects and expands an existing row after pin changes the grid tids', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  const group = tree.addRecord('1', {expanded: false, leaf: false});
+  const pin = f.addElement(tree.panel, 'button', {tid: 'ConsoleForm;btnUnpin'});
+  const expand = f.addElement(group.caption.children[0], 'div', {className: 'x-tree-expander'});
+  expand.rect = group.caption.rect;
+  pin.rect = {x: 150, y: 30, width: 40, height: 28};
+  const clicks = [];
+  f.page.mouse = {click(x, y) {
+    const hit = f.document.elementFromPoint(x, y);
+    if (hit === pin) {
+      clicks.push('pin');
+      for (const element of [tree.panel, tree.form, tree.left, tree.right]) {
+        element.setAttribute('data-tid', 'MF;' + element.getAttribute('data-tid'));
+      }
+    } else if (group.numberCell.contains(hit)) {
+      clicks.push('select');
+      group.locked.classList.add('x-grid-item-selected');
+      group.normal.classList.add('x-grid-item-selected');
+      f.document.activeElement = group.numberCell;
+    } else {
+      assert.equal(hit, expand);
+      clicks.push('expand');
+      group.record.data.expanded = true;
+      group.lockedRow.classList.add('x-grid-tree-node-expanded');
+      tree.addRecord('1.1', {leaf: true}, {parent: group.record});
+    }
+  }};
+  const before = await f.run('inspect');
+  const target = before.output.tree.rows[0].target;
+  assert.equal((await f.run('pin')).status, 'SUCCEEDED');
+  const selected = await f.run('select', {target});
+  assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected.error));
+  assert.equal(selected.output.tree.rows[0].path, before.output.tree.rows[0].path);
+  const expanded = await f.run('expand', {target});
+  assert.equal(expanded.status, 'SUCCEEDED', JSON.stringify(expanded.error));
+  assert.equal(expanded.output.tree.rows[1].rendered, true);
+  assert.deepEqual(clicks, ['pin', 'select', 'expand']);
+});
+
+test('selection on an already selected row moves focus only when the requested side changes', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  const group = tree.addRecord('1', {});
+  const percent = group.cell(group.normal, 'Percent', 120, {text: '50'});
+  group.locked.classList.add('x-grid-item-selected');
+  group.normal.classList.add('x-grid-item-selected');
+  percent.classList.add('x-grid-item-focused');
+  const clicks = [];
+  f.page.mouse = {click(x, y) {
+    const cell = f.document.elementFromPoint(x, y).closest('td');
+    clicks.push(cell);
+    for (const element of [group.numberCell, percent]) element.classList.remove('x-grid-item-focused');
+    cell.classList.add('x-grid-item-focused');
+  }};
+  const before = await f.run('inspect');
+  const target = before.output.tree.rows[0].target;
+  for (const [side, effect] of [['left', true], ['left', false], ['right', true], ['right', false]]) {
+    const result = await f.run('select', {target, side});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    assert.equal(result.effect_possible, effect, side);
+    const [row] = result.output.tree.rows;
+    assert.equal(row.focused_left, side === 'left');
+    assert.equal(row.focused_right, side === 'right');
+    assert.equal(row.focused, true);
+  }
+  assert.deepEqual(clicks, [group.numberCell, percent]);
+});
+
+test('select and menu use the first hittable passive right cell after horizontal scroll', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  const group = tree.addRecord('1', {});
+  const percent = group.cell(group.normal, 'Percent', 120);
+  const progress = group.normal.querySelectorAll('td')[0];
+  const start = group.cell(group.normal, 'ProgressStart', 210);
+  for (const [i, name] of ['ActionStop', 'ActionDelete', 'ErrorDetails'].entries()) {
+    group.cell(group.normal, name, 310 + i * 90);
+  }
+  const elementFromPoint = f.document.elementFromPoint.bind(f.document);
+  let scrollX = 0;
+  f.components.get(tree.right.id).getScrollable = () => ({getPosition: () => ({x: scrollX}),
+    getMaxPosition: () => ({x: 80}), scrollTo: x => { scrollX = x; }});
+  f.components.get(tree.left.id).getScrollable = () => ({getPosition: () => ({x: 0})});
+  f.document.elementFromPoint = (x, y) => {
+    const hit = elementFromPoint(x, y);
+    return (scrollX && percent.contains(hit) || scrollX === 12 && progress.contains(hit)) ? tree.right : hit;
+  };
+  const clicks = [];
+  let menu;
+  f.page.keyboard = {press(key) {
+    assert.equal(key, 'Escape');
+    menu.remove();
+  }};
+  f.page.mouse = {click(x, y, options) {
+    const cell = f.document.elementFromPoint(x, y).closest('td');
+    clicks.push([options?.button ?? 'left', cell]);
+    assert.equal(cell, scrollX === 12 ? start : progress);
+    group.locked.classList.add('x-grid-item-selected');
+    group.normal.classList.add('x-grid-item-selected');
+    f.document.activeElement = cell;
+    if (options?.button === 'right') {
+      menu = f.addElement(f.document.body, 'div', {tid: 'mnContextMenu', className: 'x-menu'});
+    }
+  }};
+  const before = await f.run('inspect');
+  const params = {target: before.output.tree.rows[0].target, side: 'right'};
+  for (const scroll_x of [1, 12]) {
+    assert.equal((await f.run('scroll', {scroll_x})).status, 'SUCCEEDED');
+    f.document.activeElement = f.document.body;
+    const selected = await f.run('select', params);
+    assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected.error));
+    assert.equal(selected.output.tree.rows[0].focused_right, true);
+    assert.equal((await f.run('menu', params)).status, 'SUCCEEDED');
+  }
+  assert.deepEqual(clicks, [['left', progress], ['right', progress], ['left', start], ['right', start]]);
+});
+
 for (const side of ['left', 'right']) {
   test('select reports a focused cell in the ' + side + ' view without DOM focus on the row', async () => {
     const f = fixture();
@@ -1243,6 +1621,9 @@ test('right-side selection refuses a row with no safe selection cell', async () 
   const f = fixture();
   const tree = mounted(f);
   const group = tree.addRecord('1', {CanCancelProcess: true});
+  // Keep the Progress cell for native row binding but cover its hit point.
+  const cover = f.addElement(f.document.body, 'div');
+  cover.rect = {x: 20, y: group.normalRow.rect.y, width: 80, height: 20};
   const stop = group.cell(group.normal, 'ActionStop', 450, {className: 'bg-icon-stop'});
   let clicks = 0;
   f.page.mouse = {click(x, y) {
@@ -1250,8 +1631,10 @@ test('right-side selection refuses a row with no safe selection cell', async () 
     clicks++;
   }};
   const before = await f.run('inspect');
-  const result = await f.run('select', {target: before.output.tree.rows[0].target, side: 'right'});
-  assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
-  assert.equal(clicks, 0);
-  assert.equal(group.record.data.Status, 1);
+  for (const action of ['select', 'menu']) {
+    const result = await f.run(action, {target: before.output.tree.rows[0].target, side: 'right'});
+    assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+    assert.equal(clicks, 0);
+    assert.equal(group.record.data.Status, 1);
+  }
 });

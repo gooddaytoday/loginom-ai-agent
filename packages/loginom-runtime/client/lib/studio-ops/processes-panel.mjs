@@ -5,7 +5,6 @@ import {processesDiagnostics} from './processes-panel-diagnostics.mjs';
 import {processesCommands} from './processes-panel-commands.mjs';
 import {readProcessesTree} from './processes-panel-tree.mjs';
 import {createTextRedactor} from '../redact.mjs';
-import {makeWorkspaceUiCode} from '../workspace-ui.mjs';
 
 const key = 'processes.panel';
 const id = STUDIO_ID_SCHEMA;
@@ -62,11 +61,8 @@ export const processesPanelOp = {
     return prepareStudioScenario(request, context, {writable: false, extraTask: {key}});
   },
   browserCode(task) {
-    const stop = ['cancel', 'cancel_all'].includes(task.parameters.action);
-    const observe = stop ? makeWorkspaceUiCode({mode: 'observe', discover_roots: true,
-      expected_origin: task.origin, expected_build: task.build, deadline_at: task.deadline}) : null;
     return makeStudioBrowserCode(runProcessesPanel, task, processesPanelSurface, makeStudioReceipt,
-      readProcessesTree, createTextRedactor, processesCommands, processesDiagnostics, observe);
+      readProcessesTree, createTextRedactor, processesCommands, processesDiagnostics);
   },
   validateReceipt(operation, receipt) {
     if (receipt.status !== 'SUCCEEDED') return;
@@ -76,23 +72,35 @@ export const processesPanelOp = {
   },
 };
 
-async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, receipt, readTree, redactor, commandSurface, diagnostics, observe) {
+async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, receipt, readTree, redactor, commandSurface, diagnostics) {
   const {document_id, workflow_id, action} = task.parameters;
+  const stopping = action === 'cancel' || action === 'cancel_all';
   let effect = false;
   const inspect = (step, data, ticket = 'null') =>
     `(${surface.toString()})((${runtime.toString()})(${JSON.stringify(task)}),${JSON.stringify(task)},
       ${readTree.toString()}, ${redactor.toString()}, ${commandSurface.toString()}, ${diagnostics.toString()}, ${JSON.stringify(step)}, ${JSON.stringify(data)}, ${ticket})`;
-  const read = (step = 'snapshot', data = null) => page.evaluate(inspect(step, data));
   const handles = new Set();
+  let verifyOwner;
+  const read = (step = 'snapshot', data = null) => verifyOwner
+    ? verifyOwner.evaluate((owner, code) => eval(code)(owner),
+      `verifyOwner => ${inspect(step, data, '{verifyOwner}')}`)
+    : page.evaluate(inspect(step, data));
+  const holdVerifyOwner = async () => {
+    verifyOwner = await page.evaluateHandle(inspect('verify_owner', null));
+    handles.add(verifyOwner);
+  };
+  const release = async handle => {
+    await handle.dispose();
+    handles.delete(handle);
+  };
   const capture = async (step, data = null, previous = null) => {
     const code = `(held, previous) => ${inspect(step, data, '{held, previous}')}`;
     const handle = previous ? await previous.evaluateHandle((prior, code) => eval(code)(null, prior), code)
       : await page.evaluateHandle(`(${code})(null, null)`);
     handles.add(handle);
-    const proof = await handle.evaluate(ticket => ticket?.proof ?? null);
-    if (proof) return {handle, proof, code};
-    await handle.dispose();
-    handles.delete(handle);
+    const sample = await handle.evaluate(ticket => ticket && ({proof: ticket.proof, geometry: ticket.geometry}));
+    if (sample) return {handle, ...sample, code};
+    await release(handle);
     return null;
   };
   const stopClick = async (ticket, {options = {clickCount: 1}, changes = true} = {}) => {
@@ -115,13 +123,24 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
     code: 'PROCESSES_PANEL_PRECONDITION', message});
   let menuOpened = false;
   let menuSource;
-  const openMenu = async (after = false) => {
-    const args = {after};
-    if (observe) menuSource = await capture('open_menu', args);
-    const before = observe ? menuSource?.proof : await read('open_menu', args);
+  const openMenu = async ({after = false, verifyOnly = false} = {}) => {
+    const args = {after, verifyOnly};
+    if (verifyOnly) {
+      const stable = await wait(async () => {
+        const first = await read('open_menu', args);
+        const second = await read('open_menu', args);
+        return first?.point && second?.point && JSON.stringify(first) === JSON.stringify(second) ? second : null;
+      }, 'stable Processes context menu point');
+      if (Date.now() >= task.deadline) throw Error('Processes context menu deadline elapsed');
+      menuOpened = true;
+      await page.mouse.click(stable.point.x, stable.point.y, {button: 'right'});
+      return wait(() => read('menu', stable), 'Processes context menu');
+    }
+    if (stopping) menuSource = await capture('open_menu', args);
+    const before = stopping ? menuSource?.proof : await read('open_menu', args);
     if (!before?.point) throw Error('Processes context menu unavailable');
     menuOpened = true;
-    if (observe) await stopClick(menuSource, {options: {button: 'right', clickCount: 1}, changes: false});
+    if (stopping) await stopClick(menuSource, {options: {button: 'right', clickCount: 1}, changes: false});
     else await click(before, () => read('open_menu', args), {button: 'right'}, false);
     return wait(() => read('menu', before), 'Processes context menu');
   };
@@ -133,7 +152,6 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
   };
   try {
     const {via, answer, show_completed} = task.parameters;
-    if (observe && !await read('has_epoch')) await eval(observe)(page);
     if (action === 'inspect') return succeeded(await read());
     if (action === 'scroll') {
       const before = await read('scroll');
@@ -182,10 +200,12 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
     if (action === 'menu' || action === 'set_history') {
       let state = await openMenu();
       if (action === 'set_history' && state.show_completed !== show_completed) {
+        await holdVerifyOwner();
         const before = await read('command');
         await click(before, () => read('command'));
         await wait(() => read('menu_dismissed'), 'history menu dismissal');
-        state = await openMenu();
+        menuOpened = false;
+        state = await openMenu({verifyOnly: true});
         if (state.show_completed !== show_completed) throw Error('History filter unchanged');
       }
       await dismiss();
@@ -198,13 +218,26 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
       const history = viaMenu || removes ? await openMenu() : null;
       if (removes && history?.show_completed !== true) throw Error('Show completed history before deleting');
       if (!viaMenu && history) await dismiss();
-      const step = observe ? await capture('command', {viaMenu}, menuSource?.handle) : null;
-      const before = observe ? step?.proof : await read('command', {viaMenu});
-      if (observe) await stopClick(step);
+      if (removes) await holdVerifyOwner();
+      const step = stopping ? await capture('command', {viaMenu}, menuSource?.handle) : null;
+      const before = stopping ? step?.proof : await read('command', {viaMenu});
+      if (stopping) await stopClick(step);
       else await click(before, () => read('command', {viaMenu}));
       let question = null;
       if (action === 'cancel_all') {
-        const dialog = await wait(() => capture('confirm', before, step.handle), 'exact Processes confirmation');
+        let previousDialog;
+        const dialog = await wait(async () => {
+          const first = await capture('confirm', before, previousDialog?.handle ?? step.handle);
+          if (!first) return null;
+          if (previousDialog) await release(previousDialog.handle);
+          previousDialog = first;
+          const second = await capture('confirm', before, first.handle);
+          if (!second) return null;
+          previousDialog = second;
+          await release(first.handle);
+          return JSON.stringify(first.proof) === JSON.stringify(second.proof)
+            && JSON.stringify(first.geometry) === JSON.stringify(second.geometry) ? second : null;
+        }, 'stable Processes confirmation');
         question = dialog.proof.question;
         await stopClick(dialog);
         if (dialog.proof.changed) {
@@ -229,11 +262,11 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
       }
       let output = await wait(() => read('result', before), 'outcomes for the exact process targets');
       if (removes) {
-        const after = await openMenu(true);
+        menuOpened = false;
+        const after = await openMenu({after: true, verifyOnly: true});
         await dismiss();
         if (after.show_completed !== true) throw Error('History was hidden, deletion could not be verified');
-        output = await read('result', before);
-        if (!output) throw Error('The removed process group could not be verified');
+        output = await wait(() => read('result', before), 'outcomes for the removed process targets');
       }
       return succeeded({...output, command: {...output.command, targets: before.eligible.slice(0, 6),
         target_count: before.eligible.length, ...(mass ? {answer, question} : {})}});

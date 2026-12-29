@@ -16,9 +16,10 @@ export function processesCommands(ui, task, scope, step, data) {
     && !el.closest('.x-menu-item-disabled,.x-item-disabled,[aria-disabled="true"]'));
   const allowsErrorToast = action === 'set_history' || action === 'menu'
     || (action === 'error' || action === 'show_node') && via === 'menu';
+  const dialogsAllowed = ({foreignDialogs}) => foreignDialogs.every(el => allowsErrorToast && isErrorToast(el));
   const ready = (expectedMenu = null, expectedModal = null) => {
     const overlays = classifyOverlays({prep, expectedModal});
-    return overlays.foreignDialogs.every(el => allowsErrorToast && isErrorToast(el))
+    return dialogsAllowed(overlays)
       && !overlays.blockingMasks.length
       && overlays.menus.every(el => el === expectedMenu);
   };
@@ -56,19 +57,25 @@ export function processesCommands(ui, task, scope, step, data) {
     }))}};
 
   }
-  if (!tree) return null;
   if (step === 'open_menu') {
-    need(!menu && ready(), 'A foreign overlay is open');
+    if (!tree && !data?.verifyOnly) return null;
+    const overlays = classifyOverlays({prep});
+    need(!menu && !overlays.menus.length && dialogsAllowed(overlays), 'A foreign overlay is open');
+    if (data?.verifyOnly && (!tree || overlays.blockingMasks.length)) return null;
+    need(!overlays.blockingMasks.length, 'A foreign overlay is open');
     need(!target || data?.after === true || (same && entry.row.rendered), 'The process target changed');
     const candidate = same && entry.row.rendered ? entry : allRows.find(({row}) => row.rendered && !row.deleted);
     const grid = side === 'right' ? tree.right : tree.left;
-    const cell = side === 'right' ? candidate?.percentCell ?? candidate?.normal : candidate?.number;
+    const cell = side === 'right' ? candidate?.safeRightCells.find(element => hitPoint(element)) : candidate?.number;
     // A blank menu is only opened over the empty grid, never over an unbound row.
+    if (data?.verifyOnly && !candidate && tree.count !== 0) return null;
     need(candidate || tree.count === 0, 'No rendered process row is available for the context menu');
-    const control = cell ?? grid;
-    const proof = {...point(control), selected: candidate ? binding(candidate) : null};
+    const control = candidate ? cell : grid;
+    const proof = {...point(control), selected: candidate ? binding(candidate) : null,
+      ...(data?.verifyOnly && {count: tree.count})};
     return bindControl(proof, control, stopping ? eligible() : same ? [binding(entry)] : []);
   }
+  if (!tree) return null;
   if (step === 'menu') {
     if (!menu || !ready(menu)) return null;
     const selected = data?.selected;

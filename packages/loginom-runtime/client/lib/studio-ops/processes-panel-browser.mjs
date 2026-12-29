@@ -18,10 +18,17 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     && conn.UserName === task.account && owner?.account === task.account
     && owner.connection === conn && owner.nativeSession === conn.Session
     && owner.remote === conn.FRemoteSession && owner.local === conn.FSession, 'Studio session unavailable');
-  const epochState = globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
-  if (step === 'has_epoch') return epochState?.document === document && Boolean(epochState.observer);
   const panel = one([...exact('ConsoleForm'), ...exact('MF;ConsoleForm')]
     .filter(el => !el.classList.contains('x-hidden-offsets')), 'visible Processes panel');
+  const sessionRefs = [document, prep, prepared, owner, app, main, conn, conn.Session, conn.FRemoteSession, conn.FSession];
+  const panelRefs = [panel, native(panel)];
+  const sameRefs = (left, right) => left.length === right.length && left.every((ref, index) => ref === right[index]);
+  if (step === 'verify_owner') return {sessionRefs, panelRefs};
+  if (ticket?.verifyOwner) {
+    const original = ticket.verifyOwner;
+    need(sameRefs(original.sessionRefs, sessionRefs)
+      && (!panel || sameRefs(original.panelRefs, panelRefs)), 'Processes owner changed');
+  }
   const tid = panel?.getAttribute('data-tid') ?? null;
   const menu = one(exact('mnContextMenu'));
   const toggle = () => one(exact('MF;cntMain;tlbMainToolbar;btnProgress'));
@@ -150,14 +157,13 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     .filter(({row}) => row.target.process_id === id || row.target.process_id.startsWith(id + '.'))
     .every(({row}) => terminal(row) && !row.loading && (row.loaded === true || row.leaf));
   const bindControl = (proof, element, targets, anchors = []) => {
-    if (!ticket) return proof;
+    if (!ticket || ticket.verifyOwner) return proof;
     if (!proof.point) return null;
     const {held, previous} = ticket;
     const views = tree.grids.map(native);
     const store = views[0].getStore();
     const root = store.getRoot?.() ?? store.getRootNode?.();
-    const ownerRefs = [document, prep, prepared, owner, app, main, conn, conn.Session, conn.FRemoteSession,
-      conn.FSession, panel, native(panel), ...tree.grids, ...views, store, root, root.data];
+    const ownerRefs = [...sessionRefs, ...panelRefs, ...tree.grids, ...views, store, root, root.data];
     const rootId = id => id.split('.')[0];
     const targetIds = new Set(targets.map(value => value.process_id));
     const entries = task.parameters.action === 'cancel_all'
@@ -173,27 +179,26 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     const hit = document.elementFromPoint(x, y);
     need(geometry.every(Number.isFinite) && rect.width > 0 && rect.height > 0
       && x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && element.contains(hit), 'Processes control is covered or clipped');
-    const controlRefs = [element, element.parentElement, hit, ...anchors,
-      ...[element, ...anchors].map(native), ...entries.flatMap(({locked, normal}) => [locked, normal])];
-    need(epochState?.document === document && epochState.epoch && epochState.observer, 'Document version unavailable');
-    epochState.captureMutations(epochState.observer.takeRecords());
-    const {epoch, revision} = epochState;
-    need(Number.isSafeInteger(revision), 'Document revision unavailable');
-    const sameRefs = (left, right) => left.length === right.length && left.every((ref, index) => ref === right[index]);
+    const controlRefs = [element, element.parentElement, hit, ...anchors, ...[element, ...anchors].map(native)];
+    // Row tables can repaint independently of a menu, header or confirmation button.
+    if (step === 'row' || step === 'open_menu') {
+      controlRefs.push(...entries.flatMap(({locked, normal}) => [locked, normal]));
+    }
     const bindings = JSON.stringify(entries.map(({row}) => row.target));
     for (const prior of [previous, held]) {
       if (!prior) continue;
-      need(prior.epochState === epochState && prior.epoch === epoch && sameRefs(prior.ownerRefs, ownerRefs),
-        'Processes owner changed');
+      need(sameRefs(prior.ownerRefs, ownerRefs), 'Processes owner changed');
       // Opening the question may repaint the UI. An affirmative answer still
       // needs the same native process tree, independently of that repaint.
-      if (prior === held || step !== 'confirm' || (task.parameters.answer === 'yes' && !proof.changed)) {
+      const sameDialog = step === 'confirm' && Boolean(prior.proof.question);
+      if (prior === held || sameDialog || step !== 'confirm' || (task.parameters.answer === 'yes' && !proof.changed)) {
         need(prior.bindings === bindings && sameRefs(prior.targetRefs, targetRefs), 'Processes targets changed');
       }
+      if (sameDialog) need(sameRefs(prior.controlRefs, controlRefs), 'Processes control changed');
     }
-    if (held) need(held.revision === revision && sameRefs(held.controlRefs, controlRefs)
+    if (held) need(sameRefs(held.controlRefs, controlRefs)
       && sameRefs(held.geometry, geometry) && JSON.stringify(held.proof) === JSON.stringify(proof), 'Processes control changed');
-    return {proof, ownerRefs, targetRefs, controlRefs, geometry, bindings, epochState, epoch, revision};
+    return {proof, ownerRefs, targetRefs, controlRefs, geometry, bindings};
   };
   const output = () => {
     const index = entry ? allRows.indexOf(entry) : 0;
@@ -256,14 +261,17 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   const descendants = allRows.filter(({row}) => row.target.process_id.startsWith(target.process_id + '.'));
   const expectedExpansion = action === 'expand';
   const rowEl = action === 'select' ? null : one(all('tr.x-grid-row', entry.locked), 'process tree row') ?? entry.locked;
-  const verified = action === 'select' ? entry.row.selected : entry.row.expanded === expectedExpansion
-    && rowEl.classList.contains('x-grid-tree-node-expanded') === expectedExpansion
-    && (expectedExpansion
-      ? entry.row.loaded === true && !entry.row.loading && (!descendants.length
-        || descendants.some(({row}) => row.parent_id === target.process_id && row.rendered))
-      : descendants.every(({row}) => !row.rendered_left && !row.rendered_right));
+  const verified = action === 'select'
+    ? entry.row.selected && (side === 'right' ? entry.row.focused_right : entry.row.focused_left)
+    : entry.row.expanded === expectedExpansion
+      && rowEl.classList.contains('x-grid-tree-node-expanded') === expectedExpansion
+      && (expectedExpansion
+        ? entry.row.loaded === true && !entry.row.loading && (!descendants.length
+          || descendants.some(({row}) => row.parent_id === target.process_id && row.rendered))
+        : descendants.every(({row}) => !row.rendered_left && !row.rendered_right));
   if (step === 'row_result') return {verified, output: verified ? output() : null};
-  const elm = action === 'select' ? (side === 'left' ? entry.number : entry.percentCell) : entry.expander;
-  return {tid, target: entry.row.target, verified, point: hitPoint(elm),
+  const element = action !== 'select' ? entry.expander : side === 'left' ? entry.number
+    : entry.safeRightCells.find(cell => hitPoint(cell));
+  return {tid, target: entry.row.target, verified, point: hitPoint(element),
     grids: tree.grids.map(grid => grid.id)};
 }
