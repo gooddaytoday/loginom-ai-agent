@@ -105,7 +105,7 @@ const decodeUnknownWrite = Schema.decodeUnknownSync(Schema.fromJsonString(Schema
 })))
 
 type ExportedWrite = { chat: string; operation_ref: string; status: "unknown" }
-type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?: unknown; write?: ExportedWrite }
+type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?: unknown; write?: ExportedWrite; expired?: number }
 const MAX_DUMP_BYTES = 8 * 1024 * 1024
 
 export function administratorReport(input: {
@@ -200,8 +200,8 @@ function runtimeSources(runtime: string, chat: string | undefined, recent: numbe
     runtime,
     "runtime",
     chat
-      ? /^(?:(?:startup-\d+\/)?startup-(?:phases|failures)\.jsonl|runtime-close-[^/]+\.json)$/
-      : /^(?:startup-\d+\/)?startup-(?:phases|failures)\.jsonl$/,
+      ? /^(?:(?:startup-\d+\/)?startup-(?:phases|failures)(?:\.old)?\.jsonl|runtime-close-[^/]+\.json)$/
+      : /^(?:startup-\d+\/)?startup-(?:phases|failures)(?:\.old)?\.jsonl$/,
   ).slice(0, recent)
   if (!chat) {
     return [
@@ -209,12 +209,13 @@ function runtimeSources(runtime: string, chat: string | undefined, recent: numbe
       [],
       collectDiagnosticFiles(runtime, "runtime", /^diagnostics\/[^/]+\/events\.jsonl$/).slice(0, recent),
       startup,
+      [],
     ]
   }
   const attempts = collectDiagnosticFiles(
     runtime,
     "runtime",
-    new RegExp(`^generations/[^/]+/chats/${chat}/attempts/[^/]+/(?:execution-events\\.jsonl|session\\.json)$`),
+    new RegExp(`^generations/[^/]+/chats/${chat}/attempts/[^/]+/(?:execution-events\\.jsonl|session\\.json|journal-expired\\.json)$`),
   )
   // Session diagnostics are keyed by the dock session id from session.json.
   const dockSessions = new Set<string>()
@@ -227,13 +228,20 @@ function runtimeSources(runtime: string, chat: string | undefined, recent: numbe
     }
   }
   const dock = new Set([...dockSessions].map((id) => sha256("dock:" + id)))
+  const journals = attempts.filter((item) => item.name.endsWith("/execution-events.jsonl"))
+  const present = new Set(journals.map((item) => item.name))
   return [
-    attempts.filter((item) => item.name.endsWith("/execution-events.jsonl")),
+    journals,
     attempts.filter((item) => item.name.endsWith("/session.json")),
     collectDiagnosticFiles(runtime, "runtime", /^diagnostics\/[a-f0-9]{64}\/events\.jsonl$/).filter((item) =>
       dock.has(item.name.split("/")[2]),
     ),
     startup,
+    // Retention (`./run-retention`) leaves this note before it removes a journal.
+    attempts
+      .filter((item) => item.name.endsWith("/journal-expired.json"))
+      .map((item) => ({ ...item, name: item.name.replace(/journal-expired\.json$/, "execution-events.jsonl") }))
+      .filter((item) => !present.has(item.name)),
   ]
 }
 
@@ -527,9 +535,9 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
   // Runtime keys attempts by sha256(sessionID) (loginom-host/src/host-port.ts).
   const chat = input.sessionID ? sha256(input.sessionID) : undefined
   // Priority order decides what is dropped first when the archive budget is short.
-  const [attempts, attemptMeta, diagnostics, startup] = input.runtime
+  const [attempts, attemptMeta, diagnostics, startup, expired] = input.runtime
     ? runtimeSources(input.runtime, chat, limits.recentAttempts)
-    : [[], [], [], []]
+    : [[], [], [], [], []]
   const sources: Source[] = [
     ...attempts.map((entry) => ({ name: entry.name, priority: 1, entry })),
     ...(input.writeOutcomes ? unknownWriteSources(input.writeOutcomes, chat, chat ? limits.files : limits.recentAttempts) : []),
@@ -546,6 +554,7 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
           entry,
         })),
     ),
+    ...expired.map((entry) => ({ name: entry.name, priority: 99, expired: entry.mtime })),
   ].sort((a, b) => a.priority - b.priority)
 
   const { BlobReader, BlobWriter, ZipWriter } = await import("@zip.js/zip.js")
@@ -574,6 +583,10 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
     files.push(record)
     if (hasExportSecret(name)) {
       record.reason = "secret-in-path"
+      continue
+    }
+    if (source.expired !== undefined) {
+      Object.assign(record, { reason: "retention-expired", removedAt: new Date(source.expired).toISOString() })
       continue
     }
     // Older files may hold erased secrets. The write projection consists only of Host IDs and a fixed status.

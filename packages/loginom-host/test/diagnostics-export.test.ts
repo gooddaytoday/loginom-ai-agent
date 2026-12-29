@@ -202,6 +202,25 @@ test("chat archives keep shutdown status without runtime session or attempt IDs"
   expect(JSON.parse(text("runtime/" + ack))).toEqual({ closed_ack: true, exit_code: 0 })
 })
 
+test("an old chat's archive says that its step journal expired", async () => {
+  const { runtime } = profile()
+  const expired = attemptDir(runtime, "ses_old", "a1")
+  put(join(expired, "journal-expired.json"), JSON.stringify({ version: 1, expired_at: "2026-12-01T00:00:00.000Z" }))
+  // The note comes before the removal, so a journal that is still there is exported as usual.
+  const held = attemptDir(runtime, "ses_old", "a2")
+  put(join(held, "journal-expired.json"), "{}")
+  put(join(held, "execution-events.jsonl"), JSON.stringify({ phase: "held" }) + "\n")
+  put(join(runtime, "startup-phases.old.jsonl"), JSON.stringify({ phase: "login" }) + "\n")
+  const { files, manifest } = await unpack((await buildDiagnosticsArchive({ runtime, sessionID: "ses_old", knownSecrets: [], secretsRetiredAt: Date.now() - 60_000 })).zip)
+  const name = (attempt: string) => `runtime/generations/1/chats/${sha("ses_old")}/attempts/${attempt}/execution-events.jsonl`
+  expect(manifest.files.filter((file: { name: string }) => file.name.includes("/attempts/")).toSorted((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name))).toEqual([
+    { name: name("a1"), status: "omitted", reason: "retention-expired", removedAt: expect.stringMatching(/^\d{4}-/) },
+    expect.objectContaining({ name: name("a2"), status: "included" }),
+  ])
+  expect(files.has("runtime/startup-phases.old.jsonl")).toBe(true)
+  expect([...files.keys()].some((file) => file.includes("journal-expired"))).toBe(false)
+})
+
 test("archives mask cookie arrays and URL sessions while retaining Dock session IDs", async () => {
   const p = profile()
   const file = join(attemptDir(p.runtime, "ses_credentials", "a1"), "execution-events.jsonl")

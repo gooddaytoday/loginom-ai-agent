@@ -35,6 +35,7 @@ import { packageFolderPath } from "../../loginom-runtime/src/package-folder-path
 import { decodeFolderListings, decodePackageStorageListing, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { readReferenceTarget, scanPackageReferences } from "./package-references"
 import { ReadReferences, referencesNotChecked } from "./package-references-contract"
+import { retainRuns } from "./run-retention"
 import { packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { UploadInput, validUpload } from "./package-upload"
 import { BrowserPID, startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
@@ -438,6 +439,15 @@ export async function createLoginomHost(options: {
         return undefined
       },
     )
+  // Nothing waits for the cleanup of old runs but the close, which stops it between files.
+  const runCleanup = new AbortController()
+  let cleaningRuns: Promise<unknown> = verifiedResources
+  function cleanRuns() {
+    cleaningRuns = cleaningRuns.then(async () => {
+      for (const directory of [runtimeStateDir, join(root, "validation")]) await retainRuns(directory, { signal: runCleanup.signal })
+    }).catch(() => undefined)
+  }
+  cleanRuns()
   type Runtime = Awaited<ReturnType<typeof supervise>> & { network?: { allowed: readonly string[] } }
   type PackageViewClose = "closed" | "busy" | "unavailable"
   type PackageView = { runtime: Promise<Runtime>; ready?: Runtime; closing?: Promise<PackageViewClose> }
@@ -718,6 +728,7 @@ export async function createLoginomHost(options: {
         })
         .finally(() => starting.delete(start))
       if (!runtime) continue
+      if (!packageStorage) void runtime.exited.then(cleanRuns)
       if (!repeatable || !looser(browser, connection.url)) return Object.assign(runtime, { network: browser })
       // It got ready just as the contour closed, and nobody has worked in it yet.
       await runtime.close().catch((error: unknown) => startupFailure(new RuntimeStartupError(error, false), packageStorage))
@@ -1263,6 +1274,7 @@ export async function createLoginomHost(options: {
     globalThis.clearTimeout(retireAgain)
     service.beginClose()
     resourceController.abort()
+    runCleanup.abort()
     for (const controller of dashboardOperations.keys()) controller.abort(new Error("DASHBOARD_CANCELLED"))
     for (const controller of packageOperations) controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
   }
@@ -1760,7 +1772,7 @@ export async function createLoginomHost(options: {
       const prepared = preparePackageViewShutdown()
       if (prepared !== true && !await prepared) throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
       beginClose()
-      await verifiedResources
+      await cleaningRuns
       await Promise.allSettled([...dashboardOperations.values(), packageTail])
       await service.close()
       // Startup failures and retired or unexpectedly exited children retain
