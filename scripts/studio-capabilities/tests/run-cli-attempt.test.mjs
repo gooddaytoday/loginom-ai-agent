@@ -135,13 +135,15 @@ if "${fault}" == "children file missing":
 
 test("two slots admit at most two attempts and release a slot after SIGTERM", async (t) => {
   const root = fixture(t)
+  const env = { ...process.env }
+  delete env.STUDIO_ATTEMPT_SLOTS
   const attempts = [1, 2, 3, 4].map((n) => {
     const marker = join(root, `started-${n}`)
     const child = spawn(wrapper, [root, "10", "--", "bash", "-c", `
       sleep 30 &
       printf '%s\n' "$ATTEMPT_DIR" "$!" > "$1"
       wait
-    `, "fixture", marker], { stdio: "ignore" })
+    `, "fixture", marker], { stdio: "ignore", env })
     const done = once(child, "exit")
     t.after(() => child.kill())
     return { child, done, marker }
