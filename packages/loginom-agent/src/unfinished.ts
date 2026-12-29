@@ -501,9 +501,27 @@ export function resultsRead(messages: readonly SessionMessage.MediaInfo[], read:
   return { before: [...before.values()], both }
 }
 
+const ofOriginal = /до (?:прав|исправ|измен)|прежн|исходн|before|original/i
+const ofCopy = /после|нов(?:ые|ых|ый|ого|ая)|after|new/i
+const denies = /не (?:был[аио]? )?(?:прочит|посчит|счита|получ)|недоступ|not (?:been )?(?:read|calculated|available)|unavailable/i
+
 /**
- * What the card says of the numbers that a report leaves out, by what its steps have read. The agent's own phrase would be
- * no better: one repeated «до правок недоступны» over a read of the original even after it was told of that read.
+ * Whether the reason says that nobody read the numbers of the original, over a step that the agent itself has named as their
+ * read in a report of this turn. Seen twice on a card. Without that name the main number may be in another node.
+ */
+export function numbersDenied(turn: Messages, phrase: string, { before }: ReturnType<typeof resultsRead>) {
+  const named = callsOf(turn).flatMap(({ name, state }) =>
+    name === packageFixReportTool && state.status !== "streaming" && Array.isArray(state.input.totals) ? state.input.totals : [],
+  )
+  return (
+    ofOriginal.test(phrase) && denies.test(phrase) && !ofCopy.test(phrase) &&
+    named.some((total) => isRecord(total) && before.some(({ id }) => id === total.beforeBy))
+  )
+}
+
+/**
+ * What the card says beside the reason of a report without numbers: the nodes that its steps have read. The application
+ * does not know which of them holds the main numbers.
  */
 export function numbersRecord({ before, both }: ReturnType<typeof resultsRead>): PackageFixRecord["totalsRead"] {
   const nodes = [...new Set((both.length ? both : before).map(({ node }) => node.label))].slice(0, mostNamed)
@@ -511,16 +529,26 @@ export function numbersRecord({ before, both }: ReturnType<typeof resultsRead>):
 }
 const askAgain = "send totalsMissing again"
 
-/** What a report without numbers passes over: steps of this fix that did read a result of the original. Said once. */
+/**
+ * What a report without numbers passes over: steps of this fix that did read a result of the original. Said once, and no run
+ * is asked for when one of these nodes has failed since the last change: it may call a service that takes money or minutes.
+ */
 export function numbersUntold(turn: Messages, { items, totalsMissing }: PackageFixReport, { before, both }: ReturnType<typeof resultsRead>) {
   const said = (words: string) =>
     callsOf(turn).some(({ name, state }) => name === packageFixReportTool && state.status === "error" && state.error.message.includes(words))
   if (said(askAgain) || !totalsMissing?.trim() || !changedFindings(items).length) return
+  const calls = callsOf(turn)
+  const failed = calls.slice(changes(calls).at(-1)?.at ?? 0).some((call) => {
+    if (!blocked(call) || correctable(call) || call.state.status === "streaming") return false
+    const { target } = call.state.input
+    const node = facts(call)?.node?.guid ?? (isRecord(target) && isRecord(target.ref) ? target.ref.node_id : undefined)
+    return before.some((step) => plainGuid(step.node.guid) === plainGuid(node))
+  })
 
   if (both.length)
     return `${detailsRefusal}these steps read the same result before the first change and as the saved copy gives it: ${both.map(({ id, node, after }) => `«${node.label}» (beforeBy ${id}, afterBy ${after})`).join(", ")}. Give totals with them instead of totalsMissing, and run nothing for that. If none of them shows a main number of the result, ${askAgain}.`
-  if (before.length && !said(refusedRead))
-    return `${detailsRefusal}read the same numbers of the copy now: run the node that shows them with a new operation_id and no new settings, then send totals with that step as afterBy and the beforeBy given here: ${before.map(({ id, node }) => `«${node.label}» (node_id ${node.guid}, beforeBy ${id})`).join(", ")}. Only if Loginom refuses that run, or none of these shows a main number of the result, ${askAgain}: the card then says by itself which numbers were read.`
+  if (before.length && !failed && !said(refusedRead))
+    return `${detailsRefusal}read the same numbers of the copy now: run the node that shows them with a new operation_id and no new settings, then send totals with that step as afterBy and the beforeBy given here: ${before.map(({ id, node }) => `«${node.label}» (node_id ${node.guid}, beforeBy ${id})`).join(", ")}. Only if Loginom refuses that run, or none of these shows a main number of the result, ${askAgain} with the true reason: the card shows it beside the nodes that were read.`
 }
 
 /** What a fix from the card has to report on, and what to note and read for it while the copy still is the original. */

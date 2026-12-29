@@ -81,7 +81,7 @@ const boot = Effect.gen(function* () {
       const stepNode = { document_id: "doc", workflow_id: "workflow", node_id: id }
       // A step named `sum-…` shows the rows of the result.
       const result = { node: { guid: "sum", label: "Сводка", type: "TBGGroupDataEngine" }, ports: [{ index: 0, guid: "port", rowCount: 3, columnCount: 2 }] }
-      const value = { ...receipt(String(input.name), id), ...(made && { stepNode }), ...(id.startsWith("sum-") && result) }
+      const value = { ...receipt(String(input.name), id), ...(made && { stepNode }), ...(id.startsWith("sum-") && result), ...(id.startsWith("failed-sum") && { node: result.node }) }
       const path = (input.args as { package_path?: string }).package_path?.replace(/^\/user/, "/ivan")
       const copy = path?.replace(".lgp", " — правка агента.lgp")
       const workspace = { document_id: "doc", workflow_ref: { workflow_id: "workflow" }, package_ref: { path: copy ?? null, persisted: !!copy } }
@@ -216,7 +216,7 @@ const fixed = (checkedBy: string) => ({ findingId: "period", status: "fixed", te
 // An edit is reported as failed only with the step that Loginom refused.
 const refusedName = read("failed-name")
 const failed = { findingId: "naming", status: "failed", text: "Loginom не принял название", checkedBy: "failed-name" }
-const numbered = (numbers: object, ...items: unknown[]) => ({ tool, input: { version: 1, items, ...numbers } })
+const numbered = <Numbers extends object>(numbers: Numbers, ...items: unknown[]) => ({ tool, input: { version: 1, items, ...numbers } })
 const report = (...items: unknown[]) => numbered({ totalsMissing: "Итог в этой проверке не считали" }, ...items)
 /** A change of the calculation: a step without a target is none. */
 const change = (id: string) => ({
@@ -435,7 +435,7 @@ describe("the report of a fix", () => {
   )
 
   it.live(
-    "never shows a reason that the steps disprove, and tells the agent first how to read the numbers",
+    "keeps the agent's reason beside what its steps have read, unless they disprove it, and says first how to read the numbers",
     () =>
       Effect.gen(function* () {
         const app = yield* boot
@@ -444,14 +444,26 @@ describe("the report of a fix", () => {
         const untrue = numbered({ totalsMissing: "Числа до правок недоступны: рабочая копия уже содержала изменения." }, fixed("sum-1"), failed)
         const asked = { status: "error", error: { message: expect.stringMatching(/read the same numbers of the copy now[^]*«Сводка» \(node_id sum, beforeBy sum-base\)/) } }
 
-        // Seen on 28.12: the agent repeats the same phrase, and it was on the card.
+        const recorded = (session: Parameters<typeof app.calls>[0]) =>
+          app.calls(session, tool).pipe(Effect.map((calls) => calls.at(-1)))
+        const kept = { version: 1, reviewTurnID: "msg_review", packagePath: "/user/Заказы.lgp", items: [fixed("sum-1"), failed], totalsRead: { nodes: ["Сводка"], after: false } }
+
+        // Seen on 28.12: the agent repeats the same phrase. The application cannot tell whether this node has the main numbers.
         const session = yield* app.create()
         yield* app.prompt(session, [...start, untrue, untrue, { text: "Готово." }], plan)
-        const calls = yield* app.calls(session, tool)
-        expect(calls).toMatchObject([asked, { status: "completed" }])
-        expect(calls.at(-1)).toHaveProperty("metadata.loginomPackageFix", {
-          version: 1, reviewTurnID: "msg_review", packagePath: "/user/Заказы.lgp", items: [fixed("sum-1"), failed], totalsRead: { nodes: ["Сводка"], after: false },
-        })
+        expect(yield* app.calls(session, tool)).toMatchObject([asked, { status: "completed" }])
+        expect(yield* recorded(session)).toHaveProperty("metadata.loginomPackageFix", { ...kept, totalsMissing: untrue.input.totalsMissing })
+
+        // Here the agent itself has given that read as the main number before the changes.
+        const named = yield* app.create()
+        yield* app.prompt(named, [...start, numbered(totals("sum-base", "sum-1"), fixed("sum-1"), failed), untrue, untrue, { text: "Готово." }], plan)
+        expect(yield* recorded(named)).toHaveProperty("metadata.loginomPackageFix", kept)
+
+        // The run that would show the numbers after the change has failed already: it may call a paid service, so it is not asked for again.
+        const honest = numbered({ totalsMissing: "Сервис курсов не ответил на расчёт после правки" }, fixed("sum-1"), failed)
+        const tried = yield* app.create()
+        yield* app.prompt(tried, [...start, read("failed-sum-2"), honest, { text: "Готово." }], plan)
+        expect(yield* app.calls(tried, tool)).toMatchObject([{ status: "completed", metadata: { loginomPackageFix: { ...kept, totalsMissing: honest.input.totalsMissing } } }])
 
         const again = yield* app.create()
         yield* app.prompt(again, [...start, untrue, read("sum-2"), numbered(totals("sum-base", "sum-2"), fixed("sum-2"), failed), { text: "Готово." }], plan)

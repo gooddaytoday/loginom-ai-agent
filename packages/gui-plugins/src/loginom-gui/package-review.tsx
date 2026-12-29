@@ -507,13 +507,15 @@ function ReviewNumbers(props: { outcome: ReviewOutcome }) {
 
   const numbers = createMemo(() => {
     const { reported, totals = [], totalsMissing, totalsRead } = props.outcome
+    const reason = totalsMissing?.trim()
 
-    const missing = totalsRead
-      ? ctx.t(totalsRead.after ? "packageReview.numbers.readBoth" : "packageReview.numbers.readBefore", { nodes: totalsRead.nodes.join(", ") })
-      : totalsMissing?.trim()
+    const missing = [
+      totalsRead && ctx.t(totalsRead.after ? "packageReview.numbers.readBoth" : "packageReview.numbers.readBefore", { nodes: totalsRead.nodes.join(", ") }),
+      reason && (totalsRead ? ctx.t("packageReview.numbers.said", { reason }) : reason),
+    ].filter((line) => !!line)
 
     // A round that ended without its report may have changed the copy since these were read.
-    if (!reported || (!totals.length && !missing)) return
+    if (!reported || (!totals.length && !missing.length)) return
     const changed = totals.filter(totalChanged)
     const kind = !totals.length ? "missing" : changed.length ? "changed" : "same"
 
@@ -525,7 +527,9 @@ function ReviewNumbers(props: { outcome: ReviewOutcome }) {
       {(found) => (
         <section aria-labelledby={headingID} class="@container flex min-w-0 flex-col gap-1">
           <h4 id={headingID} class="min-w-0 text-13-regular font-[600] wrap-anywhere">{ctx.t(`packageReview.numbers.${found().kind}`)}</h4>
-          <Show when={found().rows.length} fallback={<p class="min-w-0 text-v2-text-text-muted wrap-anywhere">{found().missing}</p>}>
+          <Show when={found().rows.length} fallback={
+            <For each={found().missing}>{(line) => <p class="min-w-0 text-v2-text-text-muted wrap-anywhere">{line}</p>}</For>
+          }>
             {/* The roles stay when a narrow card lays the rows out as pairs. */}
             <table role="table" aria-labelledby={headingID} class="w-full table-fixed border-collapse tabular-nums @max-md:block">
               <thead role="rowgroup" class="text-v2-text-text-muted @max-md:sr-only">

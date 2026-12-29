@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { decisionsMarker, decisionsReportTool } from "../src/decisions-contract"
 import { packageFixMarker, packageFixReportTool, packageReviewReportTool, refusedRead } from "../src/package-review-contract"
 import {
-  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixNumbersOld, fixNumbersSource, fixReportOwed, fixReportSource, numbersRead, numbersRecord, numbersUntold, openReport, resultsRead, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixNumbersOld, fixNumbersSource, fixReportOwed, fixReportSource, numbersDenied, numbersRead, numbersRecord, numbersUntold, openReport, resultsRead, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -725,6 +725,10 @@ test("a report that calls the numbers unread goes back once, with the steps that
   const late = untold([rows("base"), set("edit"), rows("check"), set("more"), save()])!
   expect(late).toMatch(/^The words and the numbers of the card: read the same numbers of the copy now: run [^.]*new operation_id[^.]*«Сводка» \(node_id sum, beforeBy base\)\. Only if Loginom refuses/)
 
+  // Loginom has refused that very run since the last change, and it may call a paid service: once is enough.
+  const failed = call("loginom_dock_node_apply", { operation_id: "run", target: { kind: "existing", ref: { node_id: "SUM" } }, finish: "execute" }, { status: "error", error: { message: "{}" }, ...receipt("run", { status: "FAILED" }) })
+  expect(untold([rows("base"), set("edit"), rows("check"), set("more"), save(), failed])).toBeUndefined()
+  expect(untold([rows("base"), set("edit"), failed, set("more"), save()])).toBeDefined()
   // An agent that gave totals and was told there what to do without a read after the change is not sent back for its reason.
   const stale = call(packageFixReportTool, {}, { status: "error", error: { message: `«Сводка» (check): ${refusedRead}.` } })
   expect(untold([rows("base"), set("edit"), rows("check"), set("more"), save(), stale])).toBeUndefined()
@@ -737,7 +741,25 @@ test("a report that calls the numbers unread goes back once, with the steps that
   expect(untold(turn, { totalsMissing: "Не считал", items: [{ ...items[0]!, status: "failed" }] })).toBeUndefined()
 })
 
-test("the card says which numbers were read by what the steps show, whatever reason the agent gives", () => {
+test("a reason is left out only when the agent itself has named the read that it denies", () => {
+  const turn = (...reports: Part[]) => [rows("base"), set("edit"), rows("check"), set("more"), save(), ...reports]
+  const named = call(packageFixReportTool, { totals: [{ name: "Долг", before: "1", after: "2", beforeBy: "base", afterBy: "check" }] }, { status: "error", error: { message: "" } })
+  const denied = (phrase: string, ...reports: Part[]) =>
+    numbersDenied([{ ...answer(turn(...reports)), id: "own" }] as unknown as Messages, phrase, knownBy(turn(...reports)))
+  for (const phrase of [
+    "До исправления не прочитаны результаты исходного пакета: рабочая копия уже содержала изменения.",
+    "Числа до правок исходного пакета недоступны: рабочая копия уже содержала изменения.",
+    "The original numbers were not read",
+  ]) {
+    expect(denied(phrase, named)).toBe(true)
+    // Another node may hold the main numbers.
+    expect(denied(phrase)).toBe(false)
+  }
+  for (const phrase of ["Сервис курсов не ответил", "Прежние числа прочитаны, новые не прочитаны: узел заперт", "Числа после правок не прочитаны", "Не прочитаны ни до правок, ни после"])
+    expect(denied(phrase, named)).toBe(false)
+})
+
+test("the card says which nodes were read by what the steps show", () => {
   const read = (...parts: Part[]) => numbersRecord(knownBy(parts))
   expect(read(rows("base"), rows("input", "orders", "Заказы"), set("edit"), rows("check"), set("more"), save())).toEqual({ nodes: ["Сводка", "Заказы"], after: false })
   // Read both times, only the node that was counts.

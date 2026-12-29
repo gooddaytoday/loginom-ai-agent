@@ -553,7 +553,7 @@ export type ReviewOutcome = {
    */
   totals?: PackageFixRecord["totals"]
   totalsMissing?: string
-  /** What the application knows instead of that reason: which nodes were read before the changes, and whether after them too. */
+  /** What the application knows beside that reason: which nodes were read before the changes, and whether after them too. */
   totalsRead?: PackageFixRecord["totalsRead"]
   /** What the nodes of the offer are called now, by GUID in lower case. */
   names: ReadonlyMap<string, string>

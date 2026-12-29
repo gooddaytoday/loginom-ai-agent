@@ -627,17 +627,19 @@ const resultNumbers = {
   ru: {
     same: "Числа результата: не изменились", changed: "Числа результата: изменились", missing: "Числа результата: сравнить не удалось",
     read: {
-      before: "Числа до правок прочитаны (Сводка, Итоги), а числа готовой копии после последней правки — нет.",
-      both: "Числа прочитаны и до правок, и после (Сводка, Итоги), но в отчёт агента не попали.",
+      before: "До правок прочитаны узлы: Сводка, Итоги. В готовой копии после последней правки их не читали.",
+      both: "И до правок, и после прочитаны узлы: Сводка, Итоги. Главных чисел агент не назвал.",
     },
+    said: (reason: string) => `По словам агента: ${reason}`,
     columns: ["Показатель", "Было", "Стало"],
   },
   en: {
     same: "Result numbers: unchanged", changed: "Result numbers: changed", missing: "Result numbers: could not be compared",
     read: {
-      before: "The numbers before the changes were read (Сводка, Итоги), but not those of the finished copy after the last change.",
-      both: "The numbers were read both before and after the changes (Сводка, Итоги), but the agent's report does not have them.",
+      before: "Nodes read before the changes: Сводка, Итоги. They were not read in the finished copy after the last change.",
+      both: "Nodes read both before and after the changes: Сводка, Итоги. The agent did not give the main numbers.",
     },
+    said: (reason: string) => `The agent says: ${reason}`,
     columns: ["Measure", "Before", "After"],
   },
 }
@@ -679,13 +681,18 @@ for (const [width, locale] of [[1440, "ru"], [390, "ru"], [390, "en"]] as const)
     await expect(block.getByRole("table")).toHaveCount(0)
   })
 
-  test(`the card names the numbers that were read when the report has none at ${width}px in ${locale}`, async ({ page }) => {
+  test(`the card names the nodes that were read and what the agent says when the report has no numbers at ${width}px in ${locale}`, async ({ page }) => {
     const nodes = ["Сводка", "Итоги"]
+    const totalsMissing = "Сервис курсов не ответил"
 
     for (const after of [false, true]) {
-      const block = await shown(page, { totalsRead: { nodes, after } }, words.missing)
-      await expect(block.getByText(words.read[after ? "both" : "before"], { exact: true })).toBeVisible()
+      const block = await shown(page, { totalsRead: { nodes, after }, totalsMissing }, words.missing)
+      await expect(block.getByRole("paragraph")).toHaveText([words.read[after ? "both" : "before"], words.said(totalsMissing)])
     }
+
+    // The agent's reason was left out: the steps disprove it.
+    const block = await shown(page, { totalsRead: { nodes, after: false } }, words.missing)
+    await expect(block.getByRole("paragraph")).toHaveText([words.read.before])
   })
 }
 
