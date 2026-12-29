@@ -37,7 +37,11 @@ test('warehouse export has one logical table input and zero outputs',()=>{
  assert.equal(schema.properties.warehouse.additionalProperties,false);
  assert.deepEqual(schema.properties.warehouse.required,['connection_id','object_id','links']);
  assert.ok(nodeApplyInputSchema.properties.target.properties.type.enum.includes(card.type));
- assert.doesNotThrow(()=>validate(makeRequest()));
+ const request=makeRequest();
+ assert.doesNotThrow(()=>validate(request));
+ const existing={kind:'existing',type:card.type,ref:node};
+ assert.doesNotThrow(()=>validate({...request,target:existing,inputs:[]}));
+ assert.doesNotThrow(()=>validate({...request,target:existing,inputs:[{...request.inputs[0],replace_existing:true}]}));
  const execute={...makeRequest(),finish:'execute'};
  assert.doesNotThrow(()=>validate(execute));
  assert.doesNotThrow(()=>validateNodeApplyEnvelope(execute));

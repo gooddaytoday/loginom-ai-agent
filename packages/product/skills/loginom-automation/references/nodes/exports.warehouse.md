@@ -12,8 +12,8 @@ Use `exports.warehouse` with `mode: "dimension"` for a Firebird DW dimension. Ex
 4. Use `finish: "done"` to apply settings without a DW write. Use `finish: "execute"` only when the user requests the external write. Execute launches the configured export once. After a timeout, poll the same operation ID. After an uncertain response or release, audit the database before considering another execution. Opening the saved package or reading an operation receipt never runs the export.
 5. The result reports the observed dimension, connection GUID, source and field links. For database confirmation use the external audit. Package saving is a separate operation when requested.
 
-For an existing node, provide the full warehouse settings again. Omit the inputs or supply `inputs: []` to use the verified current table link. When explicitly replacing the source, supply the new table at logical input 0 with `replace_existing: true` and provide links for its current columns.
+For an existing node, provide the full warehouse settings again. Supply `inputs: []` to use the verified current table link. When explicitly replacing the source, supply the new table at logical input 0 with `replace_existing: true` and provide links for its current columns.
 
-Use no port mappings, variable inputs, or output reads. The export has no output port. Use only dimension mode and explicit field links. Processes, automatic association, deletion modes and aggregation settings are unsupported.
+Keep `mappings: []` and omit variable inputs. Omit `read` or use `read: {ports: []}`. The export has no output port. Use only dimension mode and explicit field links. Processes, automatic association, deletion modes and aggregation settings are unsupported.
 
 <!-- /mode -->
