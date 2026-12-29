@@ -1,7 +1,12 @@
 export async function pickerSurface(rt,state,tableSurface,tableFilter,groupsMatch) {
+  const {step,arg,task}=state;
+  if (step==='inventory') {
+    const {app,model,active,workflow}=rt.requireSession({allowNested:true});
+    // Launch may leave the original graph active until the next poll.
+    if (active===workflow && model instanceof app.ModelForm) return null;
+  }
   const filter=tableFilter();
   const originalEdit=filter.edit;
-  const {step,arg,task}=state;
   filter.edit=async nav=>{
     const {filterDialog,dialog,tableOverlays,component,dataRows,button,end}=nav;
     if (!filterDialog || dialog('ValueListEditor')) return null;
@@ -182,9 +187,9 @@ export async function runTableFilterPicker(page,task,runtime,poll,evaluate,surfa
     if (!await inspect('stable_graph')) await click('breadcrumb',null,cleanup);
     await wait('stable_graph',null,cleanup);
   };
-  const result=(status,code=null,cleanupComplete=true,output={})=>receipt(task,{
+  const result=(status,code=null,cleanupComplete=true,output={},reason)=>receipt(task,{
     actionKey:task.actionKey,status,code,effectPossible:applied,cleanupComplete,output,
-    message:code?code+' (stage='+stage+')':null,
+    message:code?code+' (stage='+stage+')'+(reason?': '+reason:''):null,
   });
   const open=async (cleanup,expectedFilter)=>{
     const point=await wait('open_filter',null,cleanup);
@@ -224,7 +229,7 @@ export async function runTableFilterPicker(page,task,runtime,poll,evaluate,surfa
     const snapshot=await inspect('snapshot',{filter:{enabled,groups:[],fields:[]}});
     return snapshot?.data_ready?{table:snapshot.table,paging:snapshot.paging,sort:snapshot.sort}:null;
   };
-  const refuse=async code=>{
+  const refuse=async (code,reason)=>{
     const failed=stage;
     try {
       if (dialog) {
@@ -239,7 +244,7 @@ export async function runTableFilterPicker(page,task,runtime,poll,evaluate,surfa
       }
       if (visited) await graph(true);
       stage=failed;
-      const response=result('NOT_APPLIED',code);
+      const response=result('NOT_APPLIED',code,true,{},reason);
       await inspect('remember',{result:response});
       return response;
     } catch {
@@ -332,10 +337,20 @@ export async function runTableFilterPicker(page,task,runtime,poll,evaluate,surfa
     await graph();
     if (!await inspect('remember',{result:response})) throw Error('Table filter picker receipt could not be recorded');
     return response;
-  } catch {
+  } catch (error) {
     const failed=stage;
     if (!applied) {
-      return refuse(failed.startsWith('picker_')?'TABLE_FILTER_LIST_UNCONFIRMED':'VISUALIZER_PREFLIGHT');
+      if (failed.startsWith('picker_')) return refuse('TABLE_FILTER_LIST_UNCONFIRMED');
+      // Playwright can prefix the browser error and append its stack. Only fixed diagnostics are public.
+      const message=error?.message;
+      const candidate=typeof message==='string' && message.startsWith('page.evaluate: ')
+        ?message.replace(/^page\.evaluate: (?:Error: )?/,'').split('\n    at ',1)[0]:message;
+      const reason=[
+        'Table port changed','Table graph changed','Table view changed','Ambiguous Table node','Ambiguous Table output',
+        'The original Studio session is unavailable','The active Studio workflow changed','Ambiguous active workflow tab',
+        'Timed out waiting for '+failed,
+      ].find(allowed=>allowed===candidate);
+      return refuse('VISUALIZER_PREFLIGHT',reason);
     }
     try { if (dialog) await cancel(true); } catch {}
     stage=failed;

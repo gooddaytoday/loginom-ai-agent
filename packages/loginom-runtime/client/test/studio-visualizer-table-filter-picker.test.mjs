@@ -17,6 +17,30 @@ test('clicks the load item and exact typed option, then verifies the applied fil
   assert.equal(result.output.package_saved,false);
 });
 
+test('waits for ViewsForm before reading inventory after launching Table visualizers',async()=>{
+  const studio=filterFixture({delayLaunch:true});
+  const result=await studio.run();
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.equal(result.output.returned_to_scenario,true);
+  assert.deepEqual(studio.events,['load','Alpha','Enter','apply']);
+});
+
+test('reports only a safe reason when inventory fails in ViewsForm',async()=>{
+  const preflight='VISUALIZER_PREFLIGHT (stage=inventory)';
+  for (const [inventorySocket,message] of [
+    [()=>({Status:3}),preflight+': Table port changed'],
+    [()=>{throw Error('Table port changed: private diagnostic');},preflight],
+  ]) {
+    const studio=filterFixture({delayLaunch:true,inventorySocket});
+    const result=await studio.run();
+    assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+    assert.equal(result.effect_possible,false);
+    assert.equal(result.cleanup_complete,true);
+    assert.deepEqual(result.error,{code:'VISUALIZER_PREFLIGHT',message});
+    assert.deepEqual(studio.events,[]);
+  }
+});
+
 test('clicks both numeric bounds and verifies the inclusive interval and rows',async()=>{
   const studio=filterFixture({dataType:4,dataKind:2});
   const result=await studio.run({operator:'between',lower:2,upper:5});
@@ -197,7 +221,7 @@ const savedCondition={data:{Name:'Category',DataType:5,RelationType:0,CompareVal
 function filterFixture({
   initial=[], initiallyEnabled=initial.length>0, entries=['Beta','Alpha','alpha','Alpha tail'],
   extraTotal=0, foreignPicker=false, changeRowsOnCancel=false, dataType=5, dataKind=1, delayedReadback=false,
-  upperEntries, upperTotalDelta=0, changedLowerDisplay=false,
+  upperEntries, upperTotalDelta=0, changedLowerDisplay=false, delayLaunch=false, inventorySocket,
 }={}) {
   const ui=createStudioFixture();
   const {document,globals,controller,workflow,workspaceContext,makeStore}=ui;
@@ -216,15 +240,30 @@ function filterFixture({
   const graph=add(document.body,prefix+';ModelForm;cmpDiagram');
   const drawing=add(graph,nodeTid);
   const scenario=controller.FController;
-  const node={FGuid:'source',FCell:{},data:{Status:4}};
-  const output={FGuid:port,parent:node,FCell:{parent:node.FCell},FType:1,data:{Socket:{Status:3}}};
+  let pendingLaunch;
+  const settleLaunch=()=>{
+    const launch=pendingLaunch;
+    pendingLaunch=undefined;
+    launch?.();
+  };
+  const node={FGuid:'source',FCell:{},data:{
+    get Status() {
+      return pendingLaunch?Promise.resolve().then(()=>{settleLaunch();return 4;}):4;
+    },
+  }};
+  const socket={Status:3};
+  const output={FGuid:port,parent:node,FCell:{parent:node.FCell},FType:1,data:{
+    get Socket() {
+      return inventorySocket && controller.FController===views && !views.FActiveViewGuid
+        ?inventorySocket():socket;
+    },
+  }};
   node.FPorts=[{FCollection:[output]}];
   scenario.FDiagram={FNodes:{FCollection:[node]},TestIdentifier:{GetId:cell=>
     cell===node.FCell?nodeTid:cell===output.FCell?nodeTid+';Output_Data-0':null},
     FmxGraph:{container:graph,getSelectionCells:()=>[node.FCell],
       view:{getState:()=>({shape:{node:drawing}})}}};
   workflow.FCustomForm=scenario;
-  graph.remove();
   const root=add(document.body,viewsTid);
   const panel=dom(add(root,viewsTid+';cntPorts;'+port));
   const table=add(root,viewsTid+';BrowseView');
@@ -255,11 +294,29 @@ function filterFixture({
     Items:{grdData:{normalGrid:{headerCt:{getGridColumns:()=>[{dataIndex:name,text:name}]}}}},
   });
   const card={PortPanel:panel,Vendor:new BrowseViewVendor(),BaseView:base};
-  controller.FController=Object.assign(new ViewsForm(),{
+  const views=Object.assign(new ViewsForm(),{
     FModelNode:node.data,FView:dom(root),FPortList:{[port]:{Type:0,Panel:panel}},
-    FViewDescList:{[view]:card},FActiveViewGuid:view,
+    FViewDescList:{[view]:card},FCardsContextMenu:{},Items:{pnlVendors:dom(add(root,viewsTid+';vendors'))},
   });
-  controller.Node.data.node={ParentNode:workflow,FGuid:'source',FModelNode:node.data};
+  const openTable=()=>{
+    views.FActiveViewGuid=view;
+    root.appendChild(table);
+  };
+  const openViews=()=>{
+    graph.remove();
+    document.body.appendChild(root);
+    controller.FController=views;
+    controller.Node.data.node={ParentNode:workflow,FGuid:'source',FModelNode:node.data};
+  };
+  card.ViewerCard={FView:dom(add(panel.el.dom,viewsTid+';ViewerCard',{click:openTable}))};
+  add(graph,nodeTid+';Visualizers',{click:()=>{pendingLaunch=openViews;}});
+  if (delayLaunch) {
+    root.remove();
+    table.remove();
+  } else {
+    openViews();
+    openTable();
+  }
   const crumb='MF;SourceBreadcrumb';
   add(document.body,crumb,{ext:{_node:{data:{node:workflow}}},click:()=>{
     root.remove();
@@ -425,7 +482,9 @@ function filterFixture({
   }});
   const page={
     evaluate:async code=>{
-      const result=structuredClone(await runInNewContext(code,globals));
+      let result;
+      try { result=structuredClone(await runInNewContext(code,globals)); }
+      catch (error) { throw Error('page.evaluate: '+error.stack); }
       if (code.includes('"saved":true') && finishReadback) {
         finishReadback();
         finishReadback=undefined;
@@ -442,7 +501,10 @@ function filterFixture({
         plugin.completeEdit();
       }
     }},
-    waitForTimeout:async ms=>{elapsed+=ms*100;},
+    waitForTimeout:async ms=>{
+      if (pendingLaunch) settleLaunch();
+      else elapsed+=ms*100;
+    },
   };
   const runtime=createActionRuntime({studioWorkspace:workspaceContext.studioWorkspace,
     pinned:{actions:new Map(),selectors:new Map()},execute:code=>{
