@@ -189,9 +189,41 @@ test('mutates_package accurately separates read-only and writable Studio operati
   }
 });
 
-for (const [title, wizardPreview] of [
-  ['dock_canvas_nodes_view does not mark a saved package dirty on bridge shutdown', false],
-  ['bridge shutdown discards a wizard preview deactivation after a confirmed Save', true],
+const cleanWizardPreviewFailure = {
+  status: 'FAILED', phase: 'unverified', cleanup_complete: true,
+  error: {code: 'WIZARD_PREVIEW_UNAVAILABLE', message: 'Wizard preview unavailable'},
+  output: {wizard_open: false, preview_open: false, returned_to_scenario: true, package_saved: false},
+};
+
+for (const [title, {wizardPreview, wizardFailure, blocked = false, unsettled = false}] of [
+  ['dock_canvas_nodes_view does not mark a saved package dirty on bridge shutdown', {}],
+  ['bridge shutdown discards a wizard preview deactivation after a confirmed Save', {wizardPreview: true}],
+  ['bridge shutdown discards a verified wizard preview failure deactivation after a confirmed Save', {
+    wizardFailure: cleanWizardPreviewFailure,
+  }],
+  ['bridge shutdown blocks a wizard preview with unsaved wizard changes', {
+    blocked: true,
+    wizardFailure: {...cleanWizardPreviewFailure,
+      error: {code: 'WIZARD_PREVIEW_UNSAVED_CHANGES', message: 'Wizard has unsaved changes'},
+      output: {...cleanWizardPreviewFailure.output, wizard_open: true, returned_to_scenario: false}},
+  }],
+  ...[
+    ['the wizard still open', {wizard_open: true}],
+    ['the preview still open', {preview_open: true}],
+    ['no return to the scenario', {returned_to_scenario: false}],
+  ].map(([label, output]) => [`bridge shutdown blocks a wizard preview failure with ${label}`, {
+    blocked: true,
+    wizardFailure: {...cleanWizardPreviewFailure, output: {...cleanWizardPreviewFailure.output, ...output}},
+  }]),
+  ['bridge shutdown blocks an ambiguous wizard preview', {
+    blocked: true, unsettled: true,
+    wizardFailure: {...cleanWizardPreviewFailure, status: 'AMBIGUOUS',
+      error: {code: 'WIZARD_PREVIEW_UNCONFIRMED', message: 'Wizard preview unconfirmed'}},
+  }],
+  ['bridge shutdown blocks a wizard preview failure with incomplete cleanup', {
+    blocked: true, unsettled: true,
+    wizardFailure: {...cleanWizardPreviewFailure, cleanup_complete: false},
+  }],
 ]) test(title, async t => {
   const path = '/test/packages/canvas.lgp';
   const ui = modulePage({depth: 2});
@@ -258,6 +290,7 @@ for (const [title, wizardPreview] of [
           columns_total: 0, columns_truncated: false, columns: [], rows: [],
           capabilities: {sort: false, filter: false, format: false, search: false, column_visibility: true, column_pin: true},
         },
+        ...wizardFailure,
       };
     } else if (code.includes('"key":"canvas.nodes.view"')) {
       value = {
@@ -299,25 +332,35 @@ for (const [title, wizardPreview] of [
     }});
     assert.equal(JSON.parse(save.content[0].text).status, 'SUCCEEDED', JSON.stringify(save));
     const identity = {document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id};
-    const result = await client.callTool(wizardPreview ? {
+    const usesWizard = wizardPreview || Boolean(wizardFailure);
+    const result = await client.callTool(usesWizard ? {
       name: 'dock_visualizer_table_wizard_preview',
       arguments: {...identity, operation_id: 'wizard-preview', action: 'read', node_id: 'node-1', allow_deactivate: true},
     } : {
       name: 'dock_canvas_nodes_view',
       arguments: {...identity, operation_id: 'view-toggle', action: 'table'},
     });
-    assert.equal(result.structuredContent?.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.structuredContent?.status, unsettled ? 'AMBIGUOUS' : wizardFailure?.status ?? 'SUCCEEDED', JSON.stringify(result));
+    if (wizardFailure) {
+      assert.equal(result.structuredContent.error?.code, unsettled ? 'WIZARD_PREVIEW_UNCONFIRMED' : wizardFailure.error.code);
+      assert.equal(result.structuredContent.cleanup_complete, wizardFailure.cleanup_complete);
+    }
     assert.equal(result.structuredContent.effect_possible, true);
-    assert.equal(bridge.hasUnsettledWork(), false);
+    assert.equal(bridge.hasUnsettledWork(), unsettled);
     const {package_cleanup: cleanup} = await bridge.close();
-    assert.equal(cleanup.save_operation_id, 'own-save');
-    if (wizardPreview) {
+    if (blocked) {
+      assert.equal(cleanup.status, 'BLOCKED', JSON.stringify(cleanup));
+      assert.equal(cleanup.reason, 'AMBIGUOUS_OPERATION');
+      assert.equal(discardPolicy, undefined);
+    } else if (usesWizard) {
       assert.equal(cleanup.status, 'SUCCEEDED', JSON.stringify({discardPolicy, cleanup}));
+      assert.equal(cleanup.save_operation_id, 'own-save');
       assert.equal(cleanup.package_closed, true);
       assert.equal(cleanup.logged_out, true);
       assert.equal(cleanup.unsaved_mutations_discarded, true);
       assert.equal(discardPolicy, 'unsaved_mutations');
     } else {
+      assert.equal(cleanup.save_operation_id, 'own-save');
       assert.equal(discardPolicy, 'require_clean');
     }
   } finally {

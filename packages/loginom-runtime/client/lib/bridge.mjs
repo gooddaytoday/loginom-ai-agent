@@ -64,6 +64,16 @@ function isVerifiedVisualizerCardFailure(actionKey, outcome) {
       'VISUALIZER_TABLE_UNAVAILABLE', 'VISUALIZER_PAGE_OUT_OF_RANGE'].includes(outcome.error?.code);
 }
 
+function isVerifiedWizardPreviewFailure(actionKey, outcome) {
+  return actionKey === 'visualizer.table.wizard_preview' && outcome.status === 'FAILED'
+    && outcome.output?.returned_to_scenario === true
+    && outcome.output?.wizard_open === false
+    && outcome.output?.preview_open === false
+    && ['WIZARD_PREVIEW_UNAVAILABLE', 'WIZARD_PREVIEW_INVALID',
+      'WIZARD_PREVIEW_COLUMN_UNAVAILABLE', 'WIZARD_PREVIEW_COLUMN_AMBIGUOUS',
+      'WIZARD_PREVIEW_ERROR'].includes(outcome.error?.code);
+}
+
 function packageMutationReceipt(event) {
   if(event.phase==='node_target_checkpoint'){
     const graph=event.target_state;
@@ -78,7 +88,8 @@ function packageMutationReceipt(event) {
     return receipt.receipt_id;
   if(!outcome||outcome.operation_id!==event.operation_id
     ||outcome.effect_possible!==true||outcome.cleanup_complete!==true)return;
-  if(isVerifiedConnectionFailure(event.action_key,outcome)||isVerifiedVisualizerCardFailure(event.action_key,outcome))return outcome.operation_id;
+  if(isVerifiedConnectionFailure(event.action_key,outcome)||isVerifiedVisualizerCardFailure(event.action_key,outcome)
+    ||isVerifiedWizardPreviewFailure(event.action_key,outcome))return outcome.operation_id;
   if(outcome.status!=='SUCCEEDED')return;
   if(packageMutationActions.has(event.action_key))return outcome.operation_id;
   if(event.action_key==='node.apply'&&parameters?.finish&&parameters.finish!=='close'
@@ -381,7 +392,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         &&outcome.error?.code==='SHARE_TARGET_NOT_FOUND';
       const confirmed=outcome.cleanup_complete===true&&(outcome.status==='SUCCEEDED'||outcome.effect_possible===false
         ||verifiedNodeFailure||verifiedMissingShareTarget||isVerifiedConnectionFailure(event.action_key,outcome)
-        ||isVerifiedVisualizerCardFailure(event.action_key,outcome));
+        ||isVerifiedVisualizerCardFailure(event.action_key,outcome)||isVerifiedWizardPreviewFailure(event.action_key,outcome));
       if(unknown||outcome.effect_possible===true&&!confirmed){
         if(!uncertainOperations.has(operationId))
           uncertainOperations.set(operationId,{documentId,sequence:packageSequence++});
