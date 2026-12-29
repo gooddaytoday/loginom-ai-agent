@@ -1,0 +1,106 @@
+{
+  "format": {
+    "encoding": "utf-8",
+    "bom": false,
+    "line_ending": "LF",
+    "delimiter": ",",
+    "decimal_separator": ".",
+    "header": true,
+    "null_marker": "?",
+    "text_qualifier": "\"",
+    "empty_string_token": "\"\""
+  },
+  "files": {
+    "base.csv": {
+      "bytes": 4,
+      "sha256": "9b03104d5964b01a10c56297cf353b1f7966a05456d22583087cfc6940037e25",
+      "role": "Базовый импорт",
+      "columns": [
+        {
+          "name": "X",
+          "label": "X",
+          "type": "integer"
+        }
+      ],
+      "rows": 1
+    },
+    "new-input.csv": {
+      "bytes": 4,
+      "sha256": "62c6ea12f0064b2e9a4a5e6c1e20831e2fae5953a19ef233be238d610be10b23",
+      "role": "Исполняемый вход до замены",
+      "columns": [
+        {
+          "name": "X",
+          "label": "X",
+          "type": "integer"
+        }
+      ],
+      "rows": 1
+    },
+    "replace.csv": {
+      "bytes": 5,
+      "sha256": "3ee10efabd187fac3a0d2662caee98c4ac2fa0fd5b51531babd5b0eae33f43d1",
+      "role": "Новый файл того же импорта",
+      "columns": [
+        {
+          "name": "X",
+          "label": "X",
+          "type": "integer"
+        }
+      ],
+      "rows": 1
+    },
+    "empty.csv": {
+      "bytes": 2,
+      "sha256": "7058299627365fc7a3dd7840fd3d56f29306cd30c0f2c13cb500fe79617290ff",
+      "role": "Проверка входа без строк",
+      "columns": [
+        {
+          "name": "X",
+          "label": "X",
+          "type": "integer"
+        }
+      ],
+      "rows": 0
+    },
+    "null.csv": {
+      "bytes": 4,
+      "sha256": "1d576d66ef72b304ba965f63ebfd119be30c5ad082e78e70413875bc66ec9b16",
+      "role": "Проверка NULL на целочисленном входе",
+      "columns": [
+        {
+          "name": "X",
+          "label": "X",
+          "type": "integer"
+        }
+      ],
+      "rows": 1
+    },
+    "empty-string.csv": {
+      "bytes": 5,
+      "sha256": "6355a620aa7f12b4359ce24c6cb8d65e232cf6846d18e8bdac88cb32910d2080",
+      "role": "Диагностика пустого текста при импорте в целое поле X",
+      "columns": [
+        {
+          "name": "X",
+          "label": "X",
+          "type": "integer"
+        }
+      ],
+      "rows": 1
+    },
+    "bad-schema.csv": {
+      "bytes": 4,
+      "sha256": "34c393eabf6ac2dfbcf75d7a2641ec1d88575ddac4ffcfe6d7853356fc75b559",
+      "role": "Диагностика отсутствия поля X",
+      "columns": [
+        {
+          "name": "Z",
+          "label": "Z",
+          "type": "integer"
+        }
+      ],
+      "rows": 1
+    }
+  }
+}
