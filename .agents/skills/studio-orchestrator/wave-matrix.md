@@ -4,7 +4,7 @@
 
 ## Классы допуска (Вариант A)
 
-- **Аддитивная:** только новые файлы `studio-ops/*` + 1 строка регистрации в `studio-ops/registry.mjs` — допуск владельца не нужен.
+- **Аддитивная:** только новые файлы `studio-ops/*` + аддитивная запись в доменную пару `studio-ops/registry-<domain>.mjs` и `registry-<domain>.manifest.json` (плюс маршрут в `references/studio/index-<domain>.md`; корень `registry.mjs` и `core-reserved-identities.json` не трогать) — допуск владельца не нужен. `index-*.md` не попадает в `is_doc` (строгий `else:` при rebase).
 - **Пакетный (Вариант A):** правка существующих файлов `main-chat-approval` — одно общее одобрение владельца на всю пачку/волну.
 - **По-PR (`owner-approval-always`):** код подключений/учётных данных или скрипты ворот — обязательный стоп-кран на каждый PR отдельно.
 

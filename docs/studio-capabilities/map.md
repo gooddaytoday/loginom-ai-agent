@@ -202,7 +202,7 @@
 
 ### Как отличить пробел от нехватки данных
 
-Оцениваем результат, который агент может получить в [пользовательском режиме](../../packages/loginom-runtime/src/managed-entry.mjs#L215-L216). В нём [нет прямого управления браузером](../../packages/loginom-runtime/client/lib/catalog.mjs#L117-L122). Доступны [команды Studio](../../packages/loginom-runtime/client/lib/studio-ops/registry.mjs#L20-L32), работа с узлами и пакетом в пределах [разрешённых инструментов](../../packages/loginom-runtime/client/lib/bridge.mjs#L516-L543). Через `dock_action_run` разрешено [сохранение и «Сохранить как»](../../packages/loginom-runtime/client/lib/user-workflow.mjs#L5-L11).
+Оцениваем результат, который агент может получить в [пользовательском режиме](../../packages/loginom-runtime/src/managed-entry.mjs#L215-L216). В нём [нет прямого управления браузером](../../packages/loginom-runtime/client/lib/catalog.mjs#L117-L122). Доступны [команды Studio](../../packages/loginom-runtime/client/lib/studio-ops/registry.mjs) (агрегатор 12 доменных реестров `registry-*.mjs`), работа с узлами и пакетом в пределах [разрешённых инструментов](../../packages/loginom-runtime/client/lib/bridge.mjs#L516-L543). Через `dock_action_run` разрешено [сохранение и «Сохранить как»](../../packages/loginom-runtime/client/lib/user-workflow.mjs#L5-L11).
 
 Если ни одна команда не позволяет задать нужную настройку, это пробел на указанной версии. Если общий инструмент есть, а его применимость к конкретному состоянию неясна, оставляем «Не установлено». Например, копирование узла само по себе не доказывает, что при этом сохранится настройка диаграммы.
 
