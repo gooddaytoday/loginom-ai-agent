@@ -1709,6 +1709,84 @@ test('horizontal scroll waits for right cells before select and menu use the fir
     ['left', start], ['right', start]]);
 });
 
+test('horizontal scroll waits for a delayed ExtJS scroll event and keeps the right menu usable', async () => {
+  const f = fixture();
+  const tree = mounted(f, 'MF;ConsoleForm');
+  const group = tree.addRecord('1', {});
+  const container = f.addElement(tree.right, 'div', {className: 'x-grid-item-container'});
+  container.rect = tree.right.rect;
+  container.appendChild(group.normal);
+  let rightX = 0;
+  const scroller = {getPosition: () => ({x: rightX}), getMaxPosition: () => ({x: 80}),
+    isScrolling: false, scrollTo: x => { rightX = x; }};
+  f.components.get(tree.right.id).getScrollable = () => scroller;
+  f.components.get(tree.left.id).getScrollable = () => ({getPosition: () => ({x: 0})});
+
+  let elapsed = 0;
+  const wait = f.page.waitForTimeout;
+  f.page.waitForTimeout = ms => {
+    elapsed += ms;
+    // The browser delivers scroll at 20 ms, then ExtJS delivers scrollend at 105 ms.
+    scroller.isScrolling = elapsed >= 20 && elapsed < 105;
+    container.style.pointerEvents = scroller.isScrolling ? 'none' : '';
+    return wait(ms);
+  };
+  const elementFromPoint = f.document.elementFromPoint.bind(f.document);
+  f.document.elementFromPoint = (x, y) => {
+    const hit = elementFromPoint(x, y);
+    return scroller.isScrolling && container.contains(hit) ? tree.right : hit;
+  };
+  let menu;
+  f.page.mouse = {click(x, y, {button}) {
+    assert.equal(button, 'right');
+    assert.ok(group.normal.contains(f.document.elementFromPoint(x, y)));
+    group.locked.classList.add('x-grid-item-selected');
+    group.normal.classList.add('x-grid-item-selected');
+    menu = f.addElement(f.document.body, 'div', {tid: 'mnContextMenu', className: 'x-menu'});
+  }};
+  f.page.keyboard = {press(key) {
+    assert.equal(key, 'Escape');
+    menu.remove();
+  }};
+
+  const before = await f.run('inspect');
+  const target = before.output.tree.rows[0].target;
+  const scrolled = await f.run('scroll', {scroll_x: 1});
+  assert.equal(scrolled.status, 'SUCCEEDED', JSON.stringify(scrolled.error));
+  assert.ok(elapsed >= 105, 'scroll must wait for ExtJS scrollend');
+  assert.ok(elapsed >= 105 + 80, 'the quiet window must restart after the scroll event');
+  const opened = await f.run('menu', {target, side: 'right'});
+  assert.equal(opened.status, 'SUCCEEDED', JSON.stringify(opened.error));
+});
+
+test('scroll waits for isScrolling at the requested position even when pointer events are enabled', async () => {
+  for (const scrollEnds of [true, false]) {
+    const f = fixture();
+    const tree = mounted(f);
+    f.addElement(tree.right, 'div', {className: 'x-grid-item-container'});
+    const scroller = {getPosition: () => ({x: 12}), getMaxPosition: () => ({x: 80}),
+      isScrolling: true, scrollTo() { assert.fail('already at the requested position'); }};
+    f.components.get(tree.right.id).getScrollable = () => scroller;
+    f.components.get(tree.left.id).getScrollable = () => ({getPosition: () => ({x: 0})});
+    let waits = 0;
+    const wait = f.page.waitForTimeout;
+    f.page.waitForTimeout = ms => {
+      waits++;
+      if (scrollEnds) scroller.isScrolling = false;
+      return wait(ms);
+    };
+
+    const result = await f.run('scroll', {scroll_x: 12});
+    assert.equal(result.status, scrollEnds ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result.error));
+    assert.equal(result.effect_possible, false);
+    if (scrollEnds) {
+      assert.equal(waits, 1, 'one idle reading is sufficient when no scroll was requested');
+    } else {
+      assert.equal(result.error.code, 'PROCESSES_PANEL_UNCONFIRMED');
+    }
+  }
+});
+
 test('scroll is ambiguous when the right row container remains non-interactive until the deadline', async () => {
   for (const initialX of [0, 12]) {
     const f = fixture();

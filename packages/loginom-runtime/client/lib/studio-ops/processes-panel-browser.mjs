@@ -246,8 +246,8 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     const container = all('.x-grid-item-container', tree.right)[0]
       ?? allRows.find(({normal}) => normal)?.normal?.parentElement;
     // ExtJS disables pointer events on the row container until scrollend.
-    if (container && (container.style?.pointerEvents === 'none'
-      || computedPointerEvents(container) === 'none')) return null;
+    if (tree.scroller?.isScrolling === true || (container && (container.style?.pointerEvents === 'none'
+      || computedPointerEvents(container) === 'none'))) return null;
   }
   if (step === 'snapshot' || step === 'scroll_settled') {
     return {...output(), diagnostics: diagnostics(ui, task, scope, 'diagnostics')};

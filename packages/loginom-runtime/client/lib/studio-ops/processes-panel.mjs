@@ -157,13 +157,27 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
     if (action === 'scroll') {
       const before = await read('scroll');
       const x = Math.min(before.right_max_x, task.parameters.scroll_x);
-      if (before.right_x !== x) {
+      const shouldScroll = before.right_x !== x;
+      if (shouldScroll) {
         effect = true;
         if (!await read('scroll', before)) return notApplied('The scroll position changed before the request was applied.');
       }
       settlingScroll = true;
       const position = {tid: before.tid, left_x: before.left_x, right_x: x};
-      return succeeded(await wait(() => read('scroll_settled', position), 'normal Processes horizontal scroll'));
+      let settledAt = null;
+      return succeeded(await wait(async () => {
+        const current = await read('scroll_settled', position);
+        const now = Date.now();
+        if (now >= task.deadline) return null;
+        if (!shouldScroll) return current;
+        if (!current) {
+          settledAt = null;
+          return null;
+        }
+        // ExtJS can receive the browser's scroll event after the position has already changed.
+        settledAt ??= now;
+        return now - settledAt >= 80 ? current : null;
+      }, 'normal Processes horizontal scroll'));
     }
     if (action === 'error' || action === 'show_node') {
       if (action === 'error') {
