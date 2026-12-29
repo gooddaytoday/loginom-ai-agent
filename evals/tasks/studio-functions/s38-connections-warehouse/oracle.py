@@ -100,7 +100,7 @@ def observations(calls):
         not same_fields(dialog, {
             "initial_mode": "remote", "initial_protocol": "tcpip", "initial_database": DATABASE,
         })
-        or dialog.get("initial_server") not in (HOST, SERVER)
+        or dialog.get("initial_server") not in (HOST, SERVER, "127.0.0.1")
         or "applied_string" not in dialog or dialog["applied_string"] is not None
     ):
         return

@@ -50,6 +50,9 @@ class ClickHouseOracleTest(OracleCase, unittest.TestCase):
     def test_rejects_output_save_as_even_when_package_hash_matches(self):
         self.assert_rejects_save_counter("save_as")
 
+    def test_rejects_save_evidence_throughout_trace(self):
+        self.assert_rejects_save_evidence_throughout_trace(self.reads())
+
     def test_rejects_other_positive_save_counters(self):
         for key in ("save_count", "package_saved", "save_completed"):
             with self.subTest(key=key):

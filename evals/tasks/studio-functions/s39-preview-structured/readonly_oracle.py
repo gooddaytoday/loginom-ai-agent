@@ -48,10 +48,12 @@ def audit_parts(call):
     receipt, payload = receipt_parts(call)
     yield receipt
     yield payload
-    if receipt.get("action_key") == "operation.inspect":
-        outcome = obj(payload.get("outcome"))
+    if call["short_tool"] != "dock_operation_inspect":
+        return
+    while outcome := obj(payload.get("outcome")):
+        payload = oc.extract_receipt_payload(outcome)
         yield outcome
-        yield oc.extract_receipt_payload(outcome)
+        yield payload
 
 
 def save_count(events):
@@ -71,7 +73,7 @@ def save_count(events):
     return count
 
 
-def is_allowed(call, package, case_allows):
+def is_allowed(call, scope, previous, package, case_allows, admit_preparation):
     tool, args = call["short_tool"], call["input"]
     if any(part.get(key) is True for part in audit_parts(call) for key in MUTATION_FLAGS):
         return False
@@ -92,7 +94,9 @@ def is_allowed(call, package, case_allows):
     if tool == "dock_node_read":
         return args.get("execution", "existing") == "existing"
     if tool == "dock_scenario_execution":
-        return args.get("mode") == "read_error"
+        return args.get("mode") == "read_error" or (
+            admit_preparation is not None and admit_preparation(call, scope, previous)
+        )
     if args.get("action") in READ_ACTIONS.get(tool, ()):
         return True
     return case_allows(tool, args)
@@ -111,13 +115,14 @@ def workspace_scope(call, package):
     return None
 
 
-def verified_output(call, action_key, scope):
+def verified_output(call, action_key, scope, *, require_package_saved=True):
     if scope is None or not oc.receipt_succeeded(call):
         return {}
     args, (receipt, output) = call["input"], receipt_parts(call)
     if (receipt.get("action_key") == action_key and receipt.get("phase") == "verified"
             and args.get("operation_id") and receipt.get("operation_id") == args["operation_id"]
-            and receipt.get("cleanup_complete") is True and output.get("package_saved") is False
+            and receipt.get("cleanup_complete") is True
+            and output.get("package_saved", None if require_package_saved else False) is False
             and all(tuple(part.get(key) for key in SCOPE_FIELDS) == scope for part in (args, output))):
         return output
     return {}
@@ -153,7 +158,7 @@ def unchanged_fixture(case, package, args):
     return oc.verify_seed_files_unchanged(oc.load_optional_json(args.stand_inspect), seed)
 
 
-def run(script, package_name, case_allows, observations, *, allowlist_check="read-only"):
+def run(script, package_name, case_allows, observations, *, allowlist_check="read-only", admit_preparation=None):
     case = Path(script).resolve().parent
     package = f"{PACKAGE_DIR}/{package_name}"
     args = oc.parse_oracle_args()
@@ -165,11 +170,16 @@ def run(script, package_name, case_allows, observations, *, allowlist_check="rea
     timeouts = oc.detect_ipc_timeouts(events, stderr)
     saves = save_count(events)
     unchanged, hash_detail = unchanged_fixture(case, package, args)
-    answer_set = list(observations(scoped_calls(calls, package)))
+    journal = []
+    forbidden = set()
+    for call, scope in scoped_calls(calls, package):
+        if not is_allowed(call, scope, journal, package, case_allows, admit_preparation):
+            forbidden.add(call["short_tool"])
+        journal.append((call, scope))
+    answer_set = list(observations(journal))
     final = events["final_text"].strip()
     fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", final, re.IGNORECASE | re.DOTALL)
     answer = oc.parse_json_safe(fenced[1] if fenced else final)
-    forbidden = sorted({call["short_tool"] for call in calls if not is_allowed(call, package, case_allows)})
     checks = [
         oc.make_check("provider-ok", args.exit_code == 0 and not provider_errors and not leaks and not timeouts,
                       f"exit={args.exit_code}; provider errors={len(provider_errors)}; "
@@ -180,7 +190,7 @@ def run(script, package_name, case_allows, observations, *, allowlist_check="rea
                 type(answer[key]) is type(value) and answer[key] == value for key, value in expected.items()
             ) for expected in answer_set
         ), "final JSON matches the verified readback"),
-        oc.make_check(allowlist_check, not forbidden, f"forbidden tools={forbidden}"),
+        oc.make_check(allowlist_check, not forbidden, f"forbidden tools={sorted(forbidden)}"),
         oc.make_check("no-save", saves == 0 and unchanged, f"Save/Save As={saves}; {hash_detail}"),
     ]
     report = oc.build_verdict(task_id=case.name, exit_code=args.exit_code, checks=checks,

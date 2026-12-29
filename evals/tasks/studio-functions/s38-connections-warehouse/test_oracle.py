@@ -17,7 +17,7 @@ class WarehouseOracleTest(OracleCase, unittest.TestCase):
         "login_prompt": True, "character_set": "UTF8", "quote_names": True, "stayed_open": True,
     }
 
-    def operations(self):
+    def operations(self, initial_server="dw-smoke.invalid"):
         target = {"connection_id": self.ANSWER["connection_id"]}
         settings = {
             "label_mode": "custom", "title": self.ANSWER["title"],
@@ -43,7 +43,7 @@ class WarehouseOracleTest(OracleCase, unittest.TestCase):
         }, {
             **receipt, "action": "read", "properties": [{"name": "Кодовая страница", "depth": 0, "value": "UTF8"}],
             "connection_dialog_state": {
-                "initial_mode": "remote", "initial_protocol": "tcpip", "initial_server": "dw-smoke.invalid",
+                "initial_mode": "remote", "initial_protocol": "tcpip", "initial_server": initial_server,
                 "initial_database": "/data/warehouse_smoke.fdb", "applied_string": None,
             },
         })
@@ -62,6 +62,10 @@ class WarehouseOracleTest(OracleCase, unittest.TestCase):
         self.assertEqual(report["verdict"], "PASS")
         self.assertEqual(report["save_count"], 0)
         self.assertTrue(report["lgp_unchanged"])
+
+    def test_accepts_studio_742_loopback_in_firebird_dialog(self):
+        status, report = self.evaluate(self.operations(initial_server="127.0.0.1"))
+        self.assertEqual(status, 0, report)
 
     def test_rejects_live_and_mutating_calls_throughout_trace(self):
         for action, extra in (
@@ -90,6 +94,9 @@ class WarehouseOracleTest(OracleCase, unittest.TestCase):
                 self.assertEqual(status, 1, report)
                 self.assertTrue(report["lgp_unchanged"], report)
                 self.assertEqual(report["save_count"], 1, report)
+
+    def test_rejects_save_evidence_throughout_trace(self):
+        self.assert_rejects_save_evidence_throughout_trace(self.operations())
 
     def test_rejects_changed_fixture_hash(self):
         status, report = self.evaluate(self.operations(), changed=True)

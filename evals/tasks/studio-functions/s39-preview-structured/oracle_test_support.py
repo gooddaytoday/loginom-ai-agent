@@ -77,3 +77,26 @@ class OracleCase:
                 self.assertEqual(status, 1, report)
                 self.assertTrue(report["lgp_unchanged"], report)
                 self.assertTrue(any(failure.startswith(check + ":") for failure in report["failures"]), report)
+
+    def assert_rejects_save_evidence_throughout_trace(self, calls):
+        middle = len(calls) // 2
+        outputs = []
+        for key in ("save", "save_as"):
+            for value in (0.5, 1):
+                outputs.append({key: value})
+                outputs.append({"outcome": {"output": {key: value}}})
+            outputs.append({"outcome": {"action_key": f"package.{key}"}})
+
+        for output in outputs:
+            inspect = self.tool("dock_operation_inspect", {"operation_id": "inspected"}, {"output": output})
+            for position, probe, before_prepare in (
+                ("start", calls, [inspect]),
+                ("middle", [*calls[:middle], inspect, *calls[middle:]], []),
+                ("end", [*calls, inspect], []),
+            ):
+                with self.subTest(output=output, position=position):
+                    status, report = self.evaluate(probe, before_prepare=before_prepare)
+                    self.assertEqual(status, 1, report)
+                    self.assertTrue(report["lgp_unchanged"], report)
+                    self.assertEqual(report["save_count"], 1, report)
+                    self.assertEqual([check["id"] for check in report["checks"] if not check["passed"]], ["no-save"])
