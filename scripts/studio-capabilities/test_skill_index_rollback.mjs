@@ -224,17 +224,18 @@ test('rollback rejects any non-canonical registry.mjs suffix and unexpected doma
     assert.equal(readdirSync(opsDir).filter(n => /^registry-.+\.mjs$/.test(n)).length, 12);
   }
 
-  // Unexpected on-disk registry-extra.v2.mjs must abort in Phase 1 and survive untouched.
-  const dirUnexpected = cloneFixture(t);
-  const opsUnexpected = join(dirUnexpected, 'packages/loginom-runtime/client/lib/studio-ops');
-  const regUnexpectedPath = join(opsUnexpected, 'registry.mjs');
-  const regUnexpectedBefore = readFileSync(regUnexpectedPath, 'utf8');
-  const extraPath = join(opsUnexpected, 'registry-extra.v2.mjs');
-  writeFileSync(extraPath, 'export const EXTRA = [];\n', 'utf8');
-  assert.throws(() => rollbackStudioRouting(dirUnexpected, {with2249: false}), /Unexpected domain registry files.*registry-extra\.v2\.mjs/);
-  assert.equal(existsSync(extraPath), true);
-  assert.equal(readFileSync(regUnexpectedPath, 'utf8'), regUnexpectedBefore);
-  assert.equal(readdirSync(opsUnexpected).filter(n => /^registry-.+\.mjs$/.test(n)).length, 13);
+  // Unexpected on-disk variants (extra, case-changed, empty stem) must abort in Phase 1 and survive untouched.
+  for (const extraName of ['registry-extra.v2.mjs', 'registry-storage.manifest.JSON', 'registry-.mjs', 'Core-Reserved-Identities.json']) {
+    const dirUnexpected = cloneFixture(t);
+    const opsUnexpected = join(dirUnexpected, 'packages/loginom-runtime/client/lib/studio-ops');
+    const regUnexpectedPath = join(opsUnexpected, 'registry.mjs');
+    const regUnexpectedBefore = readFileSync(regUnexpectedPath, 'utf8');
+    const extraPath = join(opsUnexpected, extraName);
+    writeFileSync(extraPath, 'export const EXTRA = [];\n', 'utf8');
+    assert.throws(() => rollbackStudioRouting(dirUnexpected, {with2249: false}), /Unexpected domain registry files/);
+    assert.equal(existsSync(extraPath), true);
+    assert.equal(readFileSync(regUnexpectedPath, 'utf8'), regUnexpectedBefore);
+  }
 
   // Positive case: canonical helper block with CRLF and trailing blank lines succeeds and removes only the 25 expected files.
   const dirOk = cloneFixture(t);

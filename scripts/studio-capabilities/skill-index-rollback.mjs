@@ -81,7 +81,7 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     throw new Error(`Missing domain registry files before rollback: ${missingDomainFiles.join(', ')}`);
   }
   const unexpectedDomainFiles = readdirSync(opsDir)
-    .filter(name => /^registry-.+\.(?:mjs|manifest\.json)$/.test(name) && !expectedOpsFiles.has(name))
+    .filter(name => /^(?:registry-[\s\S]*\.(?:mjs|manifest\.json)|core-reserved-identities\.json)$/i.test(name) && !expectedOpsFiles.has(name))
     .toSorted();
   if (unexpectedDomainFiles.length > 0) {
     throw new Error(`Unexpected domain registry files before rollback: ${unexpectedDomainFiles.join(', ')}`);
