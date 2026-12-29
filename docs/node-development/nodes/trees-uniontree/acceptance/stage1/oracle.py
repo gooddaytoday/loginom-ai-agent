@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+JS_MAX_SAFE_INTEGER = 2**53 - 1
 
 
 def load_json(path):
@@ -143,12 +144,24 @@ def compute():
     return {"component_id": "component.trees.UnionTree", "runs": runs, "external_effects": []}
 
 
+def json_tree_values(value):
+    if type(value) is int and abs(value) > JS_MAX_SAFE_INTEGER:
+        return str(value)
+    if isinstance(value, dict):
+        return {key: json_tree_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [json_tree_values(item) for item in value]
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--expected", type=Path, default=HERE / "expected.json")
     args = parser.parse_args()
     computed = compute()
+    for run in computed["runs"].values():
+        run["values"] = json_tree_values(run["values"])
     if not args.check:
         print(json.dumps(computed, ensure_ascii=False, indent=2))
         return 0
