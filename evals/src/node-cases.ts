@@ -39,3 +39,32 @@ export function nodeCase(id: string) {
     native: coverage || ["crosstable-multi-row-keys", "crosstable-min-max", "crosstable-sliding-source-refresh"].includes(id),
   }
 }
+
+export type GenericNodeCase = {
+  type: string
+  mode: "lag" | "positional" | "left" | "columns"
+  engine: string
+  imports: Record<string, Record<string, string>>
+  output?: Record<string, string>
+}
+
+export const genericNodeCases: Record<string, GenericNodeCase> = {
+  "sliding-window-lag": {
+    type: "transform.sliding_window", mode: "lag", engine: "TBGSlidingWindowEngine",
+    imports: { "sales.csv": { Month: "string", Sales: "integer", Price: "real" } },
+    output: { Month: "string", Sales_H_3: "integer", Sales_H_2: "integer", Sales_H_1: "integer", Sales: "integer",
+      Sales_F_1: "integer", Price_H_1: "real", Price: "real" },
+  },
+  "col-union-positional": {
+    type: "transform.col_union_data", mode: "positional", engine: "TBGColUnionData",
+    imports: { "main.csv": { RowID: "integer", Code: "string", Amount: "real" }, "attached.csv": { AttachedID: "integer", Code: "string" } },
+    output: { RowID: "integer", MainCode: "string", Amount: "real", AttachedID: "integer", AttachedCode: "string" },
+  },
+  "enrich-data-left": {
+    type: "transform.enrich_data", mode: "left", engine: "TBGEnrichDataEngine",
+    imports: { "main.csv": { RowID: "integer", Key: "integer", Amount: "real", Note: "string" },
+      "ref-b-duplicates.csv": { Key: "integer", Name: "string", Rate: "real" } },
+    output: { RowID: "integer", Key: "integer", Amount: "real", Note: "string", RefName: "string", RefRate: "real" },
+  },
+  "variables-to-table-columns": { type: "variables.to_table", mode: "columns", engine: "TBGVariablesToDataEngine", imports: {} },
+}

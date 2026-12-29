@@ -12,7 +12,7 @@ import { collectTextImportEvidence, textImportIds, textImportChecks, validateTex
 import { confirmedProfileArchive } from "./profile-archive"
 import { genericNodeCaseIds, genericNodeChecks, validateGenericNodeArtifacts } from "./generic-node-evals"
 
-type NodeTask = { id: string; checklist: { id: string; required?: boolean }[] }
+type NodeTask = { id: string; checklist: { id: string; required?: boolean; requires_run?: boolean }[] }
 type NodeSlot = Pick<SlotDefinition, "id" | "profileDir" | "historyDir">
 
 export function nodeCaseChecks(id: string) {
@@ -47,7 +47,7 @@ export async function assessNodeAttempt(input: { runDir: string; taskId: string;
         if (native) await collectNodeNativeEvidence(directory, profile, input.slot?.historyDir)
         if (textImportIds.includes(task.id)) await collectTextImportEvidence(directory, profile, input.slot?.historyDir)
       }
-      const content = await validateNodeContent(task, path.join(input.tasksDir, task.id), directory, result.package_path ?? undefined)
+      const content = await validateNodeContent(task, path.join(input.tasksDir, task.id), directory, result.package_path ?? undefined, result.session_id)
       errors.push(...content.errors.map(error => `${prefix} ${error}`))
       failures.push(...content.failures.map(failure => `${prefix} ${failure}`))
     }
@@ -83,7 +83,7 @@ export async function validateNodeAttempt(taskDir: string, attemptDir: string, p
       const result = await Bun.file(path.join(attemptDir, "result.json")).json() as AttemptResult
       if (result.task_id !== task.id || result.status !== "completed") throw Error("completed attempt identity required")
       await assertNodeCleanup(attemptDir, result)
-      return await validateNodeContent(task, taskDir, attemptDir, packagePath)
+      return await validateNodeContent(task, taskDir, attemptDir, packagePath, result.session_id)
     } catch (error) {
       return { errors: [error instanceof Error ? error.message : String(error)], failures: [] }
     }
@@ -91,13 +91,18 @@ export async function validateNodeAttempt(taskDir: string, attemptDir: string, p
   return validateNodeContent(task, taskDir, attemptDir, packagePath)
 }
 
-async function validateNodeContent(task: NodeTask, taskDir: string, attemptDir: string, packagePath?: string) {
+async function validateNodeContent(task: NodeTask, taskDir: string, attemptDir: string, packagePath?: string, sessionId?: string | null) {
   if (textImportIds.includes(task.id)) return validateTextImportAttempt(taskDir, attemptDir, packagePath)
   const checks = nodeCaseChecks(task.id)
   if (!checks) return { errors: [`unsupported node case: ${task.id}`], failures: [] }
   const errors = task.checklist.filter((item) => item.required && !checks.includes(item.id)).map((item) => `unknown required ID: ${item.id}`)
-  if (genericNodeCaseIds.includes(task.id))
-    return errors.length ? { errors, failures: [] } : validateGenericNodeArtifacts(taskDir, attemptDir)
+  if (genericNodeCaseIds.includes(task.id)) {
+    if (errors.length) return { errors, failures: [] }
+    if (!task.checklist.some(item => item.id === "graph" && item.required === true && item.requires_run === true))
+      return { errors, failures: ["graph: requires_run=true required"] }
+    if (typeof sessionId !== "string" || !sessionId.trim()) return { errors, failures: ["events: missing session_id"] }
+    return validateGenericNodeArtifacts(taskDir, attemptDir, task.id, sessionId)
+  }
   const failures = await Bun.file(path.join(attemptDir, "artifact/package.lgp")).exists() ? [] : ["missing artifact/package.lgp"]
   const required = new Set(task.checklist.filter(i => i.required).map(i => i.id))
   if (!failures.length && ["input", "crosstable", "graph", "export", "sequence"].some(id => required.has(id))) {
@@ -169,6 +174,8 @@ async function validateRun(runDir: string, taskIds: string[], tasksDir: string) 
     if (errors.length) continue
     const result = await assessNodeAttempt({ runDir, taskId: task.id, tasksDir, slot: prepared ? slot : undefined })
     errors.push(...result.errors)
+    if (genericNodeCaseIds.includes(task.id) && attempt.status === "completed" && attempt.session_id !== result.attempts[0]?.session_id)
+      failures.push(`${task.id}#1: events: summary session_id differs from attempt`)
     if (attempt.status === "completed") failures.push(...result.failures)
   }
   const attempts = summary.tasks.flatMap(task => task.attempts.map(attempt => {
