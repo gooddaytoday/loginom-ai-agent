@@ -340,6 +340,16 @@ export class ImportColumnBindingError extends Error {
   }
 }
 
+// The file page of an existing import was only read.
+export class ImportSourceMismatchError extends ImportColumnBindingError {
+  constructor(saved,verified) {
+    super(null,[],[]);
+    this.name='ImportSourceMismatchError';
+    this.message='Existing source does not match the verified upload: parameters.source names '+verified+', and this Import reads '+String(saved).slice(0,300)
+      +'. Add settings.source.source_path to switch the file, or the same bindings when a variable names it';
+  }
+}
+
 // Refused after read-only observations of the existing «Все» node's format page.
 export class ImportAllModeColumnsError extends ImportColumnBindingError {
   constructor() {
@@ -582,8 +592,8 @@ async function configureImport(channel, parameters, owner,fieldsOnly,patch,bound
     validateInitialExistingImportSettings(requested,patch.verifiedSourcePath,true);
     return configureImport(channel,requested,owner,true,undefined,false,patch.verifiedSourcePath);
   }
-  if(patch && !boundSource && parameters.source.source_path===undefined)requireValue(sourceBaseline.fields.source_path.value===patch.verifiedSourcePath,'Existing source does not match the verified upload: '
-    +'parameters.source names '+patch.verifiedSourcePath+', and this Import reads another file. Add settings.source.source_path to switch the file, or the same bindings when a variable names it');
+  if(patch && !boundSource && parameters.source.source_path===undefined&&sourceBaseline.fields.source_path.value!==patch.verifiedSourcePath)
+    throw new ImportSourceMismatchError(sourceBaseline.fields.source_path.value,patch.verifiedSourcePath);
   let formatBaseline,columnBaseline;
   const capturePatchSchema=async()=>{
     await read('text_import_format','existing file parsing completed',state=>

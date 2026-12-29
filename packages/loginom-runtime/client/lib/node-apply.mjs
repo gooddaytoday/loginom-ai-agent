@@ -429,7 +429,7 @@ export async function applyNode({request, operation, handlers, drivers, record, 
         state.effect_possible=true;state.pending=null;state.cleanup_complete=true;state.verified_refusal=true;
       }
       if(name==='configure'&&request.target.type==='imports.text'
-        &&['text_import_binding_draft_discarded','text_import_readiness_draft_discarded','text_import_refresh_draft_discarded','text_import_initial_settings_draft_discarded'].includes(refusal?.verification)&&refusal.phase===name
+        &&['text_import_other_file_draft_discarded','text_import_binding_draft_discarded','text_import_readiness_draft_discarded','text_import_refresh_draft_discarded','text_import_initial_settings_draft_discarded'].includes(refusal?.verification)&&refusal.phase===name
         &&refusal.status==='FAILED'&&refusal.effect_possible===true&&refusal.cleanup_complete===true
         &&refusal.settings_unchanged===true&&importClosed?.verified===true&&importClosed.cleanup_complete===true
         &&importClosed.draft_discarded===true&&importClosed.settings_applied===false
@@ -442,7 +442,7 @@ export async function applyNode({request, operation, handlers, drivers, record, 
         // retry must name source_path explicitly; an existing node keeps its own.
         const draftOnly=['text_import_readiness_draft_discarded','text_import_refresh_draft_discarded'].includes(refusal.verification);
         state.correctable_import_request=refusal.verification==='text_import_initial_settings_draft_discarded'||draftOnly&&request.target.kind==='new'?'initial_settings'
-          :draftOnly?'readiness':'binding';
+          :draftOnly?'readiness':refusal.verification==='text_import_other_file_draft_discarded'?'other_file':'binding';
       }
       if(name==='configure'&&request.target.type==='imports.excel'&&['excel_import_source_names_refused','excel_import_wizard_unresponsive'].includes(refusal?.verification)&&refusal.phase===name
         &&refusal.status==='FAILED'&&refusal.effect_possible===true&&refusal.cleanup_complete===true&&refusal.settings_unchanged===true
@@ -922,7 +922,10 @@ export async function applyNode({request, operation, handlers, drivers, record, 
       // A read-only check refused before any target gesture, so there is no node to correct or inspect.
       ...(state.pre_target_refusal&&state.verified_refusal&&state.cleanup_complete&&!state.pending&&!state.node&&!createdTarget
         ?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,instruction:preTargetRefusalInstruction(request,state.pre_target_refusal)}}:{}),
-      ...(state.correctable_import_request&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
+      ...(state.correctable_import_request==='other_file'&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
+        instruction:'The import wizard draft was discarded, the settings are as they were and the SAME node is back in the graph. Repeat the same request with a NEW operation_id and either settings.source.source_path of the verified file, to switch to it, '
+          +'or a reference to the file this Import reads, to keep it: take it with dock_storage_source by the path in the error. Target:'+JSON.stringify({kind:'existing',type:'imports.text',ref:state.node})+'. Do not recreate the node or reupload the file.'}}
+        :state.correctable_import_request&&state.cleanup_complete&&!state.pending?{next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
         instruction:'The import wizard draft was discarded and the SAME node is back in the graph. '+(state.correctable_import_request==='initial_settings'
           ?'This node has no saved source. Supply complete settings.source with explicit source_path equal to the verified upload destination, encoding, rows_to_skip and first_line_as_title, complete settings.format and either nonempty settings.columns with at least one used field or auto_detect_columns=new/all without columns. Submit a NEW operation_id with target:'
           :state.correctable_import_request==='readiness'

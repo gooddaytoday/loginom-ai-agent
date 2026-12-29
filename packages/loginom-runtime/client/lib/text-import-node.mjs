@@ -4,7 +4,7 @@ import {validateImportSource} from './storage-policy.mjs';
 import {configureOutputFields,configureRequestedOutputAutosync,requestedOutputAutosync,reorderOutputFields,resolveConfiguredOutputMapping,outputsOutOfSync,resyncOutputFields} from './port-mapping-procedure.mjs';
 import {resolveTextImportEncoding} from './text-import-encoding.mjs';
 import {createNodeProcedure,NodeReadinessTimeout,NodeProcedureStepError} from './node-procedure.mjs';
-import {autoTypesRequested,textImportSourcePaths,textImportSourceMask,configureTextImportFields,configureTextImportPatch,validateTextImportFieldsRequest,validateTextImportPatch,isTextImportSourceReady,ImportColumnBindingError,ImportInitialSettingsError,previousTextImportStep} from './text-import-procedure.mjs';
+import {autoTypesRequested,textImportSourcePaths,textImportSourceMask,configureTextImportFields,configureTextImportPatch,validateTextImportFieldsRequest,validateTextImportPatch,isTextImportSourceReady,ImportColumnBindingError,ImportSourceMismatchError,ImportInitialSettingsError,previousTextImportStep} from './text-import-procedure.mjs';
 import {withBrowserReceipt} from './executor.mjs';
 import {readOutputDefinitionPages,readImportDefinitionPages} from './import-definition-pages.mjs';
 import {makeRetainedImportSourceCode,makeRetainedImportFormatCode,verifyConfiguredImportContinuation,verifyMappedImportContinuation,finishedImportSurface,verifyFinishedImportContinuation,verifyWaitingExecutionContinuation} from './node-import-continuation.mjs';
@@ -703,7 +703,7 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
           if(!(error instanceof ImportColumnBindingError||readiness||initialSettings||refused)||operation.transportUncertain)throw error;
           const closed=await closePreparedWizard(channel);
           error.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,
-            verification:initialSettings?'text_import_initial_settings_draft_discarded':readiness?'text_import_readiness_draft_discarded':refused?'text_import_refresh_draft_discarded':'text_import_binding_draft_discarded',proof:{closed}};
+            verification:error instanceof ImportSourceMismatchError?'text_import_other_file_draft_discarded':initialSettings?'text_import_initial_settings_draft_discarded':readiness?'text_import_readiness_draft_discarded':refused?'text_import_refresh_draft_discarded':'text_import_binding_draft_discarded',proof:{closed}};
           throw error;
         }
       },
