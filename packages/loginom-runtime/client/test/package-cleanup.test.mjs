@@ -136,6 +136,115 @@ function fixture(overrides = {}) {
   }};
 }
 
+function multiPackageFixture() {
+  const f = fixture();
+  const {document, __loginomDockPreparationV1:prep} = f.context;
+  const map = f.context.bg.app.Application.FInstance.FMainForm.FMapTree;
+  const connection = map.FServerConnection;
+  const first = map.PackageNodes.Items(0);
+  const second = {...first, PackageFileName:'/test-2/packages/other.lgp', DisplayName:'other', Package:{}};
+  const nativePackages = [first, second];
+  const ownedPackages = [first, second].map((node, index) => {
+    const operationId = index === 0 ? 'prepare' : 'prepare-other';
+    const tabTid = index === 0 ? options.tabTid : 'other-tab';
+    const tab = index === 0 ? f.context.ownedTab : {getAttribute:() => tabTid};
+    prep.receipts.set(operationId, {
+      request:JSON.stringify({session:options.sessionId, intent:'open_package', packagePath:node.PackageFileName}),
+      packageNode:node, tab, phase:'verified', openSubmitted:true, before:[], packageInventoryBefore:index,
+      stepSession:{account:options.account, connection, nativeSession:connection.Session},
+    });
+    return {operationId, tabTid, packagePath:node.PackageFileName, readOnly:false};
+  });
+  document.contains = tab => [...prep.receipts.values()].some(r => r.tab === tab && nativePackages.includes(r.packageNode));
+  map.PackageNodes = {get Count(){return nativePackages.length;}, Items:index => nativePackages[index]};
+  map.ClosePackage = async (target, suppressEvents, processAfterCall) => {
+    assert.equal(suppressEvents,false);
+    assert.equal(processAfterCall,true);
+    assert.ok(nativePackages.includes(target));
+    f.events.push('close:'+target.DisplayName);
+    nativePackages.splice(nativePackages.indexOf(target),1);
+    if (target === first) f.state.tab = false;
+    return true;
+  };
+  const locator = f.page.locator;
+  f.page.locator = query => query.includes('other-tab') ? {async waitFor(){
+    assert.equal(nativePackages.includes(second),false);
+    f.events.push('other-tab-detached');
+  }} : locator(query);
+  return {...f, nativePackages, prep, runMulti:() => f.run({ownedPackages, cliDiscard:'require_clean'})};
+}
+
+test('CLI closes both owned opens before logging out once', async () => {
+  const f = multiPackageFixture();
+  f.nativePackages.reverse();
+  const receipt = await f.runMulti();
+  assert.equal(receipt.status,'SUCCEEDED',receipt.reason);
+  assert.equal(receipt.packages_before,2);
+  assert.equal(receipt.packages_after,0);
+  assert.equal(receipt.package_closed,true);
+  assert.equal(receipt.logged_out,true);
+  assert.deepEqual(f.events, [
+    'modified-read','close:result','tab-detached','modified-read','close:other','other-tab-detached',
+    'avatar','logout','login-visible',
+  ]);
+});
+
+for (const fault of ['extra package','missing package','same-path replacement','lost receipt','different tab','adopted tab']) {
+  test('CLI validates the full Open inventory before closing any package: '+fault, async () => {
+    const f = multiPackageFixture();
+    const second = f.prep.receipts.get('prepare-other');
+    if (fault === 'extra package') f.nativePackages.push({...second.packageNode});
+    if (fault === 'missing package') f.nativePackages.pop();
+    if (fault === 'same-path replacement') f.nativePackages[1] = {...second.packageNode};
+    if (fault === 'lost receipt') f.prep.receipts.delete('prepare-other');
+    if (fault === 'different tab') second.tab = {getAttribute:() => 'foreign-tab'};
+    if (fault === 'adopted tab') second.before = [second.tab];
+    const receipt = await f.runMulti();
+    assert.equal(receipt.status,'BLOCKED');
+    assert.equal(receipt.reason,'PACKAGE_INVENTORY_CHANGED');
+    assert.deepEqual(f.events,[]);
+  });
+}
+
+test('CLI stops before the next Close if the remaining Open binding changes', async () => {
+  const f = multiPackageFixture();
+  const locator = f.page.locator;
+  f.page.locator = query => {
+    const target = locator(query);
+    if (query.includes(options.tabTid)) {
+      const waitFor = target.waitFor;
+      target.waitFor = async settings => {
+        await waitFor(settings);
+        f.nativePackages[0] = {...f.nativePackages[0]};
+      };
+    }
+    return target;
+  };
+  const receipt = await f.runMulti();
+  assert.equal(receipt.status,'BLOCKED');
+  assert.equal(receipt.reason,'PACKAGE_INVENTORY_CHANGED');
+  assert.deepEqual(f.events,['modified-read','close:result','tab-detached']);
+});
+
+test('multi-package CLI refuses native dirty state or a dialog during Close', async () => {
+  const dirty = multiPackageFixture();
+  dirty.state.modified = true;
+  assert.equal((await dirty.runMulti()).reason,'UNSAVED_CHANGES');
+  assert.deepEqual(dirty.events,['modified-read']);
+
+  const blocked = multiPackageFixture();
+  const map = blocked.context.bg.app.Application.FInstance.FMainForm.FMapTree;
+  map.ClosePackage = async () => {
+    blocked.events.push('close-prompt');
+    blocked.state.dialog = true;
+    return false;
+  };
+  const receipt = await blocked.runMulti();
+  assert.equal(receipt.status,'BLOCKED');
+  assert.equal(receipt.reason,'DIALOG_OR_OPERATION_OPEN');
+  assert.deepEqual(blocked.events,['modified-read','close-prompt']);
+});
+
 test('isolated CLI closes a renamed package with native modified and no edits', async () => {
   const f=fixture({modified:true});
   const result=await f.run({cliDiscard:'no_mutations'});

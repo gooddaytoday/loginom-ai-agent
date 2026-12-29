@@ -89,6 +89,13 @@ class ExternalClient {
       value={status:'READY',authenticated:true,target_verified:true,
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:!this.f.scenario.startsWith('opened-'),ownership_verified:!this.f.scenario.startsWith('opened-'),effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:this.f.scenario.startsWith('opened-')?{path,persisted:true}:{path:null,...(this.f.finishPreparation?{persisted:false}:{})}};
       value.session_id='own-session';
+      if(this.f.scenario==='opened-multi'){
+        const {operationId,packagePath}=JSON.parse(code.slice(code.lastIndexOf('(page, ')+7,-1));
+        value.operation_id=operationId;
+        value.package_ref={path:packagePath,persisted:true,read_only:false};
+        const tab=packagePath===path?'own-tab':'other-tab';
+        value.workflow_ref={...value.workflow_ref,tab_tid:tab,workflow_id:tab};
+      }
       if(this.f.preparedEntry){
         value.operation_id='prepare';
         value.workflow_ref=this.f.preparedEntry;
@@ -211,6 +218,13 @@ class ExternalClient {
       if(this.f.scenario==='foreign-account')value.account='foreign';
       if(this.f.scenario==='discard-receipt')value.unsaved_changes_discarded=true;
       if(options.cliDiscard)value.unsaved_mutations_discarded=false;
+      if(this.f.scenario==='opened-multi'){
+        if(options.ownedPackages?.length===2){
+          value.package_path=secondPath;
+          value.packages_before=2;
+        }else value={...value,status:'BLOCKED',package_closed:false,logged_out:false,
+          package_path:secondPath,reason:'PACKAGE_INVENTORY_CHANGED'};
+      }
       if(['mutated-after-save','opened-dirty','opened-edited','opened-saved-edited','opened-saved-manual-edit-share-url',
         'opened-export-unknown','opened-nav-refused-dirty','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)
         || this.f.scenario.startsWith('draft-postgres-') || this.f.modifiedBeforeClose){
@@ -1230,6 +1244,34 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
     }
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
+
+test('normal shutdown uses both confirmed Open bindings and accepts the aggregate cleanup receipt',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'cleanup-multi-open-'));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const f=current={scenario:'opened-multi',events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session);
+  const client=new AgentClient({name:'multi-open-cleanup',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    for (const [operation_id, package_path] of [['open-first',path],['open-second',secondPath],['reprepare-second',secondPath]]) {
+      const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',operation_id,package_path}});
+      assert.equal(JSON.parse(reply.content[0].text).workspace?.status,'READY',reply.content[0].text);
+    }
+    const {package_cleanup}=await bridge.close();
+    assert.equal(package_cleanup.status,'SUCCEEDED',package_cleanup.reason);
+    assert.deepEqual(f.cleanupOptions.ownedPackages,[
+      {operationId:'open-first',tabTid:'own-tab',packagePath:path,readOnly:false},
+      {operationId:'open-second',tabTid:'other-tab',packagePath:secondPath,readOnly:false},
+    ]);
+    assert.equal(f.saves,0);
+    assert.equal(f.events.filter(event=>event==='package-cleanup').length,1);
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
 
 test('unknown prepared workflow advises only the last confirmed Save of its own bridge',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'prepared-workflow-hint-'));
