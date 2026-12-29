@@ -167,8 +167,9 @@ def check_readback(actual, expected, manifest):
         require(run.get("fit_sha256") == reference["fit_sha256"], f"{name}: wrong training source")
         count = run.get("train_rows")
         require(type(count) is int and count == reference["train_rows"], f"{name}: wrong train count")
-        for key in ("node_id", "model_id"):
+        for key in ("node_id", "model_id_before_apply", "model_id"):
             require(isinstance(run.get(key), str) and run[key].strip(), f"{name}: missing {key}")
+        require(run["model_id_before_apply"] == run["model_id"], f"{name}: model changed during Apply")
         rows = run.get("rows")
         require(isinstance(rows, list) and len(rows) == len(reference["rows"]), f"{name}: wrong row count")
         for row, exact in zip(rows, reference["rows"]):
