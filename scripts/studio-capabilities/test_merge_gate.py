@@ -3049,12 +3049,18 @@ class MergeGateTest(unittest.TestCase):
             ("export_str_ns", "export * as \"helper-lib\" from './helper.mjs';\n", ["./helper.mjs"]),
             ("cr_line_comment", "// hello\rimport './helper.mjs';\n", ["./helper.mjs"]),
             ("line_continuation", "import '.\\\n/helper.mjs';\n", ["./helper.mjs"]),
+            ("for_await_regex", "for await (const x of ['a']) /'/.test(x);\nimport './helper.mjs';\n", ["./helper.mjs"]),
+            ("if_block_regex", "if (true) {}\n/'/.test('abc');\nimport './helper.mjs';\n", ["./helper.mjs"]),
+            ("catch_regex", "try { init(); } catch (e) /'/.test(String(e));\nimport {x} from './helper.mjs';\n", ["./helper.mjs"]),
+            ("of_ident_div", "const of = 10;\nconst n = of / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("dyn_import_concat", "await import('./helper.mjs' + '?v=' + Date.now());\n", ["./helper.mjs"]),
+            ("raw_invalid_unicode", "String.raw`\\u{110000}`; import './helper.mjs';\n", ["./helper.mjs"]),
         )
         for label, src, expected in edge_cases:
             with self.subTest(edge=label):
                 self.assertEqual(gate._direct_client_imports(src.encode("utf-8")), expected)
 
-        # Comments do not trigger false CLOSURE_DEP; query/percent-encoded and ./sub//../ imports DO trigger CLOSURE_DEP.
+        # Comments do not trigger false CLOSURE_DEP; query/percent-encoded and ./sub//../ or ./sub// imports DO trigger CLOSURE_DEP.
         check_pair(
             {STUDIO_OPS + "op-a.mjs": "export const a = 2;\n"},
             {STUDIO_OPS + "comment-only.mjs": "// import {a} from './op-a.mjs';\nexport const c = 1;\n"},
@@ -3070,6 +3076,7 @@ class MergeGateTest(unittest.TestCase):
             ("fragment_spec", "import {x} from './helper.mjs#part';\n", "helper.mjs"),
             ("percent_spec", "import {h} from './helper%2dmapping.mjs';\n", "helper-mapping.mjs"),
             ("double_slash_dotdot", "import {s} from './sub//../helper.mjs';\n", "sub/helper.mjs"),
+            ("double_slash", "import {s} from './sub//helper.mjs';\n", "sub/helper.mjs"),
         ):
             target_file = STUDIO_OPS + target_rel
             git("checkout", "-q", "--detach", url_base)

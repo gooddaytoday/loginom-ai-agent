@@ -12,6 +12,13 @@ const FOLLOW_UP_REVERT = [
   'scripts/studio-capabilities/merge-gate.py',
 ];
 
+function ensureRealDirectory(dirPath) {
+  const stat = lstatSync(dirPath);
+  if (!stat.isDirectory()) {
+    throw new Error(`Cannot use non-directory or symlink at ${dirPath}`);
+  }
+}
+
 function ensureRegularOrMissing(filePath) {
   let stat;
   try {
@@ -51,9 +58,15 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   const skillDir = join(repoRoot, 'packages/product/skills/loginom-automation');
   const studioDir = join(skillDir, 'references/studio');
 
-  // --- Phase 1: Validate ALL inputs and construct outputs strictly in memory before touching disk. ---
+  // --- Phase 1: Validate ALL directories, source types, and inputs strictly in memory before touching disk. ---
+  const refsDirPath = join(skillDir, 'references');
+  ensureRealDirectory(opsDir);
+  ensureRealDirectory(skillDir);
+  ensureRealDirectory(refsDirPath);
+  ensureRealDirectory(studioDir);
+
   const rootPath = join(opsDir, 'registry.mjs');
-  if (!existsSync(rootPath)) {
+  if (!ensureRegularOrMissing(rootPath)) {
     throw new Error('Missing root registry.mjs');
   }
   const rootSrc = readFileSync(rootPath, 'utf8').replaceAll('\r\n', '\n');
@@ -102,6 +115,9 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   const missingDomainFiles = DOMAIN_FILES.map(([fileName]) => fileName).filter(fileName => !existsSync(join(opsDir, fileName)));
   if (missingDomainFiles.length > 0) {
     throw new Error(`Missing domain registry files before rollback: ${missingDomainFiles.join(', ')}`);
+  }
+  for (const name of expectedOpsFiles) {
+    ensureRegularOrMissing(join(opsDir, name));
   }
   const unexpectedDomainFiles = readdirSync(opsDir)
     .filter(name => /^(?:registry-[\s\S]*\.(?:mjs|manifest\.json)|core-reserved-identities\.json)$/i.test(name) && !expectedOpsFiles.has(name))
@@ -184,6 +200,9 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     throw new Error(`Missing domain index files before rollback: ${missingIndexes.join(', ')}`);
   }
   const indexFiles = readdirSync(studioDir).filter(name => /^index-.+\.md$/.test(name)).toSorted();
+  for (const indexName of indexFiles) {
+    ensureRegularOrMissing(join(studioDir, indexName));
+  }
 
   const routes = [];
   const seenTargets = new Set();
@@ -214,7 +233,7 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   }
 
   const skillPath = join(skillDir, 'SKILL.md');
-  if (!existsSync(skillPath)) {
+  if (!ensureRegularOrMissing(skillPath)) {
     throw new Error('Missing SKILL.md');
   }
   const skillTxt = readFileSync(skillPath, 'utf8').replaceAll('\r\n', '\n');
@@ -285,25 +304,9 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     report.requiredSkillCapDelta = report.skillBytes - maxSkillBytes;
   }
 
-  // Validate all source and destination types before mutating anything on disk.
-  ensureRegularOrMissing(rootPath);
-  ensureRegularOrMissing(skillPath);
+  // Validate all remaining destination types before mutating anything on disk.
   const opsPathsToRemove = [...expectedOpsFiles].map(name => join(opsDir, name));
   const indexPathsToRemove = indexFiles.map(name => join(studioDir, name));
-  for (const p of [...opsPathsToRemove, ...indexPathsToRemove]) {
-    ensureRegularOrMissing(p);
-  }
-  const refsDirPath = join(skillDir, 'references');
-  if (pendingWrites.length > 0) {
-    try {
-      const refsStat = lstatSync(refsDirPath);
-      if (!refsStat.isDirectory()) {
-        throw new Error(`Cannot write rollback references: ${refsDirPath} is not a directory`);
-      }
-    } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
-    }
-  }
   const existingPending = new Set();
   for (const [dest] of pendingWrites) {
     if (ensureRegularOrMissing(dest)) existingPending.add(dest);

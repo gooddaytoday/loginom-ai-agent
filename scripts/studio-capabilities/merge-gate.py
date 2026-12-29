@@ -54,9 +54,10 @@ CLOSURE_ONE_HOP_BARRIERS = frozenset({CLIENT_LIB + "bridge.mjs", CLIENT_LIB + "e
 NON_TOOL_DOCK_IDENTIFIERS = frozenset({"dock_bottom", "dock_saved_package_state"})
 MANIFEST_KEYS = frozenset({"module", "symbol", "tool", "action_key"})
 JS_REGEX_PREFIX_KEYWORDS = frozenset({
-    "return", "typeof", "case", "in", "of", "throw", "new", "void",
+    "return", "typeof", "case", "in", "throw", "new", "void",
     "delete", "yield", "await", "else", "do", "instanceof", "export", "default",
 })
+JS_OBJ_PREFIX_PUNCT = frozenset("=([,:?+-*/%!~&|^<>")
 JS_REGEX_PREFIX_PUNCT = frozenset("([{,;:=!?&|^~+-*%<>/")
 MARKDOWN_LINK = re.compile(r'\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)')
 EXTERNAL_SCHEME = re.compile(r"^(?:https?:|viking:|mailto:|#)", re.I)
@@ -761,6 +762,7 @@ def _scan_js_tokens(text):
     brace_depth = 0
     template_braces = []
     paren_stack = []
+    brace_stack = []
     regex_allowed = True
     prev_tok = None
     prev_prev_tok = None
@@ -783,7 +785,10 @@ def _scan_js_tokens(text):
             close = text.find("}", pos + 2)
             hex_val = text[pos + 2:close] if close > pos + 2 else ""
             if hex_val and re.fullmatch(r"[0-9a-fA-F]+", hex_val):
-                return close + 1, chr(int(hex_val, 16))
+                codepoint = int(hex_val, 16)
+                if codepoint <= 0x10FFFF:
+                    return close + 1, chr(codepoint)
+                return close + 1, ""
         if nxt == "u" and pos + 5 <= n and re.fullmatch(r"[0-9a-fA-F]{4}", text[pos + 1:pos + 5]):
             return pos + 5, chr(int(text[pos + 1:pos + 5], 16))
         return pos + 1, {"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt)
@@ -831,8 +836,9 @@ def _scan_js_tokens(text):
                     i, decoded = decode_escape(i + 1)
                     buf.append(decoded)
                     continue
-                if c == quote_ch:
-                    i += 1
+                if c == quote_ch or c in ("\n", "\r", "\u2028", "\u2029"):
+                    if c == quote_ch:
+                        i += 1
                     break
                 buf.append(c)
                 i += 1
@@ -898,6 +904,11 @@ def _scan_js_tokens(text):
             regex_allowed = True
             i += 3
             continue
+        if text[i:i + 2] == "=>":
+            yield emit(("PUNCT", "=>"))
+            regex_allowed = True
+            i += 2
+            continue
         if ch in ("+", "-") and i + 1 < n and text[i + 1] == ch:
             yield emit(("PUNCT", ch + ch))
             regex_allowed = False
@@ -906,8 +917,10 @@ def _scan_js_tokens(text):
         if ch == "(":
             ctx = (
                 "cond"
-                if prev_tok in (("IDENT", "if"), ("IDENT", "while"), ("IDENT", "for"), ("IDENT", "with"))
-                and prev_prev_tok != ("PUNCT", ".")
+                if (
+                    prev_tok in (("IDENT", "if"), ("IDENT", "while"), ("IDENT", "for"), ("IDENT", "with"), ("IDENT", "catch"))
+                    and prev_prev_tok != ("PUNCT", ".")
+                ) or (prev_tok == ("IDENT", "await") and prev_prev_tok == ("IDENT", "for"))
                 else "expr"
             )
             paren_stack.append(ctx)
@@ -923,6 +936,14 @@ def _scan_js_tokens(text):
             continue
         if ch == "{":
             brace_depth += 1
+            is_obj = (
+                prev_tok is not None
+                and (
+                    (prev_tok[0] == "PUNCT" and (prev_tok[1] in JS_OBJ_PREFIX_PUNCT or prev_tok[1] == "..."))
+                    or (prev_tok[0] == "IDENT" and prev_tok[1] in JS_REGEX_PREFIX_KEYWORDS and prev_prev_tok != ("PUNCT", "."))
+                )
+            )
+            brace_stack.append("obj" if is_obj else "block")
         elif ch == "}":
             if template_braces and brace_depth == template_braces[-1]:
                 template_braces.pop()
@@ -936,6 +957,11 @@ def _scan_js_tokens(text):
                     regex_allowed = True
                 continue
             brace_depth = max(0, brace_depth - 1)
+            bctx = brace_stack.pop() if brace_stack else "block"
+            yield emit(("PUNCT", ch))
+            regex_allowed = bctx == "block"
+            i += 1
+            continue
         yield emit(("PUNCT", ch))
         regex_allowed = ch in JS_REGEX_PREFIX_PUNCT
         i += 1
@@ -961,7 +987,7 @@ def _direct_client_imports(source_bytes):
             if (nxt_kind, nxt_val) == ("PUNCT", "."):
                 continue
             if (nxt_kind, nxt_val) == ("PUNCT", "("):
-                if i + 3 < n and tokens[i + 2][0] == "STRING" and tokens[i + 3] in (("PUNCT", ")"), ("PUNCT", ",")):
+                if i + 3 < n and tokens[i + 2][0] == "STRING" and tokens[i + 3] in (("PUNCT", ")"), ("PUNCT", ","), ("PUNCT", "+")):
                     add(tokens[i + 2][1])
                 elif (
                     i + 2 < n
@@ -1043,7 +1069,7 @@ def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
                         segments.pop()
                     continue
                 segments.append(seg)
-            target = "/".join(segments)
+            target = "/".join(s for s in segments if s)
             if not target.startswith(CLIENT_LIB):
                 continue
             seen.add(target)

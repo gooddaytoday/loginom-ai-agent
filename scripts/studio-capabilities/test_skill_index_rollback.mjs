@@ -325,4 +325,16 @@ test('rollback rejects trailing code in domain registry and preserves tree when 
       chmodSync(regRPath, 0o644);
     }
   }
+
+  // Symlinked references/studio directory must be rejected in Phase 1 in both modes without deleting target indexes.
+  for (const with2249 of [false, true]) {
+    const dirDirSym = cloneFixture(t);
+    const studioPath = join(dirDirSym, 'packages/product/skills/loginom-automation/references/studio');
+    const realTarget = join(dirDirSym, 'external-studio');
+    cpSync(studioPath, realTarget, {recursive: true});
+    rmSync(studioPath, {recursive: true, force: true});
+    symlinkSync(realTarget, studioPath);
+    assert.throws(() => rollbackStudioRouting(dirDirSym, {with2249}), /non-directory or symlink/);
+    assert.equal(readdirSync(realTarget).filter(n => /^index-.+\.md$/.test(n)).length, 12);
+  }
 });
