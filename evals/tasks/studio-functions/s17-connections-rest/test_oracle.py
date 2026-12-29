@@ -125,10 +125,17 @@ class OracleTest(unittest.TestCase):
 
     def test_seed_contains_the_inactive_rest_card_settings(self):
         with zipfile.ZipFile(HERE / "fixtures" / NAME) as package:
+            info = ET.fromstring(package.read("PackageInfo.xml"))
             unit = ET.fromstring(package.read("Unit_0/Unit.xml"))
+        self.assertEqual(info.get("ApplicationVersion"), "7.4.2")
+        self.assertEqual(info.get("Name"), Path(NAME).stem)
+        self.assertEqual(info.get("Guid"), "1a4b9d05-c50e-4b14-835c-24dd9b0901a5")
         cards = unit.findall("./Connections/Nodes/Item")
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0].get("DisplayName"), "Контрольный REST")
+        self.assertIsNone(cards[0].find("Layout"))
+        socket = cards[0].find('Component/InputSockets/Item[@Name="ControlVariables"]/Socket')
+        self.assertEqual(socket.get("Virgin"), "true")
         connection = cards[0].find("./Component/Engine/Connection")
         self.assertEqual(connection.attrib, {
             "{http://www.w3.org/2001/XMLSchema-instance}type": "TBGRESTClientConnection",

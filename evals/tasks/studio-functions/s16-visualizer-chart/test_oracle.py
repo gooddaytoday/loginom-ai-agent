@@ -146,13 +146,29 @@ class OracleTest(unittest.TestCase):
 
     def test_seed_contains_the_bound_source_and_existing_chart(self):
         with zipfile.ZipFile(HERE / "fixtures" / NAME) as package:
+            info = ET.fromstring(package.read("PackageInfo.xml"))
             unit = ET.fromstring(package.read("Unit_0/Unit.xml"))
-        nodes = unit.findall("./WorkFlow/Nodes/Item")
-        self.assertEqual(len(nodes), 1)
-        self.assertEqual(nodes[0].get("Guid"), SOURCE_NODE)
-        self.assertEqual(nodes[0].get("DisplayName"), "Контрольные точки")
-        charts = unit.findall('./ModelViews/Nodes/Item/Component/Engine/Parameters')
-        self.assertEqual(len(charts), 1)
-        self.assertEqual(charts[0].get("Title"), ANSWER["chart_title"])
-        self.assertEqual(charts[0].find('./Links/Item[@Name="lkXData"]').get("FieldName"), ANSWER["x_field"])
-        self.assertEqual(charts[0].find('./Series/Item/Links/Item[@Name="lkYData"]').get("FieldName"), ANSWER["y_field"])
+        self.assertEqual(info.get("ApplicationVersion"), "7.4.2")
+        self.assertEqual(info.get("Name"), Path(NAME).stem)
+        self.assertEqual(info.get("Guid"), "aec16e38-4b14-49b8-96f9-745d7a691614")
+        self.assertEqual(unit.findall("./Connections/Nodes/Item"), [])
+        node, = unit.findall("WorkFlow/Nodes/Item")
+        self.assertEqual(node.get("Guid"), SOURCE_NODE)
+        self.assertEqual(node.get("DisplayName"), "Контрольные точки")
+        self.assertIsNone(node.find("Layout"))
+        self.assertIsNotNone(node.find("Position"))
+        for name in ("DataSource", "Variables"):
+            socket = node.find(f'Component/InputSockets/Item[@Name="{name}"]/Socket')
+            self.assertEqual(socket.get("Virgin"), "true")
+        chart, = unit.findall("ModelViews/Nodes/Item")
+        link, = unit.findall("ModelViews/Links/Item")
+        output = node.find('OutputPorts/Item[@Name="DataSet"]')
+        source = chart.find('InputPorts/Item[@Name="DataSource"]')
+        self.assertEqual(link.find("SourcePort").attrib, {"NodeGuid": SOURCE_NODE, "PortGuid": output.attrib["Guid"]})
+        self.assertEqual(link.find("TargetPort").attrib, {
+            "NodeGuid": chart.attrib["Guid"], "PortGuid": source.attrib["Guid"],
+        })
+        params, = chart.findall("Component/Engine/Parameters")
+        self.assertEqual(params.get("Title"), ANSWER["chart_title"])
+        self.assertEqual(params.find('./Links/Item[@Name="lkXData"]').get("FieldName"), ANSWER["x_field"])
+        self.assertEqual(params.find('./Series/Item/Links/Item[@Name="lkYData"]').get("FieldName"), ANSWER["y_field"])

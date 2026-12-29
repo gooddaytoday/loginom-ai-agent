@@ -143,7 +143,15 @@ class OracleTest(unittest.TestCase):
 
     def test_seed_contains_the_shared_root_workflow(self):
         with zipfile.ZipFile(HERE / "fixtures" / NAME) as package:
+            info = ET.fromstring(package.read("PackageInfo.xml"))
             module = ET.fromstring(package.read("Unit_0/Info.xml"))
             unit = ET.fromstring(package.read("Unit_0/Unit.xml"))
+        self.assertEqual(info.get("ApplicationVersion"), "7.4.2")
+        self.assertEqual(info.get("Name"), Path(NAME).stem)
+        self.assertEqual(info.get("Guid"), "27b6ad71-1421-45bd-8fe7-de2737bcca56")
         self.assertEqual(module.get("Name"), "Unit1")
-        self.assertIsNotNone(unit.find("WorkFlow"))
+        self.assertIsNotNone(unit.find("WorkFlow/Nodes"))
+        self.assertEqual(unit.findall("WorkFlow/Nodes/Item"), [])
+        self.assertEqual(unit.findall("Connections/Nodes/Item"), [])
+        socket = unit.find('WorkFlow/ServiceNodes/Item/Component/OutputSockets/Item[@Name="UserVariables"]/Socket')
+        self.assertEqual(socket.get("Virgin"), "true")
