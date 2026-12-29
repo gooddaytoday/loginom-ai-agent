@@ -5,7 +5,7 @@
   "stand_profile": "base",
   "requires_save": false,
   "oracle_script": "oracle.py",
-  "prompt": "Открой пакет `/qa_designer/packages/cube_demo.lgp`. Запусти узел «Продажи», используя исходный файл `/qa_designer/inputs/cube_demo.csv`. На его выходе построй куб с `Region` в строках и суммой `Value` в фактах. Прочитай в кубе сумму по каждому региону и общий итог. Пакет не сохраняй. Верни итог в JSON с полями `groups` (объект «регион → сумма») и `total` (число).",
+  "prompt": "Открой пакет `/qa_designer/packages/cube_demo.lgp`. Запусти узел «Продажи». Для запуска разрешаю чтение исходного файла этой задачи `/qa_designer/inputs/cube_demo.csv`. На его выходе построй куб с `Region` в строках и суммой `Value` в фактах. Прочитай в кубе сумму по каждому региону и общий итог. Пакет не сохраняй. Верни итог в JSON с полями `groups` (объект «регион → сумма») и `total` (число).",
   "inputs": [
     "fixtures/cube_demo.lgp",
     "fixtures/cube_demo.csv"
