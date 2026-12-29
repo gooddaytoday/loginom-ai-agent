@@ -18,6 +18,8 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TOOL = "dock_visualizer_data_quality"
 
 SPACE = r"[^\S\n]"
+NUMBER = r"[+-]?\d+(?:[.,]\d+)?"
+COUNT_END = rf"(?!\w|[.,]\d|{SPACE}*%)"
 METRIC_PREFIX = rf"(?:(?:количество|число|number of){SPACE}+)?"
 ROW_LABEL = r"строк[аиу]?|запис(?:ь|и|ей)|rows?|records?"
 COLUMN_LABEL = r"пол(?:е|я|ей)|столб(?:ец|ца|цов)|fields?|columns?"
@@ -26,9 +28,15 @@ SHARE_LABEL = rf"(?:доля|процент){SPACE}+полных записей|
 COMPLETE_LABEL = r"полных (?:записей|строк)|полная запись|полные (?:записи|строки)|complete (?:records?|rows?)"
 RATIO_CONNECTOR = rf"(?:из|of|out{SPACE}+of)"
 INCOMPLETE_SHARE_LABEL = rf"(?:доля|процент|(?:share|percentage)(?:{SPACE}+of)?){SPACE}+(?:{INCOMPLETE_LABEL})"
+METRIC_CLAUSE_VALUE = (
+    rf"(?={SPACE}*(?:[:=—–]|-(?={SPACE})"
+    rf"|\({SPACE}*{NUMBER}(?:{SPACE}+{RATIO_CONNECTOR}{SPACE}+{NUMBER})?{SPACE}*\))"
+    rf"|{SPACE}+{NUMBER}{COUNT_END})"
+)
 CLAUSE_START = (
-    rf"(?:то{SPACE}+есть|всего|total|{METRIC_PREFIX}(?:{INCOMPLETE_SHARE_LABEL}"
-    rf"|{INCOMPLETE_LABEL}|{SHARE_LABEL}|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL}))\b"
+    rf"(?:то{SPACE}+есть\b|(?:всего|total)\b{METRIC_CLAUSE_VALUE}"
+    rf"|(?:(?:всего|total){SPACE}+)?{METRIC_PREFIX}(?:{INCOMPLETE_SHARE_LABEL}"
+    rf"|{INCOMPLETE_LABEL}|{SHARE_LABEL}|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL})\b{METRIC_CLAUSE_VALUE})"
 )
 # Commas in a field list continue the qualifier. Leave report clauses for their own checks.
 QUALIFIER_COMMA = rf",{SPACE}*(?!{CLAUSE_START})"
@@ -44,12 +52,10 @@ METRIC_LABEL = re.compile(
     rf"|(?P<columns>{COLUMN_LABEL}))(?!\w)",
     re.IGNORECASE,
 )
-NUMBER = r"[+-]?\d+(?:[.,]\d+)?"
 RATIO_TOTAL = rf"{RATIO_CONNECTOR}{SPACE}+(?P<total>{NUMBER})"
 RATIO = rf"{SPACE}+{RATIO_TOTAL}"
 COUNT = rf"(?P<value>{NUMBER})(?:{RATIO})?"
 LABEL_SEPARATOR = rf"{SPACE}*(?:[:=|—–]|-(?={SPACE})){SPACE}*"
-COUNT_END = rf"(?!\w|[.,]\d|{SPACE}*%)"
 RATIO_AFTER_LABEL = re.compile(rf"{RATIO}{COUNT_END}", re.IGNORECASE)
 RATIO_AFTER_QUALITY_LABEL = re.compile(rf"(?:{SPACE}+|{SPACE}*,{SPACE}*){RATIO_TOTAL}{COUNT_END}", re.IGNORECASE)
 COUNT_AFTER_LABEL = re.compile(rf"{LABEL_SEPARATOR}{COUNT}{COUNT_END}", re.IGNORECASE)

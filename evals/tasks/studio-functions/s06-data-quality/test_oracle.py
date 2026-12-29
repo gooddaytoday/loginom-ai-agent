@@ -325,6 +325,19 @@ class QualityOracleTest(unittest.TestCase):
                 result = evaluate_quality(quality_events(), f"5 записей, 2 поля (RecordId, Amount). {complete}.")
                 self.assertEqual(result["verdict"], "PASS", result["failures"])
 
+    def test_checks_complete_records_with_a_field_in_the_qualifier(self):
+        dimensions = "Записей: 5, полей: 2 (RecordId, Amount)."
+        share = "Доля полных записей: 80%."
+        for report, expected in (
+            (f"{dimensions}\n| Полные записи — без пропусков в каждом поле | **4 из 5** |\n{share}", "PASS"),
+            (f"{dimensions} 4 полные записи — без пропусков в каждом поле, из 6. {share}", "FAIL"),
+            (f"{dimensions} 4 полные записи — без пропусков в каждом поле (80%).", "PASS"),
+            (f"{dimensions} 4 полные записи — без пропусков в каждом поле 80,00 %.", "PASS"),
+        ):
+            with self.subTest(report=report):
+                result = evaluate_quality(quality_events(), report)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
     def test_checks_complete_counts_with_a_field_list_in_the_table_label(self):
         for denominator, expected in ((5, "PASS"), (6, "FAIL")):
             with self.subTest(denominator=denominator):
@@ -361,10 +374,15 @@ class QualityOracleTest(unittest.TestCase):
         russian = "4 полные записи — без пропусков в RecordId и Amount"
         english = "4 complete records — без пропусков in RecordId and Amount"
         for text, expected in (
+            (f"Записей: 5. {russian}, полей: 2. Доля полных записей: 80%.", "PASS"),
             (f"Полей: 2. {russian}, всего записей: 5. Доля полных записей: 80%.", "PASS"),
+            (f"Полей: 2. {russian}, всего 5 записей. Доля полных записей: 80%.", "PASS"),
             (f"Записей: 5, полей: 2. {russian}, всего записей: 4. Доля полных записей: 80%.", "FAIL"),
             (f"Записей: 5, полей: 2. {russian}, а неполных записей: 1. Доля полных записей: 80%.", "PASS"),
             (f"Записей: 5, полей: 2. {russian}, а неполных записей: 4. Доля полных записей: 80%.", "FAIL"),
+            (f"Записей: 5, полей: 2. {russian}, а неполных записей (1). Доля полных записей: 80%.", "PASS"),
+            (f"Записей: 5, полей: 2. {russian}, а неполных записей (4). Доля полных записей: 80%.", "FAIL"),
+            (f"Записей: 5, полей: 2. {russian}, то есть 80%.", "PASS"),
             (f"Записей: 5, полей: 2. {russian}, и доля неполных записей: 20%. Доля полных записей: 80%.", "PASS"),
             (f"Записей: 5, полей: 2. {russian}, и доля неполных записей: 80%. Доля полных записей: 80%.", "FAIL"),
             (f"Записей: 5, полей: 2. {russian} и неполных записей: 4. Доля полных записей: 80%.", "FAIL"),
