@@ -542,13 +542,19 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
   return driver;
 }
 
-// Whether the launched node is still calculated. Loginom locks a node that waits for the nodes above it; one that is calculated
-// itself is not locked, and only its own state tells (live 28.12: a script under way passed for ended).
-export async function launchGoesOn(channel) {
+// Whether this launch is still calculated. Loginom locks a node that waits for the nodes above it; one that is calculated
+// itself is not locked, and only its own state tells (live 28.12: a script under way passed for ended). Between the two, and
+// inside a submodel or a cycle, it is neither: then the group of the launch in the list of processes tells.
+export async function launchGoesOn({channel}) {
+  const baseline=channel.executionBaseline;
+  const ownGroup=s=>s.verified===true&&s.root_id===baseline?.root_id&&s.processes.find(p=>p.parent_id===null&&isNextLaunch(baseline,{group_id:p.process_id}));
   for(let left=50;;left--) {
     const s=await channel.readExistingProcesses(),state=s.native_state;
     // A list of processes painted twice proves none of them, but the state of the node is its own.
-    if((s.verified===true||s.reason==='duplicate_rendered_record')&&typeof state?.running==='boolean'&&typeof state.locked==='boolean')return state.running||state.locked;
+    if((s.verified===true||s.reason==='duplicate_rendered_record')&&typeof state?.running==='boolean'&&typeof state.locked==='boolean') {
+      const group=ownGroup(s);
+      return state.running||state.locked||!!group&&group.state!=='completed'&&group.progress_state?.terminal!==true;
+    }
     // The console is redrawn, or the lock changed between the two reads of the node.
     requireValue(left&&(s.verified===true||['node_context_changed','console_store','process_root','console_not_ready'].includes(s.reason)),
       'The state of the launched node could not be read: '+(s.reason??'native state'));
@@ -558,11 +564,12 @@ export async function launchGoesOn(channel) {
 
 // The step that launched its node has stopped waiting, while the run goes on and holds the node. A request to stop it
 // identifies the run by the inventory taken before that launch, exactly as the step itself would have done.
-export async function stopLaunchedExecution({channel,node,made,execution_id:known}) {
+export async function stopLaunchedExecution(run) {
+  const {channel,node,made,execution_id:known}=run;
   await channel.observe({condition:'launched node before its stop',ready:s=>s.prepared_node_context?.verified===true
     &&s.prepared_node_context.surface==='graph'&&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===node[k])});
   // It has ended by itself: nothing to stop, and its result stays unverified.
-  if(!await launchGoesOn(channel))return null;
+  if(!await launchGoesOn(run))return null;
   requireValue(channel.launchIssued===true&&channel.executionBaseline,'No launch of this step is known');
   requireValue(made,'Loginom did not confirm that this step has launched the calculation, so the one under way may be started by a person');
   const driver=createNodeExecutionProcedure(channel,node,{launched:channel.executionBaseline});

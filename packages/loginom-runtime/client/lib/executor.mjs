@@ -14,7 +14,7 @@ import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, refusedBeforeAct, sourceCheckKnown, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
-import {isRecoverableInputOpening,settledRecoverableInputOpening,releasePendingNode,endSourceRun,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import {isRecoverableInputOpening,settledRecoverableInputOpening,releasePendingNode,endSourceRun,launchedNodeGone,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import {launchGoesOn} from './node-execution-procedure.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
@@ -3764,7 +3764,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     await operation.nodeApplyDrivers?.releaseBeforeTarget?.({signal,deadline});
     const proof=await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
       record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref,signal,deadline),
-      settleChild:operation.nodeApplyDrivers?.settleBeforeTarget,deadline,signal,now});
+      settleChild:operation.nodeApplyDrivers?.settleBeforeTarget,deadline,signal,now,
+      ...(operation.launchedRun?.gone&&{deletedSource:operation.launchedRun.node.node_id})});
     return failure?{...proof,failure}:proof;
   }:undefined;
   // A step of a source check that was refused before the act did nothing, and every step before it is confirmed. The same reads
@@ -3987,9 +3988,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(browser&&browser.state!=='completed'||!await verifyWindow()||signal.aborted)return false;
       // The scheme shows no lock on a node that is calculated itself, so the launch of this step is asked directly.
       const run=operation.launchedRun;
-      if(run&&!run.over){
+      if(run&&!run.over&&!launchedNodeGone(run,graph)){
         operation.deadline=now()+30000;
-        if(await run.channel.withSignal(signal,()=>launchGoesOn(run.channel)))return false;
+        if(await run.channel.withSignal(signal,()=>launchGoesOn(run)))return false;
       }
       const failure={code:'STEP_OUTCOME_UNCONFIRMED',message:'The step stopped and its window is closed, but its result is not confirmed. '
         +'Observe the current scenario and do only what is missing, with a NEW operation_id.'};

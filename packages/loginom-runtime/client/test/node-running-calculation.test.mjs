@@ -155,6 +155,16 @@ test('a source run that ended after its step had left is released, and the edit 
  assert.match(done.output.original_outcome.error.message,/source node «Порядок».*has ended.*NEW operation_id/);
  assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);
 });
+// A deleted node answers nothing, and nothing is calculated for it.
+for(const how of ['dock_node_stop','the release','the preparation'])test('a step whose source was deleted by a person is freed by '+how,async t=>{
+ const f=fixture(t,{edit:true,upstream:false});await f.running();f.runtime.cancelNodeApply('run');await settled(f);f.complete();f.removeSource();
+ if(how==='the preparation')assert.equal(await f.runtime.settleQuietStep('run',f.scheme(),new AbortController().signal,async()=>true),true);
+ else{
+  const {error}=how==='dock_node_stop'?(await f.runtime.stopNodeApply('run')).outcome:(await release(f,'release-1')).output.original_outcome??{};
+  assert.match(error.message,/«Порядок».*no longer in this scenario/);
+ }
+ assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);
+});
 // The driver of a script releases neither its launch nor the wait for it.
 for(const ended of [false,true])test('dock_node_stop frees a step whose own driver cannot release its launch'+(ended?', also when the run has ended':''),async t=>{
  const f=fixture(t,{limit:1500,phases:['read']});await f.running();
@@ -178,7 +188,23 @@ for(const edit of [false,true])test('a step with a run that goes on is not passe
  const f=fixture(t,{edit,upstream:false});await f.running();f.runtime.cancelNodeApply('run');await settled(f);
  const pass=()=>f.runtime.settleQuietStep('run',f.scheme(),new AbortController().signal,async()=>true);
  assert.equal(await pass(),false);assert.equal(f.runtime.hasUnsettledWork(),true);
+ // The scheme of another scenario does not show the source either, and that is no deletion.
+ if(edit)assert.equal(await f.runtime.settleQuietStep('run',{...f.scheme(),workflow_ref:{workflow_id:'other'},nodes:[]},new AbortController().signal,async()=>true),false);
  f.complete();assert.equal(await pass(),true);assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+// Between the end of the node above and the start of the own one, and inside a submodel or a cycle, the node is neither locked nor
+// running. Its launch in the list of processes still is.
+for(const edit of [false,true])test('a launch that goes on is not taken for ended by the state of its node alone'+(edit?': the run of a source':''),async t=>{
+ const f=fixture(t,{edit});await f.running();f.runtime.cancelNodeApply('run');await settled(f);f.between();
+ assert.match((await release(f,'release-1')).error.message,/still running/);
+ assert.equal(await f.runtime.settleQuietStep('run',f.scheme(),new AbortController().signal,async()=>true),false);
+ const {outcome}=await f.runtime.stopNodeApply('run');assert.equal(outcome.status,'FAILED');free(f);
+});
+test('a closed console that still shows the ended launch does not hold its step: dock_node_stop reads the list anew',async t=>{
+ const f=fixture(t,{upstream:false,stale:true});await f.running();f.runtime.cancelNodeApply('run');await settled(f);f.complete();
+ const {outcome}=await f.runtime.stopNodeApply('run');
+ assert.deepEqual([outcome.status,outcome.cleanup_complete,outcome.output.execution.status],['FAILED',true,'unknown']);
+ assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 // Sorting, Filter, CrossTable, Excel and others run a node while they prepare its settings, and wait for it without a stop.
 test('a run made for the settings of a node is stopped once its step has left',async t=>{

@@ -22,11 +22,12 @@ export const editRequest={...request(),target:{kind:'existing',type:'transform.c
 // phases: what the driver of the node releases itself; the driver of a script leaves its launch out.
 // reply: what the browser answers to Execute: «unproved», the receipt cannot confirm the gesture that was made; «unclicked», nor whether it
 // was made at all; «lost», no answer, and the receipt is read later; «never», nor is the receipt; «unsent», read later, it says that nothing was done.
+// stale: a closed console keeps the list as it was when the launch began, and reads it anew once it is opened.
 // flicker: while the run goes on, every other read of the process console finds it being redrawn.
-export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,empty=false,phases,limit,reply:answer}={}) {
+export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,empty=false,phases,limit,reply:answer,stale=false}={}) {
  const events=[],gestures=[],receipts=new Map();
  const launched=edit?source:node;
- let shown=null,at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
+ let frozen,removed=false,shown=null,at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
  const state=(name,can_cancel=false)=>({verified:true,state:name,can_cancel,source:'native_progress_record',
   terminal:['completed','cancelled','failed','parent_cancelled'].includes(name)});
  const process=(process_id,name,more={})=>({process_id,record_id:'r'+process_id,parent_id:process_id.includes('.')?process_id.split('.')[0]:null,
@@ -38,9 +39,10 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
  const group=empty?'1':'2',own=group+(upstream?'.2':'.1');
  const launch=()=>{locked=upstream;processes.push(process(group,'running'),
   ...(upstream?[process(group+'.1','running'),process(own,'not_started',unowned?{}:{owner})]:[process(own,'running',{owner})]));
-  if(foreignGroup)processes.push(process('3','running'),process('3.1','running'));};
+  if(foreignGroup)processes.push(process('3','running'),process('3.1','running'));
+  frozen=structuredClone(processes);};
  if(!empty)processes.push(process('1','completed'),process('1.1','completed'));
- const context=()=>({verified:true,...at,surface:'graph',tid:'MF;TF-1;ModelForm;'+at.node_id,locked});
+ const context=()=>at===source&&removed?{verified:false}:({verified:true,...at,surface:'graph',tid:'MF;TF-1;ModelForm;'+at.node_id,locked});
  const cancellation=()=>{
   const p=processes.find(p=>p.record_id===menu),child=processes.find(c=>c.parent_id===p?.process_id&&c.owner);
   if(!p?.progress_state.can_cancel)return null;
@@ -61,8 +63,8 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
  const output=()=>({origin,loginom_build:build,workflow_ref,dom_epoch:{document:'dom',revision},prepared_node_context:context(),wizard:{status:'absent'},navigation_context:{status:'observed'},
   scan:{complete:true},ui:{elements:elements(),dialogs:[],masks:[],truncated:{elements:false,masks:false,dialogs:false}}});
  let reads=0;
- const inventory=()=>flicker&&processes.some(p=>p.process_id===group)&&++reads%2?{verified:false,reason:'console_store'}:({verified:true,inventory_complete:true,root_id:'root',show_completed:true,native_state:{active:false,running:processes.some(p=>p.owner&&p.progress_state.state==='running'),locked},
-  processes:processes.map(p=>({...structuredClone(p),selected:p.record_id===menu||p.record_id===shown})),node_context:context()});
+ const inventory=()=>at===source&&removed?{verified:false,reason:'node_context'}:flicker&&processes.some(p=>p.process_id===group)&&++reads%2?{verified:false,reason:'console_store'}:({verified:true,inventory_complete:true,root_id:'root',show_completed:true,native_state:{active:false,running:processes.some(p=>p.owner&&p.progress_state.state==='running'),locked},
+  processes:(stale&&!open&&frozen||processes).map(p=>({...structuredClone(p),selected:p.record_id===menu||p.record_id===shown})),node_context:context()});
  const press=action=>{
   const tid=tids[action.ref.slice(action.ref.lastIndexOf('-')+1)-1];
   gestures.push(action.verb+' '+tid);revision++;
@@ -124,6 +126,8 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   startOwn(){locked=false;turn(group+'.1','completed');turn(own,'running');},
   // The node above has ended and the own one has not begun: neither its lock nor its state tells that the launch goes on.
   between(){locked=false;turn(group+'.1','completed');revision++;},
+  // A person deletes the source from the scheme.
+  removeSource(){removed=true;graph.nodes=graph.nodes.filter(n=>n.ref!==source);graph.links=[];revision++;},
   // A person runs another node beside.
   otherRuns(){processes.push(process('3','running'),process('3.1','running'));revision++;},
   // A person presses Execute on the same node.

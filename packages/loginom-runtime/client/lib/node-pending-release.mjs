@@ -529,21 +529,29 @@ const runGoesOn=operation=>!!operation.launchedRun&&!operation.launchedRun.sourc
 const sourceName=run=>run.label===undefined?'a node that this step had to run before its edit':'the source node «'+run.label+'» feeding this node';
 export const sourceStopped=run=>'The calculation of '+sourceName(run)+' was stopped as asked, so nothing was changed in this node: '
  +'without that calculation Loginom shows only a part of its fields. This edit has to wait until the source can be calculated in time: go on with the other work and name it in the summary.';
+// A person has deleted the launched node: it answers no question about its run, and waiting for one would hold the step for good.
+export const launchedNodeGone=(run,graph)=>graph?.complete===true&&graph.document_id===run.node.document_id&&graph.workflow_ref?.workflow_id===run.node.workflow_id
+ &&!graph.nodes.some(n=>n.ref.node_id===run.node.node_id);
 // The step has left while the source it had started goes on. A request to stop ends that run; a release only finds it ended.
 export async function endSourceRun(operation,{signal,deadline}){
  const run=operation.launchedRun;
  if(!run?.source)return undefined;
  operation.deadline=deadline;
+ if(!run.over){
+  const {document_id,workflow_ref}=operation.nodeApply.request;
+  run.gone=run.over=launchedNodeGone(run,await operation.nodeTargetAdapter.observe({document_id,workflow_ref},deadline,signal).catch(()=>null));
+ }
  if(!run.over)await run.channel.withSignal(signal,async()=>{
   if(operation.stopSignal?.aborted)run.stopped=!!await stopLaunchedExecution(run);
-  else if(await launchGoesOn(run.channel))
+  else if(await launchGoesOn(run))
    throw Object.assign(new NodeReleaseBlocked('The calculation of '+sourceName(run)+' is still running. '
     +'Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
   run.over=true;
  });
  // That run is over: it no longer casts doubt on the scheme read next.
  operation.nodeApply.target_preflight_effect_possible=run.prior;
- return {code:'NODE_APPLY_STOPPED',message:run.stopped?sourceStopped(run):'The step stopped waiting for the calculation of '+sourceName(run)
+ return {code:'NODE_APPLY_STOPPED',message:run.stopped?sourceStopped(run):run.gone?'Loginom no longer shows '+sourceName(run)+', which this step had started: it is no longer in this scenario. Nothing was changed in this node. '
+   +'Observe the current scenario, then repeat this request over the sources it has, with a NEW operation_id.':'The step stopped waiting for the calculation of '+sourceName(run)
   +', so nothing was changed in this node. That calculation has ended since. Repeat this request with a NEW operation_id.'};
 }
 
@@ -561,7 +569,7 @@ async function verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup
   throw new NodeReleaseBlocked('The node is not on a quiet unlocked graph: '+String(error.message).slice(0,700),
    askAboutWindow(error,'Ask the user to dismiss any open port context menu. Warn them that unsaved wizard settings will be lost if they use Cancel to close an open Loginom dialog or wizard, then ask them to return to this scenario graph without saving.'+retry));
  }
- if(calculated(first)||runGoesOn(operation)&&await launchGoesOn(channel))throw Object.assign(new NodeReleaseBlocked('The calculation of this node is still running. Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
+ if(calculated(first)||runGoesOn(operation)&&await launchGoesOn(operation.launchedRun))throw Object.assign(new NodeReleaseBlocked('The calculation of this node is still running. Stop it with dock_node_stop, or release the operation after it ends'),{running:true});
  const graph=await readReleaseGraph(operation,node,deadline,now);
  const second=await channel.observe({condition:'released node graph remains quiet',quietGraph:true,ready:quiet});
  requireValue(same(graph,await readReleaseGraph(operation,node,deadline,now))&&same(first.prepared_node_context,second.prepared_node_context),

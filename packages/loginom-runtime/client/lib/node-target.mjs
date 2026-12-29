@@ -1084,7 +1084,7 @@ export const sourceCheckKnown=(operation,receipt)=>!!operation.sourceCheck&&oper
 
 // A pre-target release observes only. In particular, it cannot finish creation,
 // repair links, cancel a foreign draft or infer a target from its label.
-export async function releaseNodeTarget({operation,adapter,record,readReceipt,settleChild,deadline,signal,now=Date.now,checkedPreCreateGraph}) {
+export async function releaseNodeTarget({operation,adapter,record,readReceipt,settleChild,deadline,signal,now=Date.now,checkedPreCreateGraph,deletedSource}) {
   const state=operation.nodeApply,request=state.request;
   const phase=state.pending?.phase??(state.target_reconciled?'target':null);
   if(state.node||state.result||!['source','workflow','target'].includes(phase)||operation.transportUncertain)
@@ -1151,7 +1151,12 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     &&g.nodes.every(n=>n.locked===false&&n.ref.document_id===request.document_id&&n.ref.workflow_id===request.workflow_ref.workflow_id)
     &&new Set(g.nodes.map(n=>n.ref.node_id)).size===g.nodes.length;
   if(!quiet(first))throw Error('Complete quiet original graph required for pre-target release');
-  const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph??operation.sourceReadGraph??(checkKnown?operation.sourceCheck.graph:undefined);
+  let baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph??operation.sourceReadGraph??(checkKnown?operation.sourceCheck.graph:undefined);
+  // The person deleted the source that this step was running, before the step had drawn anything: the rest of the scheme is compared.
+  if(deletedSource&&baseline&&!target){
+    const kept=links=>links?.filter(e=>e.source!==deletedSource&&e.target!==deletedSource);
+    baseline={...baseline,nodes:baseline.nodes.filter(n=>n.ref.node_id!==deletedSource),links:kept(baseline.links),...(baseline.variable_links&&{variable_links:kept(baseline.variable_links)})};
+  }
   if(checkedPreCreateGraph?!sameObservedNodeGraph(checkedPreCreateGraph,first):baseline&&!sameDomainGraph(baseline,first))
     throw preflightBlocker('Pre-target graph differs from its settled checkpoint');
   if(!baseline&&(target?.effect_possible||target?.receipts?.length||target?.targetId))
