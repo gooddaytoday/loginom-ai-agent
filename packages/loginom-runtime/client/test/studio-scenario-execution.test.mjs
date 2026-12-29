@@ -1318,9 +1318,19 @@ test('SCN-42 redacts runtime credential boundaries in read_error',async()=>{
     ref.$={ExceptionClass:'RequestException',Message:[json,...runtimeBoundaryDiagnostics.map(([,input])=>input)].join('\n')};
     return true;
   };
-  const receipt=await run('read_error',{node_id:'js'});
+  let receipt=await run('read_error',{node_id:'js'});
   assert.equal(receipt.status,'SUCCEEDED');
-  const [jsonDiagnostic,...lines]=receipt.output.diagnostic.split('\n');
+  let diagnostic=receipt.output.diagnostic;
+  while (receipt.output.next_error_offset!==undefined){
+    const {next_error_offset,error_ref}=receipt.output;
+    assert.equal(next_error_offset,diagnostic.length);
+    receipt=await run('read_error',{operation_id:`runtime-boundaries-${next_error_offset}`,
+      node_id:'js',error_offset:next_error_offset,error_ref});
+    assert.equal(receipt.status,'SUCCEEDED');
+    assert.ok(receipt.output.diagnostic.length>0);
+    diagnostic+=receipt.output.diagnostic;
+  }
+  const [jsonDiagnostic,...lines]=diagnostic.split('\n');
   assert.doesNotMatch(jsonDiagnostic,/FIXTUREVALUE/);
   assert.match(jsonDiagnostic,/"error_code":"E42","status_code":500/);
   assert.equal(lines.join('\n'),runtimeBoundaryDiagnostics.map(([,,expected])=>expected).join('\n'));

@@ -19,8 +19,10 @@ export function createTextRedactor(known = new Set()) {
   // Diagnostics can qualify headers with dotted paths or separate them with pipes.
   const headerStart = String.raw`(?:(?<!${httpToken})|(?<=[.|]))`;
   const headerField = String.raw`${headerStart}(?:${headerName})[ \t]*:`;
+  const stickyHeaderField = new RegExp(headerField, 'iy');
   const header = String.raw`${headerField}[ \t]*[^\r\n]+`;
   const urlPrefix = /https?:\/\//i;
+  const quotedUrlPrefix = `["']?${urlPrefix.source}`;
   const urlBoundary = /[\s<>"`]/;
   const atUrlTokenEnd = (value, pos) => pos === value.length || urlBoundary.test(value[pos]);
   const urlPunctuation = /^[;,.)\]}|]+$/;
@@ -36,20 +38,23 @@ export function createTextRedactor(known = new Set()) {
   const braced = /\{(?:[^}\r\n]|\}\})*\}(?!\})/.source;
   const quoted = /"(?:\\.|""|[^"\\\r\n])*"(?!")|'(?:\\.|''|[^'\\\r\n])*'(?!')/.source;
   const delimited = String.raw`${braced}|${quoted}|["'{][^\r\n]*`;
+  const credentialField = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|user[_-]?code)\b["']?)\s*[:=]`;
+  // Match field names and separators even when whitespace puts the value outside the URL token.
+  const diagnosticField = new RegExp(`${headerField}|${inlineOdbcField}|${credentialField}`, 'i');
+  const stickyDiagnosticField = new RegExp(diagnosticField.source, 'iy');
   // Keep literal pipes in unquoted credentials unless a URL or field starts after them.
-  const plain = String.raw`(?:[^\s,;}&|]|&(?![\w.-]{1,64}=)|\|(?!(?:["']?${urlPrefix.source}|(?:[\w.-]{1,64}|пароль|токен|секретный ключ)["']?[ \t]*[:=])))`;
+  const pipeField = String.raw`(?:["']?(?:${diagnosticField.source})|[\w.-]{1,64}["']?[ \t]*[:=])`;
+  // An HTTP field name can contain a pipe. Prefer the later boundary if its suffix is itself a field.
+  const maxHeaderNameLength = 2 * 127 + '-password-'.length;
+  const plain = String.raw`(?:[^\s,;}&|]|&(?![\w.-]{1,64}=)|\|(?!(?:${quotedUrlPrefix}|(?=${pipeField})(?!${httpToken}{0,${maxHeaderNameLength}}\|${pipeField}))))`;
   const odbc = String.raw`(?:^|[;\r\n])[ \t]*${odbcKey}(?:${delimited}|(${plain}*))` +
     String.raw`|${inlineOdbcField}(?:${delimited}|(${plain}*))`;
   const fieldEnd = /[;\r\n]/g;
-  const credentialField = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|user[_-]?code)\b["']?)\s*[:=]`;
-  const nextBoundary = new RegExp(String.raw`[;"'\r\n]|[^\w-](?=${odbcKey}|${credentialField}|${headerField}|'?${urlPrefix.source})`, 'gi');
+  const nextBoundary = new RegExp(String.raw`[;"'\r\n]|[^\w-](?=${odbcKey}|${credentialField}|${headerField}|${quotedUrlPrefix})`, 'gi');
   // Consume unclosed values through EOL so subsequent matches never rescan their contents.
   const lineEnd = /(?=\r|\n|$)/.source;
   const escaped = String.raw`\\(?:[^\r\n]|${lineEnd})`;
   const credential = String.raw`${credentialField}\s*(?:\{(?:[^}\r\n]|\}\})*(?:\}|${lineEnd})|"(?:${escaped}|[^"\\\r\n])*(?:"|${lineEnd})|'(?:${escaped}|[^'\\\r\n])*(?:'|${lineEnd})|${plain}+)`;
-  // Match field names and separators even when whitespace puts the value outside the URL token.
-  const diagnosticField = new RegExp(`${headerField}|${inlineOdbcField}|${credentialField}`, 'i');
-  const stickyDiagnosticField = new RegExp(diagnosticField.source, 'iy');
   const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
   const diagnosticParts = new RegExp(`(${urlPrefix.source})|(${header}|${odbc}|${credential})|${binary.source}`, 'gi');
   const connectionDiagnostic = /\bREST(?:[ _-]+(?:connection|reference|сервис)|\s*:)|\bconnection[._ -]ref(?:erence)?\b|;Graph;https?:\/\/|;pnlConnections[;_]/i;
@@ -143,11 +148,10 @@ export function createTextRedactor(known = new Set()) {
         let probe = pos + 1;
         while (probe < value.length && urlListSeparator.test(value[probe])) probe++;
         if (urlStartsAt(value, probe) || (value[probe] === "'" && urlStartsAt(value, probe + 1))) return pos;
-        // A semicolon in an original path can introduce a matrix parameter.
-        if (inQuery || ch !== ';' || connectionUrlsStripped) {
-          stickyDiagnosticField.lastIndex = probe;
-          if (stickyDiagnosticField.test(value)) return pos;
-        }
+        // A semicolon in an original path can introduce a matrix parameter, so require a header colon there.
+        const field = inQuery || ch !== ';' || connectionUrlsStripped ? stickyDiagnosticField : stickyHeaderField;
+        field.lastIndex = probe;
+        if (field.test(value)) return pos;
         pos = probe;
         continue;
       }
