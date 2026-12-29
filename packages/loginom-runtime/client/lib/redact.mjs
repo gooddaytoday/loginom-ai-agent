@@ -6,7 +6,7 @@ const usageCounters = new Set(['input_tokens', 'output_tokens', 'prompt_tokens',
 // Self-contained so Studio can sanitize native text before it leaves the page.
 export function createTextRedactor(known = new Set()) {
   const marker = '[redacted]';
-  const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|pwd|token|cookie|authorization|private[_-]?key)(?:$|[_-])/i;
+  const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|pwd|token|cookie|authorization|private[_-]?key|user[_-]?code)(?:$|[_-])/i;
   const secretField = key => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
   // Match the REST validator's credential headers and the AWS signing fields.
   const httpToken = /[!#$%&'*+.^_`|~\w-]/.source;
@@ -16,14 +16,15 @@ export function createTextRedactor(known = new Set()) {
   const credentialParam = /(?:^|[_-])(?:auth|key|sig|signature|credential)(?:$|[_-])/i;
   const sensitiveUrlParameter = key => /^(?:oauth[_-]?|user_)?code$/i.test(key) || secretField(key) || sensitiveHeader.test(key)
     || credentialParam.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
-  // Diagnostics can qualify the header with a dotted field path.
-  const headerStart = String.raw`(?:(?<!${httpToken})|(?<=\.))`;
+  // Diagnostics can qualify headers with dotted paths or separate them with pipes.
+  const headerStart = String.raw`(?:(?<!${httpToken})|(?<=[.|]))`;
   const headerField = String.raw`${headerStart}(?:${headerName})[ \t]*:`;
   const header = String.raw`${headerField}[ \t]*[^\r\n]+`;
   const urlPrefix = /https?:\/\//i;
   const urlBoundary = /[\s<>"`]/;
   const atUrlTokenEnd = (value, pos) => pos === value.length || urlBoundary.test(value[pos]);
   const urlPunctuation = /^[;,.)\]}|]+$/;
+  const urlDelimiter = /[;,|)\]}]/;
   const urlListSeparator = /[;,.)\]}([{|]/;
   const urlListField = /^[\w.-]+[ \t]*[:=][ \t]*$/;
   const stickyUrlPrefix = new RegExp(urlPrefix.source, 'iy');
@@ -35,27 +36,36 @@ export function createTextRedactor(known = new Set()) {
   const braced = /\{(?:[^}\r\n]|\}\})*\}(?!\})/.source;
   const quoted = /"(?:\\.|""|[^"\\\r\n])*"(?!")|'(?:\\.|''|[^'\\\r\n])*'(?!')/.source;
   const delimited = String.raw`${braced}|${quoted}|["'{][^\r\n]*`;
-  const plain = /(?:[^\s,;}&]|&(?![\w.-]+=))/.source;
+  const plain = /(?:[^\s,;}&|]|&(?![\w.-]+=))/.source;
   const odbc = String.raw`(?:^|[;\r\n])[ \t]*${odbcKey}(?:${delimited}|(${plain}*))` +
     String.raw`|${inlineOdbcField}(?:${delimited}|(${plain}*))`;
   const fieldEnd = /[;\r\n]/g;
   const credentialField = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|user[_-]?code)\b["']?)\s*[:=]`;
-  const nextBoundary = new RegExp(String.raw`[;"'\r\n]|[^\w-](?=${odbcKey}|${credentialField})`, 'gi');
-  const credential = String.raw`${credentialField}\s*(?:\{(?:[^}\r\n]|\}\})*\}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|${plain}+)`;
+  const nextBoundary = new RegExp(String.raw`[;"'\r\n]|[^\w-](?=${odbcKey}|${credentialField}|${headerField}|'?${urlPrefix.source})`, 'gi');
+  // Consume unclosed values through EOL so subsequent matches never rescan their contents.
+  const lineEnd = /(?=\r|\n|$)/.source;
+  const escaped = String.raw`\\(?:[^\r\n]|${lineEnd})`;
+  const credential = String.raw`${credentialField}\s*(?:\{(?:[^}\r\n]|\}\})*(?:\}|${lineEnd})|"(?:${escaped}|[^"\\\r\n])*(?:"|${lineEnd})|'(?:${escaped}|[^'\\\r\n])*(?:'|${lineEnd})|${plain}+)`;
   // Match field names and separators even when whitespace puts the value outside the URL token.
   const diagnosticField = new RegExp(`${headerField}|${inlineOdbcField}|${credentialField}`, 'i');
+  const stickyDiagnosticField = new RegExp(diagnosticField.source, 'iy');
   const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
   const diagnosticParts = new RegExp(`(${urlPrefix.source})|(${header}|${odbc}|${credential})|${binary.source}`, 'gi');
   const connectionDiagnostic = /\bREST(?:[ _-]+(?:connection|reference|сервис)|\s*:)|\bconnection[._ -]ref(?:erence)?\b|;Graph;https?:\/\/|;pnlConnections[;_]/i;
   function text(raw, connection = false) {
     let value = raw;
-    if (raw.includes('://') && (connection || connectionDiagnostic.test(raw))) {
+    const stripConnectionUrls = raw.includes('://') && (connection || connectionDiagnostic.test(raw));
+    if (stripConnectionUrls) {
       // Remove each connection URL's path before credential fields are scanned.
       const prefixes = new RegExp(urlPrefix.source, 'gi');
       let cursor = 0, stripped = '';
       for (let match; (match = prefixes.exec(raw));) {
         if (atUrlTokenEnd(raw, prefixes.lastIndex)) continue;
-        const end = scanUrlEnd(raw, match.index, raw[match.index - 1] === "'");
+        let end = scanUrlEnd(raw, match.index, raw[match.index - 1] === "'");
+        // Keep escapes before quotes for the credential scanner that runs next.
+        if (raw[end] === '"' || raw[end] === "'") {
+          while (end > prefixes.lastIndex && raw[end - 1] === '\\') end--;
+        }
         stripped += raw.slice(cursor, match.index);
         try { stripped += new URL(raw.slice(match.index, end)).origin+'/'; }
         catch { stripped += '[URL omitted: invalid]'; }
@@ -86,15 +96,13 @@ export function createTextRedactor(known = new Set()) {
         if (/["']/.test(unquoted) || /^["']/.test(boundary?.[0] ?? '')) {
           fieldEnd.lastIndex = diagnosticParts.lastIndex;
           diagnosticParts.lastIndex = fieldEnd.exec(value)?.index ?? value.length;
-        } else if (lineOdbcUnquoted !== undefined) {
+        } else {
           diagnosticParts.lastIndex = boundary?.index ?? value.length;
-        } else if (boundary && !/[\r\n]/.test(boundary[0])) {
-          diagnosticParts.lastIndex = boundary.index;
         }
       }
       if (matchedUrlPrefix) {
         const singleQuoted = value[part.index - 1] === "'";
-        const end = scanUrlEnd(value, part.index, singleQuoted);
+        const end = scanUrlEnd(value, part.index, singleQuoted, stripConnectionUrls);
         const reachedTokenEnd = atUrlTokenEnd(value, end);
         // A bare scheme can be the invalid input shown by the REST wizard.
         result += reachedTokenEnd && end === diagnosticParts.lastIndex ? match
@@ -112,14 +120,17 @@ export function createTextRedactor(known = new Set()) {
     stickyUrlPrefix.lastIndex = pos;
     return stickyUrlPrefix.test(value);
   }
-  function scanUrlEnd(value, start, singleQuoted) {
+  function scanUrlEnd(value, start, singleQuoted, connectionUrlsStripped = false) {
     // Apostrophes inside the authority's userinfo are data.
     let pos = start + (value[start + 4] === ':' ? 7 : 8);
     for (let authority = pos; authority < value.length && !/[/?#\s<>"`]/.test(value[authority]); authority++) {
       if (value[authority] === '@') pos = authority + 1;
     }
+    let inQuery = false;
     while (pos < value.length && !urlBoundary.test(value[pos])) {
-      if (value[pos] === '(') {
+      const ch = value[pos];
+      if (ch === '?' || ch === '#') inQuery = true;
+      if (ch === '(') {
         // OData keys may contain quoted literals followed by commas or parentheses.
         odataParen.lastIndex = pos;
         if (odataParen.test(value)) {
@@ -127,7 +138,20 @@ export function createTextRedactor(known = new Set()) {
           continue;
         }
       }
-      if (value[pos++] !== "'") continue;
+      if (urlDelimiter.test(ch)) {
+        let probe = pos + 1;
+        while (probe < value.length && urlListSeparator.test(value[probe])) probe++;
+        if (urlStartsAt(value, probe) || (value[probe] === "'" && urlStartsAt(value, probe + 1))) return pos;
+        // A semicolon in an original path can introduce a matrix parameter.
+        if (inQuery || ch !== ';' || connectionUrlsStripped) {
+          stickyDiagnosticField.lastIndex = probe;
+          if (stickyDiagnosticField.test(value)) return pos;
+        }
+        pos = probe;
+        continue;
+      }
+      pos++;
+      if (ch !== "'") continue;
       const quote = pos - 1;
       const next = value[pos];
       if (singleQuoted && atUrlTokenEnd(value, pos)) return quote;

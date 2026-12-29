@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { createRedactor, createTextRedactor } from '../lib/redact.mjs';
-import { diagnosticTailCases, quotedUrlDiagnostics } from './support/quoted-url-diagnostics.mjs';
+import { diagnosticTailCases, oauthCodeFields, quotedUrlDiagnostics, runtimeBoundaryDiagnostics } from './support/quoted-url-diagnostics.mjs';
 
 test('redacts ODBC braced and unquoted pwd/password values without leaking tails', () => {
   const redactor = createTextRedactor();
@@ -159,6 +159,20 @@ test('pwd fields are redacted in objects and serialized JSON', () => {
   assert.equal(createRedactor().redact('{"pwd":"HIDDENVALUE"}'), '{"pwd":"[redacted]"}');
 });
 
+test('OAuth user codes are redacted in objects, nested JSON strings, and repeated text', () => {
+  const expected = {...oauthCodeFields, user_code: '[redacted]', userCode: '[redacted]', 'user-code': '[redacted]'};
+  const input = {
+    detail: 'OAuth returned FIXTUREVALUE, FIXTURE2, FIXTURE3',
+    payload: oauthCodeFields,
+    nested: JSON.stringify({payload: JSON.stringify(oauthCodeFields)}),
+  };
+  assert.equal(JSON.stringify(createRedactor().redact(input)), JSON.stringify({
+    detail: 'OAuth returned [redacted], [redacted], [redacted]',
+    payload: expected,
+    nested: JSON.stringify({payload: JSON.stringify(expected)}),
+  }));
+});
+
 test('URL redaction distinguishes credential names from harmless word fragments', () => {
   const {text} = createTextRedactor();
   const base = 'https://example.invalid/view';
@@ -219,6 +233,17 @@ for (const [name, input, expected, connectionExpected = expected] of diagnosticT
   });
 }
 
+for (const [name, input, expected, connectionExpected = expected] of runtimeBoundaryDiagnostics) {
+  test('runtime boundary redaction: ' + name, () => {
+    const {text} = createTextRedactor();
+    assert.equal(text(input), expected, 'text');
+    assert.equal(text(input, true), connectionExpected, 'connection mode');
+    const cleaned = createRedactor().redact({detail: input, connection: {provider: 'rest', label: input}});
+    assert.equal(cleaned.detail, expected, 'structured detail');
+    assert.equal(cleaned.connection.label, connectionExpected, 'structured connection');
+  });
+}
+
 test('structured diagnostics redact an API key after a pipe-separated quoted URL', () => {
   const diagnostic = "'https://example.invalid/view?page=1'|api_key=FIXTUREVALUE";
   assert.equal(createRedactor().redact({diagnostic}).diagnostic,
@@ -253,6 +278,39 @@ test('compact URL lists with trailing credential fields scale linearly', t => {
     }
     // Quadrupling the input should take about four times as long, with room for timer noise.
     assert.ok(outputs[2].median < 6 * outputs[0].median, mode + ' scaling exceeded 6x');
+  }
+});
+
+test('pipe-separated URL lists with unclosed credentials scale linearly', t => {
+  const {text} = createTextRedactor();
+  for (const delimiter of ['{', '"', "'"]) {
+    const entry = "'https://example.invalid/view?user_code=FIXTURE1&page=1'|api_key=" + delimiter + 'unclosed';
+    // Keep later quote delimiters inside the first value so it stays unclosed.
+    const tailEntry = delimiter === '{' ? entry : entry.replaceAll(delimiter, '\\' + delimiter);
+    const inputFor = count => entry + ('|' + tailEntry).repeat(count - 1);
+    for (const [mode, connection] of [['text', false], ['connection', true]]) {
+      const expectedUrl = connection ? 'https://example.invalid/'
+        : 'https://example.invalid/view?user_code=%5Bredacted%5D&page=1';
+      const expected = "'" + expectedUrl + "'|api_key= [redacted]";
+      text(inputFor(800), connection);
+      const results = [400, 800, 1600, 3200].map(count => {
+        const input = inputFor(count);
+        let cleaned;
+        const samples = Array.from({length: 7}, () => {
+          const start = performance.now();
+          cleaned = text(input, connection);
+          return performance.now() - start;
+        });
+        const median = samples.sort((a, b) => a - b)[3];
+        t.diagnostic(`${mode}, unclosed ${delimiter}, ${count} URLs: ${median.toFixed(3)} ms`);
+        return {count, cleaned, median};
+      });
+      // The eightfold size increase should be linear, with room for timer and regex stack noise.
+      assert.ok(results[3].median < 12 * results[0].median + 2, `${mode}, unclosed ${delimiter}: superlinear scaling`);
+      for (const {count, cleaned} of results) {
+        assert.ok(cleaned === expected, `${mode}, unclosed ${delimiter}, ${count} URLs: expected one redacted field`);
+      }
+    }
   }
 });
 

@@ -155,3 +155,74 @@ export const diagnosticTailCases = [
     "'https://example.invalid/view?page=1';user_code= [redacted];error_code=E42;status_code=500;code=42",
     "'https://example.invalid/';user_code= [redacted];error_code=E42;status_code=500;code=42"],
 ];
+
+export const oauthCodeFields = {
+  user_code: 'FIXTUREVALUE', userCode: 'FIXTURE2', 'user-code': 'FIXTURE3',
+  error_code: 'E42', status_code: 500, code: 42,
+};
+
+const firstUrl = 'https://example.invalid/a?page=1';
+const secondUrl = 'https://example.invalid/b?user_code=FIXTURE1';
+const safeSecondUrl = 'https://example.invalid/b?user_code=%5Bredacted%5D';
+const origin = 'https://example.invalid/';
+
+export const runtimeBoundaryDiagnostics = [
+  ...['Authorization:', 'authorization=', 'token=', 'secret=', 'cookie=', 'api-key=', 'api_key='].map(field => [
+    `pipe before ${field}`,
+    `diagnostic|${field}${field.endsWith(':') ? ' ' : ''}FIXTUREVALUE`,
+    `diagnostic|${field} [redacted]`,
+  ]),
+  ['comma before a refresh token after a bare URL',
+    'https://example.invalid/view?page=1,refresh_token=FIXTUREVALUE',
+    'https://example.invalid/view?page=1,refresh_token= [redacted]',
+    origin + ',refresh_token= [redacted]'],
+  ...['|', ',', ';'].map(separator => [
+    `compact bare URLs separated by ${separator}`,
+    firstUrl + separator + secondUrl,
+    firstUrl + separator + safeSecondUrl,
+    origin + separator + origin,
+  ]),
+  ['unquoted URL password with an embedded comma before a quoted URL',
+    "https://example.invalid/view?pwd=ab,fixture-suffix,'"+secondUrl+"'",
+    "https://example.invalid/view?pwd=%5Bredacted%5D,'"+safeSecondUrl+"'",
+    origin + ",'" + origin + "'"],
+  ['semicolon before an inline password after a query',
+    firstUrl + ';password=FIXTUREVALUE',
+    firstUrl + ';password= [redacted]',
+    origin + ';password= [redacted]'],
+  ['pipe before a header after a bare URL',
+    firstUrl + '|Authorization: FIXTUREVALUE',
+    firstUrl + '|Authorization: [redacted]',
+    origin + '|Authorization: [redacted]'],
+  ['pipe before a cookie after a bare URL',
+    firstUrl + '|cookie=FIXTUREVALUE',
+    firstUrl + '|cookie= [redacted]',
+    origin + '|cookie= [redacted]'],
+  ...['refresh_token', 'api_key'].map(field => [
+    `${field} between pipe-separated quoted URLs`,
+    `'${firstUrl}'|${field}=AAA|'${secondUrl}'`,
+    `'${firstUrl}'|${field}= [redacted]|'${safeSecondUrl}'`,
+    `'${origin}'|${field}= [redacted]|'${origin}'`,
+  ]),
+  ['pipe inside an ODBC password',
+    'Driver=db;Password=a|b;Server=db',
+    'Driver=db;Password= [redacted];Server=db'],
+  ['inline ODBC password before a header',
+    'ODBC: Password=word1|Authorization: FIXTUREVALUE',
+    'ODBC: Password= [redacted]|Authorization: [redacted]'],
+  ['inline ODBC password before a quoted URL',
+    "ODBC: Password=word1|'"+secondUrl+"'",
+    "ODBC: Password= [redacted]|'"+safeSecondUrl+"'",
+    "ODBC: Password= [redacted]|'"+origin+"'"],
+  ['inline ODBC password before a newline',
+    'Login failed: Pwd=my secret pass\nstatus=500',
+    'Login failed: Pwd= [redacted]\nstatus=500'],
+  ...['{', '"', "'"].map(delimiter => [
+    `unclosed ${delimiter} in a credential field`,
+    'diagnostic|api_key=' + delimiter + 'unclosed;fixture suffix\nstatus=500',
+    'diagnostic|api_key= [redacted]\nstatus=500',
+  ]),
+  ['inline ODBC password at end of input',
+    'ODBC: Password=correct horse battery',
+    'ODBC: Password= [redacted]'],
+];

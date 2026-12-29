@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
-import {diagnosticTailCases, quotedUrlDiagnostics} from './support/quoted-url-diagnostics.mjs';
+import {diagnosticTailCases, oauthCodeFields, quotedUrlDiagnostics, runtimeBoundaryDiagnostics} from './support/quoted-url-diagnostics.mjs';
 
 test('JSON business text retains its exact whitespace in durable evidence and ACK',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'dock-json-text-'));
@@ -135,6 +135,25 @@ test('JSONL and ACK redact ODBC, URL and OAuth diagnostic tails', async t => {
   for (const entry of [persisted, saved]) {
     assert.equal(entry.detail, expected);
     assert.equal(entry.connection.label, connectionExpected);
+  }
+});
+
+test('JSONL and ACK redact runtime boundaries and structured OAuth user codes', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: {} });
+  const detail = runtimeBoundaryDiagnostics.map(([, input]) => input).join('\n');
+  const expected = runtimeBoundaryDiagnostics.map(([, , output]) => output).join('\n');
+  const connectionExpected = runtimeBoundaryDiagnostics.map(([, , output, connectionOutput = output]) => connectionOutput).join('\n');
+  const payload = JSON.stringify(oauthCodeFields);
+  const saved = await record({phase: 'completed', detail, connection: {provider: 'rest', label: detail}, payload, oauth: oauthCodeFields});
+  const persisted = JSON.parse(await readFile(join(directory, 'execution-events.jsonl'), 'utf8'));
+  const expectedOAuth = {...oauthCodeFields, user_code: '[redacted]', userCode: '[redacted]', 'user-code': '[redacted]'};
+  for (const entry of [persisted, saved]) {
+    assert.equal(entry.detail, expected);
+    assert.equal(entry.connection.label, connectionExpected);
+    assert.equal(entry.payload, JSON.stringify(expectedOAuth));
+    assert.deepEqual({...entry.oauth}, expectedOAuth);
   }
 });
 

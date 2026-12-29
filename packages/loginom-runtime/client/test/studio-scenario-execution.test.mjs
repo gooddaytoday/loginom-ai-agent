@@ -7,7 +7,7 @@ import {makePackageCleanupCode,parsePackageCleanupResult} from '../lib/package-c
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {compactActionResult} from '../lib/user-results.mjs';
 import {closeManagedResources} from '../../src/managed-resources-close.mjs';
-import {diagnosticTailCases, quotedUrlDiagnostics} from './support/quoted-url-diagnostics.mjs';
+import {diagnosticTailCases, quotedUrlDiagnostics, runtimeBoundaryDiagnostics} from './support/quoted-url-diagnostics.mjs';
 
 const ids={document_id:'document',workflow_id:'scenario'};
 const workflow_ref={workflow_id:ids.workflow_id,prefix:'MF;TF',tab_tid:'scenario-tab',navigation_path:[]};
@@ -1308,6 +1308,22 @@ test('SCN-42 redacts ODBC, URL and OAuth diagnostic tails in read_error',async()
   const receipt=await run('read_error',{node_id:'js'});
   assert.equal(receipt.status,'SUCCEEDED');
   assert.deepEqual(receipt.output.diagnostic.split('\n'),diagnosticTailCases.map(([,,expected])=>expected));
+});
+
+test('SCN-42 redacts runtime credential boundaries in read_error',async()=>{
+  const {run,addNode}=fixture();
+  const node=addNode('js','js','JS',3);
+  const json='{"user_code":"FIXTUREVALUE","error_code":"E42","status_code":500}';
+  node.data.GetLastActivateExceptionInfo=async ref=>{
+    ref.$={ExceptionClass:'RequestException',Message:[json,...runtimeBoundaryDiagnostics.map(([,input])=>input)].join('\n')};
+    return true;
+  };
+  const receipt=await run('read_error',{node_id:'js'});
+  assert.equal(receipt.status,'SUCCEEDED');
+  const [jsonDiagnostic,...lines]=receipt.output.diagnostic.split('\n');
+  assert.doesNotMatch(jsonDiagnostic,/FIXTUREVALUE/);
+  assert.match(jsonDiagnostic,/"error_code":"E42","status_code":500/);
+  assert.equal(lines.join('\n'),runtimeBoundaryDiagnostics.map(([,,expected])=>expected).join('\n'));
 });
 
 test('SCN-42 hides ODBC password tails without consuming the next field or line',async()=>{
