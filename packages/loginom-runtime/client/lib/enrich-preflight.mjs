@@ -5,18 +5,13 @@ import {preflightTabularSource} from './sorting-preflight.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {effectiveEnrichInput} from './enrich-mappings.mjs';
 import {validateEnrichSchemas,MAX_ENRICH_LOOKUPS} from './enrich-parameters.mjs';
-import {savedInputRefusal} from './saved-inputs.mjs';
+import {inputSchemaOrigin,savedInputRefusal} from './saved-inputs.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 export function validateEnrichGraphInputs(request,graph){
  for(const input of request.inputs){
   const matches=graph.nodes.filter(n=>['document_id','workflow_id','node_id'].every(k=>n.ref?.[k]===input.source[k]));
   need(matches.length===1&&matches[0].outputs.includes(input.output),'Exact enrich source output is absent from the current graph');
  }
-}
-export function enrichInputSchemaOrigin(existing,graph,port){
- // An allocated port can still be free. Its empty mapping wizard has no
- // upstream schema; inspect the requested source before making the new link.
- return existing&&graph.links.some(e=>e.target===existing.ref.node_id&&e.input===port)?'existing_mapping':'requested_source';
 }
 export async function preflightEnrich(options,ctx,config){
  const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
@@ -33,8 +28,9 @@ export async function preflightEnrich(options,ctx,config){
   need(!existing||existing.inputs.length<=count,'Removing an existing enrich input requires explicit separate intent');
  }catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  for(let port=0;port<count;port++){
-  if(enrichInputSchemaOrigin(existing,graph,port)==='requested_source'){
+  if(inputSchemaOrigin(request,graph,port)==='requested_source'){
    proofs.push(await preflightTabularSource(options,ctx,config,{required:true,inputPort:port,existingSource:true,label:'enrich_input_'+port,resolve:(p,fields)=>{schemas[port]=fields;}}));
+   saved.push({port,fields:schemas[port]});
   }else{
    const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,
     preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:request.target.ref},
@@ -47,8 +43,7 @@ export async function preflightEnrich(options,ctx,config){
   }
  }
  try{if(request.parameters.enrichment)validateEnrichSchemas(request,schemas);}catch(error){
-  if(saved.length)throw savedInputRefusal(error,operation,saved);
-  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+  throw savedInputRefusal(error,operation,saved);
  }
  return {verified:true,proofs};
 }

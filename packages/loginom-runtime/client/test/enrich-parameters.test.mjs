@@ -115,3 +115,11 @@ test('enrich accepts three to fourteen lookups, keeps source order and rejects a
  assert.deepEqual(mappings.map(m=>[m.port,m.unmatched]),[[1,['A']],[2,['B']],[3,['C']],[4,['D']]]);
  assert.deepEqual(enrichOutputFields({input_fields,mappings,prefixes}).map(f=>f.name),['RowID','Key','Note','A','B','C','D']);
 });
+
+// Live 28.12: the link alone was sent first, and the refusal named no way to go on.
+test('a new source without its keys is refused with the request that replaces both',()=>{
+ const relink={...request,target:{kind:'existing'},inputs:[{input:2,replace_existing:true}],finish:'done'};
+ assert.throws(()=>validateEnrichParameters({},'left',relink),/declared input changes: .*one request.*same inputs again with the complete parameters\.enrichment.*checked against that source/);
+ validateEnrichParameters(valid(),'left',relink);
+ assert.throws(()=>validateEnrichParameters({},'left',request),/for a new node: parameters\.enrichment/);
+});

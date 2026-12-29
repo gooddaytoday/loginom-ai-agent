@@ -18,7 +18,7 @@ async function preflightExternalReplacement(options,ctx,config){
  if(request.finish==='close'||!request.parameters.rules)return {verified:true,not_applicable:true};
  const schemas=[],proofs=[],saved=[];
  for(const port of [0,1]){
-  if(request.target.kind==='new'||request.inputs.some(i=>i.input===port))proofs.push(await preflightTabularSource(options,ctx,config,{required:true,existingSource:true,inputPort:port,label:'replacement_input_'+port,resolve:(_,fields)=>{schemas[port]=fields;}}));
+  if(request.target.kind==='new'||request.inputs.some(i=>i.input===port))proofs.push(await preflightTabularSource(options,ctx,config,{required:true,existingSource:true,inputPort:port,label:'replacement_input_'+port,resolve:(_,fields)=>{schemas[port]=fields;saved.push({port,fields});}}));
   else{
    const {operation,execute,onRecord,now,receiptOptions}=options;
    const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:request.target.ref},wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
@@ -30,8 +30,7 @@ async function preflightExternalReplacement(options,ctx,config){
   }
  }
  try{resolveExternalReplacementParameters(request.parameters,schemas);}catch(error){
-  if(saved.length)throw savedInputRefusal(error,options.operation,saved);
-  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+  throw savedInputRefusal(error,options.operation,saved);
  }
  return {verified:true,proofs};
 }

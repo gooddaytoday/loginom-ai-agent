@@ -2495,12 +2495,14 @@ const savedInputKinds={
    [column('Group'),column('Item'),column('Share','real','Непрерывный')]],
   parameters:key=>({ungroup:{keys:[{total:key==='Code'?'Group':key,support:'Group'}],value_field:'Total',item_field:'Item',share_field:'Share',rounding:{format:'none'},balance:'none'}})},
 };
-async function savedInputs(type,{inactive=[],cascade=false,run='completed',key='Code',deactivates=true}={}){
+async function savedInputs(type,{inactive=[],cascade=false,run='completed',key='Code',deactivates=true,parameters,replaced,fields}={}){
  const kind=savedInputKinds[type],nodeType='transform.'+type,config={targetOrigin:'http://localhost',targetBuild:'7.4.2'};
  const sources=[{document_id:'doc',workflow_id:'wf',node_id:'left'},{document_id:'doc',workflow_id:'wf',node_id:'right'}];
  const target={document_id:'doc',workflow_id:'wf',node_id:'transform'},rootTid=workflow.prefix+';WizrdMCF';
  const graphContext={...target,verified:true,surface:'graph',locked:false};
- const count={opens:0,closes:0},runs=[],idle=new Set(inactive);let open,opened,mutation,active=deactivates;
+ const fresh={document_id:'doc',workflow_id:'wf',node_id:'fresh'},previewRoot=workflow.prefix+';ModelForm;PreviewWindow',freshPort='MF;TF-1;Graph;fresh;Output_Data-0';
+ if(replaced!==undefined)sources.push(fresh);
+ const count={opens:0,closes:0},ports=[],runs=[],idle=new Set(inactive);let open,opened,mutation,preview=false,active=deactivates;
  const stored=port=>kind.fields[port].map((f,index)=>({...f,index,record_id:'r'+port+index,field_id:'f'+port+index}));
  const mapping=port=>{
   const all=stored(port),full={source_fields:all,target_fields:all.map(f=>({...f,source:f}))};
@@ -2512,24 +2514,31 @@ async function savedInputs(type,{inactive=[],cascade=false,run='completed',key='
   if(mutation){
    const receipt={...mutation,status:'SUCCEEDED',effect_possible:true,cleanup_complete:true};mutation=undefined;
    if(receipt.action_key==='node.input_port.open.internal'){
-    open=Number(/"port":(\d+)/.exec(code)[1]);count.opens++;
+    open=Number(/"port":(\d+)/.exec(code)[1]);count.opens++;ports.push(open);
     const trace=active?[{event:'input_port_deactivation_issued'}]:[];active=false;trace.push({event:'input_port_wizard_verified'});
     opened={direction:'input',port:open,native_index:open,port_guid:'in-'+open,opening_operation_id:receipt.operation_id};
     return {...receipt,output:{...opened,...target,verified:true,surface:'wizard'},trace};
    }
-   count.closes++;open=undefined;
+   if(code.includes('"ref":"ui-fresh"'))preview=code.includes('"key":"F3"');
+   else if(code.includes('"ref":"ui-preview-close"'))preview=false;
+   else{count.closes++;open=undefined;}
    return {...receipt,action_revision:'1',phase:'verified',output:{},error:null,trace:[]};
   }
   if(code.includes('async page => (async function readGraph'))return structuredClone(f.graph);
   const asked=sources.find(source=>code.includes(JSON.stringify(source)));
   if(code.includes('readOutputContext'))return {verified:true,node_context:{...asked,verified:true,surface:'graph',locked:false},
    ports:[{index:0,native_index:0,active:!idle.has(asked.node_id),port_guid:'out-'+asked.node_id,tid:'MF;TF-1;Graph;'+asked.node_id+';Output_Data-0'}]};
+  if(code.includes('async function readNodePreviewSchema'))return preview?{verified:true,settings_changed:false,inventory_complete:true,node_id:'fresh',
+   port_guid:'out-fresh',port:0,root_tid:previewRoot,fields:fields.map((name,index)=>({index,record_id:'p'+index,name,label:name,type:name==='Share'?'real':'string'}))}:{verified:false,reason:'preview_absent'};
   if(code.includes('async function readNodeMapping'))return {verified:true,inventory_complete:true,source_identity_verified:true,
    mapping_wizard:'TuneDataSourceMappingWizard',node_context:wizardContext,...mapping(open)};
   const wizard=open===undefined?{status:'absent'}:{status:'observed',stage:'input_mapping',root_tid:rootTid,root_ref:'ui-wizard'};
   return {status:'SUCCEEDED',output:{origin:'http://localhost',loginom_build:'7.4.2',workflow_ref:workflow,dom_epoch:{document:'doc'},scan:{complete:true},
    wizard,prepared_node_context:open!==undefined?wizardContext:asked?{...asked,verified:true,surface:'graph',locked:false}:graphContext,
-   ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements:open===undefined?[]:[{tid:rootTid+';btnClose',ref:'ui-close',allowed_actions:['click']}]}}};
+   ...asked===fresh?{nodes:[{node_ref:{workflow_ref:workflow,node_label:'fresh'},bounding_box:{},ports:[{tid:freshPort,ui_ref:'ui-fresh'}]}]}:{},
+   ui:{masks:[],dialogs:[],truncated:{elements:false,masks:false,dialogs:false},elements:[...open===undefined?[]:[{tid:rootTid+';btnClose',ref:'ui-close',allowed_actions:['click']}],
+     ...asked!==fresh?[]:[{tid:freshPort,ref:'ui-fresh',kind:'port',allowed_actions:['click','press']},
+      ...preview?[{tid:previewRoot+';p.h;close',ref:'ui-preview-close',allowed_actions:['click']}]:[]]]}}};
  };
  const runner={
   createDriver:()=>({prepare:async()=>{},waitCompleted:async()=>run==='completed'
@@ -2547,12 +2556,18 @@ async function savedInputs(type,{inactive=[],cascade=false,run='completed',key='
  const {validate}=createCandidateNodeSupport(config).nodeApplyHandlers.get(nodeType);
  f.handlers.set(nodeType,{...f.handler,modes:[kind.mode],validate});
  f.graph.nodes.push(...sources.map(ref=>({ref,label:ref.node_id,type:'imports.text',inputs:[],outputs:[0],locked:false})),{ref:target,type:nodeType,inputs:[0,1],outputs:[0],locked:false});
- f.graph.links.push(...sources.map((s,input)=>({source:s.node_id,target:target.node_id,input,output:0})));
+ f.graph.links.push(...sources.filter(s=>s!==fresh).map((s,input)=>({source:s.node_id,target:target.node_id,input,output:0})));
  f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,document_id:'doc',workflow_ref:workflow,effect_possible:false,cleanup_complete:true});
  f.adapter.activateWorkflow=f.adapter.verifyWorkflow;
- const r={...request(),target:{kind:'existing',type:nodeType,ref:target},mode:kind.mode,inputs:[],parameters:kind.parameters(key)};
+ f.adapter.mutate=async effect=>{
+  const {edge}=effect.parameters;f.calls.push(effect.kind);
+  f.graph.links=[...f.graph.links.filter(l=>l.input!==edge.input),...effect.kind==='connect'?[edge]:[]];
+  return {status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+ };
+ const r={...request(),target:{kind:'existing',type:nodeType,ref:target},mode:kind.mode,
+  inputs:replaced===undefined?[]:[{source:fresh,output:0,input:replaced,replace_existing:true}],parameters:parameters??kind.parameters(key)};
  const result=await f.runtime.runNodeApply(r);
- return {f,result,count,runs,target};
+ return {f,result,count,ports,runs,target};
 }
 
 for(const type of Object.keys(savedInputKinds))
@@ -2602,6 +2617,32 @@ test('saved inputs: '+type+' with an absent field is a clean failure naming it, 
  const step=gate.admit('dock_node_apply',{operation_id:'apply'});settled=true;
  await gate.finish('dock_node_apply',{operation_id:'apply'},{structuredContent:result},step.step,new AbortController().signal);
  assert.equal(gate.admit('dock_node_apply',{operation_id:'corrected'}).blocked,undefined);
+});
+// Live 28.12: a finished enrichment was given a new source for one input and a key that only the new source has. The key was looked
+// for in the fields of the old source, so the correction the person had chosen was refused.
+const replacedInput={
+ join_data:{fields:['NewCode','Name'],parameters:key=>({keys:[{left:'Code',right:key}],case_sensitive:true,include_joined_keys:false})},
+ union_data:{fields:['NewCode'],parameters:key=>({prefixes,tables:[{port:1,fields:[{source:key,main:'Code'}]}]})},
+ col_union_data:{fields:['NewCode'],parameters:()=>({})},
+ enrich_data:{fields:['NewCode','Name'],parameters:key=>({enrichment:{prefixes,tables:[{port:1,keys:[{main:'Code',lookup:key}]}]}})},
+ replace_columns:{fields:['NewCode','Replacement'],parameters:key=>({output_mode:'replace',rules:[{field:{kind:'input_field',name:'Code'},type:'string',case_sensitive:true,
+  other:{mode:'keep'},external:{port:1,value:key,replacement:'Replacement',information:[],unused:[]}}]})},
+ ungroup_data:{fields:['Team','Item','Share'],parameters:key=>({ungroup:{keys:[{total:'Group',support:key==='NewCode'?'Team':key}],value_field:'Total',item_field:'Item',share_field:'Share',
+  rounding:{format:'none'},balance:'none'}})},
+};
+for(const [type,{fields,parameters}] of Object.entries(replacedInput))
+test('a replaced input is checked against its new source, the others as they are saved: '+type,async()=>{
+ const {f,result,ports}=await savedInputs(type,{replaced:1,fields,parameters:parameters('NewCode')});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(ports,[0]);assert.deepEqual(f.calls.filter(c=>['remove_link','connect'].includes(c)),['remove_link','connect']);
+ assert.deepEqual(f.graph.links.map(l=>[l.source,l.input]),[['left',0],['fresh',1]]);
+});
+for(const type of Object.keys(replacedInput).filter(t=>t!=='col_union_data'))
+test('a key that the new source lacks as well is refused with the fields of that source: '+type,async()=>{
+ const {fields,parameters}=replacedInput[type],{f,result}=await savedInputs(type,{replaced:1,fields,parameters:parameters('Absent')});
+ assert.equal(result.status,'FAILED',JSON.stringify(result.error));assert.equal(result.cleanup_complete,true);assert.equal(result.output.pending_phase,null);
+ assert.match(result.error.message,new RegExp('Visible input fields: input 0: (?:Code|Group).*; input 1 \\(new source\\): '+fields.join(', ')+'$'));
+ assert.deepEqual(f.graph.links.map(l=>l.source),['left','right']);assert.ok(!f.calls.includes('remove_link'));f.runtime.assertPreparationAllowed();
 });
 test('saved inputs: the absent join key is named',async()=>{
  const {result}=await savedInputs('join_data',{key:'Cod'});

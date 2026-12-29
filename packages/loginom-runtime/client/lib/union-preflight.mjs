@@ -5,18 +5,13 @@ import {preflightTabularSource} from './sorting-preflight.mjs';
 import {closePreparedWizard} from './node-wizard-close.mjs';
 import {effectiveUnionInput} from './union-mappings.mjs';
 import {validateUnionSchemas} from './union-parameters.mjs';
-import {savedInputRefusal} from './saved-inputs.mjs';
+import {inputSchemaOrigin,savedInputRefusal} from './saved-inputs.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
 export function validateUnionGraphInputs(request,graph){
  for(const input of request.inputs){
   const matches=graph.nodes.filter(n=>['document_id','workflow_id','node_id'].every(k=>n.ref?.[k]===input.source[k]));
   need(matches.length===1&&matches[0].outputs.includes(input.output),'Exact union source output is absent from the current graph');
  }
-}
-export function unionInputSchemaOrigin(existing,graph,port){
- // An allocated port can still be free. Its empty mapping wizard has no
- // upstream schema; inspect the requested source before making the new link.
- return existing&&graph.links.some(e=>e.target===existing.ref.node_id&&e.input===port)?'existing_mapping':'requested_source';
 }
 export async function preflightUnion(options,ctx,config){
  const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
@@ -31,8 +26,9 @@ export async function preflightUnion(options,ctx,config){
   need(!existing||existing.inputs.length<=count,'Removing an existing union input requires explicit separate intent');
  }catch(error){error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;}
  for(let port=0;port<count;port++){
-  if(unionInputSchemaOrigin(existing,graph,port)==='requested_source'){
+  if(inputSchemaOrigin(request,graph,port)==='requested_source'){
    proofs.push(await preflightTabularSource(options,ctx,config,{required:true,inputPort:port,existingSource:true,label:'union_input_'+port,resolve:(p,fields)=>{schemas[port]=fields;}}));
+   saved.push({port,fields:schemas[port]});
   }else{
    const channel=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:256,...config,signal:ctx.signal,
     preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:request.target.ref},
@@ -49,8 +45,7 @@ export async function preflightUnion(options,ctx,config){
    need(schemas[0].some(s=>s.name===f.main),'Union main field is missing or ambiguous: input 0 has no field '+JSON.stringify(f.main.slice(0,100)));
   validateUnionSchemas(request,schemas);
  }catch(error){
-  if(saved.length)throw savedInputRefusal(error,operation,saved);
-  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+  throw savedInputRefusal(error,operation,saved);
  }
  return {verified:true,proofs};
 }

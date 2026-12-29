@@ -9,7 +9,7 @@ import {configureJoinInputs,configureJoinOutput,effectiveJoinInput,unboundJoinIn
 import {joinConfigurationReadback} from './join-readback.mjs';
 import {joinParametersSchema} from './node-api.mjs';
 import {preflightTabularSource} from './sorting-preflight.mjs';
-import {savedInputRefusal} from './saved-inputs.mjs';
+import {inputSchemaOrigin,savedInputRefusal} from './saved-inputs.mjs';
 import {configureDerivedInlineMapping} from './grouping-inline-mapping.mjs';
 import {verifyJoinOutputSync} from './join-output-sync.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
@@ -33,9 +33,10 @@ export async function preflightJoin(options,ctx,config){
  const request=options.operation.parameters,kept=request.finish==='close'?null:await addSavedSettings(options,ctx,config,request);
  if(request.finish==='close'||!request.parameters.keys)return {verified:true,not_applicable:true};
  const schemas=[],proofs=[],saved=[];
+ const graph=request.target.kind==='existing'&&request.inputs.length?await options.operation.nodeTargetAdapter.observe(request,ctx.deadline,ctx.signal):null;
  for(const inputPort of [0,1]){
-  if(request.target.kind==='new'){
-   proofs.push(await preflightTabularSource(options,ctx,config,{required:true,inputPort,label:'join_input_'+inputPort,resolve:(p,fields)=>{schemas[inputPort]=fields;}}));
+  if(request.target.kind==='new'||graph&&inputSchemaOrigin(request,graph,inputPort)==='requested_source'){
+   proofs.push(await preflightTabularSource(options,ctx,config,{required:true,existingSource:true,inputPort,label:'join_input_'+inputPort,resolve:(p,fields)=>{schemas[inputPort]=fields;saved.push({port:inputPort,fields});}}));
   }else{
    const {operation}=options,channel=preflightChannel(options,ctx,config,request);
    await channel.openInputPort(inputPort);
@@ -57,8 +58,7 @@ export async function preflightJoin(options,ctx,config){
  }catch(error){
   // The keys are the node's own, so the reply gives them back, ready to be sent with the new field names.
   if(kept)error.message+='. Saved settings of this join: parameters:'+JSON.stringify({...kept,...request.parameters});
-  if(saved.length)throw savedInputRefusal(error,options.operation,saved);
-  error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+  throw savedInputRefusal(error,options.operation,saved);
  }
  return {verified:true,proofs};
 }
