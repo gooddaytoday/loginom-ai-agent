@@ -13,13 +13,13 @@ NODE_TYPE = "imports.xml"
 NAMESPACES = {"o": "urn:example:imports-xml:order"}
 XSI_NIL = "{http://www.w3.org/2001/XMLSchema-instance}nil"
 COLUMNS = [
-    ("Order|id", "string"),
-    ("Order|PlacedAt", "datetime"),
-    ("Order|Billing|Code", "string"),
-    ("Order|Shipping|Code", "string"),
-    ("Order|Item|Id", "integer"),
-    ("Order|Item|Name", "string"),
-    ("Order|Item|Amount", "integer"),
+    ("Order_id", "Order|@id", "string"),
+    ("Order_PlacedAt", "Order|PlacedAt", "datetime"),
+    ("Order_Billing_Code", "Order|Billing|Code", "string"),
+    ("Order_Shipping_Code", "Order|Shipping|Code", "string"),
+    ("Order_Item_Id", "Order|Item|Id", "integer"),
+    ("Order_Item_Name", "Order|Item|Name", "string"),
+    ("Order_Item_Amount", "Order|Item|Amount", "integer"),
 ]
 
 
@@ -44,7 +44,7 @@ def order_rows(source):
         required_text(order, "o:Billing/o:Code"),
         required_text(order, "o:Shipping/o:Code"),
     )
-    column_names = [name for name, _ in COLUMNS]
+    column_names = [name for name, _, _ in COLUMNS]
     rows = []
     for item in order.findall("o:Item", NAMESPACES):
         name = item.find("o:Name", NAMESPACES)
@@ -58,6 +58,9 @@ def order_rows(source):
             int(required_text(item, "o:Amount")),
         )
         rows.append(dict(zip(column_names, values, strict=True)))
+    if not rows:
+        # Selected Order fields still produce a row when there is no Item.
+        rows.append(dict(zip(column_names, (*parent, None, None, None), strict=True)))
     return rows
 
 
@@ -70,8 +73,8 @@ def expected_output(source):
             "ordered": True,
             "column_order": "exact",
             "columns": [
-                {"name": name, "label": name, "type": field_type}
-                for name, field_type in COLUMNS
+                {"name": name, "label": label, "type": field_type}
+                for name, label, field_type in COLUMNS
             ],
             "rows": order_rows(source),
         }],
