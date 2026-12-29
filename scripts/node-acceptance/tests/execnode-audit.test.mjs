@@ -54,3 +54,70 @@ test('cold graph audit resolves the native reader from the candidate build',asyn
   execute:()=>assert.fail('The browser should not run without the candidate reader'),
  }),error=>error===absent);
 });
+
+test('saved Calculator advances before reading and always cancels the draft',async()=>{
+ for(const fault of [null,'read','lost-links','already-on-formula']){
+  const actions=[];
+  const readError=Error('formula observation failed');
+  const params={
+   graph,want:{...expected,base:{...expected.base,expression:'X+1'},decoy:{...expected.decoy,expression:'X+2'}},
+   load:async()=>({makeExecNodeReadCode:()=>null}),execute:async()=>native,
+   channelFor(ref){
+    const context={...ref,verified:true,tid:'Graph;Node',locked:false};
+    const owner={status:'observed',node:{tid:'Workflow>Расчёт',label:'Расчёт'},path:[{tid:'Workflow',label:'Workflow'},{},{}]};
+    const opening={node:{node_label:'Расчёт'},workflow_path:[{tid:'Workflow',label:'Workflow'}]};
+    const graphState={prepared_node_context:{...context,surface:'graph'},wizard:{status:'absent'},
+     ui:{dialogs:[],masks:[],elements:[{tid:'Graph;Node;Setting',ref:'open',wizard_open:opening,allowed_actions:['begin_wizard']}]}};
+    const button=(tid,ref,allowed_actions,extra={})=>({tid,ref,allowed_actions,...extra});
+    const root='Wizard';
+    const wizardState=stage=>({loginom_build:'7.4.2',prepared_node_context:{...context,surface:'wizard'},
+     wizard:{status:'observed',root_tid:root,root_ref:'wizard',stage,owner_context:owner},
+     ui:{dialogs:[],masks:[],elements:[button(root+';btnNext','next',['wizard_step'],{enabled:true}),
+      button(root+';btnClose','close',['click'])]}});
+    let state=graphState;
+    return {
+     async observe({ready,readCalculator}){
+      if(readCalculator&&fault==='read')throw readError;
+      const observed=readCalculator&&state.wizard.stage==='calculator'?{...state,node_calculator:{verified:true,
+       inventory_complete:true,node_context:context,expressions:[{name:'Y',formula:ref.node_id==='main'?'X + 1':'X + 2'}]}}:state;
+      assert.equal(ready(observed),true,'Unexpected observation on '+state.wizard.stage);
+      if(readCalculator)actions.push('read');
+      return observed;
+     },
+     async perform({ready,resolve}){
+      assert.ok(ready(state));
+      const action=resolve(state);
+      actions.push(action.ref);
+      if(action.ref==='open')state=wizardState(fault==='already-on-formula'?'calculator':'input_mapping');
+      if(action.ref==='next'){
+       assert.equal(action.expected_stage,'calculator');
+       if(fault==='lost-links'){
+        const dialog={ref:'dialog',title:'Loginom 7.4.2',
+         text:'Loginom 7.4.2 Обнаружены связи с несуществующими объектами. Вы хотите удалить все потерянные связи и продолжить? Удалить и продолжить Не удалять и продолжить Отмена'};
+        state={...state,ui:{dialogs:[dialog],masks:[],elements:Object.entries({yes:'Удалить и продолжить',
+         no:'Не удалять и продолжить',cancel:'Отмена'}).map(([name,label])=>
+          button('msgbox;tlb;'+name,name,['click'],{label,signature:{dialog_ref:dialog.ref}}))}};
+        throw Object.assign(Error('step not confirmed'),{receipt:{status:'AMBIGUOUS',cleanup_complete:true,
+         error:{code:'WIZARD_STEP_NOT_CONFIRMED'}}});
+       }
+       state=wizardState('calculator');
+      }
+      if(action.ref==='cancel')state=wizardState('input_mapping');
+      if(action.ref==='close')state=graphState;
+     },
+    };
+   },
+  };
+  if(fault==='read'){
+   await assert.rejects(observeSavedExecNode(params),error=>error===readError);
+   assert.deepEqual(actions,['open','next','close']);
+  }else if(fault==='lost-links'){
+   await assert.rejects(observeSavedExecNode(params),/COLD_EXECNODE_CALCULATOR_LOST_LINKS/);
+   assert.deepEqual(actions,['open','next','cancel','close']);
+  }else{
+   await observeSavedExecNode(params);
+   const steps=fault==='already-on-formula'?['open','read','close']:['open','next','read','close'];
+   assert.deepEqual(actions,[...steps,...steps]);
+  }
+ }
+});

@@ -735,6 +735,12 @@ page = context.pages()[0]
     ...(multiple||matched.length===0?{outputs:matched.map(a=>({node:a.node,execution:a.execution,output:{ports:[{...a.data,port:a.output_port,...(a.port_guid?{port_guid:a.port_guid}:{})}]}})),correspondence}
       :{node:matched[0].node,execution:matched[0].execution,output:{ports:[{...matched[0].data,port:matched[0].output_port,...(matched[0].port_guid?{port_guid:matched[0].port_guid}:{})}]}}),
     settingsReapplied: false,
+    ...(execNodeAudit?{execnode_identity:{
+      node_id:execNodeAudit.node.node_id,
+      import_node_id:execNodeAudit.input.node_id,
+      base_node_ids:execNodeAudit.bases.map(n=>n.node_id).sort(),
+      port_guid:execNodeAudit.output.port_guid,
+    }}:{}),
     ...(state.externalWriteAudit?{external_write_audit:state.externalWriteAudit}:{}),
     ...(graph.loop_for?{loop_for:graph.loop_for}:{}),
     ...(graph.supernode_variable_boundary?{supernode_variable_boundary:graph.supernode_variable_boundary}:{}),

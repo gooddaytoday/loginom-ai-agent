@@ -2324,19 +2324,35 @@ def strict_jsonl_records(path, error_code):
     return items
 
 
-def load_condition_events(profile):
+def load_execution_events(profile, scenario):
     logs = sorted(profile.rglob('execution-events.jsonl'))
-    assert logs, 'CONDITION_JOURNAL_MISSING'
+    assert logs, scenario + '_JOURNAL_MISSING'
     if len(logs) == 1:
-        return [event for _, event in strict_jsonl_records(logs[0], 'CONDITION_JOURNAL_CORRUPT')]
+        return [event for _, event in strict_jsonl_records(logs[0], scenario + '_JOURNAL_CORRUPT')]
     entries = []
     for log_index, log in enumerate(logs):
-        for line_no, event in strict_jsonl_records(log, 'CONDITION_JOURNAL_CORRUPT'):
+        for line_no, event in strict_jsonl_records(log, scenario + '_JOURNAL_CORRUPT'):
             recorded_at = event.get('recorded_at')
-            assert isinstance(recorded_at, str) and recorded_at, 'CONDITION_JOURNAL_TIMESTAMP_MISSING'
+            assert isinstance(recorded_at, str) and recorded_at, scenario + '_JOURNAL_TIMESTAMP_MISSING'
             entries.append((recorded_at, log_index, line_no, event))
     entries.sort(key=lambda item: item[:3])
     return [item[3] for item in entries]
+
+
+def check_execnode_warm(expected, profile, node_binary):
+    events = load_execution_events(profile, 'WARM_EXECNODE')
+    result = subprocess.run([str(node_binary), '--input-type=module', '-e', """
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const {verifyWarmExecNode}=await import(pathToFileURL(process.argv[1]));
+const {expected,events}=JSON.parse(readFileSync(0,'utf8'));
+console.log(JSON.stringify(verifyWarmExecNode(expected,events)));
+""", str(REPO / 'scripts/node-acceptance/execnode-audit.mjs')],
+        input=json.dumps(dict(expected=expected, events=events)), text=True, capture_output=True, timeout=60)
+    if result.returncode:
+        code = re.search(r'^Error: (WARM_EXECNODE_[A-Z_]+)$', result.stderr, re.MULTILINE)
+        raise AssertionError(code[1] if code else 'WARM_EXECNODE_AUDIT_FAILED')
+    return json.loads(result.stdout)
 
 
 def condition_cold_expected(expected, proof):
@@ -3475,7 +3491,7 @@ class Runner:
         assert any(save_confirmed(spec, o, package) for _, o in replies), 'SAVE_NOT_CONFIRMED'
         self.current['save'] = 'PASS'
         if spec.get('condition_initial'):
-            evidence = load_condition_events(profile)
+            evidence = load_execution_events(profile, 'CONDITION')
             write(folder / 'condition-events.json', evidence)
             condition_replies = []
             for line, reply in replies:
@@ -3703,6 +3719,8 @@ class Runner:
             return session, expected, None, None
         if should_skip_csv_export(spec, expected):
             assert any(save_confirmed(spec, o, package) for _, o in replies), 'SAVE_NOT_CONFIRMED'
+            if case == 'control-execnode':
+                self.current['execnode_warm'] = check_execnode_warm(expected, profile, build / 'resources/loginom/bin/node')
             self.current.update(save='PASS', csv='— (external)')
             return session, expected, None, None
         if spec.get('linreg_summary'):
@@ -4124,6 +4142,8 @@ class Runner:
                 count_query = None
                 try:
                     case = r['scenario']
+                    if case == 'control-execnode' and not self.options.get('cold'):
+                        raise ValueError('EXECNODE_COLD_REQUIRED: pass --cold')
                     if case in DW_SCENARIOS:
                         if not self.options.get('cold'):
                             raise ValueError('WAREHOUSE_COLD_REQUIRED: pass --cold')
@@ -4296,6 +4316,8 @@ class Runner:
                             r['cold_exports_executed'] = cold['external_write_audit'].get('cold_exports_executed')
                         assert cold['status'] == 'PASS' and cold.get('settingsReapplied') is False, 'COLD_FAILED'
                         assert all(cold['cleanup'].get(k) is True for k in ['package_closed', 'logged_out']), 'COLD_CLEANUP_UNCONFIRMED'
+                        if case == 'control-execnode':
+                            assert r.get('execnode_warm') and cold.get('execnode_identity') == r['execnode_warm'], 'COLD_EXECNODE_IDENTITY_CHANGED'
                         if spec.get('condition_initial'):
                             verify_condition_cold_result(cold)
                         if spec.get('variable_audit') == 'variables-union-inputs':
@@ -4338,6 +4360,7 @@ class Runner:
                         r.update(cold='PASS', cleanup='both PASS')
                         if spec.get('fs_case'):
                             self.fs_files(spec, folder, login, build, 'fs-cold')
+                    assert case != 'control-execnode' or r.get('cold') == 'PASS', 'EXECNODE_COLD_REQUIRED'
                     r['status'] = 'FAIL' if r.get('failure_class') else (D76_STATUS if r.get('csv') == D76_STATUS else 'PASS')
                 except Exception as error:
                     if reset_ran and not final_audit_done and audit_cfg is not None:
@@ -4451,6 +4474,8 @@ def main():
     head = git('rev-parse', '--verify', args.head + '^{commit}')
     names = scenario_names(args.scenarios, args.case_root)
     assert 'types300' not in names or args.cold, 'TYPES300_COLD_REQUIRED'
+    if 'control-execnode' in names and not args.cold:
+        raise ValueError('EXECNODE_COLD_REQUIRED: pass --cold')
     runs_warehouse = not args.prepare_only and any(name in DW_SCENARIOS for name in names)
     if runs_warehouse and not args.cold:
         raise ValueError('WAREHOUSE_COLD_REQUIRED: pass --cold')
