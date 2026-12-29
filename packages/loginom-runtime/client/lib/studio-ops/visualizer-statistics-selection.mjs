@@ -41,7 +41,7 @@ export const visualizerStatisticsSelectionOp = {
     inputSchema,
     annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false},
   },
-  action: {action_key: key, revision: '1', capability: key, timeout_ms: 120_000, output_schema: outputSchema},
+  action: {action_key: key, revision: '1', capability: key, timeout_ms: 90_000, output_schema: outputSchema},
   enabled: ({userProfile}) => Boolean(userProfile),
   connectionGuard: 'in-receipt',
   uncertainCode: uncertain,

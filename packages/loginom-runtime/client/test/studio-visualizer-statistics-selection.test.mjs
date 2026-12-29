@@ -12,9 +12,16 @@ const indicators = ['colHistogram', 'colBoxPlot', 'svitMin', 'svitMax', 'svitMea
   'svitLowerQuartile', 'svitMedian', 'svitUpperQuartile', 'svitIQR', 'svitMedianAbsDev',
   'svitSum', 'svitRange', 'svitNullCount', 'svitNotNullCount', 'svitUniqueCount'];
 
-function fixture({partial = false, foreign = false, unconfirmedApply = false} = {}) {
+function fixture({partial = false, foreign = false, unconfirmedApply = false, clippedField, maskOn, blockSelector} = {}) {
   const ui = createStudioFixture();
   const {document, controller, workflow, components} = ui;
+  const elementFromPoint = document.elementFromPoint.bind(document);
+  document.elementFromPoint = (x, y) => {
+    const hit = elementFromPoint(x, y);
+    const viewport = hit?.parentElement;
+    if (viewport?.style.overflowY === 'auto' && y > viewport.rect.y + viewport.rect.height) return document.body;
+    return hit;
+  };
   const prefix = 'MF;TF-1';
   const viewsTid = prefix + ';ViewsForm';
   const statTid = viewsTid + ';StatView';
@@ -48,6 +55,7 @@ function fixture({partial = false, foreign = false, unconfirmedApply = false} = 
   const form = add(document.body, viewsTid);
   const panel = add(form, viewsTid + ';cntPorts;' + portGuid);
   const root = add(form, statTid);
+  const maskOwner = {root, form}[maskOn];
   const label = add(root, statTid + ';tlbTopToolBar;lblRowCount');
   label.textContent = 'Кол-во строк данных: 1 234';
   const rotate = add(root, statTid + ';btnStatisticsInRows', {pressed: false}, () => {
@@ -87,16 +95,27 @@ function fixture({partial = false, foreign = false, unconfirmedApply = false} = 
     const modalTid = statTid + ';ModalWindow_RecordsSelector';
     const modal = add(document.body, modalTid, {}, null, 'x-window');
     const backdrop = add(document.body, '', {}, null, 'x-mask');
-    const close = () => { modal.remove(); backdrop.remove(); };
+    maskOwner?.classList.add('bg-mask-message');
+    blockSelector?.({document, maskOwner, add});
+    const close = () => {
+      modal.remove();
+      backdrop.remove();
+      maskOwner?.classList.remove('bg-mask-message');
+    };
     const gridTid = modalTid + ';RecordsSelector;grdRecords';
     const records = (kind === 'fields' ? readerRows.map(row => ({...row.data}))
       : indicators.map((label, EnumOrd) => ({EnumOrd, EnumItemDesctiption: label}))).map(data => {
       const key = data.Name ?? data.EnumOrd;
       return {data: {...data, Visible: selections[kind].has(key)}};
     });
-    const selectorGrid = add(modal, gridTid, {getStore: () => partial
-      ? ui.makeStore(records, {filtered: true, visibleRows: records.slice(1)})
-      : ui.makeStore(records)});
+    let clippedFlag;
+    const selectorGrid = add(modal, gridTid, {
+      getStore: () => partial ? ui.makeStore(records, {filtered: true, visibleRows: records.slice(1)}) : ui.makeStore(records),
+      ensureVisible(record) {
+        if (record.data.Name === clippedField && clippedFlag) clippedFlag.rect.y = selectorGrid.rect.y;
+      },
+    });
+    selectorGrid.style.overflowY = 'auto';
     if (foreign) ui.showErrorDialog();
     for (const {data} of records) {
       const key = data.Name ?? data.EnumOrd;
@@ -105,6 +124,10 @@ function fixture({partial = false, foreign = false, unconfirmedApply = false} = 
         if (data.Visible) flag.classList.add('x-grid-checkcolumn-checked');
         else flag.classList.remove('x-grid-checkcolumn-checked');
       }, data.Visible ? 'x-grid-checkcolumn x-grid-checkcolumn-checked' : 'x-grid-checkcolumn');
+      if (kind === 'fields' && key === clippedField) {
+        flag.rect.y += selectorGrid.rect.height;
+        clippedFlag = flag;
+      }
       add(selectorGrid, gridTid + ';colLabel_' + key).textContent = data.DisplayName ?? data.EnumItemDesctiption;
     }
     add(modal, modalTid + ';btnApply', {}, () => {
@@ -210,6 +233,37 @@ test('replaces fields across orientations and replaces minimum with median on an
   assert.ok(ui.gestures.every(tid => !/Save|Wizard|ViewerAddCard/.test(tid)));
 });
 
+test('scrolls to a rendered field checkbox outside the viewport before clicking it', async () => {
+  const ui = fixture({clippedField: 'rank'});
+  succeeded(await ui.statistics());
+  const selection = fields.filter(key => key !== 'rank');
+  const out = succeeded(await ui.select({selection}));
+  assert.deepEqual(out.catalog.items.filter(row => row.selected).map(row => row.key), selection);
+  assert.deepEqual(out.matrix.fields.filter(row => row.shown).map(row => row.name), selection);
+  assert.equal(ui.gestures.filter(tid => tid.endsWith(';colSelectFlag_rank')).length, 1);
+});
+
+for (const maskOn of ['root', 'form']) {
+  test(`reads, applies and cancels while the selector masks its own ${maskOn}`, async () => {
+    const ui = fixture({maskOn});
+    succeeded(await ui.statistics());
+
+    const read = succeeded(await ui.select());
+    assert.deepEqual(read.catalog.items.filter(row => row.selected).map(row => row.key), fields);
+
+    const applied = succeeded(await ui.select({selection: ['score']}));
+    assert.deepEqual(applied.catalog.items.filter(row => row.selected).map(row => row.key), ['score']);
+    assert.deepEqual(applied.matrix.fields.filter(row => row.shown).map(row => row.name), ['score']);
+
+    const cancelled = succeeded(await ui.select({selection: ['amount'], cancel_with: 'close'}));
+    assert.equal(cancelled.action, 'cancel');
+    assert.deepEqual(cancelled.catalog.items, applied.catalog.items);
+    assert.deepEqual(cancelled.matrix, applied.matrix);
+    assert.equal(ui.gestures.filter(tid => tid.endsWith(';btnApply')).length, 1);
+    assert.ok(ui.gestures.some(tid => tid.endsWith(';p.h;close')));
+  });
+}
+
 test('cancels drafts by button and cross, clears all fields, and restores them without duplicates', async () => {
   const ui = fixture();
   succeeded(await ui.statistics());
@@ -287,7 +341,7 @@ test('checks the open card, catalog completeness and keys before any selector ed
 });
 
 test('leaves a foreign error dialog untouched and does not replay an uncertain Apply', async () => {
-  const blocked = fixture({foreign: true});
+  const blocked = fixture({foreign: true, maskOn: 'root'});
   succeeded(await blocked.statistics());
   const start = blocked.gestures.length;
   const interrupted = await blocked.select({selection: ['amount']});
@@ -303,4 +357,27 @@ test('leaves a foreign error dialog untouched and does not replay an uncertain A
   assert.equal(result.cleanup_complete, false);
   assert.equal(uncertain.gestures.filter(tid => tid.endsWith(';btnApply')).length, 1);
   assert.ok(uncertain.gestures.every(tid => !tid.endsWith(';btnCancel')));
+});
+
+test('keeps blocking other overlays when the selector masks its Statistics card', async t => {
+  const blockers = {
+    'loading text': ({maskOwner, add}) => { add(maskOwner, '', {}, null, 'bg-mask-text').textContent = 'Загрузка'; },
+    'slow loading': ({maskOwner}) => maskOwner.classList.add('bg-mask-slow'),
+    'ExtJS mask on the card': ({maskOwner}) => maskOwner.classList.add('x-mask'),
+    'unrelated ExtJS mask inside the card': ({maskOwner, add}) => add(maskOwner, '', {}, null, 'x-mask'),
+    'ExtJS mask message': ({maskOwner, add}) => add(maskOwner, '', {}, null, 'x-mask-msg'),
+    'foreign background mask': ({document, add}) => add(document.body, '', {}, null, 'bg-mask-message'),
+    'foreign menu': ({document, add}) => add(document.body, '', {}, null, 'x-menu'),
+  };
+  for (const [name, blockSelector] of Object.entries(blockers)) {
+    await t.test(name, async () => {
+      const ui = fixture({maskOn: 'root', blockSelector});
+      succeeded(await ui.statistics());
+      const start = ui.gestures.length;
+      const result = await ui.select({selection: ['score']});
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.cleanup_complete, false);
+      assert.deepEqual(ui.gestures.slice(start).map(tid => tid.split(';').at(-1)), ['btnShowTuneColumns']);
+    });
+  }
 });

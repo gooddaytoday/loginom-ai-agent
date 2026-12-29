@@ -58,10 +58,18 @@ export function selectStatistics(ctx) {
 
   const ownedTid = el => /(?:^|;)ModalWindow_RecordsSelector(?:-\d+)?$/.test(tid(el))
     && (!tid(el).includes(';') || tid(el).startsWith(tid(root) + ';') || tid(el).startsWith(tid(form) + ';'));
-  const dialogs = classifyOverlays().dialogs;
+  const {dialogs, masks} = classifyOverlays();
   const dialog = state.dialog ?? (dialogs.length === 1 && ownedTid(dialogs[0]) ? dialogs[0] : null);
   if (!visible(dialog) || !native(dialog) || !ownedTid(dialog)) return null;
-  const overlays = classifyOverlays({expectedModal: dialog});
+  const maskSelector = '.bg-mask-message:not(.x-mask):not(.x-mask-msg)';
+  const ownedWizard = [root, form].find(el => el.matches(maskSelector)
+    && !all('.bg-mask-text', el).some(message => rt.text(message)));
+  // The shared classifier can also allow a backdrop by parent. Require its usual modal check here.
+  const hasLocalBackdrop = ownedWizard && masks.some(mask => mask.parentElement === ownedWizard && mask.matches('.x-mask'));
+  if (hasLocalBackdrop && classifyOverlays({expectedModal: dialog}).blockingMasks.some(mask => mask !== ownedWizard)) {
+    return null;
+  }
+  const overlays = classifyOverlays({expectedModal: dialog, ownedWizard});
   if (overlays.hasBlockingOverlay || overlays.errorDialogs.length || all('.bg-mask-slow').length) return null;
   state.dialog = dialog;
   const tagged = (scope, suffix) => one(all('[data-tid]', scope).filter(el => tid(el).endsWith(';' + suffix)), suffix);
@@ -123,9 +131,10 @@ export function selectStatistics(ctx) {
   if (index === undefined) return {refusal: 'STATISTICS_SELECTOR_CATALOG_INVALID'};
   if (step === 'confirmed') return catalog[index].selected === arg.selected;
   if (catalog[index].selected === arg.selected) return null;
-  const flag = flags.get(String(arg.key));
-  if (!visible(flag)) grid.ensureVisible?.(items[index]);
-  return hitPoint(flag);
+  const point = hitPoint(flags.get(String(arg.key)));
+  if (point) return point;
+  grid.ensureVisible?.(items[index]);
+  return null;
 
   function snapshot() {
     const full = Boolean(q.cancel_with);
