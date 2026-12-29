@@ -238,8 +238,8 @@ for (const [name, input, expected, connectionExpected = expected] of runtimeBoun
     const {text} = createTextRedactor();
     assert.equal(text(input), expected, 'text');
     assert.equal(text(input, true), connectionExpected, 'connection mode');
-    const cleaned = createRedactor().redact({detail: input, connection: {provider: 'rest', label: input}});
-    assert.equal(cleaned.detail, expected, 'structured detail');
+    const cleaned = createRedactor().redact({diagnostic: input, connection: {provider: 'rest', label: input}});
+    assert.equal(cleaned.diagnostic, expected, 'structured diagnostic');
     assert.equal(cleaned.connection.label, connectionExpected, 'structured connection');
   });
 }
@@ -248,6 +248,32 @@ test('structured diagnostics redact an API key after a pipe-separated quoted URL
   const diagnostic = "'https://example.invalid/view?page=1'|api_key=FIXTUREVALUE";
   assert.equal(createRedactor().redact({diagnostic}).diagnostic,
     "'https://example.invalid/view?page=1'|api_key= [redacted]");
+});
+
+test('pipe-separated URLs and long unquoted credential values scale linearly', t => {
+  const {text} = createTextRedactor();
+  const url = "'https://example.invalid/a?page=1'";
+  for (const [name, inputFor, expectedFor] of [
+    ['URLs', count => Array(count).fill(url + '|api_key=part1|part2').join('|'),
+      count => Array(count).fill(url + '|api_key= [redacted]').join('|')],
+    ['literal pipes', count => 'api_key=a' + '|b'.repeat(count), () => 'api_key= [redacted]'],
+  ]) {
+    text(inputFor(800));
+    const times = [400, 800, 1600, 3200].map(count => {
+      const input = inputFor(count);
+      let cleaned;
+      const samples = Array.from({length: 7}, () => {
+        const start = performance.now();
+        cleaned = text(input);
+        return performance.now() - start;
+      });
+      const median = samples.sort((a, b) => a - b)[3];
+      t.diagnostic(`${count} ${name}: ${median.toFixed(3)} ms`);
+      assert.ok(cleaned === expectedFor(count), `${count} ${name}: unexpected redaction`);
+      return median;
+    });
+    assert.ok(times[3] < 12 * times[0] + 2, `${name}: superlinear scaling`);
+  }
 });
 
 test('compact URL lists with trailing credential fields scale linearly', t => {

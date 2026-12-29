@@ -36,7 +36,8 @@ export function createTextRedactor(known = new Set()) {
   const braced = /\{(?:[^}\r\n]|\}\})*\}(?!\})/.source;
   const quoted = /"(?:\\.|""|[^"\\\r\n])*"(?!")|'(?:\\.|''|[^'\\\r\n])*'(?!')/.source;
   const delimited = String.raw`${braced}|${quoted}|["'{][^\r\n]*`;
-  const plain = /(?:[^\s,;}&|]|&(?![\w.-]+=))/.source;
+  // Keep literal pipes in unquoted credentials unless a URL or field starts after them.
+  const plain = String.raw`(?:[^\s,;}&|]|&(?![\w.-]{1,64}=)|\|(?!(?:["']?${urlPrefix.source}|(?:[\w.-]{1,64}|пароль|токен|секретный ключ)["']?[ \t]*[:=])))`;
   const odbc = String.raw`(?:^|[;\r\n])[ \t]*${odbcKey}(?:${delimited}|(${plain}*))` +
     String.raw`|${inlineOdbcField}(?:${delimited}|(${plain}*))`;
   const fieldEnd = /[;\r\n]/g;

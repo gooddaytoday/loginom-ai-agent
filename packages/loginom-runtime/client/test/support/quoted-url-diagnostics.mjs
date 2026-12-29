@@ -167,6 +167,12 @@ const safeSecondUrl = 'https://example.invalid/b?user_code=%5Bredacted%5D';
 const origin = 'https://example.invalid/';
 
 export const runtimeBoundaryDiagnostics = [
+  ['literal pipe inside a client secret',
+    'client_secret=fixture-prefix|fixture-secret-suffix',
+    'client_secret= [redacted]'],
+  ['multiple literal pipes inside an API key',
+    'api_key=part1|part2|part3',
+    'api_key= [redacted]'],
   ...['Authorization:', 'authorization=', 'token=', 'secret=', 'cookie=', 'api-key=', 'api_key='].map(field => [
     `pipe before ${field}`,
     `diagnostic|${field}${field.endsWith(':') ? ' ' : ''}FIXTUREVALUE`,
@@ -204,6 +210,20 @@ export const runtimeBoundaryDiagnostics = [
     `'${firstUrl}'|${field}= [redacted]|'${safeSecondUrl}'`,
     `'${origin}'|${field}= [redacted]|'${origin}'`,
   ]),
+  ...['', '"'].map(quote => [
+    `API key with a literal pipe before a ${quote ? 'double-quoted' : 'bare'} URL`,
+    `'${firstUrl}'|api_key=part1|part2|${quote}${secondUrl}${quote}`,
+    `'${firstUrl}'|api_key= [redacted]|${quote}${safeSecondUrl}${quote}`,
+    `'${origin}'|api_key= [redacted]|${quote}${origin}${quote}`,
+  ]),
+  ['API key before a pipe-separated header',
+    `'${firstUrl}'|api_key=AAA|Authorization: FIXTUREVALUE`,
+    `'${firstUrl}'|api_key= [redacted]|Authorization: [redacted]`,
+    `'${origin}'|api_key= [redacted]|Authorization: [redacted]`],
+  ['API key before a pipe-separated ordinary field',
+    `'${firstUrl}'|api_key=AAA|server=db`,
+    `'${firstUrl}'|api_key= [redacted]|server=db`,
+    `'${origin}'|api_key= [redacted]|server=db`],
   ['pipe inside an ODBC password',
     'Driver=db;Password=a|b;Server=db',
     'Driver=db;Password= [redacted];Server=db'],
