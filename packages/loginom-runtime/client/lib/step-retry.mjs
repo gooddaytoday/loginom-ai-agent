@@ -139,7 +139,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
   async function finish(name,args,reply,admitted,signal,checkedWindow) {
     const value=reply?.structuredContent;
     // Status and wait carry the original ID even when their own request was refused.
-    const id=admitted?.id??((stepWriteTool(name,args)||['dock_node_status','dock_node_wait','dock_operation_inspect','dock_operation_recover'].includes(name))
+    const id=admitted?.id??((stepWriteTool(name,args)||['dock_node_status','dock_node_wait','dock_node_stop','dock_operation_inspect','dock_operation_recover'].includes(name))
       ?args?.operation_id:undefined);
     const step=steps.get(id);
     if(!step)return reply;
@@ -207,7 +207,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(blocked===step&&reply&&!reply.isError){
       const inspected=name==='dock_operation_inspect'?inspectedOutcome(reply,id):undefined;
       // Inspection can settle the original as released, after which recovery refuses it.
-      const released=name==='dock_operation_recover'&&failedWithCleanup(current)&&recoveredFailure(reply,args)
+      const released=(name==='dock_operation_recover'&&recoveredFailure(reply,args)||name==='dock_node_stop')&&failedWithCleanup(current)
         ||inspected&&(failedWithCleanup(current)&&failedWithCleanup(inspected)||noEffect(current)&&noEffect(inspected)
           ||step.save&&saveConflict(current)&&saveConflict(inspected));
       if(released)step.releasedReceipt=current;
@@ -218,6 +218,11 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(released||name==='dock_operation_inspect'&&(step.retainedDraftChanged||step.releasedReceipt===current&&current
         ||isEditedDraft?.(id)||offersResume(reply,id)||advice?.some(next=>next.tool==='dock_operation_inspect'))){
         await check(id,signal);
+        // Loginom redraws the scheme for a moment after a cancelled run, and that does not hold the step released with it.
+        for(let left=6;left&&name==='dock_node_stop'&&released&&blocked===step&&!signal?.aborted;left--){
+          await new Promise(resolve=>setTimeout(resolve,500));
+          await check(id,signal);
+        }
         if(name==='dock_operation_inspect'&&step.outcome==='released'&&inspectReleasedDraft)
           reply=await inspectReleasedDraft(id,signal).catch(()=>reply);
       }
