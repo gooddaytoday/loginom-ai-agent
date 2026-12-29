@@ -133,7 +133,7 @@ import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
   calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, detailsSettled, stepsBeforeDecisions,
   decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  fixNotBegun, fixNote, fixStartReminder, fixStartSource, numbersRead, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
+  fixNotBegun, fixNote, fixStartReminder, fixStartSource, numbersRead, numbersUntold, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
@@ -937,7 +937,7 @@ export default (
       editor.add({
         name: packageFixReportTool,
         description:
-          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but Loginom refused the step that would show its result. failed: Loginom refused the change itself. Both need checkedBy of that refused step. An edit you have not started or not checked is not reported yet: do it first. text: one phrase. before and after, for fixed and unchecked except tidy-scheme and group-blocks: how the original package calculates it and how the copy does now, as «за прошлый месяц» and «за весь год», at most 120 characters each, no result numbers. totals: when a finding needs those, up to five main numbers of the result, before and after as the answer writes them; beforeBy and afterBy are the operation_ids of the steps that read them before the first and after the last change of the calculation. The application compares them. totalsMissing: instead of totals, one phrase why the numbers before or after were not calculated. All texts are in the user's language for a person who did not build the package: no formulas, GUIDs, codes, node internals or column names such as Column8.",
+          "Report what came of each finding the user sent to this fix, one item per finding, after the last check and the save. fixed: the change is in the copy and a step of this turn showed the expected result; checkedBy is that step's operation_id. unchecked: the change is in the copy, but Loginom refused the step that would show its result. failed: Loginom refused the change itself. Both need checkedBy of that refused step. An edit you have not started or not checked is not reported yet: do it first. text: one phrase. before and after, for fixed and unchecked except tidy-scheme and group-blocks: how the original package calculates it and how the copy does now, as «за прошлый месяц» and «за весь год», at most 120 characters each, no result numbers. totals: when a finding needs those, up to five main numbers of the result, before and after as the answer writes them; beforeBy and afterBy are the operation_ids of the steps that read them before the first change of the calculation and after the last one in the saved copy. The application compares them. totalsMissing: instead of totals, one phrase why the numbers before or after were not calculated. All texts are in the user's language for a person who did not build the package: no formulas, GUIDs, codes, node internals or column names such as Column8.",
         input: PackageFixReport,
         options: { codemode: false },
         execute: async (report, call) => {
@@ -946,7 +946,8 @@ export default (
           if (!plan || !promptID)
             throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${packageFixReportTool} is not available in this task` })
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
-          const read = numbersRead(await storedMessages(call.sessionID), messages, plan.packagePath)
+          const stored = await storedMessages(call.sessionID)
+          const read = numbersRead(stored, messages, plan.packagePath)
           const settled = detailsSettled(messages)
           const taken = settled ? withoutWrongDetails(report, read) : report
           const wrong = validateFixReport(taken, plan, (operationId) => stepShown(messages, operationId), settled ? undefined : read)
@@ -954,7 +955,9 @@ export default (
           const open = wrongFindings(report, plan)
             ? undefined
             : openReport(messages, report, reviewedNodes(await ctx.session.context({ sessionID: call.sessionID })))
-          if (open || wrong) throw new Tool.Error({ message: [open, wrong].filter(Boolean).join("\n") })
+          // Said when the work is done: which steps have read the numbers may change until then.
+          const untold = open || settled ? undefined : numbersUntold(stored, messages, report, read)
+          if (open || wrong || untold) throw new Tool.Error({ message: [open, wrong, untold].filter(Boolean).join("\n") })
           return {
             content:
               "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer." +

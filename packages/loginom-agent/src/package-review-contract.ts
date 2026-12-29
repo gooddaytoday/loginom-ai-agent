@@ -171,8 +171,11 @@ export function wrongFindings(report: PackageFixReport, plan: PackageReviewPlan)
   if (unknown.length) return `Report each finding of the plan once. Not in the plan or repeated: ${unknown.join(", ")}.`
 }
 
-/** Whether what a step of this fix read is still the original's, and whether it is what the finished copy gives. */
-export type NumbersRead = (operationId: string) => { original: boolean; current: boolean } | undefined
+/**
+ * Whether what a step of this fix read is still the original's, and whether it is what the saved copy gives. `unsaved`: it
+ * would be, once the copy is saved.
+ */
+export type NumbersRead = (operationId: string) => { original: boolean; current: boolean; unsaved?: boolean } | undefined
 
 /**
  * Everything wrong with a report at once, so that one repair is enough. `shown` tells whether a step of this turn with that
@@ -229,7 +232,7 @@ export function withoutWrongDetails({ totals, totalsMissing, ...report }: Packag
   }
 }
 
-const refusedRead = "or, when Loginom refuses that, give totalsMissing instead of totals"
+export const refusedRead = "or, when Loginom refuses that, give totalsMissing instead of totals and say in it which of the numbers were not read, before or after"
 const plain = (words = "") => words.trim().toLowerCase()
 /** The findings that changed what the copy calculates. A name and a block change nothing there. */
 export const changedFindings = (items: PackageFixReport["items"]) =>
@@ -262,8 +265,12 @@ function wrongTotals({ items, totals = [], totalsMissing = "" }: PackageFixRepor
     ],
     [`afterBy is no successful step of this fix, read these numbers now, ${refusedRead}`, by("afterBy", (at) => !at)],
     [
+      "afterBy read a change that is not in the file yet, save the copy, run nothing for the numbers and send the same totals, or, when Loginom refuses the save, give totalsMissing instead of totals",
+      by("afterBy", (at) => at?.unsaved === true),
+    ],
+    [
       `afterBy is not after the last change of the calculation in this turn, read these numbers again now with a new operation_id, ${refusedRead}`,
-      by("afterBy", (at) => at?.current === false),
+      by("afterBy", (at) => at?.current === false && !at.unsaved),
     ],
   ])
 }

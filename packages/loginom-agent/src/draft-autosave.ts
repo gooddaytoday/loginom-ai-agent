@@ -70,6 +70,10 @@ function savedNote({ kind, told, path, nodes }: Draft, result?: string) {
   )
 }
 
+/** Whether a reply holds the note of an autosave that went through or may have. */
+export const savedItself = (reply: string) =>
+  /^(?:(?:Рабочая копия сохранена|Черновик сохранён|Пакет сохранён)(?: автоматически|:)|Автосохранение .+ не подтверждено)/m.test(reply)
+
 const heldNote = ({ path }: Draft) =>
   `В файле ${path} результат, сохранённый до этого сообщения пользователя: автосохранение его не переписывает. ` +
   "Новые изменения не защищены, пока ты не откроешь рабочую копию или сам не сохранишь пакет; " +

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { decisionsMarker, decisionsReportTool } from "../src/decisions-contract"
-import { packageFixMarker, packageFixReportTool, packageReviewReportTool } from "../src/package-review-contract"
+import { packageFixMarker, packageFixReportTool, packageReviewReportTool, refusedRead } from "../src/package-review-contract"
 import {
-  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixReportOwed, fixReportSource, numbersRead, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixReportOwed, fixReportSource, numbersRead, numbersUntold, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -600,6 +600,95 @@ test("a name, a run, blocks and a save do not make the numbers old, and neither 
   expect(readBy([step("base"), set("edit"), step("check"), helper, step("case")])("check")?.current).toBe(false)
   const existing = call("loginom_dock_node_delete", { operation_id: "gone", node: { node_id: "joined" } }, receipt("gone"))
   expect(readBy([step("base"), set("edit"), step("check"), existing])("check")?.current).toBe(false)
+})
+
+/** A save of the copy with what its comparison found; without `changed` it was not compared. */
+const compared = (id: string, ...changed: string[]) =>
+  call("loginom_dock_action_run", { action_key: "package.save_checkpoint", operation_id: id }, {
+    metadata: { ...receipt(id).metadata, loginomPackageChanges: { edits: changed.map((guid) => ({ kind: "node_configured", guid, label: "Узел" })) } },
+  })
+/** Settings for one node that is in the package. */
+const setOn = (id: string, node_id: string) => edit(id, { target: { kind: "existing", type: "transform.enrich_data", ref: { node_id } }, parameters: { keys: id } })
+
+test("the numbers after belong to the saved copy: what never reached its file does not make them old", () => {
+  // Seen on 28.12: the same settings written again, a save that compared one changed node, then two nodes that were never saved.
+  const turn = [step("base"), set("edit"), step("check"), compared("save", "total"), setOn("same", "joined"), compared("again", "total"), node("group", "transform.group_data", ["total"])]
+  expect(readBy(turn)("check")).toEqual({ original: false, current: true })
+  expect(readBy(turn)("base")).toEqual({ original: true, current: false })
+  // The edits in the file count as before, compared or not.
+  expect(readBy([step("base"), set("edit"), step("check"), set("more"), save()])("check")?.current).toBe(false)
+  expect(readBy([step("base"), set("edit"), step("check"), setOn("other", "joined"), compared("save", "total", "joined")])("check")?.current).toBe(false)
+  expect(readBy([step("base"), set("edit"), step("check"), setOn("other", "joined"), save()])("check")?.current).toBe(false)
+  // Without a save the file will get what is in the window.
+  expect(readBy([step("base"), set("edit"), step("check"), set("more")])("check")?.current).toBe(false)
+})
+
+test("a node that was changed and set back does not vouch for what was read between", () => {
+  const turn = [step("base"), set("edit"), setOn("there", "joined"), step("between"), setOn("back", "joined"), compared("save", "total")]
+  expect(readBy(turn)("between")?.current).toBe(false)
+  // The same when the first change was made in an earlier round of the fix.
+  const first = { ...answer([step("base"), setOn("there", "joined"), step("then"), compared("save", "joined")]), id: "first" }
+  expect(readBy([step("between"), setOn("back", "joined"), compared("again")], reviewed, first)("between")?.current).toBe(false)
+})
+
+test("a save that Loginom refused wrote nothing, one with an unknown outcome or by the application itself may have", () => {
+  const saving = (state: Part) => call("loginom_dock_action_run", { action_key: "package.save_checkpoint", operation_id: "late" }, state)
+  const outcomeOf = (outcome: string, status: string) =>
+    saving({ metadata: { loginom: { v: 1, operationId: "late", state: "settled", status, step: { outcome, retryAvailable: true, persistence: "step_unsaved", save: null } } } })
+  const current = (...parts: Part[]) => readBy([step("base"), set("edit"), step("check"), compared("save", "total"), set("more"), ...parts])("check")?.current
+  expect(current()).toBe(true)
+  expect(current(outcomeOf("not_applied", "NOT_APPLIED"))).toBe(true)
+  expect(current(outcomeOf("check_required", "AMBIGUOUS"))).toBe(false)
+  expect(current(saving({ status: "error", error: { message: "LOGINOM_CALL_UNCERTAIN" } }))).toBe(false)
+  const own = (note: string) =>
+    call("loginom_dock_node_read", { operation_id: "look" }, { ...receipt("look"), content: [{ type: "text", text: `{}\n\n${note}` }] })
+  expect(current(own("Рабочая копия сохранена автоматически: /ivan/a.lgp. Это не итог."))).toBe(false)
+  expect(current(own("Рабочая копия сохранена: /ivan/a.lgp, узлов с прошлого сохранения: 6."))).toBe(false)
+  expect(current(own("Автосохранение /ivan/a.lgp не подтверждено (operation_id x)."))).toBe(false)
+  expect(current(own("Последнее сохранение: /ivan/a.lgp, 28.12.2026, 15:45. После него изменено узлов: 1"))).toBe(true)
+})
+
+test("numbers of a change that is not saved are not those of the copy until it is", () => {
+  const turn = [step("base"), set("edit"), compared("save", "total"), set("more"), step("check")]
+  expect(readBy(turn)("check")).toEqual({ original: false, current: false, unsaved: true })
+  expect(readBy([...turn, compared("again", "total")])("check")).toEqual({ original: false, current: true })
+  // Changed once more since, so a save alone does not help.
+  expect(readBy([...turn, set("last")])("check")).toEqual({ original: false, current: false })
+})
+
+/** A read whose reply holds the rows of a node. */
+const rows = (id: string, guid = "sum", label = "Сводка") =>
+  call("loginom_dock_node_read", { operation_id: id }, receipt(id, { node: { guid, label, type: "TBGGroupDataEngine" }, ports: [{ index: 0, guid: "port", rowCount: 3, columnCount: 2 }] }))
+
+test("a report that calls the numbers unread goes back once, with the steps that have read them", () => {
+  const items = [{ findingId: "period", status: "fixed" as const, text: "Весь год", checkedBy: "check" }]
+  const untold = (turn: Part[], report: object = { totalsMissing: "До исправления результаты не прочитаны" }, ...stored: unknown[]) =>
+    numbersUntold(stored as Messages, [{ type: "user", id: "ask" }, { ...answer(turn), id: "own" }] as unknown as Messages, { version: 1, items, ...report }, readBy(turn, ...stored))
+  const turn = [rows("base"), rows("input", "orders", "Заказы"), set("edit"), rows("check"), compared("save", "total"), node("group", "transform.group_data", ["total"])]
+  const both = untold(turn)!
+  expect(both).toContain("«Сводка» (beforeBy base, afterBy check)")
+  expect(both).toMatch(/Give totals[^]*run nothing/)
+  // Read before only: it says nothing of the finished copy.
+  expect(both).not.toContain("Заказы")
+  // The agent alone knows whether a step shows a main number, so the same words are taken the second time.
+  expect(untold([...turn, call(packageFixReportTool, {}, { status: "error", error: { message: both } })])).toBeUndefined()
+
+  // The last change is in the file and nothing has read the result since: the reason is that, and never the original.
+  const late = untold([rows("base"), set("edit"), rows("check"), set("more"), save()])!
+  expect(late).toContain("«Сводка» (base)")
+  expect(late).toMatch(/may only say why[^]*after its last change/)
+  expect(late).not.toContain("afterBy")
+
+  // An agent that gave totals and was told there what to do without a read after the change is not sent back for its reason.
+  const stale = call(packageFixReportTool, {}, { status: "error", error: { message: `«Сводка» (check): ${refusedRead}.` } })
+  expect(untold([rows("base"), set("edit"), rows("check"), set("more"), save(), stale])).toBeUndefined()
+
+  // Nothing was read of the original, no rows came, no step changed the calculation, or no finding did.
+  expect(untold([rows("base"), save()])).toBeUndefined()
+  expect(untold([set("edit"), rows("check"), save()])).toBeUndefined()
+  expect(untold([step("base"), set("edit"), step("check"), save()])).toBeUndefined()
+  expect(untold(turn, { totals: [] })).toBeUndefined()
+  expect(untold(turn, { totalsMissing: "Не считал", items: [{ ...items[0]!, status: "failed" }] })).toBeUndefined()
 })
 
 test("a further round has the numbers of the original from the first one, and reads those of the copy again", () => {

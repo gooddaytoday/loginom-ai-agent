@@ -9,6 +9,7 @@ import {
   packageInspectTool,
   PackageReviewFinding,
   inspectedDefaults,
+  type NumbersRead,
   type PackageReviewPlan,
   type PackageReviewReport,
   packageReviewReportTool,
@@ -381,8 +382,9 @@ describe("package review report and plan", () => {
     const names = { findingId: tidySchemeFindingId, status: "fixed" as const, text: "2 узла получили названия", checkedBy: "last" }
     const revenue = { name: "Выручка", before: "4 118", after: "12 640", beforeBy: "first", afterBy: "last" }
     // Where the steps of the fix stand: a read of the original, a read of the finished copy, and one between them.
-    const steps: Record<string, { original: boolean; current: boolean }> = {
+    const steps: Record<string, NonNullable<ReturnType<NumbersRead>>> = {
       first: { original: true, current: false },
+      ahead: { original: false, current: false, unsaved: true },
       between: { original: false, current: false },
       last: { original: false, current: true },
     }
@@ -425,6 +427,12 @@ describe("package review report and plan", () => {
       // The original can no longer be read in the copy, so the way out is not another run.
       expect(told({ totals: [{ ...revenue, beforeBy: "between" }] }, period)).toMatch(/not before the first change[^:]*totalsMissing[^:]*: «Выручка» \(between\)/)
       expect(told({ totals: [{ ...revenue, afterBy: "first" }] }, period)).toMatch(/not after the last change[^:]*read[^:]*again now with a new operation_id[^:]*Loginom refuses[^:]*totalsMissing[^:]*: «Выручка» \(first\)/)
+    })
+
+    test("of a change that is not in the file yet ask for a save, not for another run", () => {
+      const refused = told({ totals: [{ ...revenue, afterBy: "ahead" }] }, period)
+      expect(refused).toMatch(/not in the file yet[^:]*save the copy[^:]*run nothing[^:]*: «Выручка» \(ahead\)/)
+      expect(refused).not.toContain("again now")
     })
 
     test("come back together with everything else that is wrong, so that one repair is enough", () => {

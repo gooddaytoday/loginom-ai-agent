@@ -34,6 +34,12 @@ const receipt = (name: string, id: string) =>
     ? { state: "running" }
     : { state: "settled", status: id.startsWith("failed") ? "FAILED" : "SUCCEEDED" }
 
+/** What the Host found in a saved copy whose calculator «sum» was changed. */
+const comparison = {
+  packageName: "Заказы.lgp", originalPath: "/ivan/Заказы.lgp", copyPath: "/ivan/Заказы — правка агента.lgp", revision: "a".repeat(64),
+  edits: [{ kind: "node_configured", guid: "sum", label: "Сводка" }],
+}
+
 const boot = Effect.gen(function* () {
   const dir = (yield* tmpdirScoped("loginom-package-fix-")).path
   const resources = path.join(dir, "resources")
@@ -73,13 +79,19 @@ const boot = Effect.gen(function* () {
       // A new node is known by the step that made it.
       const made = input.name === "dock_node_apply" && "target" in (input.args as object)
       const stepNode = { document_id: "doc", workflow_id: "workflow", node_id: id }
-      const value = { ...receipt(String(input.name), id), ...(made && { stepNode }) }
+      // A step named `sum-…` shows the rows of the result.
+      const result = { node: { guid: "sum", label: "Сводка", type: "TBGGroupDataEngine" }, ports: [{ index: 0, guid: "port", rowCount: 3, columnCount: 2 }] }
+      const value = { ...receipt(String(input.name), id), ...(made && { stepNode }), ...(id.startsWith("sum-") && result) }
       const path = (input.args as { package_path?: string }).package_path?.replace(/^\/user/, "/ivan")
       const copy = path?.replace(".lgp", " — правка агента.lgp")
       const workspace = { document_id: "doc", workflow_ref: { workflow_id: "workflow" }, package_ref: { path: copy ?? null, persisted: !!copy } }
       return {
         content: [{ type: "text", text: JSON.stringify({ operation_id: id, ...value, ...(input.name === "dock_prepare" && { prepared: true, workspace }) }) }],
-        _meta: { loginom: { v: 1, operationId: id, ...value }, ...(copy && { loginomFields: { agentCopy: { originalPath: path, path: copy } } }) },
+        _meta: {
+          loginom: { v: 1, operationId: id, ...value },
+          ...(copy && { loginomFields: { agentCopy: { originalPath: path, path: copy } } }),
+          ...(id.startsWith("compared") && { packageCopyReview: comparison }),
+        },
       }
     },
   })
@@ -382,6 +394,42 @@ describe("the report of a fix", () => {
           { status: "completed", metadata: { loginomPackageFix: missing } },
         ])
         expect(yield* app.reminders(session)).toEqual([])
+      }),
+    timeout,
+  )
+
+  it.live(
+    "shows the numbers of the saved copy when the work after it broke off, and not a reason that the steps disprove",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const session = yield* app.create()
+        const save = (id: string) => ({ tool: "loginom_dock_action_run", input: { action_key: "package.save_checkpoint", operation_id: id } })
+        const on = (id: string, target: object, parameters: object) => ({ tool: "loginom_dock_node_apply", input: { operation_id: id, target, parameters } })
+        const told = totals("sum-base", "sum-check")
+        const waved = { findingId: "naming", status: "failed", text: "Не успел", checkedBy: "never" }
+        yield* app.prompt(
+          session,
+          [
+            skill(),
+            read("sum-base"), change("edit"), read("sum-check"), save("compared-1"),
+            // The numbers are right, and the report goes back for another finding.
+            numbered(told, fixed("sum-check"), waved),
+            // The settings that the node had already, then a node that is never saved.
+            on("same", { kind: "existing", type: "transform.enrich_data", ref: { node_id: "joined" } }, { keys: "id" }), save("compared-2"),
+            on("unsaved", { kind: "new", type: "transform.group_data", label: "Группы" }, { groups: ["id"] }),
+            refusedName,
+            numbered({ totalsMissing: "До исправления не прочитаны результаты исходного пакета" }, fixed("sum-check"), failed),
+            numbered(told, fixed("sum-check"), failed),
+            { text: "Готово." },
+          ],
+          plan,
+        )
+        expect(yield* app.calls(session, tool)).toMatchObject([
+          { status: "error", error: { message: expect.stringMatching(/^Not finished yet: naming\./) } },
+          { status: "error", error: { message: expect.stringContaining("«Сводка» (beforeBy sum-base, afterBy sum-check)") } },
+          { status: "completed", metadata: { loginomPackageFix: told } },
+        ])
       }),
     timeout,
   )

@@ -394,7 +394,7 @@ const waits = /"NODE_EXECUTION_RUNNING"|^LOGINOM_(CALL|PACKAGE)_BUSY\b/
 // So many such replies in a row mean that the window will not answer: then they count like any other refusal.
 const mostWaits = 20
 
-function replyTexts({ state }: StepTool) {
+export function replyTexts({ state }: StepTool) {
   return state.status === "error" ? [state.error.message] : state.status === "completed" ? (state.content ?? []).map((part) => part.text ?? "") : []
 }
 
