@@ -40,10 +40,10 @@ Follow [file delivery](references/studio/index-storage.md#file-delivery). Report
 ## Studio Operations
 
 Copy paths literally. Resolve paths in `SKILL.md` and the resource list relative to the `Base directory for this skill`. Resolve links in a reference relative to that file's directory.
-The resource list is a sample of at most 10 files. Follow table paths even when absent from the sample.
+The resource list samples at most 10 files. Follow table paths even if unlisted.
 
 Read the matching domain index before calling Studio `dock_*` operations.
-Always use `dock_connection_sqlite_manage(list_cards)` for SQLite-only inventory, including unfiltered lists.
+Always use dock_connection_sqlite_manage(list_cards) for SQLite-only inventory, including unfiltered lists. Inspect, link, replace or delete via the [database connections index](references/studio/index-connections-db.md).
 Use `UTF8` or `WIN1251` for Cyrillic Deductor Warehouse [Firebird] data.
 
 | Domain | Index |
