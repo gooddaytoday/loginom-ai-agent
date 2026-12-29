@@ -6,7 +6,7 @@
   --loginom-side: var(--v2-background-bg-base);
   --loginom-logo: url("./loginom-logo.svg");
 
-  /* The sidebar: the product's mark, then rows on the page's own sheet behind a hairline. */
+  /* The sidebar: the product's name, then rows on the page's own sheet behind a hairline. */
   & [data-slot="vertical-tabs-sidebar"][data-state="open"] {
     border-inline-end: 1px solid var(--v2-border-border-base);
   }
@@ -18,8 +18,8 @@
 
     & :has(> [data-action="new-conversation"])::before {
       content: "";
-      height: 26px;
-      margin: 0 12px 13px;
+      height: 23px;
+      margin: 8px 12px 15px;
       background: var(--loginom-logo) left center / contain no-repeat;
     }
   }
@@ -223,7 +223,7 @@
     & > :has([data-slot="new-session-composer"]) {
       position: static;
       flex: 1 0 auto;
-      padding-block: clamp(24px, 22vh, 25%) 24px;
+      padding-block: clamp(24px, calc(22vh - var(--window-header-height)), 25%) 24px;
     }
 
     & > :has(> [data-component="new-session-tip"]) {
@@ -309,10 +309,12 @@
     background: var(--v2-background-bg-layer-02);
   }
 
-  /* The page title and the connection share one bar, as the conversation header does. */
+  /* The page title and the connection share one bar, as the conversation header does. A page without a title keeps the
+     bar: the window is moved by it. */
   & [data-slot="window-header"][data-page] {
+    display: flex;
     align-items: center;
-    height: 48px;
+    height: var(--window-header-height);
     padding: 0 22px;
     border-block-end: 1px solid var(--v2-border-border-base);
     background: var(--loginom-paper);

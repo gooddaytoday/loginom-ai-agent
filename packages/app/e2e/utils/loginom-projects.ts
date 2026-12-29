@@ -32,13 +32,14 @@ export function restoredDraft(draftID: string, directory: string, server = "side
 /**
  * The product's window with two projects and one conversation without a project, opened on `path`: by default the
  * conversation of the project «Продажи». Pass `projects: []` for a person who has no projects yet; `window` adds
- * parameters of the fixture page `settings-wsl.html`, such as the state of the updater.
+ * parameters of the fixture page `settings-wsl.html`, such as the state of the updater. That page is a Windows window;
+ * `mac` opens the one that is a Mac's.
  */
 export async function openLoginomProjects(
   page: Page,
-  input: Partial<WorkspaceInput> & { path?: string; used?: string[]; window?: Record<string, string> } = {},
+  input: Partial<WorkspaceInput> & { path?: string; used?: string[]; window?: Record<string, string>; mac?: boolean } = {},
 ) {
-  const { path, used, seed, window, ...rest } = input
+  const { path, used, seed, window, mac, ...rest } = input
   const listed = [sales, stock].map((item) => project({ ...item, vcs: undefined }))
 
   const workspace = await mockWorkspace(page, {
@@ -59,7 +60,8 @@ export async function openLoginomProjects(
   })
 
   await page.goto(
-    `/e2e/utils/settings-wsl.html?${new URLSearchParams({
+    `/e2e/utils/${mac ? "windows-menu" : "settings-wsl"}.html?${new URLSearchParams({
+      ...(mac && { os: "macos" }),
       server: workspace.server,
       mode: "ready",
       locale: "ru",

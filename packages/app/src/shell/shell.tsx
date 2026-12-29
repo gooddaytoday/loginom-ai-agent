@@ -17,12 +17,14 @@ import { useManagedNavigationConnection, useShellNavigation } from "@/runtime/pl
 import { PluginSlot } from "@/runtime/plugin/render"
 import { useActivePluginPage } from "@/runtime/plugin/pages"
 import { COMMAND_SEARCH_ID, useCommand } from "@/shell/commands/command"
+import { useCurrentRoute } from "@/shell/state/layout"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useServers } from "@/runtime/server/registry"
 import { useTabs } from "@/shell/tabs/tabs"
 import {
   CollapsedSidebarToggle,
+  CollapsedSidebarToggleSpace,
   collapsedSidebarToggleEnd,
   measureSidebarToggles,
   paintCollapsedSlots,
@@ -39,6 +41,7 @@ export default function Layout(props: ParentProps) {
   const platform = usePlatform()
   const navigation = useShellNavigation()
   const page = useActivePluginPage()
+  const route = useCurrentRoute()
   const managedConnection = useManagedNavigationConnection()
   const settings = useSettingsSurface()
   const preferences = useSettings()
@@ -226,6 +229,7 @@ export default function Layout(props: ParentProps) {
   // The product shows every conversation in the compact view; a view chosen before it lost its switch gives way.
   createEffect(() => {
     if (!managedConnection()) return
+
     if (timelinePreset(preferences.general.timelineDetail())?.id === "compact") return
     const compact = timelinePresets.find((preset) => preset.id === "compact")
 
@@ -235,9 +239,22 @@ export default function Layout(props: ParentProps) {
   // A conversation names itself in its own header; every other page is named in the shell's.
   const title = () => {
     if (!product()) return
+
     if (settings.active()) return language.t("sidebar.settings")
 
     return page()?.value.title
+  }
+
+  // A Mac window has no titlebar of its own, so a page without a name keeps the bar too, empty, to move the window by.
+  // It is as low as a system titlebar until the hidden sidebar leaves the window's buttons in it.
+  const bar = () => {
+    if (title()) return 48
+
+    const mac = platform.platform === "desktop" && platform.os === "macos" && !platform.windowFullscreen?.()
+
+    if (!product() || !mac || route().type === "session") return 0
+
+    return preferences.appearance.sidebarOpen() ? 28 : 48
   }
 
   return (
@@ -246,6 +263,7 @@ export default function Layout(props: ParentProps) {
       class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
       style={{
         // Mobile panels only need clearance for their outer border.
+        "--window-header-height": `${bar()}px`,
         "--shell-inline-inset": product() ? "0px" : mobile() ? "1px" : "8px",
         "--session-header-inset-end": verticalTabs() ? "10px" : "12px",
         "--sidebar-inset-start": "11px",
@@ -353,16 +371,15 @@ export default function Layout(props: ParentProps) {
         >
           <div
             data-slot="window-header"
-            data-page={title() ? "" : undefined}
+            data-page={bar() ? "" : undefined}
+            data-tauri-drag-region={bar() ? "" : undefined}
             class="flex w-full shrink-0 justify-end px-3 pt-1 empty:hidden"
           >
-            <Show when={title()}>
-              {(text) => (
-                <span data-slot="window-header-title" data-tauri-drag-region>
-                  {text()}
-                </span>
-              )}
+            {/* The bar's 22px start padding is in shell/loginom.css. */}
+            <Show when={bar()}>
+              <CollapsedSidebarToggleSpace start={22} />
             </Show>
+            <Show when={title()}>{(text) => <span data-slot="window-header-title">{text()}</span>}</Show>
             <PluginSlot at="window.header.end" input={{}} />
           </div>
           <PluginServerCover>

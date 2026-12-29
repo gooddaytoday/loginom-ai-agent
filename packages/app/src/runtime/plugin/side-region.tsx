@@ -330,6 +330,9 @@ export function PaneTabs(props: {
               </Tabs.Trigger>
             )}
           </For>
+          {/* The strip's empty end moves the window, as the session header's does. Drawn after "+", which stays the
+              strip's last child, and over the gap before it, so a full strip is as wide as without it. */}
+          <div aria-hidden="true" class="order-1 -ms-2 flex-1 self-stretch" data-tauri-drag-region />
           <div class="h-full shrink-0 sticky end-0 z-10 flex items-center justify-center bg-v2-background-bg-base">
             <Show
               when={primary() ?? (launchers().length === 0 && menu().length === 1 ? menu()[0] : undefined)}

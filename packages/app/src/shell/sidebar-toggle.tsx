@@ -61,11 +61,12 @@ function UnreadBadge(props: { show: boolean; ring: "base" | "deep" }) {
 // 74px from the window edge. macOS 15 and earlier end at 68px.
 const macTrafficLightsBaseWidth = 74
 
-// Native buttons stay 14pt while their centers follow renderer zoom.
-export function macVerticalTrafficLights(zoom: number) {
+// Native buttons stay 14pt while their centers follow renderer zoom. The product's header starts at the window's top edge,
+// without the shell's 8px inset.
+export function macVerticalTrafficLights(zoom: number, product = false) {
   const x = 27 * zoom - 7
 
-  const y = 32 * zoom - 7
+  const y = (product ? 24 : 32) * zoom - 7
 
   return { x, y, width: x + macTrafficLightsBaseWidth - 14 }
 }
@@ -75,6 +76,7 @@ const macTrafficLightsGap = 10
 // The toggle's 28px plus a 4px gap before the header contents.
 const slotWidth = 32
 // Search stands beside the toggle, in the header's row: under it, it would lie over the page.
+
 const searchWidth = 32
 
 // The shell's 8px inline inset plus the session header's 10px start padding.
@@ -155,7 +157,8 @@ export function SidebarToggle(props: { handoff?: "out" | "in" }) {
 
   return (
     <Tooltip
-      class="shrink-0 [app-region:no-drag]"
+      // The unseen one over an open sidebar's header leaves its place to move the window by.
+      class={side === "in" && settings.appearance.sidebarOpen() ? "shrink-0" : "shrink-0 [app-region:no-drag]"}
       placement="bottom"
       // Held shut while the closed sidebar peeks on hover, where it would cover the peek.
       forceOpen={!settings.appearance.sidebarOpen() ? false : undefined}
