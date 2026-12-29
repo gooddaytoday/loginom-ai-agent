@@ -61,11 +61,12 @@ export const webServicesOp = {
   connectionGuard: 'in-receipt',
   tool: {
     name: 'dock_web_services',
-    description: 'Manage the Studio 7.4.2 Web Services registry. See references/studio/web-services.md. ' +
-      'On add or cancel_form (form: add), pass file_name, compare_namespace_modes: true, namespace_mode: custom ' +
-      'and custom_namespace to read all four previews before manual input. ' +
-      'Applying publish_mcp_server verifies the refreshed cell and reopened edit form. ' +
-      'Apply or finish only on an explicit user request. This tool never saves a package.',
+    description: 'Before add, list or refresh without file_name. Check the exact path in publications[].file_name. ' +
+      'List with file_name only for the context menu of exactly one existing publication. ' +
+      'web_services_available: false means unavailable, never an empty registry. ' +
+      'On add/cancel_form (form: add), set compare_namespace_modes: true for four previews. ' +
+      'MCP verified in refreshed cell and reopened edit form. Apply/finish only on user request. ' +
+      'Never saves packages. See references/studio/web-services.md.',
     inputSchema: studioObjectSchema({
       operation_id: STUDIO_ID_SCHEMA, ...identity, file_name: text, name: text, namespace: text,
       namespace_mode: namespaceMode, custom_namespace: text, publish_mcp_server: bool,
