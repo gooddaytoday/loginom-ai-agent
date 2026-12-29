@@ -108,20 +108,30 @@ def ready(out):
 
 
 def has_following_value(text, pos, cache):
-    if pos not in cache:
+    trail = []
+    cur = pos
+    while True:
+        if cur in cache:
+            result = cache[cur]
+            break
+        trail.append(cur)
         if (
-            COUNT_IN_PARENS.match(text, pos)
-            or COUNT_AFTER_PERCENT.match(text, pos)
-            or PERCENT_AFTER_LABEL.match(text, pos)
+            COUNT_IN_PARENS.match(text, cur)
+            or COUNT_AFTER_PERCENT.match(text, cur)
+            or PERCENT_AFTER_LABEL.match(text, cur)
         ):
-            cache[pos] = True
-        else:
-            count = COUNT_AFTER_LABEL.match(text, pos) or COUNT_AFTER_SPACE.match(text, pos)
-            next_metric = NEXT_METRIC.match(text, count.end()) if count and count["total"] is None else None
-            cache[pos] = (
-                has_following_value(text, next_metric.end(), cache) if next_metric else count is not None
-            )
-    return cache[pos]
+            result = True
+            break
+        count = COUNT_AFTER_LABEL.match(text, cur) or COUNT_AFTER_SPACE.match(text, cur)
+        next_metric = NEXT_METRIC.match(text, count.end()) if count and count["total"] is None else None
+        if not next_metric:
+            result = count is not None
+            break
+        cur = next_metric.end()
+
+    for trail_pos in trail:
+        cache[trail_pos] = result
+    return result
 
 
 def report_matches(text, columns, row_count, complete_rows, completeness):
@@ -156,7 +166,7 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
                     after = None
                 else:
                     # Adjacent different labels can both claim the count, exposing a contradiction.
-                    keep_unconsumed = len(next_metric[0]) - len(next_metric[0].lstrip(" \t")) == 1
+                    keep_unconsumed = len(next_metric[0]) - len(next_metric[0].lstrip()) == 1
             elif is_dash and metric == "rows" and before and PERCENT_OF.search(text, prev_label_end, before.start()):
                 percent_of_end = after.end()
                 after = None
@@ -169,7 +179,7 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
                     if next_metric.lastgroup == metric:
                         after_space = None
                     else:
-                        keep_unconsumed = len(next_metric[0]) - len(next_metric[0].lstrip(" \t")) == 1
+                        keep_unconsumed = len(next_metric[0]) - len(next_metric[0].lstrip()) == 1
         count = after or before or after_space or COUNT_IN_PARENS.match(text, end)
         if count is None and metric in percentages:
             count = COUNT_AFTER_PERCENT.match(text, end)

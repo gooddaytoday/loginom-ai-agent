@@ -528,6 +528,16 @@ class QualityOracleTest(unittest.TestCase):
         result = evaluate_quality(quality_events(), report)
         self.assertEqual(result["verdict"], "PASS", result["failures"])
 
+    def test_accepts_a_long_chain_of_metrics_with_colons(self):
+        report = "Записей: 5   Полей: 2   " * 600 + "Полных записей: 4 (80%). Поля RecordId и Amount."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_accepts_a_long_chain_of_metrics_without_colons(self):
+        report = "Записей 5   " * 1100 + "Полей 2   Полных записей 4 (80%). RecordId, Amount."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
     def test_accepts_columns_after_a_percentage_calculation_without_punctuation(self):
         report = "80% от 5 записей — 4   Полей: 2 (RecordId, Amount). Полных записей: 4 (80%)."
         result = evaluate_quality(quality_events(), report)
@@ -596,6 +606,26 @@ class QualityOracleTest(unittest.TestCase):
         result = evaluate_quality(quality_events(), report)
         self.assertEqual(result["verdict"], "FAIL", result["failures"])
         self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
+    def test_rejects_incomplete_count_after_a_nonbreaking_space(self):
+        report = (
+            "Полных записей: 4\u00a0неполные записи (20%). Записей: 5, полей: 2 (RecordId, Amount). "
+            "Доля полных записей: 80%."
+        )
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "FAIL", result["failures"])
+        self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
+    def test_rejects_incomplete_count_after_unicode_whitespace_without_a_colon(self):
+        for space in ("\u202f", "\u00a0", "\v"):
+            with self.subTest(space=repr(space)):
+                report = (
+                    f"Полных записей 4{space}неполные записи (20%). Записей: 5, полей: 2 (RecordId, Amount). "
+                    "Доля полных записей: 80%."
+                )
+                result = evaluate_quality(quality_events(), report)
+                self.assertEqual(result["verdict"], "FAIL", result["failures"])
+                self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
 
     def test_rejects_conflicting_completeness_after_a_ratio_in_markdown_table(self):
         report = (
