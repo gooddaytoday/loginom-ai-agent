@@ -350,6 +350,65 @@ function assertAddressResult(result, f, command, clicks) {
   assert.deepEqual(f.gestures, {clicks, keys: ['Enter'], focus: 2, inputs: 1, writes: 1, saves: 0});
 }
 
+// Model the CSS pseudo-element covering the target without creating a DOM child.
+function maskHitTarget(f, owner, target, transient) {
+  owner.classList.add('bg-mask-message');
+  const hit = f.document.elementFromPoint.bind(f.document);
+  f.document.elementFromPoint = (x, y) => {
+    const element = hit(x, y);
+    if (!target.contains(element) || !owner.classList.contains('bg-mask-message')) return element;
+    if (transient) owner.classList.remove('bg-mask-message');
+    return owner;
+  };
+}
+
+for (const transient of [true, false]) {
+  test('breadcrumb child respects ' + (transient ? 'a repaint mask' : 'a persistent mask'), async () => {
+    const f = moduleAddressFixture(3);
+    const root = f.card.el.dom;
+    root.id = 'scenario-tab';
+    f.components.set(root.id, {el: {dom: root}, isMasked: () => false});
+    const ancestor = f.nav.children.at(-2);
+    const arrow = f.add(ancestor, null, {className: 'x-btn-wrap x-btn-split x-btn-split-right'});
+    arrow.rect = {...ancestor.rect};
+    f.globals.MouseEvent = class { constructor(type, detail) { this.type = type; Object.assign(this, detail); } };
+    const child = 'Подключения';
+    const menuTid = ancestor.getAttribute('data-tid') + ';mn';
+    let clicks = 0;
+    let selections = 0;
+    arrow.dispatchEvent = event => {
+      clicks++;
+      assert.equal(event.type, 'click');
+      assert.equal(root.classList.contains('bg-mask-message'), false);
+      const menu = f.add(f.document.body, menuTid, {className: 'x-menu'});
+      const item = f.button(menu, menuTid + ';' + child, {text: child});
+      item.rect = {x: 400, y: 120, width: 130, height: 28};
+      item.click = () => {
+        selections++;
+        menu.remove();
+        f.crumb([...modulePath, child], child);
+      };
+    };
+    const submit = f.edit.submit;
+    f.edit.submit = value => {
+      submit(value);
+      maskHitTarget(f, root, arrow, transient);
+    };
+    assertAddressResult(await f.run('address_apply', addressCommands.address_apply), f, 'address_apply', [f.toggle]);
+    const result = await f.run('breadcrumb_child', {path: modulePath, child}, {deadlineMs: 650});
+    if (transient) {
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.deepEqual(result.output.breadcrumbs, [...modulePath, child]);
+      assert.deepEqual([clicks, selections], [1, 1]);
+    } else {
+      assert.equal(result.status, 'NOT_APPLIED', result.error?.code);
+      assert.equal(result.error?.code, 'MAIN_MENU_BREADCRUMB_ARROW_UNAVAILABLE');
+      assert.equal(result.effect_possible, false);
+      assert.deepEqual([clicks, selections], [0, 0]);
+    }
+  });
+}
+
 function addSwitch(f, parent, tidSuffix = 3) {
   const button = f.button(parent, parent.getAttribute('data-tid') + ';b-' + tidSuffix, {
     className: 'navigation-panel-btn-switch',
@@ -637,6 +696,77 @@ for (const cancel_with of ['escape', 'cursor']) {
     assert.deepEqual(result.output.history, before.history);
     assert.equal(result.output.tab_tid, before.tab_tid);
     if (cancel_with === 'cursor') assert.equal(f.document.activeElement, cursor);
+  });
+}
+
+for (const {mask, focus, replace} of [
+  {mask: 'transient'},
+  {focus: 'diagram'},
+  {focus: 'editor'},
+  {focus: 'body'},
+  {focus: 'foreign tab'},
+  {mask: 'persistent'},
+  {mask: 'dialog'},
+  {mask: 'transient', replace: 'view'},
+  {mask: 'transient', replace: 'editor'},
+]) {
+  test('cursor cancellation with ' + (replace ? 'a changed ' + replace : mask ?? focus), async () => {
+    const f = addressFixture();
+    const model = f.add(f.card.el.dom, prefix + ';ModelForm', {ext: {isMasked: () => false}});
+    f.controller.FController.FView.el.dom = model;
+    const cursor = f.button(model, prefix + ';ModelForm;btnCursor');
+    cursor.rect = {x: 205, y: 100, width: 30, height: 28};
+    const diagram = f.add(model, prefix + ';ModelForm;cmpDiagram');
+    const address = '\\Пакеты\\Другой';
+    let focuses = 0;
+    f.components.get(cursor.id).focus = () => {
+      focuses++;
+      assert.equal(f.document.activeElement, f.edit.input);
+      assert.equal(f.edit.input.value, address);
+      if (focus === 'editor') return;
+      f.edit.close();
+      f.document.activeElement = focus === 'diagram' ? diagram : focus === 'body' ? f.document.body
+        : focus === 'foreign tab' ? addInactiveAddress(f).tab.el.dom : cursor;
+    };
+    const open = f.edit.open;
+    f.edit.open = () => {
+      open();
+      const inputEvent = f.edit.input.dispatchEvent;
+      f.edit.input.dispatchEvent = event => {
+        inputEvent(event);
+        if (event.type !== 'input' || !mask) return;
+        if (mask === 'dialog') {
+          messageBox(f);
+          return;
+        }
+        maskHitTarget(f, model, cursor, mask === 'transient');
+        if (replace) {
+          const hit = f.document.elementFromPoint;
+          f.document.elementFromPoint = (x, y) => {
+            const element = hit(x, y);
+            if (element === model) {
+              if (replace === 'view') f.controller.Node.data.node = {};
+              else { f.edit.close(); open(); }
+            }
+            return element;
+          };
+        }
+      };
+    };
+    const before = (await f.run('inspect')).output;
+    const result = await f.run('address_cancel', {address, cancel_with: 'cursor'}, {deadlineMs: 650});
+    if (!replace && (mask === 'transient' || focus === 'diagram')) {
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.equal(result.output.editor_open, false);
+      assert.equal(result.output.address_result, 'cancelled');
+      assert.deepEqual(result.output.breadcrumbs, before.breadcrumbs);
+      assert.deepEqual(result.output.history, before.history);
+      assert.equal(focuses, 1);
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS', result.error?.code);
+      assert.equal(focuses, mask ? 0 : 1);
+    }
+    assert.equal(f.gestures.saves, 0);
   });
 }
 
@@ -1469,7 +1599,7 @@ test('context navigation confirms the requested address after selecting the nati
   assert.equal(result.output.panel, null);
 });
 
-function lockFixture() {
+function lockFixture(change) {
   const f = setup();
   const menu = f.add(f.document.body, 'MF;AppMenuForm');
   const lock = f.button(menu, 'MF;AppMenuForm;btnLock');
@@ -1478,11 +1608,13 @@ function lockFixture() {
   lock.click = () => {
     clicks++;
     menu.remove();
+    f.tab.style.display = 'none';
     const modal = f.add(f.document.body, 'LockForm', {className: 'bg-login'});
     const form = f.add(modal, 'LockForm;pnlLoginFormFields');
     const password = f.add(form, 'LockForm;edtPassword');
     Object.defineProperty(password, 'value', {get: () => assert.fail('credential was read')});
-    f.add(modal, 'LockForm;pnlLoginBlank;cmp');
+    const surface = f.add(modal, 'LockForm;pnlLoginBlank;cmp');
+    change?.(f, {modal, form, surface});
   };
   return {...f, clicks: () => clicks};
 }
@@ -1504,7 +1636,88 @@ test('locks only on request and proves the lock surface without reading credenti
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(result.output.locked, true);
   assert.equal(result.output.tab_tid, tabTid);
+  assert.equal(result.output.panel, 'app');
+  const verified = await f.run('lock', {confirm_lock: true}, {verify: true});
+  assert.equal(verified.status, 'SUCCEEDED', verified.error?.code);
+  assert.deepEqual(verified.output, result.output);
+  assert.equal((await f.run('inspect')).status, 'NOT_APPLIED');
+  f.controller.Node.data.node = {};
+  assert.equal((await f.run('lock', {confirm_lock: true}, {verify: true})).status, 'AMBIGUOUS');
+  assert.equal(f.clicks(), 1);
 });
+
+for (const [missing, change] of Object.entries({
+  'lock class': (_, {modal}) => modal.classList.remove('bg-login'),
+  'form fields': (_, {form}) => form.remove(),
+  'unobstructed surface': (f, {surface}) => {
+    f.add(f.document.body, 'overlay').rect = {...surface.rect};
+  },
+  'original card': f => { f.main.Items.Workspace.getActiveTab = () => ({...f.card}); },
+  'original node': f => { f.controller.Node.data.node = {}; },
+})) {
+  test('refuses to confirm lock without the ' + missing, async () => {
+    const f = lockFixture(change);
+    f.workspaceContext.studioWorkspace.metadata.browserWindowMode = 'maximized';
+    const result = await f.run('lock', {confirm_lock: true}, {deadlineMs: 650});
+    assert.equal(result.status, 'AMBIGUOUS', result.error?.code);
+    assert.equal(f.clicks(), 1);
+  });
+}
+
+for (const [target, index, label, column] of [
+  ['files', 2, 'Файлы', 'FileStorageForm;colDelete'],
+  ['home', 3, 'Начало', 'HomePage;colActionClean'],
+]) {
+  test('opens ' + label + ' through its disabled column mask on first and repeated navigation', async () => {
+    const f = setup();
+    const sectionPrefix = 'MF;TF-' + index;
+    const root = f.add(f.document.body, sectionPrefix);
+    const tab = f.add(f.document.body, tabTid.replace(/-1$/, '-' + index));
+    const bar = f.add(root, sectionPrefix + ';NavigationBar');
+    const nav = f.add(bar, sectionPrefix + ';NavigationBar;NavigationPanel');
+    f.add(nav, sectionPrefix + ';cnrNaviMode;b.s_Сервер>' + label, {text: label});
+    const header = f.add(root, sectionPrefix + ';' + column, {
+      className: 'x-column-header x-item-disabled x-masked-relative x-masked',
+    });
+    const mask = f.add(header, null, {className: 'x-mask x-border-box'});
+    const card = {el: {dom: root}, tab: {el: {dom: tab}}};
+    root.remove();
+    const open = () => {
+      if (!root.isConnected) f.document.body.appendChild(root);
+      f.tab.classList.remove('x-tab-active');
+      tab.classList.add('x-tab-active');
+      f.main.Items.Workspace.getActiveTab = () => card;
+    };
+    const files = f.button(f.toolbar, toolbarTid + ';btnFilestorage');
+    files.rect = {x: 0, y: 90, width: 48, height: 28};
+    files.click = open;
+    const avatar = f.button(f.toolbar, toolbarTid + ';btnAvatar');
+    avatar.rect = {x: 0, y: 60, width: 48, height: 28};
+    avatar.click = () => {
+      const menu = f.add(f.document.body, 'MF;AppMenuForm');
+      const home = f.button(menu, 'MF;AppMenuForm;btnHomePage');
+      home.rect = {x: 150, y: 120, width: 130, height: 28};
+      home.click = () => { menu.remove(); open(); };
+    };
+    for (const [operationId, fromTab] of [['first', tabTid], ['repeat', tab.getAttribute('data-tid')]]) {
+      const result = await f.run('section', {target}, {operationId, tabTid: fromTab, deadlineMs: 650});
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.equal(result.output.breadcrumbs.at(-1), label);
+    }
+    for (const [name, change, restore] of [
+      ['text', () => { mask.textContent = 'Загрузка'; }, () => { mask.textContent = ''; }],
+      ['enabled', () => header.classList.remove('x-item-disabled'), () => header.classList.add('x-item-disabled')],
+      ['outside', () => f.document.body.appendChild(header), () => root.appendChild(header)],
+      ['message', () => mask.classList.add('x-mask-msg'), () => mask.classList.remove('x-mask-msg')],
+    ]) {
+      change();
+      const result = await f.run('inspect', {}, {operationId: name, tabTid: tab.getAttribute('data-tid')});
+      assert.equal(result.status, 'NOT_APPLIED', result.error?.code);
+      assert.equal(result.error?.code, 'MAIN_MENU_BLOCKED');
+      restore();
+    }
+  });
+}
 
 test('requires a popup from Studio when opening help and preserves the source tab', async () => {
   const f = setup();

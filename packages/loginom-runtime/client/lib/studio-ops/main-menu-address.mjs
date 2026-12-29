@@ -1,6 +1,6 @@
 export async function mainMenuAddress(ctx) {
   const {ui, before, input, task, pick, tid, click, wait, clear, snapshot,
-    breadcrumbPath, sameView, unchanged, guard, markGesture, active, disabled} = ctx;
+    breadcrumbPath, sameView, unchanged, markGesture, active, disabled} = ctx;
   const {need, inside, native, one, all, text} = ui;
   const isPath = (current, path) => {
     const actual = breadcrumbPath(current);
@@ -44,15 +44,26 @@ export async function mainMenuAddress(ctx) {
     const ancestor = crumb(input.path);
     const menuTid = tid(ancestor) + ';mn';
     need(!pick(menuTid), 'MAIN_MENU_ADDRESS_BLOCKED');
-    const arrow = one(all('.x-btn-wrap.x-btn-split.x-btn-split-right', ancestor));
-    const rect = arrow?.getBoundingClientRect();
-    const x = rect && rect.x + rect.width - 6;
-    const y = rect && rect.y + rect.height / 2;
-    guard();
-    need(rect?.width > 12 && native(ancestor) && !ctx.disabled(ancestor)
-      && arrow.contains(document.elementFromPoint(x, y)), 'MAIN_MENU_BREADCRUMB_ARROW_UNAVAILABLE');
+    const findArrow = () => one(all('.x-btn-wrap.x-btn-split.x-btn-split-right', ancestor));
+    const arrow = findArrow();
+    const unavailable = 'MAIN_MENU_BREADCRUMB_ARROW_UNAVAILABLE';
+    need(arrow, unavailable);
+    const arrowPoint = current => {
+      if (!current || current.panel || current.addressButton('cnrEditMode') || !sameView(current)
+        || !current.crumbs.includes(ancestor) || pick(menuTid) || !clear(current)
+        || findArrow() !== arrow || !native(ancestor) || disabled(ancestor)) return null;
+      const rect = arrow.getBoundingClientRect();
+      if (rect.width <= 12) return null;
+      const x = rect.x + rect.width - 6;
+      const y = rect.y + rect.height / 2;
+      return arrow.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
+    };
+    await wait(arrowPoint, unavailable);
+    need(Date.now() < task.deadline - 300, unavailable);
+    const point = arrowPoint(ctx.state());
+    need(point, unavailable);
     markGesture();
-    arrow.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, clientX: x, clientY: y}));
+    arrow.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, clientX: point.x, clientY: point.y}));
     const item = await wait(current => {
       const menu = pick(menuTid);
       if (!sameView(current) || !menu || !clear(current, {menu})) return false;
@@ -175,17 +186,30 @@ export async function mainMenuAddress(ctx) {
       await ctx.backspaceAtEnd(el, ownsEditor);
       key('Escape');
     } else if (cursor) {
-      const current = ctx.state();
-      need(current && ownsEditor(current) && el.value === address && document.activeElement === el
-        && cursorControl(current) === cursor && ui.hitPoint(cursor), 'MAIN_MENU_ADDRESS_FOCUS_UNVERIFIED');
-      native(cursor).focus();
+      const unverified = 'MAIN_MENU_ADDRESS_FOCUS_UNVERIFIED';
+      const readyCursor = () => {
+        const current = ctx.state();
+        const component = native(cursor);
+        need(current && ownsEditor(current) && el.value === address && document.activeElement === el
+          && cursorControl(current) === cursor && typeof component?.focus === 'function', unverified);
+        return ui.hitPoint(cursor) && component;
+      };
+      await ctx.waitFor(readyCursor, unverified);
+      const component = readyCursor();
+      need(component && Date.now() < task.deadline - 300, unverified);
+      component.focus();
     } else {
       await ctx.pressKey(el, 'Escape', current => ownsEditor(current) && el.value === address);
     }
-    return current => unchanged(current) && !editorOpen(current) && isPath(current, priorPath)
-      && (!cursor || cursorControl(current) === cursor && cursor.contains(document.activeElement))
-      && JSON.stringify(snapshot(current).history) === priorHistory
-      && {...snapshot(current), editor_open: false, address_result: backspace ? 'backspace_verified' : 'cancelled'};
+    return current => {
+      if (!unchanged(current) || editorOpen(current) || !isPath(current, priorPath)) return false;
+      const focus = document.activeElement;
+      if (cursor && (cursorControl(current) !== cursor || !focus || !cursor.contains(focus)
+        && focus !== inside(current.card.el?.dom, current.prefix + ';ModelForm;cmpDiagram'))) return false;
+      const output = snapshot(current);
+      return JSON.stringify(output.history) === priorHistory
+        && {...output, editor_open: false, address_result: backspace ? 'backspace_verified' : 'cancelled'};
+    };
   }
   key('Enter');
 

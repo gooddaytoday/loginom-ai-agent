@@ -78,14 +78,16 @@ export async function mainMenuToolbar(ctx) {
   }
   if (input.command === 'lock') {
     need(input.confirm_lock === true, 'MAIN_MENU_LOCK_NOT_REQUESTED');
+    const beforeSnapshot = snapshot(before);
     const inPanel = changePanel(before, 'app', true);
     const current = await wait(next => inPanel(next) && next);
     click(current.panelButton('btnLock'));
-    return next => {
+    // LockForm hides the tab strip while the native workspace keeps its active card.
+    return card => {
+      if (card !== before.card || card.Controller?.Node?.data?.node !== before.node) return false;
       const lock = pick('LockForm');
-      const surface = inside(lock, 'LockForm;pnlLoginBlank;cmp');
-      return sameView(next) && lock?.classList.contains('bg-login') && ui.hitPoint(surface)
-        && inside(lock, 'LockForm;pnlLoginFormFields') && {...snapshot(next), locked: true};
+      return lock?.classList.contains('bg-login') && inside(lock, 'LockForm;pnlLoginFormFields')
+        && ui.hitPoint(inside(lock, 'LockForm;pnlLoginBlank;cmp')) && {...beforeSnapshot, locked: true};
     };
   }
   if (input.command === 'close_about') {

@@ -112,9 +112,14 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
     'MAIN_MENU_SESSION_CHANGED');
   };
 
-  function state() {
+  function activeCard() {
     guard();
-    const card = workspace?.getActiveTab?.();
+    return workspace?.getActiveTab?.();
+  }
+  const receiptState = input.command === 'lock' ? activeCard : state;
+
+  function state() {
+    const card = activeCard();
     const tab = card?.tab?.el?.dom;
     const tabTid = tid(tab);
     const match = tabPattern.exec(tabTid ?? '');
@@ -171,6 +176,8 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
           && native(mask)?.isMasked?.() === false) return false;
         if (!mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)') || text(mask)) return true;
         const parent = mask.parentElement;
+        if (parent?.matches('.x-column-header.x-item-disabled.x-masked')
+          && current.card?.el?.dom?.contains(parent)) return false;
         if (current.panel === 'packages' && tid(parent) === 'MF;MainMenuForm;pnlSaveClosePackage'
           && current.panelRoot.contains(parent) && disabled(parent)) return false;
         return !(current.panel === 'navigator' && mask.matches('.x-mask.x-border-box')
@@ -277,14 +284,20 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
       && el.value === value.slice(0, last.index));
   }
 
-  async function wait(read) {
+  async function waitFor(read, timeoutCode = 'MAIN_MENU_UNCONFIRMED') {
     while (Date.now() < task.deadline - 300) {
-      const current = state();
-      const value = current && read(current);
+      const value = read();
       if (value) return value;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    throw Error('MAIN_MENU_UNCONFIRMED');
+    throw Error(timeoutCode);
+  }
+
+  function wait(read, timeoutCode) {
+    return waitFor(() => {
+      const current = state();
+      return current && read(current);
+    }, timeoutCode);
   }
 
   const fail = error => {
@@ -293,7 +306,10 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
     return {status: effectPossible ? 'AMBIGUOUS' : 'NOT_APPLIED', code, effectPossible, cleanupComplete: !effectPossible};
   };
   const complete = async read => {
-    const output = await wait(read);
+    const output = await waitFor(() => {
+      const current = receiptState();
+      return current && read(current);
+    });
     const provePopup = input.command === 'external' ? () => {
       const active = state();
       return active && JSON.stringify(read(active)) === JSON.stringify(output);
@@ -308,7 +324,7 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
 
   async function run() {
     try {
-      const before = state();
+      const before = task.verifyOnly ? receiptState() : state();
       need(before, 'MAIN_MENU_ACTIVE_TAB_UNVERIFIED');
       records = (prep.mainMenuReceipts ??= new Map());
       signature = JSON.stringify(input);
@@ -331,7 +347,7 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
       const unchanged = current => sameView(current) && clear(current);
       const ctx = {ui, before, input, task, pick, tid, active, activeDialog, panelIds: panels, expanded, click, wait, clear,
         snapshot, crumbText, breadcrumbPath, prepared, app, main, conn, sameView, unchanged, state, disabled, guard, markGesture,
-        pressKey, backspaceAtEnd, findDriver, packageDriver};
+        pressKey, backspaceAtEnd, waitFor, findDriver, packageDriver};
       let read = current => unchanged(current) && current.consoleVerified && {...snapshot(current), ...toolbarPreference()};
       if (input.command !== 'inspect') {
         read = null;
