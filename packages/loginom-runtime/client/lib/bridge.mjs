@@ -57,6 +57,23 @@ function isVerifiedConnectionFailure(actionKey, outcome) {
   ].includes(code);
 }
 
+function isVerifiedVisualizerCardFailure(actionKey, outcome) {
+  return actionKey === 'visualizer.card' && outcome.status === 'FAILED'
+    && ['card_created', 'snapshot_unavailable'].includes(outcome.phase)
+    && ['VISUALIZER_COLUMN_UNAVAILABLE', 'VISUALIZER_QUALITY_UNAVAILABLE',
+      'VISUALIZER_TABLE_UNAVAILABLE', 'VISUALIZER_PAGE_OUT_OF_RANGE'].includes(outcome.error?.code);
+}
+
+function isVerifiedWizardPreviewFailure(actionKey, outcome) {
+  return actionKey === 'visualizer.table.wizard_preview' && outcome.status === 'FAILED'
+    && outcome.output?.returned_to_scenario === true
+    && outcome.output?.wizard_open === false
+    && outcome.output?.preview_open === false
+    && ['WIZARD_PREVIEW_UNAVAILABLE', 'WIZARD_PREVIEW_INVALID',
+      'WIZARD_PREVIEW_COLUMN_UNAVAILABLE', 'WIZARD_PREVIEW_COLUMN_AMBIGUOUS',
+      'WIZARD_PREVIEW_ERROR'].includes(outcome.error?.code);
+}
+
 function packageMutationReceipt(event) {
   if(event.phase==='node_target_checkpoint'){
     const graph=event.target_state;
@@ -71,7 +88,8 @@ function packageMutationReceipt(event) {
     return receipt.receipt_id;
   if(!outcome||outcome.operation_id!==event.operation_id
     ||outcome.effect_possible!==true||outcome.cleanup_complete!==true)return;
-  if(isVerifiedConnectionFailure(event.action_key,outcome))return outcome.operation_id;
+  if(isVerifiedConnectionFailure(event.action_key,outcome)||isVerifiedVisualizerCardFailure(event.action_key,outcome)
+    ||isVerifiedWizardPreviewFailure(event.action_key,outcome))return outcome.operation_id;
   if(outcome.status!=='SUCCEEDED')return;
   if(packageMutationActions.has(event.action_key))return outcome.operation_id;
   if(event.action_key==='node.apply'&&parameters?.finish&&parameters.finish!=='close'
@@ -373,7 +391,8 @@ export async function createBridge(config, session, { browserTransport: managedB
       const verifiedMissingShareTarget=event.action_key==='package.open_url'&&outcome.status==='FAILED'
         &&outcome.error?.code==='SHARE_TARGET_NOT_FOUND';
       const confirmed=outcome.cleanup_complete===true&&(outcome.status==='SUCCEEDED'||outcome.effect_possible===false
-        ||verifiedNodeFailure||verifiedMissingShareTarget||isVerifiedConnectionFailure(event.action_key,outcome));
+        ||verifiedNodeFailure||verifiedMissingShareTarget||isVerifiedConnectionFailure(event.action_key,outcome)
+        ||isVerifiedVisualizerCardFailure(event.action_key,outcome)||isVerifiedWizardPreviewFailure(event.action_key,outcome));
       if(unknown||outcome.effect_possible===true&&!confirmed){
         if(!uncertainOperations.has(operationId))
           uncertainOperations.set(operationId,{documentId,sequence:packageSequence++});
@@ -509,6 +528,8 @@ export async function createBridge(config, session, { browserTransport: managedB
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
         } : {}),
         targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, studioConnection, ...options } = {}) => {
+        if (studioConnection !== undefined && !['in-receipt', 'observe', 'storage-identity'].includes(studioConnection))
+          throw Error(`Unknown Studio connection guard: ${studioConnection}`);
         const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
           code: !config.storageDirectories || studioConnection==='in-receipt' ? code
             : studioConnection==='observe' ? withConnectedStudio(code, session.metadata.storageBinding)

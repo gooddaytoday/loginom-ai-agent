@@ -2,8 +2,7 @@
 
 Use `dock_visualizer_chart` on an active node in the prepared writable Studio
 7.4.2 scenario. Supply new `operation_id`, prepared `document_id` and
-`workflow_id`, observed `node_id` and the graph port suffix, e.g.
-`Output_Data-0`. Use the technical names from the returned `fields`.
+`workflow_id`, observed `node_id` and `output_port` (e.g. `Output_Data-0`). Use the technical names from the returned `fields`.
 Variable and tree outputs are refused. Activate the node explicitly if needed.
 
 - `action:"read"` opens the existing chart and reads its settings and points.

@@ -25,6 +25,9 @@ export const visualizerRegressionReportOp={
   })},
   enabled:visualizerCardOp.enabled,
   connectionGuard:'in-receipt',
+  // May add a Linear Regression Report card to the working package when absent;
+  // existing-card reads emit effect_possible: false so clean packages stay clean.
+  mutates_package:true,
   prepare(request,context) {
     const prepared=visualizerCardOp.prepare(request,context);
     return {...prepared,checkpoint:{...prepared.checkpoint,workflowRef:prepared.checkpoint.workflow},

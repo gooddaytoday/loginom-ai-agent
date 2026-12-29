@@ -151,6 +151,10 @@ export const storageCopyOp = {
   tool: storageCopyTool,
   action: storageCopyAction,
   enabled: ({userProfile, config}) => userProfile && Boolean(config.storageDirectories),
+  // Uses withStorageIdentity so lost-reply inspection can restore the original
+  // disconnected Loginom session (see storage-copy.test.mjs).
+  connectionGuard: 'storage-identity',
+  mutates_package: false,
   prepare(request, {getStorageBinding}) {
     const binding = getStorageBinding();
     const paths = storageCopyPaths(request.path, binding);

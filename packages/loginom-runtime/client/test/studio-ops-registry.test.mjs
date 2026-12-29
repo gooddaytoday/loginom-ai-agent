@@ -155,6 +155,221 @@ test('the local catalog exposes a unique module operation in the user profile wi
   assert.equal(findStudioOp('browser_run_code_unsafe'),null);
 });
 
+test('all registered STUDIO_OPS explicitly declare a valid connectionGuard contract', () => {
+  const allowed = new Set(['in-receipt', 'storage-identity']);
+  for (const entry of STUDIO_OPS) {
+    assert.ok(allowed.has(entry.connectionGuard), `${entry.tool.name}: unexpected connectionGuard=${String(entry.connectionGuard)}`);
+    if (entry.tool.name === 'dock_storage_copy') {
+      assert.equal(entry.connectionGuard, 'storage-identity', entry.tool.name);
+    } else {
+      assert.equal(entry.connectionGuard, 'in-receipt', entry.tool.name);
+    }
+  }
+});
+
+test('mutates_package accurately separates read-only and writable Studio operations', () => {
+  for (const name of ['view', 'viewport', 'palette', 'commands', 'inspector', 'port_label', 'quick_access']) {
+    assert.equal(findStudioOp(`dock_canvas_nodes_${name}`).mutates_package, false, name);
+  }
+  for (const name of ['clipboard', 'delete_selection', 'label_edit', 'label', 'layout', 'link_label', 'setup']) {
+    assert.equal(findStudioOp(`dock_canvas_nodes_${name}`).mutates_package, true, name);
+  }
+  for (const toolName of [
+    'dock_package_variable_list',
+    'dock_scenario_variable_read',
+    'dock_connection_selection',
+    'dock_storage_copy',
+  ]) {
+    assert.equal(findStudioOp(toolName).mutates_package, false, toolName);
+  }
+  assert.equal(findStudioOp('dock_visualizer_table_wizard_preview').mutates_package, true);
+  assert.equal(findStudioOp('dock_visualizer_regression_report').mutates_package, true);
+  for (const mode of ['create', 'update', 'delete']) {
+    assert.notEqual(findStudioOp(`dock_package_variable_${mode}`).mutates_package, false, mode);
+  }
+});
+
+const cleanWizardPreviewFailure = {
+  status: 'FAILED', phase: 'unverified', cleanup_complete: true,
+  error: {code: 'WIZARD_PREVIEW_UNAVAILABLE', message: 'Wizard preview unavailable'},
+  output: {wizard_open: false, preview_open: false, returned_to_scenario: true, package_saved: false},
+};
+
+for (const [title, {wizardPreview, wizardFailure, blocked = false, unsettled = false}] of [
+  ['dock_canvas_nodes_view does not mark a saved package dirty on bridge shutdown', {}],
+  ['bridge shutdown discards a wizard preview deactivation after a confirmed Save', {wizardPreview: true}],
+  ['bridge shutdown discards a verified wizard preview failure deactivation after a confirmed Save', {
+    wizardFailure: cleanWizardPreviewFailure,
+  }],
+  ['bridge shutdown blocks a wizard preview with unsaved wizard changes', {
+    blocked: true,
+    wizardFailure: {...cleanWizardPreviewFailure,
+      error: {code: 'WIZARD_PREVIEW_UNSAVED_CHANGES', message: 'Wizard has unsaved changes'},
+      output: {...cleanWizardPreviewFailure.output, wizard_open: true, returned_to_scenario: false}},
+  }],
+  ...[
+    ['the wizard still open', {wizard_open: true}],
+    ['the preview still open', {preview_open: true}],
+    ['no return to the scenario', {returned_to_scenario: false}],
+  ].map(([label, output]) => [`bridge shutdown blocks a wizard preview failure with ${label}`, {
+    blocked: true,
+    wizardFailure: {...cleanWizardPreviewFailure, output: {...cleanWizardPreviewFailure.output, ...output}},
+  }]),
+  ['bridge shutdown blocks an ambiguous wizard preview', {
+    blocked: true, unsettled: true,
+    wizardFailure: {...cleanWizardPreviewFailure, status: 'AMBIGUOUS',
+      error: {code: 'WIZARD_PREVIEW_UNCONFIRMED', message: 'Wizard preview unconfirmed'}},
+  }],
+  ['bridge shutdown blocks a wizard preview failure with incomplete cleanup', {
+    blocked: true, unsettled: true,
+    wizardFailure: {...cleanWizardPreviewFailure, cleanup_complete: false},
+  }],
+]) test(title, async t => {
+  const path = '/test/packages/canvas.lgp';
+  const ui = modulePage({depth: 2});
+  const {metadata, origin} = ui;
+  const {state} = metadata.workspacePreparation;
+  Object.assign(state.package_ref, {path, read_only: false});
+  metadata.workspacePreparation.attempted = true;
+  Object.assign(metadata, {
+    client: 'test',
+    clientRevision: 'd'.repeat(64),
+    skillRevision: 'a'.repeat(64),
+    targetIdentity: state.target,
+    storageBinding: {
+      document_id: state.document_id,
+      loginom_account: state.loginom_account,
+      directories: {packages: '/test/packages', inputs: '/test/inputs', exports: '/test/exports'},
+    },
+  });
+  const directory = await mkdtemp(join(tmpdir(), 'studio-op-cleanup-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const resources = await createBundledSkillFixture(t);
+  const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json', import.meta.url), 'utf8'));
+  const browser = new Server({name: 'studio-op-fixture', version: '1'}, {capabilities: {tools: {}}});
+  browser.setRequestHandler(ListToolsRequestSchema, async () => ({tools: [
+    {name: 'browser_run_code_unsafe', inputSchema: {type: 'object'}},
+  ]}));
+  let discardPolicy;
+  browser.setRequestHandler(CallToolRequestSchema, async ({params}) => {
+    const {code} = params.arguments;
+    let value;
+    if (code.includes('function closeOwnedPackage')) {
+      const options = JSON.parse(code.match(/\)\(page,(\{[^\n]+\}),\d+\)$/)[1]);
+      discardPolicy = options.cliDiscard;
+      const discarded = discardPolicy === 'unsaved_mutations';
+      value = {
+        version: 1, session_id: options.sessionId, document_id: options.documentId,
+        account: options.account, package_path: options.packagePath,
+        status: discarded ? 'SUCCEEDED' : 'BLOCKED', reason: discarded ? null : 'UNSAVED_CHANGES',
+        package_closed: discarded, logged_out: discarded, unsaved_changes_discarded: discarded,
+        unsaved_mutations_discarded: discarded, packages_before: 1, packages_after: discarded ? 0 : 1,
+      };
+    } else if (code.includes('"operation_id":"own-save"')) {
+      const preparing = code.includes('"mode":"prepare"');
+      value = {
+        action_key: 'package.save_checkpoint', action_revision: '2', operation_id: 'own-save',
+        status: preparing ? 'NOT_APPLIED' : 'SUCCEEDED', phase: preparing ? 'prepared' : 'verified',
+        effect_possible: !preparing, cleanup_complete: true, error: null, trace: [],
+        ...(preparing ? {checkpoint: {workflow_ref: state.workflow_ref}, output: {}} : {output: {
+          package_ref: {kind: 'package', path, active_identity: path}, reopened: false,
+          workflow_preserved: true, save_completed: true, persisted_content_verified: false,
+        }}),
+      };
+    } else if (code.includes('"key":"visualizer.table.wizard_preview"')) {
+      assert.ok(code.includes('"allow_deactivate":true'));
+      value = {
+        action_key: 'visualizer.table.wizard_preview', action_revision: '1', operation_id: 'wizard-preview',
+        status: 'SUCCEEDED', phase: 'verified', effect_possible: true, cleanup_complete: true,
+        error: null, trace: [],
+        output: {
+          document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id, node_id: 'node-1',
+          wizard_opened_by_tool: true, wizard_open: false, preview_open: false,
+          returned_to_scenario: true, package_saved: false,
+          row_cap: 100, row_count: 0, row_cap_reached: false, rows_truncated: false,
+          columns_total: 0, columns_truncated: false, columns: [], rows: [],
+          capabilities: {sort: false, filter: false, format: false, search: false, column_visibility: true, column_pin: true},
+        },
+        ...wizardFailure,
+      };
+    } else if (code.includes('"key":"canvas.nodes.view"')) {
+      value = {
+        action_key: 'canvas.nodes.view', action_revision: '1', operation_id: 'view-toggle',
+        status: 'SUCCEEDED', phase: 'verified', effect_possible: true, cleanup_complete: true,
+        error: null, trace: [],
+        output: {
+          document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id,
+          view: 'table', read_only: false,
+          commands: Object.fromEntries(findStudioOp('dock_canvas_nodes_view').action.output_schema.properties.commands.required.map(key => [key, 'available'])),
+          selected_node_ids: [],
+          inspector: 'closed', selection_known: true, node_revealed: false, package_saved: false,
+        },
+      };
+    } else {
+      value = await runInNewContext(code)(ui.page);
+    }
+    return {content: [{type: 'text', text: JSON.stringify(value)}]};
+  });
+  const [browserTransport, browserServer] = InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'studio-op-agent', version: '1'});
+  let bridge;
+  try {
+    await browser.connect(browserServer);
+    bridge = await createBridge({
+      mode: 'executor-replay', resultProfile: 'user-v1', bundledCatalog: true,
+      loginomUrl: origin + '/app/', stateDir: directory, resources: resources.resources,
+      closeSavedPackageOnShutdown: true,
+      actionManifestUri: release.actionManifestUri, actionManifestSha256: release.actionManifestSha256,
+    }, {
+      directory, metadata, artifactStore: await createArtifactStore({directory: join(directory, 'input')}),
+      save: async () => {},
+    }, {browserTransport});
+    const [agentTransport, bridgeTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(agentTransport), bridge.server.connect(bridgeTransport)]);
+    const save = await client.callTool({name: 'dock_action_run', arguments: {
+      operation_id: 'own-save', action_key: 'package.save_checkpoint',
+      parameters: {path, conflict_policy: 'replace'},
+    }});
+    assert.equal(JSON.parse(save.content[0].text).status, 'SUCCEEDED', JSON.stringify(save));
+    const identity = {document_id: state.document_id, workflow_id: state.workflow_ref.workflow_id};
+    const usesWizard = wizardPreview || Boolean(wizardFailure);
+    const result = await client.callTool(usesWizard ? {
+      name: 'dock_visualizer_table_wizard_preview',
+      arguments: {...identity, operation_id: 'wizard-preview', action: 'read', node_id: 'node-1', allow_deactivate: true},
+    } : {
+      name: 'dock_canvas_nodes_view',
+      arguments: {...identity, operation_id: 'view-toggle', action: 'table'},
+    });
+    assert.equal(result.structuredContent?.status, unsettled ? 'AMBIGUOUS' : wizardFailure?.status ?? 'SUCCEEDED', JSON.stringify(result));
+    if (wizardFailure) {
+      assert.equal(result.structuredContent.error?.code, unsettled ? 'WIZARD_PREVIEW_UNCONFIRMED' : wizardFailure.error.code);
+      assert.equal(result.structuredContent.cleanup_complete, wizardFailure.cleanup_complete);
+    }
+    assert.equal(result.structuredContent.effect_possible, true);
+    assert.equal(bridge.hasUnsettledWork(), unsettled);
+    const {package_cleanup: cleanup} = await bridge.close();
+    if (blocked) {
+      assert.equal(cleanup.status, 'BLOCKED', JSON.stringify(cleanup));
+      assert.equal(cleanup.reason, 'AMBIGUOUS_OPERATION');
+      assert.equal(discardPolicy, undefined);
+    } else if (usesWizard) {
+      assert.equal(cleanup.status, 'SUCCEEDED', JSON.stringify({discardPolicy, cleanup}));
+      assert.equal(cleanup.save_operation_id, 'own-save');
+      assert.equal(cleanup.package_closed, true);
+      assert.equal(cleanup.logged_out, true);
+      assert.equal(cleanup.unsaved_mutations_discarded, true);
+      assert.equal(discardPolicy, 'unsaved_mutations');
+    } else {
+      assert.equal(cleanup.save_operation_id, 'own-save');
+      assert.equal(discardPolicy, 'require_clean');
+    }
+  } finally {
+    await client.close();
+    await bridge?.close();
+    await browser.close();
+  }
+});
+
 test('the user catalog registers the Share URL operation within the tool budgets',()=>{
   const share=findStudioOp('dock_package_open_url');
   assert.equal(share.action.action_key,'package.open_url');

@@ -38,10 +38,7 @@ export const visualizerCardOp = {
   },
   action:{action_key:actionKey, revision:'1', capability:actionKey, timeout_ms:60_000,
     output_schema:shape({...identity,port_guid:guid,view_guid:guid,created:{type:'boolean'},table,sort,statistics,quality,
-      returned_to_scenario:{const:true},
-      sort_error:shape({code:{const:columnUnavailableCode},message:text}),
-      quality_error:shape({code:{const:qualityUnavailableCode},message:text}),
-      table_error:shape({code:{enum:[tableUnavailableCode,pageOutOfRangeCode]},message:{...text,maxLength:320}})},
+      returned_to_scenario:{const:true}},
       [...Object.keys(identity),'port_guid','view_guid','created'])},
   enabled:({userProfile})=>userProfile,
   connectionGuard:'in-receipt',
@@ -64,23 +61,36 @@ export const visualizerCardOp = {
   },
   browserCode:task=>`(${runVisualizer.toString()})(page,${JSON.stringify(task)},${visualizerSession.toString()},${JSON.stringify(columnUnavailableCode)},${JSON.stringify(qualityUnavailableCode)},${JSON.stringify(tableUnavailableCode)},${JSON.stringify(pageOutOfRangeCode)})`,
   validateReceipt({parameters},outcome) {
-    if (outcome.status!=='SUCCEEDED') return;
+    if (outcome.status!=='SUCCEEDED' && outcome.status!=='FAILED') return;
     const {output}=outcome;
     const sortFailed=Object.hasOwn(output,'sort_error'), qualityFailed=Object.hasOwn(output,'quality_error');
     const tableFailed=Object.hasOwn(output,'table_error');
     const failures=Number(sortFailed)+Number(qualityFailed)+Number(tableFailed);
-    const phase=failures?(output.created?'card_created':'snapshot_unavailable'):'verified';
-    const expectedSort=failures?undefined:parameters.sort;
+    const guidPattern=/^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/;
     if (Object.keys(identity).some(key=>output[key]!==parameters[key])
+      || typeof output.port_guid!=='string' || !guidPattern.test(output.port_guid)
+      || typeof output.view_guid!=='string' || !guidPattern.test(output.view_guid)
       || (parameters.view_guid!==undefined && (output.view_guid!==parameters.view_guid || output.created))
-      || outcome.phase!==phase || failures>1
-      || (failures && (!outcome.effect_possible || (!output.created && !(tableFailed && parameters.sort))))
+      || (output.returned_to_scenario===true)!==(parameters.return_to_scenario===true)
+      || previewWireSize(outcome)+Buffer.byteLength(JSON.stringify(outcome))+1000>USER_PREVIEW_WIRE_BUDGET)
+      throw Error('Visualizer receipt differs from the admitted request');
+    if (outcome.status==='SUCCEEDED') {
+      if (failures!==0 || outcome.phase!=='verified'
+        || ['table','statistics','quality'].some(key=>Object.hasOwn(output,key)!==(key===parameters.kind))
+        || output.sort?.column!==parameters.sort?.column || output.sort?.direction!==parameters.sort?.direction)
+        throw Error('Visualizer receipt differs from the admitted request');
+      return;
+    }
+    const failureDetail=output.sort_error ?? output.quality_error ?? output.table_error;
+    const allowedCodes=sortFailed?[columnUnavailableCode]:qualityFailed?[qualityUnavailableCode]:[tableUnavailableCode,pageOutOfRangeCode];
+    const phase=output.created?'card_created':'snapshot_unavailable';
+    if (failures!==1 || !outcome.cleanup_complete || !outcome.effect_possible
+      || outcome.phase!==phase || (!output.created && !(tableFailed && parameters.sort))
       || (sortFailed && !parameters.sort) || (qualityFailed && parameters.kind!=='quality')
       || (tableFailed && parameters.kind!=='table')
-      || ['table','statistics','quality'].some(key=>Object.hasOwn(output,key)!==(!failures && key===parameters.kind))
-      || (output.returned_to_scenario===true)!==(parameters.return_to_scenario===true)
-      || output.sort?.column!==expectedSort?.column || output.sort?.direction!==expectedSort?.direction
-      || previewWireSize(outcome)+Buffer.byteLength(JSON.stringify(outcome))+1000>USER_PREVIEW_WIRE_BUDGET)
+      || ['table','statistics','quality','sort'].some(key=>Object.hasOwn(output,key))
+      || !allowedCodes.includes(failureDetail?.code)
+      || outcome.error?.code!==failureDetail.code || outcome.error?.message!==failureDetail.message)
       throw Error('Visualizer receipt differs from the admitted request');
   },
   uncertainCode:'VISUALIZER_UNCONFIRMED',
@@ -94,13 +104,13 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
   let deadline=task.deadline, failure='verification_failed', returning=false, returned=false;
   const receipt=(status,error=null,snapshot={})=>({
     status, action_key:task.actionKey, action_revision:'1', operation_id:task.operationId,
-    phase:status==='SUCCEEDED'?(snapshot.table_error || snapshot.sort_error || snapshot.quality_error
-      ?(created?'card_created':'snapshot_unavailable'):'verified'):
+    phase:status==='SUCCEEDED'?'verified':
+      status==='FAILED'?(created?'card_created':'snapshot_unavailable'):
       status==='AMBIGUOUS'?'unverified':'preconditions',
     effect_possible:effect,cleanup_complete:status!=='AMBIGUOUS',error,trace:[],
-    output:status==='SUCCEEDED'?{...card,port_guid:portGuid,view_guid:viewGuid,created,...snapshot,
+    output:(status==='SUCCEEDED' || status==='FAILED')?{...card,port_guid:portGuid,view_guid:viewGuid,created,...snapshot,
       ...(returnToScenario && returned?{returned_to_scenario:true}:{}),
-      ...(sort && !snapshot.sort_error && !snapshot.table_error?{sort}:{})}:{},
+      ...(status==='SUCCEEDED' && sort?{sort}:{})}:{},
   });
   const remaining=()=>{
     const ms=deadline-Date.now();
@@ -155,7 +165,7 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
   const rejectPage=async pageCount=>{
     const error={code:pageOutOfRangeCode,message:`Page ${requestedPage} is outside the Table's range (1–${pageCount}).`};
     await returnToGraph();
-    return effect?receipt('SUCCEEDED',null,{table_error:error}):receipt('NOT_APPLIED',error);
+    return effect?receipt('FAILED',error,{table_error:error}):receipt('NOT_APPLIED',error);
   };
   try {
     session=await page.evaluateHandle(createSession,task);
@@ -199,7 +209,7 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
       if (!sorting.found) {
         const error={code:columnUnavailableCode,message:'Use the exact Table field name or a unique column label.'};
         if (returnToScenario) await returnToGraph();
-        return created?receipt('SUCCEEDED',null,{sort_error:error}):receipt('NOT_APPLIED',error);
+        return created?receipt('FAILED',error,{sort_error:error}):receipt('NOT_APPLIED',error);
       }
       if (!sorting.applied) {
         effect=true;
@@ -231,10 +241,10 @@ async function runVisualizer(page,task,createSession,columnUnavailableCode,quali
       try {
         await returnToGraph();
         const error={code:qualityOpened?qualityUnavailableCode:tableUnavailableCode,message:diagnosticMessage};
-        if (qualityOpened) return created?receipt('SUCCEEDED',null,{quality_error:error}):receipt('NOT_APPLIED',error);
+        if (qualityOpened) return created?receipt('FAILED',error,{quality_error:error}):receipt('NOT_APPLIED',error);
         // A confirmed card can be retained when its preview fails. A thrown
         // sort dispatch still has an unknown outcome and needs inspection.
-        if (failedStage!=='sort') return effect?receipt('SUCCEEDED',null,{table_error:error}):receipt('NOT_APPLIED',error);
+        if (failedStage!=='sort') return effect?receipt('FAILED',error,{table_error:error}):receipt('NOT_APPLIED',error);
       } catch {}
     }
     // A native incompatibility message is the only modal this operation owns.
