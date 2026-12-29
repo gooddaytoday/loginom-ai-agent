@@ -162,6 +162,13 @@ export async function activateSources(options,ctx,config){
   // The run is confirmed and recorded, so it no longer casts doubt on a later refusal that itself changed nothing.
   if(operation.nodeApply)operation.nodeApply.target_preflight_effect_possible=priorEffect;
   (operation.activatedSources??=new Set()).add(found.ref.node_id);
+  // The nodes below a script take its fields only from the run that made them (managedJavascriptPreviewAdmission). A read refused
+  // cleanly stops nothing here: a node that needs those fields then says so itself.
+  if(found.type==='programming.javascript'&&source.kind==='table'){
+   const read=await channel.readOutputPort({port:source.output,execution,sampleRows:0,requireExactNumbers:false})
+    .catch(error=>{if(operation.transportUncertain||operation.cleanupConfirmed!==true)throw error;return null;});
+   if(read)(operation.scriptsRun??=[]).push({node:found.ref,operation_id:operation.id,execution_id:execution.execution_id,output:read.output});
+  }
  }
 }
 

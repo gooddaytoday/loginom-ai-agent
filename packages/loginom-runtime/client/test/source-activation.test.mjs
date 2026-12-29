@@ -47,6 +47,20 @@ test('a source that is not in this scenario is refused at once, before anything 
  assert.deepEqual(f.runs,[]);
 });
 
+// The nodes below a script take its fields only from a run they can name, so the run made for the edit has to leave them.
+for(const unread of [false,true])test('the script run before an edit leaves the fields of its fresh output'+(unread?', and an unreadable output does not stop the step':''),async()=>{
+ const f=fixture({nodes:[node('script','programming.javascript'),node('edited')],links:[link('script','edited')],inactive:['script']});
+ const execution={verified:true,owner_verified:true,status:'completed',execution_id:'run',process_id:'2.1',process_record_id:'record'};
+ f.runner.createDriver=()=>({prepare:async()=>{},waitCompleted:async()=>execution});
+ const read=f.options.execute,schema=[{index:0,name:'Amount',label:'Amount',type:'integer'}];
+ f.options.execute=async code=>!code.includes('completed_execution_port_source')?read(code)
+  :{...await read('readOutputContext'+code),cleanup_complete:true,...(unread?{verified:false,reason:'port'}
+   :{output:{port:0,port_guid:'out',fresh:true,execution_id:'run',freshness_basis:'completed_execution_port_source',schema,row_count:3}})};
+ await f.run();
+ assert.deepEqual(f.runs,['script']);
+ assert.deepEqual(f.options.operation.scriptsRun?.map(r=>[r.node,r.operation_id,r.execution_id,r.output.schema])??[],unread?[]:[[ref('script'),'apply','run',schema]]);
+});
+
 test('a source named by the request replaces the present link',async()=>{
  const f=fixture({nodes:[node('old'),node('new'),node('edited')],links:[link('old','edited')],inactive:['old','new'],
   request:{inputs:[{source:ref('new'),output:0,input:0}]}});

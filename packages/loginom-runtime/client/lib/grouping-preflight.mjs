@@ -195,7 +195,7 @@ export async function preflightGroupingSource(options,ctx,config){
   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
  }
  const script=s.ui.elements.filter(e=>e.tid===port.tid&&e.signature?.native_graph?.status==='script');
- const admission=script.length===1?managedJavascriptPreviewAdmission(options.nodeHistory?.(),binding,port):null;
+ const admission=script.length===1?managedJavascriptPreviewAdmission(options.nodeHistory?.(),binding,port,operation.scriptsRun):null;
  let preview;
  if(admission){
   // C1 can leave another REST branch's JS selected. Use the existing owned
