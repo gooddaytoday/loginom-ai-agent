@@ -173,7 +173,7 @@ export async function navigateWorkspaceTabs(ctx) {
         && removed.length <= (existing ? 0 : 1) && removed.every(homeTab)
         && added.length <= (existing ? 0 : 1) && (!created || (
           !before.entries.some(entry => entry.card === created.card)
-          && (!created.node || created.node === parent) && (!created.pkg || created.pkg === active.pkg)
+          && (!created.node || ancestors.includes(created.node)) && (!created.pkg || created.pkg === active.pkg)
           && (!created.output.form_tid || created.output.form_tid === created.output.card_tid + ';ModelForm')
           && (!created.output.icon || created.output.icon === 'maptree-icon-workflow')))
         && (sameEntry(next.active, active) || (existing ? next.active === target : next.active === created))
@@ -197,18 +197,25 @@ export async function navigateWorkspaceTabs(ctx) {
       button = ui.control(card, input.crumb_tid);
       expectedPath = path.slice(0, index + 1);
     } else {
-      button = ui.control(ui.inside(card, prefix + ';NavigationBar'), prefix + ';' + input.direction);
+      const bar = ui.inside(card, prefix + ';NavigationBar');
+      button = ui.inside(bar, prefix + ';' + input.direction);
+      const control = ui.native(button);
+      need(button && control && !control.isDisabled?.() && control.disabled !== true && !button.disabled
+        && !button.closest('.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled,[aria-disabled="true"]'),
+      'WORKSPACE_HISTORY_UNAVAILABLE');
     }
     dispatch(() => button.click());
     return wait(next => {
       const code = 'WORKSPACE_HISTORY_SCOPE_CHANGED';
       need(next.root === before.root && state.sameCard(active, next.active) && next.active.pkg === active.pkg
-        && next.active.form === active.form && next.active.output.form_tid === active.output.form_tid
         && samePackages(before, next) && (next.hash === before.hash || !next.hash)
         && sameList(before.entries, next.entries, (a, b) => a === active ? b === next.active : sameEntry(a, b)), code);
+      const formTid = next.active.output.form_tid;
+      const quiet = state.quiet(next, state.maskRoots(active, next.active), code);
+      need(formTid === active.output.form_tid || formTid === null && !quiet, code);
       const reached = expectedPath ? JSON.stringify(next.active.output.navigation_path) === JSON.stringify(expectedPath)
-        : !sameEntry(active, next.active);
-      return state.quiet(next, state.maskRoots(active), code) && next.active.output.form_tid && reached;
+        : !sameEntry(active, {...next.active, form: active.form});
+      return quiet && formTid === active.output.form_tid && reached;
     }, 'WORKSPACE_HISTORY_UNCONFIRMED');
   }
   if (input.command === 'scroll') {

@@ -7,6 +7,27 @@ export function workspaceTabsState(ui, task) {
   const allTid = root => [...root.querySelectorAll('[data-tid]')];
   const normalizePath = value => value ? '/' + value.replaceAll('\\', '/').replace(/^\/+/, '') : null;
   const pathOf = pkg => normalizePath(pkg?.PackageFileName);
+  const readRecentSourceRows = (source, {maxItems = 10000} = {}) => {
+    const observed = ui.readCompleteStoreRows(source, {maxItems});
+    if (observed.complete || observed.reason !== 'store_count_or_limit') return observed;
+    if (source?.$className !== 'Ext.data.Store' || source.isLoaded?.() !== true || source.isLoading?.() !== false
+      || source.isBufferedStore || source.remoteFilter !== false || source.remoteSort !== false
+      || source.getProxy?.()?.type !== 'localstorage' || source.getPageSize?.() !== 0) return observed;
+    const items = source.getData?.()?.items;
+    const count = source.getCount?.();
+    const totalCount = source.getTotalCount?.();
+    if (!Array.isArray(items) || !Number.isSafeInteger(count) || count < 0 || items.length !== count || count > maxItems
+      || !Number.isSafeInteger(totalCount) || totalCount <= count || totalCount > maxItems) return observed;
+    // A synchronized local removal updates count but leaves totalCount at its load-time value.
+    return ui.readCompleteStoreRows({
+      isLoaded: () => source.isLoaded?.(),
+      isLoading: () => source.isLoading?.(),
+      isFiltered: () => source.isFiltered?.(),
+      getData: () => source.getData?.(),
+      getCount: () => count,
+      getTotalCount: () => count,
+    }, {maxItems});
+  };
   // Studio leaves the cleanup column masked after Home is ready.
   const isRecentCleanMask = (entry, mask) => {
     const formTid = entry?.output.form_tid;
@@ -21,7 +42,7 @@ export function workspaceTabsState(ui, task) {
     const store = grid?.getStore?.();
     const source = store?.getSource?.();
     return store?.isLoading?.() === false && source?.isLoading?.() === false
-      && ui.readCompleteStoreRows(source, {maxItems: 10000}).complete;
+      && readRecentSourceRows(source).complete;
   };
   const withoutRecentCleanMask = (entry, masks) => {
     const localMasks = masks.filter(mask => isRecentCleanMask(entry, mask));
@@ -182,6 +203,6 @@ export function workspaceTabsState(ui, task) {
     }};
   };
   guard();
-  return {read, guard, prep, source, map, conn, normalizePath, withoutRecentCleanMask,
+  return {read, guard, prep, source, map, conn, normalizePath, readRecentSourceRows, withoutRecentCleanMask,
     isMainBackdrop, maskRoots, readyAfterMask, quiet, sameCard, trackNewCard};
 }

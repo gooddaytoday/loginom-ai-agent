@@ -62,8 +62,16 @@ export async function activateWorkspacePackage({ui, input, before, state, wait, 
     const existingTarget = before.entries.find(entry => entry.pkg === pkg && sameEntry(entry, next.active));
     const atList = sameEntry(next.active, before.active);
     const replaced = next.entries.find(entry => state.sameCard(before.active, entry));
+    const navigationPath = before.active.output.navigation_path;
+    const listLoadingMasks = !modifiers && replaced && !replaced.pkg && before.active.node
+      && replaced.node === before.active.node && navigationPath.length > 0 && replaced.output.navigation_path.length === 0
+      && sameEntry(before.active, {...replaced, output: {...replaced.output, navigation_path: navigationPath}})
+      ? next.overlays.blockingMasks.filter(mask => mask.isConnected && mask.ownerDocument === document
+        && (mask === replaced.cardEl || replaced.cardEl.contains(mask))
+        && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && mask.getAttribute('role') === null)
+      : [];
     const inPlace = !modifiers && !atList && replaced && replaced === next.active
-      && (replaced.pkg === pkg || !replaced.pkg && !replaced.node)
+      && (replaced.pkg === pkg || !replaced.pkg && !replaced.node || listLoadingMasks.length > 0)
       && (!replaced.output.form_tid || [';PackagesListForm', ';PackageListForm', ';PackageForm', ';ModelForm']
         .some(suffix => replaced.output.form_tid === replaced.output.card_tid + suffix))
       && (!replaced.output.icon || ['maptree-icon-packages', 'maptree-icon-package', 'maptree-icon-workflow']
@@ -80,7 +88,9 @@ export async function activateWorkspacePackage({ui, input, before, state, wait, 
       && (!atList || surface.element.isConnected && records.complete
         && sameList(surface.records, records.items, (a, b) => a === b) && isSelected() && record.data.PackageNode === pkg), scope);
     trackCreated(created);
-    if (!state.quiet(next, state.maskRoots(before.active, next.active), scope)) return false;
+    const roots = state.maskRoots(before.active, next.active);
+    if (inPlace) for (const mask of listLoadingMasks) roots.add(mask);
+    if (!state.quiet(next, roots, scope)) return false;
     const formTid = next.active?.output.form_tid;
     return modifiers ? Date.now() >= settlesAt : next.active?.pkg === pkg && !!formTid && !formTid.endsWith(';PackagesListForm');
   }, 'WORKSPACE_PACKAGE_LIST_ACTIVATION_UNCONFIRMED');

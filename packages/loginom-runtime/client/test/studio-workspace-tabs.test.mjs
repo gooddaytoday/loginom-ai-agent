@@ -934,6 +934,91 @@ test('a breadcrumb click follows the observed ancestor in the same card', async 
   assert.deepEqual(result.output.tabs[0].navigation_path, [{tid: crumbTid, label: 'demo'}]);
 });
 
+test('history and breadcrumbs wait for ModelForm to remount in the same card', async t => {
+  for (const action of ['back', 'forward', 'breadcrumb']) {
+    for (const masked of [true, false]) {
+      await t.test(action + (masked ? ' / masked' : ' / unmasked'), async () => {
+        const f = workspaceFixture();
+        f.addTab('', 'Начало', 'homepage');
+        const card = f.card.el.dom;
+        const original = cardForm(f.card);
+        const child = card.querySelectorAll('[data-tid="MF;TF-1;cnrNaviMode;b.s_Сценарий"]')[0];
+        child.remove();
+        const crumbTid = 'MF;TF-1;cnrNaviMode;b.s_demo';
+        const crumb = f.addElement(card, 'button', {tid: crumbTid, text: 'demo', ext: {}});
+        card.appendChild(child);
+        const nav = f.addElement(card, 'div', {tid: 'MF;TF-1;NavigationBar', ext: {}});
+        const button = action === 'breadcrumb' ? crumb
+          : f.addElement(nav, 'button', {tid: 'MF;TF-1;' + action, ext: {}});
+        let clicks = 0;
+        let polls = 0;
+        button.click = () => {
+          clicks++;
+          original.remove();
+          if (masked) card.classList.add('bg-mask-message');
+          f.globals.setTimeout = resume => {
+            if (++polls === 1) {
+              const remounted = f.addElement(card, 'div', {tid: 'MF;TF-1;ModelForm', className: 'bg-mask-message'});
+              f.controller.FController.FView.el.dom = remounted;
+              f.controller.Node.data.node = f.pkg;
+              child.remove();
+              card.classList.remove('bg-mask-message');
+            } else {
+              assert.equal(polls, 2);
+              cardForm(f.card).classList.remove('bg-mask-message');
+            }
+            queueMicrotask(resume);
+          };
+        };
+        const result = await workspaceTransition(f, action === 'breadcrumb' ? action : 'history',
+          action === 'breadcrumb' ? {crumb_tid: crumbTid} : {direction: action});
+        assert.equal(result.status, masked ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result.error));
+        assert.equal(clicks, 1);
+        assert.equal(polls, masked ? 2 : 0);
+        if (masked) {
+          assert.equal(result.output.active_tab_tid, scenarioTid);
+          assert.equal(result.output.tabs[0].form_tid, 'MF;TF-1;ModelForm');
+          assert.deepEqual(result.output.tabs[0].navigation_path, [{tid: crumbTid, label: 'demo'}]);
+        } else assert.equal(result.error.code, 'WORKSPACE_HISTORY_SCOPE_CHANGED');
+      });
+    }
+  }
+});
+
+test('history reports missing and disabled native controls before a gesture', async t => {
+  for (const direction of ['back', 'forward']) {
+    for (const state of ['missing', 'disabled', 'isDisabled']) {
+      await t.test(direction + ' / ' + state, async () => {
+        const f = workspaceFixture();
+        const nav = f.addElement(f.card.el.dom, 'div', {tid: 'MF;TF-1;NavigationBar', ext: {}});
+        if (state !== 'missing') {
+          const button = f.addElement(nav, 'button', {
+            tid: 'MF;TF-1;' + direction, ext: state === 'disabled' ? {disabled: true} : {isDisabled: () => true},
+          });
+          button.click = () => assert.fail('A disabled history control must not be clicked');
+        }
+        const result = await workspaceTransition(f, 'history', {direction});
+        assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result.error));
+        assert.equal(result.error.code, 'WORKSPACE_HISTORY_UNAVAILABLE');
+      });
+    }
+  }
+});
+
+test('history does not confirm navigation when only the ModelForm element changes', async () => {
+  const f = workspaceFixture();
+  const card = f.card.el.dom;
+  const nav = f.addElement(card, 'div', {tid: 'MF;TF-1;NavigationBar', ext: {}});
+  const button = f.addElement(nav, 'button', {tid: 'MF;TF-1;back', ext: {}});
+  button.click = () => {
+    cardForm(f.card).remove();
+    f.controller.FController.FView.el.dom = f.addElement(card, 'div', {tid: 'MF;TF-1;ModelForm'});
+  };
+  const result = await workspaceTransition(f, 'history', {direction: 'back'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WORKSPACE_HISTORY_UNCONFIRMED');
+});
+
 test('Ctrl+Backspace focuses the bound child diagram and keeps that child while returning to its parent', async () => {
   const f = workspaceFixture();
   const parent = f.addTab('-2', 'Сценарий', 'workflow', f.workflow);
@@ -1032,6 +1117,39 @@ test('Ctrl+Backspace waits for the parent binding on the same new card', async (
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(presses, 1);
   assert.equal((await run({command: 'inspect', operation_id: 'fresh'})).output.active_tab_tid, barTid + ';tb-2');
+});
+
+test('Ctrl+Backspace accepts a new submodel card only for an ancestor of the active node', async t => {
+  for (const foreign of [false, true]) {
+    await t.test(foreign ? 'unrelated submodel' : 'ancestor submodel', async () => {
+      const f = workspaceFixture();
+      class ModelGenericNodeTreeNode {}
+      const submodel = Object.assign(new ModelGenericNodeTreeNode(), {ParentNode: f.workflow});
+      const child = Object.assign(new f.globals.bg.app.WorkFlowTreeNode(), {ParentNode: submodel});
+      f.controller.Node.data.node = child;
+      Object.assign(f.prepReceipt, {nodeTargetWorkflowNode: child, navigationParentWorkflow: f.workflow});
+      const diagram = f.addElement(cardForm(f.card), 'div', {tid: 'MF;TF-1;ModelForm;cmpDiagram'});
+      f.controller.FController.FDiagram = {FmxGraph: {container: diagram}};
+      diagram.focus = () => { f.document.activeElement = diagram; };
+      let presses = 0;
+      diagram.dispatchEvent = event => {
+        assert.equal(event.key, 'Backspace');
+        assert.equal(event.ctrlKey, true);
+        presses++;
+        const node = foreign ? Object.assign(new ModelGenericNodeTreeNode(), {ParentNode: f.workflow}) : submodel;
+        f.activate(f.addTab('-3', 'Подмодель', null, node));
+      };
+      const result = await workspaceTransition(f, 'return_parent');
+      assert.equal(result.status, foreign ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(presses, 1);
+      if (foreign) assert.equal(result.error.code, 'WORKSPACE_PARENT_SCOPE_CHANGED');
+      else {
+        const active = result.output.tabs.find(tab => tab.active);
+        assert.equal(active.tab_tid, barTid + ';tb-3');
+        assert.equal(active.icon, null);
+      }
+    });
+  }
 });
 
 test('right arrow operates on the active header and activates its observed neighbor', async () => {
@@ -1253,7 +1371,8 @@ function recentFixture(f = workspaceFixture(), suffix = '') {
     FilePath: path, OpenDate: '2026-01-01T10:00:00Z',
   }}));
   const store = {
-    isLoaded: () => true, isLoading: () => false, getCount: () => recent.length, getData: () => ({items: recent}),
+    isLoaded: () => true, isLoading: () => false,
+    getCount: () => recent.length, getTotalCount: () => recent.length, getData: () => ({items: recent}),
   };
   const chainedStore = {...store, $className: 'Ext.data.ChainedStore', getSource: () => store, getRange: () => recent};
   const root = home.Controller.FController.FView.el.dom;
@@ -1797,6 +1916,58 @@ test('Packages accepts in-place activation for plain gestures on the captured ca
         assert.deepEqual(result.output.tabs.map(tab => tab.tab_tid), [scenarioTid, barTid + ';tb', barTid + ';tb-2']);
       }
     });
+  }
+});
+
+test('plain Packages activation waits for cleared breadcrumbs only under the card mask', async t => {
+  for (const gesture of ['double_click', 'enter']) {
+    for (const frame of ['masked', 'mask inside card', 'unmasked', 'foreign mask', 'mask clears early',
+      'changed icon', 'changed form']) {
+      await t.test(gesture + ' / ' + frame, async () => {
+        const f = workspaceFixture();
+        const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp', PackageNode: f.pkg}};
+        const {tab, rows} = addPackagesList(f, [record], '-2');
+        const card = tab.el.dom;
+        tab.Controller.Node.data.node = {};
+        f.activate(tab);
+        const crumbs = ['Сервер', 'Пакеты'].map(label => f.addElement(card, 'span', {
+          tid: 'MF;TF-2;cnrNaviMode;b.s_' + label, text: label,
+        }));
+        const cell = rows.get(record).querySelectorAll('td')[0];
+        cell.focus = () => { f.document.activeElement = cell; };
+        let gestures = 0;
+        let polls = 0;
+        const mask = frame === 'mask inside card' ? f.addElement(card, 'div')
+          : frame === 'foreign mask' ? f.addElement(f.document.body, 'div') : card;
+        cell.dispatchEvent = event => {
+          assert.equal(event.type, gesture === 'double_click' ? 'dblclick' : 'keydown');
+          gestures++;
+          crumbs.forEach(crumb => crumb.remove());
+          if (frame !== 'unmasked') mask.classList.add('bg-mask-message');
+          if (frame === 'changed icon') {
+            tab.tab.el.dom.querySelectorAll('.maptree-icon-packages')[0].className = 'maptree-icon-package';
+          }
+          if (frame === 'changed form') cardForm(tab).setAttribute('data-tid', 'MF;TF-2;PackageForm');
+          f.globals.setTimeout = resume => {
+            assert.equal(++polls, 1);
+            mask.classList.remove('bg-mask-message');
+            if (frame !== 'mask clears early') {
+              cardForm(tab).remove();
+              tab.Controller.FController.FView.el.dom = f.addElement(card, 'div', {tid: 'MF;TF-2;PackageListForm'});
+              tab.Controller.Node.data.node = f.pkg;
+            }
+            queueMicrotask(resume);
+          };
+        };
+        const result = await workspaceTransition(f, 'package_list_activate', {row_id: 'row-1', gesture});
+        const succeeds = frame === 'masked' || frame === 'mask inside card';
+        assert.equal(result.status, succeeds ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result.error));
+        if (succeeds) assert.equal(result.output.tabs.find(tab => tab.active).form_tid, 'MF;TF-2;PackageListForm');
+        else assert.equal(result.error.code, 'WORKSPACE_PACKAGE_LIST_CHANGED');
+        assert.equal(gestures, 1);
+        assert.equal(polls, succeeds || frame === 'mask clears early' ? 1 : 0);
+      });
+    }
   }
 });
 
@@ -3299,12 +3470,34 @@ test('picker cancellation waits for the captured origin and rejects foreign over
 
 test('recent removal validates its Home before and after the single removal gesture', async t => {
   const lastRowCases = ['last row cleanup', 'wrong column on last row', 'foreign mask after file check'];
-  for (const overlay of [null, ...foreignOverlays, 'recent clean', ...lastRowCases]) {
+  const staleTotal = 'stale total';
+  const staleLastTotal = 'stale total with last row cleanup';
+  const rejectedStores = new Map([
+    ['total above limit', {getTotalCount: () => 10001}],
+    ['unexpected stale total', {getTotalCount: () => 3}],
+    ['remote filter', {remoteFilter: true}],
+    ['remote sort', {remoteSort: true}],
+    ['buffered store', {isBufferedStore: true}],
+    ['paged store', {getPageSize: () => 25}],
+    ['other proxy', {getProxy: () => ({type: 'memory'})}],
+    ['active filter', {}],
+  ]);
+  for (const overlay of [null, ...foreignOverlays, 'recent clean', ...lastRowCases, staleTotal, staleLastTotal,
+    ...rejectedStores.keys()]) {
     await t.test(overlay ?? 'own roots', async () => {
       const f = recentFixture();
       const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
-      const last = lastRowCases.includes(overlay);
+      const last = lastRowCases.includes(overlay) || overlay === staleLastTotal;
       if (last) f.rows.get(f.recent.pop()).row.remove();
+      const storeOverride = rejectedStores.get(overlay);
+      if (overlay === staleTotal || overlay === staleLastTotal || storeOverride) {
+        const total = f.recent.length;
+        Object.assign(f.store, {
+          $className: 'Ext.data.Store', remoteFilter: false, remoteSort: false, isFiltered: () => true,
+          getProxy: () => ({type: 'localstorage'}), getPageSize: () => 0, getTotalCount: () => total,
+          getData: () => ({items: f.recent, getSource: () => ({items: [...f.recent]})}),
+        });
+      }
       if (overlay === 'foreign mask after file check') {
         const getFileInfo = f.files.GetFileInfo;
         let reads = 0;
@@ -3331,19 +3524,24 @@ test('recent removal validates its Home before and after the single removal gest
           f.rows.get(record).row.remove();
           f.rows.delete(record);
           menu.remove();
-          if (overlay === 'recent clean' || last) {
+          if (storeOverride) {
+            Object.assign(f.store, overlay === 'active filter'
+              ? {getData: () => ({items: f.recent, getSource: () => ({items: [...f.recent, record]})})}
+              : storeOverride);
+            polls = () => 0;
+          } else if (overlay === 'recent clean' || last) {
             const owner = overlay === 'wrong column on last row' ? 'colPackageName' : 'colActionClean';
             cleanupMask = addRecentCleanMask(f, f.home, owner);
             let waited = 0;
             f.globals.setTimeout = resume => { waited++; queueMicrotask(resume); };
             polls = () => waited;
-          } else if (overlay) polls = transientWorkspaceOverlay(f, overlay);
+          } else if (overlay && overlay !== staleTotal) polls = transientWorkspaceOverlay(f, overlay);
           else applyWorkspaceMasks(f, [() => root, ...cardMasks(f.home)], () => {});
         };
       };
       const options = {package_path: '/analyst/demo.lgp', row_id: 'recent-0'};
       const result = await workspaceTransition(f, 'recent_remove', options);
-      const rejected = overlay && overlay !== 'last row cleanup';
+      const rejected = overlay && !['last row cleanup', staleTotal, staleLastTotal].includes(overlay);
       assert.equal(result.status, rejected ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result.error));
       if (rejected) {
         assert.equal(result.error.code, overlay === 'foreign mask after file check'

@@ -17,26 +17,6 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
   const sameGrid = (a, b) => a?.grid === b?.grid && a?.element === b?.element && sameList(a?.records ?? [], b?.records ?? [], (x, y) => x === y)
     && JSON.stringify(a?.values) === JSON.stringify(b?.values) && JSON.stringify(a?.output) === JSON.stringify(b?.output);
   const sameSnapshot = (a, b) => sameWorkspace(a, b) && sameGrid(a.grid, b.grid);
-  const emptyRecentCleanupMask = ({active, grid, overlays}) => {
-    const formTid = active?.output.form_tid;
-    if (!formTid?.endsWith(';HomePage') || active.pkg || active.output.icon !== 'maptree-icon-homepage'
-      || grid?.kind !== 'recent' || grid.values.length || overlays.dialogs.length || overlays.menus.length) return null;
-    const store = grid.grid.getStore();
-    const source = store?.getSource?.();
-    if (store?.isLoading?.() !== false || source?.isLoading?.() !== false || store.getCount?.() !== 0) return null;
-    const rows = ui.readCompleteStoreRows(source, {maxItems: 10000});
-    if (!rows.complete || rows.items.length) return null;
-    const matches = overlays.blockingMasks.filter(mask => {
-      const owner = mask.closest('[data-tid]');
-      return mask.isConnected && mask.ownerDocument === document && active.form.contains(owner)
-        && owner?.getAttribute('data-tid') === formTid + ';colActionClean'
-        && mask.getAttribute('data-tid') === null && mask.getAttribute('role') === 'presentation'
-        && mask.matches('.x-mask.x-border-box:not(.x-mask-msg):not(.bg-mask-message)');
-    });
-    return matches.length === 1 ? matches[0] : null;
-  };
-  const blockedAfterRecentRemoval = snapshot => snapshot.output.blocked && !(input.command === 'recent_remove'
-    && snapshot.overlays.blockingMasks.length === 1 && emptyRecentCleanupMask(snapshot));
   const clear = (state, waitingForMask = false) => {
     need(!state.output.blocked || waitingForMask, 'WORKSPACE_UI_BLOCKED');
     need(!ui.all('.mxCellEditor').length, 'WORKSPACE_LABEL_EDIT_ACTIVE');
@@ -59,9 +39,29 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
   };
   try {
     const base = createState(ui, task);
+    const emptyRecentCleanupMask = ({active, grid, overlays}) => {
+      const formTid = active?.output.form_tid;
+      if (!formTid?.endsWith(';HomePage') || active.pkg || active.output.icon !== 'maptree-icon-homepage'
+        || grid?.kind !== 'recent' || grid.values.length || overlays.dialogs.length || overlays.menus.length) return null;
+      const store = grid.grid.getStore();
+      const source = store?.getSource?.();
+      if (store?.isLoading?.() !== false || source?.isLoading?.() !== false || store.getCount?.() !== 0) return null;
+      const rows = base.readRecentSourceRows(source);
+      if (!rows.complete || rows.items.length) return null;
+      const matches = overlays.blockingMasks.filter(mask => {
+        const owner = mask.closest('[data-tid]');
+        return mask.isConnected && mask.ownerDocument === document && active.form.contains(owner)
+          && owner?.getAttribute('data-tid') === formTid + ';colActionClean'
+          && mask.getAttribute('data-tid') === null && mask.getAttribute('role') === 'presentation'
+          && mask.matches('.x-mask.x-border-box:not(.x-mask-msg):not(.bg-mask-message)');
+      });
+      return matches.length === 1 ? matches[0] : null;
+    };
+    const blockedAfterRecentRemoval = snapshot => snapshot.output.blocked && !(input.command === 'recent_remove'
+      && snapshot.overlays.blockingMasks.length === 1 && emptyRecentCleanupMask(snapshot));
     const read = () => {
       const current = base.read();
-      current.grid = readGrid(ui, task, current, base.normalizePath);
+      current.grid = readGrid(ui, task, current, base);
       if (current.grid?.kind === 'recent') current.output.recent = current.grid.output;
       if (current.grid?.kind === 'packages') current.output.package_list = current.grid.output;
       return current;

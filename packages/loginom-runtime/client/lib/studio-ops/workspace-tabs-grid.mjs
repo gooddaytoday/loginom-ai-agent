@@ -1,4 +1,4 @@
-export function readWorkspaceGrid(ui, task, state, normalizePath) {
+export function readWorkspaceGrid(ui, task, state, {normalizePath, readRecentSourceRows}) {
   const active = state.active;
   const formTid = active?.output.form_tid;
   const packages = formTid?.endsWith(';PackagesListForm');
@@ -55,7 +55,7 @@ export function readWorkspaceGrid(ui, task, state, normalizePath) {
   }
 
   if (store?.$className !== 'Ext.data.ChainedStore') return null;
-  const source = ui.readCompleteStoreRows(store.getSource?.(), {maxItems: 10000});
+  const source = readRecentSourceRows(store.getSource?.());
   const shown = store.getRange?.();
   if (!source.complete || !Array.isArray(shown) || shown.length !== store.getCount?.()
     || new Set(shown).size !== shown.length || !shown.every(record => source.items.includes(record))) return null;
