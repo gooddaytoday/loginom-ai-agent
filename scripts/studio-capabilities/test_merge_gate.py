@@ -2978,6 +2978,33 @@ class MergeGateTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
                     check_pair(pr_d, up_d)
 
+        # Two modified barriers (bridge.mjs imports executor.mjs, executor.mjs imports node-target.mjs)
+        # must expand executor.mjs 1-hop regardless of seed pop order (independent of PYTHONHASHSEED).
+        two_barrier_base = self.domain_repo_files({
+            lib + "bridge.mjs": "import {e} from './executor.mjs';\nexport const b = e;\n",
+            lib + "executor.mjs": "import {nt} from './node-target.mjs';\nexport const e = nt;\n",
+            lib + "node-target.mjs": "export const nt = 1;\n",
+        })
+        git("checkout", "-q", "--detach", merge_base)
+        tb_base = commit(two_barrier_base)
+        tb_head = commit({
+            lib + "bridge.mjs": "import {e} from './executor.mjs';\nexport const b = e + 1;\n",
+            lib + "executor.mjs": "import {nt} from './node-target.mjs';\nexport const e = nt + 1;\n",
+        })
+        with patch.object(gate, "ROOT", root):
+            for order in (
+                [lib + "bridge.mjs", lib + "executor.mjs"],
+                [lib + "executor.mjs", lib + "bridge.mjs"],
+            ):
+                with self.subTest(case="two_barriers_order", order=order[0]):
+                    self.assertIn(lib + "node-target.mjs", gate._client_closure(order, tb_head))
+            git("checkout", "-q", "--detach", tb_base)
+            tb_up = commit({lib + "node-target.mjs": "export const nt = 2;\n"})
+            with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+                gate.verify_client_import_closure(
+                    tb_up, tb_head, gate.file_changes(tb_base, tb_head), gate.file_changes(tb_base, tb_up),
+                )
+
     def test_merged_skill_links_reachability_and_dock_tool_contracts(self):
         root, git, commit = self.git_fixture()
         base_files = self.domain_repo_files()

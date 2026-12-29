@@ -759,14 +759,15 @@ def _direct_client_imports(source_bytes):
 
 
 def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
-    seen = set()
+    seen = set(seeds)
+    expanded = set()
     queue = list(seeds)
     cache = {}
     while queue:
         path = queue.pop()
-        if path in seen:
+        if path in expanded:
             continue
-        seen.add(path)
+        expanded.add(path)
         expand_barrier_one_hop = path in CLOSURE_ONE_HOP_BARRIERS and path in seeds
         if path in CLOSURE_TRAVERSAL_BARRIERS and not expand_barrier_one_hop:
             continue
@@ -781,9 +782,8 @@ def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
             target = posixpath.normpath(posixpath.join(posixpath.dirname(path), rel))
             if not target.startswith(CLIENT_LIB):
                 continue
-            if expand_barrier_one_hop:
-                seen.add(target)
-            elif target not in seen:
+            seen.add(target)
+            if not expand_barrier_one_hop and target not in expanded:
                 queue.append(target)
     return seen
 

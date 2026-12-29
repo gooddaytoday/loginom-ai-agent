@@ -127,3 +127,23 @@ test('rollback reports requiredSkillCapDelta instead of dropping routes when SKI
   assert.ok(report.requiredSkillCapDelta > 0);
   assert.equal(report.routes, 82);
 });
+
+test('rollback preserves mandatory skill contracts and refuses repeated execution', t => {
+  for (const with2249 of [false, true]) {
+    const dir = cloneFixture(t);
+    rollbackStudioRouting(dir, {with2249});
+    const skillText = readFileSync(join(dir, 'packages/product/skills/loginom-automation/SKILL.md'), 'utf8');
+    assert.ok(skillText.includes('Base directory for this skill'));
+    assert.ok(skillText.includes('The resource list'));
+    assert.ok(skillText.includes('literally'));
+    assert.ok(skillText.includes('Always use dock_connection_sqlite_manage(list_cards) for SQLite-only inventory, including unfiltered lists. Inspect, link, replace or delete'));
+    assert.ok(skillText.includes('Use `UTF8` or `WIN1251` for Cyrillic Deductor Warehouse [Firebird] data'));
+    assert.ok(skillText.includes('references/studio/connections-sqlite-manage.md'));
+    assert.ok(!skillText.includes('index-connections-db.md'));
+
+    const regPath = join(dir, 'packages/loginom-runtime/client/lib/studio-ops/registry.mjs');
+    const regBefore = readFileSync(regPath, 'utf8');
+    assert.throws(() => rollbackStudioRouting(dir, {with2249}), /not a domain aggregator/);
+    assert.equal(readFileSync(regPath, 'utf8'), regBefore);
+  }
+});

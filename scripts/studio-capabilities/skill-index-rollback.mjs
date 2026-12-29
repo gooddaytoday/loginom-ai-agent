@@ -31,6 +31,13 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   // 1. Dynamically merge ALL current domain registries (preserving multi-symbol imports & post-PR1 ops).
   const rootPath = join(opsDir, 'registry.mjs');
   const rootSrc = readFileSync(rootPath, 'utf8');
+  if (!/\.\.\.[A-Z_]+_STUDIO_OPS/.test(rootSrc)) {
+    throw new Error('Root registry.mjs is not a domain aggregator; rollback already applied?');
+  }
+  const missingDomainFiles = DOMAIN_FILES.map(([fileName]) => fileName).filter(fileName => !existsSync(join(opsDir, fileName)));
+  if (missingDomainFiles.length > 0) {
+    throw new Error(`Missing domain registry files before rollback: ${missingDomainFiles.join(', ')}`);
+  }
   const freezeMarker = 'export const STUDIO_OPS = Object.freeze([';
   const freezeIdx = rootSrc.indexOf(freezeMarker);
   const suffixIdx = freezeIdx >= 0 ? rootSrc.indexOf(']);', freezeIdx) : -1;
@@ -42,7 +49,6 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   const orderedSymbols = [];
   for (const [fileName] of DOMAIN_FILES) {
     const filePath = join(opsDir, fileName);
-    if (!existsSync(filePath)) continue;
     const text = readFileSync(filePath, 'utf8');
     const declIdx = text.indexOf('export const ');
     const importsPart = declIdx >= 0 ? text.slice(0, declIdx) : text;
@@ -62,6 +68,9 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
         if (!orderedSymbols.includes(sym)) orderedSymbols.push(sym);
       }
     }
+  }
+  if (orderedSymbols.length === 0) {
+    throw new Error('No Studio operations collected from domain registries; refusing to overwrite registry.mjs');
   }
   const importLines = [...groupedImports.entries()].map(([mod, syms]) => `import {${syms.join(', ')}} from '${mod}';`);
   const monoRegistry = `${importLines.join('\n')}\nexport const STUDIO_OPS = Object.freeze([\n${orderedSymbols.map(s => `  ${s},`).join('\n')}\n]);${suffix}`;
@@ -106,12 +115,18 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   const skillPath = join(skillDir, 'SKILL.md');
   const skillTxt = readFileSync(skillPath, 'utf8');
   const startMarker = '## Studio Operations\n';
+  const tableMarker = '| Domain | Index |\n';
   const endMarker = '\nUse exact Studio labels in the references and in observed identities.';
   const sIdx = skillTxt.indexOf(startMarker);
-  const eIdx = skillTxt.indexOf(endMarker, sIdx);
-  if (sIdx < 0 || eIdx < 0) {
-    throw new Error('Cannot locate ## Studio Operations section in SKILL.md');
+  const tIdx = sIdx >= 0 ? skillTxt.indexOf(tableMarker, sIdx) : -1;
+  const eIdx = tIdx >= 0 ? skillTxt.indexOf(endMarker, tIdx) : -1;
+  if (sIdx < 0 || tIdx < 0 || eIdx < 0) {
+    throw new Error('Cannot locate ## Studio Operations domain table in SKILL.md');
   }
+  const preservedPreamble = skillTxt
+    .slice(sIdx + startMarker.length, tIdx)
+    .replace('Always read the matching domain index below before calling Studio `dock_*` operations.\n', '')
+    .replace('(references/studio/index-connections-db.md)', '(references/studio/connections-sqlite-manage.md)');
 
   const report = {
     with2249,
@@ -126,7 +141,7 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
 
   if (!with2249) {
     const rows = routes.map(r => `| ${r.area} | ${r.refCell.replace(LINK_RE, (_, t) => _.replace(`(${t})`, `(references/studio/${t})`))} |`);
-    const section = `## Studio Operations\n\n| Area | Reference |\n| --- | --- |\n${rows.join('\n')}\n`;
+    const section = `## Studio Operations\n${preservedPreamble}| Area | Reference |\n| --- | --- |\n${rows.join('\n')}\n`;
     const nextSkill = skillTxt.slice(0, sIdx) + section + skillTxt.slice(eIdx);
     writeFileSync(skillPath, nextSkill, 'utf8');
     report.skillBytes = Buffer.byteLength(nextSkill, 'utf8');
@@ -158,7 +173,7 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
       writeFileSync(join(refsDir, fileName), body, 'utf8');
       report.splitFiles.push(fileName);
     }
-    const section = '## Studio Operations\n\nSee [Studio operations](references/studio-operations.md).\n';
+    const section = `## Studio Operations\n${preservedPreamble}See [Studio operations](references/studio-operations.md).\n`;
     const nextSkill = skillTxt.slice(0, sIdx) + section + skillTxt.slice(eIdx);
     writeFileSync(skillPath, nextSkill, 'utf8');
     report.skillBytes = Buffer.byteLength(nextSkill, 'utf8');
