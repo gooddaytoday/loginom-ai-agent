@@ -1059,12 +1059,12 @@ def _collect_storage_hashes(runner: SystemRunner, server_name: str) -> dict[str,
     return files
 
 
-def _build_shared_dirs_xml(dir_names: list[str], allowed_users: list[str]) -> bytes:
+def _build_shared_dirs_xml(shared_dirs: list[tuple[str, list[str]]]) -> bytes:
     root = ET.Element("SharedDirectories")
-    for dir_name in dir_names:
+    for dir_name, allowed_users in shared_dirs:
         directory = ET.SubElement(root, "Item", Name=dir_name)
         permissions = ET.SubElement(directory, "Permissions")
-        for username in allowed_users:
+        for username in dict.fromkeys(allowed_users):
             ET.SubElement(permissions, "Item", User=username)
     ET.indent(root, space="\t")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
@@ -1092,9 +1092,13 @@ def cmd_seed(
     expected_records: list[dict] = []
 
     if use_shared or use_personal_ro:
-        storage_dir = use_shared or f"{user}/ro"
         preseeded_shared_dir = meta.get("preseeded_shared_dir")
-        needs_shared_config = use_shared is not None and use_shared != preseeded_shared_dir
+        needs_shared_config = use_shared is not None and (
+            not preseeded_shared_dir or use_shared.lower() != preseeded_shared_dir.lower()
+        )
+        if use_shared and not needs_shared_config:
+            use_shared = preseeded_shared_dir
+        storage_dir = use_shared or f"{user}/ro"
         # The preseeded directory already has the required owner and mode.
         if use_personal_ro or needs_shared_config:
             tar_entries.append((f"UserStorage/{storage_dir}", None, 0o555))
@@ -1118,10 +1122,13 @@ def cmd_seed(
             runner.run(["docker", "stop", server_name])
         _docker_cp_tar(runner, server_name, "/workdir", build_tar_bytes(tar_entries, uid=0, gid=0))
         if needs_shared_config:
-            shared_dirs = [storage_dir]
+            shared_dirs = [(storage_dir, [user, "qa_viewer"])]
             if preseeded_shared_dir:
-                shared_dirs.insert(0, preseeded_shared_dir)
-            shared_config = _build_shared_dirs_xml(shared_dirs, [user, "qa_viewer"])
+                preseeded_users = [
+                    username for username, role in USERS_SPEC if role in ("designer", "viewer")
+                ]
+                shared_dirs.insert(0, (preseeded_shared_dir, preseeded_users))
+            shared_config = _build_shared_dirs_xml(shared_dirs)
             _docker_cp_tar(
                 runner,
                 server_name,
