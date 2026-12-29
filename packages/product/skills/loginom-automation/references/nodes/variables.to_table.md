@@ -45,16 +45,20 @@
 Поддерживаются непустые исходные наборы integer, real, boolean, string,
 datetime и типизированный NULL. Сохранённый узел выполняй в его текущем режиме.
 
-Смена режима и правка источника делаются на том же узле, новый преобразователь
-не создаётся. Для «в строки» или обратно «в столбцы» вызови `dock_node_apply`,
-`target:{kind:"existing",ref:NodeRef}`, `type:"variables.to_table"`, нужный
-`mode`, `parameters:{}`, `mappings:[]`, прежний `variable_inputs` и
-`finish:"execute"`. Связь и её порты остаются; GUID узла не меняется. Если в
-запросе есть `mappings` при смене режима, будет отказ до изменения: выход
-пересоздаётся, настраивай соответствие отдельным вызовом. Изменение,
-удаление или добавление переменной делай в самом источнике (его узел,
-`target.kind:"existing"`), затем снова выполни тот же преобразователь и
-прочитай выход 0 целиком: порядок, схема, значения, NULL ≠ пустая строка.
-После добавления и удаления набор и порядок берутся из источника.
+Для смены `rows` ↔ `columns` вызови только `dock_node_apply` с
+`target:{kind:"existing",ref:NodeRef}`, `type:"variables.to_table"`, нужный `mode`,
+`parameters:{}`, `mappings:[]`, прежний `variable_inputs`. Для смены режима и
+повторного расчёта укажи `finish:"execute"`, `read.ports:[0]`, достаточный
+`sample_rows` и `require_exact_numbers:true`.
+Вызывай `studio.variables.mapping` только по явной просьбе настроить соответствие.
+При `VARIABLE_MAPPING_REFUSED` деактивируй владельца порта через
+`dock_scenario_execution(mode:"deactivate_node")`, дождись подтверждения
+и повтори маппинг с новым `operation_id`.
+
+Меняй состав и значения в существующем источнике (`variables.user` / `values`,
+`finish:"done"`, `parameters.variables` / `parameters.remove`). Затем вызови
+`dock_node_apply` для того же узла в текущем режиме с чтением выше.
+Дождись свежего типизированного `node_checkpoint` и проверь его до смены режима.
+`scenario.execution` такой результат не выдаёт.
 Variant на входе и пустые наборы требуют отдельного назначения.
 <!-- /mode -->
