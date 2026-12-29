@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {isDeepStrictEqual} from 'node:util';
 import {alignReadSchema,buildNodeReadRequest,isUnchangedTextImportExecution,isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {releasePendingNode,NODE_RELEASE_BUDGET_MS} from '../lib/node-pending-release.mjs';
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
+import {existingOutputExecution} from '../lib/node-execution-evidence.mjs';
+import {createTreeConversionNodeSupport} from '../lib/tree-conversion-node.mjs';
 import {Page,runtime,build} from './support/executor-fixture.mjs';
 
 const node={document_id:'doc',workflow_id:'wf',node_id:'sorting'};
@@ -14,6 +17,119 @@ const source={parameters:{contract_revision:'1.0.0',target:{type:'transform.sort
 const request=()=>buildNodeReadRequest({operation_id:'read-ru',source_operation_id:'rename-ru',execution:'execute'},source);
 const refused={operation_id:'read-ru:n19',action_key:'ui.act',status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,
  cleanup_complete:true,error:{code:'GRAPH_EXECUTION_CONTEXT_CHANGED'},trace:[{event:'ui_observation_started'}]};
+
+const treeNode={...node,node_id:'table-tree'};
+const treeNodes=[
+ {path:'',name:'Root',label:'Root',type:'object',is_array:false},
+ {path:'/items',name:'items',label:'items',type:'object',is_array:true},
+ {path:'/items/When',name:'When',label:'When',type:'datetime',is_array:false,source_field:'OccurredAt'},
+ {path:'/items/Value',name:'Value',label:'Value',type:'variant',is_array:false,source_field:'Payload'},
+];
+const treeSchema=treeNodes.map(({source_field,...field},index)=>({...field,index,
+ parent:[null,0,1,1][index],children:[[1],[2,3],[],[]][index],is_container:field.type==='object'}));
+
+async function releasedTreeFixture({nativeNode=treeNode,nativeGroup='1',schema=treeSchema}={}){
+ const type='trees.from_table',executionId='doc:root:1',calls=[];
+ const ok=value=>({verified:true,cleanup_complete:true,...value});
+ const {nodeApplyHandlers}=createTreeConversionNodeSupport({},{table:true});
+ const graph={complete:true,document_id:'doc',workflow_ref:workflow,
+  nodes:[{ref:treeNode,type,label:'Tree',inputs:[0],outputs:[0]}],links:[],foreign_links:[]};
+ const progress_state={verified:true,source:'native_progress_record',state:'completed'};
+ const snapshot={verified:true,show_completed:true,inventory_complete:true,root_id:'root',
+  node_context:{...nativeNode,verified:true,surface:'graph'},native_state:{active:true,running:false,locked:false},
+  processes:[{process_id:nativeGroup,record_id:'group',parent_id:null,error:false,children_loaded:true,progress_state},
+   {process_id:nativeGroup+'.1',record_id:'child',parent_id:nativeGroup,error:false,progress_state,
+    owner:{verified:true,node_id:nativeNode.node_id,source:'native_process_model_identity'}}]};
+ const output={port:0,port_guid:'tree-port',port_kind:'tree',fresh:true,execution_id:'doc:root:'+nativeGroup,
+  freshness_basis:'completed_execution_port_source',sample_complete:true,tree:{complete:true,schema}};
+ const f=runtime(new Page(),{nodeApplyHandlers,onRecord:async event=>event,
+  nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),preflight:async()=>{},
+   verifyWorkflow:async()=>ok({status:'SUCCEEDED',effect_possible:false,document_id:'doc',workflow_ref:workflow})}),
+  nodeApplyDriverFactory:options=>{
+   const {operation}=options;
+   if(operation.id==='tree-apply')return {
+    verifySource:async()=>ok({}),mapPorts:async()=>ok({}),openWizard:async()=>ok({}),
+    configureCalculator:async()=>ok({configuration:{verified:true,inventory_complete:true,kind:'table_to_tree',node_context:treeNode,nodes:treeNodes},
+     validation:{status:'accepted_by_loginom_next'}}),
+    finish:async(mode)=>ok({mode,settings_applied:true,execution_started:false}),
+    finishGraph:async(mode)=>{calls.push('execute');return ok({mode,settings_applied:true,execution_started:true,execution_id:executionId});},
+    waitExecution:async()=>ok({status:'completed',execution_id:executionId}),
+    readOutput:async()=>{calls.push('first-read');throw Error('The first tree read stopped');},
+    verifyContinuation:async()=>false,
+    releasePendingPhases:['read'],
+    releasePending:async()=>ok({node_context:treeNode,cleanup:{}}),
+   };
+   const channel={readExistingProcesses:async()=>structuredClone(snapshot),readOutputPort:async({port,execution,requireExactNumbers})=>{
+    calls.push('reread');assert.equal(port,0);assert.equal(execution.execution_id,executionId);
+    assert.equal(requireExactNumbers,true);
+    return {output};
+   }};
+   const create=vm.runInNewContext('('+createNodeReadDrivers.toString()+')',{
+    createNodeProcedure:()=>channel,existingOutputExecution,isDeepStrictEqual,
+    createNodeExecutionProcedure:()=>({prepare:async()=>{calls.push('execute');throw Error('Unexpected Execute');}}),
+    need:(value,message)=>{if(!value)throw Error(message);},verified:ok,
+    alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,
+   });
+   return create(options,{});
+  }});
+ const request={operation_id:'tree-apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
+  target:{kind:'existing',type,ref:treeNode},inputs:[],mode:'manual_structure',parameters:{},mappings:[],finish:'execute',
+  read:{ports:[0],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
+ f.startNodeApply(request);
+ const first=await f.waitNodeApply(request.operation_id,{timeoutMs:1000});
+ assert.equal(first.outcome?.status,'AMBIGUOUS',JSON.stringify(first));
+ assert.equal(first.outcome.output.pending_phase,'read');
+ const release=await f.recover(request.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release-tree'});
+ assert.equal(release.status,'SUCCEEDED',JSON.stringify(release));
+ const released=release.output.original_outcome.output;
+ assert.deepEqual(released.output.ports,[]);
+ assert.equal(released.execution.execution_id,executionId);
+ assert.match(released.next_step.instruction,/source_operation_id:"tree-apply"/);
+ return {calls,output,async reread(args={}){
+  await f.startNodeRead({operation_id:'reread-tree',source_operation_id:request.operation_id,...args});
+  const job=await f.waitNodeApply('reread-tree',{timeoutMs:1000});
+  assert.ok(job.outcome,JSON.stringify(job));
+  return job.outcome;
+ }};
+}
+
+test('a released table-to-tree execution can read port zero when its first read returned no receipt',async()=>{
+ const f=await releasedTreeFixture();
+ const result=await f.reread();
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ assert.deepEqual(result.output.output.ports,[f.output]);
+ assert.deepEqual(f.calls,['execute','first-read','reread']);
+});
+
+test('a released table-to-tree read refuses a changed native tree schema without another Execute',async()=>{
+ const schema=structuredClone(treeSchema);
+ schema[2].type='string';
+ const f=await releasedTreeFixture({schema});
+ const result=await f.reread();
+ assert.notEqual(result.status,'SUCCEEDED');
+ assert.match(result.error.message,/Retained table-to-tree schema changed/);
+ assert.deepEqual(result.output.output.ports,[]);
+ assert.deepEqual(f.calls,['execute','first-read','reread']);
+});
+
+for(const [description,options,message] of [
+ ['foreign node',{nativeNode:{...treeNode,node_id:'foreign'}},/Process history belongs to another prepared node/],
+ ['replacement execution',{nativeGroup:'2'},/no longer the current completed execution/],
+])test('a released table-to-tree read refuses a '+description+' before reading the port',async()=>{
+ const f=await releasedTreeFixture(options);
+ const result=await f.reread();
+ assert.equal(result.status,'FAILED',JSON.stringify(result));
+ assert.equal(result.error.code,'NODE_OUTPUT_NOT_FRESH');
+ assert.match(result.error.message,message);
+ assert.deepEqual(f.calls,['execute','first-read']);
+});
+
+test('a released table-to-tree read rejects explicit Execute and any port other than zero',async()=>{
+ const f=await releasedTreeFixture();
+ for(const args of [{execution:'execute'},{read:{ports:[1]}},{read:{variable_ports:[0]}}])
+  await assert.rejects(()=>f.reread(args),/require existing execution and port 0/);
+ assert.deepEqual(f.calls,['execute','first-read']);
+});
 
 async function fixture(fault,phase='finish'){
  const page=new Page();page.addNode('Report',104,104,[]);const calls=[],records=[];let operation,reads=0;
