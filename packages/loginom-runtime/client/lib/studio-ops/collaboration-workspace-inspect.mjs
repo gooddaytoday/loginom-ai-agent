@@ -2,7 +2,7 @@ export async function runCollaboration(page, task, runtime, _poll, _evaluate, ma
   const input = JSON.stringify(task);
   const result = await page.evaluate(`(${context})((${runtime})(${input}), ${input}, ${browser})`);
   const allowPackageSaved = task.parameters?.command === 'save_all' && task.parameters?.confirm_save === true;
-  return makeReceipt(task, {actionKey: task.actionKey, allowPackageSaved, ...result});
+  return makeReceipt(task, {actionKey: task.actionKey, ...result, allowPackageSaved});
 }
 
 export async function collaborationContext(ui, task, perform) {

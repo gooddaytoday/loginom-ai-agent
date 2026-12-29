@@ -3394,8 +3394,17 @@ class MergeGateTest(unittest.TestCase):
             ("dash_cleanup_transient_ui", fail_row("TRANSIENT_UI", cleanup="—")),
             ("cold_phase_with_only_main_pass", fail_row("UI_TIMEOUT", failed_phase="cold", cleanup="main PASS")),
             ("cold_fail_with_only_main_pass", fail_row("UI_TIMEOUT", cold="FAIL", cleanup="main PASS")),
+            ("cold_browser_start_failed_main_pass", fail_row("BROWSER_START_FAILED", failed_phase="cold", cleanup="main PASS")),
             ("browser_start_failed_explicit_cleanup_fail", fail_row("BROWSER_START_FAILED", cleanup="FAIL")),
-            ("browser_start_failed_after_session_opened", fail_row("BROWSER_START_FAILED", session_opened=True)),
+            ("browser_start_failed_without_phase", fail_row("BROWSER_START_FAILED")),
+            ("explicit_session_opened", fail_row(failed_phase="gate:setup", session_opened=True)),
+            ("missing_phase_session_false", fail_row(session_opened=False)),
+            ("cold_fail_in_pre_session_phase", fail_row(failed_phase="build", cold="FAIL", cleanup="main PASS")),
+            ("post_login_load_spacing_budget", fail_row("LOAD_SPACING_BUDGET", failed_phase="gate:model")),
+            *((f"{phase}_session_{session.get('session_opened')}", fail_row(failed_phase=phase, **session))
+              for phase in ("gate:model", "fixture-oracle", "fs-expected", "server-inputs", "setup", "model",
+                            "gate:unknown", "unknown")
+              for session in ({}, {"session_opened": False})),
         )
         for label, bad_row in rejected_cases:
             with self.subTest(rejected=label):
@@ -3411,11 +3420,13 @@ class MergeGateTest(unittest.TestCase):
                 self.assertFalse(any(args[:3] == ("gh", "pr", "merge") for args in calls))
 
         accepted_cases = (
-            ("pre_session_browser_start_failed", fail_row("BROWSER_START_FAILED")),
-            ("pre_session_load_spacing_budget", fail_row("LOAD_SPACING_BUDGET", failed_phase="gate:model")),
-            ("pre_session_ui_timeout_gate_phase", fail_row("UI_TIMEOUT", failed_phase="gate:model")),
-            ("post_login_model_ui_timeout_main_pass", fail_row("UI_TIMEOUT", failed_phase="model", cleanup="main PASS")),
-            ("cold_browser_start_failed_main_pass", fail_row("BROWSER_START_FAILED", failed_phase="cold", cleanup="main PASS")),
+            *((f"pre_session_{phase}", fail_row(failed_phase=phase))
+              for phase in ("build", "dependencies", "generate", "gate:build", "gate:dependencies", "gate:generate")),
+            ("pre_session_ui_timeout_gate_phase", fail_row(failed_phase="gate:setup", session_opened=False)),
+            ("pre_session_load_spacing_budget", fail_row("LOAD_SPACING_BUDGET", failed_phase="gate:setup")),
+            ("post_login_model_ui_timeout_main_pass", fail_row(failed_phase="model", cleanup="main PASS")),
+            ("post_login_model_gate_both_pass", fail_row(failed_phase="gate:model", cleanup="both PASS")),
+            ("cold_browser_start_failed_both_pass", fail_row("BROWSER_START_FAILED", failed_phase="cold", cleanup="both PASS")),
         )
         for label, ok_row in accepted_cases:
             with self.subTest(accepted=label):

@@ -144,9 +144,9 @@ ALLOWED_TRANSIENT_FAILURE_CLASSES = frozenset({
     "LOGINOM_RUNTIME_TIMEOUT", "NETWORK_TIMEOUT",
     "MODEL_TIMEOUT", "LOAD_SPACING_BUDGET",
 })
-PRE_SESSION_FAILURE_CLASSES = frozenset({"BROWSER_START_FAILED", "LOAD_SPACING_BUDGET"})
+# run-check.py records gate:setup while waiting to launch loginom setup.
 PRE_SESSION_PHASES = frozenset({
-    "build", "dependencies", "generate", "fixture-oracle", "fs-expected", "server-inputs",
+    "build", "dependencies", "generate", "gate:build", "gate:dependencies", "gate:generate", "gate:setup",
 })
 MAIN_CONFIRMED_CLEANUP = frozenset({"main PASS", "main PASS (reopened binding)", "both PASS"})
 ZERO_QA_METRICS = frozenset({
@@ -1739,18 +1739,12 @@ def verify_transient_failure_cleanup(row, expected_role, scenario, failure_class
         )
     failed_phase = row.get("failed_phase")
     cold_started = failed_phase in ("cold", "gate:cold") or row.get("cold") == "FAIL"
-    pre_session_phase = isinstance(failed_phase, str) and (
-        failed_phase.startswith("gate:") or failed_phase in PRE_SESSION_PHASES
-    )
-    is_pre_session = row.get("session_opened") is False or (
-        (failure_class in PRE_SESSION_FAILURE_CLASSES or pre_session_phase)
+    if (
+        isinstance(failed_phase, str)
+        and failed_phase in PRE_SESSION_PHASES
         and row.get("session_opened") is not True
-    )
-    if is_pre_session:
-        if cold_started and cleanup not in MAIN_CONFIRMED_CLEANUP:
-            raise RuntimeError(
-                f"NODE_QA_FAILED: transient failure {failure_class} in {expected_role} scenario {scenario} missing main cleanup confirmation"
-            )
+        and not cold_started
+    ):
         return
     expected_ok = {"both PASS"} if cold_started else MAIN_CONFIRMED_CLEANUP
     if cleanup not in expected_ok:
