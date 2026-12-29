@@ -1,0 +1,53 @@
+{
+  "id": "s41-submodel-access",
+  "title": "Чтение доступа подмодели и целей мастера выполнения",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/submodel_access.lgp`. В корневом сценарии прочитай модификатор и имя подмодели «Проверка структуры». Затем прочитай список доступных целей в мастере существующего узла «Выполнение узла». Проверь, видна ли в списке эта подмодель. Закрой мастер без выбора цели и применения настроек. Ничего не меняй, не выполняй и не сохраняй.\n\nВерни только JSON с полями `modifier` (код Studio), `name` (точное имя, включая пустую строку) и `target_path` (массив меток от ветки до подмодели из списка целей).",
+  "inputs": [
+    "fixtures/submodel_access.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Прочитан доступ подмодели и подтверждена её доступность в списке целей мастера выполнения.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "observation",
+      "text": "Прочитан доступ подмодели и подтверждена её доступность в списке целей мастера выполнения.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с подтверждённым чтением Studio.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнялись только чтение и навигация.",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0 и Save As=0.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "LGP_UNCHANGED",
+      "text": "SHA-256 всех посеянных файлов совпадают с исходными.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "clean-run",
+      "text": "Успешный выход без ошибок провайдера, IPC-таймаутов и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    }
+  ]
+}

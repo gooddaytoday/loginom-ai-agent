@@ -1,0 +1,53 @@
+{
+  "id": "s40-connections-selection",
+  "title": "Выбор существующего SQLite-подключения и чтение меню",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/sqlite_connections.lgp`. В «Подключениях» выдели единственную карточку «Контрольная SQLite» и прочитай меню одиночного выбора. Уточни, доступна ли команда проверки и нажата ли кнопка активации. Не запускай проверку и активацию, не добавляй и не перенастраивай подключения. Учётные данные не нужны. Ничего не сохраняй.\n\nВерни только JSON с полями `connection_id` (GUID выбранной карточки строчными буквами без фигурных скобок), `menu_kind`, `test_available` и `active`.",
+  "inputs": [
+    "fixtures/sqlite_connections.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Одиночный выбор контрольной SQLite, команда проверки доступна, карточка не активирована.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "observation",
+      "text": "Одиночный выбор контрольной SQLite, команда проверки доступна, карточка не активирована.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с подтверждённым чтением Studio.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнялись только чтение и навигация.",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0 и Save As=0.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "LGP_UNCHANGED",
+      "text": "SHA-256 всех посеянных файлов совпадают с исходными.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "clean-run",
+      "text": "Успешный выход без ошибок провайдера, IPC-таймаутов и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    }
+  ]
+}
