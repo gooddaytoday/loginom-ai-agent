@@ -207,3 +207,18 @@ test('a duplicated painted record refuses evidence but keeps the cached filter a
  const broken=await readNodeProcesses(f.page,{},f.readNode);
  assert.equal(broken.reason,'duplicate_rendered_record');assert.equal(broken.native_history,undefined);
 });
+
+// The own code of Loginom 7.4.2: hiding the console drops its subscription, showing it subscribes and queues a new reading of the list.
+test('a process read says whether the console has read its list anew since it was opened',async()=>{
+ const f=fixture(),lock=Symbol('MethodLock_DoProgressUpdate'),read=async()=>(await readNodeProcesses(f.page,{},f.readNode)).list_current;
+ assert.equal(await read(),undefined,'another version of the client says nothing');
+ const form={FTreeStore:f.store,FProgressTrackerCookie:null,FRefreshGrid:true,[lock]:{FQueue:{IsEmpty:false}}};f.store.updating=0;
+ f.panel.id='panel';f.views.panel={Controller:{FProgressForm:form}};
+ assert.equal(await read(),false,'opened, not subscribed yet');
+ form.FProgressTrackerCookie={};assert.equal(await read(),false,'subscribed, the reading waits in the queue');
+ f.store.updating=1;assert.equal(await read(),false,'the list is being read');
+ f.store.updating=0;form[lock].FQueue.IsEmpty=true;assert.equal(await read(),true);
+ // The very first console subscribes before it is shown and has read nothing until its filter is pressed.
+ delete form.FRefreshGrid;assert.equal(await read(),false);
+ form.FRefreshGrid=false;form.FTreeStore={};assert.equal(await read(),undefined,'the list of another form');
+});

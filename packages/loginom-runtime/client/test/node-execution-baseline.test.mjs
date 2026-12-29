@@ -58,3 +58,48 @@ test('D39 an unchanged history closes once and keeps its baseline',async()=>{
  assert.deepEqual(baseline.roots.map(r=>r.process_id),['1']);
  assert.equal(identifyNewExecution(baseline,f.launch()).group_id,'2');
 });
+
+// Live 29.12, Loginom 7.4.2: a closed console is unsubscribed from the list of processes. Opened again, it shows the old list for 0.2 s
+// and longer, until it has subscribed and read the list anew. A faster runtime took the baseline within that time, and the groups that
+// the node's own settings had made came later: together with the launch (AMBIGUOUS, one run of three), or alone, before it.
+function staleConsole({own=[2,3],start=[1],limit=Infinity,late=8,alone=false,foreign=false,busy=false}={}){
+ let consoleOpen=false,shown=start,server=[...start,...own].slice(-limit),looks=0,launched=false;const actions=[];
+ const row=(i,parent=null,more={})=>({process_id:String(i),record_id:'r'+i,parent_id:parent,state:'completed',error:false,rendered:true,selected:false,
+  children_loaded:true,expanded:true,progress_state:{verified:true,state:'completed',terminal:true,can_cancel:false,source:'native_progress_record'},...more});
+ const element=(tid,allowed)=>({tid,ref:tid,allowed_actions:allowed});
+ const state=()=>{
+  // Every look at the open console brings the end of its refresh nearer.
+  if(consoleOpen&&++looks>late)shown=server;
+  return {prepared_node_context:{verified:true,...node,surface:'graph',locked:false,tid:'graph-node'},wizard:{status:'absent'},node_outputs:{verified:true,node_selected:true},
+   node_processes:{verified:true,show_completed:true,inventory_complete:true,list_current:consoleOpen&&looks>late,root_id:'root',node_context:{verified:true,...node},processes:shown.map(i=>row(i,null,busy&&i===1?{state:'pending_or_failed',progress_state:{verified:true,state:'running',terminal:false,can_cancel:true,source:'native_progress_record'}}:{}))},
+   ui:{elements:[element('MF;cntMain;tlbMainToolbar;btnProgress',['click']),element('mnContextMenu;mniShowCompletedProcesses',['click','press']),
+    ...(consoleOpen?[element('ConsoleForm;btnClose',['click']),element('ConsoleForm;ProgressForm;trpProgress;grd;tbl',['right_click'])]:[])]}};
+ };
+ const channel={get launchIssued(){return launched;},launchConsoleControl:{ref:'MF;cntMain;tlbMainToolbar;btnProgress',signature:{}},
+  observe:async({condition,ready})=>{for(let i=0;i<20;i++){const s=state();if(ready(s))return s;}throw Error('Node procedure readiness timeout: '+condition);},
+  perform:async spec=>{
+   const a=spec.resolve(spec.initialObservation??state());actions.push(a.verb+' '+a.ref);
+   if(a.ref==='MF;cntMain;tlbMainToolbar;btnProgress'){consoleOpen=true;looks=0;}
+   if(a.ref==='ConsoleForm;btnClose')consoleOpen=false;
+   return {status:'SUCCEEDED'};}};
+ const driver=createNodeExecutionProcedure(channel,node);
+ return {driver,actions,launch(){launched=true;const next=server.at(-1)+1;server=[...server,next,...(foreign?[next+1]:[])].slice(-limit);if(alone)shown=server.slice(0,-1);return String(next);}};
+}
+const closed=xs=>xs.at(-1)==='click ConsoleForm;btnClose';
+for(const [name,options] of [['the launch comes together with them',{}],['one of them is seen before the launch',{alone:true}],
+ ['a full list lets its oldest groups go',{start:Array.from({length:20},(_,i)=>i+1),own:[21,22],limit:20}]])
+test('groups made by the settings of the node belong to the baseline though the console shows them late: '+name,async()=>{
+ const f=staleConsole(options),baseline=await f.driver.prepare();assert.ok(closed(f.actions));
+ const {start=[1],own=[2,3],limit=Infinity}=options;assert.deepEqual(baseline.roots.map(r=>r.process_id),[...start,...own].slice(-limit).map(String));
+ const own_=f.launch();assert.equal((await f.driver.identify()).group_id,own_);
+});
+test('a launch of a person beside the own one is still refused after a late list',async()=>{
+ const f=staleConsole({foreign:true});await f.driver.prepare();f.launch();await assert.rejects(f.driver.identify(),/Exactly one new execution group/);
+});
+test('a list that never becomes current gives no baseline, and nothing is launched',async()=>{
+ const f=staleConsole({late:Infinity});await assert.rejects(f.driver.prepare(),/readiness timeout/);assert.equal(closed(f.actions),false);
+});
+// Each report of a calculation under way queues another reading, so its list may never come to rest.
+test('a calculation that goes on beside does not keep a node from its launch',async()=>{
+ const f=staleConsole({late:Infinity,busy:true,own:[]});assert.deepEqual((await f.driver.prepare()).roots.map(r=>r.process_id),['1']);assert.ok(closed(f.actions));
+});

@@ -91,12 +91,19 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
     try{walk(root.childNodes,null);}catch(e){return fail(duplicated?'duplicate_rendered_record':e.message);}
     if(new Set(processes.map(p=>p.process_id)).size!==processes.length||new Set(processes.map(p=>p.record_id)).size!==processes.length)
       return fail(duplicated?'duplicate_rendered_record':'duplicate_process');
+    // Loginom 7.4.2, live 29.12: hiding the console drops its subscription to the processes. Shown again, it still has the old list, then
+    // subscribes and queues a new reading, 0.2 s and more later. Only after that the list holds every process the server had by then.
+    // The very first console is subscribed before it is shown and has read nothing: FRefreshGrid appears with the first reading.
+    const form=globalThis.Ext?.getCmp?.(panels[0].id)?.Controller?.FProgressForm;
+    const listCurrent=form?.FTreeStore===store&&typeof store.updating==='number'?!!form.FProgressTrackerCookie&&store.updating===0
+      &&typeof form.FRefreshGrid==='boolean'&&Object.getOwnPropertySymbols(form).every(key=>form[key]?.FQueue?.IsEmpty!==false):undefined;
+    const list=typeof listCurrent==='boolean'?{list_current:listCurrent}:{};
     const native=existingOutput&&owner?{native_state:{active:owner.FStatus===1,running:owner.FRunning,locked:owner.FLocked===true}}:{};
-    if(duplicated)return {...fail('duplicate_rendered_record'),show_completed:checked,...native,
+    if(duplicated)return {...fail('duplicate_rendered_record'),show_completed:checked,...list,...native,
       native_history:processes.map(({process_id,parent_id,caption,state,error,progress_state})=>({process_id,parent_id,caption,state,error,progress_state}))};
     return {verified:true,inventory_complete:true,root_id:String(root.internalId),show_completed:checked,
       filter_source:'cached_native_menu_check_state',processes,execution_freshness_verified:false,
-      ...native,...(existingOutput?{console_visible:consoleVisible}:{})};
+      ...list,...native,...(existingOutput?{console_visible:consoleVisible}:{})};
   },{nodeId:before.surface==='graph'?before.node_id:null,errorToast,existingOutput});
   const after=await readNode(page,binding);
   if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,reason:'node_context_changed'};

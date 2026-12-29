@@ -136,6 +136,11 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     return closed;
   }
   const processes=s=>s.node_processes?.verified===true&&s.node_processes.show_completed===true;
+  // The list before the launch must hold the groups that the settings of this node have made: one that comes later would pass for
+  // the launch. A console just opened still shows the list from before it was closed. While something is calculated the list is read
+  // again and again and may never rest; it is then taken as it is.
+  const history=s=>processes(s)&&(s.node_processes.list_current!==false||s.node_processes.processes.some(p=>p.parent_id===null
+    &&p.progress_state?.verified===true&&p.progress_state.terminal===false));
   async function revealChildren(s,group) {
     // The current guarded inventory can already contain the expanded tree.
     // An empty group still needs the regular rendering and load path.
@@ -298,7 +303,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       s=await observe('completed process filter observed',s=>(s.node_processes?.verified===true||duplicated(s))&&control(s,filter).length===1);
       const repaint=duplicated(s);
       if(!s.node_processes.show_completed) {
-        await act(s,filter);s=await observe('completed process history loaded',processes);
+        await act(s,filter);s=await observe('completed process history loaded',history);
       } else {
         // D52: an earlier failed group is as settled as a completed one; it must
         // not disable the refresh for the rest of a long history.
@@ -321,9 +326,9 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
           await act(s,grid,'right_click');
           s=await observe('completed history filter disabled',s=>control(s,filter).length===1&&s.node_processes?.show_completed===false);
           await act(s,filter);
-          s=await observe('complete history refreshed before execution baseline',s=>processes(s)&&refreshed(s.node_processes.processes));
+          s=await observe('complete history refreshed before execution baseline',s=>history(s)&&refreshed(s.node_processes.processes));
         } else {
-          await act(s,filter,'press',()=>node,'Escape');s=await observe('completed process menu closed',processes);
+          await act(s,filter,'press',()=>node,'Escape');s=await observe('completed process menu closed',history);
         }
       }
       baseline=captureExecutionBaseline(s.node_processes,node);
@@ -337,7 +342,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
           try{await closeConsole(s,x=>({node,history:roots(x)}));break;}
           catch(error){
             if(attempt>=3||!/recovery target or intent changed/.test(String(error?.message)))throw error;
-            s=await observe('process history repainted before launch',processes);
+            s=await observe('process history repainted before launch',history);
             const repainted=captureExecutionBaseline(s.node_processes,node);
             requireValue(continuesHistory(baseline.roots,repainted.roots,(old,r)=>r.record_id===old.record_id),'Process history changed before launch');
             baseline=repainted;
