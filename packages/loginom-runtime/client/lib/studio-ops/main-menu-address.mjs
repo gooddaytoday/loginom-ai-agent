@@ -1,6 +1,6 @@
 export async function mainMenuAddress(ctx) {
   const {ui, before, input, task, pick, tid, click, wait, clear, snapshot,
-    breadcrumbPath, sameView, unchanged, markGesture, active, disabled} = ctx;
+    crumbText, breadcrumbPath, sameView, unchanged, markGesture, active, disabled} = ctx;
   const {need, inside, native, one, all, text} = ui;
   const samePath = (actual, path) =>
     actual.length === path.length && actual.every((label, index) => label === path[index]);
@@ -16,8 +16,12 @@ export async function mainMenuAddress(ctx) {
   };
   const atPath = path => {
     const needsViewChange = path.length > 2 && !samePath(priorPath, path);
+    const serverRoot = path.length === 1 && path[0] === 'Сервер';
     return current => {
-      if (!clear(current) || current.panel || !isPath(current, path)) return false;
+      if (!clear(current) || current.panel) return false;
+      const emptyServerRoot = serverRoot && current.crumbs.length === 1
+        && tid(current.crumbs[0]) === current.crumbPrefix + 'Сервер' && !crumbText(current.crumbs[0]);
+      if (!isPath(current, path) && !emptyServerRoot) return false;
       // The card's repaint mask can be visible even when ExtJS isMasked() is false.
       const root = current.card?.el?.dom;
       const mask = '.bg-mask-message';
@@ -26,7 +30,8 @@ export async function mainMenuAddress(ctx) {
         const label = text(current.tab);
         if (label === priorTabLabel || label !== path.at(-1)) return false;
       }
-      return snapshot(current);
+      // Report the verified route even when Studio leaves the server caption empty.
+      return {...snapshot(current), breadcrumbs: path};
     };
   };
   const historyDisabled = (current, direction) => {
@@ -37,10 +42,14 @@ export async function mainMenuAddress(ctx) {
   if (input.command === 'backspace_outside') {
     const path = breadcrumbPath(before);
     const url = location.href;
+    const noBrowserBack = () => {
+      const canGoBack = globalThis.navigation?.canGoBack;
+      return canGoBack === false || (canGoBack === undefined && globalThis.history?.length === 1);
+    };
     const safe = current => unchanged(current) && current.panelRoot === before.panelRoot
       && !current.addressButton('cnrEditMode') && historyDisabled(current, 'back')
       && isPath(current, path) && location.href === url && document.activeElement === document.body
-      && globalThis.history?.length === 1 && globalThis.navigation?.canGoBack === false;
+      && noBrowserBack();
     need((!before.panel || before.panel === 'packages') && path.length === 2 && path[0] === 'Сервер'
       && ['Начало', 'Пакеты'].includes(path[1]) && safe(before), 'MAIN_MENU_BACKSPACE_UNVERIFIED');
     await ctx.pressKey(document.body, 'Backspace', safe);

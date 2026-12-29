@@ -172,7 +172,8 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
         if (!active(mask) || current.panelRoot === mask || panelMask === mask) return false;
         const id = tid(mask);
         if (mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')
-          && (id === current.prefix || id?.startsWith(current.prefix + ';'))
+          && (id === current.prefix || id?.startsWith(current.prefix + ';')
+            || (mask === document.body && id === 'MF' && tid(modal) === 'MF;PublishedPackagesAddForm'))
           && native(mask)?.isMasked?.() === false) return false;
         if (!mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)') || text(mask)) return true;
         const parent = mask.parentElement;

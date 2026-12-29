@@ -717,7 +717,31 @@ test('reuses a breadcrumb ancestor named Сервер and rejects a blank non-ro
   assert.equal(visits, 1);
 });
 
-test('keeps empty Enter distinct from a navigable server path', async () => {
+for (const {name, destination, label, accepted} of [
+  {name: 'empty server crumb', destination: 'Сервер', label: '', accepted: true},
+  {name: 'labelled server crumb', destination: 'Сервер', label: 'Сервер', accepted: true},
+  {name: 'empty foreign crumb', destination: 'Пакеты', label: '', accepted: false},
+  {name: 'mismatched label', destination: 'Сервер', label: 'Пакеты', accepted: false},
+]) {
+  test('MENU-134 server breadcrumb lands on ' + name, async () => {
+    const f = setup();
+    const root = f.nav.children[0];
+    root.click = () => {
+      for (const crumb of [...f.nav.children]) crumb.remove();
+      f.crumb([destination], label);
+    };
+    const result = await f.run('breadcrumb', {path: ['Сервер']}, {deadlineMs: 650});
+    if (accepted) {
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.deepEqual(result.output.breadcrumbs, ['Сервер']);
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error?.code, 'MAIN_MENU_UNCONFIRMED');
+    }
+  });
+}
+
+test('MENU-145 keeps empty Enter distinct from a navigable server path', async () => {
   const f = addressFixture();
   const root = f.nav.children[0];
   root.textContent = '';
@@ -744,7 +768,7 @@ test('refuses empty Enter when Up is missing before opening the editor', async (
   assertControlUnavailable(result, f);
 });
 
-test('does not confirm empty Enter if Up disappears after submitting', async () => {
+test('MENU-145 does not confirm empty Enter if Up disappears after submitting', async () => {
   const f = addressFixture();
   const root = f.nav.children[0];
   root.textContent = '';
@@ -759,6 +783,19 @@ test('does not confirm empty Enter if Up disappears after submitting', async () 
   assert.equal(result.error?.code, 'MAIN_MENU_UNCONFIRMED');
   assert.equal(result.effect_possible, true);
   assert.deepEqual(f.gestures, {clicks: [f.toggle], keys: ['Enter'], focus: 2, inputs: 1, writes: 1, saves: 0});
+});
+
+test('MENU-145 does not confirm empty Enter on a labelled root even if Up is disabled', async () => {
+  const f = addressFixture();
+  const up = f.button(f.bar, prefix + ';up');
+  f.edit.submit = () => {
+    f.edit.close();
+    for (const crumb of [...f.nav.children].slice(1)) crumb.remove();
+    up.disabled = true;
+  };
+  const result = await f.run('address_empty', {}, {deadlineMs: 650});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error?.code, 'MAIN_MENU_UNCONFIRMED');
 });
 
 test('submits an unknown address once and leaves the editor open', async () => {
@@ -812,9 +849,9 @@ for (const cancel_with of ['escape', 'cursor']) {
   });
 }
 
-for (const {mask, focus, replace} of [
-  {mask: 'transient'},
-  {focus: 'diagram'},
+for (const {mask, focus, replace, address = '\\Пакеты\\Другой'} of [
+  {mask: 'transient', address: '\\Пакеты'},
+  {focus: 'diagram', address: '\\Пакеты\\Диагностика'},
   {focus: 'editor'},
   {focus: 'body'},
   {focus: 'foreign tab'},
@@ -823,19 +860,22 @@ for (const {mask, focus, replace} of [
   {mask: 'transient', replace: 'view'},
   {mask: 'transient', replace: 'editor'},
 ]) {
-  test('cursor cancellation with ' + (replace ? 'a changed ' + replace : mask ?? focus), async () => {
+  const condition = replace ? 'a changed ' + replace : mask ?? focus;
+  test('MENU-147 cursor cancellation of ' + address + ' with ' + condition, async () => {
     const f = addressFixture();
+    f.edit.submit = () => assert.fail('Submitting the address was not requested');
     const model = f.add(f.card.el.dom, prefix + ';ModelForm', {ext: {isMasked: () => false}});
     f.controller.FController.FView.el.dom = model;
     const cursor = f.button(model, prefix + ';ModelForm;btnCursor');
     cursor.rect = {x: 205, y: 100, width: 30, height: 28};
     const diagram = f.add(model, prefix + ';ModelForm;cmpDiagram');
-    const address = '\\Пакеты\\Другой';
     let focuses = 0;
     f.components.get(cursor.id).focus = () => {
       focuses++;
       assert.equal(f.document.activeElement, f.edit.input);
       assert.equal(f.edit.input.value, address);
+      assert.equal(f.document.querySelectorAll('.x-boundlist').length, 0);
+      assert.equal(model.classList.contains('bg-mask-message'), false);
       if (focus === 'editor') return;
       f.edit.close();
       f.document.activeElement = focus === 'diagram' ? diagram : focus === 'body' ? f.document.body
@@ -879,29 +919,25 @@ for (const {mask, focus, replace} of [
       assert.equal(result.status, 'AMBIGUOUS', result.error?.code);
       assert.equal(focuses, mask ? 0 : 1);
     }
+    assert.deepEqual(f.gestures.keys, []);
     assert.equal(f.gestures.saves, 0);
   });
 }
 
-test('body Backspace only runs on Packages with both histories unable to go back', async () => {
+test('MENU-140 body Backspace requires disabled Studio Back and no browser back entry', async () => {
   const f = setup();
   const draft = f.document.querySelectorAll('[data-tid="' + prefix + ';cnrNaviMode;b.s_Сервер>Пакеты>Черновик"]')[0];
   draft.remove();
   f.document.activeElement = f.document.body;
   f.globals.history = {length: 2};
-  f.globals.navigation = {canGoBack: true};
+  f.globals.navigation = {canGoBack: false};
   let keys = 0;
   f.page.keyboard = {async press(key) {
     assert.equal(key, 'Backspace');
     assert.equal(f.document.activeElement, f.document.body);
     keys++;
   }};
-  const blocked = await f.run('backspace_outside');
-  assert.equal(blocked.status, 'NOT_APPLIED', blocked.error?.code);
-  assert.equal(keys, 0);
-
   f.globals.history.length = 1;
-  f.globals.navigation.canGoBack = false;
   const missingBack = await f.run('backspace_outside', {}, {operationId: 'missing-back'});
   assert.equal(missingBack.status, 'NOT_APPLIED', missingBack.error?.code);
   assert.equal(missingBack.error?.code, 'MAIN_MENU_BACKSPACE_UNVERIFIED');
@@ -914,12 +950,31 @@ test('body Backspace only runs on Packages with both histories unable to go back
   assert.equal(keys, 0);
 
   back.disabled = true;
+  f.globals.history.length = 2;
+  f.globals.navigation.canGoBack = true;
+  const browserBack = await f.run('backspace_outside', {}, {operationId: 'browser-back'});
+  assert.equal(browserBack.status, 'NOT_APPLIED');
+  assert.equal(browserBack.error?.code, 'MAIN_MENU_BACKSPACE_UNVERIFIED');
+
+  delete f.globals.navigation;
+  const unknownBack = await f.run('backspace_outside', {}, {operationId: 'unknown-back'});
+  assert.equal(unknownBack.status, 'NOT_APPLIED');
+  assert.equal(unknownBack.error?.code, 'MAIN_MENU_BACKSPACE_UNVERIFIED');
+  assert.equal(keys, 0);
+
+  f.globals.navigation = {canGoBack: false};
   const result = await f.run('backspace_outside', {}, {operationId: 'body-backspace'});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(keys, 1);
   assert.equal(result.output.backspace_unchanged, true);
   assert.deepEqual(result.output.breadcrumbs, ['Сервер', 'Пакеты']);
   assert.equal(result.output.tab_tid, tabTid);
+
+  delete f.globals.navigation;
+  f.globals.history.length = 1;
+  const fallback = await f.run('backspace_outside', {}, {operationId: 'single-history-entry'});
+  assert.equal(fallback.status, 'SUCCEEDED', fallback.error?.code);
+  assert.equal(keys, 2);
 });
 
 test('Backspace deletes the final character in the address editor and cancels without routing', async () => {
@@ -1269,9 +1324,27 @@ function packageTreeFixture(packagePath, childLabel = null) {
   return {...f, path, record, context};
 }
 
-for (const packagePath of ['', '/analyst/example.lgp']) {
-  test('tree publication ' + (packagePath ? 'cancels the owned saved package wizard' : 'acknowledges the exact draft warning'), async () => {
+for (const {packagePath, bodyMask, blocker} of [
+  {packagePath: ''},
+  {packagePath: '/analyst/example.lgp'},
+  {packagePath: '/analyst/example.lgp', bodyMask: true},
+  {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'active body mask'},
+  {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'mask message'},
+  {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'foreign dialog'},
+]) {
+  const name = bodyMask ? 'with ' + (blocker ?? 'an inactive body mask')
+    : packagePath ? 'cancels the owned saved package wizard' : 'acknowledges the exact draft warning';
+  test('MENU-107 tree publication ' + name, async () => {
     const f = packageTreeFixture(packagePath);
+    const body = f.document.body;
+    if (bodyMask) {
+      // Real document queries include the BODY itself.
+      f.document.querySelectorAll = selector => [
+        ...(body.matches(selector) ? [body] : []), ...body.querySelectorAll(selector),
+      ];
+      body.id = 'main-form';
+      f.components.set(body.id, {el: {dom: body}, isMasked: () => blocker === 'active body mask'});
+    }
     const scenario = {parentNode: f.record, data: {text: 'Сценарий', node: f.controller.Node.data.node}};
     f.choose(scenario);
     let gestures = 0;
@@ -1302,14 +1375,35 @@ for (const packagePath of ['', '/analyst/example.lgp']) {
           return;
         }
         const id = 'MF;PublishedPackagesAddForm';
-        const owner = f.add(f.document.body, null);
+        const owner = f.add(body, null);
         const wizard = f.add(owner, id, {className: 'x-window', text: 'Добавление веб-сервиса'});
         wizard.rect = {x: 400, y: 300, width: 400, height: 160};
+        if (bodyMask) body.classList.add('bg-mask-message');
+        if (blocker === 'mask message') f.add(body, null, {className: 'x-mask-msg', text: 'Подождите'});
+        if (blocker === 'foreign dialog') messageBox(f);
         const cancel = f.button(wizard, id + ';btnClose', {text: 'Отмена'});
         cancel.rect = {x: 550, y: 415, width: 100, height: 25};
-        cancel.click = () => { gestures++; owner.classList.add('x-hidden-offsets'); };
+        cancel.click = () => {
+          gestures++;
+          owner.classList.add('x-hidden-offsets');
+          body.classList.remove('bg-mask-message');
+        };
       };
     };
+    if (bodyMask) {
+      const result = await f.run('tree_form_cancel', {path: f.path, form: 'publish'}, {deadlineMs: 650});
+      if (blocker) {
+        assert.equal(result.status, 'AMBIGUOUS');
+        assert.equal(result.error?.code, 'MAIN_MENU_UNCONFIRMED');
+        assert.equal(gestures, 2);
+      } else {
+        assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+        assert.equal(result.output.form_cancelled, 'publish');
+        assert.equal(result.output.package_saved, false);
+        assert.equal(gestures, 3);
+      }
+      return;
+    }
     const runtime = createActionRuntime({
       pinned: {actions: new Map(), selectors: new Map()},
       studioWorkspace: f.workspaceContext.studioWorkspace,
@@ -1883,9 +1977,10 @@ test('reads package locales from the properties form and cancels without applyin
   assert.equal(f.document.querySelectorAll('.x-window').length, 0);
 });
 
-test('creates a draft through Ctrl and verifies that the Home tab stays attached', async () => {
+test('MENU-23/58 creates a Ctrl draft only from the Home tab with a close button', async () => {
   const f = setup();
-  f.tab.textContent = 'Начало';
+  f.tab.textContent = 'Пакеты Закрыть эту вкладку';
+  const caption = f.add(f.tab, null, {className: 'x-tab-inner', text: 'Пакеты'});
   const allPackages = [f.pkg];
   f.main.FMapTree.PackageNodes = {get Count() { return allPackages.length; }, Items: index => allPackages[index]};
   const menu = f.add(f.document.body, 'MF;MainMenuForm');
@@ -1907,6 +2002,13 @@ test('creates a draft through Ctrl and verifies that the Home tab stays attached
     f.tab.classList.remove('x-tab-active');
     f.main.Items.Workspace.getActiveTab = () => card;
   };
+  const refused = await f.run('create_draft_control', {confirm_create_draft: true}, {operationId: 'draft-from-packages'});
+  assert.equal(refused.status, 'NOT_APPLIED');
+  assert.equal(refused.error?.code, 'MAIN_MENU_HOME_UNVERIFIED');
+  assert.equal(allPackages.length, 1);
+
+  f.tab.textContent = 'Начало Закрыть эту вкладку';
+  caption.textContent = 'Начало';
   const result = await f.run('create_draft_control', {confirm_create_draft: true});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(result.output.draft_created, true);

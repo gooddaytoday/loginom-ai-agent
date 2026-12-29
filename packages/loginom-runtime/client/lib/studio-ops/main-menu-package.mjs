@@ -1,7 +1,7 @@
 export async function mainMenuPackage(ctx, treeClose) {
   const {ui, before, input, task, app, main, conn, prepared, click, wait, clear, snapshot, unchanged, pick,
     active, activeDialog} = ctx;
-  const {need, text, inside, all} = ui;
+  const {need, text, inside, all, one} = ui;
   if (!['package_close', 'tree_close', 'packages_close_all_cancel', 'create_draft_control'].includes(input.command)) return null;
   const account = task.account;
   const path = input.package_path;
@@ -25,7 +25,8 @@ export async function mainMenuPackage(ctx, treeClose) {
     return false;
   };
   if (input.command === 'create_draft_control') {
-    need(input.confirm_create_draft === true && text(before.tab) === 'Начало'
+    const caption = one(all('.x-tab-inner', before.tab)) ?? before.tab;
+    need(input.confirm_create_draft === true && text(caption) === 'Начало'
       && !pick('SaveDialogForm'), 'MAIN_MENU_HOME_UNVERIFIED');
     const original = inventory();
     if (before.panel !== 'packages') click(before.toolbarButton('btnPackagesMenu'));
