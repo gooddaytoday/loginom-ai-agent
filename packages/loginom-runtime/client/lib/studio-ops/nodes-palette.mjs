@@ -200,8 +200,8 @@ function paletteResizePoint(rt, task, surface, splitter) {
   if (!state) return null;
   const drag = splitter(rt, task, () => state);
   if (!drag || state.view !== 'graph' || task.parameters.width_delta < 0) return drag;
-  // Keep the 33 px of canvas Studio leaves at the observed maximum width.
-  const minWidth = Math.max(33, Number(rt.native(state.canvas)?.minWidth) || 0);
+  // Keep the workflow button out of the toolbar overflow.
+  const minWidth = Math.max(220, Number(rt.native(state.canvas)?.minWidth) || 0);
   const maxDelta = state.canvas.getBoundingClientRect().width - minWidth;
   const end = Math.min(drag.end, drag.x + maxDelta);
   return end - drag.x >= 4 ? {...drag, end} : null;

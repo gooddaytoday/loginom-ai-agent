@@ -30,7 +30,7 @@ export const nodesPaletteNavigationOp = {
   prepare(request, context) {
     const {action, section, path, guid} = request;
     const local = path[0] === 'Текущий модуль';
-    if ((!local && (section !== 'derived' || action !== 'open_entry')) ||
+    if ((!local && (section !== 'derived' || action === 'open_list')) ||
       (action === 'go_to_base' && section !== 'derived') ||
       (action === 'open_list' ? path.length !== 1 || guid : path.length < 2 || !guid))
       throw Error('Address the current module folder or an exact supported entry by path and GUID');
@@ -53,21 +53,27 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
   const {action, section, path, guid} = task.parameters;
   const {model, prefix, workflow, pkg, controller} = context;
   const derived = section === 'derived';
-  const external = path[0] !== 'Текущий модуль';
   const baseRoute = action === 'go_to_base';
-  let module;
+  const local = path[0] === 'Текущий модуль';
+  const packageBase = baseRoute && !local && path[0] === pkg.DisplayName;
+  const external = !local && !packageBase;
+  let module, rootModule;
   const ancestors = new Set();
   let ancestor = workflow.ParentNode;
   while (ancestor && ancestor !== pkg && !ancestors.has(ancestor)) {
     ancestors.add(ancestor);
-    if (!module && ancestor.FWorkflowNode?.ParentNode === ancestor) module = ancestor;
+    if (ancestor.FWorkflowNode?.ParentNode === ancestor) {
+      module ??= ancestor;
+      if (ancestor.ParentNode === pkg && ancestor.constructor?.name === 'ModelUnitItemTreeNode') rootModule = ancestor;
+    }
     ancestor = ancestor.ParentNode;
   }
   if (ancestor !== pkg || !module) refuse('ACCESS_MODULE_UNAVAILABLE');
-  const target = external ? null : baseRoute ? module.FWorkflowNode : derived ? ui.one((module.FSubNodes?.FItems ?? []).filter(node =>
+  const targetModule = packageBase ? rootModule : module;
+  const target = external ? null : baseRoute ? targetModule?.FWorkflowNode : derived ? ui.one((module.FSubNodes?.FItems ?? []).filter(node =>
     node.constructor.name === 'VendorsTreeNode' || node.DisplayName === 'Компоненты'), 'module components list') :
     module.FConnectionsNode;
-  if (!external && (!target || target.ParentNode !== module)) refuse('ACCESS_MODULE_UNAVAILABLE');
+  if (!external && (!target || target.ParentNode !== targetModule)) refuse('ACCESS_MODULE_UNAVAILABLE');
 
   const treeName = derived ? 'pnlDerivedVendors' : 'pnlConnections';
   const modelForm = model.FView?.el?.dom;
@@ -105,17 +111,33 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
     const currentConnectionsList = !entryOpen && section === 'connections' && path.length === 1 && !external;
     return branch && (Boolean(leaf) === entryOpen || currentConnectionsList) ? branch : null;
   }, 'ACCESS_PALETTE_ROW_UNAVAILABLE');
-  if (external && !await record.data.remoteNode) refuse('ACCESS_PALETTE_OWNER_UNVERIFIED');
+  if (!local && !await record.data.remoteNode) refuse('ACCESS_PALETTE_OWNER_UNVERIFIED');
+  const modelNodeChildren = () => (target.FSubNodes?.FItems ?? []).filter(node =>
+    node.ParentNode === target && node.constructor?.name === 'ModelNodeTreeNode');
   const baseId = async () => {
+    const unit = await (packageBase ? targetModule.FModelUnit : model.FModelUnit);
+    if (typeof unit?.FindReferringVendor === 'function') {
+      const nodes = packageBase ? modelNodeChildren() : model.FDiagram?.FNodes?.FCollection ?? [];
+      const matches = (await Promise.all(nodes.map(async node => {
+        const data = await (packageBase ? node.FModelNode : node.GetData?.());
+        const item = data && await unit.FindReferringVendor(data);
+        return normalization(await item?.VendorGuid) === normalization(guid) ? node : null;
+      }))).filter(Boolean);
+      if (matches.length) return matches.length === 1 ? normalization(matches[0].FGuid) : '';
+    }
     const type = globalThis.bg?.IBGDerivedModelComponentVendor;
     if (!type || typeof globalThis.safeCast !== 'function') return '';
     const vendor = await globalThis.safeCast(await record.data.vendor, type);
     const base = await vendor?.BaseComponent;
     return normalization(await (await base?.ParentNode)?.Guid);
   };
-  const baseGuid = baseRoute ? await baseId() : null;
-  if (baseRoute && (!/^[\w.:-]{1,128}$/.test(baseGuid) || controller.FMapStore?.GetNodeByRef(target)?.data?.node !== target))
+  const verifyBase = baseRoute && !external;
+  const baseGuid = verifyBase ? await baseId() : null;
+  if (verifyBase && (!/^[\w.:-]{1,128}$/.test(baseGuid) || controller.FMapStore?.GetNodeByRef(target)?.data?.node !== target))
     refuse('DERIVED_BASE_UNVERIFIED');
+  const baseChildren = verifyBase ? modelNodeChildren().filter(node => normalization(node.FGuid) === baseGuid) : [];
+  if (baseChildren.length > 1 || (packageBase && baseChildren.length !== 1)) refuse('DERIVED_BASE_UNVERIFIED');
+  const [baseChild] = baseChildren;
   const row = ui.one(ui.all('[data-tid]', element).filter(label => {
     if (!label.getAttribute('data-tid').endsWith(';TreeText')) return false;
     const tr = label.closest('tr');
@@ -143,12 +165,15 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
   const targetChild = target && entryOpen && !baseRoute ? ui.one((await Promise.all(
     (target.FSubNodes?.FItems ?? []).map(async node => {
       if (node.ParentNode !== target || (derived && node.constructor?.name !== 'VendorTreeNode')) return null;
-      const id = await recordId({node, vendorGuid:node.VendorGuid, Data:node.Data ?? node.VendorItem ?? node});
+      const id = derived
+        ? normalization((await node.FVendor?.VendorGuid) ?? (await node.FVendor?.get_VendorGuid?.()))
+        : await recordId({node});
       return id === normalization(guid) ? node : null;
     }),
   )).filter(Boolean), 'addressed list entry') : null;
   const recordStillMatches = !entryOpen || await recordId(record.data) === normalization(guid);
-  const baseStillMatches = !baseRoute || await baseId() === baseGuid;
+  const baseStillMatches = !verifyBase || (await baseId() === baseGuid && target.ParentNode === targetModule &&
+    (!baseChild || baseChild.ParentNode === target));
   const picked = selection.getSelection();
   if (!menu?.contains(control) || picked.length !== 1 || picked[0] !== record ||
     !recordStillMatches || !baseStillMatches)
@@ -157,6 +182,7 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
   if (target) entry.routes.add(target);
   // wait() guards the active node before it reads the destination form.
   if (targetChild) entry.routes.add(targetChild);
+  if (baseChild) entry.routes.add(baseChild);
   click(control, {menu, effect: true});
   if (external) {
     const {box,no} = await wait(() => {
@@ -189,7 +215,10 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
       const root = matching(prefix + ';ModelForm');
       const canvas = root && matching(prefix + ';ModelForm;cmpDiagram',root);
       const diagram = view?.FDiagram;
-      if (active() !== target || !root || !canvas || view.FView?.el?.dom !== root ||
+      const current = active();
+      const verifiedChild = baseChild && current === baseChild && baseChild.ParentNode === target &&
+        normalization(baseChild.FGuid) === baseGuid;
+      if ((!verifiedChild && (packageBase || current !== target)) || !root || !canvas || view.FView?.el?.dom !== root ||
         diagram?.FmxGraph?.container !== canvas || !ready()) return null;
       return ui.one((diagram.FNodes?.FCollection ?? []).filter(node => normalization(node.FGuid) === baseGuid),
         'verified base node');

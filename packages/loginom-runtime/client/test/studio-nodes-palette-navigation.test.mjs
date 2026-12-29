@@ -6,10 +6,12 @@ import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 import {createStudioFixture} from './support/studio-fixture.mjs';
 
 for (const section of ['derived', 'connections']) for (const scenario of
-  ['open_entry','open_list',...(section==='derived'?['go_to_base','closed_owner']:[])]) {
-  const action = scenario==='closed_owner'?'open_entry':scenario;
+  ['open_entry','open_list',...(section==='derived'?['go_to_base','go_to_root_base','go_to_base_parent_guid','closed_owner']:[])]) {
+  const fromSubmodel = scenario === 'go_to_root_base';
+  const nativeBase = fromSubmodel || scenario === 'go_to_base';
+  const action = scenario.startsWith('go_to_') ? 'go_to_base' : scenario==='closed_owner' ? 'open_entry' : scenario;
   test((action==='go_to_base'?'PAL-110':scenario==='closed_owner'?'PAL-109':'PAL-108/PAL-158') +
-    ' ' + scenario + ' in ' + section + ' verifies the destination from a submodel', async () => {
+    ' ' + scenario + ' in ' + section + ' verifies the exact destination', async () => {
     const {globals, workflow, controller, pkg, document, addElement, workspaceContext, prep, main} = createStudioFixture();
     main.Save = main.SaveAs = () => assert.fail('Navigation must not save');
     const {workflowRef} = workspaceContext.studioWorkspace.metadata;
@@ -27,9 +29,10 @@ for (const section of ['derived', 'connections']) for (const scenario of
     model.FView.el.dom = form;
     model.FDiagram = {FmxGraph:{container:canvas}};
     const sourceName = 'Источник';
-    const groupName = scenario==='closed_owner'?'Внешний пакет':'Текущий модуль';
+    pkg.DisplayName = 'Package1';
+    const groupName = fromSubmodel ? pkg.DisplayName : scenario==='closed_owner' ? 'Внешний пакет' : 'Текущий модуль';
     const vendor = {};
-    let baseComponent = {ParentNode:{Guid:'{base-node}'}};
+    let baseComponent = nativeBase ? {} : {ParentNode:{Guid:'{base-node}'}};
     globals.bg.IBGDerivedModelComponentVendor = Symbol('derived vendor interface');
     globals.safeCast = (value, type) => {
       assert.equal(value, vendor);
@@ -38,7 +41,7 @@ for (const section of ['derived', 'connections']) for (const scenario of
     };
     const source = {data:{text:sourceName, leaf:true, vendorGuid:'known-id', modelNode:{Guid:'known-id'},
       vendor:Promise.resolve(vendor),
-      ...(scenario==='closed_owner'?{remoteNode:{}}:{}),
+      ...(fromSubmodel || scenario==='closed_owner' ? {remoteNode:{}} : {}),
     }};
     const emptyConnections = !derived && action==='open_list';
     const group = {data:{text:groupName, expanded:true, leaf:emptyConnections},
@@ -63,30 +66,55 @@ for (const section of ['derived', 'connections']) for (const scenario of
     addElement(listRoot, 'div', {tid:prefix + ';' + listName + ';ListView', ext:list});
     listRoot.style.display = 'none';
     const moduleList = derived ? new (class VendorsTreeNode {})() : {};
-    const module = {ParentNode:pkg,FConnectionsNode:moduleList,FSubNodes:{FItems:[moduleList]}};
+    class ModelUnitItemTreeNode {}
+    const module = Object.assign(new ModelUnitItemTreeNode(), {
+      ParentNode:pkg, FConnectionsNode:moduleList, FSubNodes:{FItems:[moduleList]},
+    });
     moduleList.ParentNode = module;
     const entryDestination = scenario==='open_entry';
     class VendorTreeNode {}
     const child = Object.assign(derived ? new VendorTreeNode() : {}, {
       ParentNode:moduleList,
-      ...(derived ? {VendorGuid:'{known-id}'} : {FConnectionNode:{Guid:Promise.resolve('{known-id}')}}),
+      ...(derived ? {FVendor:{VendorGuid:Promise.resolve('{known-id}')}} : {FConnectionNode:{Guid:Promise.resolve('{known-id}')}}),
     });
     moduleList.FSubNodes = {FItems:[child]};
     let openedChild = child;
     module.FWorkflowNode = {ParentNode:module};
     workflow.ParentNode = {ParentNode:{ParentNode:module.FWorkflowNode}};
+    if (fromSubmodel) workflow.ParentNode = {ParentNode:workflow.ParentNode, FWorkflowNode:workflow};
+    if (scenario === 'go_to_base') {
+      workflow.ParentNode = module;
+      module.FWorkflowNode = workflow;
+    }
     const destination = action==='go_to_base'?module.FWorkflowNode:moduleList;
+    class ModelNodeTreeNode {}
+    const baseData = {Guid:'base-node'};
+    const baseNode = {FGuid:'base-node', GetData:async () => baseData};
+    const baseTree = Object.assign(new ModelNodeTreeNode(), {
+      ParentNode:destination, FGuid:baseNode.FGuid, FModelNode:baseData,
+    });
+    let referring = true;
+    const modelUnit = {FindReferringVendor:async data => referring && data === baseData
+      ? {VendorGuid:Promise.resolve('{known-id}')} : null};
+    if (nativeBase) {
+      destination.FSubNodes = {FItems:[baseTree]};
+      module.FModelUnit = Promise.resolve(modelUnit);
+      if (!fromSubmodel) {
+        model.FModelUnit = modelUnit;
+        model.FDiagram.FNodes = {FCollection:[baseNode]};
+      }
+    }
     const rootForm = addElement(document.body, 'div', {tid:prefix + ';ModelForm'});
     const rootCanvas = addElement(rootForm, 'div', {tid:prefix + ';ModelForm;cmpDiagram'});
     rootForm.style.display = 'none';
     rootCanvas.style.display = 'none';
     const rootModel = {FView:{el:{dom:rootForm}}, FDiagram:{
-      FmxGraph:{container:rootCanvas},FNodes:{FCollection:[{FGuid:'base-node'}]},
+      FmxGraph:{container:rootCanvas},FNodes:{FCollection:[baseNode]},
     }};
     controller.FMapStore = {GetNodeByRef:node => [workflow,destination].includes(node) ? {data:{node}} : null};
     const show = node => {
       controller.Node = {data:{node}};
-      const opened = node === destination || node === openedChild;
+      const opened = node === baseTree || (node !== workflow && (node === destination || node === openedChild));
       controller.FController = opened ? action==='go_to_base'?rootModel:{FView:{el:{dom:listRoot}}, ListView:list, Store:listStore} : model;
       listRoot.style.display = opened && action!=='go_to_base' ? '' : 'none';
       rootForm.style.display = opened && action==='go_to_base' ? '' : 'none';
@@ -109,7 +137,7 @@ for (const section of ['derived', 'connections']) for (const scenario of
         command.click = () => {
           checkedMenu += 1;
           menu.remove();
-          if (scenario!=='closed_owner') return show(entryDestination ? openedChild : destination);
+          if (scenario!=='closed_owner') return show(nativeBase ? baseTree : entryDestination ? openedChild : destination);
           const prompt = addElement(document.body,'div',{tid:'',className:'x-window x-message-box',ext:{modal:true}});
           addElement(prompt,'div',{tid:'msgbox-1;p.h;p.t',text:'Loginom 7.4.2'});
           addElement(prompt,'div',{tid:'msgbox-1;cnt;cnt;cmp',
@@ -151,6 +179,14 @@ for (const section of ['derived', 'connections']) for (const scenario of
     assert.deepEqual(selected, []);
     assert.equal(controller.Node.data.node, workflow);
     if (action==='go_to_base') {
+      if (scenario === 'go_to_base') {
+        model.FDiagram.FNodes.FCollection.push({...baseNode, FGuid:'ambiguous-base'});
+        const ambiguous = await runtime.runStudioOp(operation,{...args,operation_id:'ambiguous-base'});
+        assert.equal(ambiguous.status, 'NOT_APPLIED', JSON.stringify(ambiguous));
+        assert.equal(ambiguous.error.code, 'DERIVED_BASE_UNVERIFIED');
+        model.FDiagram.FNodes.FCollection.pop();
+      }
+      referring = false;
       baseComponent = null;
       const missing = await runtime.runStudioOp(operation,{...args,operation_id:'missing-base'});
       assert.equal(missing.status, 'NOT_APPLIED', JSON.stringify(missing));
@@ -167,7 +203,7 @@ for (const section of ['derived', 'connections']) for (const scenario of
     destination.ParentNode = module;
     openedChild = Object.assign(derived ? new VendorTreeNode() : {}, {
       ParentNode:moduleList,
-      ...(derived ? {VendorGuid:'another-id'} : {FConnectionNode:{Guid:'another-id'}}),
+      ...(derived ? {FVendor:{get_VendorGuid:async () => 'another-id'}} : {FConnectionNode:{Guid:'another-id'}}),
     });
     moduleList.FSubNodes.FItems.push(openedChild);
     const wrongChild = await runtime.runStudioOp(operation,{...args,operation_id:'wrong-child'});

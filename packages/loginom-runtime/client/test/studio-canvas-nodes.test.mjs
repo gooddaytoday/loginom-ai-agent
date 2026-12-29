@@ -2397,7 +2397,7 @@ test('PAL-80 toggles frequent items using the active standard settings menu', as
   assert.equal(menu.style.display, 'none');
 });
 
-async function paletteItemFixture({section = 'standard', path, data, node}) {
+async function paletteItemFixture({section = 'standard', mode = 'execute', path, data, node}) {
   const studio = palettePanelFixture();
   const {run, base, document, sections, addElement, handlers, components, controller, graph} = studio;
   const activeSection = sections[section];
@@ -2421,7 +2421,8 @@ async function paletteItemFixture({section = 'standard', path, data, node}) {
     hide:() => { menu.style.display = 'none'; },
   }});
   menu.style.display = 'none';
-  const insert = addElement(menu, 'div', {tid:menuTid + (derived ? ';mniAddExecNode' : ';mniAddNewNode'), ext:{}});
+  const command = derived ? {execute:'mniAddExecNode', loop:'mniAddLoop', derived:'mniAddDerivedNode'}[mode] : 'mniAddNewNode';
+  const insert = addElement(menu, 'div', {tid:menuTid + ';' + command, ext:{}});
   menu.rect = insert.rect = {x:40, y:350, width:150, height:25};
   handlers.set(target, ({button} = {}) => {
     picked = item;
@@ -2435,7 +2436,7 @@ async function paletteItemFixture({section = 'standard', path, data, node}) {
     graph.getSelectionCells = () => [node.FCell];
     menu.style.display = 'none';
   });
-  return {...studio, address:{section, path, guid:data.guid}, diagram, menu,
+  return {...studio, address:{section, path, guid:data.guid}, diagram, menu, insert,
     addClicks:[target.getAttribute('data-tid'), target.getAttribute('data-tid'), insert.getAttribute('data-tid')]};
 }
 
@@ -2659,8 +2660,10 @@ test('PAL-176 inspects and uses the numbered derived menu for the selected row',
     GetData:() => ({Vendor:{Guid:'calc-guid'}}),
   });
   const {run, address, globals, diagram, menu, components, sections, clicks} = await paletteItemFixture({
-    section:'derived', path:['Трансформация', 'Калькулятор'], data:{guid:'calc-guid'}, node,
+    section:'derived', path:['Трансформация', 'Калькулятор'], data:{guid:'calc-guid', vendor:{Targets:1}}, node,
   });
+  globals.bg.IBGDerivedModelComponentVendor = Symbol('derived vendor interface');
+  globals.safeCast = vendor => vendor;
   class InheritanceLink {}
   class InheritancePort {}
   globals.mx = {node:{ExecuteNode}};
@@ -2688,6 +2691,64 @@ test('PAL-176 inspects and uses the numbered derived menu for the selected row',
   assert.match(foreign.error.message, /belongs to another Studio control/);
   assert.equal(menu.style.display, '');
   assert.equal(diagram.FNodes.FCollection.length, 1);
+});
+
+test('PAL-118/119/120 waits for the allowed insert command and never clicks a forbidden or disabled option', async t => {
+  class ExecuteNode {}
+  class LoopNode extends ExecuteNode {}
+  class InheritedNode {}
+  const cases = [
+    {mode:'execute', targets:1},
+    {mode:'loop', targets:1},
+    {mode:'derived', targets:2},
+    {mode:'execute', targets:2, denied:true},
+    {mode:'execute', targets:1, absent:true},
+    {mode:'execute', targets:1, expires:true},
+  ];
+  for (const {mode, targets, denied, absent, expires} of cases) {
+    await t.test(mode + (denied ? ' forbidden' : absent ? ' unavailable' : expires ? ' expires' : ' enables'), async () => {
+      const types = {execute:ExecuteNode, loop:LoopNode, derived:InheritedNode};
+      const vendor = {Targets:Promise.resolve(mode === 'loop' ? new Set(['execute']) : targets)};
+      const node = Object.assign(new types[mode](), {FGuid:'inserted', GetData:async () => ({Vendor:{Guid:'calc-guid'}})});
+      const {run, address, globals, controller, diagram, menu, insert, components, page, clicks, addClicks, addElement,
+        expireBrowserDeadline} = await paletteItemFixture({
+        section:'derived', mode, path:['Текущий модуль', 'Калькулятор'], data:{guid:'calc-guid', vendor}, node,
+      });
+      const type = Symbol('derived vendor interface');
+      globals.bg.IBGDerivedModelComponentVendor = type;
+      if (mode === 'loop') {
+        globals.bg.TBGDerivedModelComponentTarget = {ctExecNode:'execute', ctDerivedNode:'derived'};
+        globals.SetOf = {in:(target, mask) => mask.has(target)};
+      }
+      globals.safeCast = (source, cast) => {
+        assert.equal(source, vendor);
+        assert.equal(cast, type);
+        return source;
+      };
+      globals.mx = {node:{ExecuteNode, LoopNode, InheritedNode}};
+      controller.FController.FModelUnit = {};
+      const command = components.get(insert.id);
+      command.disabled = !denied;
+      if (absent) {
+        insert.style.display = 'none';
+        addElement(menu, 'div', {tid:'mn-1;mniTuneDerivedVendor', ext:{}});
+      }
+      let waits = 0;
+      page.waitForTimeout = async () => {
+        waits++;
+        if (expires) await expireBrowserDeadline();
+        else command.disabled = false;
+      };
+      clicks.length = 0;
+      const result = await run('palette_item', {action:'add', ...address, mode});
+      const applied = !denied && !absent && !expires;
+      assert.equal(result.status, applied ? 'SUCCEEDED' : 'NOT_APPLIED', JSON.stringify(result));
+      assert.deepEqual(clicks, applied ? addClicks : addClicks.slice(0, 2));
+      assert.equal(diagram.FNodes.FCollection.length, applied ? 1 : 0);
+      assert.equal(waits, applied || expires ? 1 : 0);
+      if (!expires) assert.equal(menu.style.display, 'none');
+    });
+  }
 });
 
 test('palette inspect resolves native connection GUIDs for same-name rows before reading commands', async () => {
@@ -2846,6 +2907,7 @@ test('PAL-07 clamps a large resize and waits for the prepared canvas to recover'
       canvas.rect = {x:45, y:70, width:1340, height:400};
       const splitter = addElement(form, 'div', {tid:base + ';bordersplitter', className:'x-splitter x-splitter-vertical', ext:{}});
       splitter.rect = {x:40, y:70, width:5, height:400};
+      const [flow] = form.querySelectorAll('[data-tid=' + JSON.stringify(base + ';btnWorkFlow') + ']');
       let x, start, draggedBy;
       let releases = 0, waitsWithBlockedCanvas = 0;
       page.mouse.move = async next => { x = next; };
@@ -2856,29 +2918,33 @@ test('PAL-07 clamps a large resize and waits for the prepared canvas to recover'
         const actualDelta = Math.min(draggedBy, 1307);
         panel.rect.width += actualDelta;
         canvas.rect.width -= actualDelta;
+        if (canvas.rect.width <= 212) flow.style.display = 'none';
         graph.isMouseDown = true;
       };
       page.waitForTimeout = async () => {
         if (!graph.isMouseDown) return;
         waitsWithBlockedCanvas++;
-        if (blocked || waitsWithBlockedCanvas > 2 && draggedBy > 1307) {
+        if (blocked || waitsWithBlockedCanvas > 2) {
           await expireBrowserDeadline();
-        } else if (waitsWithBlockedCanvas === 2 && draggedBy === 1307) {
+        } else if (waitsWithBlockedCanvas === 2) {
           graph.isMouseDown = false;
         }
       };
       const result = await run('palette_panel', {action:'resize', width_delta:1700});
       assert.equal(result.status, blocked ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result));
-      assert.equal(draggedBy, 1307);
+      assert.equal(draggedBy, 1120);
       assert.equal(releases, 1);
-      assert.equal(panel.rect.width, 1347);
-      assert.equal(canvas.rect.width, 33);
+      assert.equal(panel.rect.width, 1160);
+      assert.equal(canvas.rect.width, 220);
       if (blocked) {
         assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
         assert.equal(result.effect_possible, true);
       } else {
         assert.equal(waitsWithBlockedCanvas, 2);
-        assert.equal(result.output.width, 1347);
+        assert.equal(result.output.width, 1160);
+        const inspection = await run('palette_panel', {action:'inspect'});
+        assert.equal(inspection.status, 'SUCCEEDED', JSON.stringify(inspection));
+        assert.equal(inspection.output.width, 1160);
       }
     });
   }

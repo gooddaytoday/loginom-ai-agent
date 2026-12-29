@@ -51,6 +51,7 @@ async function runPaletteItem(page, task, runtime, poll, _evaluate, surface, rec
     `${surface},${readTree},${rowRecord},${commandState},${inventory})`,
   );
   let effect = false;
+  let waitingForDerivedAdd = false;
   try {
     let source = await poll(page, task.deadline, () => read('row'), {label: 'the addressed palette row'});
     if (!source.point) throw Error('Expose the exact palette row before using its menu');
@@ -63,18 +64,22 @@ async function runPaletteItem(page, task, runtime, poll, _evaluate, surface, rec
       }, {label: 'the exact selected palette row'});
     }
     await page.mouse.click(source.point.x, source.point.y, {button: 'right'});
+    waitingForDerivedAdd = section === 'derived' && action === 'add';
     let quietSince;
     const menu = await poll(page, task.deadline, async () => {
       const current = await read('menu', source);
       if (!current || current.tid !== null) {
         quietSince = undefined;
-        return current;
+        return current?.awaitingEnable ? null : current;
       }
       quietSince ??= Date.now();
       return Date.now() - quietSince >= 400 ? current : null;
     }, {label: 'the owned palette row menu'});
     let added = null;
     if (action === 'add' && menu.add) {
+      if (waitingForDerivedAdd && Date.now() >= task.deadline)
+        throw Error('Timed out waiting for the owned palette row menu');
+      waitingForDerivedAdd = false;
       await page.mouse.click(menu.add.x, menu.add.y);
       added = await poll(page, task.deadline, () => read('added', source.graph), {label: 'one new node from the selected component'});
     } else if (menu.tid !== null) {
@@ -88,9 +93,11 @@ async function runPaletteItem(page, task, runtime, poll, _evaluate, surface, rec
     return receipt(task, {actionKey: task.key, status: 'SUCCEEDED', effectPossible: effect,
       output: {document_id, workflow_id, section, path, guid: source.guid, commands: menu.commands, added}});
   } catch (error) {
+    const cleanupComplete = !effect;
+    if (waitingForDerivedAdd && Date.now() >= task.deadline) effect = false;
     return receipt(task, {
       actionKey: task.key, status: effect ? 'AMBIGUOUS' : 'NOT_APPLIED', effectPossible: effect,
-      cleanupComplete: !effect, code: effect ? 'CANVAS_NODES_UNCONFIRMED' : 'CANVAS_NODES_PREFLIGHT',
+      cleanupComplete, code: effect ? 'CANVAS_NODES_UNCONFIRMED' : 'CANVAS_NODES_PREFLIGHT',
       message: String(error.message).slice(0, 240),
     });
   }
@@ -112,11 +119,24 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
   const view = nativeTree?.getView?.() ?? rt.native(state.control(treeName + ';tree'));
   const normalize = value => String(value ?? '').replace(/^\{|\}$/g, '').toLowerCase();
   const items = await readTree(rt, tree, view, rowRecord, section);
-  const currentSurface = surface(rt, task, {allowMenus});
-  if (!items || currentSurface?.model !== state.model || currentSurface.control(treeName) !== tree) return null;
+  if (!items) return null;
   const match = rt.one(items.filter(({row}) => JSON.stringify(path) === JSON.stringify(row.path) &&
     (!guid || normalize(row.guid) === normalize(guid))), 'palette row identity');
   if (!match) return null;
+
+  let allowed = true;
+  if (phase === 'menu' && section === 'derived' && action === 'add') {
+    const {bg, safeCast, SetOf} = globalThis;
+    const type = bg?.IBGDerivedModelComponentVendor;
+    const vendor = type && typeof safeCast === 'function' && await safeCast(await match.record.data.vendor, type);
+    const targets = await vendor?.Targets;
+    const target = bg?.TBGDerivedModelComponentTarget?.[mode === 'derived' ? 'ctDerivedNode' : 'ctExecNode'];
+    allowed = targets != null && target != null && typeof SetOf?.in === 'function'
+      ? SetOf.in(target, targets)
+      : Number.isInteger(targets) && Boolean(targets & (mode === 'derived' ? 2 : 1));
+  }
+  const currentSurface = surface(rt, task, {allowMenus});
+  if (currentSurface?.model !== state.model || currentSurface.control(treeName) !== tree) return null;
 
   if (phase === 'added') {
     const {nodes, links} = inventory(rt, state.model);
@@ -217,9 +237,11 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
     id, state: rt.native(element) ? commandState(element, rt.native(element)) : 'unavailable',
   }));
   const command = mode ? placements[mode] : 'mniAddNewNode';
-  const addControl = available.some(({id, state}) => id === command && state === 'available')
+  const commandAvailability = available.find(({id}) => id === command)?.state;
+  const awaitingEnable = section === 'derived' && action === 'add' && allowed && commandAvailability === 'disabled';
+  const addControl = allowed && commandAvailability === 'available'
     ? defined.find(({id}) => id === command)?.element : null;
-  return {tid, commands: available, add: action === 'add' ? rt.hitPoint(addControl) : null};
+  return {tid, commands: available, awaitingEnable, add: action === 'add' ? rt.hitPoint(addControl) : null};
 }
 
 export function graphInventory(rt, model) {
