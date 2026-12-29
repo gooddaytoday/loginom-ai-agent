@@ -18,7 +18,8 @@ export const editRequest={...request(),target:{kind:'existing',type:'transform.c
 // upstream: a node above calculates and the own child still waits; otherwise the own child calculates itself.
 // edit: a calculator is changed whose source has not run in this session, so that source is run first.
 // closed: that source permits no action, as a script did on 28.12, so its run cannot begin.
-export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,limit}={}) {
+// flicker: while the run goes on, every other read of the process console finds it being redrawn.
+export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,limit}={}) {
  const events=[],gestures=[],receipts=new Map();
  const launched=edit?source:node;
  let at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
@@ -53,7 +54,8 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
    ...(menu!=='grid'&&cancellation()?[element('mnContextMenu;mniCancel',['cancel_process'],{process_menu:{action:'mniCancel',cancellation:cancellation()}})]:[])]:[])];
  const output=()=>({origin,loginom_build:build,workflow_ref,dom_epoch:{document:'dom',revision},prepared_node_context:context(),wizard:{status:'absent'},
   scan:{complete:true},ui:{elements:elements(),dialogs:[],masks:[],truncated:{elements:false,masks:false,dialogs:false}}});
- const inventory=()=>({verified:true,inventory_complete:true,root_id:'root',show_completed:true,processes:structuredClone(processes),node_context:context()});
+ let reads=0;
+ const inventory=()=>flicker&&processes.some(p=>p.process_id==='2')&&++reads%2?{verified:false,reason:'console_store'}:({verified:true,inventory_complete:true,root_id:'root',show_completed:true,processes:structuredClone(processes),node_context:context()});
  const press=action=>{
   const tid=tids[action.ref.slice(action.ref.lastIndexOf('-')+1)-1];
   gestures.push(action.verb+' '+tid);revision++;

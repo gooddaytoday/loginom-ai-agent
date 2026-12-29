@@ -44,8 +44,8 @@ const free=f=>{
  const phases=f.events.map(e=>e.phase==='node_step_prepared'?e.action.verb:e.phase);
  assert.ok(phases.indexOf('node_server_stop_requested')>0&&phases.indexOf('node_server_stop_requested')<phases.indexOf('cancel_process'));
 };
-for(const upstream of [false,true])test('dock_node_stop ends a run whose process is not identified yet'+(upstream?', while a node above it is calculated':''),async t=>{
- const f=fixture(t,{upstream});await f.running();
+for(const [upstream,flicker] of [[false,false],[true,false],[false,true],[true,true]])test('dock_node_stop ends a run whose process is not identified yet'+(upstream?', while a node above it is calculated':'')+(flicker?', though the console is being redrawn':''),async t=>{
+ const f=fixture(t,{upstream,flicker});await f.running();
  assert.equal((await f.runtime.stopNodeApply('run')).server_stop_requested,true);
  const {outcome}=await settled(f),result=outcome.output;
  assert.equal(outcome.error.code,'NODE_EXECUTION_CANCELLED',outcome.error.message);assert.equal(outcome.status,'FAILED');assert.equal(outcome.cleanup_complete,true);

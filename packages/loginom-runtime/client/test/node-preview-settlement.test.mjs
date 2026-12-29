@@ -234,11 +234,16 @@ test('a check stopped by a gesture that was refused before the act ends without 
  assert.equal(outcome.output.pending_phase,null);assert.equal(runtime.hasUnsettledWork(),false);
  assert.equal(f.actions.filter(a=>a.ref==='ui-close').length,options?.join?1:0);
 });
+test('a check that could read nothing more after a confirmed click ends without effect',async()=>{
+ const f=fixture('lost_after_click',{join:true}),{runtime,outcome}=await finished(f);
+ assert.deepEqual([outcome.status,outcome.effect_possible,outcome.cleanup_complete],['NOT_APPLIED',false,true],JSON.stringify(outcome.error));
+ assert.match(outcome.error.message,/readiness timeout.*scheme is unchanged/);assert.equal(outcome.output.pending_phase,null);assert.equal(runtime.hasUnsettledWork(),false);
+});
 test('the click on the source waits until a hint leaves its port',async()=>{
  const f=fixture('click_hint'),proof=await f.preflight();
  assert.equal(proof.verified,true);assert.ok(f.clock()>=6000&&f.clock()<8000,'waited '+f.clock());
 });
-for(const [name,fault,options] of [['refused click, the scheme could not be read at once','click_unread',{join:true}],['confirmed click, then nothing more could be read','lost_after_click',{join:true}]])
+for(const [name,fault,options] of [['refused click, the scheme could not be read at once','click_unread',{join:true}]])
 test('a stopped check whose steps are all confirmed or refused before the act is released: '+name,async()=>{
  const f=fixture(fault,options),{runtime,outcome}=await finished(f);
  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome.error));

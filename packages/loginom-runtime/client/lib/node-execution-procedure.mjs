@@ -349,8 +349,10 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       if(stopPromise)return stopPromise;
       requireValue(execution,'An identified execution is required');
       stopPromise=(async()=>{
-        let s=await openConsole();
-        requireValue(processes(s)&&s.node_processes.root_id===execution.root_id,'Stop process root changed');
+        // A running console is redrawn, and the cancelled node loses its lock between two reads: a read that proves nothing is
+        // taken again, while another root or record in a proved one refuses.
+        let s=await openConsole('process console visible',processes);
+        requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
         const group=one(s.node_processes.processes.filter(p=>p.parent_id===null&&p.process_id===execution.group_id
           &&p.record_id===execution.group_record_id),'Stop execution group replaced');
         s=await revealChildren(s,group);
@@ -358,7 +360,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
         const child=one(s.node_processes.processes.filter(p=>p.record_id===target.record_id),'Stop child replaced');
         const childTid=processControl(child);
         s=await revealExecutionControl(channel,node,s,child,childTid,'right_click');
-        const sameTarget=s=>JSON.stringify(expectedExecutionStopProof(execution,s.node_processes))===JSON.stringify(target);
+        const sameTarget=s=>processes(s)&&JSON.stringify(expectedExecutionStopProof(execution,s.node_processes))===JSON.stringify(target);
         const cancellableRow=s=>control(s,childTid,'right_click').filter(e=>e.process_row?.record_id===target.record_id);
         await channel.perform({condition:'open exact cancellable process menu',initialObservation:s,processControl:execution,
           ready:s=>sameTarget(s)&&cancellableRow(s).length===1,
@@ -373,7 +375,8 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
           resolve:s=>({verb:'cancel_process',ref:one(cancel(s),'Native stop control changed').ref}),
           identity:()=>({node,...proof})});
         const terminal=s=>{
-          requireValue(processes(s)&&s.node_processes.root_id===execution.root_id,'Stop process root changed');
+          if(!processes(s))return false;
+          requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
           const group=s.node_processes.processes.find(p=>p.process_id===execution.group_id&&p.record_id===execution.group_record_id);
           const child=s.node_processes.processes.find(p=>p.process_id===proof.process_id&&p.record_id===proof.record_id);
           requireValue(group&&child,'Stopped process records replaced');
