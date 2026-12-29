@@ -34,14 +34,35 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     throw new Error('Missing root registry.mjs');
   }
   const rootSrc = readFileSync(rootPath, 'utf8');
-  if (!/\.\.\.[A-Z_]+_STUDIO_OPS/.test(rootSrc)) {
-    throw new Error('Root registry.mjs is not a domain aggregator; rollback already applied?');
-  }
   const freezeMarker = 'export const STUDIO_OPS = Object.freeze([';
   const freezeIdx = rootSrc.indexOf(freezeMarker);
-  const suffixIdx = freezeIdx >= 0 ? rootSrc.indexOf(']);', freezeIdx) : -1;
+  const suffixIdx = freezeIdx >= 0 ? rootSrc.indexOf(']);', freezeIdx + freezeMarker.length) : -1;
   if (freezeIdx < 0 || suffixIdx < 0) {
     throw new Error('Cannot parse root registry.mjs aggregator');
+  }
+  const expectedExports = new Map(DOMAIN_FILES.map(([fileName, exp]) => [exp, `./${fileName}`]));
+  const rootImports = new Map();
+  for (const line of rootSrc.slice(0, freezeIdx).split('\n')) {
+    if (!line.trim()) continue;
+    const m = line.match(/^import\s+\{\s*([A-Za-z_$][\w$]*)\s*\}\s+from\s+(['"])(\.\/[A-Za-z0-9_-]+\.mjs)\2;$/);
+    if (!m || rootImports.has(m[1])) {
+      throw new Error(`Invalid root registry.mjs aggregator import: ${line}`);
+    }
+    rootImports.set(m[1], m[3]);
+  }
+  const rootSpreads = rootSrc
+    .slice(freezeIdx + freezeMarker.length, suffixIdx)
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (
+    rootImports.size !== expectedExports.size ||
+    [...expectedExports.entries()].some(([exp, mod]) => rootImports.get(exp) !== mod) ||
+    rootSpreads.length !== expectedExports.size ||
+    new Set(rootSpreads).size !== expectedExports.size ||
+    rootSpreads.some(item => !item.startsWith('...') || !expectedExports.has(item.slice(3)))
+  ) {
+    throw new Error('Root registry.mjs is not a complete 12-domain aggregator; rollback already applied?');
   }
   const suffix = rootSrc.slice(suffixIdx + 3);
 
@@ -65,7 +86,7 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     const domainSymbols = new Set();
     for (const line of importsPart.split('\n')) {
       if (!line.trim()) continue;
-      const m = line.match(/^import\s+\{\s*([^}]+)\s*\}\s+from\s+(['"])(\.\/[A-Za-z0-9_-]+\.mjs)\2;$/);
+      const m = line.match(/^import\s+\{\s*([A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*(?:\s*,)?)\s*\}\s+from\s+(['"])(\.\/[A-Za-z0-9_-]+\.mjs)\2;$/);
       if (!m) {
         throw new Error(`Invalid import line in ${fileName}: ${line}`);
       }
@@ -85,14 +106,21 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
       .split(',')
       .map(s => s.trim())
       .filter(Boolean);
+    const bodySet = new Set(bodySymbols);
     if (bodySymbols.length === 0) {
       throw new Error(`Domain registry ${fileName} has no operations`);
     }
-    if (bodySymbols.length !== domainSymbols.size || bodySymbols.some(s => !domainSymbols.has(s))) {
+    if (bodySet.size !== bodySymbols.length) {
+      throw new Error(`Domain registry ${fileName} contains duplicate entries`);
+    }
+    if (bodySet.size !== domainSymbols.size || bodySymbols.some(s => !domainSymbols.has(s))) {
       throw new Error(`Domain registry ${fileName} entries do not match imports`);
     }
     for (const sym of bodySymbols) {
-      if (!orderedSymbols.includes(sym)) orderedSymbols.push(sym);
+      if (orderedSymbols.includes(sym)) {
+        throw new Error(`Duplicate symbol ${sym} across domain registries`);
+      }
+      orderedSymbols.push(sym);
     }
   }
   if (orderedSymbols.length === 0) {
@@ -104,10 +132,12 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   if (!existsSync(studioDir)) {
     throw new Error('Missing references/studio directory');
   }
-  const indexFiles = readdirSync(studioDir).filter(name => /^index-.+\.md$/.test(name)).toSorted();
-  if (indexFiles.length === 0) {
-    throw new Error('No index-*.md files found before rollback');
+  const expectedIndexes = DOMAIN_FILES.map(([fileName]) => fileName.replace(/^registry-/, 'index-').replace(/\.mjs$/, '.md'));
+  const missingIndexes = expectedIndexes.filter(name => !existsSync(join(studioDir, name)));
+  if (missingIndexes.length > 0) {
+    throw new Error(`Missing domain index files before rollback: ${missingIndexes.join(', ')}`);
   }
+  const indexFiles = readdirSync(studioDir).filter(name => /^index-.+\.md$/.test(name)).toSorted();
 
   const routes = [];
   const seenTargets = new Set();

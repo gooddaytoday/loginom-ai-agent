@@ -143,7 +143,7 @@ test('rollback preserves mandatory skill contracts and refuses repeated executio
 
     const regPath = join(dir, 'packages/loginom-runtime/client/lib/studio-ops/registry.mjs');
     const regBefore = readFileSync(regPath, 'utf8');
-    assert.throws(() => rollbackStudioRouting(dir, {with2249}), /not a domain aggregator/);
+    assert.throws(() => rollbackStudioRouting(dir, {with2249}), /12-domain aggregator|Invalid root registry\.mjs/);
     assert.equal(readFileSync(regPath, 'utf8'), regBefore);
   }
 });
@@ -168,5 +168,27 @@ test('rollback validates SKILL.md and every domain registry before mutating any 
     assert.throws(() => rollbackStudioRouting(d2, {with2249}), /registry-storage\.mjs has no operations/);
     assert.equal(readFileSync(join(ops2, 'registry.mjs'), 'utf8'), reg2Before);
     assert.equal(readdirSync(ops2).filter(n => /^registry-.+\.mjs$/.test(n)).length, 12);
+
+    // 3. Duplicate entry replacing another symbol, comment-only root spread, double comma import, missing index.
+    const d3 = cloneFixture(t);
+    const ops3 = join(d3, 'packages/loginom-runtime/client/lib/studio-ops');
+    const reg3Before = readFileSync(join(ops3, 'registry.mjs'), 'utf8');
+    const st3Path = join(ops3, 'registry-storage.mjs');
+    const st3Before = readFileSync(st3Path, 'utf8');
+    writeFileSync(st3Path, st3Before.replace('storageBrowseOp,', 'storageCopyOp,'), 'utf8');
+    assert.throws(() => rollbackStudioRouting(d3, {with2249}), /duplicate entries/);
+    assert.equal(readFileSync(join(ops3, 'registry.mjs'), 'utf8'), reg3Before);
+
+    writeFileSync(st3Path, st3Before.replace('{storageBrowseOp}', '{storageBrowseOp, ,}'), 'utf8');
+    assert.throws(() => rollbackStudioRouting(d3, {with2249}), /Invalid import line/);
+    writeFileSync(st3Path, st3Before, 'utf8');
+
+    writeFileSync(join(ops3, 'registry.mjs'), '// ...STORAGE_STUDIO_OPS\nexport const STUDIO_OPS = Object.freeze([]);\n', 'utf8');
+    assert.throws(() => rollbackStudioRouting(d3, {with2249}), /12-domain aggregator|Invalid root registry\.mjs/);
+    writeFileSync(join(ops3, 'registry.mjs'), reg3Before, 'utf8');
+
+    rmSync(join(d3, 'packages/product/skills/loginom-automation/references/studio/index-storage.md'));
+    assert.throws(() => rollbackStudioRouting(d3, {with2249}), /Missing domain index files/);
+    assert.equal(readFileSync(join(ops3, 'registry.mjs'), 'utf8'), reg3Before);
   }
 });
