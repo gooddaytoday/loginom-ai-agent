@@ -3527,7 +3527,7 @@ test('recent removal validates its Home before and after the single removal gest
   const staleLastTotal = 'stale total with last row cleanup';
   const rejectedStores = new Map([
     ['total above limit', {getTotalCount: () => 10001}],
-    ['unexpected stale total', {getTotalCount: () => 3}],
+    ['incomplete source rows', {getCount: () => 2}],
     ['remote filter', {remoteFilter: true}],
     ['remote sort', {remoteSort: true}],
     ['buffered store', {isBufferedStore: true}],
@@ -3630,6 +3630,60 @@ test('recent removal validates its Home before and after the single removal gest
   }
 });
 
+test('recent removal reaches empty Home when LocalStorage totalCount lags both removals', async () => {
+  const f = recentFixture();
+  const [first, last] = f.recent;
+  let totalCount = 2;
+  Object.assign(f.store, {
+    $className: 'Ext.data.Store', remoteFilter: false, remoteSort: false,
+    getProxy: () => ({type: 'localstorage'}), getPageSize: () => 0, getTotalCount: () => totalCount,
+  });
+  let cleanupMask;
+  for (const record of [first, last]) {
+    const {cell, row} = f.rows.get(record);
+    cell.dispatchEvent = event => {
+      assert.equal(event.type, 'contextmenu');
+      f.select(record);
+      const menu = f.addElement(f.document.body, 'div', {tid: 'mnRecentPackages', className: 'x-menu', ext: {}});
+      const remove = f.addElement(menu, 'button', {tid: 'mnRecentPackages;mniRemoveRecord', ext: {}});
+      remove.click = () => {
+        f.recent.shift();
+        row.remove();
+        f.rows.delete(record);
+        menu.remove();
+        if (record === last) {
+          totalCount = 1;
+          cleanupMask = addRecentCleanMask(f, f.home);
+        }
+      };
+    };
+  }
+
+  const before = await invoke(f, 'inspect');
+  assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before.error));
+  assert.equal(before.output.recent.length, 2);
+  const remove = (record, observation) => invoke(f, 'recent_remove', {
+    operation_id: 'remove-' + record.data.id, observation_id: observation.observation_id,
+    package_path: record.data.FilePath, row_id: record.data.id,
+  });
+  const oneLeft = await remove(first, before.output);
+  assert.equal(oneLeft.status, 'SUCCEEDED', JSON.stringify(oneLeft.error));
+  assert.deepEqual(oneLeft.output.recent, before.output.recent.slice(1));
+  assert.equal(oneLeft.output.file_unchanged, true);
+  assert.equal(f.store.getCount(), 1);
+  assert.equal(f.store.getTotalCount(), 2);
+
+  const empty = await remove(last, oneLeft.output);
+  assert.equal(f.store.getCount(), 0);
+  assert.equal(f.store.getTotalCount(), 1);
+  assert.equal(cleanupMask?.isConnected, true);
+  assert.equal(empty.status, 'SUCCEEDED', JSON.stringify(empty.error));
+  assert.deepEqual(empty.output.recent, []);
+  assert.deepEqual(empty.output.tabs, before.output.tabs);
+  assert.equal(empty.output.blocked, false);
+  assert.equal(empty.output.file_unchanged, true);
+});
+
 test('recent removal accepts only same-second OpenDate truncation during LocalStorage sync', async t => {
   const withMilliseconds = '2026-01-01T10:00:29.041Z';
   const truncated = '2026-01-01T10:00:29.000Z';
@@ -3643,7 +3697,6 @@ test('recent removal accepts only same-second OpenDate truncation during LocalSt
     ['different id', {id: 'renamed-id'}],
     ['different owner', {UserName: 'other-user'}],
     ['different order', {}],
-    ['null total', {}],
   ]) {
     await t.test(change, async () => {
       const paths = ['/analyst/demo.lgp', '/analyst/copy.lgp'];
@@ -3653,7 +3706,7 @@ test('recent removal accepts only same-second OpenDate truncation during LocalSt
       const [record, survivor] = f.recent;
       survivor.data.OpenDate = new Date(withMilliseconds);
       const {cell, row} = f.rows.get(record);
-      const beforeTotal = change === 'null total' ? null : f.recent.length;
+      const beforeTotal = f.recent.length;
       Object.assign(f.store, {
         $className: 'Ext.data.Store', remoteFilter: false, remoteSort: false,
         getProxy: () => ({type: 'localstorage'}), getPageSize: () => 0, getTotalCount: () => beforeTotal,

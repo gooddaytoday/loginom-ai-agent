@@ -199,7 +199,6 @@ export async function* workspaceHomeAction({
       }
     };
     const file = removing ? await readFile() : null;
-    const beforeTotal = removing ? surface.grid.getStore()?.getSource?.()?.getTotalCount?.() : null;
     const hit = dispatch(point);
     const clicked = yield {...hit, button: middle ? 'middle' : 'right'};
     need(clicked, 'WORKSPACE_RECENT_GESTURE_UNCONFIRMED');
@@ -242,11 +241,6 @@ export async function* workspaceHomeAction({
       const matches = sameRecentAfterRemove(next.grid?.values, expected);
       need(sameWorkspace(before, next) && next.grid?.grid === surface.grid && next.grid.element === surface.element
         && (matches || sameSnapshot(before, next)) && !dialogs.length && menus.every(el => el === menu), code);
-      if (matches) {
-        const curTotal = surface.grid.getStore()?.getSource?.()?.getTotalCount?.();
-        need(Number.isSafeInteger(curTotal) && (curTotal === expected.length || curTotal === beforeTotal)
-          && curTotal <= 10000, code);
-      }
       const cleanup = matches && expected.length === 0 ? emptyRecentCleanupMask(next) : null;
       const masks = cleanup ? blockingMasks.filter(mask => mask !== cleanup) : blockingMasks;
       return state.readyAfterMask(masks, originRoots, code) && !menus.length && matches;
