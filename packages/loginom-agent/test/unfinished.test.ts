@@ -793,6 +793,30 @@ test("a change whose calculation was stopped is in the copy, so one read cannot 
     expect(both(failed("bad", text))).toEqual(same)
 })
 
+test("what the person changed in Loginom between the steps makes the numbers read before it old", () => {
+  const link = { source: "a", output: "o", target: "b", input: "i" }
+  const looked = (id: string, ...edits: Part[]) => call("loginom_dock_node_read", { operation_id: id }, receipt(id, { manualEdits: { edits, omitted: 0 } }))
+  const drawn = { kind: "link_added", link, sourceLabel: "A", targetLabel: "B" }
+  const turn = [step("base"), set("edit"), step("check"), looked("look", drawn)]
+  expect(readBy(turn)("check")?.current).toBe(false)
+  expect(readBy(turn)("look")?.current).toBe(true)
+  // It is in the copy from the next save on.
+  const saved = [step("base"), set("edit"), step("check"), compared("one", "total"), looked("look", drawn)]
+  expect(readBy(saved)("check")?.current).toBe(true)
+  expect(readBy(saved)("look")).toMatchObject({ current: false, unsaved: true })
+  expect(readBy([...saved, compared("two", "total")])("check")?.current).toBe(false)
+  // Before the first change of the agent it takes the numbers of the original away.
+  expect(readBy([step("base"), looked("late", drawn), set("edit")])("base")?.original).toBe(true)
+  expect(readBy([step("base"), looked("late", drawn), set("edit")])("late")?.original).toBe(false)
+  // The call that waited for a step repeats what that step has told.
+  const started = call("loginom_dock_node_read", { operation_id: "long" }, receipt("long", { state: "running", status: undefined, manualEdits: { edits: [drawn], omitted: 0 } }))
+  const waited = call("loginom_dock_node_wait", { operation_id: "long" }, receipt("long", { manualEdits: { edits: [drawn], omitted: 0 } }))
+  expect(readBy([step("base"), set("edit"), started, waited])("long")?.current).toBe(true)
+  // A name and a place are no change of the calculation.
+  const node = { guid: "a", label: "A", from: { x: 0, y: 0 }, to: { x: 1, y: 1 } }
+  expect(readBy([step("base"), set("edit"), step("check"), looked("look", { kind: "node_moved", ...node }, { kind: "node_renamed", guid: "a", from: "A", to: "B" })])("check")?.current).toBe(true)
+})
+
 test("a further round has the numbers of the original from the first one, and reads those of the copy again", () => {
   const first = { ...answer([step("base"), set("edit"), step("check")]), id: "first" }
   const read = readBy([step("late"), set("more"), step("again")], reviewed, first)

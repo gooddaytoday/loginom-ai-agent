@@ -393,6 +393,25 @@ function fixSteps(messages: readonly SessionMessage.MediaInfo[], packagePath: st
   return { rounds, calls, foreign, edits: edits.filter(({ node }) => !passing.has(node)) }
 }
 
+/**
+ * What the person changed on the diagram by the time of each step, as its reply says. Nothing tells whether such a change
+ * was set back. The step that opens a package tells of the time before it.
+ */
+const byPerson = (calls: readonly Call[]) =>
+  calls.flatMap((call, at) => {
+    const receipt = call.name === "loginom_dock_prepare" ? undefined : facts(call)
+    const seen = receipt?.manualEdits
+    // A call that waited for a step repeats what the step has told.
+    const begun = isPoll(call.name) ? placeOf(calls, receipt?.operationId) : at
+    return seen && (seen.omitted || seen.edits.some(({ kind }) => kind !== "node_renamed" && kind !== "node_moved"))
+      ? [{ at: begun < 0 ? at : begun, step: undefined, node: "", made: false, gone: false, unread: true }]
+      : []
+  })
+
+/** Where a step stands. The first call: Loginom answers a repeated operation_id with the result it already had. */
+const placeOf = (calls: readonly Call[], operationId?: unknown) =>
+  calls.findIndex(({ name, state }) => !isPoll(name) && state.status !== "streaming" && state.input.operation_id === operationId)
+
 /** Whether the file of the package may hold the draft as this call left it: after a save that Loginom did not refuse, or one by the application itself. */
 const mayHaveSaved = (call: Call) =>
   call.state.status !== "streaming" && String(call.state.input.action_key).startsWith("package.save")
@@ -417,16 +436,16 @@ export function numbersRead(
   const begun = calls.length - callsOf(turn).length
   const same = untouchedNodes(calls.filter((_, at) => !foreign(at)))
   // Set twice, the node may have been changed and set back. An earlier round may have had another original to compare with.
-  const changed = edits.filter(
-    ({ at, node, step }) => at < begun || !same.some((edit) => edit.step === step) || same.filter((edit) => edit.node === node).length > 1,
-  )
+  const changed = [
+    ...edits.filter(
+      ({ at, node, step }) => at < begun || !same.some((edit) => edit.step === step) || same.filter((edit) => edit.node === node).length > 1,
+    ),
+    ...byPerson(calls).filter(({ at }) => !foreign(at)),
+  ].toSorted((one, other) => one.at - other.at)
   const file = calls.findLastIndex((call, at) => !foreign(at) && mayHaveSaved(call))
   const saved = changed.filter(({ at }) => file < 0 || at <= file)
   const ahead = changed.find((edit) => !saved.includes(edit))?.at ?? Infinity
-  // The first one: Loginom answers a repeated operation_id with the result it already had.
-  const place = (operationId?: string) =>
-    calls.findIndex(({ name, state }) => !isPoll(name) && state.status !== "streaming" && state.input.operation_id === operationId)
-  const done = changedFindings(items).some(({ checkedBy }) => checkedBy && place(checkedBy) >= ahead)
+  const done = changedFindings(items).some(({ checkedBy }) => checkedBy && placeOf(calls, checkedBy) >= ahead)
   const compared = calls.flatMap((call, at) => {
     const found = at >= begun && !foreign(at) ? comparison(call) : undefined
     return found ? [{ at, ...found }] : []
@@ -441,7 +460,7 @@ export function numbersRead(
 
   return (operationId) => {
     if (!stepShown(rounds, operationId)) return
-    const at = place(operationId)
+    const at = placeOf(calls, operationId)
     if (foreign(at)) return
     const current = at >= begun && (at >= (saved.at(-1)?.at ?? 0) || setBack(at))
     // A change that calculates at once shows its own result.
