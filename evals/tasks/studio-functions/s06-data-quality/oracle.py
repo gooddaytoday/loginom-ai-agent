@@ -43,19 +43,26 @@ CLAUSE_START = (
 # Commas in a field list continue the qualifier. Leave report clauses for their own checks.
 QUALIFIER_COMMA = rf",{SPACE}*(?!{CLAUSE_START})"
 QUALIFIER_WORD = rf"(?!{CLAUSE_START}|{RATIO_CONNECTOR}\b)[^\s|:=()—–,\d.]+"
+COMPLETE_WITH_QUALIFIER = (
+    rf"(?:{COMPLETE_LABEL})\b"
+    rf"(?:{SPACE}*(?:[—–-]{SPACE}*без пропусков(?:(?:{SPACE}+|{QUALIFIER_COMMA}){QUALIFIER_WORD})*"
+    r"|\(без пропусков[^)\n\d]*\)))?"
+)
 METRIC_LABEL = re.compile(
     rf"\b{METRIC_PREFIX}(?:"
     rf"(?P<incomplete>{INCOMPLETE_LABEL})"
     rf"|(?P<share>{SHARE_LABEL})"
-    rf"|(?P<complete>(?:{COMPLETE_LABEL})\b"
-    rf"(?:{SPACE}*(?:[—–-]{SPACE}*без пропусков(?:(?:{SPACE}+|{QUALIFIER_COMMA}){QUALIFIER_WORD})*"
-    r"|\(без пропусков[^)\n\d]*\)))?)"
+    rf"|(?P<complete>{COMPLETE_WITH_QUALIFIER})"
     rf"|(?P<rows>{ROW_LABEL})"
     rf"|(?P<columns>{COLUMN_LABEL}))(?!\w)",
     re.IGNORECASE,
 )
 NEXT_METRIC = re.compile(
-    rf"{SPACE}+{METRIC_PREFIX}(?:{INCOMPLETE_LABEL}|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL})(?!\w)",
+    rf"{SPACE}+{METRIC_PREFIX}(?:"
+    rf"(?P<incomplete>{INCOMPLETE_LABEL})"
+    rf"|(?P<complete>{COMPLETE_WITH_QUALIFIER})"
+    rf"|(?P<rows>{ROW_LABEL})"
+    rf"|(?P<columns>{COLUMN_LABEL}))(?!\w)",
     re.IGNORECASE,
 )
 RATIO_TOTAL = rf"{RATIO_CONNECTOR}{SPACE}+(?P<total>{NUMBER})"
@@ -100,14 +107,21 @@ def ready(out):
     return out.get("ready") is True and out.get("calculating") is False
 
 
-def has_following_value(text, pos):
-    return bool(
-        COUNT_AFTER_LABEL.match(text, pos)
-        or COUNT_AFTER_SPACE.match(text, pos)
-        or COUNT_IN_PARENS.match(text, pos)
-        or COUNT_AFTER_PERCENT.match(text, pos)
-        or PERCENT_AFTER_LABEL.match(text, pos)
-    )
+def has_following_value(text, pos, cache):
+    if pos not in cache:
+        if (
+            COUNT_IN_PARENS.match(text, pos)
+            or COUNT_AFTER_PERCENT.match(text, pos)
+            or PERCENT_AFTER_LABEL.match(text, pos)
+        ):
+            cache[pos] = True
+        else:
+            count = COUNT_AFTER_LABEL.match(text, pos) or COUNT_AFTER_SPACE.match(text, pos)
+            next_metric = NEXT_METRIC.match(text, count.end()) if count and count["total"] is None else None
+            cache[pos] = (
+                has_following_value(text, next_metric.end(), cache) if next_metric else count is not None
+            )
+    return cache[pos]
 
 
 def report_matches(text, columns, row_count, complete_rows, completeness):
@@ -116,6 +130,8 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
     reported = {metric: set() for metric in (*expected, "incomplete")}
     percentages = {"complete": set(), "incomplete": set()}
     consumed_end = 0
+    prev_label_end = 0
+    following_value_cache = {}
     for label in METRIC_LABEL.finditer(text):
         metric = label.lastgroup
         end = label.end()
@@ -125,21 +141,23 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
             percentages[share_metric].add(Decimal(percent_after_label[1].replace(",", ".")))
         if metric not in reported:
             consumed_end = max(consumed_end, percent_after_label.end() if percent_after_label else end)
+            prev_label_end = end
             continue
         after = COUNT_AFTER_LABEL.match(text, end)
         before = COUNT_BEFORE.search(text, consumed_end, label.start())
         percent_of_end = 0
+        keep_unconsumed = False
         if after and after["total"] is None:
             # A count can belong to the next label if that label has no value of its own.
+            is_dash = after[0].lstrip().startswith(("—", "–", "-"))
             next_metric = NEXT_METRIC.match(text, after.end())
-            if next_metric and not has_following_value(text, next_metric.end()):
-                after = None
-            elif (
-                after[0].lstrip().startswith(("—", "–", "-"))
-                and metric == "rows"
-                and before
-                and PERCENT_OF.search(text, 0, before.start())
-            ):
+            if next_metric and not has_following_value(text, next_metric.end(), following_value_cache):
+                if is_dash or next_metric.lastgroup == metric:
+                    after = None
+                else:
+                    # Adjacent different labels can both claim the count, exposing a contradiction.
+                    keep_unconsumed = len(next_metric[0]) - len(next_metric[0].lstrip(" \t")) == 1
+            elif is_dash and metric == "rows" and before and PERCENT_OF.search(text, prev_label_end, before.start()):
                 percent_of_end = after.end()
                 after = None
         after_space = None
@@ -147,8 +165,11 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
             after_space = COUNT_AFTER_SPACE.match(text, end)
             if after_space and after_space["total"] is None:
                 next_metric = NEXT_METRIC.match(text, after_space.end())
-                if next_metric and not has_following_value(text, next_metric.end()):
-                    after_space = None
+                if next_metric and not has_following_value(text, next_metric.end(), following_value_cache):
+                    if next_metric.lastgroup == metric:
+                        after_space = None
+                    else:
+                        keep_unconsumed = len(next_metric[0]) - len(next_metric[0].lstrip(" \t")) == 1
         count = after or before or after_space or COUNT_IN_PARENS.match(text, end)
         if count is None and metric in percentages:
             count = COUNT_AFTER_PERCENT.match(text, end)
@@ -160,10 +181,10 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
                     percentages[metric].add(Decimal(percent[1].replace(",", ".")))
             consumed_end = max(
                 consumed_end,
-                percent_of_end,
                 percent_after_label.end() if percent_after_label else end,
                 percent.end() if percent else 0,
             )
+            prev_label_end = end
             continue
         counts = (before, after) if before and after else (count,)
         for match in counts:
@@ -185,7 +206,13 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
             )
             if percent:
                 percentages[metric].add(Decimal(percent[1].replace(",", ".")))
-        consumed_end = max(consumed_end, percent_of_end, after_count, percent.end() if percent else 0)
+        consumed_end = max(
+            consumed_end,
+            percent_of_end,
+            end if keep_unconsumed else after_count,
+            percent.end() if percent else 0,
+        )
+        prev_label_end = end
     complete_share = Decimal(completeness.removesuffix("%").replace(",", "."))
     incomplete_counts = reported["incomplete"]
     incomplete_shares = percentages["incomplete"]

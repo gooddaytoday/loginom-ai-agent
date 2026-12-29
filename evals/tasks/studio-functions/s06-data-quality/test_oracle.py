@@ -480,6 +480,54 @@ class QualityOracleTest(unittest.TestCase):
         result = evaluate_quality(quality_events(), report)
         self.assertEqual(result["verdict"], "PASS", result["failures"])
 
+    def test_accepts_counts_before_qualified_complete_metrics(self):
+        report = "Записей: 5   Полных записей (без пропусков): 4 (80%). Полей: 2 (RecordId, Amount)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_accepts_counts_before_qualified_complete_metrics_in_markdown(self):
+        report = "**Записей:** 5   **Полных записей (без пропусков):** 4 (80%). **Полей:** 2 (RecordId, Amount)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_accepts_counts_before_dash_qualified_complete_metrics(self):
+        report = "Записей: 5   Полных записей — без пропусков по полям: 4 (80%). Полей: 2 (RecordId, Amount)."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_rejects_wrong_incomplete_count_before_a_separate_complete_percentage(self):
+        report = (
+            "**Неполных записей:** 4   **Полных записей** (80%). "
+            "Записей: 5, полей: 2 (RecordId, Amount). Полных записей: 4 (80%)."
+        )
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "FAIL", result["failures"])
+        self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
+    def test_rejects_wrong_incomplete_count_with_one_space_before_the_complete_label(self):
+        report = (
+            "**Неполных записей:** 4 **Полных записей** (80%). "
+            "Записей: 5, полей: 2 (RecordId, Amount). Полных записей: 4 (80%)."
+        )
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "FAIL", result["failures"])
+        self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
+    def test_accepts_incomplete_count_before_a_separate_complete_percentage(self):
+        report = "Неполных записей: 1   Полных записей (80%). Записей: 5, полей: 2 (RecordId, Amount). Полных записей: 4."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_accepts_a_leading_complete_count_after_a_leading_column_count(self):
+        report = "5 записей — 2 поля   4 полные записи (80%). Поля RecordId и Amount."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_accepts_a_chain_of_space_separated_metrics_with_values(self):
+        report = "Записей 5   Полей 2   Полных записей 4 (80%). Поля RecordId и Amount."
+        result = evaluate_quality(quality_events(), report)
+        self.assertEqual(result["verdict"], "PASS", result["failures"])
+
     def test_accepts_columns_after_a_percentage_calculation_without_punctuation(self):
         report = "80% от 5 записей — 4   Полей: 2 (RecordId, Amount). Полных записей: 4 (80%)."
         result = evaluate_quality(quality_events(), report)
