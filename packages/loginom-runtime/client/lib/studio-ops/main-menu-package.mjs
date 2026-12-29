@@ -27,6 +27,7 @@ export async function mainMenuPackage(ctx, treeClose) {
   if (input.command === 'create_draft_control') {
     const caption = one(all('.x-tab-inner', before.tab)) ?? before.tab;
     need(input.confirm_create_draft === true && text(caption) === 'Начало'
+      && inside(before.card.el?.dom, before.prefix + ';HomePage')
       && !pick('SaveDialogForm'), 'MAIN_MENU_HOME_UNVERIFIED');
     const original = inventory();
     if (before.panel !== 'packages') click(before.toolbarButton('btnPackagesMenu'));

@@ -171,10 +171,14 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
       && !overlays.blockingMasks.some(mask => {
         if (!active(mask) || current.panelRoot === mask || panelMask === mask) return false;
         const id = tid(mask);
-        if (mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')
-          && (id === current.prefix || id?.startsWith(current.prefix + ';')
-            || (mask === document.body && id === 'MF' && tid(modal) === 'MF;PublishedPackagesAddForm'))
-          && native(mask)?.isMasked?.() === false) return false;
+        if (mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)')) {
+          const publishBodyMask = mask === document.body && id === 'MF' && tid(modal) === 'MF;PublishedPackagesAddForm';
+          const inactive = publishBodyMask
+            ? !mask.classList.contains('x-masked') && main?.isMasked?.() !== true
+              && native(modal)?.isMasked?.() === false && native(mask)?.isMasked?.() !== true
+            : (id === current.prefix || id?.startsWith(current.prefix + ';')) && native(mask)?.isMasked?.() === false;
+          if (inactive) return false;
+        }
         if (!mask.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)') || text(mask)) return true;
         const parent = mask.parentElement;
         if (parent?.matches('.x-column-header.x-item-disabled.x-masked')

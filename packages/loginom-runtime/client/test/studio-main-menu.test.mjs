@@ -1329,6 +1329,10 @@ for (const {packagePath, bodyMask, blocker} of [
   {packagePath: '/analyst/example.lgp'},
   {packagePath: '/analyst/example.lgp', bodyMask: true},
   {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'active body mask'},
+  {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'masked main form'},
+  {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'x-masked body'},
+  {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'foreign x-mask'},
+  {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'masked modal'},
   {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'mask message'},
   {packagePath: '/analyst/example.lgp', bodyMask: true, blocker: 'foreign dialog'},
 ]) {
@@ -1342,8 +1346,11 @@ for (const {packagePath, bodyMask, blocker} of [
       f.document.querySelectorAll = selector => [
         ...(body.matches(selector) ? [body] : []), ...body.querySelectorAll(selector),
       ];
-      body.id = 'main-form';
-      f.components.set(body.id, {el: {dom: body}, isMasked: () => blocker === 'active body mask'});
+      f.main.isMasked = () => blocker === 'masked main form';
+      if (blocker === 'active body mask') {
+        body.id = 'main-form';
+        f.components.set(body.id, {el: {dom: body}, isMasked: () => true});
+      }
     }
     const scenario = {parentNode: f.record, data: {text: 'Сценарий', node: f.controller.Node.data.node}};
     f.choose(scenario);
@@ -1376,9 +1383,14 @@ for (const {packagePath, bodyMask, blocker} of [
         }
         const id = 'MF;PublishedPackagesAddForm';
         const owner = f.add(body, null);
-        const wizard = f.add(owner, id, {className: 'x-window', text: 'Добавление веб-сервиса'});
+        const wizard = f.add(owner, id, {
+          className: 'x-window', text: 'Добавление веб-сервиса',
+          ext: {isMasked: () => blocker === 'masked modal'},
+        });
         wizard.rect = {x: 400, y: 300, width: 400, height: 160};
         if (bodyMask) body.classList.add('bg-mask-message');
+        if (blocker === 'x-masked body') body.classList.add('x-masked');
+        if (blocker === 'foreign x-mask') f.add(owner, null, {className: 'x-mask'});
         if (blocker === 'mask message') f.add(body, null, {className: 'x-mask-msg', text: 'Подождите'});
         if (blocker === 'foreign dialog') messageBox(f);
         const cancel = f.button(wizard, id + ';btnClose', {text: 'Отмена'});
@@ -1987,7 +1999,9 @@ test('MENU-23/58 creates a Ctrl draft only from the Home tab with a close button
   const draft = f.button(menu, 'MF;MainMenuForm;btnCreateUnsavedPackage');
   draft.rect = {x: 150, y: 120, width: 130, height: 28};
   f.globals.MouseEvent = class { constructor(type, details) { this.type = type; Object.assign(this, details); } };
+  let draftClicks = 0;
   draft.dispatchEvent = event => {
+    draftClicks++;
     assert.equal(event.type, 'click');
     assert.equal(event.ctrlKey, true);
     menu.remove();
@@ -2009,10 +2023,17 @@ test('MENU-23/58 creates a Ctrl draft only from the Home tab with a close button
 
   f.tab.textContent = 'Начало Закрыть эту вкладку';
   caption.textContent = 'Начало';
+  const namedPackage = await f.run('create_draft_control', {confirm_create_draft: true}, {operationId: 'draft-from-named-package'});
+  assert.equal(namedPackage.status, 'NOT_APPLIED');
+  assert.equal(namedPackage.error?.code, 'MAIN_MENU_HOME_UNVERIFIED');
+  assert.equal(draftClicks, 0);
+
+  f.add(f.card.el.dom, prefix + ';HomePage');
   const result = await f.run('create_draft_control', {confirm_create_draft: true});
   assert.equal(result.status, 'SUCCEEDED', result.error?.code);
   assert.equal(result.output.draft_created, true);
   assert.equal(f.tab.isConnected, true);
+  assert.equal(draftClicks, 1);
   assert.equal(allPackages.length, 2);
 });
 
