@@ -628,7 +628,7 @@ const resultNumbers = {
   ru: {
     same: "Числа результата: не изменились", changed: "Числа результата: изменились", missing: "Числа результата: сравнить не удалось",
     read: {
-      before: "До правок прочитаны узлы: Сводка, Итоги. В готовой копии после последней правки их не читали.",
+      before: "До правок прочитаны узлы: Сводка, Итоги. После последней правки чисел этих узлов в готовой копии нет.",
       both: "И до правок, и после прочитаны узлы: Сводка, Итоги. Главных чисел агент не назвал.",
     },
     said: (reason: string) => `По словам агента: ${reason}`,
@@ -637,7 +637,7 @@ const resultNumbers = {
   en: {
     same: "Result numbers: unchanged", changed: "Result numbers: changed", missing: "Result numbers: could not be compared",
     read: {
-      before: "Nodes read before the changes: Сводка, Итоги. They were not read in the finished copy after the last change.",
+      before: "Nodes read before the changes: Сводка, Итоги. The finished copy has no numbers of these nodes after the last change.",
       both: "Nodes read both before and after the changes: Сводка, Итоги. The agent did not give the main numbers.",
     },
     said: (reason: string) => `The agent says: ${reason}`,
@@ -710,7 +710,7 @@ test("the numbers of a copy that was saved again after the report give way to th
   const answer = assistantMessage([textPart("prt_on", "Готово, всё верно.", "msg_2400_on")], { id: "msg_2400_on", parentID: "msg_2000_fix", created: 1700000170000 })
   const { cards } = await open(page, [...review, ...fix({ items, numbers: { totals: [kept] } }), reminder, answer])
   const block = cards.last().getByRole("region", { name: resultNumbers.ru.missing, exact: true })
-  await expect(block.getByRole("paragraph")).toHaveText(["Числа из отчёта агента относятся к другой версии копии, не к сохранённой, а заново он их не прочитал."])
+  await expect(block.getByRole("paragraph")).toHaveText(["Числа из отчёта агента — не от сохранённой копии: она изменилась после отчёта или не сохранилась. Новых чисел в отчёте нет."])
   await expect(cards.last().getByRole("table")).toHaveCount(0)
   // What came of each finding stands.
   await expect(cards.last().getByRole("heading", { name: "Исправил 1 из 3, ещё 1 без проверки" })).toBeVisible()
