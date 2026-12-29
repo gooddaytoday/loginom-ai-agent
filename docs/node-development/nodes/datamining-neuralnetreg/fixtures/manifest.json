@@ -1,0 +1,155 @@
+{
+  "format": {
+    "encoding": "UTF-8",
+    "header": true,
+    "delimiter": ",",
+    "decimal": ".",
+    "null": "?",
+    "empty": "",
+    "record_separator": "LF"
+  },
+  "dependencies": {
+    "python": ">=3.10",
+    "external": []
+  },
+  "files": {
+    "train.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        },
+        {
+          "name": "IsTest",
+          "type": "boolean"
+        }
+      ],
+      "rows": 41,
+      "bytes": 730,
+      "sha256": "1fc1aee85979341a5341664d33ae6a6441177805090aa74cb53b62d33dc6d858"
+    },
+    "holdout.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        },
+        {
+          "name": "IsTest",
+          "type": "boolean"
+        }
+      ],
+      "rows": 4,
+      "bytes": 96,
+      "sha256": "710fa436d66e3783a82a496a84a396611a7cd48ea4369101fb616b3c2d157d38"
+    },
+    "replace.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        },
+        {
+          "name": "IsTest",
+          "type": "boolean"
+        }
+      ],
+      "rows": 41,
+      "bytes": 756,
+      "sha256": "a01c696011e466d5464ba77e2241d991722344d928d9f5ab036f7e43e0de347a"
+    },
+    "empty.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        },
+        {
+          "name": "IsTest",
+          "type": "boolean"
+        }
+      ],
+      "rows": 0,
+      "bytes": 17,
+      "sha256": "ebba4a1eeac5e634a4d55ecba6fab312fe053da6d897664af3247899a3526364"
+    },
+    "null.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        },
+        {
+          "name": "IsTest",
+          "type": "boolean"
+        }
+      ],
+      "rows": 41,
+      "bytes": 724,
+      "sha256": "067e0e515df7d4783110b0c348e190fc045714e0001e66343d9a99227adceb05"
+    },
+    "invalid.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "string"
+        },
+        {
+          "name": "IsTest",
+          "type": "boolean"
+        }
+      ],
+      "rows": 41,
+      "bytes": 733,
+      "sha256": "fead9890ae92504d16bbda67dd18b97d0ce9a2a7470360fc9412fc51a33f3103"
+    }
+  }
+}
