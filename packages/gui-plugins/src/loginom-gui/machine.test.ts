@@ -319,6 +319,25 @@ test("nobody has connected yet: the offered connection can be saved as it is, an
   expect(view(blank)).toMatchObject({ dirty: false, draft: { url: "", username: "" } })
 })
 
+test("a form opened blank stays blank and unchanged when the person comes back with an address", () => {
+  const value = { ...fresh, revision: 1, generation: 1, state: "ready" } as const
+  let state = transition(form(value), { type: "reset", blank: true }).state
+
+  for (const now of [2000, 3000]) {
+    const reading = transition(state, { type: "refresh", now, background: true, preserveDraft: true }).state
+    state = transition(reading, { type: "status", now, attempt: reading.attempt, result: { ok: true, value } }).state
+    expect(view(state)).toMatchObject({ dirty: false, draft: { url: "", username: "" }, connected: { username: "user" } })
+  }
+})
+
+test("clearing the fields of a saved connection is a change that can be taken back", () => {
+  const cleared = transition(form(analyst), { type: "edit", patch: { url: "", username: "" } }).state
+  expect(view(cleared)).toMatchObject({ dirty: true, canSave: true, summary: "unsaved", connected: { username: "analyst" } })
+  expect(view(transition(cleared, { type: "reset" }).state)).toMatchObject({ dirty: false, draft: { username: "analyst" } })
+  // The form that opens with no address to offer is as it was.
+  expect(view(form({ ...fresh, publicStandDisabled: true }))).toMatchObject({ dirty: false, draft: { url: "" } })
+})
+
 test("Save reports the sign-in it checks, then that the connection is saved, until the next change", () => {
   const typed = transition(form(analyst), { type: "edit", patch: reviewer }).state
   const checking = transition(typed, { type: "submit" }).state

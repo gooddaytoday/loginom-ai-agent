@@ -350,13 +350,13 @@ function form(status: ConnectionStatus): Form {
 const sameAddress = (typed: string, saved: string) => (URL.parse(typed.trim())?.href ?? typed.trim()) === saved
 
 /**
- * The person's words differ from the saved connection. An empty form holds none. A saved connection that waits for the
- * agent to finish is not in the status yet, but it is saved.
+ * The person's words differ from the saved connection. The form opened blank holds none. A saved connection that waits
+ * for the agent to finish is not in the status yet, but it is saved.
  */
 function changed(state: Form & { submitted?: Submitted }) {
   const { status, draft, submitted } = state
 
-  if (!draft.url.trim() && !draft.username.trim() && !draft.password && !draft.noPassword) return false
+  if (draft === blankDraft) return false
 
   const saved =
     submitted?.kind === "save" ? { ...submitted, noPassword: !submitted.hasPassword } : form(status).draft
@@ -667,14 +667,15 @@ function advance(state: State, event: Event): Transition {
       const recovered =
         state.type === "refreshing" && (confirmed || (submitted && (waiting(status) || status.recoveryPending)))
 
-      // A change that the person took back is no edit: the form goes on with what was saved.
+      // A change that the person took back is no edit: the form goes on with what was saved. A form opened blank stays so.
       const edited =
         ((state.type === "applying" && state.edited) ||
           (state.type === "refreshing" && (state.edited || (!state.background && !recovered)))) &&
-        changed(state)
+        (state.draft === blankDraft || changed(state))
 
       const kept = edited ? state.draft : form(status).draft
-      const draft = { ...kept, url: fixedAddress(status) ?? kept.url }
+      const url = fixedAddress(status) ?? kept.url
+      const draft = url === kept.url ? kept : { ...kept, url }
 
       if (waiting(status)) {
         const waits = recovered || (state.type === "applying" && submitted?.kind === "save")
