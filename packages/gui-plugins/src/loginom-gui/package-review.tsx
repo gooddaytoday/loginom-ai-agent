@@ -506,8 +506,11 @@ function ReviewNumbers(props: { outcome: ReviewOutcome }) {
   const headingID = createUniqueId()
 
   const numbers = createMemo(() => {
-    const { reported, totals = [], totalsMissing } = props.outcome
-    const missing = totalsMissing?.trim()
+    const { reported, totals = [], totalsMissing, totalsRead } = props.outcome
+
+    const missing = totalsRead
+      ? ctx.t(totalsRead.after ? "packageReview.numbers.readBoth" : "packageReview.numbers.readBefore", { nodes: totalsRead.nodes.join(", ") })
+      : totalsMissing?.trim()
 
     // A round that ended without its report may have changed the copy since these were read.
     if (!reported || (!totals.length && !missing)) return

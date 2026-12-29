@@ -445,41 +445,50 @@ export function numbersRead(
   }
 }
 
-const sameReason = "send the same totalsMissing again"
+/** The card names so many nodes whose numbers were read. */
+const mostNamed = 3
+type Shown = { id: string; node: { guid: string; label: string } }
 
 /**
- * What a report without numbers passes over: steps of this fix that did read a result of the original. Refused for something
- * else and with no way to read the result once more, a model said «до исправления не прочитаны», and the person saw that on
- * the card. Said once: the application knows which node a step read, and only the model whether that is a main number.
+ * The nodes whose rows the steps of this fix showed before the first change, with the latest such step, and those shown once
+ * more as the saved copy has them. Where no step changed the calculation, one read is both, and there is nothing to say.
  */
-export function numbersUntold(
-  stored: readonly SessionMessage.MediaInfo[],
-  turn: Messages,
-  { items, totalsMissing }: PackageFixReport,
-  read: NumbersRead,
-) {
-  const said = (words: string) =>
-    callsOf(turn).some(({ name, state }) => name === packageFixReportTool && state.status === "error" && state.error.message.includes(words))
-  if (said(sameReason) || !totalsMissing?.trim() || !changedFindings(items).length) return
-
+export function resultsRead(messages: readonly SessionMessage.MediaInfo[], read: NumbersRead) {
   const shown = new Map(
-    callsOf([...stored, ...turn]).flatMap((call) => {
+    callsOf(messages).flatMap((call) => {
       const receipt = facts(call)
       return succeeded(call) && receipt?.ports?.length && receipt.node ? [[receipt.operationId, receipt.node] as const] : []
     }),
   )
   const steps = [...shown].map(([id, node]) => ({ id, node, at: read(id) }))
-  // The latest for each node. Where no step changed the calculation, one read is both, and there is nothing to say.
-  const before = [...new Map(steps.flatMap((step) => (step.at?.original && !step.at.current ? [[step.node.guid, step] as const] : []))).values()]
-  const both = before.flatMap(({ id, node }) => {
-    const after = steps.findLast((step) => step.at?.current && step.node.guid === node.guid)
-    return after ? [`«${node.label}» (beforeBy ${id}, afterBy ${after.id})`] : []
+  const before = new Map(steps.flatMap((step): [string, Shown][] => (step.at?.original && !step.at.current ? [[step.node.guid, step]] : [])))
+  const both = [...before.values()].flatMap((step) => {
+    const after = steps.findLast(({ at, node }) => at?.current && node.guid === step.node.guid)
+    return after ? [{ ...step, after: after.id }] : []
   })
+  return { before: [...before.values()], both }
+}
+
+/**
+ * What the card says of the numbers that a report leaves out, by what its steps have read. The agent's own phrase would be
+ * no better: one repeated «до правок недоступны» over a read of the original even after it was told of that read.
+ */
+export function numbersRecord({ before, both }: ReturnType<typeof resultsRead>): PackageFixRecord["totalsRead"] {
+  const nodes = [...new Set((both.length ? both : before).map(({ node }) => node.label))].slice(0, mostNamed)
+  return nodes.length ? { nodes, after: both.length > 0 } : undefined
+}
+const askAgain = "send totalsMissing again"
+
+/** What a report without numbers passes over: steps of this fix that did read a result of the original. Said once. */
+export function numbersUntold(turn: Messages, { items, totalsMissing }: PackageFixReport, { before, both }: ReturnType<typeof resultsRead>) {
+  const said = (words: string) =>
+    callsOf(turn).some(({ name, state }) => name === packageFixReportTool && state.status === "error" && state.error.message.includes(words))
+  if (said(askAgain) || !totalsMissing?.trim() || !changedFindings(items).length) return
 
   if (both.length)
-    return `${detailsRefusal}these steps read the same result before the first change and as the saved copy gives it: ${both.join(", ")}. Give totals with them instead of totalsMissing, and run nothing for that. If none of them shows a main number of the result, ${sameReason}.`
+    return `${detailsRefusal}these steps read the same result before the first change and as the saved copy gives it: ${both.map(({ id, node, after }) => `«${node.label}» (beforeBy ${id}, afterBy ${after})`).join(", ")}. Give totals with them instead of totalsMissing, and run nothing for that. If none of them shows a main number of the result, ${askAgain}.`
   if (before.length && !said(refusedRead))
-    return `${detailsRefusal}these steps read results of the original before the first change: ${before.map(({ id, node }) => `«${node.label}» (${id})`).join(", ")}. So totalsMissing may only say why the same numbers of the copy were not read after its last change, and not that those of the original were not. If none of them shows a main number of the result, ${sameReason}.`
+    return `${detailsRefusal}these steps read results of the original before the first change: ${before.map(({ id, node }) => `«${node.label}» (${id})`).join(", ")}. So totalsMissing may only say why the same numbers of the copy were not read after its last change, and not that those of the original were not. If none of them shows a main number of the result, ${askAgain}.`
 }
 
 /** What a fix from the card has to report on, and what to note and read for it while the copy still is the original. */

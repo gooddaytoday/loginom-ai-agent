@@ -435,6 +435,45 @@ describe("the report of a fix", () => {
   )
 
   it.live(
+    "never shows a reason that the steps disprove",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const save = (id: string) => ({ tool: "loginom_dock_action_run", input: { action_key: "package.save_checkpoint", operation_id: id } })
+        const start = [skill(), refusedName, read("sum-base"), change("edit"), read("sum-1"), save("save-1"), change("more"), save("save-2")]
+        const untrue = numbered({ totalsMissing: "Числа до правок недоступны: рабочая копия уже содержала изменения." }, fixed("sum-1"), failed)
+        const asked = { status: "error", error: { message: expect.stringContaining("«Сводка» (sum-base)") } }
+
+        // Seen on 28.12: the agent repeats the same phrase, and it was on the card.
+        const session = yield* app.create()
+        yield* app.prompt(session, [...start, untrue, untrue, { text: "Готово." }], plan)
+        const calls = yield* app.calls(session, tool)
+        expect(calls).toMatchObject([asked, { status: "completed" }])
+        expect(calls.at(-1)).toHaveProperty("metadata.loginomPackageFix", {
+          version: 1, reviewTurnID: "msg_review", packagePath: "/user/Заказы.lgp", items: [fixed("sum-1"), failed], totalsRead: { nodes: ["Сводка"], after: false },
+        })
+
+        const again = yield* app.create()
+        yield* app.prompt(again, [...start, untrue, read("sum-2"), numbered(totals("sum-base", "sum-2"), fixed("sum-2"), failed), { text: "Готово." }], plan)
+        expect(yield* app.calls(again, tool)).toMatchObject([asked, { status: "completed", metadata: { loginomPackageFix: totals("sum-base", "sum-2") } }])
+
+        // The rest of that turn: an input moved to another node and back leaves the copy as the last read saw it.
+        const input = (id: string, node_id: string) => ({
+          tool: "loginom_dock_node_apply",
+          input: { operation_id: id, target: { kind: "existing", type: "control.supernode", ref: { node_id: "block" } }, inputs: [{ source: { node_id }, output: 0, input: 0 }] },
+        })
+        const whole = yield* app.create()
+        yield* app.prompt(whole, [skill(), refusedName, read("sum-base"), change("edit"), input("link", "extra"), input("unlink", "orders"), read("sum-1"), save("compared-1"),
+          input("again", "extra"), input("restored", "orders"), save("compared-2"), untrue, numbered(totals("sum-base", "sum-1"), fixed("sum-1"), failed), { text: "Готово." }], plan)
+        expect(yield* app.calls(whole, tool)).toMatchObject([
+          { status: "error", error: { message: expect.stringContaining("«Сводка» (beforeBy sum-base, afterBy sum-1)") } },
+          { status: "completed", metadata: { loginomPackageFix: totals("sum-base", "sum-1") } },
+        ])
+      }),
+    timeout,
+  )
+
+  it.live(
     "gives the numbers of a copy with every change the report calls done, also when the copy is saved again after it",
     () =>
       Effect.gen(function* () {

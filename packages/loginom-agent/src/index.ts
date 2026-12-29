@@ -69,6 +69,7 @@ import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
 import {
+  changedFindings,
   type PackageFixRecord,
   PackageFixReport,
   type PackageReviewPlan,
@@ -133,7 +134,7 @@ import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
   calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, detailsSettled, stepsBeforeDecisions,
   decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  fixNotBegun, fixNote, fixNumbersOld, fixNumbersReminder, fixNumbersSource, fixStartReminder, fixStartSource, numbersRead, numbersUntold, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
+  fixNotBegun, fixNote, fixNumbersOld, fixNumbersReminder, fixNumbersSource, fixStartReminder, fixStartSource, numbersRead, numbersRecord, numbersUntold, openReport, resultsRead, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
@@ -959,14 +960,17 @@ export default (
             ? undefined
             : openReport(messages, report, reviewedNodes(await ctx.session.context({ sessionID: call.sessionID })))
           // Said when the work is done: which steps have read the numbers may change until then.
-          const untold = open || settled ? undefined : numbersUntold(stored, messages, report, read)
+          const known = resultsRead([...stored, ...messages], read)
+          const untold = open || settled ? undefined : numbersUntold(messages, report, known)
           if (open || wrong || untold) throw new Tool.Error({ message: [open, wrong, untold].filter(Boolean).join("\n") })
+          const totalsRead = !taken.totals?.length && changedFindings(taken.items).length ? numbersRecord(known) : undefined
           return {
             content:
               "Fix report accepted: the card shows the result of each finding. Do not repeat them in the answer." +
               (settled && validateFixReport(report, plan, () => true, read)
                 ? " What was still wrong in its words and numbers is left out, so the card does not show it."
-                : ""),
+                : "") +
+              (totalsRead ? " The card says by itself which numbers were read: give no other reason in the answer." : ""),
             metadata: {
               [packageFixMarker]: {
                 version: 1,
@@ -974,7 +978,7 @@ export default (
                 packagePath: plan.packagePath,
                 items: taken.items,
                 ...(taken.totals?.length && { totals: taken.totals }),
-                ...(taken.totalsMissing?.trim() && { totalsMissing: taken.totalsMissing }),
+                ...(totalsRead ? { totalsRead } : taken.totalsMissing?.trim() && { totalsMissing: taken.totalsMissing }),
               } satisfies PackageFixRecord,
             },
           }

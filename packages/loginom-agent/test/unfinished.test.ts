@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { decisionsMarker, decisionsReportTool } from "../src/decisions-contract"
 import { packageFixMarker, packageFixReportTool, packageReviewReportTool, refusedRead } from "../src/package-review-contract"
 import {
-  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixNumbersOld, fixNumbersSource, fixReportOwed, fixReportSource, numbersRead, numbersUntold, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixNumbersOld, fixNumbersSource, fixReportOwed, fixReportSource, numbersRead, numbersRecord, numbersUntold, openReport, resultsRead, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -681,17 +681,20 @@ test("numbers of a change that is not saved are not those of the copy until it i
 const rows = (id: string, guid = "sum", label = "Сводка") =>
   call("loginom_dock_node_read", { operation_id: id }, receipt(id, { node: { guid, label, type: "TBGGroupDataEngine" }, ports: [{ index: 0, guid: "port", rowCount: 3, columnCount: 2 }] }))
 
+/** What this turn has read of the result, as the application knows it. */
+const knownBy = (turn: Part[]) => resultsRead([{ ...answer(turn), id: "own" }] as unknown as Messages, readBy(turn))
+
 test("a report that calls the numbers unread goes back once, with the steps that have read them", () => {
   const items = [{ findingId: "period", status: "fixed" as const, text: "Весь год", checkedBy: "check" }]
-  const untold = (turn: Part[], report: object = { totalsMissing: "До исправления результаты не прочитаны" }, ...stored: unknown[]) =>
-    numbersUntold(stored as Messages, [{ type: "user", id: "ask" }, { ...answer(turn), id: "own" }] as unknown as Messages, { version: 1, items, ...report }, readBy(turn, ...stored))
+  const untold = (turn: Part[], report: object = { totalsMissing: "До исправления результаты не прочитаны" }) =>
+    numbersUntold([{ type: "user", id: "ask" }, { ...answer(turn), id: "own" }] as unknown as Messages, { version: 1, items, ...report }, knownBy(turn))
   const turn = [rows("base"), rows("input", "orders", "Заказы"), set("edit"), rows("check"), compared("save", "total"), node("group", "transform.group_data", ["total"])]
   const both = untold(turn)!
   expect(both).toContain("«Сводка» (beforeBy base, afterBy check)")
   expect(both).toMatch(/Give totals[^]*run nothing/)
   // Read before only: it says nothing of the finished copy.
   expect(both).not.toContain("Заказы")
-  // The agent alone knows whether a step shows a main number, so the same words are taken the second time.
+  // Once: what the card says after that is the application's own.
   expect(untold([...turn, call(packageFixReportTool, {}, { status: "error", error: { message: both } })])).toBeUndefined()
 
   // The last change is in the file and nothing has read the result since: the reason is that, and never the original.
@@ -710,6 +713,16 @@ test("a report that calls the numbers unread goes back once, with the steps that
   expect(untold([step("base"), set("edit"), step("check"), save()])).toBeUndefined()
   expect(untold(turn, { totals: [] })).toBeUndefined()
   expect(untold(turn, { totalsMissing: "Не считал", items: [{ ...items[0]!, status: "failed" }] })).toBeUndefined()
+})
+
+test("the card says which numbers were read by what the steps show, whatever reason the agent gives", () => {
+  const read = (...parts: Part[]) => numbersRecord(knownBy(parts))
+  expect(read(rows("base"), rows("input", "orders", "Заказы"), set("edit"), rows("check"), set("more"), save())).toEqual({ nodes: ["Сводка", "Заказы"], after: false })
+  // Read both times, only the node that was counts.
+  expect(read(rows("base"), rows("input", "orders", "Заказы"), set("edit"), rows("check"), save())).toEqual({ nodes: ["Сводка"], after: true })
+  // Nothing of the original was read, so the application knows no better than the agent.
+  expect(read(set("edit"), rows("check"), save())).toBeUndefined()
+  expect(read(step("base"), set("edit"), save())).toBeUndefined()
 })
 
 test("numbers from before a change that the report calls done and the file does not have are not those of the copy", () => {

@@ -1430,6 +1430,8 @@ export default {
   "packageReview.numbers.same": "Result numbers: unchanged",
   "packageReview.numbers.changed": "Result numbers: changed",
   "packageReview.numbers.missing": "Result numbers: could not be compared",
+  "packageReview.numbers.readBefore": "The numbers before the changes were read ({{nodes}}), but not those of the finished copy after the last change.",
+  "packageReview.numbers.readBoth": "The numbers were read both before and after the changes ({{nodes}}), but the agent's report does not have them.",
   "packageReview.numbers.name": "Measure",
   "packageReview.status.fixed": "Fixed and checked: {{text}}",
   "packageReview.status.unchecked": "Changed but not checked: {{text}}",

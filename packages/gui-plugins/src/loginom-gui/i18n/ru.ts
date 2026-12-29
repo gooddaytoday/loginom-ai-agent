@@ -1445,6 +1445,8 @@ export default {
   "packageReview.numbers.same": "Числа результата: не изменились",
   "packageReview.numbers.changed": "Числа результата: изменились",
   "packageReview.numbers.missing": "Числа результата: сравнить не удалось",
+  "packageReview.numbers.readBefore": "Числа до правок прочитаны ({{nodes}}), а числа готовой копии после последней правки — нет.",
+  "packageReview.numbers.readBoth": "Числа прочитаны и до правок, и после ({{nodes}}), но в отчёт агента не попали.",
   "packageReview.numbers.name": "Показатель",
   "packageReview.status.fixed": "Исправлено и проверено: {{text}}",
   "packageReview.status.unchecked": "Изменено, но не проверено: {{text}}",

@@ -149,6 +149,9 @@ export const PackageFixRecord = Schema.Struct({
   packagePath: Schema.NonEmptyString,
   items: Schema.Array(PackageFixItem),
   ...numbers,
+  // The application's own word in place of `totalsMissing`: whose numbers the steps of the fix read before the first
+  // change, and whether they read them in the finished copy too.
+  totalsRead: Schema.optionalKey(Schema.Struct({ nodes: Schema.Array(Schema.String), after: Schema.Boolean })),
 })
 export type PackageFixRecord = typeof PackageFixRecord.Type
 

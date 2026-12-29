@@ -296,7 +296,7 @@ const submission = buildReviewSubmission(kinds, "msg_review", initialReviewSelec
 const sent = (id: string, plan = submission.plan) =>
   ({ id, type: "user" as const, metadata: { [packageReviewPlanMarker]: plan } })
 
-const numbered = (id: string, numbers: Pick<PackageFixRecord, "totals" | "totalsMissing">, ...items: (typeof PackageFixItem.Type)[]) => ({
+const numbered = (id: string, numbers: Pick<PackageFixRecord, "totals" | "totalsMissing" | "totalsRead">, ...items: (typeof PackageFixItem.Type)[]) => ({
   id,
   type: "assistant" as const,
   content: [{ type: "tool", name: "loginom_package_fix_report", state: { status: "completed", metadata: {
@@ -350,6 +350,10 @@ test("the numbers go from the package as it was to the copy as it is now, over a
   expect(told(...first, ...round("fix_2", unread))).toEqual({ totals: undefined, ...unread })
   expect(told(...round("fix_1", unread), ...round("fix_2", { totals: [total("Выручка", "100", "300")] })).totalsMissing).toBeUndefined()
   expect(told(...round("fix_1", {}))).toEqual({ totals: undefined, totalsMissing: undefined })
+
+  // What the application itself knows of the numbers goes to the card as it is.
+  const totalsRead = { nodes: ["Сводка"], after: false }
+  expect(reviewOutcome(reviewRounds([said("msg_review"), ...first, ...round("fix_2", { totalsRead })], "msg_review"))).toMatchObject({ totals: undefined, totalsRead })
 })
 
 test("rounds follow the review, keep the agent's latest report and forget what was undone", () => {

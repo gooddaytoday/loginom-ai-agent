@@ -553,6 +553,8 @@ export type ReviewOutcome = {
    */
   totals?: PackageFixRecord["totals"]
   totalsMissing?: string
+  /** What the application knows instead of that reason: which nodes were read before the changes, and whether after them too. */
+  totalsRead?: PackageFixRecord["totalsRead"]
   /** What the nodes of the offer are called now, by GUID in lower case. */
   names: ReadonlyMap<string, string>
   /** Whether the agent handed in the latest round's result. */
@@ -579,7 +581,7 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
   const numbered = rounds.flatMap(({ record }) =>
     record && (record.totals || record.totalsMissing || changedFindings(record.items).length) ? [record] : [])
 
-  const { totals, totalsMissing } = numbered.at(-1) ?? {}
+  const { totals, totalsMissing, totalsRead } = numbered.at(-1) ?? {}
 
   /** The first round that had this number read it before anything was changed. */
   const first = (name: string) => numbered.flatMap((record) => record.totals ?? []).find((total) => total.name === name)
@@ -592,6 +594,7 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
       return { ...total, before, beforeBy }
     }),
     totalsMissing,
+    totalsRead,
     fixed: findings.filter((entry) => entry.status === "fixed").length,
     unchecked: findings.filter((entry) => entry.status === "unchecked").length,
     total: findings.length,
