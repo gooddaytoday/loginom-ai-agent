@@ -93,7 +93,7 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
       return fail(duplicated?'duplicate_rendered_record':'duplicate_process');
     const native=existingOutput&&owner?{native_state:{active:owner.FStatus===1,running:owner.FRunning,locked:owner.FLocked===true}}:{};
     if(duplicated)return {...fail('duplicate_rendered_record'),show_completed:checked,...native,
-      native_history:processes.map(({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error}))};
+      native_history:processes.map(({process_id,parent_id,caption,state,error,progress_state})=>({process_id,parent_id,caption,state,error,progress_state}))};
     return {verified:true,inventory_complete:true,root_id:String(root.internalId),show_completed:checked,
       filter_source:'cached_native_menu_check_state',processes,execution_freshness_verified:false,
       ...native,...(existingOutput?{console_visible:consoleVisible}:{})};

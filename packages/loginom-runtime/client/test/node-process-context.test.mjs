@@ -199,8 +199,10 @@ test('a duplicated painted record refuses evidence but keeps the cached filter a
  const r=await readNodeProcesses(f.page,{},f.readNode);
  assert.equal(r.verified,false);assert.equal(r.reason,'duplicate_rendered_record');
  assert.equal(r.processes,undefined);assert.equal(r.show_completed,true);
- assert.deepEqual(r.native_history,[{process_id:'1',parent_id:null,caption:'Node',state:'completed',error:false},
+ assert.deepEqual(r.native_history.map(({progress_state,...row})=>row),[{process_id:'1',parent_id:null,caption:'Node',state:'completed',error:false},
   {process_id:'1.1',parent_id:'1',caption:'Node',state:'completed',error:false}]);
+ // A cancelled group is known as finished by this state alone, and only a finished one may leave a full list.
+ assert.ok(r.native_history.every(row=>typeof row.progress_state?.verified==='boolean'));
  f.child.data.id='2.1';
  const broken=await readNodeProcesses(f.page,{},f.readNode);
  assert.equal(broken.reason,'duplicate_rendered_record');assert.equal(broken.native_history,undefined);

@@ -14,17 +14,18 @@ import {node as releasedNode,workflow,graphOf} from './support/node-pending-rele
 const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
 const grid='ConsoleForm;ProgressForm;trpProgress;grd;tbl',filter='mnContextMenu;mniShowCompletedProcesses';
 // limit: Loginom keeps so many groups; arrive: own groups of the node that come while the list is refreshed; loaded: how many the list got.
-function consoleFixture({restored=true,duplicated=true,groups=3,children=false,limit=Infinity,arrive=0,loaded=Infinity}={}){
+function consoleFixture({restored=true,duplicated=true,groups=3,children=false,limit=Infinity,arrive=0,loaded=Infinity,cancelled}={}){
  let consoleOpen=false,menuOpen=false,showCompleted=true,generation=0,history=Array.from({length:groups},(_,i)=>i+1);
  const actions=[];
  // Group 2 failed earlier. A filter toggle reloads the list with new local record IDs.
  const group=i=>{const failed=i===2;return {process_id:String(i),record_id:'r'+generation+'-'+i,parent_id:null,
   state:failed?'pending_or_failed':'completed',error:failed,rendered:true,selected:false,children_loaded:true,expanded:true,caption:'Group '+i,
   progress_state:{verified:true,state:failed?'failed':'completed',terminal:true,can_cancel:false,source:'native_progress_record'}};};
+ const own=i=>i===cancelled?{...group(i),state:'pending_or_failed',progress_state:{verified:true,state:'cancelled',terminal:true,can_cancel:false,source:'native_progress_record'}}:group(i);
  const rows=i=>children?[group(i),{...group(i),process_id:i+'.1',record_id:group(i).record_id+'-1',parent_id:String(i),caption:'Node '+i}]:[group(i)];
- const shown=()=>(showCompleted?history.slice(0,generation?loaded:undefined):history.filter(i=>i===2)).flatMap(rows);
+ const shown=()=>(showCompleted?history.slice(0,generation?loaded:undefined):history.filter(i=>i===2)).flatMap(i=>i===cancelled?[own(i)]:rows(i));
  const processes=()=>duplicated?{verified:false,reason:'duplicate_rendered_record',show_completed:showCompleted,
-  native_history:shown().map(({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error}))}
+  native_history:shown().map(({process_id,parent_id,caption,state,error,progress_state})=>({process_id,parent_id,caption,state,error,progress_state}))}
   :{verified:true,show_completed:showCompleted,inventory_complete:true,root_id:'root',node_context:{verified:true,...node},processes:shown()};
  const element=(tid,allowed)=>({tid,ref:tid,allowed_actions:allowed,signature:tid});
  const state=()=>({prepared_node_context:{verified:true,...node,surface:'graph',locked:false,tid:'graph-node'},wizard:{status:'absent'},
@@ -84,6 +85,10 @@ test('groups that come while a full history is refreshed belong to the baseline,
 test('groups that come while a shorter history is refreshed belong to the baseline',async()=>{
  const f=consoleFixture({duplicated:false,groups:16,children:true,limit:20,arrive:2}),baseline=await f.driver.prepare();
  assert.equal(baseline.roots.length,18);assert.equal(identifyNewExecution(baseline,f.launch()).group_id,'19');
+});
+test('a cancelled group may leave a full history that also had a duplicated painted record',async()=>{
+ const f=consoleFixture({duplicated:true,groups:20,limit:20,arrive:1,cancelled:1}),baseline=await f.driver.prepare();
+ assert.deepEqual(baseline.roots.map(r=>r.process_id),Array.from({length:20},(_,i)=>String(i+2)));
 });
 // 27.12.2026, the connection was lost in the middle of a refresh: 6 rows of 40 had come. A part of the list is no baseline.
 test('a history that came back only in part is no baseline',async()=>{
