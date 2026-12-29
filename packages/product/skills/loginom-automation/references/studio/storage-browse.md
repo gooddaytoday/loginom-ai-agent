@@ -12,7 +12,7 @@ directories is refused. To enter a nested assigned root, use `navigate` with tha
 
 | Command | Parameters and result |
 | --- | --- |
-| `open` | Open Files from the prepared scenario, Files or Favorites. Returns the new Files tab at `/`. |
+| `open` | Return the active Files root at `/`. In the root, reuse the active tab without clicking; from a Files subfolder, confirm a new root tab. From the prepared scenario or Favorites, confirm a new tab or verified reactivation of an existing Files root. |
 | `inspect` | Read the complete model in native table order. Returns typed names, paths, sizes, times, read-only status, visible columns, sorters and available controls. The optional `tree` reports loaded assigned nodes of the visible navigator. |
 | `navigate` | Supply `destination`. Enters a rendered exact child folder, returns through a visible ancestor breadcrumb, or enters a configured root through the address field. |
 | `refresh` | Re-read the same directory. Requires a new load generation and checks retained selection and marks against the new model. |
@@ -38,6 +38,10 @@ name cell bound to the exact record. Use a fresh observation after changing tabs
 or columns. Use `dock_storage_list` for inputs listing with source references and
 `dock_storage_source` for an exact supported input reference. Honor their `complete` and
 `truncated` flags.
+
+From Favorites, reactivation requires a single existing Files root even when other Files tabs
+show subfolders. The operation verifies the same native tabs, forms and prepared session before
+reporting the complete root model.
 
 `full_paths` and `share` return text to the caller. System clipboard writes require a separately
 admitted clipboard workflow. Package activation preserves the preparation receipt and does not

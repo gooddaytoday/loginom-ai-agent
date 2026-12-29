@@ -386,6 +386,38 @@ test('reactivates the existing root Files tab from the prepared scenario', async
   assert.equal(f.workspaceContext.studioWorkspace.metadata.workflowRef, scenarioRef);
 });
 
+test('opening the active Files root returns the same complete view without a gesture', async () => {
+  const f = storageFixture();
+  const {open, clicks} = setupFilesOpen(f, {reuse: true});
+  const preparedOpen = await open();
+  assert.equal(preparedOpen.status, 'SUCCEEDED', JSON.stringify(preparedOpen));
+  f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+
+  const result = await f.run('open', {directory: '/'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.effect_possible, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.deepEqual(result.output, preparedOpen.output);
+  assert.equal(clicks(), 1);
+});
+
+test('same-tab open receipts require a complete, unsaved root with no possible effect', () => {
+  const {validateReceipt} = findStudioOp('dock_storage_browse');
+  const operation = {parameters: {command: 'open', directory: '/', tab_tid: tabTid},
+    checkpoint: {documentId: 'prepared-document'}};
+  const output = {tab_tid: tabTid, directory: '/', document_id: 'prepared-document', complete: true,
+    entries: [], entry_count: 0, package_saved: false};
+  const outcome = {status: 'SUCCEEDED', effect_possible: false, output};
+  assert.doesNotThrow(() => validateReceipt(operation, outcome));
+  assert.throws(() => validateReceipt(operation, {...outcome, effect_possible: true}), /admitted view/);
+  for (const change of [{directory}, {document_id: 'other-document'}, {complete: false},
+    {entry_count: 1}, {package_saved: true}]) {
+    assert.throws(() => validateReceipt(operation, {...outcome, output: {...output, ...change}}), /admitted view/);
+  }
+  assert.throws(() => validateReceipt({...operation, parameters: {command: 'return', tab_tid: tabTid}},
+    {...outcome, output: {...output, directory: null}}), /admitted view/);
+});
+
 for (const timing of ['within the deadline', 'after the deadline']) test(
   'confirms the reactivated Files model ' + timing, async t => {
     const f = storageFixture();
@@ -959,54 +991,158 @@ function mountFavorites(f, paths, storeOptions, active = f.main.Items.Workspace.
   return {root, store, records, nodes, selection, list, table, tiles, activate};
 }
 
-for (const source of ['Files', 'Favorites']) {
-  for (const reuse of [false, true]) test(
-    'open from ' + source + (reuse ? ' refuses an existing Files tab' : ' confirms a new Files tab'), async () => {
-      const f = storageFixture();
-      const {button, clicks, filesCard} = setupFilesOpen(f, {reuse});
-      const sourceTid = workspaceTabs + '-3';
-      const sourcePrefix = 'MF;TF-3';
-      const sourceTab = f.addElement(f.document.body, 'div', {tid: sourceTid, className: 'x-tab-active'});
-      const workspace = f.main.Items.Workspace;
-      const sourceCard = {tab: {el: {dom: sourceTab}}, Controller: {}};
-      workspace.items.items.push(sourceCard);
-      f.tab.classList.remove('x-tab-active');
-      workspace.getActiveTab = () => sourceCard;
-      if (source === 'Favorites') {
-        mountFavorites(f, [], {}, sourceCard);
-      } else {
-        const sourceFilesTid = sourcePrefix + ';FileStorageForm';
-        const destinationForm = filesCard.Controller.FController;
-        const root = f.addElement(f.document.body, 'div', {tid: sourceFilesTid});
-        const bar = f.addElement(f.document.body, 'div', {tid: sourcePrefix + ';NavigationBar;NavigationPanel'});
-        const crumb = f.addElement(bar, 'div', {tid: sourcePrefix + ';cnrNaviMode;b.s_Сервер>Файлы'});
-        f.addElement(crumb, 'div', {text: 'Файлы', className: 'x-btn-inner-default-toolbar-small'});
-        const store = Object.assign(f.makeStore([]), {
-          $className: 'bg.filedialog.FileStore', getSorters: () => ({getRange: () => []}),
-        });
-        f.addElement(root, 'div', {tid: sourceFilesTid + ';pnlFileStorage;tbl', ext: {
-          getStore: () => store, getSelectionModel: () => ({getSelection: () => []}), getNodes: () => [],
-        }});
-        sourceCard.Controller.FController = Object.assign(new destinationForm.constructor(), {
-          FView: {el: {dom: root}},
-          FFileSenderManager: Object.assign(new f.sender.constructor(), {CurrentDirectory: '/'}),
-        });
-      }
-      const activate = button.click;
-      button.click = () => {
-        sourceTab.classList.remove('x-tab-active');
-        activate();
-      };
-      f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
-
-      const result = await f.run('open', {directory: '/', tab_tid: sourceTid});
-      assert.equal(clicks(), 1);
-      assert.equal(sourceTab.isConnected, true);
-      assert.equal(result.status, reuse ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result));
-      if (reuse) assert.equal(result.output.recovery_tab, undefined);
-      else assert.equal(result.output.tab_tid, tabTid);
-    });
+function addBrowseTab(f, suffix, active = false) {
+  const tab = f.addElement(f.document.body, 'div', {tid: workspaceTabs + suffix,
+    className: active ? 'x-tab-active' : ''});
+  const card = {tab: {el: {dom: tab}}, Controller: {}};
+  f.main.Items.Workspace.items.items.push(card);
+  return card;
 }
+
+function mountBrowseFiles(f, card, path, nativeForm) {
+  const suffix = card.tab.el.dom.getAttribute('data-tid').slice(workspaceTabs.length);
+  const prefix = 'MF;TF' + suffix;
+  const tid = prefix + ';FileStorageForm';
+  const root = f.addElement(f.document.body, 'div', {tid});
+  const bar = f.addElement(root, 'div', {tid: prefix + ';NavigationBar;NavigationPanel'});
+  let breadcrumb = 'Сервер';
+  for (const label of ['Файлы', ...path.split('/').filter(Boolean)]) {
+    breadcrumb += '>' + label;
+    const crumb = f.addElement(bar, 'div', {tid: prefix + ';cnrNaviMode;b.s_' + breadcrumb});
+    f.addElement(crumb, 'div', {text: label, className: 'x-btn-inner-default-toolbar-small'});
+  }
+  const store = Object.assign(f.makeStore([]), {
+    $className: 'bg.filedialog.FileStore', getSorters: () => ({getRange: () => []}),
+  });
+  f.addElement(root, 'div', {tid: tid + ';pnlFileStorage;tbl', ext: {
+    getStore: () => store, getSelectionModel: () => ({getSelection: () => []}), getNodes: () => [],
+  }});
+  card.Controller.FController = Object.assign(new nativeForm.constructor(), {
+    FView: {el: {dom: root}},
+    FFileSenderManager: Object.assign(new f.sender.constructor(), {CurrentDirectory: path}),
+  });
+  return root;
+}
+
+function setupOpenFromFavorites(f, {reuse = true, otherDirectory = directory} = {}) {
+  const setup = setupFilesOpen(f, {reuse});
+  const workspace = f.main.Items.Workspace;
+  const nested = addBrowseTab(f, '-2');
+  mountBrowseFiles(f, nested, otherDirectory, setup.filesCard.Controller.FController).style.display = 'none';
+  const sourceCard = addBrowseTab(f, '-4', true);
+  const {root} = mountFavorites(f, [], {}, sourceCard);
+  class FavoritesForm {}
+  sourceCard.Controller.FController = Object.assign(new FavoritesForm(), {FView: {el: {dom: root}}});
+  f.tab.classList.remove('x-tab-active');
+  workspace.getActiveTab = () => sourceCard;
+  const activate = setup.button.click;
+  setup.button.click = () => {
+    sourceCard.tab.el.dom.classList.remove('x-tab-active');
+    root.style.display = 'none';
+    activate();
+  };
+  return {...setup, workspace, sourceCard, nested,
+    open: () => f.run('open', {directory: '/', tab_tid: workspaceTabs + '-4'})};
+}
+
+for (const reuse of [false, true]) test(
+  'open from a Files subfolder ' + (reuse ? 'refuses a previously existing root tab' : 'confirms a new root tab'), async () => {
+    const f = storageFixture(undefined, 3);
+    const {button, clicks, filesCard} = setupFilesOpen(f, {reuse});
+    const workspace = f.main.Items.Workspace;
+    const sourceCard = addBrowseTab(f, '-2', true);
+    mountBrowseFiles(f, sourceCard, directory, filesCard.Controller.FController);
+    f.tab.classList.remove('x-tab-active');
+    workspace.getActiveTab = () => sourceCard;
+    const activate = button.click;
+    button.click = () => {
+      sourceCard.tab.el.dom.classList.remove('x-tab-active');
+      activate();
+    };
+    f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+
+    const result = await f.run('open', {directory: '/', tab_tid: tabTid});
+    assert.equal(clicks(), 1);
+    assert.ok(sourceCard.tab.el.dom.isConnected);
+    assert.equal(sourceCard.Controller.FController.FFileSenderManager.CurrentDirectory, directory);
+    assert.equal(result.status, reuse ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result));
+    if (reuse) assert.equal(result.output.recovery_tab, undefined);
+    else assert.equal(result.output.tab_tid, workspaceTabs + '-3');
+  });
+
+for (const reuse of [false, true]) test(
+  'open from Favorites confirms ' + (reuse ? 'the unique existing Files root alongside a subfolder' : 'a new Files root'), async () => {
+    const f = storageFixture(undefined, 3);
+    const {open, workspace, filesCard, clicks} = setupOpenFromFavorites(f, {reuse});
+    const before = [...workspace.items.items];
+    f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+
+    const result = await open();
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+    assert.equal(result.effect_possible, true);
+    assert.equal(result.output.tab_tid, workspaceTabs + '-3');
+    assert.equal(result.output.directory, '/');
+    assert.equal(result.output.package_saved, false);
+    assert.equal(clicks(), 1);
+    assert.deepEqual(workspace.items.items, reuse ? before : [...before, filesCard]);
+    assert.ok(before.every(card => card.tab.el.dom.isConnected));
+  });
+
+for (const mode of ['two existing roots', 'no existing root', 'replaced Files form', 'replaced Favorites controller',
+  'replaced prepared workflow', 'replaced session', 'Favorites DOM without a native form']) test(
+  'open from Favorites refuses reuse with ' + mode, async () => {
+    const f = storageFixture(undefined, 3);
+    const {open, button, clicks, filesCard, sourceCard} = setupOpenFromFavorites(f, {
+      otherDirectory: mode === 'two existing roots' ? '/' : directory,
+    });
+    const form = filesCard.Controller.FController;
+    if (mode === 'no existing root') f.sender.CurrentDirectory = directory;
+    if (mode === 'Favorites DOM without a native form') sourceCard.Controller.FController = {};
+    const activate = button.click;
+    button.click = () => {
+      activate();
+      if (mode === 'replaced Files form')
+        filesCard.Controller.FController = Object.assign(new form.constructor(), form);
+      if (mode === 'replaced Favorites controller') sourceCard.Controller = {...sourceCard.Controller};
+      if (mode === 'replaced prepared workflow') f.card.Controller.Node.data.node = {};
+      if (mode === 'replaced session') f.main.FMapTree.FServerConnection.Session = {};
+    };
+    f.page.waitForTimeout = () => { throw Error('Fixture polling window ended'); };
+
+    const result = await open();
+    assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result));
+    assert.equal(result.output.recovery_tab, undefined);
+    assert.equal(clicks(), 1);
+  });
+
+test('recovers the bound Favorites-to-root transition when the Files model becomes ready late', async t => {
+  const f = storageFixture(undefined, 3);
+  const {open, clicks, nested} = setupOpenFromFavorites(f);
+  const targetTid = workspaceTabs + '-3';
+  t.mock.timers.enable({apis: ['Date'], now: 5000});
+  f.globals.Date = Date;
+  f.store.isLoading = () => true;
+  f.page.waitForTimeout = () => t.mock.timers.tick(10000);
+
+  const pending = await open();
+  assert.equal(Date.now(), 15000);
+  assert.deepEqual(pending.output.recovery_tab, {tab_tid: targetTid, prefix: 'MF;TF-3'});
+  const recover = await observeRecovery(f, pending, targetTid);
+  f.store.isLoading = () => false;
+  const otherSender = nested.Controller.FController.FFileSenderManager;
+  otherSender.CurrentDirectory = '/';
+  await assert.rejects(() => recover('ambiguous-root'), /does not prove/);
+  otherSender.CurrentDirectory = directory;
+
+  const result = await recover('recover-favorites-root');
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
+  assert.equal(result.output.tab_tid, targetTid);
+  assert.equal(result.output.directory, '/');
+  assert.equal(result.output.package_saved, false);
+  assert.equal(result.cleanup_complete, true);
+  assert.equal(f.runtime.hasUnsettledWork(), false);
+  assert.equal(clicks(), 1);
+});
 
 test('Favorites on the prepared tab still requires a new Files tab', async () => {
   const f = storageFixture();

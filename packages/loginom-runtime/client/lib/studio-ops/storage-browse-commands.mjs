@@ -26,6 +26,7 @@ export function storageBrowseCommand(ui, before, request, task) {
   }
   if (request.command === 'open') {
     need(before.preparedWorkflow || before.directory !== undefined || before.favorites, 'Files requires the prepared workflow or a verified Files tab');
+    if (before.form && before.directory === '/') return {};
     const toolbarTid = 'MF;cntMain;tlbMainToolbar';
     const toolbar = ui.one(ui.exact(toolbarTid));
     const button = control(toolbar, toolbarTid + ';btnFilestorage');
@@ -35,37 +36,56 @@ export function storageBrowseCommand(ui, before, request, task) {
     const tabElements = workspaceTabs();
     const tabTids = new Set(tabElements.map(tab => tab.getAttribute('data-tid')));
     const cards = before.workspace.items?.items;
-    const fromWorkflow = before.preparedWorkflow && !before.favorites && before.directory === undefined;
-    const roster = fromWorkflow && Array.isArray(cards)
-      ? cards.map(card => ({card, tab: card.tab, element: card.tab?.el?.dom})) : [];
-    const filesCards = roster.filter(({card}) => card.Controller?.FController?.constructor?.name === 'FileStorageForm');
-    const existing = filesCards.length === 1 ? filesCards[0] : null;
-    const existingTid = existing?.element?.getAttribute('data-tid');
-    const controller = existing?.card.Controller;
-    const form = controller?.FController;
-    const formRoot = form?.FView?.el?.dom ?? form?.View?.el?.dom;
+    const rootOf = form => form?.FView?.el?.dom ?? form?.View?.el?.dom;
     const sourceController = before.controller;
     const sourceForm = sourceController?.FController;
+    const preparedTab = before.prepared.tab;
+    const fromWorkflow = before.preparedWorkflow && !before.favorites && before.directory === undefined;
+    const fromFavorites = before.favorites && sourceTab !== preparedTab
+      && sourceForm?.constructor?.name === 'FavoritesForm' && rootOf(sourceForm) === before.favorites.root;
+    const roster = (fromWorkflow || fromFavorites) && Array.isArray(cards)
+      ? cards.map(card => {
+        const controller = card.Controller;
+        const form = controller?.FController;
+        return {card, tab: card.tab, element: card.tab?.el?.dom, controller, form, root: rootOf(form)};
+      }) : [];
+    const filesCards = roster.filter(({form}) => form?.constructor?.name === 'FileStorageForm');
+    const uniqueFilesRoot = () => {
+      const directories = filesCards.map(({form}) => form.FFileSenderManager?.CurrentDirectory);
+      if (!directories.every(path => typeof path === 'string' && path.startsWith('/'))) return null;
+      const index = directories.indexOf('/');
+      return index >= 0 && index === directories.lastIndexOf('/') ? filesCards[index] : null;
+    };
+    const existing = fromFavorites ? uniqueFilesRoot() : filesCards.length === 1 ? filesCards[0] : null;
+    const existingTid = existing?.element?.getAttribute('data-tid');
+    const preparedCard = roster.find(({element}) => element === preparedTab);
+    const preparedWorkflow = before.prepared.nodeTargetWorkflowNode ?? before.prepared.stepWorkflowNode;
     const workflow = sourceController?.Node?.data?.node;
     const owner = before.prepared.stepSession;
     const packageNode = before.prepared.packageNode;
     const reopenedFiles = after => {
       if (!existing || after.card !== existing.card || after.tab !== existing.element || after.tabTid !== existingTid
-        || after.controller !== controller || after.form !== form || !formRoot?.isConnected
-        || (form.FView?.el?.dom ?? form.View?.el?.dom) !== formRoot
+        || after.controller !== existing.controller || after.form !== existing.form || !existing.root?.isConnected
+        || rootOf(existing.form) !== existing.root
         || (after.directory !== undefined && after.directory !== '/')) return false;
       const currentCards = after.workspace.items?.items;
       const currentTabs = workspaceTabs();
-      return workflow && roster.some(({card}) => card === before.card)
+      const retained = roster.some(({card}) => card === before.card)
         && after.prepared.stepSession === owner && after.prepared.packageNode === packageNode
-        && after.prepared.tab === sourceTab
-        && (after.prepared.nodeTargetWorkflowNode ?? after.prepared.stepWorkflowNode) === workflow
-        && before.card.Controller === sourceController && sourceController.FController === sourceForm
-        && sourceController.Node?.data?.node === workflow
         && currentCards?.length === roster.length
         && roster.every(({card, tab, element}, index) =>
           currentCards[index] === card && card.tab === tab && tab?.el?.dom === element)
         && tabElements.length === currentTabs.length && tabElements.every(tab => currentTabs.includes(tab));
+      if (!retained) return false;
+      if (fromFavorites) return uniqueFilesRoot() === existing && after.prepared.tab === preparedTab
+        && preparedWorkflow && (after.prepared.nodeTargetWorkflowNode ?? after.prepared.stepWorkflowNode) === preparedWorkflow
+        && preparedCard?.controller?.Node?.data?.node === preparedWorkflow && rootOf(sourceForm)?.isConnected
+        && roster.every(({card, controller, form, root}) =>
+          card.Controller === controller && controller?.FController === form && rootOf(form) === root);
+      return workflow && after.prepared.tab === sourceTab
+        && (after.prepared.nodeTargetWorkflowNode ?? after.prepared.stepWorkflowNode) === workflow
+        && before.card.Controller === sourceController && sourceController.FController === sourceForm
+        && sourceController.Node?.data?.node === workflow;
     };
     const openedFiles = after => {
       if (!after.form || !after.tab.isConnected || !after.prepared.tab.isConnected
