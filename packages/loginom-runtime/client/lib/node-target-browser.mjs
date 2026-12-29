@@ -460,7 +460,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       &&!sameGraph(expected,observed,{...options,contentOnly:true}))error.code='NODE_GRAPH_CONFLICT';
     throw error;
   };
-  let effectPossible=false, held=false, transient=false, outcome,placementRefusal,placementNavigation,placementNavigationUncertain=false,paletteScroll=null,paletteScrollUncertain=false,moveGeometry,deletion,collapseMessage;
+  let effectPossible=false, deletionUnconfirmed=false, held=false, transient=false, outcome,placementRefusal,placementNavigation,placementNavigationUncertain=false,paletteScroll=null,paletteScrollUncertain=false,moveGeometry,deletion,collapseMessage;
   let gestureBefore=task.effect.before;
   let dropBinding,ownedWindowNodeId;
   let moveSnapsToOrigin=false;
@@ -513,6 +513,16 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     };
     const issue=async(chosen,timeout)=>chosen==='delete_key'?canvas.press('Delete',{timeout}):remove.click({timeout});
     return {remove,canvas,command,issue};
+  };
+  // Selecting an object redraws the toolbar: a button can move into its overflow or go dead for a moment. Nothing is pressed yet,
+  // so choose the command again, with every check of the selection, until it stays the same from before them to after them.
+  const settledCommand=async(name,command,check,refusal)=>{
+    for(let look=0;;look++){
+      const chosen=await wait(name,command,1000),graph=await check(),current=await command();
+      if(current===chosen)return {command:chosen,graph};
+      if(look===19)throw new Error(refusal+' ('+chosen+' → '+(current??'unavailable')+')');
+      await page.waitForTimeout(80);
+    }
   };
   const drag=async(source,to,paletteTid)=>{
     let previous;
@@ -802,30 +812,32 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       // Selection can fail to appear. Leave time to return its ambiguous receipt
       // before the enclosing transport deadline, without repeating the gesture.
       if(remaining()<=1000)throw new Error('Insufficient deadline for owned link selection');
-      await ensureContext();effectPossible=true;await page.mouse.click(hit.x,hit.y);
+      await ensureContext();effectPossible=true;deletionUnconfirmed=true;await page.mouse.click(hit.x,hit.y);
       const bend=find(linkTid+';TargetBend');
       await wait('owned_link_selection_visible',async()=>await bend.count()===1&&await bend.isVisible(),1000);
       const selected=await page.evaluate(()=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
         return d.FmxGraph.getSelectionCells().map(c=>({edge:c.edge===true,tid:d.FmxGraph.view.getState(c)?.shape?.node?.getAttribute('data-tid')}));});
       if(selected.length!==1 || selected[0].edge!==true || selected[0].tid!==linkTid)throw new Error('Deletion selection includes another object');
       const owned=deleteCommandFor(task.request.workflow_ref.prefix+';ModelForm');
-      const command=await wait('single_link_delete_toolbar_reachable',owned.command);
-      // A loading mask may appear after the owned selection click. Read only
-      // until it clears; never replay selection or accept changed graph/GUIDs.
-      const selectedGraph=await wait('owned_link_selection_graph_ready',async()=>{
-        try{return await read(page,task);}catch(error){
-          if(String(error.message).includes('Graph is blocked'))return null;
-          throw error;
-        }
-      },1000);
-      const stillSelected=await page.evaluate(tid=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const cells=d.FmxGraph.getSelectionCells();return cells.length===1&&cells[0].edge===true&&d.FmxGraph.view.getState(cells[0])?.shape?.node?.getAttribute('data-tid')===tid;},linkTid);
-      // Name every failed condition so a live refusal explains itself (D3a: four checks, one message).
-      const failed=[];
-      if(!stillSelected)failed.push('the owned link is no longer the single selection');
-      if(!sameGraph(before,selectedGraph))failed.push('the observed graph changed');
-      if(JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities))failed.push('native link identities changed');
-      if(await owned.command()!==command)failed.push('the delete command changed');
-      if(failed.length)throw new Error('Owned link selection or graph changed before deletion: '+failed.join('; '));
+      const refusal='Owned link selection or graph changed before deletion: ';
+      const {command,graph:selectedGraph}=await settledCommand('single_link_delete_toolbar_reachable',owned.command,async()=>{
+        // A loading mask may appear after the owned selection click. Read only
+        // until it clears; never replay selection or accept changed graph/GUIDs.
+        const selectedGraph=await wait('owned_link_selection_graph_ready',async()=>{
+          try{return await read(page,task);}catch(error){
+            if(String(error.message).includes('Graph is blocked'))return null;
+            throw error;
+          }
+        },1000);
+        const stillSelected=await page.evaluate(tid=>{const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;const cells=d.FmxGraph.getSelectionCells();return cells.length===1&&cells[0].edge===true&&d.FmxGraph.view.getState(cells[0])?.shape?.node?.getAttribute('data-tid')===tid;},linkTid);
+        // Name every failed condition so a live refusal explains itself (D3a: four checks, one message).
+        const failed=[];
+        if(!stillSelected)failed.push('the owned link is no longer the single selection');
+        if(!sameGraph(before,selectedGraph))failed.push('the observed graph changed');
+        if(JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities))failed.push('native link identities changed');
+        if(failed.length)throw new Error(refusal+failed.join('; '));
+        return selectedGraph;
+      },refusal+'the delete command changed');
       // Selection redraws node bodies. Rebind only after the complete graph,
       // native link GUIDs and exact single-edge selection have been preserved.
       gestureBefore=selectedGraph;
@@ -846,7 +858,8 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         if(!exactSelected||JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities))
           throw Error('Owned link identity changed before native confirmation');
       }
-      await yes.click({timeout:remaining()});transient=false;
+      // Only this answer deletes the link: what stopped earlier has asked at most.
+      deletionUnconfirmed=false;await yes.click({timeout:remaining()});transient=false;
     }else if(kind==='delete_node'){
       // Reuse the exact node selection, or select it by an owned body pixel
       // (never its Setting/Launch controls) before the Delete-selected command.
@@ -880,14 +893,17 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       await wait('owned_node_selection',selection,1000);
       const modelTid=task.request.workflow_ref.prefix+';ModelForm';
       const {command:deleteCommand,issue}=deleteCommandFor(modelTid);
-      const command=await wait('single_node_delete_toolbar_reachable',deleteCommand);
-      const selectedGraph=await wait('owned_node_selection_graph_ready',async()=>{
-        try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
-      },1000);
-      if(!sameGraph(before,selectedGraph)||await deleteCommand()!==command||!await selection())throw new Error('Owned node selection, graph or Delete command changed before deletion');
+      const refusal='Owned node selection, graph or Delete command changed before deletion';
+      const {command,graph:selectedGraph}=await settledCommand('single_node_delete_toolbar_reachable',deleteCommand,async()=>{
+        const selectedGraph=await wait('owned_node_selection_graph_ready',async()=>{
+          try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
+        },1000);
+        if(!sameGraph(before,selectedGraph)||!await selection())throw new Error(refusal);
+        return selectedGraph;
+      },refusal);
       await ensureContext();const timeout=remaining();
       gestureBefore=selectedGraph;
-      effectPossible=true;transient='delete';
+      effectPossible=true;deletionUnconfirmed=true;transient='delete';
       await issue(command,timeout);
       const message=questionLocator();
       await message.waitFor({state:'visible',timeout:Math.min(15000,remaining())});
@@ -905,7 +921,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       await wait('single_node_confirmation_reachable',async()=>{try{await point(yes);return true;}catch{return false;}});
       if((await message.textContent()).trim()!==text||!await selection())throw new Error('Single node confirmation or selection changed');
       deletion={confirmation_text:text.slice(0,200)};
-      await yes.click({timeout:remaining()});transient=false;
+      deletionUnconfirmed=false;await yes.click({timeout:remaining()});transient=false;
     }else if(kind==='group_nodes'||kind==='ungroup_node'){
       // One button: with several nodes selected it collapses them, with a submodel selected it expands it.
       const expand=kind==='ungroup_node',ids=expand?[p.ref.node_id]:p.refs.map(ref=>ref.node_id),title=expand?'Развернуть подмодель':'Свернуть узлы в подмодель',modelTid=task.request.workflow_ref.prefix+';ModelForm';
@@ -934,12 +950,14 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         const target=await button.isVisible()?button:more;
         try{await point(target);return target===button?'toolbar':'menu';}catch{return null;}
       };
-      const chosen=await wait(expand?'expand_command_reachable':'collapse_command_reachable',command,1000);
-      const selectedGraph=await wait('owned_group_selection_graph_ready',async()=>{
-        try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
-      },1000);
-      const unchanged=async()=>await selection()&&await command()===chosen;
-      if(!sameGraph(before,selectedGraph)||!await unchanged())throw Error('Owned selection, graph or command changed before the press');
+      const refusal='Owned selection, graph or command changed before the press';
+      const {command:chosen,graph:selectedGraph}=await settledCommand(expand?'expand_command_reachable':'collapse_command_reachable',command,async()=>{
+        const selectedGraph=await wait('owned_group_selection_graph_ready',async()=>{
+          try{return await read(page,task);}catch(error){if(String(error.message).includes('Graph is blocked'))return null;throw error;}
+        },1000);
+        if(!sameGraph(before,selectedGraph)||!await selection())throw Error(refusal);
+        return selectedGraph;
+      },refusal);
       gestureBefore=selectedGraph;
       if(chosen==='menu'){
         await more.click({timeout:remaining()});transient=true;
@@ -1020,7 +1038,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       try{dropLinkGuids=await handle.jsonValue();}finally{await handle.dispose();}
     }
     outcome={status:'SUCCEEDED',effect_possible:true,after,...(collapseMessage?{message:collapseMessage}:{}),...(addOnly?{drop_link_guids:dropLinkGuids}:{})};
-  }catch(error){if(error.placement_navigation_unverified){effectPossible=true;placementNavigationUncertain=true;}outcome={...outcome,status:effectPossible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effectPossible,error:String(error.message),...(!effectPossible&&error.code==='NODE_GRAPH_CONFLICT'?{error_code:error.code}:{}),...(placementRefusal?{placement_refusal:placementRefusal}:{})};}
+  }catch(error){if(error.placement_navigation_unverified){effectPossible=true;placementNavigationUncertain=true;}outcome={...outcome,status:effectPossible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effectPossible,...(effectPossible&&deletionUnconfirmed?{deletion_unconfirmed:true}:{}),error:String(error.message),...(!effectPossible&&error.code==='NODE_GRAPH_CONFLICT'?{error_code:error.code}:{}),...(placementRefusal?{placement_refusal:placementRefusal}:{})};}
   finally{try{if(held){await page.mouse.up();held=false;}if(transient==='delete'){const open=await questionLocator().count()===1?await questionPrefix():null,cancel=find((open??'msgbox')+';tlb;no');if(open&&await cancel.isVisible())await cancel.click({timeout:3000});}else if(transient){
     if(outcome.error_code==='NODE_GRAPH_CONFLICT')throw Error('Transient UI ownership is unconfirmed after a graph conflict');
     await page.keyboard.press('Escape');

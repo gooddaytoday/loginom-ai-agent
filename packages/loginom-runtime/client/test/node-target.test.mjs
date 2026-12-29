@@ -748,6 +748,52 @@ for(const [kind,times] of [['create',1],['rename',3],['remove_link',1],['add_inp
  assert.notEqual(result.status,'SUCCEEDED');assert.equal(f.operation.targetPhase.pending,null,result.error);assert.match(result.error,/refused before effect/);
  assert.equal(f.calls.filter(c=>c===kind).length,times);
 });
+// Live 28.12: Loginom itself drew a link from the selected source of the third input to input 0 of the new node. Its removal was stopped
+// after the selection and before the delete command. The scheme had not changed, yet neither the inspection nor the release could
+// finish the step, and the conversation was locked with a finished node on the scheme.
+const unconfirmed={status:'AMBIGUOUS',effect_possible:true,deletion_unconfirmed:true,cleanup_complete:true,
+ error:'Owned link selection or graph changed before deletion: the delete command changed (toolbar → unavailable)'};
+function autoLinked(fault){
+ const f=fixture(),mutate=f.adapter.mutate;let removals=0;f.graph.interaction_ready=true;f.graph.nodes[0].locked=false;f.adapter.wait=async()=>{};
+ f.graph.nodes.push(...['second','third'].map(id=>({...structuredClone(source),ref:ref(id),label:id,locked:false})));
+ const target=()=>f.graph.nodes.find(n=>n.ref.node_id==='target'),done={status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+ f.adapter.mutate=async effect=>{
+  const p=effect.parameters;
+  if(effect.kind==='create'){f.calls.push('create');f.graph.links.push({source:'third',output:0,target:'target',input:0});
+   f.graph.nodes.push({ref:ref('target'),type:p.type,label:'Union',position:p.position,inputs:[0,1],outputs:[0],locked:false});return done;}
+  if(effect.kind==='rename'){f.calls.push('rename');target().label=p.label;return done;}
+  if(effect.kind==='add_input'){f.calls.push('add_input');target().inputs.push(p.input);return done;}
+  if(effect.kind!=='remove_link'||fault==='once'&&removals++)return mutate(effect);
+  if(fault==='removed'){await mutate(effect);return structuredClone(unconfirmed);}
+  f.calls.push('remove_link');
+  if(fault==='foreign')f.graph.nodes[0].label='Changed by a person';
+  if(fault==='confirmed'){const {deletion_unconfirmed,...receipt}=unconfirmed;return receipt;}
+  return {...structuredClone(unconfirmed),...(fault==='cleanup_missing'?{cleanup_complete:false}:{})};
+ };
+ const r={...request(),inputs:['source','second','third'].map((id,input)=>({source:ref(id),output:0,input}))};
+ return {f,r};
+}
+for(const [fault,removals] of [['once',2],['removed',1]])test('a link that Loginom drew itself is removed after a stopped selection: '+fault,async()=>{
+ const {f,r}=autoLinked(fault),result=await f.run(r);
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.deepEqual(f.calls,['create','rename',...Array(removals).fill('remove_link'),'connect','connect','add_input','connect']);
+ assert.deepEqual(f.graph.links.map(l=>[l.source,l.input]),[['source',0],['second',1],['third',2]]);
+});
+test('a removal that never gets past the selection leaves a known node and nothing pending',async()=>{
+ const {f,r}=autoLinked('never'),result=await f.run(r);
+ assert.equal(result.status,'AMBIGUOUS');assert.equal(result.pending,null);assert.equal(result.cleanup_complete,true);assert.equal(result.node_id,'target');
+ assert.match(result.error,/refused before effect: Owned link selection/);assert.equal(f.calls.filter(c=>c==='remove_link').length,2);assert.ok(!f.calls.includes('connect'));
+});
+test('a node whose deletion was never confirmed stays, is not deleted again and leaves nothing pending',async()=>{
+ const f=fixture();f.graph.interaction_ready=true;f.graph.nodes[0].locked=false;f.adapter.wait=async()=>{};
+ f.adapter.mutate=async({kind})=>{f.calls.push(kind);return {...unconfirmed,error:'Single node confirmation or selection changed'};};
+ const result=await f.run({document_id:'doc',workflow_ref:workflow,target:{kind:'delete',ref:ref('source')},inputs:[]});
+ assert.equal(result.status,'NOT_APPLIED');assert.equal(result.pending,null);assert.deepEqual(f.calls,['delete_node']);assert.equal(f.graph.nodes.length,1);
+});
+for(const fault of ['foreign','cleanup_missing','confirmed'])test('a removal whose outcome the scheme cannot tell stays unknown and is not repeated: '+fault,async()=>{
+ const {f,r}=autoLinked(fault),result=await f.run(r);
+ assert.equal(result.status,'AMBIGUOUS');assert.equal(f.operation.targetPhase.pending?.kind,'remove_link');assert.equal(f.calls.filter(c=>c==='remove_link').length,1);
+});
 // D74 (the owner's «Факт по дням» step): a new node drawn over the input port of the next one. The held link found no
 // native target, was released over none and changed nothing, yet it stayed unresolved and closed the chat for writes.
 const offTarget=(effect,native_target=false)=>({action_key:'link.create',operation_id:effect.id,status:'AMBIGUOUS',phase:'applying',effect_possible:true,cleanup_complete:true,

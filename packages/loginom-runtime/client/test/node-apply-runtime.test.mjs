@@ -2649,6 +2649,49 @@ test('saved inputs: the absent join key is named',async()=>{
  assert.match(result.error.message,/Join key is absent or ambiguous: input 0 has no single field "Cod"/);
 });
 
+// Live 28.12: a new enrichment with three inputs was made while the source of its third input was selected, so Loginom drew that link to
+// input 0 itself. Its removal stopped before the delete command; the release was refused and the conversation stayed locked.
+for(const seen of ['at once','only by the release'])test('a stopped removal of a link that Loginom drew itself is released with the node and its links, settled '+seen,async()=>{
+ const f=fixture(),ref=node_id=>({document_id:'doc',workflow_id:'wf',node_id}),ids=['main','sums','replies'];
+ f.handlers.set('transform.enrich_data',{...f.handler,modes:['left']});
+ f.graph.nodes.push(...ids.map(id=>({ref:ref(id),type:'transform.calculator',label:id,position:{x:16,y:16},inputs:[0],outputs:[0],locked:false})));
+ const receipt={status:'AMBIGUOUS',effect_possible:true,deletion_unconfirmed:true,cleanup_complete:true,
+  error:'Owned link selection or graph changed before deletion: the delete command changed (toolbar → unavailable)'};
+ const done={status:'SUCCEEDED',cleanup_complete:true,effect_possible:true},made=()=>f.graph.nodes.find(n=>n.ref.node_id==='new');
+ f.adapter.wait=async()=>{};
+ f.adapter.mutate=async({kind,parameters:p})=>{
+  f.calls.push(kind);
+  if(kind==='create'){
+   f.graph.nodes.push({ref:ref('new'),type:p.type,label:'Дополнение данных',position:p.position,inputs:[0,1],outputs:[0],locked:false});
+   f.graph.links.push({source:'replies',output:0,target:'new',input:0});
+  }else if(kind==='rename')made().label=p.label;
+  else{if(seen!=='at once')f.graph.interaction_ready=false;return structuredClone(receipt);}
+  return done;
+ };
+ f.adapter.reconcile=async()=>({completed:true,verified:true,cleanup_complete:true,receipt});
+ f.adapter.verifyWorkflow=async()=>({status:'SUCCEEDED',verified:true,document_id:'doc',workflow_ref:workflow,effect_possible:false,cleanup_complete:true});
+ f.adapter.activateWorkflow=f.adapter.verifyWorkflow;
+ await f.runtime.startNodeApply({...request(),target:{kind:'new',type:'transform.enrich_data',label:'Показатели',position:{x:320,y:280}},mode:'left',
+  inputs:ids.map((id,input)=>({source:ref(id),output:0,input}))});
+ let {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:5000});
+ const removals=f.calls.filter(c=>c==='remove_link').length;
+ if(seen==='at once')assert.match(outcome.error.message,/^Graph gesture refused before effect: Owned link selection/);
+ else{
+  assert.equal(outcome.status,'AMBIGUOUS');assert.equal(outcome.output.pending_phase,'target');f.graph.interaction_ready=true;
+  const released=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release'});
+  assert.equal(released.status,'SUCCEEDED',JSON.stringify(released.error));outcome=released.output.original_outcome;
+ }
+ assert.equal(removals,seen==='at once'?2:1);assert.deepEqual(f.calls.slice(0,3),['source','create','rename']);assert.equal(f.calls.length,3+removals);
+ const {output}=outcome;
+ assert.equal(output.status,'FAILED');assert.deepEqual(output.node,ref('new'));assert.equal(output.pending_phase,null);
+ assert.deepEqual(output.warnings.map(w=>w.slice(0,w.indexOf('.'))),[
+  ...ids.map((id,input)=>'The scheme has no link from output 0 of «'+id+'» ('+id+') to input '+input+' of this node'),
+  'Loginom itself linked output 0 of «replies» (replies) to input 0 of this node when it was made, and that link is still there']);
+ assert.match(output.warnings.at(-1),/replace_existing:true.*remove_inputs/);
+ assert.deepEqual(f.graph.links,[{source:'replies',output:0,target:'new',input:0}]);
+ f.runtime.assertPreparationAllowed();
+});
+
 test('fresh reopened graph is bound before source schema preflight',async()=>{
  let bound=false,preflightReads=0;
  const f=fixture({wrapDrivers:(_context,drivers)=>({...drivers,beforeTarget:async()=>{assert.equal(bound,true);preflightReads++;}})});

@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {createNodeTargetBrowserAdapter,ownedLinkPoint} from '../lib/node-target-browser.mjs';
 import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
 
-function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,contextLost=false,inputPort=0,outputPort=0,bindingsFault=null,selectionChange=null,selectionGuidChanged=false,service=false,selectionMasks=0,maskSelectionChanged=false,miss=null,toolbarHidden=false,box='msgbox',text='Удалить выделенную связь?'}={}) {
+function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,contextLost=false,inputPort=0,outputPort=0,bindingsFault=null,selectionChange=null,selectionGuidChanged=false,service=false,selectionMasks=0,maskSelectionChanged=false,miss=null,toolbarHidden=false,bars=[toolbarHidden?'hidden':'visible'],flapping=false,lostYes=false,box='msgbox',text='Удалить выделенную связь?'}={}) {
   const start=Date.now();let clock=start,clicked=0,deleted=0,contextChecks=0,masked=0,hitTests=0,reveals=0;const commands=[];
   const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1'}};
   const edge={source:'source',output:0,target:'target',input:0};
@@ -17,9 +17,11 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
     graph.nodes[0].type='bg-vendor-icon-restclientconnection';graph.nodes[0].other_ports=['Output_Connection-0'];
     graph.nodes[1].type='integration.rest_request';graph.nodes[1].other_ports=['Input_Connection-0'];
   }
+  // Loginom redraws the toolbar while the selected link is being checked: its button hides in the overflow, returns or goes dead.
+  const redrawn=()=>{if(flapping)bars.push(bars[0]==='visible'?'hidden':'visible');if(bars.length>1)bars.shift();};
   const page={
     evaluate:async(fn,arg)=>{
-      if(fn.toString().includes('FLinks.FCollection'))return (graph.rest_connection_links??graph.links).map(e=>[selectionGuidChanged&&clicked?'changed':e.guid??'link',e.source,'source-port',e.target,'target-port']);
+      if(fn.toString().includes('FLinks.FCollection')){if(clicked)redrawn();return (graph.rest_connection_links??graph.links).map(e=>[selectionGuidChanged&&clicked?'changed':e.guid??'link',e.source,'source-port',e.target,'target-port']);}
       if(arg?.types){
         if(clicked&&!deleted&&selectionMasks>0){selectionMasks--;masked++;throw Error('Graph is blocked');}
         const result=structuredClone(graph);
@@ -40,8 +42,8 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
     locator:selector=>({
       locator:child=>page.locator(child),
       count:async()=>selector.includes(';Graph;source|')&&!selector.includes(tid)?0:selector.includes('TargetBend')&&duplicate?2:1,
-      isVisible:async()=>selector.includes('TargetBend')?bend:selector.includes('btnRemoveSelected')?!toolbarHidden:true,
-      isEnabled:async()=>true,
+      isVisible:async()=>selector.includes('TargetBend')?bend:selector.includes('btnRemoveSelected')?bars[0]!=='hidden':true,
+      isEnabled:async()=>!(selector.includes('btnRemoveSelected')&&bars[0]==='dead'),
       evaluate:async()=>{
         // Native canvas viewport for link navigation: both ports already fit.
         if(selector.includes(';ModelForm;cmpDiagram')){reveals++;return {x:324,y:100,width:950,height:694,viewportWidth:1280,viewportHeight:800,scale:1,
@@ -53,10 +55,10 @@ function fixture({budget=180000,bend=true,duplicate=false,wrongSelection=false,c
       waitFor:async()=>{},
       textContent:async()=>text,getAttribute:async k=>k==='data-tid'?box+';cnt;cnt;cmp':null,
       press:async key=>{commands.push(selector.includes(';ModelForm;cmpDiagram')?'diagram:'+key:'other:'+key);},
-      click:async()=>{if(selector.includes('btnRemoveSelected'))commands.push('toolbar');if(selector.includes(box+';tlb;yes')){deleted++;graph.links=[];if(service){graph.foreign_links=[];graph.rest_connection_links=[];}}},
+      click:async()=>{if(selector.includes('btnRemoveSelected'))commands.push('toolbar');if(selector.includes(box+';tlb;yes')){if(lostYes)throw Error('Yes reply lost');deleted++;graph.links=[];if(service){graph.foreign_links=[];graph.rest_connection_links=[];}}},
     }),
     mouse:{click:async()=>{clicked++;selectionChange?.(graph);},move:async()=>{}},
-    waitForTimeout:async ms=>{clock+=ms;},
+    waitForTimeout:async ms=>{clock+=ms;if(bars[0]==='dead')redrawn();},
   };
   class Clock extends Date {static now(){return clock;}}
   const adapter=createNodeTargetBrowserAdapter({origin:'http://example.test',build:'7.4.2',execute:code=>vm.runInNewContext('('+code+')',{Date:Clock})(page)});
@@ -182,6 +184,27 @@ test('a selected link is deleted with Delete when the toolbar button is hidden i
 });
 test('a visible toolbar button still deletes the selected link with one click',async()=>{
   const f=await run({});assert.equal(f.receipt.status,'SUCCEEDED',f.receipt.error);assert.deepEqual(f.stats().commands,['toolbar']);
+});
+// Live 28.12: the new node was selected, the link that Loginom drew to it was selected next, and the toolbar was still being redrawn.
+// Only the way to give the command had changed, nothing had been pressed, and the step stopped with an unknown outcome.
+for(const [bars,pressed] of [[['visible','hidden'],'diagram:Delete'],[['hidden','visible'],'toolbar'],[['visible','dead','visible'],'toolbar']])
+test('a toolbar redrawn after the selection only changes how the link is deleted: '+bars.join(' → '),async()=>{
+  const f=await run({bars});
+  assert.equal(f.receipt.status,'SUCCEEDED',f.receipt.error);assert.equal(f.receipt.cleanup_complete,true);assert.equal(f.receipt.deletion_unconfirmed,undefined);
+  assert.deepEqual(f.stats().commands,[pressed]);assert.equal(f.stats().clicked,1);assert.equal(f.stats().deleted,1);assert.ok(verifyNodeTargetEffect(f.effect,f.graph));
+});
+test('a toolbar that never comes to rest gets no command, and the receipt says that the deletion was not confirmed',async()=>{
+  const f=await run({flapping:true});
+  assert.equal(f.receipt.status,'AMBIGUOUS');assert.equal(f.receipt.cleanup_complete,true);assert.equal(f.receipt.deletion_unconfirmed,true);
+  assert.match(f.receipt.error,/^Owned link selection or graph changed before deletion: the delete command changed \((?:toolbar → delete_key|delete_key → toolbar)\)$/);
+  assert.deepEqual(f.stats().commands,[]);assert.equal(f.stats().clicked,1);assert.equal(f.stats().deleted,0);
+});
+test('a removal is marked as not confirmed from its selection until the answer Yes',async()=>{
+  const marked=async options=>{const {receipt}=await run(options);return [receipt.status,receipt.deletion_unconfirmed];};
+  assert.deepEqual(await marked({budget:1000}),['NOT_APPLIED',undefined]);
+  assert.deepEqual(await marked({bend:false}),['AMBIGUOUS',true]);
+  assert.deepEqual(await marked({text:'Удалить выделенные связи?'}),['AMBIGUOUS',true]);
+  assert.deepEqual(await marked({lostYes:true}),['AMBIGUOUS',undefined]);
 });
 
 // D3a (verify-run, 1 of 2): the refusal named none of its four conditions, so the live case stayed unexplained.

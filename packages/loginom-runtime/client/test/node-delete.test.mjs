@@ -157,8 +157,8 @@ test('an unverified deletion stays ambiguous and is never repeated',async()=>{
 
 // Native gesture: select exactly the node cell, toolbar Delete, confirm.
 function page({selected=true,alreadySelected=false,text='Удалить выделенный узел?',locked=false,extraEdges=0,
- toolbarHidden=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,graphFocusable=false,editDuringConfirmation=false,advanceClock=()=>{},box='msgbox'}={}) {
- let graph=chain(),selection=alreadySelected?['b']:[],clicks=[],dialog=false;
+ toolbarHidden=false,toolbarMoves=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,graphFocusable=false,editDuringConfirmation=false,advanceClock=()=>{},box='msgbox'}={}) {
+ let graph=chain(),selection=alreadySelected?['b']:[],clicks=[],dialog=false,looks=0;
  const value={graph:()=>graph,clicks,
   evaluate:async(fn,arg)=>{
    const source=fn.toString();
@@ -178,7 +178,7 @@ function page({selected=true,alreadySelected=false,text='Удалить выде
   locator:selector=>{
    const isBox=/msgbox(?:-\d+)?;|data-tid\^="msgbox"/.test(selector),removeButton=selector.includes('btnRemoveSelected'),canvas=selector.includes('cmpDiagram');
    return {locator:child=>value.locator(child),count:async()=>!isBox||dialog?1:0,
-    isVisible:async()=>removeButton?!(toolbarHidden&&selection.length===1):!isBox||dialog,getAttribute:async k=>k==='data-tid'?box+';cnt;cnt;cmp':null,isEnabled:async()=>true,
+    isVisible:async()=>removeButton?!((toolbarHidden||toolbarMoves&&++looks>2)&&selection.length===1):!isBox||dialog,getAttribute:async k=>k==='data-tid'?box+';cnt;cnt;cmp':null,isEnabled:async()=>true,
     evaluate:async(fn,arg)=>{
      if(canvas){const element={ownerDocument:{}};element.ownerDocument.activeElement=graphFocused?element:null;return fn(element);}
      if(removeButton&&arg){
@@ -220,7 +220,7 @@ test('native deletion cancels its open confirmation when the user edits the sele
  const {receipt,clicks,graph}=await gesture({editDuringConfirmation:true});
  assert.equal(receipt.status,'AMBIGUOUS');
  assert.equal(receipt.cleanup_complete,true);
- assert.equal(receipt.error_code,undefined);
+ assert.equal(receipt.error_code,undefined);assert.equal(receipt.deletion_unconfirmed,true);
  assert.equal(clicks.at(-1),'[data-tid="msgbox;tlb;no"]');
  assert.ok(!clicks.includes('[data-tid="msgbox;tlb;yes"]'));
  assert.equal(graph.nodes.find(node=>node.ref.node_id==='b').label,'Edited by hand');
@@ -237,6 +237,11 @@ test('hidden owned delete command uses Delete on the focused diagram and confirm
  assert.deepEqual(clicks,['body','diagram:Delete','[data-tid="msgbox;tlb;yes"]']);
  assert.equal(receipt.deletion.confirmation_text,'Удалить выделенный узел?');
  assert.ok(verifyNodeTargetEffect({kind:'delete_node',parameters:{ref:ref('b')},before},graph));
+});
+test('a toolbar redrawn after the selection only changes how the node is deleted',async()=>{
+ const {receipt,clicks}=await gesture({toolbarMoves:true});
+ assert.equal(receipt.status,'SUCCEEDED',receipt.error);assert.equal(receipt.deletion_unconfirmed,undefined);
+ assert.deepEqual(clicks,['body','diagram:Delete','[data-tid="msgbox;tlb;yes"]']);
 });
 // Live 25.12.2026, window 1280x800: the node that has just run stays selected, so nothing clicks the diagram, and the focus
 // is elsewhere. The button is in the toolbar overflow, and the deletion was refused though nothing stood in its way.

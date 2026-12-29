@@ -97,7 +97,10 @@ const waitedInVain=(effect,receipt)=>!submodelPress[effect.kind]&&receipt?.statu
  &&String(receipt.error).startsWith('Readiness timeout: graph_effect_visible_and_drag_idle');
 // The drag of a node changes only its place, so the scheme at rest tells its whole outcome, whatever stopped the gesture.
 const finishedMove=(effect,receipt)=>effect.kind==='move'&&receipt?.status==='AMBIGUOUS'&&receipt.cleanup_complete===true;
-const finishedGesture=(effect,receipt)=>finishedLinkDrag(effect,receipt)||finishedMove(effect,receipt)||waitedInVain(effect,receipt);
+// Loginom deletes only after «Да» in its question. The browser reports a deletion that stopped before that answer.
+const unconfirmedDeletion=(effect,receipt)=>['remove_link','delete_node'].includes(effect.kind)&&receipt?.status==='AMBIGUOUS'
+ &&receipt.cleanup_complete===true&&receipt.deletion_unconfirmed===true;
+const finishedGesture=(effect,receipt)=>finishedLinkDrag(effect,receipt)||finishedMove(effect,receipt)||waitedInVain(effect,receipt)||unconfirmedDeletion(effect,receipt);
 async function settleAttempt(effect,receipt,graph,adapter,look){
  let refused=unchangedAttempt(effect,receipt,effect.before,graph);
  if(refused||!finishedGesture(effect,receipt))return {refused,graph};
@@ -520,7 +523,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // A refused deletion or collapse is reported, never re-dispatched under a new receipt.
         // Unreachable ports repeat the same navigation result; do not retry.
         // A gesture that acted and changed nothing repeats only where a second one can do no harm.
-        const repeats=receipt.native_status!=='AMBIGUOUS'||['connect','rename'].includes(kind)?2:kind==='move'?1:0;
+        const repeats=receipt.native_status!=='AMBIGUOUS'||['connect','rename'].includes(kind)?2:kind==='move'||receipt.deletion_unconfirmed===true?1:0;
         if(refresh<repeats&&!['delete_node',...Object.keys(submodelPress)].includes(kind)&&receipt.reason!=='link_ports_unreachable'&&!receipt.placement_refusal?.suggested_position){original=after;continue;}
         throw Object.assign(new Error('Graph gesture refused before effect: '+plainPageError((typeof receipt.error==='string'?receipt.error:receipt.error?.message)??'unknown precondition')),
           releasedOffTarget(effect,receipt)?{graph_refusal:'link_target_covered'}:{},
@@ -1167,8 +1170,12 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
   const linked=i=>(i.kind?second.variable_links??[]:second.links).some(e=>edgeKey(e)===edgeKey({source:i.source.node_id,output:i.output,target:id,input:i.input,kind:i.kind}));
   const absent=matches.length&&target?requested.filter(i=>!linked(i))
     .map(i=>'The scheme has no link from output '+i.output+' of «'+(second.nodes.find(n=>n.ref.node_id===i.source.node_id)?.label??'')+'» ('+i.source.node_id+') to '+(i.kind?i.kind+' ':'')+'input '+i.input+' of this node.'):[];
+  const drawn=matches.length?(target?.auto_created_links??[]).filter(l=>second.links.some(e=>edgeKey(e)===edgeKey(l))
+      &&!(request.inputs??[]).some(i=>edgeKey(l)===edgeKey({source:i.source.node_id,output:i.output,target:id,input:i.input})))
+    .map(l=>'Loginom itself linked output '+l.output+' of «'+(second.nodes.find(n=>n.ref.node_id===l.source)?.label??'')+'» ('+l.source+') to input '+l.input+' of this node when it was made, and that link is still there. '
+      +'To give this input its source, name that source in inputs with replace_existing:true; to only take the link off, use remove_inputs.'):[];
   return {verified:true,cleanup_complete:true,node:matches[0]?.ref??null,graph:second,...(childCleanup?{child_cleanup:childCleanup}:{}),
-    target_state:id?'found':'not_created',warnings:[...operation.preTargetWarnings??[],...target?.place?[placeWarning(target.place)]:[],...absent],cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}};
+    target_state:id?'found':'not_created',warnings:[...operation.preTargetWarnings??[],...target?.place?[placeWarning(target.place)]:[],...absent,...drawn],cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}};
 }
 
 // Activation uses its own browser ledger, not operation.lastReceipt. A visible
