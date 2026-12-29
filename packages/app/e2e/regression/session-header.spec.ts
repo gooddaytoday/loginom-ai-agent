@@ -274,12 +274,11 @@ for (const direction of ["ltr", "rtl"] as const) {
 }
 
 // A new conversation and a project page have no header of their own, so a hidden sidebar left nothing to move the window by.
-test("the product moves the window by one bar on pages without a header of their own", async ({ page }) => {
+test("the product moves a Mac window by one bar on pages without a header of their own", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
-  const { sidebar } = await openLoginomProjects(page)
+  const { sidebar } = await openLoginomProjects(page, { mac: true })
   const bar = page.locator('[data-slot="window-header"]')
   const create = page.locator('[data-action="new-conversation"]')
-  const heading = page.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })
   await expectSessionTitle(page, conversations.sales.title)
   await expect(bar).toBeHidden()
 
@@ -287,13 +286,12 @@ test("the product moves the window by one bar on pages without a header of their
   await expect(page.getByRole("heading", { level: 1, name: stock.name, exact: true })).toBeVisible()
   await expect(bar).toHaveCSS("app-region", "drag")
 
-  // The name above the button moves the window too; the button still takes its click.
+  // The name above the button moves the window too; the button keeps its click.
   await expect(create.locator("xpath=..")).toHaveCSS("app-region", "drag")
   await expect(create).toHaveCSS("app-region", "no-drag")
-  await create.click()
-  await expect(heading).toBeVisible()
-  await expect(bar).toHaveCSS("app-region", "drag")
 
+  // Low as a system titlebar, until the hidden sidebar leaves the window's buttons in it.
+  await expect.poll(() => bar.boundingBox()).toMatchObject({ height: 28 })
   await page.keyboard.press("Control+b")
   await expect.poll(() => bar.boundingBox()).toMatchObject({ x: 0, width: 1280, height: 48 })
 

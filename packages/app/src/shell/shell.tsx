@@ -245,8 +245,17 @@ export default function Layout(props: ParentProps) {
     return page()?.value.title
   }
 
-  // The bar also moves the window, so pages without a name keep it too, empty.
-  const bar = () => !!title() || (product() && route().type !== "session")
+  // A Mac window has no titlebar of its own, so a page without a name keeps the bar too, empty, to move the window by.
+  // It is as low as a system titlebar until the hidden sidebar leaves the window's buttons in it.
+  const bar = () => {
+    if (title()) return 48
+
+    const mac = platform.platform === "desktop" && platform.os === "macos" && !platform.windowFullscreen?.()
+
+    if (!product() || !mac || route().type === "session") return 0
+
+    return preferences.appearance.sidebarOpen() ? 28 : 48
+  }
 
   return (
     <div
@@ -254,6 +263,7 @@ export default function Layout(props: ParentProps) {
       class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
       style={{
         // Mobile panels only need clearance for their outer border.
+        "--window-header-height": `${bar()}px`,
         "--shell-inline-inset": product() ? "0px" : mobile() ? "1px" : "8px",
         "--session-header-inset-end": verticalTabs() ? "10px" : "12px",
         "--sidebar-inset-start": "11px",

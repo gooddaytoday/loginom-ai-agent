@@ -223,7 +223,7 @@
     & > :has([data-slot="new-session-composer"]) {
       position: static;
       flex: 1 0 auto;
-      padding-block: clamp(24px, calc(22vh - 48px), 25%) 24px;
+      padding-block: clamp(24px, calc(22vh - var(--window-header-height)), 25%) 24px;
     }
 
     & > :has(> [data-component="new-session-tip"]) {
@@ -314,7 +314,7 @@
   & [data-slot="window-header"][data-page] {
     display: flex;
     align-items: center;
-    height: 48px;
+    height: var(--window-header-height);
     padding: 0 22px;
     border-block-end: 1px solid var(--v2-border-border-base);
     background: var(--loginom-paper);
