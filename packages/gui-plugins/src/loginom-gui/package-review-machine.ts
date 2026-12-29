@@ -1,5 +1,6 @@
 import {
   changedFindings,
+  fixNumbersSource,
   groupBlocksFindingId,
   isOffer,
   offerFindingIds,
@@ -446,6 +447,8 @@ export type ReviewRound = {
   promptID: string
   plan: PackageReviewPlan
   record?: PackageFixRecord
+  /** The application told the agent that the numbers of this record are not of the saved copy, and no other record came since. */
+  numbersOld: boolean
   /** The person wrote nothing since, so a running conversation is running this round. */
   last: boolean
   /** The agent did or said something, so the turn has a place for its result. */
@@ -471,14 +474,18 @@ export function reviewRounds(messages: readonly ReviewHistoryMessage[], reviewTu
     if (message.type === "user") {
       if (current) current.last = false
       const plan = readPackageReviewPlan(message.metadata?.[packageReviewPlanMarker])
-      current = plan?.reviewTurnID === reviewTurnID ? { promptID: message.id, plan, last: true, begun: false, names: new Map() } : undefined
+      current = plan?.reviewTurnID === reviewTurnID ? { promptID: message.id, plan, last: true, begun: false, numbersOld: false, names: new Map() } : undefined
 
       if (current) rounds.push(current)
     }
 
+    if (message.type === "synthetic" && message.metadata?.source === fixNumbersSource && current) current.numbersOld = true
+
     if (message.type !== "assistant" || !current || !message.content?.length) continue
     current.begun = true
-    current.record = fixRecord(message.content) ?? current.record
+    const record = fixRecord(message.content)
+
+    if (record) Object.assign(current, { record, numbersOld: false })
 
     if (current.plan.selected.some((item) => item.findingId === tidySchemeFindingId))
       turns.set(current, [...(turns.get(current) ?? []), message])
@@ -555,6 +562,8 @@ export type ReviewOutcome = {
   totalsMissing?: string
   /** What the application knows beside that reason: which nodes were read before the changes, and whether after them too. */
   totalsRead?: PackageFixRecord["totalsRead"]
+  /** The report had numbers, and they are of another state of the copy than the saved one. */
+  totalsOld: boolean
   /** What the nodes of the offer are called now, by GUID in lower case. */
   names: ReadonlyMap<string, string>
   /** Whether the agent handed in the latest round's result. */
@@ -578,23 +587,25 @@ export function reviewOutcome(rounds: readonly ReviewRound[]): ReviewOutcome {
   const findings = all.filter((entry) => !isOffer(entry.item.findingId))
 
   // A round that changed something counts without numbers too: those of an earlier one are old after it.
-  const numbered = rounds.flatMap(({ record }) =>
-    record && (record.totals || record.totalsMissing || changedFindings(record.items).length) ? [record] : [])
+  const numbered = rounds.flatMap(({ record, numbersOld }) =>
+    record && (record.totals || record.totalsMissing || changedFindings(record.items).length) ? [{ ...record, numbersOld }] : [])
 
-  const { totals, totalsMissing, totalsRead } = numbered.at(-1) ?? {}
+  const latest = numbered.at(-1)
+  const totalsOld = !!latest?.totals?.length && latest.numbersOld
 
   /** The first round that had this number read it before anything was changed. */
   const first = (name: string) => numbered.flatMap((record) => record.totals ?? []).find((total) => total.name === name)
 
   return {
     items: all,
-    totals: totals?.map((total) => {
+    totals: totalsOld ? undefined : latest?.totals?.map((total) => {
       const { before, beforeBy } = first(total.name) ?? total
 
       return { ...total, before, beforeBy }
     }),
-    totalsMissing,
-    totalsRead,
+    totalsMissing: latest?.totalsMissing,
+    totalsRead: latest?.totalsRead,
+    totalsOld,
     fixed: findings.filter((entry) => entry.status === "fixed").length,
     unchecked: findings.filter((entry) => entry.status === "unchecked").length,
     total: findings.length,

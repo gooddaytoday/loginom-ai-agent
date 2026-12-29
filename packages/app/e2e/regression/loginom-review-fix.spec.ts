@@ -2,6 +2,7 @@ import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { Schema } from "effect"
 import {
+  fixNumbersSource,
   type PackageFixItem,
   packageFixMarker,
   type PackageFixRecord,
@@ -701,6 +702,18 @@ test("the numbers of an earlier round are not passed off as the present ones", a
   const { cards } = await open(page, [...review, ...fix({ items, numbers: { totals: [kept] } }), ...fix({ round: 3 })])
   await expect(cards.last().getByRole("heading", { name: "Агент не сдал итог по пунктам" })).toBeVisible()
   await expect(cards.last().getByRole("region", { name: /Числа/ })).toHaveCount(0)
+})
+
+test("the numbers of a copy that was saved again after the report give way to the reason", async ({ page }) => {
+  const reminder: SessionMessageInfo = { id: "msg_2300_note", type: "synthetic", text: "", time: { created: 1700000160000 }, metadata: { source: fixNumbersSource } }
+
+  const answer = assistantMessage([textPart("prt_on", "Готово, всё верно.", "msg_2400_on")], { id: "msg_2400_on", parentID: "msg_2000_fix", created: 1700000170000 })
+  const { cards } = await open(page, [...review, ...fix({ items, numbers: { totals: [kept] } }), reminder, answer])
+  const block = cards.last().getByRole("region", { name: resultNumbers.ru.missing, exact: true })
+  await expect(block.getByRole("paragraph")).toHaveText(["Числа из отчёта агента относятся к другой версии копии, не к сохранённой, а заново он их не прочитал."])
+  await expect(cards.last().getByRole("table")).toHaveCount(0)
+  // What came of each finding stands.
+  await expect(cards.last().getByRole("heading", { name: "Исправил 1 из 3, ещё 1 без проверки" })).toBeVisible()
 })
 
 test("the numbers are not shown while the agent works on the next round", async ({ page }) => {

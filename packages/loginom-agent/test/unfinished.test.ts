@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { decisionsMarker, decisionsReportTool } from "../src/decisions-contract"
-import { packageFixMarker, packageFixReportTool, packageReviewReportTool, refusedRead } from "../src/package-review-contract"
+import { fixNumbersSource, packageFixMarker, packageFixReportTool, packageReviewReportTool, refusedRead } from "../src/package-review-contract"
 import {
-  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixNumbersOld, fixNumbersSource, fixReportOwed, fixReportSource, numbersDenied, numbersRead, numbersRecord, numbersUntold, openReport, resultsRead, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixNumbersOld, fixReportOwed, fixReportSource, numbersDenied, numbersRead, numbersRecord, numbersUntold, openReport, resultsRead, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 

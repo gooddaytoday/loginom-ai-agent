@@ -506,10 +506,11 @@ function ReviewNumbers(props: { outcome: ReviewOutcome }) {
   const headingID = createUniqueId()
 
   const numbers = createMemo(() => {
-    const { reported, totals = [], totalsMissing, totalsRead } = props.outcome
+    const { reported, totals = [], totalsMissing, totalsRead, totalsOld } = props.outcome
     const reason = totalsMissing?.trim()
 
     const missing = [
+      totalsOld && ctx.t("packageReview.numbers.old"),
       totalsRead && ctx.t(totalsRead.after ? "packageReview.numbers.readBoth" : "packageReview.numbers.readBefore", { nodes: totalsRead.nodes.join(", ") }),
       reason && (totalsRead ? ctx.t("packageReview.numbers.said", { reason }) : reason),
     ].filter((line) => !!line)

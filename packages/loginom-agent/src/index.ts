@@ -70,6 +70,7 @@ import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
 import {
   changedFindings,
+  fixNumbersSource,
   type PackageFixRecord,
   PackageFixReport,
   type PackageReviewPlan,
@@ -134,7 +135,7 @@ import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
   calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, detailsSettled, stepsBeforeDecisions,
   decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  fixNotBegun, fixNote, fixNumbersOld, fixNumbersReminder, fixNumbersSource, fixStartReminder, fixStartSource, numbersDenied, numbersRead, numbersRecord, numbersUntold, openReport, resultsRead, reviewReportOwed, reviewReportReminder, reviewReportSource,
+  fixNotBegun, fixNote, fixNumbersOld, fixNumbersReminder, fixStartReminder, fixStartSource, numbersDenied, numbersRead, numbersRecord, numbersUntold, openReport, resultsRead, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"

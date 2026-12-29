@@ -1448,6 +1448,7 @@ export default {
   "packageReview.numbers.readBefore": "До правок прочитаны узлы: {{nodes}}. В готовой копии после последней правки их не читали.",
   "packageReview.numbers.readBoth": "И до правок, и после прочитаны узлы: {{nodes}}. Главных чисел агент не назвал.",
   "packageReview.numbers.said": "По словам агента: {{reason}}",
+  "packageReview.numbers.old": "Числа из отчёта агента относятся к другой версии копии, не к сохранённой, а заново он их не прочитал.",
   "packageReview.numbers.name": "Показатель",
   "packageReview.status.fixed": "Исправлено и проверено: {{text}}",
   "packageReview.status.unchecked": "Изменено, но не проверено: {{text}}",

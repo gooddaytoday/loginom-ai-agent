@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import {
+  fixNumbersSource,
   packageFixMarker,
   packageReviewPlanMarker,
   readPackageReviewPlan,
@@ -356,6 +357,20 @@ test("the numbers go from the package as it was to the copy as it is now, over a
   expect(reviewOutcome(reviewRounds([said("msg_review"), ...first, ...round("fix_2", { totalsRead })], "msg_review"))).toMatchObject({ totals: undefined, totalsRead })
 })
 
+test("the numbers of a report go when the agent was told that they are not of the saved copy, until it hands in others", () => {
+  const total = { name: "Выручка", before: "100", after: "200", beforeBy: "first", afterBy: "last" }
+  const old = { id: "old", type: "synthetic" as const, metadata: { source: fixNumbersSource } }
+  const start = [said("msg_review"), sent("fix_1"), numbered("told", { totals: [total] }, done)]
+  const outcome = (...messages: Parameters<typeof reviewRounds>[0]) => reviewOutcome(reviewRounds([...start, ...messages], "msg_review"))
+  expect(outcome(said("on"))).toMatchObject({ totals: [total], totalsOld: false })
+  expect(outcome(old, said("on"))).toMatchObject({ totals: undefined, totalsOld: true, fixed: 1, reported: true })
+  expect(outcome(old, numbered("again", { totals: [{ ...total, after: "300" }] }, done))).toMatchObject({ totals: [{ ...total, after: "300" }], totalsOld: false })
+  // Another reminder says nothing of the numbers, and what they were in the package stays true for a further round.
+  expect(outcome({ ...old, metadata: { source: "loginom.unfinished" } })).toMatchObject({ totals: [total], totalsOld: false })
+  expect(outcome(old, sent("fix_2"), numbered("next", { totals: [{ ...total, before: "150", after: "300" }] }, done)))
+    .toMatchObject({ totals: [{ ...total, before: "100", after: "300" }], totalsOld: false })
+})
+
 test("rounds follow the review, keep the agent's latest report and forget what was undone", () => {
   const messages = [said("msg_review"), sent("fix_1"), said("work"), result("told", done, half), { id: "ask", type: "user" as const },
     said("reply"), sent("fix_2"), said("again")]
@@ -399,7 +414,7 @@ test("a further round takes what is not fixed, tells how it went before and work
   expect(again.displayText).toBe("Доделать исправления (1): Продажи.lgp")
 
   // The latest word on a finding counts, and a round without a report says that it is not known.
-  const second = [...first, { promptID: "fix_2", plan: again.plan, last: true, begun: true, names: new Map() }]
+  const second = [...first, { promptID: "fix_2", plan: again.plan, last: true, begun: true, numbersOld: false, names: new Map() }]
   expect(reviewOutcome(second)).toMatchObject({ fixed: 1, reported: false, items: [{ status: "fixed" }, { status: undefined }] })
 })
 

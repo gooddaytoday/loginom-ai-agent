@@ -8,6 +8,8 @@ export const packageReviewMarker = "loginomPackageReview"
 export const packageReviewPlanMarker = "loginomPackageReviewPlan"
 export const packageFixReportTool = "loginom_package_fix_report"
 export const packageFixMarker = "loginomPackageFix"
+/** The reminder after which the numbers of the report before it are not those of the saved copy. The card takes them away. */
+export const fixNumbersSource = "loginom.fix-numbers"
 
 // The offer to give nodes clear names. The card shows it apart from the findings. In the report it is an ordinary note: a
 // report with a field, kind or category that an earlier version of the application does not know has no card there.

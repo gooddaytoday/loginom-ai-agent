@@ -1433,6 +1433,7 @@ export default {
   "packageReview.numbers.readBefore": "Nodes read before the changes: {{nodes}}. They were not read in the finished copy after the last change.",
   "packageReview.numbers.readBoth": "Nodes read both before and after the changes: {{nodes}}. The agent did not give the main numbers.",
   "packageReview.numbers.said": "The agent says: {{reason}}",
+  "packageReview.numbers.old": "The numbers of the agent's report are of another version of the copy, not the saved one, and it did not read them again.",
   "packageReview.numbers.name": "Measure",
   "packageReview.status.fixed": "Fixed and checked: {{text}}",
   "packageReview.status.unchecked": "Changed but not checked: {{text}}",

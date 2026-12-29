@@ -9,7 +9,7 @@ import { looseSteps, type LooseSteps } from "./block-steps"
 import { type DataFact, decisionsMarker, decisionsReportTool, type DecisionsReport, readDecisions, standingTotals } from "./decisions-contract"
 import { savedItself } from "./draft-autosave"
 import {
-  changedFindings, detailsRefusal, isOffer, type NumbersRead, packageFixMarker, packageFixReportTool, packageReviewReportTool, readPackageFixRecord, refusedRead, samePackage,
+  changedFindings, detailsRefusal, fixNumbersSource, isOffer, type NumbersRead, packageFixMarker, packageFixReportTool, packageReviewReportTool, readPackageFixRecord, refusedRead, samePackage,
   type PackageFixRecord, type PackageFixReport, type PackageReviewPlan,
 } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
@@ -21,7 +21,6 @@ type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][
 export const unfinishedSource = "loginom.unfinished"
 export const calledOffSource = "loginom.called-off"
 export const fixReportSource = "loginom.fix-report"
-export const fixNumbersSource = "loginom.fix-numbers"
 export const fixStartSource = "loginom.fix-start"
 export const reviewReportSource = "loginom.review-report"
 export const blocksSource = "loginom.blocks"
@@ -822,8 +821,8 @@ export const fixStartReminder = (titles: readonly string[]) => `<system-reminder
 </system-reminder>`
 
 export const fixNumbersReminder = `<system-reminder>
-После принятого отчёта расчёт в копии изменился, и на карточке стоят прежние числа. Сохрани копию, если в ней есть несохранённое, прочитай те же главные числа после последней правки и отправь ${packageFixReportTool} заново целиком. Числа исходного пакета оставь прежними, с тем же beforeBy. Loginom прочитать не даёт — вместо totals передай totalsMissing: каких чисел нет и почему.
-Последним сообщением повтори итог для пользователя.
+Числа принятого отчёта относятся не к сохранённой копии: после него она изменилась или сохранить её не удалось. Карточка их больше не показывает. Сохрани копию, если в ней есть несохранённое, прочитай те же главные числа после последней правки и отправь ${packageFixReportTool} заново целиком. Числа исходного пакета оставь прежними, с тем же beforeBy. Loginom прочитать не даёт — вместо totals передай totalsMissing: каких чисел нет и почему.
+Последним сообщением повтори итог для пользователя, а если ждёшь его ответа — вопрос.
 </system-reminder>`
 
 export const fixReportReminder = `<system-reminder>
