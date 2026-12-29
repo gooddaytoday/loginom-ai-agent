@@ -2,10 +2,11 @@ export async function mainMenuAddress(ctx) {
   const {ui, before, input, task, pick, tid, click, wait, clear, snapshot,
     breadcrumbPath, sameView, unchanged, markGesture, active, disabled} = ctx;
   const {need, inside, native, one, all, text} = ui;
-  const isPath = (current, path) => {
-    const actual = breadcrumbPath(current);
-    return actual.length === path.length && actual.every((label, index) => label === path[index]);
-  };
+  const samePath = (actual, path) =>
+    actual.length === path.length && actual.every((label, index) => label === path[index]);
+  const isPath = (current, path) => samePath(breadcrumbPath(current), path);
+  const priorPath = breadcrumbPath(before);
+  const priorTabLabel = text(before.tab);
   const crumb = path => {
     const element = one(before.crumbs.filter(el => tid(el) === before.crumbPrefix + path.join('>')));
     const labels = breadcrumbPath(before);
@@ -13,8 +14,21 @@ export async function mainMenuAddress(ctx) {
       'MAIN_MENU_BREADCRUMB_UNVERIFIED');
     return element;
   };
-  const atPath = path => current => clear(current) && !current.panel
-    && isPath(current, path) && snapshot(current);
+  const atPath = path => {
+    const needsViewChange = path.length > 2 && !samePath(priorPath, path);
+    return current => {
+      if (!clear(current) || current.panel || !isPath(current, path)) return false;
+      // The card's repaint mask can be visible even when ExtJS isMasked() is false.
+      const root = current.card?.el?.dom;
+      const mask = '.bg-mask-message';
+      if ((active(root) && root.matches(mask)) || (root && all(mask, root).some(active))) return false;
+      if (needsViewChange && sameView(current)) {
+        const label = text(current.tab);
+        if (label === priorTabLabel || label !== path.at(-1)) return false;
+      }
+      return snapshot(current);
+    };
+  };
   const historyDisabled = (current, direction) => {
     const control = current.addressButton(direction);
     return active(control) && disabled(control);
@@ -124,7 +138,6 @@ export async function mainMenuAddress(ctx) {
       .map(id => inside(model, id)).filter(Boolean));
   };
   const cursor = cancelTyped && input.cancel_with === 'cursor' ? cursorControl(before) : null;
-  const priorPath = breadcrumbPath(before);
   const priorHistory = cancelTyped ? JSON.stringify(snapshot(before).history) : null;
   if (cancelTyped) {
     need(!editorOpen(before) && before.crumbs.length && (input.cancel_with !== 'cursor'
@@ -213,8 +226,13 @@ export async function mainMenuAddress(ctx) {
   }
   key('Enter');
 
-  if (input.command === 'address_apply') return current => !editorOpen(current) && atPath(input.path)(current)
-    && {...snapshot(current), editor_open: false, address_result: 'applied'};
+  if (input.command === 'address_apply') {
+    const applied = atPath(input.path);
+    return current => {
+      const output = !editorOpen(current) && applied(current);
+      return output && {...output, editor_open: false, address_result: 'applied'};
+    };
+  }
   if (input.command === 'address_empty') return current => unchanged(current) && !editorOpen(current)
     && isPath(current, ['']) && historyDisabled(current, 'up')
     && {...snapshot(current), editor_open: false, address_result: 'empty'};

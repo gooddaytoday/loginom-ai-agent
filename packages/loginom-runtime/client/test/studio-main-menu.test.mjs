@@ -362,6 +362,112 @@ function maskHitTarget(f, owner, target, transient) {
   };
 }
 
+function moduleRepaintFixture(maskLocation) {
+  const path = ['Сервер', 'Пакеты', 'Package1', 'Модуль1'];
+  const address = '\\Пакеты\\Package1\\Модуль1';
+  const f = addressFixture(3, address + '\\Сценарий');
+  f.tab.textContent = 'Сценарий';
+  f.nav.children.at(-1).remove();
+  f.crumb(path.slice(0, -1), 'Package1');
+  const ancestor = f.crumb(path, 'Модуль1');
+  const scenario = f.crumb([...path, 'Сценарий'], 'Сценарий');
+  const child = 'Подключения';
+  const arrow = f.add(ancestor, null, {className: 'x-btn-wrap x-btn-split x-btn-split-right'});
+  arrow.rect = {...ancestor.rect};
+  f.globals.MouseEvent = class { constructor(type, detail) { this.type = type; Object.assign(this, detail); } };
+  const menuTid = ancestor.getAttribute('data-tid') + ';mn';
+  arrow.dispatchEvent = event => {
+    assert.equal(event.type, 'click');
+    assert.equal(f.tab.textContent, 'Модуль1');
+    const menu = f.add(f.document.body, menuTid, {className: 'x-menu'});
+    const item = f.button(menu, menuTid + ';' + child, {text: child});
+    item.rect = {x: 400, y: 120, width: 130, height: 28};
+    item.click = () => {
+      menu.remove();
+      f.crumb([...path, child], child);
+      f.tab.textContent = child;
+    };
+  };
+  const root = f.card.el.dom;
+  let maskOwner = root;
+  if (maskLocation === 'card') {
+    root.id = 'scenario-tab';
+    f.components.set(root.id, {el: {dom: root}, isMasked: () => false});
+  } else if (maskLocation !== 'none') {
+    const parent = maskLocation === 'hidden' ? f.add(root, null, {className: 'x-hidden-offsets'}) : root;
+    maskOwner = f.add(parent, prefix + ';ModelForm', {ext: {isMasked: () => false}});
+  }
+  const finishNavigation = () => {
+    f.controller.Node = {data: {node: {}}};
+    f.tab.textContent = 'Модуль1';
+  };
+  f.edit.submit = value => {
+    assert.equal(value, address);
+    f.edit.close();
+    scenario.remove();
+  };
+  return {f, address, path, child, arrow, maskOwner, finishNavigation};
+}
+
+for (const maskLocation of ['card', 'descendant', 'none']) {
+  test('MENU-135 waits for module navigation before breadcrumb_child (' + maskLocation + ')', async () => {
+    const {f, address, path, child, arrow, maskOwner, finishNavigation} = moduleRepaintFixture(maskLocation);
+    const submit = f.edit.submit;
+    f.edit.submit = value => {
+      submit(value);
+      if (maskLocation !== 'none') maskHitTarget(f, maskOwner, arrow, false);
+    };
+    // Advance the repaint when the operation first waits. At L31 only the breadcrumbs have changed.
+    f.globals.setTimeout = (resolve, delay) => {
+      f.globals.setTimeout = setTimeout;
+      maskOwner.classList.remove('bg-mask-message');
+      finishNavigation();
+      setTimeout(resolve, delay);
+    };
+    const applied = await f.run('address_apply', {address, path});
+    const tabAtReceipt = f.tab.textContent;
+    const maskedAtReceipt = maskOwner.classList.contains('bg-mask-message');
+    const selected = await f.run('breadcrumb_child', {path, child}, {deadlineMs: 650});
+    assert.equal(applied.status, 'SUCCEEDED', applied.error?.code);
+    assert.deepEqual(applied.output.breadcrumbs, path);
+    assert.deepEqual({tabAtReceipt, maskedAtReceipt, childStatus: selected.status, childError: selected.error?.code},
+      {tabAtReceipt: 'Модуль1', maskedAtReceipt: false, childStatus: 'SUCCEEDED', childError: undefined});
+    assert.deepEqual(selected.output.breadcrumbs, [...path, child]);
+    assert.equal(f.gestures.saves, 0);
+  });
+}
+
+for (const maskLocation of ['card', 'descendant', 'hidden']) {
+  test('address_apply checks the active card repaint mask (' + maskLocation + ')', async () => {
+    const {f, address, path, maskOwner, finishNavigation} = moduleRepaintFixture(maskLocation);
+    const submit = f.edit.submit;
+    f.edit.submit = value => {
+      submit(value);
+      finishNavigation();
+      maskOwner.classList.add('bg-mask-message');
+    };
+    const result = await f.run('address_apply', {address, path}, {deadlineMs: 650});
+    assert.equal(maskOwner.classList.contains('bg-mask-message'), true);
+    if (maskLocation === 'hidden') {
+      assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+      assert.deepEqual(result.output.breadcrumbs, path);
+    } else {
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error?.code, 'MAIN_MENU_UNCONFIRMED');
+      assert.equal(result.effect_possible, true);
+    }
+  });
+}
+
+test('address_apply confirms the current path without a view change', async () => {
+  const f = addressFixture();
+  f.edit.submit = () => f.edit.close();
+  const path = ['Сервер', 'Пакеты', 'Черновик'];
+  const result = await f.run('address_apply', {address: f.original, path}, {deadlineMs: 650});
+  assert.equal(result.status, 'SUCCEEDED', result.error?.code);
+  assert.deepEqual(result.output.breadcrumbs, path);
+});
+
 for (const transient of [true, false]) {
   test('breadcrumb child respects ' + (transient ? 'a repaint mask' : 'a persistent mask'), async () => {
     const f = moduleAddressFixture(3);
@@ -387,14 +493,11 @@ for (const transient of [true, false]) {
         selections++;
         menu.remove();
         f.crumb([...modulePath, child], child);
+        f.tab.textContent = child;
       };
     };
-    const submit = f.edit.submit;
-    f.edit.submit = value => {
-      submit(value);
-      maskHitTarget(f, root, arrow, transient);
-    };
     assertAddressResult(await f.run('address_apply', addressCommands.address_apply), f, 'address_apply', [f.toggle]);
+    maskHitTarget(f, root, arrow, transient);
     const result = await f.run('breadcrumb_child', {path: modulePath, child}, {deadlineMs: 650});
     if (transient) {
       assert.equal(result.status, 'SUCCEEDED', result.error?.code);
@@ -561,17 +664,23 @@ test('reuses the inspected path with an unlabelled server root for Up and exact 
   const inspected = await f.run('inspect');
   assert.equal(inspected.status, 'SUCCEEDED', inspected.error?.code);
   const full = inspected.output.breadcrumbs;
+  f.tab.textContent = full.at(-1);
   const up = f.button(f.bar, prefix + ';up');
   up.rect = {x: 550, y: 10, width: 40, height: 28};
   let destination = f.nav.children.at(-1);
   let movesUp = 0;
   let submits = 0;
-  up.click = () => { movesUp++; destination.remove(); };
+  up.click = () => {
+    movesUp++;
+    destination.remove();
+    f.tab.textContent = 'Пакеты';
+  };
   f.edit.submit = address => {
     submits++;
     assert.equal(address, f.original);
     f.edit.close();
     destination = f.crumb(['Сервер', 'Пакеты', 'Черновик'], 'Черновик');
+    f.tab.textContent = 'Черновик';
   };
   const read = await f.run('address_edit', {mode: 'read'});
   assert.equal(read.status, 'SUCCEEDED', read.error?.code);
@@ -590,7 +699,11 @@ test('reuses a breadcrumb ancestor named Сервер and rejects a blank non-ro
   const nested = f.crumb(['Сервер', 'Пакеты', 'Черновик', 'Сервер'], 'Сервер');
   const scenario = f.crumb(['Сервер', 'Пакеты', 'Черновик', 'Сервер', 'Сценарий'], 'Сценарий');
   let visits = 0;
-  nested.click = () => { visits++; scenario.remove(); };
+  nested.click = () => {
+    visits++;
+    scenario.remove();
+    f.tab.textContent = 'Сервер';
+  };
   const {output} = await f.run('inspect');
   const path = output.breadcrumbs.slice(0, -1);
   const result = await f.run('breadcrumb', {path});
