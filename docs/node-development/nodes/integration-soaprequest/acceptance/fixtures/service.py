@@ -92,9 +92,19 @@ def main():
                     return
             self.send_error(404)
 
-        def do_POST(self):
+        def record_attempt(self, status, **details):
             nonlocal request_count
+            request_count += 1
+            request_id = f"stage0-{request_count}"
+            ledger.write(json.dumps({
+                "request_id": request_id, "http_status": status, **details,
+            }, ensure_ascii=False) + "\n")
+            ledger.flush()
+            return request_id
+
+        def do_POST(self):
             if self.path not in ROUTES:
+                self.record_attempt(404)
                 self.send_error(404)
                 return
             try:
@@ -105,15 +115,13 @@ def main():
                 action = self.headers.get("SOAPAction", "").strip().strip('"')
                 status, response = reply(request_xml, action, self.path)
             except (ValueError, ET.ParseError):
+                # Rejected input may contain arbitrary text in its headers and body.
+                self.record_attempt(400)
                 self.send_error(400)
                 return
-            request_count += 1
-            request_id = f"stage0-{request_count}"
-            ledger.write(json.dumps({
-                "request_id": request_id, "action": action, "envelope": request_xml,
-                "http_status": status, "response_envelope": response,
-            }, ensure_ascii=False) + "\n")
-            ledger.flush()
+            request_id = self.record_attempt(
+                status, action=action, envelope=request_xml, response_envelope=response,
+            )
             if self.path == "/delay":
                 time.sleep(DELAY_SECONDS)
             try:
