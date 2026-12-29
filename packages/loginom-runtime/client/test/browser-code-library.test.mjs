@@ -89,6 +89,20 @@ test('a failure inside a large function is its own and is not run again',{skip},
   await assert.rejects(page.evaluate(reader,{add:'fail'}),/page\.evaluate: Error: own failure fail/);
   assert.equal(await page.evaluate('started'),1);
 });
+test('a failure of the page that reads like a lost reference is not run again',{skip},async t=>{
+  const {page}=await browserPage(t);
+  for(const [i,words] of ['JSHandle is disposed!','JSHandles can be evaluated only in the context they were created!','no object with guid handle@1','arg.handles[0]: no object with guid handle@1'].entries()){
+    const fn=(0,eval)(`(()=>{${large} globalThis.runs=(globalThis.runs??0)+1;throw Error(${JSON.stringify(words)});})`);
+    await assert.rejects(page.evaluate(fn),error=>error.message.includes(words));assert.equal(await page.evaluate('runs'),i+1);
+  }
+});
+test('a changed address without a new document sends no function again',{skip},async t=>{
+  const {page,sent}=await browserPage(t);let moved=0;page.on('framenavigated',()=>moved++);
+  await page.route('http://example.test/**',route=>route.fulfill({contentType:'text/html',body:'<title>one</title>'}));await page.goto('http://example.test/');
+  for(let i=0;i<5;i++){await page.evaluate(reader,{add:1});await page.evaluate(n=>history.replaceState(null,'','/'+n),i);await page.waitForTimeout(20);}
+  assert.equal(moved,6);
+  assert.equal(sent.filter(n=>n>20000).length,1);
+});
 test('another document gets the function again, and a call that lost it runs once',{skip},async t=>{
   const {page,sent}=await browserPage(t);
   await page.evaluate(reader,{add:1});await page.goto('data:text/html,<title>two</title>');
