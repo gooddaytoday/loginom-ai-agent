@@ -96,12 +96,21 @@ def assign(rows, mixture):
     return result
 
 
+def apply_model(rows, mixture):
+    return {
+        "assignments": assign(rows, mixture),
+        "model_centers": [[index, *center] for index, (center, _, _) in enumerate(mixture)],
+    }
+
+
 def reference_outputs(tables):
     original = reference_mixture(tables["points"])
     replacement = reference_mixture(tables["replace"])
-    holdout = assign(tables["holdout"], original)
-    holdout_after_refit = assign(tables["holdout"], replacement)
-    if [row[3] for row in holdout] == [row[3] for row in holdout_after_refit]:
+    holdout = apply_model(tables["holdout"], original)
+    holdout_after_refit = apply_model(tables["holdout"], replacement)
+    if [row[3] for row in holdout["assignments"]] == [
+        row[3] for row in holdout_after_refit["assignments"]
+    ]:
         raise ValueError("holdout does not distinguish the original and replacement models")
 
     return {
@@ -122,17 +131,11 @@ def reference_outputs(tables):
                                     ["integer", "real", "real", "integer", "real"])),
             "model_centers": [("Cluster", "integer"), ("X", "real"), ("Y", "real")],
         },
-        "points": {
-            "assignments": assign(tables["points"], original),
-            "model_centers": [[index, *center] for index, (center, _, _) in enumerate(original)],
-        },
-        "holdout_saved_model": {"assignments": holdout},
+        "points": apply_model(tables["points"], original),
+        "holdout_saved_model": holdout,
         "probe_saved_model": {"assignments": assign(tables["probe"], original)},
-        "replace_retrained": {
-            "assignments": assign(tables["replace"], replacement),
-            "model_centers": [[index, *center] for index, (center, _, _) in enumerate(replacement)],
-        },
-        "holdout_retrained_model": {"assignments": holdout_after_refit},
+        "replace_retrained": apply_model(tables["replace"], replacement),
+        "holdout_retrained_model": holdout_after_refit,
         "boundary_inputs": {name: tables[name] for name in ("empty", "null", "invalid")},
     }
 
