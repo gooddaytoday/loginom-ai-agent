@@ -93,16 +93,24 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
       return fail(duplicated?'duplicate_rendered_record':'duplicate_process');
     // Loginom 7.4.2, live 29.12: hiding the console drops its subscription to the processes. Shown again, it still has the old list, then
     // subscribes and queues a new reading, 0.2 s and more later. Once that has ended, the list holds every process the server had by then.
-    // Each report of a calculation under way queues one more, and the list may never rest, so the end of a reading is remembered with its
-    // subscription and filter; until the next one ends, rows are only added. A console at rest has been read as well, except the very
-    // first one: it is subscribed before it is shown, and FRefreshGrid appears with its first reading. A reading that broke off leaves
-    // rows marked Deleted.
+    // Each report of a calculation under way queues one more, and the list may never rest, so a reading that has ended is remembered
+    // with the subscription and the filter it began with; until the next one ends, rows are only added. A reading that broke off leaves
+    // rows marked Deleted, or no sign at all but the lost connection. The console met first may have been read before anyone listened:
+    // it has been if it rests, except the very first one of a session, subscribed before it is shown (FRefreshGrid comes with a reading).
+    const main=globalThis.bg?.app?.Application?.FInstance?.FMainForm;
     const form=globalThis.Ext?.getCmp?.(panels[0].id)?.Controller?.FProgressForm,key=Symbol.for('loginom-dock.process-list.v1');
     let list={};
     if(form?.FTreeStore===store&&typeof store.updating==='number'&&typeof store.addListener==='function') {
-      const ended=()=>{if(!(store.getRoot?.()??root).childNodes.some(n=>n.data?.Deleted===true))store[key].read={subscription:form.FProgressTrackerCookie,completed:form.FShowCompletedProcesses};};
-      if(!store[key]){Object.defineProperty(store,key,{value:{}});store.addListener('endupdate',ended);}
-      if(store.updating===0&&typeof form.FRefreshGrid==='boolean'&&Object.getOwnPropertySymbols(form).every(lock=>form[lock]?.FQueue?.IsEmpty!==false))ended();
+      const online=()=>main?.FReconnecting!==true&&main?.FMapTree?.FServerConnection?.Connected!==false;
+      const begin=()=>online()?{subscription:form.FProgressTrackerCookie,completed:form.FShowCompletedProcesses}:null;
+      if(!store[key]) {
+        const rests=store.updating===0&&typeof form.FRefreshGrid==='boolean'&&Object.getOwnPropertySymbols(form).every(lock=>form[lock]?.FQueue?.IsEmpty!==false);
+        const seen={read:rests?begin():null,begun:store.updating>0?begin():null};Object.defineProperty(store,key,{value:seen});
+        store.addListener('beginupdate',()=>{seen.begun=begin();});
+        store.addListener('endupdate',()=>{
+          if(online()&&seen.begun?.subscription===form.FProgressTrackerCookie&&!(store.getRoot?.()??root).childNodes.some(n=>n.data?.Deleted===true))seen.read=seen.begun;
+        });
+      }
       const {read}=store[key];
       list={list_current:!!form.FProgressTrackerCookie&&read?.subscription===form.FProgressTrackerCookie&&read.completed===checked};
     }

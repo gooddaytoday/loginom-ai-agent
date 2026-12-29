@@ -40,10 +40,10 @@ function fixture(prefix='ConsoleForm') {
     :elements.has(JSON.parse(q.slice(10,-1)))?[elements.get(JSON.parse(q.slice(10,-1)))]:[]},
     Ext:{getCmp:id=>views[id]},getComputedStyle:e=>({display:e.hidden?'none':'block',visibility:'visible'})});
   const nodes=[],workspace={getActiveTab:()=>({Controller:{FController:{FDiagram:{FNodes:{FCollection:nodes}}}}})};
-  context.bg={app:{Application:{FInstance:{FMainForm:{Items:{Workspace:workspace}}}}}};
+  const main={Items:{Workspace:workspace}};context.bg={app:{Application:{FInstance:{FMainForm:main}}}};
   const page={evaluate:(fn,arg)=>{context.evaluateArg=arg;return structuredClone(vm.runInContext('('+fn.toString()+')(evaluateArg)',context));}};
   const node={verified:true,document_id:'doc',workflow_id:'flow',node_id:'node',surface:'graph'};
-  return {nodes,page,node,readNode:async()=>({...node}),left,right,menu,root,group,child,store,views,rows,masks,el,panel,elements};
+  return {nodes,main,page,node,readNode:async()=>({...node}),left,right,menu,root,group,child,store,views,rows,masks,el,panel,elements};
 }
 test('error-toast proof may read the bound hidden cache without rendered control claims',async()=>{
  const f=fixture();f.left.hidden=true;f.right.hidden=true;
@@ -211,13 +211,13 @@ test('a duplicated painted record refuses evidence but keeps the cached filter a
 // The own code of Loginom 7.4.2: hiding the console drops its subscription; showing it subscribes and queues a reading of the whole list,
 // and so does each report of a calculation under way and the filter of completed processes.
 function processForm(f){
- const lock=Symbol('MethodLock_DoProgressUpdate'),listeners=[];
+ const lock=Symbol('MethodLock_DoProgressUpdate'),listeners=[],begins=[];
  const form={FTreeStore:f.store,FProgressTrackerCookie:null,FShowCompletedProcesses:true,FRefreshGrid:true,[lock]:{FQueue:{IsEmpty:true}}};
- Object.assign(f.store,{updating:0,addListener:(event,fn)=>{assert.equal(event,'endupdate');listeners.push(fn);}});
+ Object.assign(f.store,{updating:0,addListener:(event,fn)=>{(event==='beginupdate'?begins:listeners).push(fn);}});
  f.panel.id='panel';f.views.panel={Controller:{FProgressForm:form}};
- return {form,listeners,read:async()=>(await readNodeProcesses(f.page,{},f.readNode)).list_current,
+ return {form,listeners,main:f.main,read:async()=>(await readNodeProcesses(f.page,{},f.readNode)).list_current,
   hide(){form.FProgressTrackerCookie=null;},show(){form[lock].FQueue.IsEmpty=false;},subscribe(){form.FProgressTrackerCookie={};},
-  begin(){form[lock].FQueue.IsEmpty=false;f.store.updating=1;form.FRefreshGrid=false;f.root.childNodes.forEach(n=>{n.data.Deleted=true;});},
+  begin(){form[lock].FQueue.IsEmpty=false;f.store.updating=1;form.FRefreshGrid=false;f.root.childNodes.forEach(n=>{n.data.Deleted=true;});begins.forEach(fn=>fn());},
   end({failed=false}={}){if(!failed)f.root.childNodes.forEach(n=>{n.data.Deleted=false;});f.store.updating=0;listeners.forEach(fn=>fn());},rest(){form[lock].FQueue.IsEmpty=true;}};
 }
 test('a process read says whether the console has read its list anew since it was opened',async()=>{
@@ -243,6 +243,24 @@ test('a reading that failed half way or was made with the other filter does not 
  c.show();c.subscribe();c.begin();c.end({failed:true});c.rest();assert.equal(await c.read(),false,'the connection broke off');
  c.form.FShowCompletedProcesses=false;c.begin();c.end();c.rest();assert.equal(await c.read(),false,'only the running ones were asked for');
  c.form.FShowCompletedProcesses=true;c.begin();c.end();assert.equal(await c.read(),true);
+});
+test('a reading that began before the console was closed does not count for its next opening',async()=>{
+ const f=fixture(),c=processForm(f);await c.read();
+ c.show();c.subscribe();c.begin();c.hide();c.show();c.subscribe();c.end();assert.equal(await c.read(),false);
+ c.begin();c.end();assert.equal(await c.read(),true);
+});
+// A person had opened the console before: the first look of the runtime falls into the reading that its own opening has begun.
+test('a reading under way at the very first look counts once it has ended',async()=>{
+ const f=fixture(),c=processForm(f);c.show();c.subscribe();c.begin();assert.equal(await c.read(),false);
+ c.end();c.rest();assert.equal(await c.read(),true);
+});
+// The rows it knew had lost their marks by then, the new ones had not come: nothing in the list shows the break.
+for(const lost of ['reconnecting','disconnected'])test('a reading broken off by the connection does not count, also after the connection is back: '+lost,async()=>{
+ const f=fixture(),c=processForm(f);await c.read();
+ c.show();c.subscribe();c.begin();Object.assign(c.main,lost==='reconnecting'?{FReconnecting:true}:{FMapTree:{FServerConnection:{Connected:false}}});c.end();c.rest();
+ assert.equal(await c.read(),false);
+ Object.assign(c.main,{FReconnecting:false,FMapTree:{FServerConnection:{Connected:true}}});assert.equal(await c.read(),false,'nothing was read since');
+ c.begin();c.end();assert.equal(await c.read(),true);
 });
 // It subscribes before it is shown and reads nothing: no report has come, and the filter of completed processes is off in each new session.
 test('the first console of a session has no list until its filter is pressed',async()=>{
