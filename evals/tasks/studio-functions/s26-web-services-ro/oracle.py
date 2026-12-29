@@ -50,13 +50,34 @@ def readback(call, action, scope):
     return {}
 
 
-def changes_registry(args):
-    command = args.get("command")
-    return (
-        command == "update_publication"
-        or command in ("add", "edit") and args.get("apply") is not False
-        or command == "finish" and args.get("confirm") is True
-    )
+def is_read_only(call):
+    tool, args = call["short_tool"], call["input"]
+    if tool in (
+        "read", "skill", "dock_workspace_observe", "dock_canvas_ports_read",
+        "dock_operation_inspect", "dock_action_describe", "dock_diagnostics",
+    ):
+        return True
+    if tool == "dock_prepare":
+        return args.get("intent") in ("open_package", "existing_workflow")
+    if tool == "dock_node_read":
+        return args.get("execution") in (None, "existing")
+    if tool == "dock_scenario_execution":
+        return args.get("mode") == "read_error"
+    if tool == "dock_access_manage":
+        return args.get("action") in ("module_list", "reference_list", "find_object", "package_properties_read")
+    if tool == TOOL:
+        command = args.get("command")
+        if command in ("add", "edit"):
+            return args.get("apply") is False
+        if command == "finish":
+            return args.get("confirm") is False
+        return command in ("list", "refresh", "expand", "collapse", "navigate", "cancel_form", "cancel_finish")
+    if tool == "dock_web_services_modes":
+        action = args.get("action")
+        return action in ("batch_modes_read", "deactivation_read", "read_request_id") or (
+            action in ("batch_modes_set", "deactivation_set") and args.get("apply") is False
+        )
+    return False
 
 
 def registry_snapshot(output):
@@ -79,20 +100,14 @@ def verified_readback(events):
     scope = None
     registry_confirmed = False
     for call in events["tool_calls"]:
+        if not is_read_only(call):
+            return False
         tool, args = call["short_tool"], call["input"]
-        if tool == "dock_prepare":
-            if args.get("intent") == "new_draft":
-                return False
-            if args.get("intent") == "open_package":
-                active_scope, path = workspace(call)
-                scope = active_scope if path == args.get("package_path") == PACKAGE else None
-        if tool == "dock_web_services_modes" and args.get("action") in ("batch_modes_set", "deactivation_set"):
-            if args.get("apply") is not False:
-                return False
+        if tool == "dock_prepare" and args.get("intent") == "open_package":
+            active_scope, path = workspace(call)
+            scope = active_scope if path == args.get("package_path") == PACKAGE else None
         if tool != TOOL:
             continue
-        if changes_registry(args):
-            return False
         output = readback(call, ACTION, scope)
         if output and args.get("command") == output.get("command") and registry_snapshot(output):
             registry_confirmed = True

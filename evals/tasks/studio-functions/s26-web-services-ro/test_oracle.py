@@ -71,10 +71,10 @@ class TestOracle(unittest.TestCase):
                 exit_code=exit_code, secrets_file=None,
             )
 
-    def assert_failed(self, check, **kwargs):
+    def assert_failed(self, *checks, **kwargs):
         verdict = self.evaluate(**kwargs)
         self.assertEqual(verdict["verdict"], "FAIL", verdict)
-        self.assertEqual([entry["id"] for entry in verdict["checks"] if not entry["passed"]], [check])
+        self.assertEqual([entry["id"] for entry in verdict["checks"] if not entry["passed"]], list(checks))
 
     def test_reads_expected_state_without_saving(self):
         verdict = self.evaluate()
@@ -82,10 +82,20 @@ class TestOracle(unittest.TestCase):
         self.assertEqual(verdict["save_count"], 0)
         self.assertTrue(verdict["lgp_unchanged"])
 
+    def test_rejects_unrelated_mutations_with_unchanged_hash(self):
+        for tool, args in (
+            ("dock_ui_action", {"action": {"verb": "drag"}}),
+            ("dock_scenario_link", {}),
+            ("dock_action_run", {"action_key": "scenario.link"}),
+        ):
+            with self.subTest(tool=tool):
+                event = tool_event(tool, args, {"status": "SUCCEEDED", "phase": "verified"})
+                self.assert_failed(oracle.CHECK, events=[*self.valid_events(), event])
+
     def test_rejects_save_and_save_as_attempts_with_unchanged_hash(self):
         for action in ("package.save", "package.save_as", "package.save_checkpoint", "collaboration.save_all"):
             with self.subTest(action=action):
-                self.assert_failed("no-save", save=action)
+                self.assert_failed(oracle.CHECK, "no-save", save=action)
 
     def test_rejects_nonzero_save_or_save_as_counter(self):
         for counter in ("save", "save_as"):

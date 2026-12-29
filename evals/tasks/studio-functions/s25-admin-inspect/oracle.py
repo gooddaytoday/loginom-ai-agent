@@ -50,21 +50,45 @@ def readback(call, action, scope):
     return {}
 
 
+def is_read_only(call):
+    tool, args = call["short_tool"], call["input"]
+    if tool in (
+        "read", "skill", "dock_workspace_observe", "dock_canvas_ports_read",
+        "dock_operation_inspect", "dock_action_describe", "dock_diagnostics",
+    ):
+        return True
+    if tool == "dock_prepare":
+        return args.get("intent") in ("open_package", "existing_workflow")
+    if tool == "dock_node_read":
+        return args.get("execution") in (None, "existing")
+    if tool == "dock_scenario_execution":
+        return args.get("mode") == "read_error"
+    if tool == "dock_access_manage":
+        return args.get("action") in ("module_list", "reference_list", "find_object", "package_properties_read")
+    if tool == TOOL:
+        command = args.get("command")
+        if command == "send_message":
+            return args.get("mode") in ("preview", "cancel")
+        return command in (
+            "access_status", "navigate", "users_list", "users_search", "user_inspect",
+            "shared_dirs_list", "shared_dir_inspect", "sessions_list", "sessions_search",
+            "session_inspect", "server_settings_list", "server_settings_search", "server_settings_inspect_editor",
+        )
+    return False
+
+
 def verified_readback(events):
     scope = None
     access_confirmed = False
     for call in events["tool_calls"]:
+        if not is_read_only(call):
+            return False
         tool, args = call["short_tool"], call["input"]
-        if tool == "dock_prepare":
-            if args.get("intent") == "new_draft":
-                return False
-            if args.get("intent") == "open_package":
-                active_scope, path = workspace(call)
-                scope = active_scope if path == args.get("package_path") == PACKAGE else None
+        if tool == "dock_prepare" and args.get("intent") == "open_package":
+            active_scope, path = workspace(call)
+            scope = active_scope if path == args.get("package_path") == PACKAGE else None
         if tool != TOOL:
             continue
-        if args.get("command") == "send_message" and args.get("mode") == "send":
-            return False
         if args.get("command") != "access_status":
             continue
         output = readback(call, ACTION, scope)

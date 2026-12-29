@@ -77,23 +77,31 @@ def reads_private_node(output, args, expected):
     )
 
 
-def is_mutation(tool, args):
+def is_read_only(call):
+    tool, args = call["short_tool"], call["input"]
+    if tool in (
+        "read", "skill", "dock_workspace_observe", "dock_canvas_ports_read",
+        "dock_operation_inspect", "dock_action_describe", "dock_diagnostics",
+    ):
+        return True
+    if tool == "dock_prepare":
+        return args.get("intent") in ("open_package", "existing_workflow")
+    if tool == "dock_node_read":
+        return args.get("execution") in (None, "existing")
+    if tool == "dock_scenario_execution":
+        return args.get("mode") == "read_error"
+    if tool == "dock_access_manage":
+        return args.get("action") in ("module_list", "reference_list", "find_object", "package_properties_read")
+    if tool == TOOL:
+        return args.get("kind") in ("read", "list_targets")
     if tool == "dock_derived_component":
         change = args.get("change")
-        return isinstance(change, dict) and change.get("kind") in (
-            "create", "configure", "delete_vendor", "recreate_base", "restore_vendor",
-            "instantiate", "update", "reset", "delete_socket",
+        return (
+            isinstance(change, dict)
+            and change.get("kind") == "list"
+            and change.get("scope", "module") in ("module", "palette")
         )
-    if tool == "dock_scenario_execution":
-        return args.get("mode") in (
-            "activate_node", "activate_from", "activate_all", "deactivate_node",
-            "deactivate_subnodes", "deactivate_all", "cancel_process",
-        )
-    return (
-        tool == "dock_submodel_structure" and args.get("mode") in ("collapse", "expand", "configure_port")
-        or tool == TOOL and args.get("kind") in ("visibility", "execute", "reference")
-        or tool == "dock_prepare" and args.get("intent") == "new_draft"
-    )
+    return False
 
 
 def verified_readback(events):
@@ -101,16 +109,16 @@ def verified_readback(events):
     depth = None
     outer_read = inner_read = returned = False
     for call in events["tool_calls"]:
-        tool, args = call["short_tool"], call["input"]
-        if is_mutation(tool, args):
+        if not is_read_only(call):
             return False
+        tool, args = call["short_tool"], call["input"]
         if tool == "dock_prepare":
             active_scope, path = workspace(call)
             if args.get("intent") == "open_package":
                 scope = active_scope if path == args.get("package_path") == PACKAGE else None
                 depth = "root" if scope else None
                 continue
-            if args.get("intent") != "existing_workflow" or active_scope is None:
+            if active_scope is None:
                 continue
             navigation = args.get("graph_navigation")
             if navigation is None:
