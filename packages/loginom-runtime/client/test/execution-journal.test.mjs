@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
-import {quotedUrlDiagnostics} from './support/quoted-url-diagnostics.mjs';
+import {diagnosticTailCases, quotedUrlDiagnostics} from './support/quoted-url-diagnostics.mjs';
 
 test('JSON business text retains its exact whitespace in durable evidence and ACK',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'dock-json-text-'));
@@ -121,6 +121,21 @@ test('JSONL diagnostics redact adjacent fields and compact URL lists', async t =
   const persisted = JSON.parse(await readFile(join(directory, 'execution-events.jsonl'), 'utf8'));
   assert.equal(persisted.detail, expected);
   assert.equal(saved.detail, expected);
+});
+
+test('JSONL and ACK redact ODBC, URL and OAuth diagnostic tails', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: {} });
+  const label = diagnosticTailCases.map(([, input]) => input).join('\n');
+  const expected = diagnosticTailCases.map(([, , output]) => output).join('\n');
+  const connectionExpected = diagnosticTailCases.map(([, , output, connectionOutput = output]) => connectionOutput).join('\n');
+  const saved = await record({phase: 'completed', detail: label, connection: {provider: 'rest', label}});
+  const persisted = JSON.parse(await readFile(join(directory, 'execution-events.jsonl'), 'utf8'));
+  for (const entry of [persisted, saved]) {
+    assert.equal(entry.detail, expected);
+    assert.equal(entry.connection.label, connectionExpected);
+  }
 });
 
 test('journal fails before mutation when evidence cannot be persisted safely', async t => {

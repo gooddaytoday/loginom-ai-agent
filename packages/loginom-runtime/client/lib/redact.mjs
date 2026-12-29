@@ -24,6 +24,8 @@ export function createTextRedactor(known = new Set()) {
   const urlBoundary = /[\s<>"`]/;
   const atUrlTokenEnd = (value, pos) => pos === value.length || urlBoundary.test(value[pos]);
   const urlPunctuation = /^[;,.)\]}]+$/;
+  const urlListSeparator = /[;,.)\]}([{]/;
+  const urlListField = /^[\w.-]+[ \t]*[:=][ \t]*$/;
   const stickyUrlPrefix = new RegExp(urlPrefix.source, 'iy');
   const odataParen = /\((?:[^()'/?#\s<>"`]|'[^()'/?#\s<>"`]*')*\)/y;
   const labeledHeader = String.raw`(?:${headerStart}|(?<=[&']))(?:${headerName})["']?`;
@@ -34,11 +36,11 @@ export function createTextRedactor(known = new Set()) {
   const quoted = /"(?:\\.|""|[^"\\\r\n])*"(?!")|'(?:\\.|''|[^'\\\r\n])*'(?!')/.source;
   const delimited = String.raw`${braced}|${quoted}|["'{][^\r\n]*`;
   const plain = /(?:[^\s,;}&]|&(?![\w.-]+=))/.source;
-  const odbc = String.raw`(?:^|[;\r\n])[ \t]*${odbcKey}(?:${delimited}|[^;\r\n]+)` +
+  const odbc = String.raw`(?:^|[;\r\n])[ \t]*${odbcKey}(?:${delimited}|(${plain}*))` +
     String.raw`|${inlineOdbcField}(?:${delimited}|(${plain}*))`;
   const fieldEnd = /[;\r\n]/g;
-  const nextBoundary = new RegExp(String.raw`[;"'\r\n]|[^\w-](?=${odbcKey})`, 'gi');
-  const credentialField = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?)\s*[:=]`;
+  const credentialField = String.raw`(?:${labeledHeader}|пароль|токен|секретный ключ|\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|passwd|pwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|user[_-]?code)\b["']?)\s*[:=]`;
+  const nextBoundary = new RegExp(String.raw`[;"'\r\n]|[^\w-](?=${odbcKey}|${credentialField})`, 'gi');
   const credential = String.raw`${credentialField}\s*(?:\{(?:[^}\r\n]|\}\})*\}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|${plain}+)`;
   // Match field names and separators even when whitespace puts the value outside the URL token.
   const diagnosticField = new RegExp(`${headerField}|${inlineOdbcField}|${credentialField}`, 'i');
@@ -74,16 +76,18 @@ export function createTextRedactor(known = new Set()) {
     let cursor = 0, result = '';
     diagnosticParts.lastIndex = 0;
     for (let part; (part = diagnosticParts.exec(value));) {
-      const [match, matchedUrlPrefix, field, unquoted] = part;
+      const [match, matchedUrlPrefix, field, lineOdbcUnquoted, inlineOdbcUnquoted] = part;
       result += value.slice(cursor, part.index);
+      const unquoted = lineOdbcUnquoted ?? inlineOdbcUnquoted;
       if (unquoted !== undefined) {
         // Stop looking for a semicolon or embedded quote at the next assignment.
-        // This keeps password=one pwd="two;three" separate and scans each gap once.
         nextBoundary.lastIndex = diagnosticParts.lastIndex;
         const boundary = nextBoundary.exec(value);
         if (/["']/.test(unquoted) || /^["']/.test(boundary?.[0] ?? '')) {
           fieldEnd.lastIndex = diagnosticParts.lastIndex;
           diagnosticParts.lastIndex = fieldEnd.exec(value)?.index ?? value.length;
+        } else if (lineOdbcUnquoted !== undefined) {
+          diagnosticParts.lastIndex = boundary?.index ?? value.length;
         } else if (boundary && !/[\r\n]/.test(boundary[0])) {
           diagnosticParts.lastIndex = boundary.index;
         }
@@ -127,13 +131,26 @@ export function createTextRedactor(known = new Set()) {
       const quote = pos - 1;
       const next = value[pos];
       if (singleQuoted && atUrlTokenEnd(value, pos)) return quote;
-      if (singleQuoted ? !urlPunctuation.test(next) : next !== ';') continue;
+      if (!urlPunctuation.test(next)) continue;
 
       let end = pos;
       while (end < value.length && !urlBoundary.test(value[end]) && value[end] !== "'" && !urlStartsAt(value, end)) end++;
       const tail = value.slice(pos, end);
       const reachedTokenEnd = atUrlTokenEnd(value, end);
-      if (!reachedTokenEnd && (value[end] !== "'" || urlStartsAt(value, end + 1))) return quote;
+      if (!reachedTokenEnd && (value[end] !== "'" || urlStartsAt(value, end + 1))) {
+        let fieldStart = pos;
+        while (fieldStart < end && urlListSeparator.test(value[fieldStart])) fieldStart++;
+        if (fieldStart === end) return quote;
+        // A credential assignment immediately after the quote belongs to the diagnostic scanner.
+        if (diagnosticField.exec(tail)?.index === fieldStart - pos) return quote;
+        // A period can also start a field name.
+        if (fieldStart > pos + 1 && value[fieldStart - 1] === '.') fieldStart--;
+        if (urlListField.test(value.slice(fieldStart, end))) return quote;
+
+        // Keep ambiguous text in the first URL and leave the separators for the next URL.
+        while (end > pos && urlListSeparator.test(value[end - 1])) end--;
+        return end;
+      }
       if (diagnosticField.test(tail)) return quote;
       if (reachedTokenEnd) {
         // Keep ambiguous suffixes inside the URL through the token boundary.

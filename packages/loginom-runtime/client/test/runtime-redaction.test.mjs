@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { createRedactor, createTextRedactor } from '../lib/redact.mjs';
-import { quotedUrlDiagnostics } from './support/quoted-url-diagnostics.mjs';
+import { diagnosticTailCases, quotedUrlDiagnostics } from './support/quoted-url-diagnostics.mjs';
 
 test('redacts ODBC braced and unquoted pwd/password values without leaking tails', () => {
   const redactor = createTextRedactor();
@@ -208,6 +208,14 @@ for (const [name, input, expected] of quotedUrlDiagnostics) {
   test('diagnostic text preserves boundaries: ' + name, () => {
     assert.equal(createTextRedactor().text(input), expected);
     assert.equal(createRedactor().redact({detail: input}).detail, expected);
+  });
+}
+
+for (const [name, input, expected, connectionExpected = expected] of diagnosticTailCases) {
+  test('diagnostic tail redaction: ' + name, () => {
+    const {text} = createTextRedactor();
+    assert.equal(text(input), expected, 'text');
+    assert.equal(text(input, true), connectionExpected, 'connection mode');
   });
 }
 
