@@ -1,6 +1,6 @@
 export function processesDiagnostics(ui, task, scope, step, data) {
   const {need, one, all, exact, inside, native, text, hitPoint, classifyOverlays, isInfoToast} = ui;
-  const {tree, entry, same, menu, allRows, clean, prep, main, toastComponent, toastPart, isErrorToast} = scope;
+  const {tree, entry, same, menu, allRows, clean, prep, main, toastComponent, toastPart, boxPart, isErrorToast} = scope;
   const {action, target, via} = task.parameters;
   const toastWindows = all('.x-window[data-tid],[data-tid="toast"]').filter(toastComponent);
   const toastMessage = el => toastPart(el, 'cnt;cnt;MessagesView') ?? toastPart(el, 'cnt;cnt;cmp');
@@ -10,13 +10,12 @@ export function processesDiagnostics(ui, task, scope, step, data) {
     message: clean(text(toastMessage(el)), 400),
     can_navigate: Boolean(toastPart(el, 'cnt;cnt;cnt;b')),
   }));
-  const detail = (el, tid) => inside(el, tid);
   const overlay = classifyOverlays({prep});
   const dialogs = overlay.dialogs.filter(el => !isErrorToast(el));
   const box = dialogs.length === 1 && dialogs[0];
-  const title = text(detail(box, 'msgbox;p.h;p.t'));
-  const boxMessage = detail(box, 'msgbox;cnt;cnt;MessagesView')
-    ?? detail(box, 'msgbox;cnt;cnt;cmp') ?? detail(box, 'msgbox;cnt;cmp');
+  const title = text(boxPart(box, 'p.h;p.t'));
+  const boxMessage = boxPart(box, 'cnt;cnt;MessagesView')
+    ?? boxPart(box, 'cnt;cnt;cmp') ?? boxPart(box, 'cnt;cmp');
   const errorBox = box && native(box)?.$className === 'Ext.window.MessageBox' && title === 'Ошибка' ? box : null;
   const ready = (allowedBox = null, allowedMenu = null) => {
     const blockers = classifyOverlays({prep, expectedModal: allowedBox});
@@ -25,7 +24,7 @@ export function processesDiagnostics(ui, task, scope, step, data) {
   };
   if (step === 'diagnostics') {
     return {toasts, error_dialog: errorBox ? {message: clean(text(boxMessage), 400),
-      details_expanded: detail(errorBox, 'DetailPanel;btnDetais')?.classList.contains('x-btn-pressed') === true} : null};
+      details_expanded: boxPart(errorBox, 'btnDetais', 'DetailPanel')?.classList.contains('x-btn-pressed') === true} : null};
   }
   if (step === 'clear_navigation') {
     if (prep.processesPanelNavigation?.operation === task.operationId) delete prep.processesPanelNavigation;
@@ -77,9 +76,9 @@ export function processesDiagnostics(ui, task, scope, step, data) {
     const expected = [d.ExceptionInfo?.Message, d.ErrorDetails]
       .filter(value => typeof value === 'string' && value.trim()).map(value => value.replace(/\s+/g, ' ').trim());
     if (!message || !expected.some(value => message === value)) return null;
-    const button = detail(errorBox, 'DetailPanel;btnDetais');
+    const button = boxPart(errorBox, 'btnDetais', 'DetailPanel');
     const expanded = button?.classList.contains('x-btn-pressed') === true;
-    const detailText = detail(errorBox, 'DetailPanel;cmpDetailText');
+    const detailText = boxPart(errorBox, 'cmpDetailText', 'DetailPanel');
     const raw = detailText?.innerText ?? detailText?.textContent ?? '';
     const copyText = expanded ? clean(raw, 1800) : '';
     if (step === 'copy_diagnostic') {
@@ -91,7 +90,7 @@ export function processesDiagnostics(ui, task, scope, step, data) {
     }
     return {id: errorBox.id, message: clean(message, 600), expanded, copy_text: copyText,
       detail_time_text: copyText.split(/\r?\n/, 1)[0] || null,
-      details: hitPoint(button), ok: hitPoint(detail(errorBox, 'msgbox;tlb;ok')), target: entry.row.target};
+      details: hitPoint(button), ok: hitPoint(boxPart(errorBox, 'tlb;ok')), target: entry.row.target};
   }
   if (step === 'diagnostic_open') {
     need(entry.row.rendered && ready(null, via === 'menu' ? menu : null), 'Processes row is blocked');

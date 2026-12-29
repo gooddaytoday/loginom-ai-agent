@@ -91,7 +91,8 @@ export function readProcessesTree(ui, panel, base, clean) {
         path: rooted ? clean(path, 240) : null,
         rendered: rooted, rendered_left: Boolean(locked), rendered_right: Boolean(normal),
         selected: selectedLeft && selectedRight, selected_left: selectedLeft, selected_right: selectedRight,
-        focused: pair.some(el => marked(el, 'x-grid-item-focused') || el?.contains(document.activeElement)),
+        focused: pair.some(el => el && (marked(el, 'x-grid-item-focused')
+          || all('td.x-grid-item-focused', el).length > 0 || el.contains(document.activeElement))),
         expanded: boolean(d.expanded), loaded: boolean(d.loaded), loading: d.loading === true, leaf: d.leaf === true,
         visible_in_model: boolean(d.visible), deleted: d.Deleted === true, child_count: record.childNodes?.length ?? 0,
         status_code: status, state, progress_class: stateClasses[0] ?? null,

@@ -1,6 +1,7 @@
 export function processesCommands(ui, task, scope, step, data) {
   const {need, one, all, exact, inside, text, native, hitPoint, classifyOverlays} = ui;
-  const {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, terminal, closedBranch, isErrorToast, bindControl} = scope;
+  const {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, terminal, closedBranch,
+    boxPart, isErrorToast, bindControl} = scope;
   const {action, target, side = 'left', via, answer, show_completed} = task.parameters;
   const item = name => inside(menu, 'mnContextMenu;mni' + name);
   const items = ['Cancel', 'CancelAllProcesses', 'Delete', 'ClearTerminatedProcesses',
@@ -13,7 +14,8 @@ export function processesCommands(ui, task, scope, step, data) {
   };
   const enabled = el => Boolean(el && !el.disabled && native(el)?.disabled !== true
     && !el.closest('.x-menu-item-disabled,.x-item-disabled,[aria-disabled="true"]'));
-  const allowsErrorToast = action === 'set_history' || action === 'error' && via === 'menu';
+  const allowsErrorToast = action === 'set_history' || action === 'menu'
+    || (action === 'error' || action === 'show_node') && via === 'menu';
   const ready = (expectedMenu = null, expectedModal = null) => {
     const overlays = classifyOverlays({prep, expectedModal});
     return overlays.foreignDialogs.every(el => allowsErrorToast && isErrorToast(el))
@@ -82,9 +84,9 @@ export function processesCommands(ui, task, scope, step, data) {
     const overlays = classifyOverlays({prep});
     if (overlays.dialogs.length !== 1 || menu) return null;
     const box = overlays.dialogs[0];
-    const title = text(inside(box, 'msgbox;p.h;p.t'));
-    const body = ['msgbox;cnt;cnt;cmp', 'msgbox;cnt;cmp', 'msgbox;cnt;cnt', 'msgbox;cnt']
-      .map(tid => inside(box, tid)).find(Boolean);
+    const title = text(boxPart(box, 'p.h;p.t'));
+    const body = ['cnt;cnt;cmp', 'cnt;cmp', 'cnt;cnt', 'cnt']
+      .map(suffix => boxPart(box, suffix)).find(Boolean);
     if (native(box)?.$className !== 'Ext.window.MessageBox' || title !== 'Loginom 7.4.2'
       || text(body) !== question || !ready(null, box)) return null;
     const candidates = eligible();
@@ -92,7 +94,7 @@ export function processesCommands(ui, task, scope, step, data) {
     const changed = answer === 'yes' && (data.rootId !== tree.rootId || data.tid !== tid || stopping && !roots.some(cancellable)
       || JSON.stringify(candidates) !== JSON.stringify(data.eligible));
     const safeAnswer = data.reject || changed ? 'no' : answer;
-    const response = inside(box, 'msgbox;tlb;' + safeAnswer);
+    const response = boxPart(box, 'tlb;' + safeAnswer);
     if (text(response) !== (safeAnswer === 'yes' ? 'Да' : 'Нет')) return null;
     const proof = {...point(response), box: box.id, question, changed};
     return bindControl(proof, response, candidates, [box, body]);

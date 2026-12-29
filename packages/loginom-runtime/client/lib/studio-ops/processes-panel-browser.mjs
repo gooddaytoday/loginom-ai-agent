@@ -1,5 +1,5 @@
 export function processesPanelSurface(ui, task, readTree, redactor, commands, diagnostics, step, data, ticket) {
-  const {need, one, exact, inside, native, text, hitPoint, classifyOverlays, visible} = ui;
+  const {need, one, all, exact, inside, native, text, hitPoint, classifyOverlays, visible} = ui;
   const prep = globalThis.__loginomDockPreparationV1;
   const prepared = prep?.receipts?.get(task.sourceOperation);
   const owner = prepared?.stepSession;
@@ -36,6 +36,15 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     // Studio can keep the unnumbered prefix inside a numbered toast.
     if (rootTid !== 'toast') parts.push(...exact('toast;' + suffix, el));
     return one(parts, 'toast;' + suffix);
+  };
+  const boxPart = (box, suffix, prefix = 'msgbox') => {
+    if (!box) return null;
+    const family = new RegExp('^' + prefix + '(?:-\\d+)?;');
+    return one(all('[data-tid]', box).filter(el => {
+      const tid = el.getAttribute('data-tid');
+      const match = family.exec(tid);
+      return match && tid.slice(match[0].length) === suffix;
+    }), prefix + ';' + suffix);
   };
   const isErrorToast = el => {
     if (!el.matches('.bg-notify-msg-color-error')
@@ -206,9 +215,11 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
       rows: allRows.slice(offset, offset + pageSize).map(entry => entry.row)}};
   };
   const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main,
-    terminal, closedBranch, toastComponent, toastPart, isErrorToast, bindControl};
+    terminal, closedBranch, toastComponent, toastPart, boxPart, isErrorToast, bindControl};
   if (step === 'scroll') {
-    need(tree && !classifyOverlays({prep}).hasBlockingOverlay && Number.isFinite(tree.scroll.right_x)
+    const overlay = classifyOverlays({prep});
+    need(tree && !overlay.blockingMasks.length && !overlay.menus.length && overlay.foreignDialogs.every(isErrorToast)
+      && Number.isFinite(tree.scroll.right_x)
       && Number.isFinite(tree.scroll.left_x) && Number.isFinite(tree.scroll.right_max_x)
       && typeof tree.scroller?.scrollTo === 'function', 'Processes horizontal scroll unavailable');
     const proof = {tid, grids: tree.grids.map(grid => grid.id), ...tree.scroll};
@@ -227,8 +238,9 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   const cancelResult = step === 'row_result' && action === 'cancel';
   need(same && !entry.row.deleted && (cancelResult || entry.row.rendered), 'Target process is unavailable or changed');
   const overlay = classifyOverlays({prep});
+  const allowsErrorToast = ['select', 'expand', 'collapse'].includes(action);
   need(!overlay.blockingMasks.length && !overlay.menus.length
-    && overlay.foreignDialogs.every(el => action === 'expand' && isErrorToast(el)), 'Another Studio dialog or menu is open');
+    && overlay.foreignDialogs.every(el => allowsErrorToast && isErrorToast(el)), 'Another Studio dialog or menu is open');
   if (cancelResult) {
     const verified = entry.row.state === 'cancelled' && closedBranch(target.process_id);
     return {verified, output: verified ? output() : null};
@@ -243,8 +255,9 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   }
   const descendants = allRows.filter(({row}) => row.target.process_id.startsWith(target.process_id + '.'));
   const expectedExpansion = action === 'expand';
+  const rowEl = action === 'select' ? null : one(all('tr.x-grid-row', entry.locked), 'process tree row') ?? entry.locked;
   const verified = action === 'select' ? entry.row.selected : entry.row.expanded === expectedExpansion
-    && entry.locked.classList.contains('x-grid-tree-node-expanded') === expectedExpansion
+    && rowEl.classList.contains('x-grid-tree-node-expanded') === expectedExpansion
     && (expectedExpansion
       ? entry.row.loaded === true && !entry.row.loading && (!descendants.length
         || descendants.some(({row}) => row.parent_id === target.process_id && row.rendered))

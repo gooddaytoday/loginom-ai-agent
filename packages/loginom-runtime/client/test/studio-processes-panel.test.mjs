@@ -85,22 +85,28 @@ function mounted(f, tid = 'ConsoleForm') {
     flattened.push(record);
     const path = '_Root>Активация_узлов>' + number;
     const table = (grid, y) => {
-      const row = f.addElement(grid, 'table', {className: 'x-grid-item',
+      const item = f.addElement(grid, 'table', {className: 'x-grid-item',
         attrs: {'data-recordid': record.internalId, 'data-boundview': grid.id, 'data-recordindex': flattened.length - 1}});
-      row.rect = {x: 10, y: y + 32 * flattened.length, width: 950, height: 28};
-      return row;
+      const body = f.addElement(item, 'tbody');
+      const row = f.addElement(body, 'tr', {className: 'x-grid-row'});
+      item.rect = body.rect = row.rect = {x: 10, y: y + 32 * flattened.length, width: 950, height: 28};
+      return {item, row};
     };
-    const locked = table(left, 100);
-    const normal = table(right, 500);
-    const cell = (row, name, x, options = {}) => {
-      const el = f.addElement(row, 'td', {tid: base + ';col' + name + path, ...options});
+    const {item: locked, row: lockedRow} = table(left, 100);
+    const {item: normal, row: normalRow} = table(right, 500);
+    if (record.data.expanded) lockedRow.classList.add('x-grid-tree-node-expanded');
+    const cell = (item, name, x, {className = '', ...options} = {}) => {
+      const row = item === locked ? lockedRow : normalRow;
+      const el = f.addElement(row, 'td', {tid: base + ';col' + name + path, className: 'x-grid-cell ' + className, ...options});
       el.rect = {x, y: row.rect.y, width: 80, height: 20};
+      const inner = f.addElement(el, 'div', {className: 'x-grid-cell-inner', text: options.text});
+      inner.rect = {x: x + 8, y: row.rect.y, width: 64, height: 20};
       return el;
     };
-    cell(locked, 'Id', 20, {text: number});
+    const numberCell = cell(locked, 'Id', 20, {text: number});
     const caption = cell(locked, 'Process', 130, {text: record.data.text});
     cell(normal, 'Progress', 20, {className: record.data.ProgressBarCls});
-    return {record, locked, normal, caption, cell, path};
+    return {record, locked, normal, lockedRow, normalRow, numberCell, caption, cell, path};
   };
   return {panel, form, left, right, root, store, addRecord, flattened};
 }
@@ -134,7 +140,7 @@ test('reads both locked views and keeps collapsed child data with blank progress
   assert.equal(child.rendered, false);
 });
 
-test('shows the panel with a Studio error toast without modal, then verifies pin and unpin', async () => {
+test('allows show and blocks hide, close, pin and unpin while a Studio error toast remains visible', async () => {
   const f = fixture();
   const toolbar = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnProgress'});
   const toast = showProcessErrorToast(f);
@@ -146,6 +152,8 @@ test('shows the panel with a Studio error toast without modal, then verifies pin
     if (!current) return;
     f.addElement(current.panel, 'button', {tid: tid + (tid === 'ConsoleForm' ? ';btnUnpin' : ';btnPin')})
       .rect = {x: 150, y: 30, width: 40, height: 28};
+    f.addElement(current.panel, 'button', {tid: tid + ';btnClose'})
+      .rect = {x: 200, y: 30, width: 40, height: 28};
   };
   toolbar.rect = {x: 300, y: 30, width: 40, height: 28};
   let clicks = 0;
@@ -155,6 +163,7 @@ test('shows the panel with a Studio error toast without modal, then verifies pin
     if (tid === toolbar.getAttribute('data-tid')) setPanel(current ? null : 'ConsoleForm');
     if (tid === 'ConsoleForm;btnUnpin') setPanel('MF;ConsoleForm');
     if (tid === 'MF;ConsoleForm;btnPin') setPanel(null);
+    if (tid.endsWith(';btnClose')) setPanel(null);
   }};
   for (const modal of [true, 'yes']) {
     component.modal = modal;
@@ -166,10 +175,15 @@ test('shows the panel with a Studio error toast without modal, then verifies pin
     const result = await f.run(action);
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
     assert.equal(result.output.panel.tid, tid);
-    if (action === 'show') {
-      assert.equal(toast.isConnected, true);
-      toast.remove();
+    if (action === 'unpin') continue;
+    const currentToast = action === 'show' ? toast : showProcessErrorToast(f);
+    const before = clicks;
+    for (const blocked of action === 'show' ? ['hide', 'close', 'pin'] : ['unpin']) {
+      assert.equal((await f.run(blocked)).status, 'NOT_APPLIED', blocked);
+      assert.equal(clicks, before, blocked);
     }
+    assert.equal(currentToast.isConnected, true);
+    currentToast.remove();
   }
 });
 
@@ -177,14 +191,14 @@ test('expands one identified group in both halves while a Studio error toast wit
   const f = fixture();
   const tree = mounted(f);
   const group = tree.addRecord('1', {expanded: false, leaf: false});
-  const expand = f.addElement(group.caption, 'div', {className: 'x-tree-expander',
+  const expand = f.addElement(group.caption.children[0], 'div', {className: 'x-tree-expander',
     tid: group.caption.getAttribute('data-tid') + ';TreeExpander'});
   expand.rect = group.caption.rect;
   const toast = showProcessErrorToast(f);
   f.page.mouse = {click(x, y) {
     assert.equal(f.document.elementFromPoint(x, y), expand);
     group.record.data.expanded = true;
-    group.locked.classList.add('x-grid-tree-node-expanded');
+    group.lockedRow.classList.add('x-grid-tree-node-expanded');
     tree.addRecord('1.1', {leaf: true}, {parent: group.record});
   }};
   const before = await f.run('inspect');
@@ -193,6 +207,35 @@ test('expands one identified group in both halves while a Studio error toast wit
   assert.equal(result.output.tree.rows[0].expanded, true);
   assert.equal(result.output.tree.rows[1].rendered, true);
   assert.equal(toast.isConnected, true);
+});
+
+test('expand is a no-op on an expanded group and collapse confirms the inner row state', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  const group = tree.addRecord('1', {expanded: true, leaf: false});
+  const child = tree.addRecord('1.1', {leaf: true}, {parent: group.record});
+  const expander = f.addElement(group.caption.children[0], 'div', {className: 'x-tree-expander'});
+  expander.rect = group.caption.rect;
+  let clicks = 0;
+  f.page.mouse = {click(x, y) {
+    assert.equal(f.document.elementFromPoint(x, y), expander);
+    clicks++;
+    group.record.data.expanded = false;
+    group.lockedRow.classList.remove('x-grid-tree-node-expanded');
+    child.locked.remove();
+    child.normal.remove();
+  }};
+  const before = await f.run('inspect');
+  const target = before.output.tree.rows[0].target;
+  const expand = await f.run('expand', {target});
+  assert.equal(expand.status, 'SUCCEEDED', JSON.stringify(expand.error));
+  assert.equal(expand.output.tree.rows[0].expanded, true);
+  assert.equal(clicks, 0);
+  const collapse = await f.run('collapse', {target});
+  assert.equal(collapse.status, 'SUCCEEDED', JSON.stringify(collapse.error));
+  assert.equal(collapse.output.tree.rows[0].expanded, false);
+  assert.equal(collapse.output.tree.rows[1].rendered, false);
+  assert.equal(clicks, 1);
 });
 
 test('confirms cancellation of a hidden group only after its whole branch settles', async () => {
@@ -282,7 +325,18 @@ test('refuses a hidden target before cancellation and cannot verify its removal 
   }
 });
 
-function massFixture(onQuestion = () => {}) {
+function showProcessQuestion(f, message, prefix) {
+  const {dialog, mask, yesButton} = f.showCloseConfirm(null, {message});
+  dialog.children[0].setAttribute('data-tid', prefix + ';cnt;cnt');
+  yesButton.setAttribute('data-tid', prefix + ';tlb;yes');
+  const title = f.addElement(dialog, 'div', {tid: prefix + ';p.h;p.t', text: 'Loginom 7.4.2'});
+  const no = f.addElement(dialog, 'button', {tid: prefix + ';tlb;no', text: 'Нет'});
+  title.rect = {x: 50, y: 300, width: 100, height: 25};
+  no.rect = {x: 150, y: 370, width: 60, height: 24};
+  return {dialog, mask, yesButton, no};
+}
+
+function massFixture(onQuestion = () => {}, prefix = 'msgbox') {
   const f = fixture();
   const tree = mounted(f);
   const group = tree.addRecord('1', {CanCancelProcess: true});
@@ -291,7 +345,7 @@ function massFixture(onQuestion = () => {}) {
   header.rect = icon.rect = {x: 400, y: 440, width: 40, height: 28};
   const clicks = [];
   let dialog;
-  let no, menu, bulkStop, rowStop;
+  let menu, bulkStop, rowStop;
   const stopCell = group.cell(group.normal, 'ActionStop', 220);
   const stop = f.addElement(stopCell, 'div', {className: 'bg-icon-stop'});
   stop.rect = stopCell.rect;
@@ -324,16 +378,12 @@ function massFixture(onQuestion = () => {}) {
     }
     if (hit === icon || tid === bulkStop?.getAttribute('data-tid')) {
       if (hit !== icon) menu.remove();
-      dialog = f.showCloseConfirm(null, {message: 'Отменить выполнение всех процессов?'});
-      const title = f.addElement(dialog.dialog, 'div', {tid: 'msgbox;p.h;p.t', text: 'Loginom 7.4.2'});
-      no = f.addElement(dialog.dialog, 'button', {tid: 'msgbox;tlb;no', text: 'Нет'});
-      title.rect = {x: 50, y: 300, width: 100, height: 25};
-      no.rect = {x: 150, y: 370, width: 60, height: 24};
+      dialog = showProcessQuestion(f, 'Отменить выполнение всех процессов?', prefix);
       f.mutateDocument();
       onQuestion(tree);
     }
-    if (hit === no || tid === 'msgbox;tlb;yes') {
-      if (tid === 'msgbox;tlb;yes') settle();
+    if (hit === dialog?.no || hit === dialog?.yesButton) {
+      if (hit === dialog.yesButton) settle();
       dialog.dialog.remove();
       dialog.mask.remove();
     }
@@ -471,7 +521,65 @@ test('declines the bulk question when a new root starts before the Yes click', a
   assert.equal(f.group.record.data.Status, 1);
 });
 
-function mountProcessError(message, rawDetails) {
+test('declines a numbered cancel_all question on a MessageBox with no root data-tid', async () => {
+  const f = massFixture(undefined, 'msgbox-1');
+  const result = await f.run('cancel_all', {via: 'header', answer: 'no'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(f.control('yes').parentElement.getAttribute('data-tid'), null);
+  assert.deepEqual(f.clicks, ['bg-icon-stop_all-before', 'msgbox-1;tlb;no']);
+  assert.equal(f.group.record.data.Status, 1);
+});
+
+test('declines a numbered clear question on a MessageBox with no root data-tid', async () => {
+  const f = fixture();
+  const tree = mounted(f);
+  const group = tree.addRecord('1', {Status: 5, CanDeleteProcess: true});
+  const header = f.addElement(tree.form, 'div', {tid: 'ConsoleForm;ProgressForm;colActionDelete',
+    className: 'bg-icon-delete_all-before'});
+  header.rect = {x: 400, y: 440, width: 40, height: 28};
+  let question;
+  const clicks = [];
+  f.page.mouse = {click(x, y) {
+    const hit = f.document.elementFromPoint(x, y);
+    clicks.push(hit);
+    if (hit === header) {
+      question = showProcessQuestion(f, 'Очистить описания завершенных процессов?', 'msgbox-1');
+      assert.equal(question.dialog.getAttribute('data-tid'), null);
+      f.mutateDocument();
+    } else {
+      assert.equal(hit, question.no);
+      question.dialog.remove();
+      question.mask.remove();
+    }
+  }};
+  const result = await f.run('clear', {via: 'header', answer: 'no'});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.deepEqual(clicks, [header, question.no]);
+  assert.equal(result.output.command.answer, 'no');
+  assert.equal(tree.root.childNodes[0], group.record);
+});
+
+function openProcessError(f, message, {numbered = false} = {}) {
+  const box = f.showErrorDialog(message);
+  const prefix = numbered ? 'msgbox-1' : 'msgbox';
+  const detailPrefix = numbered ? 'DetailPanel-1' : 'DetailPanel';
+  if (numbered) {
+    box.setAttribute('data-tid', prefix);
+    box.children[0].setAttribute('data-tid', prefix + ';cnt;cnt;MessagesView');
+  }
+  f.addElement(box, 'div', {tid: prefix + ';p.h;p.t', text: 'Ошибка'});
+  const details = f.addElement(box, 'button', {tid: detailPrefix + ';btnDetais'});
+  const ok = f.addElement(box, 'button', {tid: prefix + ';tlb;ok', text: 'OK'});
+  details.rect = {x: 100, y: 200, width: 100, height: 25};
+  ok.rect = {x: 240, y: 200, width: 80, height: 25};
+  const expand = text => {
+    details.classList.add('x-btn-pressed');
+    f.addElement(box, 'div', {tid: detailPrefix + ';cmpDetailText', className: 'bg-errdetail-text', text});
+  };
+  return {box, details, ok, expand};
+}
+
+function mountProcessError(message, rawDetails, options) {
   const f = fixture();
   const tree = mounted(f, 'MF;ConsoleForm');
   const group = tree.addRecord('1', {Status: 5, ErrorDetails: message,
@@ -479,26 +587,36 @@ function mountProcessError(message, rawDetails) {
   const errorCell = group.cell(group.normal, 'ErrorDetails', 260,
     {text: message, className: 'bg-progress-grid-cell-errordetail'});
   showProcessErrorToast(f, {message});
-  let box, details, ok;
+  let dialog;
   f.page.mouse = {click(x, y) {
     const hit = f.document.elementFromPoint(x, y);
-    if (hit === errorCell) {
-      box = f.showErrorDialog(message);
-      f.addElement(box, 'div', {tid: 'msgbox;p.h;p.t', text: 'Ошибка'});
-      details = f.addElement(box, 'button', {tid: 'DetailPanel;btnDetais'});
-      ok = f.addElement(box, 'button', {tid: 'msgbox;tlb;ok', text: 'OK'});
-      details.rect = {x: 100, y: 200, width: 100, height: 25};
-      ok.rect = {x: 240, y: 200, width: 80, height: 25};
-    } else if (hit === details) {
-      details.classList.add('x-btn-pressed');
-      f.addElement(box, 'div', {tid: 'DetailPanel;cmpDetailText', className: 'bg-errdetail-text',
-        text: rawDetails});
-    } else if (hit === ok) {
-      box.remove();
+    if (errorCell.contains(hit)) {
+      dialog = openProcessError(f, message, options);
+    } else if (hit === dialog?.details) {
+      dialog.expand(rawDetails);
+    } else if (hit === dialog?.ok) {
+      dialog.box.remove();
     }
   }};
-  return {f, dialog: () => box};
+  return {f, dialog: () => dialog?.box};
 }
+
+test('reads details from a numbered error box while the previous MessageBox is still mounted but hidden', async () => {
+  const message = 'Ошибка JavaScript';
+  const {f, dialog} = mountProcessError(message, 'TestError', {numbered: true});
+  const hidden = f.showErrorDialog('Предыдущая ошибка');
+  hidden.classList.add('x-hidden-offsets');
+  hidden.style.visibility = 'hidden';
+  assert.equal(hidden.checkVisibility({checkVisibilityCSS: true}), false);
+  const before = await f.run('inspect');
+  const result = await f.run('error', {target: before.output.tree.rows[0].target, details: true});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.command.message, message);
+  assert.equal(result.output.command.copy_text, 'TestError');
+  assert.equal(result.output.command.dialog_closed, true);
+  assert.equal(dialog().isConnected, false);
+  assert.equal(hidden.isConnected, true);
+});
 
 test('copies exactly the cleaned technical details only on explicit request', async () => {
   const parts = ["Demo (Owners') Files", 'sample-input.dat'];
@@ -683,7 +801,7 @@ test('ShowNode compares the selected native cell with the process ModelNode', as
   const group = tree.addRecord('1', {});
   const child = tree.addRecord('1.1', {ModelNode: modelNode}, {parent: group.record});
   child.caption.classList.add('bg-progress-grid-cell-process');
-  const label = f.addElement(child.caption, 'div', {tid: child.caption.getAttribute('data-tid') + ';TreeText'});
+  const label = f.addElement(child.caption.children[0], 'div', {tid: child.caption.getAttribute('data-tid') + ';TreeText'});
   label.rect = child.caption.rect;
   f.page.mouse = {click(x, y) {
     assert.equal(f.document.elementFromPoint(x, y), label);
@@ -825,32 +943,162 @@ test('reads and closes the selected error from its menu alongside two separate e
   assert.equal(otherToast.isConnected, true);
 });
 
-test('history, expand, and diagnostics block foreign overlays and controls covered by an error toast', async () => {
+test('navigates from showing Processes to selecting its scenario node with an error toast visible', async () => {
+  const f = fixture();
+  const toast = showProcessErrorToast(f, {tid: 'toast-1'});
+  const toolbar = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnProgress'});
+  toolbar.rect = {x: 300, y: 30, width: 40, height: 28};
+  const tree = mounted(f);
+  tree.panel.remove();
+  const node = {data: {}, FGuid: 'node-wanted', FCell: {}};
+  let selected = [];
+  f.controller.FController.FDiagram = {FNodes: {FCollection: [node]}, FmxGraph: {getSelectionCells: () => selected}};
+  const group = tree.addRecord('1', {Status: 5, expanded: false, leaf: false, ModelNode: node.data});
+  const expander = f.addElement(group.caption.children[0], 'div', {className: 'x-tree-expander'});
+  expander.rect = group.caption.rect;
+  const message = 'Ошибка JavaScript';
+  let child, errorCell, error;
+  let showCompleted = false;
+  let rightX = 0;
+  f.components.get(tree.left.id).getScrollable = () => ({getPosition: () => ({x: 0})});
+  f.components.get(tree.right.id).getScrollable = () => ({
+    getPosition: () => ({x: rightX}), getMaxPosition: () => ({x: 400}), scrollTo: x => { rightX = x; },
+  });
+  let menu, history, showNode;
+  const closeMenu = () => { menu.remove(); };
+  const selectRow = () => {
+    group.locked.classList.add('x-grid-item-selected');
+    group.normal.classList.add('x-grid-item-selected');
+  };
+  f.page.keyboard = {press(key) {
+    assert.equal(key, 'Escape');
+    closeMenu();
+  }};
+  f.page.mouse = {click(x, y, options) {
+    const hit = f.document.elementFromPoint(x, y);
+    if (options?.button === 'right') {
+      assert.equal(hit.closest('td'), group.numberCell);
+      selectRow();
+      menu = f.addElement(f.document.body, 'div', {tid: 'mnContextMenu', className: 'x-menu'});
+      menu.rect = {x: 400, y: 200, width: 180, height: 80};
+      history = f.addElement(menu, 'button', {tid: 'mnContextMenu;mniShowCompletedProcesses',
+        className: showCompleted ? 'x-menu-item-checked' : 'x-menu-item-unchecked'});
+      history.rect = {x: 400, y: 200, width: 180, height: 28};
+      showNode = f.addElement(menu, 'button', {tid: 'mnContextMenu;mniShowNodeToProcess'});
+      showNode.rect = {x: 400, y: 240, width: 180, height: 28};
+    } else if (hit === toolbar) {
+      f.document.body.appendChild(tree.panel);
+    } else if (hit === history) {
+      showCompleted = true;
+      closeMenu();
+    } else if (hit === expander) {
+      group.record.data.expanded = !group.record.data.expanded;
+      if (group.record.data.expanded) {
+        group.lockedRow.classList.add('x-grid-tree-node-expanded');
+        child = tree.addRecord('1.1', {Status: 5, ErrorDetails: message, leaf: true}, {parent: group.record});
+        errorCell = child.cell(child.normal, 'ErrorDetails', 260, {className: 'bg-progress-grid-cell-errordetail'});
+        group.locked.classList.remove('x-grid-item-selected');
+        group.normal.classList.remove('x-grid-item-selected');
+      } else {
+        group.lockedRow.classList.remove('x-grid-tree-node-expanded');
+        child.locked.remove();
+        child.normal.remove();
+      }
+    } else if (errorCell?.contains(hit)) {
+      assert.equal(x, errorCell.rect.x + errorCell.rect.width / 2);
+      assert.equal(y, errorCell.rect.y + errorCell.rect.height / 2);
+      error = openProcessError(f, message);
+    } else if (hit === error?.ok) {
+      error.box.remove();
+    } else if (hit.closest('td') === group.numberCell) {
+      selectRow();
+      group.numberCell.classList.add('x-grid-item-focused');
+    } else {
+      assert.equal(hit, showNode);
+      selected = [node.FCell];
+      closeMenu();
+    }
+  }};
+
+  const statuses = {};
+  const run = async (action, params) => {
+    const result = await f.run(action, params);
+    statuses[action] = result.status;
+    assert.equal(toast.isConnected, true, action);
+    return result.output;
+  };
+  const shown = await run('show');
+  const historyOn = await run('set_history', {show_completed: true});
+  const target = shown.tree.rows[0].target;
+  const expanded = await run('expand', {target});
+  const diagnostic = await run('error', {target: expanded.tree.rows[1].target});
+  const collapsed = await run('collapse', {target});
+  const selection = await run('select', {target});
+  const scrolled = await run('scroll', {scroll_x: 120});
+  const inspectedMenu = await run('menu', {target});
+  const navigation = await run('show_node', {target, via: 'menu'});
+  const actions = ['show', 'set_history', 'expand', 'error', 'collapse', 'select', 'scroll', 'menu', 'show_node'];
+  assert.deepEqual(statuses, Object.fromEntries(actions.map(action => [action, 'SUCCEEDED'])));
+  assert.equal(historyOn.command.show_completed, true);
+  assert.equal(expanded.tree.rows[1].rendered, true);
+  assert.equal(diagnostic.command.message, message);
+  assert.equal(diagnostic.command.dialog_closed, true);
+  assert.equal(collapsed.tree.rows[1].rendered, false);
+  assert.equal(selection.tree.rows[0].focused, true);
+  assert.deepEqual(scrolled.tree.scroll, {left_x: 0, right_x: 120, right_max_x: 400});
+  assert.equal(inspectedMenu.command.show_completed, true);
+  assert.equal(navigation.command.node_id, node.FGuid);
+  assert.equal(navigation.panel.menu_open, false);
+});
+
+test('navigation blocks foreign overlays and covered controls, and process mutations block any error toast', async () => {
   const f = fixture();
   const tree = mounted(f);
   const failed = tree.addRecord('1', {Status: 5, ErrorDetails: 'Ошибка JavaScript', CanDeleteProcess: true,
-    expanded: false, leaf: false});
+    expanded: false, leaf: false, ModelNode: {}});
   const running = tree.addRecord('2', {CanCancelProcess: true});
-  const expand = f.addElement(failed.caption, 'div', {className: 'x-tree-expander',
+  const expand = f.addElement(failed.caption.children[0], 'div', {className: 'x-tree-expander',
     tid: failed.caption.getAttribute('data-tid') + ';TreeExpander'});
   expand.rect = failed.caption.rect;
-  const stop = running.cell(running.normal, 'ActionStop', 220, {className: 'bg-icon-stop'});
-  const remove = failed.cell(failed.normal, 'ActionDelete', 230, {className: 'bg-icon-delete'});
+  const stopCell = running.cell(running.normal, 'ActionStop', 220);
+  const stop = f.addElement(stopCell.children[0], 'div', {className: 'bg-icon-stop'});
+  stop.rect = stopCell.rect;
+  const deleteCell = failed.cell(failed.normal, 'ActionDelete', 230);
+  const remove = f.addElement(deleteCell.children[0], 'div', {className: 'bg-icon-delete'});
+  remove.rect = deleteCell.rect;
+  for (const [column, css, x] of [['Stop', 'bg-icon-stop_all-before', 400], ['Delete', 'bg-icon-delete_all-before', 450]]) {
+    f.addElement(tree.form, 'div', {tid: 'ConsoleForm;ProgressForm;colAction' + column, className: css})
+      .rect = {x, y: 440, width: 40, height: 28};
+  }
   const snapshot = await f.run('inspect');
   const [failedTarget, runningTarget] = snapshot.output.tree.rows.map(row => row.target);
   const toast = showProcessErrorToast(f, {tid: 'toast-1'});
   let gestures = 0;
+  f.components.get(tree.left.id).getScrollable = () => ({getPosition: () => ({x: 0})});
+  f.components.get(tree.right.id).getScrollable = () => ({
+    getPosition: () => ({x: 0}), getMaxPosition: () => ({x: 400}), scrollTo() { gestures++; },
+  });
   f.page.mouse = {click() { gestures++; }};
   f.page.keyboard = {press() { gestures++; }};
   const expectBlocked = async (action, params) => {
     const result = await f.run(action, params);
     assert.equal(result.status, 'NOT_APPLIED', action + ': ' + JSON.stringify(result.error));
+    assert.equal(result.effect_possible, false, action);
     assert.equal(gestures, 0, action);
   };
-  const expectDiagnosticsBlocked = async () => {
+  const expectNavigationBlocked = async ({covered = false} = {}) => {
     await expectBlocked('set_history', {show_completed: true});
     await expectBlocked('expand', {target: failedTarget});
+    failed.record.data.expanded = true;
+    failed.lockedRow.classList.add('x-grid-tree-node-expanded');
+    await expectBlocked('collapse', {target: failedTarget});
+    failed.record.data.expanded = false;
+    failed.lockedRow.classList.remove('x-grid-tree-node-expanded');
+    await expectBlocked('select', {target: failedTarget});
+    if (!covered) await expectBlocked('scroll', {scroll_x: 120});
+    await expectBlocked('menu', {target: failedTarget});
     await expectBlocked('error', {target: failedTarget, via: 'menu'});
+    await expectBlocked('show_node', {target: failedTarget, via: 'menu'});
   };
   for (const showOverlay of [
     () => f.showErrorDialog('Посторонняя ошибка'),
@@ -863,19 +1111,19 @@ test('history, expand, and diagnostics block foreign overlays and controls cover
     () => f.addElement(f.document.body, 'div', {className: 'x-menu'}),
   ]) {
     const overlay = showOverlay();
-    await expectDiagnosticsBlocked();
+    await expectNavigationBlocked();
     assert.equal(overlay.isConnected, true);
     overlay.remove();
   }
   const component = f.components.get(toast.id);
   for (const modal of [true, 'yes', null]) {
     component.modal = modal;
-    await expectDiagnosticsBlocked();
+    await expectNavigationBlocked();
   }
   delete component.modal;
   const originalRect = toast.rect;
   toast.rect = failed.locked.rect;
-  await expectDiagnosticsBlocked();
+  await expectNavigationBlocked({covered: true});
   toast.rect = originalRect;
 
   assert.equal(f.document.elementFromPoint(stop.rect.x + 5, stop.rect.y + 5), stop);
@@ -884,6 +1132,10 @@ test('history, expand, and diagnostics block foreign overlays and controls cover
   await expectBlocked('cancel', {target: runningTarget, via: 'menu'});
   await expectBlocked('delete', {target: failedTarget});
   await expectBlocked('delete', {target: failedTarget, via: 'menu'});
+  for (const via of ['header', 'menu']) {
+    await expectBlocked('cancel_all', {via, answer: 'no'});
+    await expectBlocked('clear', {via, answer: 'no'});
+  }
   assert.equal(toast.isConnected, true);
 });
 
@@ -894,7 +1146,7 @@ test('binds independently renumbered view paths to the same native record index'
   group.locked.setAttribute('data-recordindex', '0');
   group.normal.setAttribute('data-recordindex', '0');
   tree.store.getAt = index => tree.flattened[index];
-  const [progress] = group.normal.children;
+  const [progress] = group.normalRow.children;
   progress.setAttribute('data-tid', progress.getAttribute('data-tid').replace('Активация_узлов>', 'Активация_узлов-2>'));
   const snapshot = await f.run('inspect');
   assert.equal(snapshot.status, 'SUCCEEDED', JSON.stringify(snapshot.error));
@@ -957,6 +1209,35 @@ test('deletes the addressed group only after its waiting descendants are termina
   assert.deepEqual(result.output.tree.rows.map(row => row.target.process_id), ['2']);
   assert.equal(result.output.command.outcomes[0].state, 'removed');
 });
+
+for (const side of ['left', 'right']) {
+  test('select reports a focused cell in the ' + side + ' view without DOM focus on the row', async () => {
+    const f = fixture();
+    const tree = mounted(f);
+    const group = tree.addRecord('1', {});
+    const percent = group.cell(group.normal, 'Percent', 120, {text: '50'});
+    const cell = side === 'left' ? group.numberCell : percent;
+    f.document.activeElement = f.document.body;
+    let clicks = 0;
+    f.page.mouse = {click(x, y) {
+      assert.equal(f.document.elementFromPoint(x, y).closest('td'), cell);
+      clicks++;
+      group.locked.classList.add('x-grid-item-selected');
+      group.normal.classList.add('x-grid-item-selected');
+      cell.classList.add('x-grid-item-focused');
+    }};
+    const before = await f.run('inspect');
+    assert.equal(before.output.tree.rows[0].focused, false);
+    const result = await f.run('select', {target: before.output.tree.rows[0].target, side});
+    assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+    const [row] = result.output.tree.rows;
+    assert.equal(row.selected_left, true);
+    assert.equal(row.selected_right, true);
+    assert.equal(row.focused, true, side);
+    assert.equal(f.document.activeElement, f.document.body);
+    assert.equal(clicks, 1);
+  });
+}
 
 test('right-side selection refuses a row with no safe selection cell', async () => {
   const f = fixture();
