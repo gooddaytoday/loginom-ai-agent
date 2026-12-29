@@ -1,0 +1,13 @@
+{
+  "required_type_fragments": [
+    "TBGModelGenericComponentEngine",
+    "TBGVariablesToDataEngine",
+    "TBGCalcData",
+    "TBGExportTextFile"
+  ],
+  "linked_nodes": true,
+  "path": {
+    "from": "TBGModelGenericComponentEngine",
+    "to": "TBGExportTextFile"
+  }
+}
