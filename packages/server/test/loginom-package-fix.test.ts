@@ -435,6 +435,39 @@ describe("the report of a fix", () => {
   )
 
   it.live(
+    "gives the numbers of a copy with every change the report calls done, also when the copy is saved again after it",
+    () =>
+      Effect.gen(function* () {
+        const app = yield* boot
+        const save = (id: string) => ({ tool: "loginom_dock_action_run", input: { action_key: "package.save_checkpoint", operation_id: id } })
+        const start = [skill(), refusedName, read("sum-base"), change("edit"), read("sum-1"), save("save-1")]
+        const told = (afterBy: string, ...items: unknown[]) => numbered(totals("sum-base", afterBy), ...items)
+        const second = { findingId: "naming", status: "fixed", text: "Вторая правка", ...words, checkedBy: "more" }
+
+        // The second change is not in the file yet, and the next save would put it there under the numbers of the first.
+        const session = yield* app.create()
+        yield* app.prompt(session, [...start, change("more"), told("sum-1", fixed("sum-1"), second), save("save-2"), read("sum-2"),
+          told("sum-2", fixed("sum-2"), second), { text: "Готово." }], plan)
+        expect(yield* app.calls(session, tool)).toMatchObject([
+          { status: "error", error: { message: expect.stringMatching(/the file does not have yet, save the copy[^]*«Выручка» \(sum-1\)/) } },
+          { status: "completed", metadata: { loginomPackageFix: totals("sum-base", "sum-2") } },
+        ])
+        expect(yield* app.reminders(session)).toEqual([])
+
+        // Saved with one more change after the report was taken: the card would keep the numbers of the copy before it.
+        const again = yield* app.create()
+        yield* app.prompt(again, [...start, told("sum-1", fixed("sum-1"), failed), change("more"), save("save-2"), { text: "Готово." },
+          read("sum-2"), told("sum-2", fixed("sum-2"), failed), { text: "Готово." }], plan)
+        expect(yield* app.calls(again, tool)).toMatchObject([
+          { status: "completed", metadata: { loginomPackageFix: totals("sum-base", "sum-1") } },
+          { status: "completed", metadata: { loginomPackageFix: totals("sum-base", "sum-2") } },
+        ])
+        expect(yield* app.reminders(again)).toEqual(["loginom.fix-numbers"])
+      }),
+    timeout,
+  )
+
+  it.live(
     "takes the numbers of the original after work on another package, and not after an edit of this one",
     () =>
       Effect.gen(function* () {

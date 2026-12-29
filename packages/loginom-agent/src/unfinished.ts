@@ -21,6 +21,7 @@ type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][
 export const unfinishedSource = "loginom.unfinished"
 export const calledOffSource = "loginom.called-off"
 export const fixReportSource = "loginom.fix-report"
+export const fixNumbersSource = "loginom.fix-numbers"
 export const fixStartSource = "loginom.fix-start"
 export const reviewReportSource = "loginom.review-report"
 export const blocksSource = "loginom.blocks"
@@ -679,6 +680,24 @@ export function fixReportOwed(messages: Messages) {
 }
 
 /**
+ * Whether the numbers of the accepted report are no longer those of the saved copy: it was saved with one more change since,
+ * and the card would show them all the same. Asked for once.
+ */
+export function fixNumbersOld(stored: readonly SessionMessage.MediaInfo[], turn: Messages, packagePath: string) {
+  const calls = callsOf(turn)
+  const last = calls.at(-1)
+  const state = calls.findLast(acceptedReport)?.state
+  const record = state?.status === "completed" ? readPackageFixRecord(state.metadata?.[packageFixMarker]) : undefined
+  if (
+    !record?.totals?.length || (last && awaitsConnection(last)) ||
+    turn.some((message) => message.type === "synthetic" && message.metadata?.source === fixNumbersSource)
+  )
+    return false
+  const read = numbersRead(stored, turn, packagePath, record.items)
+  return record.totals.some(({ afterBy }) => read(afterBy)?.current === false)
+}
+
+/**
  * Whether a fix from the review card ends before it began. Its tools come only with the skill, and a model that does not
  * activate it finds none, says «Исправил 0 из 3» and stops. A question, a missing connection and planning end it rightly.
  */
@@ -719,6 +738,11 @@ export const fixStartReminder = (titles: readonly string[]) => `<system-reminder
 Исправление не начато: в копии ничего не сделано, а человек выбрал в карточке ${titles.map((title) => `«${title}»`).join(", ")}.
 
 Начни прямо сейчас. Инструменты правки появляются только после навыка: вызови skill с id "workflow-refactor", затем открой рабочую копию через loginom_dock_prepare и сделай каждый пункт по навыку. Начать не даёт сам Loginom — покажи его отказ.
+</system-reminder>`
+
+export const fixNumbersReminder = `<system-reminder>
+После принятого отчёта расчёт в копии изменился, и на карточке стоят прежние числа. Сохрани копию, если в ней есть несохранённое, прочитай те же главные числа после последней правки и отправь ${packageFixReportTool} заново целиком. Числа исходного пакета оставь прежними, с тем же beforeBy. Loginom прочитать не даёт — вместо totals передай totalsMissing: каких чисел нет и почему.
+Последним сообщением повтори итог для пользователя.
 </system-reminder>`
 
 export const fixReportReminder = `<system-reminder>

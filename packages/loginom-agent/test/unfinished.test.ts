@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { decisionsMarker, decisionsReportTool } from "../src/decisions-contract"
 import { packageFixMarker, packageFixReportTool, packageReviewReportTool, refusedRead } from "../src/package-review-contract"
 import {
-  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixReportOwed, fixReportSource, numbersRead, numbersUntold, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
+  blocksLeftSource, blocksOwed, blocksReminder, blocksSource, calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsOwed, decisionsReminder, decisionsSource, fixNote, fixNumbersOld, fixNumbersSource, fixReportOwed, fixReportSource, numbersRead, numbersUntold, openReport, reviewReportOwed, reviewReportSource, unfinishedReminder,
   unfinishedSource, unfinishedSteps,
 } from "../src/unfinished"
 
@@ -806,6 +806,30 @@ const plannedFix = (...ids: string[]) => ({
   selected: ids.map((findingId) => ({ findingId, title: `Пункт ${findingId}` })),
 })
 const noteOf = (ids: string[], ...stored: unknown[]) => fixNote(plannedFix(...ids), stored as Messages)
+
+test("a report whose numbers the saved copy no longer gives is asked for once more", () => {
+  const record = (numbers: object) => ({
+    version: 1, reviewTurnID: "msg_review", packagePath: path,
+    items: [{ findingId: "period", status: "fixed", text: "Весь год", checkedBy: "check" }], ...numbers,
+  })
+  const told = (afterBy: string) =>
+    report({ metadata: { [packageFixMarker]: record({ totals: [{ name: "Выручка", before: "1", after: "2", beforeBy: "base", afterBy }] }) } })
+  const old = (parts: Part[], ...rest: unknown[]) =>
+    fixNumbersOld([], [{ type: "user", id: "ask" }, { ...answer(parts), id: "own" }, ...rest] as unknown as Messages, path)
+  const start = [step("base"), set("edit"), step("check"), compared("save", "total"), told("check")]
+  expect(old(start)).toBe(false)
+  // Not in the file, the copy still gives them; saved, it does not. So with a change left unsaved before the report.
+  expect(old([...start, set("more")])).toBe(false)
+  expect(old([...start, set("more"), compared("again", "total")])).toBe(true)
+  const left = [step("base"), set("edit"), step("check"), compared("save", "total"), setOn("half", "joined"), told("check")]
+  expect(old(left)).toBe(false)
+  expect(old([...left, compared("again", "total", "joined")])).toBe(true)
+  expect(old([...left, compared("again", "total")])).toBe(false)
+  // The last report counts, one without numbers has none to be old, and the reminder comes once.
+  expect(old([...start, set("more"), step("look"), compared("again", "total"), told("look")])).toBe(false)
+  expect(old([...start.slice(0, -1), report({ metadata: { [packageFixMarker]: record({ totalsMissing: "Сервис не ответил" }) } }), set("more"), compared("again", "total")])).toBe(false)
+  expect(old([...start, set("more"), compared("again", "total")], { type: "synthetic", text: "", metadata: { source: fixNumbersSource } })).toBe(false)
+})
 
 test("the note of a fix asks for the numbers of the original once, and names what an earlier round already told", () => {
   const note = noteOf(["period", "tidy-scheme"], reviewed)

@@ -133,7 +133,7 @@ import {
   blocksLeftSource, blocksOwed, blocksReminder, blocksSource,
   calledOffReminder, calledOffSource, calledOffSteps, decisionsBefore, decisionsFactsMarker, decisionsNote, decisionsNoteOwed, decisionsStand, detailsSettled, stepsBeforeDecisions,
   decisionsOwed, decisionsReminder, decisionsSource, fixReportOwed, fixReportReminder, fixReportSource, repeatedReadReminder,
-  fixNotBegun, fixNote, fixStartReminder, fixStartSource, numbersRead, numbersUntold, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
+  fixNotBegun, fixNote, fixNumbersOld, fixNumbersReminder, fixNumbersSource, fixStartReminder, fixStartSource, numbersRead, numbersUntold, openReport, reviewReportOwed, reviewReportReminder, reviewReportSource,
   unfinishedReminder, unfinishedSource, unfinishedSteps,
 } from "./unfinished"
 import { LoginomWorkRpc } from "./work-contract"
@@ -603,8 +603,9 @@ export default (
         const messages = await ctx.session.turnMessages({ sessionID: event.sessionID, promptID })
         const steps = unfinishedSteps(messages)
         const calledOff = steps ? undefined : calledOffSteps(messages)
+        const fix = await fixToReport(event.sessionID)
         // On the card the person chose which blocks to gather.
-        const loose = steps || calledOff || (await fixToReport(event.sessionID)) ? undefined : blocksOwed(messages)
+        const loose = steps || calledOff || fix ? undefined : blocksOwed(messages)
         const reminder = steps
           ? { text: unfinishedReminder(steps), metadata: { source: unfinishedSource } }
           : calledOff
@@ -618,8 +619,10 @@ export default (
               }
           : reviewReportOwed(messages)
             ? { text: reviewReportReminder, metadata: { source: reviewReportSource } }
-          : fixReportOwed(messages) && (await fixToReport(event.sessionID))
+          : fixReportOwed(messages) && fix
             ? { text: fixReportReminder, metadata: { source: fixReportSource } }
+          : fix && fixNumbersOld(await storedMessages(event.sessionID), messages, fix.packagePath)
+            ? { text: fixNumbersReminder, metadata: { source: fixNumbersSource } }
             : fixNotBegun(messages)
               ? await startReminder(event.sessionID)
               : undefined
