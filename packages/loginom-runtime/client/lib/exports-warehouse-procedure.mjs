@@ -60,7 +60,7 @@ function readWarehouseExportWizard(task,command,value,runtime){
   messages&&/^msgbox(?:-\d+)?$/.test(dialogTid)?'error':null) : null;
  const connect=stage==='DWObjectWizard'?component('edtConnection'):null;
  const connectionValue=connect?.getValue?.(),fieldDom=connect?.el?.dom;
- const error=Boolean(connect?.getActiveError?.()||fieldDom?.getAttribute('data-errorqtip')
+ const error=Boolean(connectionValue==='Ошибка'||connect?.getActiveError?.()||fieldDom?.getAttribute('data-errorqtip')
   ||fieldDom?.querySelector('[data-errorqtip]')?.getAttribute('data-errorqtip'));
  const errorButton=exact(root+';btnError');
  if(command==='state')return {stage,quiet:quiet(),dialog:kind,btn_error:!!errorButton,
@@ -71,7 +71,9 @@ function readWarehouseExportWizard(task,command,value,runtime){
  if(command==='modal'&&kind===value.kind){
   if(kind==='login')return selector(exact(dialogTid+';btnCancel',dialog));
   if(kind==='lost')return selector(dialogButton(value.cancel?'cancel':'yes',value.cancel?'Отмена':'Удалить и продолжить'));
-  if(kind==='clear')return selector(dialogButton('yes','Удалить')??dialogButton('ok','Удалить'));
+  if(kind==='clear')return selector(value.cancel
+   ?dialogButton('cancel','Отмена')??dialogButton('no','Нет')??exact(dialogTid+';p.h;close',dialog)
+   :dialogButton('yes','Удалить')??dialogButton('ok','Удалить'));
   if(kind==='error'){
    // MessagesView can contain credentials and filesystem paths. Categorize it here.
    const message=ui.text(messages);
@@ -226,11 +228,14 @@ async function configureWarehouseExport(page,task,readContext,inspect,runtime,po
     const [source,target]=pair(await wait('links',null,pair));
     const from=page.locator(source),to=page.locator(target);
     await to.scrollIntoViewIfNeeded({timeout:timeout()});
-    await from.scrollIntoViewIfNeeded({timeout:timeout()});
-    if(JSON.stringify(pair(await read('links')))!==JSON.stringify([source,target])||Date.now()>=task.deadline)
+    await from.hover({timeout:timeout()});
+    const box=await to.boundingBox({timeout:timeout()});
+    if(!box||JSON.stringify(pair(await read('links')))!==JSON.stringify([source,target])||Date.now()>=task.deadline)
      throw Error('Dimension link identity changed');
     effect=true;
-    await from.dragTo(to,{timeout:timeout()});
+    await page.mouse.down();
+    try{await page.mouse.move(box.x+box.width/2,box.y+box.height/2,{steps:12});}
+    finally{await page.mouse.up();}
     await wait('links',null,data=>verifies(data,wanted.slice(0,index+1)));
    }
   }
@@ -241,7 +246,7 @@ async function configureWarehouseExport(page,task,readContext,inspect,runtime,po
   return {verified:true,cleanup_complete:true,effect_possible:effect,configuration:{node_context:owner,object_id,links}};
  }catch{
   const state=await read('state').catch(()=>null);
-  if(state?.dialog==='login'||state?.dialog==='lost')
+  if(['login','lost','clear','error'].includes(state?.dialog))
    await click('modal',{kind:state.dialog,cancel:true}).catch(()=>{});
   return {verified:false,cleanup_complete:false,effect_possible:effect,error:'Warehouse export: '+(reason??'could not verify '+stage)};
  }

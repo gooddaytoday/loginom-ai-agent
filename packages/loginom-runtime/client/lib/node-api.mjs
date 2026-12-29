@@ -252,7 +252,7 @@ nodeApplyInputSchema.allOf=[
    else:{properties:{parameters:{not:{required:['columns']}}}}}},
  {if:{properties:{finish:{enum:['done','close']}},required:['finish']},
   then:{properties:{read:{properties:{ports:{maxItems:0}}}}}},
- {if:{properties:{target:{properties:{type:choice('exports.text','exports.excel','exports.lgd')},required:['type']}},required:['target']},
+ {if:{properties:{target:{properties:{type:choice('exports.text','exports.excel','exports.lgd','exports.warehouse')},required:['type']}},required:['target']},
   then:{properties:{read:{properties:{ports:{maxItems:0}}}}}},
  {if:{properties:{read:{properties:{coverage:{const:'full'}},required:['coverage']}},required:['read']},
   then:{properties:{finish:{const:'execute'},target:{properties:{type:{enum:['transform.collapse_columns','transform.cross_table','programming.javascript']}}},read:{properties:{ports:{const:[0]}}}}}},

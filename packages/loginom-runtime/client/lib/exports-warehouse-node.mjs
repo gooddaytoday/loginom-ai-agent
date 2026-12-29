@@ -16,6 +16,37 @@ import {warehouseExportReadback} from './exports-warehouse-readback.mjs';
 const target_type='bg-vendor-icon-ddwexport';
 const verified=value=>({verified:true,cleanup_complete:true,effect_possible:false,...value});
 const need=(value,message)=>{if(!value)throw Error('Warehouse export: '+message);};
+const executionFailure={code:'NODE_EXECUTION_FAILED',message:'Warehouse export failed. Audit the external database before retrying.'};
+
+function redactFields(object,fields){
+ for(const field of fields)if(typeof object?.[field]==='string'&&object[field])object[field]='[redacted]';
+}
+
+function redactWarehouseEvidence(value){
+ if(!value||typeof value!=='object')return value;
+ redactFields(value,['error_details']);
+ if(value.error_toast||value.identity?.anchor_tid==='toast')redactFields(value,['text','title']);
+ redactFields(value.error_toast,['text','details','message','caption']);
+ redactFields(value.error,['message','details']);
+ if(value.failure?.code===executionFailure.code){
+  redactFields(value.failure,['message']);
+  redactFields(value.failure.native,['message']);
+ }
+ if(value.phase==='node_execution_error_toast_cleanup_failed')redactFields(value,['reason']);
+ for(const child of Object.values(value))redactWarehouseEvidence(child);
+ return value;
+}
+
+function warehouseExecutionError(error){
+ const failure=error?.nodeExecutionFailure;
+ if(failure?.code===executionFailure.code){
+  const {failure:clean}=redactWarehouseEvidence({failure:structuredClone(failure)});
+  return Object.assign(Error(executionFailure.message),{nodeExecutionFailure:{...clean,...executionFailure}});
+ }
+ if(error?.receipt?.error)return Object.assign(Error(executionFailure.message),
+  {receipt:redactWarehouseEvidence(structuredClone(error.receipt))});
+ return error;
+}
 
 export function createWarehouseExportNodeSupport(config){
  const nodeApplyHandlers=new Map([['exports.warehouse',{revision:'warehouse-export-firebird-v1',modes:['dimension'],
@@ -37,9 +68,18 @@ export function createWarehouseExportNodeSupport(config){
    if(!from||!from.outputs.includes(incoming[0].output)||(from.output_kinds?.[incoming[0].output]??'data')!=='data')return null;
    return {source:from.ref,input:0,output:incoming[0].output};
   };
+  const record=async event=>{
+   const clean=redactWarehouseEvidence(structuredClone(event));
+   const saved=await onRecord(clean);
+   // The shared driver checks the original toast failure in memory. Return
+   // it only after the journal acknowledges the exact redacted failure.
+   if(event.phase==='node_execution_error_toast_observed'&&saved?.failure
+    &&JSON.stringify(saved.failure)===JSON.stringify(clean.failure))return {...saved,failure:event.failure};
+   return saved;
+  };
   const enter=ctx=>{
    signal=ctx.signal;operation.deadline=ctx.deadline;
-   channel??=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,
+   channel??=createNodeProcedure({operation,execute,record,now,maxSteps:4096,
     targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,
     signal:{throwIfAborted:()=>signal?.throwIfAborted(),get aborted(){return signal?.aborted;},get reason(){return signal?.reason;}},
     preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node},
@@ -126,19 +166,32 @@ export function createWarehouseExportNodeSupport(config){
     if(request.target.label!==undefined)
      await configureNodeTitle(channel,{mode:'custom',label:request.target.label},{subject:'Warehouse export',maxLength:200});
     const ready=s=>s.wizard?.stage==='done'&&s.prepared_node_context?.surface==='wizard'&&getControl(s,key,verb).length===1;
-    await channel.perform({condition:'warehouse export '+mode,ready,identity:s=>s.prepared_node_context,
-     resolve:s=>({verb,ref:getControl(s,key,verb)[0].ref})});
-    const graph=await channel.observe({condition:'warehouse export returns to owned graph',
-     ready:s=>s.wizard?.status==='absent'&&s.prepared_node_context?.surface==='graph'});
-    const launched=executing?await driver.identify():null;
-    return verified({effect_possible:true,mode,settings_applied:true,execution_started:executing,
-     node_context:graph.prepared_node_context,...(launched?{execution_id:launched.execution_id,execution_group:launched}:{})});
+    try{
+     await channel.perform({condition:'warehouse export '+mode,ready,identity:s=>s.prepared_node_context,
+      resolve:s=>({verb,ref:getControl(s,key,verb)[0].ref})});
+     const graph=await channel.observe({condition:'warehouse export returns to owned graph',
+      ready:s=>s.wizard?.status==='absent'&&s.prepared_node_context?.surface==='graph'});
+     const launched=executing?await driver.identify():null;
+     return verified({effect_possible:true,mode,settings_applied:true,execution_started:executing,
+      node_context:graph.prepared_node_context,...(launched?{execution_id:launched.execution_id,execution_group:launched}:{})});
+    }catch(error){throw warehouseExecutionError(error);}
    },
    async waitExecution(ctx){
     enter(ctx);
-    const result=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});
-    execution=result.status==='failed'?{...result,error:{code:'NODE_EXECUTION_FAILED',
-     message:'Warehouse export failed. Audit the external database before retrying.'}}:result;
+    let result;
+    try{result=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});}
+    catch(error){
+     if(!ctx.stopSignal?.aborted||error!==ctx.stopSignal.reason||operation.transportUncertain)throw warehouseExecutionError(error);
+     const saved=await onRecord({phase:'node_server_stop_requested',operation_id:operation.id,
+      execution:structuredClone(ctx.execution),node:structuredClone(ctx.node)});
+     need(saved?.phase==='node_server_stop_requested'&&saved.operation_id===operation.id
+      &&saved.execution?.execution_id===ctx.execution.execution_id,'server stop request not acknowledged');
+     result=await driver.stop().catch(error=>{
+      const clean=warehouseExecutionError(error);
+      throw clean===error?Error('Warehouse export stop could not be verified. Audit the external database before retrying.'):clean;
+     });
+    }
+    execution=result.status==='failed'?{...result,error:{...executionFailure}}:result;
     return execution;
    },
    async readOutput(read,ctx){

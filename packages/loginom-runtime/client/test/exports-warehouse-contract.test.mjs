@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createExecutionJournal} from '../lib/execution-journal.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
 import {nodeApplyInputSchema,validateNodeApplyEnvelope} from '../lib/node-api.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
@@ -53,6 +57,149 @@ test('warehouse export installs the full node lifecycle and refuses replay',asyn
  for(const method of ['verifySource','mapPorts','openWizard','finish','waitExecution','readOutput','verifyContinuation','releasePending'])
   assert.equal(typeof driver[method],'function',method);
  assert.equal(await driver.verifyContinuation(),false);
+});
+
+const databasePath='/fixtures/warehouse-demo.fdb';
+const firebirdError='I/O error during "open" operation for file "'+databasePath+'"\nError while trying to open file';
+
+// Keep the procedure, execution driver and journal real. Supply Studio
+// observations and receipts at the browser transport boundary.
+async function executionFixture(t,{acknowledgeStop=true}={}){
+ const parameters={...makeRequest(),finish:'execute'};
+ const {workflow_ref}=parameters;
+ const deadline=Date.now()+15000,records=[],actions=[];
+ const directory=await mkdtemp(join(tmpdir(),'warehouse-journal-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const record=createExecutionJournal({directory,metadata:{sessionId:'test',clientRevision:'test'}});
+ const controller=new AbortController();
+ const operation={id:parameters.operation_id,action:{action_key:'node.apply',revision:'1'},parameters};
+ const toolbar='MF;cntMain;tlbMainToolbar;btnProgress',grid='ConsoleForm;ProgressForm;trpProgress;grd;tbl';
+ const close='ConsoleForm;btnClose',filter='mnContextMenu;mniShowCompletedProcesses',cancel='mnContextMenu;mniCancel';
+ const proof={root_id:'root',record_id:'child',process_id:'1.1',node_id:node.node_id,owner_verified:true,
+  can_cancel:true,source:'native_process_model_identity'};
+ let pending,consoleOpen=false,menu=false,wizard=false,launched=false,toast=false,state='running';
+ const uiRef=tid=>'ui-'+tid.replace(/[^a-zA-Z0-9-]/g,'-');
+ const element=(tid,allowed_actions=['click'],extra={})=>({tid,ref:uiRef(tid),signature:{tid},enabled:true,allowed_actions,...extra});
+ const context=()=>({...node,tid:'body',verified:true,surface:wizard?'wizard':'graph',locked:false});
+ const inventory=()=>{
+  const progress_state={verified:true,state,terminal:state!=='running',can_cancel:state==='running',source:'native_progress_record'};
+  const error=state==='failed';
+  return {verified:consoleOpen,inventory_complete:true,root_id:'root',show_completed:true,node_context:context(),
+   processes:launched?[
+    {process_id:'1',record_id:'group',parent_id:null,rendered:true,expanded:true,children_loaded:true,
+     progress_state,state:'pending_or_failed',error,...(error?{error_details:firebirdError}:{})},
+    {process_id:'1.1',record_id:'child',parent_id:'1',rendered:true,process_tid:'child-row',caption:'Export',
+     progress_state,state:'pending_or_failed',error,...(error?{error_details:firebirdError}:{}),
+     owner:{verified:true,node_id:node.node_id,source:'native_process_model_identity'}},
+   ]:[]};
+ };
+ const owner={tid:'a>Export',label:'Export'};
+ const snapshot=withToast=>({origin:'https://example.test',loginom_build:'7.4.2',workflow_ref,
+  dom_epoch:{document:'browser',revision:1},scan:{complete:true},geometry:{viewport:{width:1280,height:800}},
+  navigation_context:{status:'observed'},prepared_node_context:context(),
+  wizard:wizard?{status:'observed',stage:'done',root_tid:'W',owner_context:{status:'observed',
+   node:owner,path:[...workflow_ref.navigation_path,owner,{tid:'settings',label:'Settings'}]}}:{status:'absent'},
+  ui:{dialogs:toast?[{ref:'ui-toast',identity:{anchor_tid:'toast'},text:firebirdError,
+   ...(withToast?{error_toast:{kind:'error',caption:'Export:',message:firebirdError,text:firebirdError,details:firebirdError}}:{})}]:[],
+   masks:[],truncated:{elements:false,dialogs:false,masks:false},elements:[
+   element(toolbar),
+   element(workflow_ref.prefix+';NavigationBar;NavigationPanel'),
+   ...(consoleOpen?[element(grid,['right_click']),element(close),
+    element('child-row',['right_click'],{process_row:{record_id:'child'}})]:[]),
+   ...(menu?[element(filter,['click','press']),element(cancel,['cancel_process'],{process_menu:{cancellation:proof}})]:[]),
+   element('body',['click'],{graph_node:{part:'body'},interaction:{state:'point_observed',point:{x:200,y:200}},
+    bounding_box:{x:180,y:160,width:40,height:80}}),
+   element('body;Setting',['begin_wizard'],{wizard_open:{node:{node_label:'Export'},workflow_path:workflow_ref.navigation_path}}),
+   ...(wizard?[element('W;btnExecute',['execute_wizard'])]:[]),
+   ...(toast&&withToast?[element('toast;p.h;close',['click'],{signature:{dialog_ref:'ui-toast'}})]:[]),
+  ]}});
+ const driver=nodeApplyDriverFactory({operation,now:Date.now,receiptOptions:()=>({}),
+  onRecord:async event=>{
+   records.push(structuredClone(event));
+   if(event.phase==='node_server_stop_requested'&&!acknowledgeStop)return null;
+   if(event.phase==='node_step_prepared')pending=event;
+   return record(event);
+  },
+  execute:async code=>{
+   const withToast=code.includes('"node_error_toast_observation":true');
+   if(code.includes('return {nativeProcesses,result}'))
+    return {nativeProcesses:inventory(),result:{status:'SUCCEEDED',output:snapshot(withToast)}};
+   if(code.includes('function readNodeProcesses'))return inventory();
+   if(!pending)return {status:'SUCCEEDED',output:snapshot(withToast)};
+   const step=pending;pending=null;
+   const {verb,ref}=step.action;
+   actions.push(step.action);
+   const receipt={status:'SUCCEEDED',operation_id:step.internal_operation_id,action_key:'ui.act',effect_possible:true,cleanup_complete:true};
+   if(verb==='reveal_prepared_node')return {...receipt,action_key:'node.viewport.reveal.internal',
+    output:{verified:true,graph_unchanged:true,fully_visible:true,settings_applied:false,node}};
+   if(ref===uiRef(toolbar))consoleOpen=true;
+   if(ref===uiRef(close))consoleOpen=false;
+   if(verb==='right_click')menu=true;
+   if(verb==='press')menu=false;
+   if(verb==='begin_wizard')wizard=true;
+   if(verb==='execute_wizard'){wizard=false;launched=true;}
+   if(verb==='cancel_process'){state='cancelled';menu=false;}
+   if(ref===uiRef('toast;p.h;close'))toast=false;
+   return receipt;
+  }});
+ const ctx={document_id:node.document_id,workflow_ref,node,deadline,stopSignal:controller.signal};
+ await driver.openWizard(ctx);
+ const launchedExecution=await driver.finish('execute',ctx);
+ return {actions,records,run:()=>driver.waitExecution({...ctx,execution:launchedExecution.execution_group}),
+  stop:()=>controller.abort(Error('User requested Stop')),
+  fail:({withToast=false}={})=>{state='failed';toast=withToast;},
+  journal:()=>readFile(join(directory,'execution-events.jsonl'),'utf8')};
+}
+
+test('warehouse export records Stop before cancelling the owned server process',async t=>{
+ const fixture=await executionFixture(t);
+ fixture.stop();
+ const result=await fixture.run();
+ assert.equal(result.status,'cancelled');
+ assert.equal(result.stop_verified,true);
+ const request=fixture.records.findIndex(e=>e.phase==='node_server_stop_requested');
+ const cancel=fixture.records.findIndex(e=>e.phase==='node_step_prepared'&&e.action.verb==='cancel_process');
+ assert.ok(request>=0&&cancel>request);
+ assert.equal(fixture.records[request].execution.execution_id,result.execution_id);
+ assert.equal(fixture.actions.filter(a=>a.verb==='cancel_process').length,1);
+});
+
+test('warehouse export does not cancel the server process without a Stop acknowledgement',async t=>{
+ const fixture=await executionFixture(t,{acknowledgeStop:false});
+ fixture.stop();
+ await assert.rejects(fixture.run(),/stop request not acknowledged/);
+ assert.equal(fixture.actions.some(a=>a.verb==='cancel_process'),false);
+});
+
+test('warehouse export removes Firebird ErrorDetails before journaling and returning failure',async t=>{
+ const fixture=await executionFixture(t);
+ fixture.fail();
+ const result=await fixture.run();
+ assert.equal(result.status,'failed');
+ assert.equal(result.error.code,'NODE_EXECUTION_FAILED');
+ const sample=fixture.records.find(e=>e.phase==='node_observation_sample'&&e.outcome?.output?.node_processes?.processes[0]?.error===true);
+ assert.ok(sample,'failed process was observed');
+ const process=sample.outcome.output.node_processes.processes[0];
+ assert.deepEqual([process.process_id,process.state,process.error],['1','pending_or_failed',true]);
+ assert.equal(JSON.stringify(result).includes(databasePath),false);
+ assert.equal(JSON.stringify(fixture.records).includes(databasePath),false,'onRecord received a database path');
+ assert.equal((await fixture.journal()).includes(databasePath),false,'journal retained a database path');
+});
+
+test('warehouse export redacts an owned native error toast and still closes it',async t=>{
+ const fixture=await executionFixture(t);
+ fixture.fail({withToast:true});
+ await assert.rejects(fixture.run(),error=>{
+  assert.equal(error.nodeExecutionFailure?.code,'NODE_EXECUTION_FAILED');
+  assert.equal(error.nodeExecutionFailure?.native.process_id,'1.1');
+  assert.equal(error.message.includes(databasePath),false);
+  assert.equal(JSON.stringify(error.nodeExecutionFailure).includes(databasePath),false);
+  return true;
+ });
+ assert.equal(fixture.actions.filter(a=>a.ref==='ui-toast-p-h-close').length,1);
+ assert.ok(fixture.records.some(e=>e.phase==='node_execution_error_toast_observed'));
+ assert.equal(JSON.stringify(fixture.records).includes(databasePath),false);
+ assert.equal((await fixture.journal()).includes(databasePath),false);
 });
 
 test('warehouse export refuses unsupported settings and ports at request admission',()=>{
