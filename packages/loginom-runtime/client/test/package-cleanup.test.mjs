@@ -94,7 +94,7 @@ function fixture(overrides = {}) {
   });
   const page = {locator,
     async waitForTimeout(ms){
-      if(events.includes('close')){
+      if(events.some(event=>event==='close'||event.startsWith('close:'))){
         (state.diagnosticWaitBudgets??=[]).push(ms);
         return new Promise(resolve=>{const timer=setTimeout(resolve,ms);timer.unref?.();});
       }
