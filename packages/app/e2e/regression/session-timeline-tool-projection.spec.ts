@@ -5738,6 +5738,39 @@ for (const [newTimeline, width] of [[false, 1440], [false, 390], [true, 1440], [
   })
 }
 
+test("Loginom continues an interrupted turn when randomUUID is unavailable on insecure HTTP origins", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(globalThis, "isSecureContext", { configurable: true, value: false })
+    Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: undefined })
+  })
+
+  const prompts: unknown[] = []
+
+  await setupTimeline(page, {
+    locale: "ru",
+    sessionMessages: [
+      userMessage(),
+      assistantMessage([], { id: "msg_insecure_answer" }),
+      {
+        id: "msg_insecure_interrupted",
+        type: "idle",
+        outcome: "interrupted",
+        time: { created: 1700000003000 },
+        interruption: { reason: "restart" },
+      },
+    ],
+    onRpc({ rpcID, method }) {
+      if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+      if (rpcID === "loginom.write-outcome" && method === "checkBeforeContinue") return { output: { ready: true } }
+    },
+    onPrompt: ({ body }) => void prompts.push(body),
+  })
+
+  await page.getByRole("button", { name: "Продолжить", exact: true }).click()
+  await expect.poll(() => prompts).toMatchObject([{ metadata: { displayText: "Продолжить прерванный ход" } }])
+})
+
 for (const { width, locale, callID, operationId, message, check, retry } of [
   {
     width: 1440,

@@ -6,6 +6,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { Button } from "@opencode/ui/button"
 import { actionCardFocusClass, holdActionFocus } from "@opencode/ui/focus"
 import { Icon } from "@opencode/ui/icon"
+import { uuid } from "@opencode/util/uuid"
 import { createMemo, onCleanup, Show } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import type definition from "./index"
@@ -163,7 +164,7 @@ export function registerTurnInterruption(
               if (!available() || !view().enabled) return
 
               const finishFocus = holdActionFocus(card)
-              const attempt = crypto.randomUUID()
+              const attempt = uuid()
               const started = dispatch({ type: "start", attempt, requestID: SessionMessage.ID.create() })
 
               if (started.kind !== "checking") return
@@ -194,6 +195,7 @@ export function registerTurnInterruption(
 
               if (next.kind !== "sending" || next.attempt !== attempt) {
                 finishFocus()
+
                 return
               }
 
