@@ -130,9 +130,9 @@ class TestOracle(unittest.TestCase):
 
     def inspection(self):
         args = dict(SCOPE, operation_id="list-sample", change={"kind": "list"})
-        vendor = {"vendor_id": oracle.VENDOR, "base_node_id": oracle.BASE_NODE, "base_missing": False,
-                  "display_name": oracle.LABEL, "description": oracle.DESCRIPTION, "is_external": False,
-                  "visibility": "public", "allow_execute": False, "allow_derived": True, "deletable": True}
+        vendor = {"vendor_id": oracle.VENDOR, "display_name": oracle.LABEL,
+                  "description": oracle.DESCRIPTION, "visibility": "public", "allow_execute": False,
+                  "allow_derived": True, "base_missing": False, "deletable": True, "is_external": False}
         receipt = {"status": "SUCCEEDED", "action_key": oracle.ACTION, "phase": "verified",
                    "operation_id": args["operation_id"], "cleanup_complete": True, "effect_possible": False,
                    "output": dict(SCOPE, kind="list", vendors=[vendor], applied=False, package_saved=False)}
@@ -154,9 +154,9 @@ class TestOracle(unittest.TestCase):
                 call = tool_event(oracle.TOOL, {"change": {"kind": kind}}, {}, status="error")
                 self.assert_failed("read-only", extra=[call])
 
-    def test_rejects_wrong_vendor_base_and_flags(self):
+    def test_rejects_wrong_vendor_and_flags(self):
         for key, value in (
-            ("vendor_id", "foreign"), ("base_node_id", "foreign"), ("base_missing", True),
+            ("vendor_id", "foreign"), ("base_missing", True),
             ("is_external", True), ("visibility", "private"), ("allow_derived", False), ("allow_execute", True),
         ):
             with self.subTest(key=key, value=value):

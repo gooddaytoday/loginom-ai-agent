@@ -116,6 +116,13 @@ class TestOracle(unittest.TestCase):
                 result = self.run_case(extra=[tool_event(tool, args, {})])
                 self.assertEqual(result["verdict"], "PASS", result)
 
+    def test_allows_canvas_ports_read(self):
+        extra = [tool_event("dock_canvas_ports_read", {
+            **SCOPE, "operation_id": "read-ports",
+        }, {"effect_possible": False, "output": {"package_saved": False}})]
+        result = self.run_case(extra=extra)
+        self.assertEqual(result["verdict"], "PASS", result)
+
     def test_package_version_and_prompt(self):
         with ZipFile(FIXTURE) as package:
             self.assertIsNone(package.testzip())

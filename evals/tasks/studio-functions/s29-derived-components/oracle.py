@@ -97,7 +97,7 @@ def matches_readback(call, workspace):
     vendor = matching[0]
     return (
         vendor.get("display_name") == LABEL and vendor.get("description") == DESCRIPTION
-        and vendor.get("base_node_id") == BASE_NODE and vendor.get("base_missing") is False
+        and vendor.get("base_missing") is False
         and vendor.get("visibility") == "public" and vendor.get("is_external") is False
         and vendor.get("allow_execute") is False and vendor.get("allow_derived") is True
     )

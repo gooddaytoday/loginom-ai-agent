@@ -23,7 +23,8 @@ def is_read_only(call):
     tool, args = call["short_tool"], call["input"]
     if tool == "dock_prepare":
         return args.get("intent") in ("open_package", "existing_workflow")
-    if tool in ("dock_workspace_observe", "dock_operation_inspect", "dock_action_describe", "dock_diagnostics"):
+    if tool in ("dock_workspace_observe", "dock_operation_inspect", "dock_action_describe", "dock_diagnostics",
+                "dock_canvas_ports_read"):
         return True
     if tool == "dock_node_read":
         return args.get("execution") != "execute"

@@ -174,6 +174,13 @@ class TestOracle(unittest.TestCase):
         link, = root.findall("ModelViews/Links/Item")
         self.assertEqual(node.get("Guid"), oracle.NODE)
         self.assertEqual(view.get("Guid"), oracle.VIEW)
+        engine = node.find("Component/Engine")
+        xsi_type = "{http://www.w3.org/2001/XMLSchema-instance}type"
+        self.assertEqual(engine.get(xsi_type), "TBGCoarseClassesEngine")
+        for collection in ("Mappers", "Builders"):
+            empty = engine.find(collection)
+            self.assertIsNotNone(empty, collection)
+            self.assertEqual(len(empty), 0, collection)
         self.assertEqual(link.find("SourcePort").attrib, {
             "NodeGuid": oracle.NODE,
             "PortGuid": node.find('ServiceOutputPorts/Item[@Name="ComponentOutputPort"]').get("Guid"),
