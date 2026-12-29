@@ -1,0 +1,11 @@
+RowID,Target_predicted,PredictionProbability
+8,yes,0.8
+3,no,0.5
+11,no,0.666666666666667
+1,no,0.5
+5,no,0.666666666666667
+6,yes,0.8
+9,yes,0.8
+7,no,0.666666666666667
+4,yes,0.8
+10,yes,0.8
