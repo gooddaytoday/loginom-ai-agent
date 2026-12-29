@@ -4,10 +4,12 @@ const need=(v,m)=>{if(!v)throw Error('Sequential output: '+m);};
 export function validateSamplingOutputMapping(c,m,port){
  need(m?.verified===true&&m.inventory_complete===true&&m.node_context?.output_port?.port===port,'output owner differs');
  if(m.source_identity_verified===true)return;
- // With autosync off, Loginom's unexecuted output exposes its complete literal
- // definition without a source store. Bind it to the already verified input
- // inventory and this exact port; do not claim a native source-link proof.
- need(['stratified','biased','uniform'].includes(c.mode)&&m.autosync===false&&Array.isArray(m.source_fields)&&m.source_fields.length===0
+ // Stratified port 0 can expose a complete literal definition with autosync
+ // on and an empty source store. As with frozen outputs, bind the definition
+ // to the verified input inventory without asserting a native source link.
+ const frozenOutput=m.autosync===false&&['stratified','biased','uniform'].includes(c.mode);
+ const stratifiedAutosync=m.autosync===true&&c.mode==='stratified'&&port===0;
+ need((frozenOutput||stratifiedAutosync)&&Array.isArray(m.source_fields)&&m.source_fields.length===0
   &&Array.isArray(m.target_fields)&&m.target_fields.every(f=>!f.source&&!f.excluded&&f.inherited===false),'frozen output definition required');
  const expected=samplingOutputColumns(c,port);
  need(m.target_fields.length===expected.length&&new Set(m.target_fields.map(f=>f.name)).size===expected.length
