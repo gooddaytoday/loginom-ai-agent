@@ -18,23 +18,37 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TOOL = "dock_visualizer_data_quality"
 
 SPACE = r"[^\S\n]"
+METRIC_PREFIX = rf"(?:(?:количество|число|number of){SPACE}+)?"
 ROW_LABEL = r"строк[аиу]?|запис(?:ь|и|ей)|rows?|records?"
+COLUMN_LABEL = r"пол(?:е|я|ей)|столб(?:ец|ца|цов)|fields?|columns?"
+INCOMPLETE_LABEL = rf"(?:неполн\w*|пропущен\w*|incomplete|missing){SPACE}+(?:{ROW_LABEL})"
+SHARE_LABEL = rf"(?:доля|процент){SPACE}+полных записей|completeness|(?:share|percentage) of complete records"
+COMPLETE_LABEL = r"полных (?:записей|строк)|полная запись|полные (?:записи|строки)|complete (?:records?|rows?)"
+RATIO_CONNECTOR = rf"(?:из|of|out{SPACE}+of)"
+QUALIFIER_WORD = rf"(?!{RATIO_CONNECTOR}\b)[^\s|:=()—–,\d.]+"
+# Commas in a field list continue the qualifier. Leave report clauses for their own checks.
+QUALIFIER_COMMA = (
+    rf",{SPACE}*(?!(?:то{SPACE}+есть|{METRIC_PREFIX}"
+    rf"(?:{INCOMPLETE_LABEL}|{SHARE_LABEL}|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL}))\b)"
+)
 METRIC_LABEL = re.compile(
-    rf"\b(?:(?:количество|число|number of){SPACE}+)?(?:"
-    rf"(?P<incomplete>(?:неполн\w*|пропущен\w*|incomplete|missing){SPACE}+(?:{ROW_LABEL}))"
-    rf"|(?P<share>(?:доля|процент){SPACE}+полных записей|completeness|(?:share|percentage) of complete records)"
-    r"|(?P<complete>(?:полных (?:записей|строк)|полная запись|полные (?:записи|строки)|complete (?:records?|rows?))\b"
-    rf"(?:{SPACE}*(?:[—–-]{SPACE}*без пропусков(?:{SPACE}+(?!из\b|of\b|out{SPACE}+of\b)[^\s|\n:=()—–,\d.]+)*|\(без пропусков[^)\n\d]*\)))?)"
+    rf"\b{METRIC_PREFIX}(?:"
+    rf"(?P<incomplete>{INCOMPLETE_LABEL})"
+    rf"|(?P<share>{SHARE_LABEL})"
+    rf"|(?P<complete>(?:{COMPLETE_LABEL})\b"
+    rf"(?:{SPACE}*(?:[—–-]{SPACE}*без пропусков(?:(?:{SPACE}+|{QUALIFIER_COMMA}){QUALIFIER_WORD})*"
+    r"|\(без пропусков[^)\n\d]*\)))?)"
     rf"|(?P<rows>{ROW_LABEL})"
-    r"|(?P<columns>пол(?:е|я|ей)|столб(?:ец|ца|цов)|fields?|columns?))(?!\w)",
+    rf"|(?P<columns>{COLUMN_LABEL}))(?!\w)",
     re.IGNORECASE,
 )
 NUMBER = r"[+-]?\d+(?:[.,]\d+)?"
-RATIO = rf"{SPACE}+(?:из|of|out of){SPACE}+(?P<total>{NUMBER})"
+RATIO_TOTAL = rf"{RATIO_CONNECTOR}{SPACE}+(?P<total>{NUMBER})"
+RATIO = rf"{SPACE}+{RATIO_TOTAL}"
 COUNT = rf"(?P<value>{NUMBER})(?:{RATIO})?"
 LABEL_SEPARATOR = rf"{SPACE}*(?:[:=|—–]|-(?={SPACE})){SPACE}*"
 COUNT_END = rf"(?!\w|[.,]\d|{SPACE}*%)"
-RATIO_AFTER_LABEL = re.compile(rf"{RATIO}{COUNT_END}", re.IGNORECASE)
+RATIO_AFTER_LABEL = re.compile(rf"(?:{SPACE}+|{SPACE}*,{SPACE}*){RATIO_TOTAL}{COUNT_END}", re.IGNORECASE)
 COUNT_AFTER_LABEL = re.compile(rf"{LABEL_SEPARATOR}{COUNT}{COUNT_END}", re.IGNORECASE)
 COUNT_BEFORE = re.compile(rf"(?<![\w.,+-]){COUNT}{SPACE}+$", re.IGNORECASE)
 COUNT_AFTER_SPACE = re.compile(rf"{SPACE}+{COUNT}{COUNT_END}", re.IGNORECASE)

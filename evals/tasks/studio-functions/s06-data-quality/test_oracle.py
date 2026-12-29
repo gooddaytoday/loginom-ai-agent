@@ -325,13 +325,30 @@ class QualityOracleTest(unittest.TestCase):
                 result = evaluate_quality(quality_events(), f"5 записей, 2 поля (RecordId, Amount). {complete}.")
                 self.assertEqual(result["verdict"], "PASS", result["failures"])
 
+    def test_checks_complete_counts_with_a_field_list_in_the_table_label(self):
+        for denominator, expected in ((5, "PASS"), (6, "FAIL")):
+            with self.subTest(denominator=denominator):
+                text = (
+                    "Записей: 5, полей: 2.\n"
+                    "| Показатель | Значение |\n"
+                    "| --- | --- |\n"
+                    f"| Полные записи — без пропусков в RecordId, Amount | **4 из {denominator}** |\n"
+                    "Доля полных записей: 80%."
+                )
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
     def test_checks_denominator_after_complete_records_qualifier(self):
         report = "Записей: 5, полей: 2 (RecordId, Amount). 4 полные записи — без пропусков"
         for suffix, expected in (
             (" из 5.", "PASS"),
             (" из 6.", "FAIL"),
+            (", из 5.", "PASS"),
+            (", из 6.", "FAIL"),
             (" of 6.", "FAIL"),
             (" out of 6.", "FAIL"),
+            (" out   of 5.", "PASS"),
+            (" out   of 6.", "FAIL"),
             (".", "PASS"),
             (",", "PASS"),
         ):
