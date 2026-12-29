@@ -124,29 +124,30 @@ const filled = (value: unknown): boolean =>
 /** A node GUID as the steps, the review and the comparison all write it; a repeated one carries its holder there. */
 const plainGuid = (value: unknown) => String(value).split("@")[0].toLowerCase()
 
+/** What the comparison of a saved copy with the package shows, and the nodes in it; undefined when this call has none. */
+function comparison({ state }: Call) {
+  if (state.status !== "completed") return
+  const changes = state.metadata?.loginomPackageChanges
+  if (!isRecord(changes) && state.metadata?.loginomPackageUnchanged !== true) return
+  // A new name or place is no change of what the node does.
+  const edits = (isRecord(changes) && Array.isArray(changes.edits) ? changes.edits.filter(isRecord) : []).filter(
+    ({ kind }) => kind !== "node_renamed" && kind !== "node_moved",
+  )
+  const nodes = edits.flatMap(({ guid, node, link }) => [
+    guid,
+    ...(isRecord(node) ? [node.guid] : []),
+    ...(isRecord(link) ? [link.source, link.target] : []),
+  ])
+  return { edits: edits.map((edit) => JSON.stringify(edit)).toSorted().join("\n"), nodes: new Set(nodes.map(plainGuid)) }
+}
+
 /**
  * The existing nodes that got settings in this turn and still are what they were in the package, with the steps that
  * wrote them. The saved copy is compared with the package anyway; a turn without such a comparison tells nothing.
  */
 function untouchedNodes(calls: readonly Call[]) {
-  const at = calls.findLastIndex(
-    ({ state }) =>
-      state.status === "completed" &&
-      (isRecord(state.metadata?.loginomPackageChanges) || state.metadata?.loginomPackageUnchanged === true),
-  )
-  const save = calls[at]
-  const changes = save?.state.status === "completed" ? save.state.metadata?.loginomPackageChanges : undefined
-  // A new name or place is no change of what the node does.
-  const edits = (isRecord(changes) && Array.isArray(changes.edits) ? changes.edits.filter(isRecord) : []).filter(
-    ({ kind }) => kind !== "node_renamed" && kind !== "node_moved",
-  )
-  const changed = new Set(
-    edits.flatMap(({ guid, node, link }) => [
-      guid,
-      ...(isRecord(node) ? [node.guid] : []),
-      ...(isRecord(link) ? [link.source, link.target] : []),
-    ]).map(plainGuid),
-  )
+  const at = calls.findLastIndex(comparison)
+  const changed = at < 0 ? undefined : comparison(calls[at])?.nodes
 
   return calls.slice(0, Math.max(at, 0)).flatMap((call) => {
     if (call.name !== "loginom_dock_node_apply" || call.state.status !== "completed") return []
@@ -154,7 +155,7 @@ function untouchedNodes(calls: readonly Call[]) {
     const ref = isRecord(target) && target.kind === "existing" && isRecord(target.ref) ? target.ref : undefined
     const node = plainGuid(ref?.node_id)
 
-    return ref && [parameters, inputs, mappings].some(filled) && !changed.has(node) ? [{ node, step }] : []
+    return ref && [parameters, inputs, mappings].some(filled) && !changed?.has(node) ? [{ node, step }] : []
   })
 }
 
@@ -416,12 +417,23 @@ export function numbersRead(
   const place = (operationId?: string) =>
     calls.findIndex(({ name, state }) => !isPoll(name) && state.status !== "streaming" && state.input.operation_id === operationId)
   const done = changedFindings(items).some(({ checkedBy }) => checkedBy && place(checkedBy) >= ahead)
+  const compared = calls.flatMap((call, at) => {
+    const found = at >= begun && !foreign(at) ? comparison(call) : undefined
+    return found ? [{ at, ...found }] : []
+  })
+  const latest = compared.find(({ at }) => at === file)
+  // A save with no change between it and the read shows the copy that the read saw. When the last one shows the same, and
+  // each node changed since is in it as the package has it, all of that was set back.
+  const setBack = (from: number) => {
+    const beside = compared.find(({ at }) => !changed.some((edit) => edit.at > Math.min(from, at) && edit.at <= Math.max(from, at)))
+    return beside?.edits === latest?.edits && saved.every(({ at, node }) => at <= from || latest?.nodes.has(node) === false)
+  }
 
   return (operationId) => {
     if (!stepShown(rounds, operationId)) return
     const at = place(operationId)
     if (foreign(at)) return
-    const current = at >= Math.max(begun, saved.at(-1)?.at ?? 0)
+    const current = at >= begun && (at >= (saved.at(-1)?.at ?? 0) || setBack(at))
     // A change that calculates at once shows its own result.
     const unsaved = at >= ahead
     return {

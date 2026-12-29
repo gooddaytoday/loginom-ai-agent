@@ -631,6 +631,27 @@ test("a node that was changed and set back does not vouch for what was read betw
   expect(readBy([step("between"), setOn("back", "joined"), compared("again")], reviewed, first)("between")?.current).toBe(false)
 })
 
+test("a change that was set back leaves the numbers of the copy as they were, when two saves show the same copy", () => {
+  // Seen on 28.12: after the last read an input was moved to a new node and back, with a compared save before and after that.
+  const start = [step("base"), set("edit"), node("extra", "research.duplicates", ["orders"]), step("final")]
+  const beside = compared("one", "total", "extra")
+  const [there, back] = [setOn("there", "block"), setOn("back", "block")]
+  const last = compared("two", "total", "extra")
+  const current = (...parts: Part[]) => readBy([...start, ...parts])("final")?.current
+  expect(current(beside, there, back, last)).toBe(true)
+  expect(readBy([...start.slice(0, -1), beside, step("final"), there, back, last])("final")?.current).toBe(true)
+  // Not set back, or changed in the copy before and once more since: the comparison says that it is changed, not how.
+  expect(current(beside, there, compared("two", "total", "extra", "block"))).toBe(false)
+  expect(current(beside, set("again"), last)).toBe(false)
+  // Something else is different, or a save does not say what the file has.
+  expect(current(beside, there, back, compared("two", "total", "extra", "orders"))).toBe(false)
+  expect(current(save(), there, back, last)).toBe(false)
+  expect(current(beside, there, back, save())).toBe(false)
+  // No save shows the copy as this read saw it.
+  expect(readBy([...start, beside, there, step("between"), back, last])("between")?.current).toBe(false)
+  expect(current(there, beside, back, last)).toBe(false)
+})
+
 test("a save that Loginom refused wrote nothing, one with an unknown outcome or by the application itself may have", () => {
   const saving = (state: Part) => call("loginom_dock_action_run", { action_key: "package.save_checkpoint", operation_id: "late" }, state)
   const outcomeOf = (outcome: string, status: string) =>
