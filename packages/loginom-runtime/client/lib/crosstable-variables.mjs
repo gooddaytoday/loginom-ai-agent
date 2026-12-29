@@ -346,13 +346,13 @@ export async function configureLocalVariables(page,task,readNode,openPort){
    const graph=m.FDiagram.FmxGraph,box=dom.getBoundingClientRect(),canvas=graph.container.getBoundingClientRect();let diagnostic;
    for(const dx of [.5,.1,.9,.25,.75])for(const dy of [.5,.1,.9,.25,.75]){
     const x=box.x+box.width*dx,y=box.y+box.height*dy,hit=document.elementFromPoint(x,y);
-    const cell=graph.getCellAt(x-canvas.x,y-canvas.y),inside=!!hit&&(hit===dom||dom.contains(hit)),nativeBody=cell===n.FCell;
+    const cell=graph.getCellAt(x-canvas.x+graph.container.scrollLeft,y-canvas.y+graph.container.scrollTop),inside=!!hit&&(hit===dom||dom.contains(hit)),nativeBody=cell===n.FCell;
     diagnostic??={visible:visible(dom),inside,nativeBody,nativeLabel:cell===n.FLabel?.FCell,
      nestedControl:inside&&hit.closest('[data-tid]')!==dom,width:box.width,height:box.height};
     if(visible(dom)&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&inside
      &&hit.closest('[data-tid]')===dom&&nativeBody)return {visible:false,point:{x,y}};
    }
-   fail('node body native hit '+JSON.stringify(diagnostic));
+   fail('node body stays covered '+JSON.stringify(diagnostic));
   }
   const receipts=[...(p.inputPortOpenReceipts?.values()??[])].filter(r=>r.phase==='verified'&&r.operation_id===task.operation_id+':port'&&r.node_id===b.node.node_id&&r.workflow===wf&&r.wizard===m&&r.enginePort===m.FModelSocket);
   if(receipts.length!==1||card.Controller.Node.data.node.ParentNode!==receipts[0].portTree||m.FView?.el.dom!==exact(root)[0])fail('control wizard');
@@ -396,8 +396,13 @@ export async function configureLocalVariables(page,task,readNode,openPort){
   const before=await readNode(page,b);if(!before.verified||before.surface!=='graph'||before.locked)throw Error('Owned unlocked CrossTable graph required');
   // Selecting the exact native label dismisses the selected body's hover
   // toolbar. Moving the pointer alone leaves that toolbar over the body.
-  const leave=await inspect('leave_hover');effect=true;await page.mouse.click(leave.x,leave.y);
-  let graph;while(remaining()>0){try{graph=await inspect('graph');break;}catch(error){if(!String(error.message).includes('node body native hit'))throw error;await page.waitForTimeout(Math.min(100,remaining()));}}
+  // It only selects the node, so a refusal before the menu has changed nothing.
+  const leave=await inspect('leave_hover');await page.mouse.click(leave.x,leave.y);
+  let graph;const uncovered=Date.now()+10000;
+  while(!graph){try{graph=await inspect('graph');}catch(error){
+   if(!String(error.message).includes('node body stays covered')||Date.now()>=uncovered)throw error;
+   await page.waitForTimeout(Math.min(100,remaining()));
+  }}
   if(!graph.visible){phase='show_control_menu';effect=true;await page.mouse.click(graph.point.x,graph.point.y,{button:'right'});await at('mn;mniShowControlVariablesPort').waitFor({state:'visible',timeout:remaining()});const point=await inspect('menu');await page.mouse.click(point.x,point.y);}
   phase='open_control_port';
   const opened=await openPort(page,{...task,operation_id:task.operation_id+':port',direction:'input',kind:'control',port:0},readNode);
