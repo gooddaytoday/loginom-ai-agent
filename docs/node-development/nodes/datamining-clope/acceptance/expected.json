@@ -1,0 +1,98 @@
+{
+  "package_path": "/own/clope.lgp",
+  "nodes": [
+    {
+      "type": "datamining.clope"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "datamining.clope",
+      "output_port": 0,
+      "column_order": "exact",
+      "ordered": false,
+      "columns": [
+        {
+          "name": "Transaction",
+          "type": "string"
+        },
+        {
+          "name": "Cluster",
+          "type": "integer"
+        }
+      ],
+      "rows": [
+        {
+          "Transaction": "T1",
+          "Cluster": 1
+        },
+        {
+          "Transaction": "T2",
+          "Cluster": 1
+        },
+        {
+          "Transaction": "T3",
+          "Cluster": 2
+        },
+        {
+          "Transaction": "T4",
+          "Cluster": 2
+        },
+        {
+          "Transaction": "T5",
+          "Cluster": 3
+        }
+      ]
+    },
+    {
+      "output_node_type": "datamining.clope",
+      "output_port": 1,
+      "column_order": "exact",
+      "ordered": false,
+      "columns": [
+        {
+          "name": "Cluster",
+          "type": "integer"
+        },
+        {
+          "name": "N",
+          "type": "integer"
+        },
+        {
+          "name": "W",
+          "type": "integer"
+        },
+        {
+          "name": "S",
+          "type": "integer"
+        }
+      ],
+      "rows": [
+        {
+          "Cluster": 1,
+          "N": 2,
+          "W": 2,
+          "S": 4
+        },
+        {
+          "Cluster": 2,
+          "N": 2,
+          "W": 2,
+          "S": 4
+        },
+        {
+          "Cluster": 3,
+          "N": 1,
+          "W": 3,
+          "S": 3
+        }
+      ]
+    }
+  ],
+  "reference": {
+    "repulsion": "2.6",
+    "partitions": 52,
+    "profit": "0.562288621507276807622342",
+    "next_profit": "0.505299782541412578983987"
+  }
+}

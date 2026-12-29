@@ -1,0 +1,184 @@
+{
+  "data_directory": "../acceptance/data",
+  "format": {
+    "encoding": "UTF-8",
+    "header": true,
+    "delimiter": ",",
+    "decimal": ".",
+    "null": "?",
+    "empty_string": "\"\"",
+    "newline": "LF"
+  },
+  "oracle": {
+    "verified_python": "3.14.4",
+    "dependencies": "Python standard library",
+    "decimal_precision": 40
+  },
+  "files": {
+    "auxiliary.csv": {
+      "cases": [
+        "r04"
+      ],
+      "columns": [
+        {
+          "name": "Transaction",
+          "type": "string",
+          "kind": "discrete"
+        },
+        {
+          "name": "Item",
+          "type": "string",
+          "kind": "discrete"
+        }
+      ],
+      "rows": 3,
+      "bytes": 33,
+      "sha256": "9b5715a7c4ce99c4589a705335e8c3e5b336c1ee1f8940153393586e3ba0dfda"
+    },
+    "duplicates.csv": {
+      "cases": [
+        "r04"
+      ],
+      "columns": [
+        {
+          "name": "Transaction",
+          "type": "string",
+          "kind": "discrete"
+        },
+        {
+          "name": "Item",
+          "type": "string",
+          "kind": "discrete"
+        }
+      ],
+      "rows": 12,
+      "bytes": 77,
+      "sha256": "32b5ca102af284005e9b5d8dfd564582108cab7d3a002407280fd1d2e41b4801"
+    },
+    "empty.csv": {
+      "cases": [
+        "boundary_empty"
+      ],
+      "columns": [
+        {
+          "name": "Transaction",
+          "type": "string",
+          "kind": "discrete"
+        },
+        {
+          "name": "Item",
+          "type": "string",
+          "kind": "discrete"
+        }
+      ],
+      "rows": 0,
+      "bytes": 17,
+      "sha256": "7680f6e9efb4ad38e7ad8a14eb43431677cd29f23c898a1b4b43d4dce6c0438f"
+    },
+    "holdout.csv": {
+      "cases": [
+        "r05"
+      ],
+      "columns": [
+        {
+          "name": "Transaction",
+          "type": "string",
+          "kind": "discrete"
+        },
+        {
+          "name": "Item",
+          "type": "string",
+          "kind": "discrete"
+        }
+      ],
+      "rows": 2,
+      "bytes": 27,
+      "sha256": "1f07c1d1a6f13f63f76b741ec39024a31b585053a97d430d1c60c4edce4c71c8"
+    },
+    "invalid.csv": {
+      "cases": [
+        "r04",
+        "boundary_continuous"
+      ],
+      "columns": [
+        {
+          "name": "Transaction",
+          "type": "string",
+          "kind": "discrete"
+        },
+        {
+          "name": "Item",
+          "type": "real",
+          "kind": "continuous"
+        }
+      ],
+      "rows": 2,
+      "bytes": 33,
+      "sha256": "58b79666b3f5b147aff5bd9700b85847c0af73035de4456ee10831dfdadc209a"
+    },
+    "null.csv": {
+      "cases": [
+        "r04",
+        "boundary_missing"
+      ],
+      "columns": [
+        {
+          "name": "Transaction",
+          "type": "string",
+          "kind": "discrete"
+        },
+        {
+          "name": "Item",
+          "type": "string",
+          "kind": "discrete"
+        }
+      ],
+      "rows": 5,
+      "bytes": 42,
+      "sha256": "203c22ca4873c4d0af03d71c032d4c4a1819cdcfcafdc49baf5661072657f308"
+    },
+    "replace.csv": {
+      "cases": [
+        "r05",
+        "replace_source"
+      ],
+      "columns": [
+        {
+          "name": "Transaction",
+          "type": "string",
+          "kind": "discrete"
+        },
+        {
+          "name": "Item",
+          "type": "string",
+          "kind": "discrete"
+        }
+      ],
+      "rows": 6,
+      "bytes": 47,
+      "sha256": "9499def7e1f24ea7126d6d4b14d0c5fb4c4bc58b9494e6f215a59c116992b0ca"
+    },
+    "transactions.csv": {
+      "cases": [
+        "r01",
+        "r02",
+        "r03"
+      ],
+      "columns": [
+        {
+          "name": "Transaction",
+          "type": "string",
+          "kind": "discrete"
+        },
+        {
+          "name": "Item",
+          "type": "string",
+          "kind": "discrete"
+        }
+      ],
+      "rows": 11,
+      "bytes": 72,
+      "sha256": "ef9e6b3fb970937651dcd850e0e9f20c2544cb8f99dd0d8500ad7262c90c2ff0"
+    }
+  }
+}
