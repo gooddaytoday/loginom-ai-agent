@@ -15,6 +15,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 INVENTORY = "dock_connection_sqlite_manage"
 SELECTION = "dock_connection_selection"
 WIZARD = "dock_connection_sqlite"
+CARD_METADATA_FIELDS = {"title", "comment"}
 
 NON_MUTATING_ACTIONS = {
     WIZARD: {"check_provider", "read", "cancel"},
@@ -45,38 +46,49 @@ def same_settings(left, right):
     if not isinstance(left, dict) or not isinstance(right, dict):
         return False
     # Studio can omit the title and comment when the request uses a connection ID.
-    optional = {"title", "comment"}
     return (
-        {key: value for key, value in left.items() if key not in optional}
-        == {key: value for key, value in right.items() if key not in optional}
-        and all(left[key] == right[key] for key in optional & left.keys() & right.keys())
+        {key: value for key, value in left.items() if key not in CARD_METADATA_FIELDS}
+        == {key: value for key, value in right.items() if key not in CARD_METADATA_FIELDS}
+        and all(left[key] == right[key] for key in CARD_METADATA_FIELDS & left.keys() & right.keys())
     )
 
 
-def connection_change_possible(call, baseline, connection_id, label):
+def connection_change_possible(call, baseline, connection_id, fixture_metadata):
     action = call["input"].get("action")
-    if isinstance(action, str) and action in NON_MUTATING_ACTIONS[call["short_tool"]]:
-        return False
     if not oc.smoke_receipt_matches_call(call):
         return True
     receipt = call["receipt"]
-    if action != "test":
+    if isinstance(action, str) and action in NON_MUTATING_ACTIONS[call["short_tool"]]:
+        return receipt.get("status") not in ("SUCCEEDED", "NOT_APPLIED") or receipt.get("effect_possible") is True
+    if call["short_tool"] != WIZARD or action != "test":
         return receipt.get("status") != "NOT_APPLIED" or receipt.get("effect_possible") is not False
     out = receipt["output"]
+    original = out.get("settings")
     tested = out.get("tested_settings")
     targets_fixture = any(
-        normalized_id(item.get("connection_id")) == connection_id.lower() or item.get("label") == label
+        normalized_id(item.get("connection_id")) == connection_id.lower() or item.get("label") == fixture_metadata["title"]
         for item in (call["input"], out)
     )
-    return (
-        out.get("file_creation_possible") is not False or out.get("journal_change_possible") is not False
-        or not same_settings(tested, out.get("settings"))
+    if (
+        receipt.get("status") != "SUCCEEDED"
+        or out.get("file_creation_possible") is not False or out.get("journal_change_possible") is not False
+        or not same_settings(tested, original)
         or (targets_fixture and not same_settings(tested, baseline))
+    ):
+        return True
+    metadata = fixture_metadata if targets_fixture else original
+    # The fixture supplies these values even when GUID readbacks omit both fields.
+    return any(
+        key not in metadata or settings[key] != metadata[key]
+        for settings in (call["input"].get("settings"), tested)
+        if isinstance(settings, dict)
+        for key in CARD_METADATA_FIELDS & settings.keys()
     )
 
 
 def check_case(events, package_path):
     connection_id, label, database = fixture_connection()
+    fixture_metadata = {"title": label, "comment": ""}
     expected_settings = {"mode": "memory", "database": database, "create_if_missing": False}
 
     def settings_match(settings):
@@ -126,7 +138,7 @@ def check_case(events, package_path):
 
     # Inspect the complete call history, including attempts that did not produce a usable readback.
     modified = any(
-        connection_change_possible(call, baseline, connection_id, label)
+        connection_change_possible(call, baseline, connection_id, fixture_metadata)
         for call in oc.find_tool_calls(events, *NON_MUTATING_ACTIONS)
     )
     return [

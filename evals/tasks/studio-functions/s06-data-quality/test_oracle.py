@@ -121,3 +121,19 @@ class QualityOracleTest(unittest.TestCase):
     def test_rejects_wrong_completeness_even_with_correct_dimensions(self):
         events = quality_events(dataset={"rows": "5", "columns": "2", "full_records": "100,00%"})
         self.assertEqual(evaluate_quality(events)["verdict"], "FAIL")
+
+    def test_attributes_completeness_percentage_to_complete_records(self):
+        for text, expected in (
+            ("Записей: 5, полей: 2 (RecordId, Amount), полных записей: 4 (80,00%), "
+             "неполных записей: 1 (20,00%).", "PASS"),
+            ("В таблице 5 строк и 2 поля (RecordId, Amount). Полных записей: 4 (80%). "
+             "Пропущено строк: 1 (20%).", "PASS"),
+            ("Rows: 5, columns: 2 (RecordId, Amount), complete records: 4 (80.0%), "
+             "missing values: 1 (20.0%).", "PASS"),
+            ("Всего строк: 5\nПоля (2): RecordId, Amount\nПолных записей: 4 (80,00%)", "PASS"),
+            ("5 записей, 2 поля (RecordId, Amount). Полных записей: 4. "
+             "Доля неполных записей: 80%.", "FAIL"),
+        ):
+            with self.subTest(text=text):
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], expected, result["failures"])

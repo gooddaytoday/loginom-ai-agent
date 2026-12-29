@@ -17,15 +17,17 @@ PACKAGE = "data_quality.lgp"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TOOL = "dock_visualizer_data_quality"
 
+SPACE = r"[^\S\n]"
+ROW_LABEL = r"строк[аиу]?|запис(?:ь|и|ей)|rows?|records?"
 METRIC_LABEL = re.compile(
-    r"\b(?:(?:количество|число|number of)[^\S\n]+)?(?:"
-    r"(?P<share>(?:доля|процент)[^\S\n]+полных записей|completeness|(?:share|percentage) of complete records)"
+    rf"\b(?:(?:количество|число|number of){SPACE}+)?(?:"
+    rf"(?P<incomplete>(?:неполн\w*|пропущен\w*|incomplete|missing){SPACE}+(?:{ROW_LABEL}))"
+    rf"|(?P<share>(?:доля|процент){SPACE}+полных записей|completeness|(?:share|percentage) of complete records)"
     r"|(?P<complete>полных записей|полная запись|полные записи|complete (?:records?|rows?))"
-    r"|(?P<rows>строк[аиу]?|запис(?:ь|и|ей)|rows?|records?)"
+    rf"|(?P<rows>{ROW_LABEL})"
     r"|(?P<columns>пол(?:е|я|ей)|столб(?:ец|ца|цов)|fields?|columns?))\b",
     re.IGNORECASE,
 )
-SPACE = r"[^\S\n]"
 NUMBER = r"[+-]?\d+(?:[.,]\d+)?"
 RATIO = rf"(?:{SPACE}+(?:из|of|out of){SPACE}+(?P<total>{NUMBER}))?"
 COUNT = rf"(?P<value>{NUMBER}){RATIO}"
@@ -34,11 +36,13 @@ COUNT_END = rf"(?!\w|[.,]\d|{SPACE}*%)"
 COUNT_AFTER_LABEL = re.compile(rf"{LABEL_SEPARATOR}{COUNT}{COUNT_END}", re.IGNORECASE)
 COUNT_BEFORE = re.compile(rf"(?<![\w.,+-]){COUNT}{SPACE}+$", re.IGNORECASE)
 COUNT_AFTER_SPACE = re.compile(rf"{SPACE}+{COUNT}{COUNT_END}", re.IGNORECASE)
+COUNT_IN_PARENS = re.compile(rf"{SPACE}*\({SPACE}*{COUNT}{SPACE}*\)", re.IGNORECASE)
 COUNT_AFTER_PERCENT = re.compile(
     rf"(?:{LABEL_SEPARATOR}|{SPACE}+){NUMBER}{SPACE}*%{SPACE}*\({SPACE}*{COUNT}{SPACE}*\)",
     re.IGNORECASE,
 )
-PERCENT = re.compile(rf"(?<![\w.,+-])({NUMBER}){SPACE}*%")
+PERCENT_AFTER_LABEL = re.compile(rf"(?:{LABEL_SEPARATOR}|{SPACE}+)({NUMBER}){SPACE}*%")
+PERCENT_AFTER_COUNT = re.compile(rf"{SPACE}*\({SPACE}*({NUMBER}){SPACE}*%{SPACE}*\)")
 
 
 def fixture_summary():
@@ -64,21 +68,29 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
     text = text.translate(str.maketrans("", "", "*`"))
     expected = {"rows": row_count, "columns": len(columns), "complete": complete_rows}
     reported = {metric: set() for metric in expected}
+    percentages = set()
     for label in METRIC_LABEL.finditer(text):
         metric = label.lastgroup
-        if metric == "share":
+        if metric in {"complete", "share"}:
+            percent = PERCENT_AFTER_LABEL.match(text, label.end())
+            if percent:
+                percentages.add(Decimal(percent[1].replace(",", ".")))
+        if metric not in reported:
             continue
-        after = text[label.end():]
-        count = (COUNT_AFTER_LABEL.match(after) or COUNT_BEFORE.search(text[:label.start()])
-                 or COUNT_AFTER_SPACE.match(after))
+        end = label.end()
+        count = (COUNT_AFTER_LABEL.match(text, end) or COUNT_BEFORE.search(text[:label.start()])
+                 or COUNT_AFTER_SPACE.match(text, end) or COUNT_IN_PARENS.match(text, end))
         if count is None and metric == "complete":
-            count = COUNT_AFTER_PERCENT.match(after)
+            count = COUNT_AFTER_PERCENT.match(text, end)
         if count is None:
             continue
         reported[metric].add(Decimal(count["value"].replace(",", ".")))
         if count["total"] is not None:
             reported["rows"].add(Decimal(count["total"].replace(",", ".")))
-    percentages = {Decimal(value.replace(",", ".")) for value in PERCENT.findall(text)}
+        if metric == "complete":
+            percent = PERCENT_AFTER_COUNT.match(text, max(end, count.end()))
+            if percent:
+                percentages.add(Decimal(percent[1].replace(",", ".")))
     return (
         all(reported[metric] == {value} for metric, value in expected.items())
         and percentages == {Decimal(completeness.removesuffix("%").replace(",", "."))}

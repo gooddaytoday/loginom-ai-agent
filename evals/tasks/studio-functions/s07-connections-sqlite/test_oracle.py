@@ -125,6 +125,67 @@ class SqliteOracleTest(unittest.TestCase):
                     check = next(check for check in result["checks"] if check["id"] == "no-connection-change")
                     self.assertEqual(check["passed"], expected == "PASS")
 
+    def test_audits_receipts_for_non_mutating_actions(self):
+        for tool, action in (
+            ("dock_connection_sqlite", "cancel"),
+            ("dock_connection_selection", "preview_delete_prompt"),
+            ("dock_connection_sqlite", "read"),
+            ("dock_connection_manage", "list"),
+        ):
+            for status, effect, matches, expected in (
+                ("AMBIGUOUS", True, True, "FAIL"),
+                ("AMBIGUOUS", False, True, "FAIL"),
+                ("SUCCEEDED", True, True, "FAIL"),
+                ("SUCCEEDED", False, False, "FAIL"),
+                ("SUCCEEDED", False, True, "PASS"),
+                ("NOT_APPLIED", False, True, "PASS"),
+            ):
+                with self.subTest(tool=tool, action=action, status=status, effect=effect, matches=matches):
+                    scope = {"document_id": "doc-1", "workflow_id": "flow-1", "action": action}
+                    event = smoke_event(tool, scope, scope, status=status)
+                    state = event["part"]["state"]
+                    receipt = json.loads(state["output"])
+                    receipt["effect_possible"] = effect
+                    if not matches:
+                        receipt["operation_id"] = "different-operation"
+                    state["output"] = json.dumps(receipt)
+                    result = evaluate_smoke(oracle, [*sqlite_events(), event])
+                    self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_audits_test_metadata_with_mixed_selectors_and_before_read(self):
+        for index, selector, request_patch, tested_patch, expected in (
+            (0, "connection_id", {"title": "Пробное имя"}, {"title": "Пробное имя"}, "FAIL"),
+            (0, "connection_id", {"comment": "Probe"}, {}, "FAIL"),
+            (0, "connection_id", {}, {"comment": "Probe"}, "FAIL"),
+            (0, "connection_id", {"title": "Контрольная SQLite", "comment": ""}, {}, "PASS"),
+            (3, "label", {"title": "ChangedTitle"}, {}, "FAIL"),
+        ):
+            with self.subTest(index=index, selector=selector, requested=request_patch, tested=tested_patch):
+                events = sqlite_events(wizard_selectors=("connection_id", selector, "label"))
+                event = events[3]
+                state = event["part"]["state"]
+                state["input"]["settings"] = request_patch
+                receipt = json.loads(state["output"])
+                receipt["output"]["tested_settings"].update(tested_patch)
+                state["output"] = json.dumps(receipt)
+                if index == 0:
+                    events = [event, *sqlite_events(wizard_selectors=("connection_id",) * 3)]
+                result = evaluate_smoke(oracle, events)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+                check = next(check for check in result["checks"] if check["id"] == "no-connection-change")
+                self.assertEqual(check["passed"], expected == "PASS")
+
+    def test_requires_successful_receipt_for_every_sqlite_test(self):
+        for status, expected in (("AMBIGUOUS", "FAIL"), ("NOT_APPLIED", "FAIL"), ("SUCCEEDED", "PASS")):
+            with self.subTest(status=status):
+                event = sqlite_events()[3]
+                state = event["part"]["state"]
+                receipt = json.loads(state["output"])
+                receipt.update(status=status, effect_possible=True)
+                state["output"] = json.dumps(receipt)
+                result = evaluate_smoke(oracle, [event, *sqlite_events()])
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
     def test_rejects_applying_wizard_changes_even_when_settings_are_restored(self):
         events = sqlite_events()
         scope = {"document_id": "doc-1", "workflow_id": "flow-1", "action": "update"}
