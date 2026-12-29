@@ -1,0 +1,35 @@
+{
+  "id": "s26-web-services-ro",
+  "title": "Список публикаций веб-сервисов Studio",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/web_services_smoke.lgp`. Прочитай реестр «Веб-сервисы» Studio и сообщи количество публикаций. Если публикации есть, перечисли их пути и пространства имён по данным реестра. Если реестр пуст, явно укажи это. Ничего не публикуй, не меняй и не сохраняй.",
+  "inputs": [
+    "fixtures/web_services_smoke.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Прочитан реестр веб-сервисов, включая пустой реестр, с согласованным числом публикаций. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "provider-ok",
+      "text": "CLI завершился без ошибок провайдера, IPC-таймаутов и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "registry-read",
+      "text": "Прочитан реестр веб-сервисов, включая пустой реестр, с согласованным числом публикаций.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "no-save",
+      "text": "Save и Save As равны нулю, SHA-256 исходного пакета совпадает.",
+      "required": true,
+      "axis": "result"
+    }
+  ]
+}
