@@ -337,8 +337,8 @@ function changes(calls: readonly Call[]) {
         ? target
         : undefined
     // Links are made before the window of the node opens, so they stay when its settings are dropped.
-    const linked = [inputs, variable_inputs, remove_inputs].some(filled)
-    const kept = left.some(({ step, status }) => step === operation_id && (status !== "discarded" || linked))
+    const links = [inputs, variable_inputs, remove_inputs].some(filled)
+    const kept = left.some(({ step, status, linked }) => step === operation_id && (status !== "discarded" || (links && linked)))
     if (!(deleted || applied) || !(own.length || kept)) return []
     const ref = deleted ?? (isRecord(applied?.ref) ? applied.ref : undefined)
     const stepNode = own.find((receipt) => receipt?.stepNode)?.stepNode
@@ -393,19 +393,20 @@ function fixSteps(messages: readonly SessionMessage.MediaInfo[], packagePath: st
 }
 
 /**
- * What the person changed on the diagram by the time of each step, as its reply says. Nothing tells whether such a change
- * was set back. The step that opens a package tells of the time before it.
+ * What the person changed on the diagram before a round of the fix: the first step after their message tells of it, or the
+ * call that waited for that step. Nothing tells whether such a change was set back. What was seen before the fix opened its
+ * copy was changed elsewhere.
  */
-const byPerson = (calls: readonly Call[]) =>
-  calls.flatMap((call, at) => {
-    const receipt = call.name === "loginom_dock_prepare" ? undefined : facts(call)
-    const seen = receipt?.manualEdits
-    // A call that waited for a step repeats what the step has told.
+const byPerson = (calls: readonly Call[]) => {
+  const opened = calls.findIndex(({ name }) => name === "loginom_dock_prepare")
+  return calls.flatMap((call, at) => {
+    const receipt = facts(call)
     const begun = isPoll(call.name) ? placeOf(calls, receipt?.operationId) : at
-    return seen && (seen.omitted || seen.edits.some(({ kind }) => kind !== "node_renamed" && kind !== "node_moved"))
+    return opened >= 0 && at > opened && receipt?.manualEdits?.edits.some(({ kind }) => kind !== "node_renamed" && kind !== "node_moved")
       ? [{ at: begun < 0 ? at : begun, step: undefined, node: "", made: false, gone: false, unread: true }]
       : []
   })
+}
 
 /** Where a step stands. The first call: Loginom answers a repeated operation_id with the result it already had. */
 const placeOf = (calls: readonly Call[], operationId?: unknown) =>
@@ -512,8 +513,10 @@ export function numbersDenied(turn: Messages, phrase: string, { before }: Return
   const named = callsOf(turn).flatMap(({ name, state }) =>
     name === packageFixReportTool && state.status !== "streaming" && Array.isArray(state.input.totals) ? state.input.totals : [],
   )
+  // In one part of the phrase: the service may be what is unavailable, and the original only what it is compared with.
+  const denied = !ofCopy.test(phrase) && phrase.split(/[.,:;]/).some((part) => ofOriginal.test(part) && denies.test(part))
   return (
-    ofOriginal.test(phrase) && denies.test(phrase) && !ofCopy.test(phrase) &&
+    denied &&
     named.some((total) => isRecord(total) && before.some(({ id }) => id === total.beforeBy))
   )
 }
@@ -527,22 +530,23 @@ export function numbersRecord({ before, both }: ReturnType<typeof resultsRead>):
   return nodes.length ? { nodes, after: both.length > 0 } : undefined
 }
 const askAgain = "send totalsMissing again"
+const runs = ({ name, state }: Call) =>
+  name === "loginom_dock_node_read" || name === "loginom_dock_node_wait" ||
+  (name === "loginom_dock_node_apply" && state.status !== "streaming" && state.input.finish === "execute")
 
 /**
  * What a report without numbers passes over: steps of this fix that did read a result of the original. Said once, and no run
- * is asked for when one of these nodes has failed since the last change: it may call a service that takes money or minutes.
+ * is asked for when one has failed since the last change, maybe on a service that takes money or minutes, or when Loginom
+ * refused the save: the numbers would be of no file.
  */
 export function numbersUntold(turn: Messages, { items, totalsMissing }: PackageFixReport, { before, both }: ReturnType<typeof resultsRead>) {
   const said = (words: string) =>
     callsOf(turn).some(({ name, state }) => name === packageFixReportTool && state.status === "error" && state.error.message.includes(words))
   if (said(askAgain) || !totalsMissing?.trim() || !changedFindings(items).length) return
   const calls = callsOf(turn)
-  const failed = calls.slice(changes(calls).at(-1)?.at ?? 0).some((call) => {
-    if (!blocked(call) || correctable(call) || call.state.status === "streaming") return false
-    const { target } = call.state.input
-    const node = facts(call)?.node?.guid ?? (isRecord(target) && isRecord(target.ref) ? target.ref.node_id : undefined)
-    return before.some((step) => plainGuid(step.node.guid) === plainGuid(node))
-  })
+  const lastSave = calls.findLast(isSave)
+  if (!both.length && lastSave && !mayHaveSaved(lastSave)) return
+  const failed = calls.slice(changes(calls).at(-1)?.at ?? 0).some((call) => blocked(call) && !correctable(call) && runs(call))
 
   if (both.length)
     return `${detailsRefusal}these steps read the same result before the first change and as the saved copy gives it: ${both.map(({ id, node, after }) => `«${node.label}» (beforeBy ${id}, afterBy ${after})`).join(", ")}. Give totals with them instead of totalsMissing, and run nothing for that. If none of them shows a main number of the result, ${askAgain}.`

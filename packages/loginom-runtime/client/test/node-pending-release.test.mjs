@@ -5,7 +5,7 @@ import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {parseCapabilityResult,withBrowserReceipt} from '../lib/executor.mjs';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
-import {loginomFeedMetadata} from '../lib/user-results.mjs';
+import {loginomFeedMetadata,userResultSchema} from '../lib/user-results.mjs';
 import {createStorageBinding,withStorageIdentity} from '../lib/storage-policy.mjs';
 import {releasePendingNode,verifyRecoveredPendingNode,proveFinishLaunchRefused,NodeReleaseBlocked} from '../lib/node-pending-release.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
@@ -1094,6 +1094,26 @@ for(const fault of [null,'foreign','transport','cleanup'])test('JSON configure r
  f.handler.configure=async()=>({verified:true,cleanup_complete:true,effect_possible:false});
  f.runtime.startNodeApply({...r,operation_id:'next',target:{kind:'existing',type:'trees.from_json',ref:node},finish:'done'});
  assert.equal((await f.runtime.waitNodeApply('next',{timeoutMs:1000})).outcome.status,'SUCCEEDED');
+});
+
+// The links of a discarded step stay. Only its target phase tells whether it drew any: one that was there takes no action.
+for(const linked of [false,true])test('the reply of a discarded step tells whether it may have changed the links: '+linked,async()=>{
+ const source={...node,node_id:'source'},edge={source:'source',output:0,target:'new',input:0};
+ const graph={...graphOf(),nodes:[{ref:source,type:'imports.text',label:'Up',position:{x:80,y:280},inputs:[],outputs:[0]},
+  {ref:node,type:'trees.from_json',label:'Source',position:{x:320,y:280},inputs:[0],outputs:[0]}],links:linked?[]:[edge]};
+ const ui=surface({wizard:true,jsonList:true});
+ const f=fixture({type:'trees.from_json',release:()=>releasePendingNode({operation:f.context().operation,channel:ui.channel,
+  readReceipt:async()=>({state:'completed',receipt:{operation_id:'apply:picker',action_key:'ui.act',cleanup_complete:true}}),deadline:Date.now()+10000})});
+ f.adapter.observe=async()=>structuredClone(graph);
+ f.adapter.mutate=async e=>{assert.equal(e.kind,'connect');graph.links.push(edge);return {status:'SUCCEEDED',cleanup_complete:true};};
+ f.handler.configure=async()=>{f.context().operation.lastReceipt={id:'apply:picker',operation_id:'apply:picker',action_key:'ui.act'};
+  throw Error('Node procedure readiness timeout: JSON column option; no mutation was authorized');};
+ const r={...request(),target:{kind:'existing',type:'trees.from_json',ref:node},inputs:[{source,output:0,input:0}]};f.runtime.startNodeApply(r);
+ const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000}),reply=nodeResultReply(job,{userProfile:true}).structuredContent;
+ assert.equal(reply.configuration?.status,'discarded',JSON.stringify(job));
+ assert.deepEqual(reply.phases,[{phase:'target',effect_possible:linked}]);
+ const checked=new AjvJsonSchemaValidator().getValidator(userResultSchema)(reply);
+ assert.equal(checked.valid,true,checked.errorMessage);
 });
 
 for(const classified of [false,true])test('a completed REST configure failure releases its draft and admits the next node operation (automatic='+classified+')',async()=>{

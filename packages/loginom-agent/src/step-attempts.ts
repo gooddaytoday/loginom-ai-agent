@@ -61,6 +61,7 @@ const preparedReply = Schema.decodeUnknownOption(
 const settings = Schema.Struct({
   configuration: Schema.Struct({ status: Schema.Literals(["applied", "unknown", "discarded"]) }),
   effect_possible: Schema.optional(Schema.Boolean),
+  phases: Schema.optional(Schema.Array(Schema.Struct({ phase: Schema.String, effect_possible: Schema.optional(Schema.Boolean) }))),
 })
 const settingsReply = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -73,13 +74,19 @@ const settingsReply = Schema.decodeUnknownOption(
   ),
 )
 
-/** What became of the settings that a step gave its node, by this reply, however the calculation after them ended. */
+/**
+ * What became of the settings that a step gave its node, by this reply, however the calculation after them ended, and
+ * whether it may have changed the links before that: one that was there already takes no action.
+ */
 export function settingsLeft(tool: StepTool) {
   const reply = replyTexts(tool).flatMap((text) => text.split("\n\n")).flatMap((part) => Option.toArray(settingsReply(part)))[0]
   if (!reply) return []
-  const { configuration, effect_possible } =
+  const { configuration, effect_possible, phases } =
     "configuration" in reply ? reply : "outcome" in reply.output ? reply.output.outcome.output : reply.output.original_outcome.output
-  return effect_possible === false ? [] : [{ step: reply.operation_id, status: configuration.status }]
+  return effect_possible === false ? [] : [{
+    step: reply.operation_id, status: configuration.status,
+    linked: phases?.find(({ phase }) => phase === "target")?.effect_possible !== false,
+  }]
 }
 
 /** The files of the package that this call opened: a copy has its original too, a new draft none. Undefined when the reply does not say. */

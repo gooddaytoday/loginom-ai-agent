@@ -28,10 +28,12 @@ type Step = { tool: string; input?: unknown } | { text: string }
 const timeout = 30_000
 const tool = "loginom_package_fix_report"
 
-// The Host answers by the operation's name: `failed…` fails, `started…` runs until it is waited for.
+// The Host answers by the operation's name: `failed…` fails, `refused…` does nothing, `started…` runs until it is waited for.
 const receipt = (name: string, id: string) =>
   id.startsWith("started") && name !== "dock_node_wait"
     ? { state: "running" }
+    : id.startsWith("refused")
+    ? { state: "settled", status: "NOT_APPLIED", step: { outcome: "not_applied", retryAvailable: true, persistence: "step_unsaved", save: null } }
     : { state: "settled", status: id.startsWith("failed") ? "FAILED" : "SUCCEEDED" }
 
 /** What the Host found in a saved copy whose calculator «sum» was changed. */
@@ -458,6 +460,15 @@ describe("the report of a fix", () => {
         const named = yield* app.create()
         yield* app.prompt(named, [...start, numbered(totals("sum-base", "sum-1"), fixed("sum-1"), failed), untrue, untrue, { text: "Готово." }], plan)
         expect(yield* recorded(named)).toHaveProperty("metadata.loginomPackageFix", kept)
+
+        // Loginom refused the save, so the numbers after the change are of no file, and another run would not help.
+        const unsaved = numbered({ totalsMissing: "Loginom не дал сохранить копию" }, fixed("sum-1"), failed)
+        const refused = yield* app.create()
+        yield* app.prompt(refused, [skill(), refusedName, read("sum-base"), change("edit"), read("sum-1"), save("refused-save"), numbered(totals("sum-base", "sum-1"), fixed("sum-1"), failed), unsaved, { text: "Готово." }], plan)
+        expect(yield* app.calls(refused, tool)).toMatchObject([
+          { status: "error", error: { message: expect.stringContaining("afterBy read a change that is not in the file yet") } },
+          { status: "completed", metadata: { loginomPackageFix: { ...kept, totalsMissing: unsaved.input.totalsMissing } } },
+        ])
 
         // The run that would show the numbers after the change has failed already: it may call a paid service, so it is not asked for again.
         const honest = numbered({ totalsMissing: "Сервис курсов не ответил на расчёт после правки" }, fixed("sum-1"), failed)

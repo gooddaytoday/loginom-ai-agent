@@ -729,6 +729,10 @@ test("a report that calls the numbers unread goes back once, with the steps that
   const failed = call("loginom_dock_node_apply", { operation_id: "run", target: { kind: "existing", ref: { node_id: "SUM" } }, finish: "execute" }, { status: "error", error: { message: "{}" }, ...receipt("run", { status: "FAILED" }) })
   expect(untold([rows("base"), set("edit"), rows("check"), set("more"), save(), failed])).toBeUndefined()
   expect(untold([rows("base"), set("edit"), failed, set("more"), save()])).toBeDefined()
+  // The service may have refused a node above the result, and a setting that Loginom did not take ran nothing.
+  const above = (finish: string) => call("loginom_dock_node_apply", { operation_id: "run", target: { kind: "existing", ref: { node_id: "rates" } }, finish }, { status: "error", error: { message: "{}" }, ...receipt("run", { status: "FAILED" }) })
+  expect(untold([rows("base"), set("edit"), rows("check"), set("more"), save(), above("execute")])).toBeUndefined()
+  expect(untold([rows("base"), set("edit"), rows("check"), set("more"), save(), above("done")])).toBeDefined()
   // An agent that gave totals and was told there what to do without a read after the change is not sent back for its reason.
   const stale = call(packageFixReportTool, {}, { status: "error", error: { message: `«Сводка» (check): ${refusedRead}.` } })
   expect(untold([rows("base"), set("edit"), rows("check"), set("more"), save(), stale])).toBeUndefined()
@@ -755,7 +759,8 @@ test("a reason is left out only when the agent itself has named the read that it
     // Another node may hold the main numbers.
     expect(denied(phrase)).toBe(false)
   }
-  for (const phrase of ["Сервис курсов не ответил", "Прежние числа прочитаны, новые не прочитаны: узел заперт", "Числа после правок не прочитаны", "Не прочитаны ни до правок, ни после"])
+  for (const phrase of ["Сервис курсов недоступен: сравнить с исходным расчётом нельзя", "В копии числа не посчитаны: сервис не ответил; до правок долг был 5 млн",
+    "Результат копии не получен, исходные числа прочитаны", "The rate service is unavailable, only the original result was read", "Сервис курсов не ответил", "Прежние числа прочитаны, новые не прочитаны: узел заперт", "Числа после правок не прочитаны", "Не прочитаны ни до правок, ни после"])
     expect(denied(phrase, named)).toBe(false)
 })
 
@@ -814,33 +819,41 @@ test("a change whose calculation was stopped is in the copy, so one read cannot 
   const linked = (change: Part) => edit("half", { parameters: { formula: "a" }, ...change }, "transform.calculator", { status: "error", error: { message: reply("half", "discarded") }, ...receipt("half", { status: "FAILED" }) })
   for (const change of [{ inputs: [{ source: { node_id: "extra" }, input: 0 }] }, { variable_inputs: [{ source: { node_id: "extra" } }] }, { remove_inputs: [{ input: 0 }] }])
     expect(both(linked(change))).toEqual(changed)
+  // «Группировка» and «Кросс-таблица» need their input named again: a link that was there already is no change.
+  const standing = (effect_possible: boolean) => JSON.stringify({ operation_id: "half", status: "FAILED", effect_possible: true, configuration: { status: "discarded" }, phases: [{ phase: "target", effect_possible }] })
+  const repeated = (text: string) => edit("half", { inputs: [{ source: { node_id: "extra" }, input: 0 }], parameters: { formula: "a" } }, "transform.group_data", { status: "error", error: { message: text }, ...receipt("half", { status: "FAILED" }) })
+  expect(both(repeated(standing(false)))).toEqual(same)
+  expect(both(repeated(standing(true)))).toEqual(changed)
   // The settings did not reach the node, or belong to another step.
   for (const text of [reply("bad"), reply("bad", "discarded"), reply("other", "applied"), "LOGINOM_CALL_BUSY"])
     expect(both(failed("bad", text))).toEqual(same)
 })
 
-test("what the person changed in Loginom between the steps makes the numbers read before it old", () => {
-  const link = { source: "a", output: "o", target: "b", input: "i" }
-  const looked = (id: string, ...edits: Part[]) => call("loginom_dock_node_read", { operation_id: id }, receipt(id, { manualEdits: { edits, omitted: 0 } }))
-  const drawn = { kind: "link_added", link, sourceLabel: "A", targetLabel: "B" }
-  const turn = [step("base"), set("edit"), step("check"), looked("look", drawn)]
-  expect(readBy(turn)("check")?.current).toBe(false)
-  expect(readBy(turn)("look")?.current).toBe(true)
-  // It is in the copy from the next save on.
-  const saved = [step("base"), set("edit"), step("check"), compared("one", "total"), looked("look", drawn)]
-  expect(readBy(saved)("check")?.current).toBe(true)
-  expect(readBy(saved)("look")).toMatchObject({ current: false, unsaved: true })
-  expect(readBy([...saved, compared("two", "total")])("check")?.current).toBe(false)
-  // Before the first change of the agent it takes the numbers of the original away.
-  expect(readBy([step("base"), looked("late", drawn), set("edit")])("base")?.original).toBe(true)
-  expect(readBy([step("base"), looked("late", drawn), set("edit")])("late")?.original).toBe(false)
-  // The call that waited for a step repeats what that step has told.
-  const started = call("loginom_dock_node_read", { operation_id: "long" }, receipt("long", { state: "running", status: undefined, manualEdits: { edits: [drawn], omitted: 0 } }))
-  const waited = call("loginom_dock_node_wait", { operation_id: "long" }, receipt("long", { manualEdits: { edits: [drawn], omitted: 0 } }))
-  expect(readBy([step("base"), set("edit"), started, waited])("long")?.current).toBe(true)
-  // A name and a place are no change of the calculation.
+test("what the person changed in the copy between two rounds of a fix is in the numbers read after it", () => {
+  const drawn = { kind: "link_added", link: { source: "a", output: "o", target: "b", input: "i" }, sourceLabel: "A", targetLabel: "B" }
   const node = { guid: "a", label: "A", from: { x: 0, y: 0 }, to: { x: 1, y: 1 } }
-  expect(readBy([step("base"), set("edit"), step("check"), looked("look", { kind: "node_moved", ...node }, { kind: "node_renamed", guid: "a", from: "A", to: "B" })])("check")?.current).toBe(true)
+  const seen = (edits: Part[], omitted = 0) => ({ manualEdits: { edits, omitted } })
+  const looked = (id: string, edits: Part[], omitted = 0) => call("loginom_dock_node_read", { operation_id: id }, receipt(id, seen(edits, omitted)))
+  const prepared = opened("fix", "/ivan/a.lgp", "/ivan/a — правка агента.lgp")
+  // The first step after the person's message tells of it. The round before that changed nothing itself.
+  const first = { ...answer([prepared, step("base")]), id: "first" }
+  const read = readBy([looked("look", [drawn]), step("late"), set("edit"), step("check")], reviewed, first)
+  expect(read("base")?.original).toBe(true)
+  expect(read("look")?.original).toBe(false)
+  expect(read("late")?.original).toBe(false)
+  expect(read("check")?.current).toBe(true)
+  // The reply of that step was lost, and the call that waited for it tells instead.
+  const started = call("loginom_dock_node_read", { operation_id: "long" }, { status: "error", error: { message: "LOGINOM_RUNTIME_TIMEOUT" } })
+  const waited = call("loginom_dock_node_wait", { operation_id: "long" }, receipt("long", seen([drawn])))
+  expect(readBy([started, waited], reviewed, first)("long")).toMatchObject({ original: false, current: true })
+  // A name and a place change no number, and of what did not fit into the reply nothing is known.
+  for (const quiet of [looked("look", [{ kind: "node_moved", ...node }, { kind: "node_renamed", guid: "a", from: "A", to: "B" }]), looked("look", [{ kind: "node_moved", ...node }], 30)])
+    expect(readBy([quiet, step("late"), set("edit")], reviewed, first)("late")?.original).toBe(true)
+  // Seen before the fix opened its copy, in the window that stood open then.
+  const before = readBy([looked("old", [drawn]), prepared, step("base"), set("edit"), step("check")], reviewed)
+  expect([before("base")?.original, before("check")?.current]).toEqual([true, true])
+  const opening = call("loginom_dock_prepare", { operation_id: "fix" }, { ...(prepared.state as Part), metadata: { loginom: { ...((prepared.state as { metadata: { loginom: Part } }).metadata.loginom), ...seen([drawn]) } } })
+  expect(readBy([opening, step("base"), set("edit")], reviewed)("base")?.original).toBe(true)
 })
 
 test("a further round has the numbers of the original from the first one, and reads those of the copy again", () => {
