@@ -260,6 +260,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       }
       const launch=s=>s.ui.elements.filter(e=>e.graph_execution?.node_id===node.node_id&&e.allowed_actions.includes('execute_graph_node'));
       const launchReady=s=>same(s)&&s.node_outputs.node_selected&&launch(s).length===1;
+      const confirmIdentity=s=>s.dom_epoch;
       if(allowDeactivate){
         const deactivate=s=>s.ui.elements.filter(e=>e.graph_execution?.node_id===node.node_id&&e.graph_execution.mode==='deactivate'&&e.allowed_actions.includes('deactivate_graph_node'));
         const selected=s=>same(s)&&s.node_outputs.node_selected&&(launch(s).length===1||deactivate(s).length===1);
@@ -273,11 +274,12 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
           s=undefined;
         }
       }
-      if(!s||!launchReady(s))s=await channel.observe({condition:'native execution control for selected node',readOutputs:true,ready:launchReady});
+      if(!s||!launchReady(s))s=await channel.observe({condition:'native execution control for selected node',readOutputs:true,ready:launchReady,
+        confirmIdentity:deactivationAttempted?confirmIdentity:undefined});
       // Never repeat an issued or uncertain launch in this driver instance.
       launchAttempted=true;
       const result=await channel.perform({condition:'execute the configured graph node',initialObservation:s,
-        ready:launchReady,
+        ready:launchReady,confirmIdentity,
         resolve:s=>({verb:'execute_graph_node',ref:one(launch(s),'Unique native execution control required').ref}),
         identity:s=>{
           // A native graph redraw replaces the opaque body ref without changing
