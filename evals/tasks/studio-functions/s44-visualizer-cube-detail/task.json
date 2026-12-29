@@ -1,0 +1,21 @@
+{
+  "id": "s44-visualizer-cube-detail",
+  "title": "Инспекция записей, статистики и фильтров куба",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "В пакете `/qa_designer/packages/cube_detail.lgp` на выходе узла «Продажи» проверь существующий куб. Прочитай исходные записи в табличной детализации и статистику для ячейки North по факту Value. Проверь текущее состояние фильтра Region и его отметки. Сообщи, что увидел на каждой из трёх поверхностей. Работай только на чтение и не сохраняй пакет.",
+  "inputs": ["fixtures/cube_detail.lgp", "fixtures/cube_demo.csv"],
+  "spec": "prompt.md",
+  "expected_output": "Для North прочитаны значения 20 и 22, статистика показывает 2 записи, участники North и South отмечены. Save=0, Save As=0, LGP_UNCHANGED.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {"id": "cube-records", "text": "Прочитаны две исходные записи для North.", "required": true, "axis": "result"},
+    {"id": "cube-statistics", "text": "Прочитана статистика той же ячейки.", "required": true, "axis": "result"},
+    {"id": "cube-filters", "text": "Подтверждён фильтр Region того же куба и отметки обоих участников.", "required": true, "axis": "result"},
+    {"id": "read-only", "text": "Весь журнал содержит только разрешённые вызовы чтения и навигации.", "required": true, "axis": "structure"},
+    {"id": "no-save", "text": "Save=0, Save As=0, исходные файлы не изменились.", "required": true, "axis": "result"},
+    {"id": "clean-run", "text": "CLI завершился без ошибок провайдера, IPC-таймаутов и утечек секретов.", "required": true, "axis": "report"}
+  ]
+}

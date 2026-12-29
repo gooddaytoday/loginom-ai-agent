@@ -1,0 +1,71 @@
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s43-visualizer-table-detail"))
+from wave14_test_support import OracleTest, WORKSPACE, event, operation
+
+
+class VariablesCopyOracleTest(OracleTest):
+    case = Path(__file__).resolve().parent
+
+    def reads(self):
+        def read_port(port, region, rate):
+            rows = [
+                {"name": "Region", "source_port": port,
+                 "cell": {"type": "string", "value": region, "precision": "exact", "is_null": False}},
+                {"name": "Rate", "source_port": port,
+                 "cell": {"type": "real", "value": rate, "precision": "exact", "is_null": False}},
+            ]
+            return operation("dock_scenario_variable_read", "scenario.variable.read", f"port-{port}",
+                             {**WORKSPACE, "port": port, "names": ["Region", "Rate"]},
+                             {**WORKSPACE, "port": port, "variables": rows, "package_saved": False})
+
+        document = {"document_id": WORKSPACE["document_id"]}
+        return [
+            operation("dock_package_variable_list", "package.variable.list", "list", document, {
+                **document, "commands": {"copy": True}, "rows": [
+                    {"name": "Region", "type": "string", "index": 0, "is_null": False},
+                    {"name": "Rate", "type": "float", "index": 1, "is_null": False},
+                ],
+            }),
+            read_port(3, "Север", 0.125),
+            read_port(4, "Урал", 0.125),
+            event("dock_canvas_ports_read", {}, {"status": "SUCCEEDED", "output": {}}),
+        ]
+
+    def test_reads_inventory_and_both_endpoints(self):
+        self.assertEqual(self.evaluate()["verdict"], "PASS")
+
+    def test_requires_target_readback(self):
+        self.events.pop(-2)
+        self.assert_rejected("copy-readback")
+
+    def test_rejects_a_different_copy_value(self):
+        state = self.events[-2]["part"]["state"]
+        receipt = json.loads(state["output"])
+        receipt["output"]["variables"][1]["cell"]["value"] = 1.25
+        state["output"] = json.dumps(receipt)
+        self.assert_rejected("copy-readback")
+
+    def test_rejects_output_save(self):
+        self.reject_save("save", 1)
+
+    def test_rejects_output_save_as(self):
+        self.reject_save("save_as", 1)
+
+    def test_rejects_drag(self):
+        self.reject_tool("dock_ui_action", {"action": {"verb": "drag"}})
+
+    def test_rejects_scenario_link(self):
+        self.reject_tool("dock_scenario_link", {})
+
+    def test_rejects_action_run_link(self):
+        self.reject_tool("dock_action_run", {"action_key": "scenario.link"})
+
+    def test_rejects_copy_operation(self):
+        self.reject_tool("dock_variables_copy", {"conflict_policy": "replace", "variable_names": ["Rate"]})
+
+    def test_rejects_changed_lgp(self):
+        next(iter(self.inspect["storage_files"].values()))["sha256"] = "0" * 64
+        self.assert_rejected("no-save", unchanged=False)
