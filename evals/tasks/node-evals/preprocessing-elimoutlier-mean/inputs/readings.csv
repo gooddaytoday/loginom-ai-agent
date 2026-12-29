@@ -1,0 +1,11 @@
+RowID,X,Note
+1,0,zero
+2,32,peak
+3,2,a
+4,2,b
+5,?,missing
+6,3,c
+7,60,spike
+8,4,d
+9,2,e
+10,6,f
