@@ -68,7 +68,8 @@ export function readProcessesTree(ui, panel, base, clean) {
       const percent = cell('Percent');
       const start = cell('ProgressStart');
       const processTime = cell('ProcessTime');
-      const safeRightCells = [percent, progress, start, finish, processTime].filter(Boolean);
+      // The pinned view may keep left-side focus when its first right column is clicked.
+      const safeRightCells = [progress, start, finish, processTime, percent].filter(Boolean);
       const stateClasses = String(d.ProgressBarCls ?? '').split(/\s+/).filter(cls => /^bg-progress-ptps\w+$/.test(cls));
       const status = Number.isInteger(d.Status) ? d.Status : null;
       const lost = stateClasses.includes('bg-progress-ptpsNotResponding')

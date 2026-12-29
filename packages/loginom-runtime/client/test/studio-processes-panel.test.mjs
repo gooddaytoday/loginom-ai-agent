@@ -862,6 +862,99 @@ test('ShowNode compares the selected native cell with the process ModelNode', as
   assert.equal(result.output.command.tab_tid, f.tab.getAttribute('data-tid'));
 });
 
+test('ShowNode on Start ignores only the non-interactive external column header mask', async t => {
+  const f = fixture();
+  const tree = mounted(f, 'MF;ConsoleForm');
+  const group = tree.addRecord('1', {});
+  const child = tree.addRecord('1.1', {ModelNode: {}}, {parent: group.record});
+  child.caption.classList.add('bg-progress-grid-cell-process');
+  const label = f.addElement(child.caption.children[0], 'div', {tid: child.caption.getAttribute('data-tid') + ';TreeText'});
+  label.rect = child.caption.rect;
+  f.tab.remove();
+  f.prepReceipt.packageNode = null;
+  const home = f.addElement(f.document.body, 'div', {tid: 'MF;TF;HomePage', className: 'x-tab-active'});
+  const header = f.addElement(home, 'div', {tid: 'MF;TF;HomePage;colActionClean', className: 'x-column-header'});
+  const panelHeader = f.addElement(tree.form, 'div', {className: 'x-column-header'});
+  const getStyle = f.globals.getComputedStyle;
+  f.globals.getComputedStyle = el => ({...getStyle(el), pointerEvents: el.style.pointerEvents ?? 'auto'});
+  const homeCard = {tab: {el: {dom: home}}};
+  f.main.Items.Workspace.getActiveTab = () => homeCard;
+  f.components.get(tree.right.id).getScrollable = () => ({getPosition: () => ({x: 0}),
+    getMaxPosition: () => ({x: 80}), scrollTo() { assert.fail('scroll must be blocked'); }});
+  f.components.get(tree.left.id).getScrollable = () => ({getPosition: () => ({x: 0})});
+  f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnProgress'})
+    .rect = {x: 500, y: 30, width: 40, height: 28};
+
+  const {output} = await f.run('inspect');
+  const target = output.tree.rows[1].target;
+  let menu, item, toast;
+  const clicks = [];
+  f.page.mouse = {click(x, y, options) {
+    const hit = f.document.elementFromPoint(x, y);
+    clicks.push(hit);
+    if (options?.button === 'right') {
+      assert.equal(hit.closest('td'), child.numberCell);
+      child.locked.classList.add('x-grid-item-selected');
+      child.normal.classList.add('x-grid-item-selected');
+      menu = f.addElement(f.document.body, 'div', {tid: 'mnContextMenu', className: 'x-menu'});
+      item = f.addElement(menu, 'div', {tid: 'mnContextMenu;mniShowNodeToProcess'});
+      return;
+    }
+    assert.ok(hit === label || hit === item);
+    menu?.remove();
+    toast = f.showInfoToast('Указанный узел не найден. Переход невозможен.');
+  }};
+
+  for (const via of [undefined, 'menu']) {
+    await t.test(via === 'menu' ? 'via context menu' : 'via process name', async () => {
+      const mask = f.addElement(header, 'div', {className: 'x-mask x-border-box'});
+      mask.style.pointerEvents = 'none';
+      clicks.length = 0;
+      try {
+        const result = await f.run('show_node', {target, ...(via && {via})});
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+        assert.equal(result.output.command.outcome, 'node_unavailable');
+        assert.equal(result.output.panel.active_tab_tid, 'MF;TF;HomePage');
+        assert.equal(clicks.at(-1), via === 'menu' ? item : label);
+        assert.equal(mask.isConnected, true);
+      } finally {
+        mask.remove();
+        toast?.remove();
+      }
+    });
+  }
+  await t.test('real masks block navigation and other panel commands before clicking', async () => {
+    clicks.length = 0;
+    for (const [parent, className, pointerEvents, text] of [
+      [header, 'x-mask-msg', 'none'],
+      [header, 'x-mask bg-mask-message', 'none'],
+      [header, 'x-mask', 'none', 'Подождите'],
+      [panelHeader, 'x-mask', 'none'],
+      [f.document.body, 'x-mask', 'none'],
+      [header, 'x-mask', 'auto'],
+    ]) {
+      const mask = f.addElement(parent, 'div', {className, text});
+      mask.style.pointerEvents = pointerEvents;
+      for (const [action, params] of [
+        ['show_node', {target}],
+        ['show_node', {target, via: 'menu'}],
+        ['menu', {target}],
+        ['select', {target}],
+        ['scroll', {scroll_x: 12}],
+        ['hide', {}],
+      ]) {
+        const result = await f.run(action, params);
+        assert.equal(result.status, 'NOT_APPLIED', action + ' with ' + className);
+        assert.equal(result.error.code, 'PROCESSES_PANEL_PRECONDITION');
+        assert.equal(result.effect_possible, false);
+        assert.deepEqual(clicks, []);
+      }
+      assert.equal(mask.isConnected, true);
+      mask.remove();
+    }
+  });
+});
+
 test('scrolls only the normal half and reports the positions of both header groups', async () => {
   const f = fixture();
   const tree = mounted(f);
@@ -1510,10 +1603,11 @@ test('selects and expands an existing row after pin changes the grid tids', asyn
   assert.deepEqual(clicks, ['pin', 'select', 'expand']);
 });
 
-test('selection on an already selected row moves focus only when the requested side changes', async () => {
+test('pinned selection moves focus between sides using the progress cell on the right', async () => {
   const f = fixture();
-  const tree = mounted(f);
+  const tree = mounted(f, 'MF;ConsoleForm');
   const group = tree.addRecord('1', {});
+  const progress = group.normal.querySelectorAll('td')[0];
   const percent = group.cell(group.normal, 'Percent', 120, {text: '50'});
   group.locked.classList.add('x-grid-item-selected');
   group.normal.classList.add('x-grid-item-selected');
@@ -1522,7 +1616,9 @@ test('selection on an already selected row moves focus only when the requested s
   f.page.mouse = {click(x, y) {
     const cell = f.document.elementFromPoint(x, y).closest('td');
     clicks.push(cell);
-    for (const element of [group.numberCell, percent]) element.classList.remove('x-grid-item-focused');
+    // The pinned view ignores the first right column while the left column owns focus.
+    if (cell === percent && group.numberCell.classList.contains('x-grid-item-focused')) return;
+    for (const element of [group.numberCell, percent, progress]) element.classList.remove('x-grid-item-focused');
     cell.classList.add('x-grid-item-focused');
   }};
   const before = await f.run('inspect');
@@ -1536,12 +1632,12 @@ test('selection on an already selected row moves focus only when the requested s
     assert.equal(row.focused_right, side === 'right');
     assert.equal(row.focused, true);
   }
-  assert.deepEqual(clicks, [group.numberCell, percent]);
+  assert.deepEqual(clicks, [group.numberCell, progress]);
 });
 
-test('select and menu use the first hittable passive right cell after horizontal scroll', async () => {
+test('horizontal scroll waits for right cells before select and menu use the first hittable passive cell', async () => {
   const f = fixture();
-  const tree = mounted(f);
+  const tree = mounted(f, 'MF;ConsoleForm');
   const group = tree.addRecord('1', {});
   const percent = group.cell(group.normal, 'Percent', 120);
   const progress = group.normal.querySelectorAll('td')[0];
@@ -1549,14 +1645,32 @@ test('select and menu use the first hittable passive right cell after horizontal
   for (const [i, name] of ['ActionStop', 'ActionDelete', 'ErrorDetails'].entries()) {
     group.cell(group.normal, name, 310 + i * 90);
   }
+  const container = f.addElement(tree.right, 'div', {className: 'x-grid-item-container'});
+  container.rect = tree.right.rect;
+  container.appendChild(group.normal);
+  let scrollWaits = 0;
+  let computedOnly = false;
+  const disableRows = () => {
+    scrollWaits = 3;
+    if (!computedOnly) container.style.pointerEvents = 'none';
+  };
+  const getStyle = f.globals.getComputedStyle;
+  f.globals.getComputedStyle = el => ({...getStyle(el),
+    pointerEvents: el === container && computedOnly && scrollWaits ? 'none' : 'auto'});
+  const wait = f.page.waitForTimeout;
+  f.page.waitForTimeout = ms => {
+    if (scrollWaits && --scrollWaits === 0) delete container.style.pointerEvents;
+    return wait(ms);
+  };
   const elementFromPoint = f.document.elementFromPoint.bind(f.document);
   let scrollX = 0;
   f.components.get(tree.right.id).getScrollable = () => ({getPosition: () => ({x: scrollX}),
-    getMaxPosition: () => ({x: 80}), scrollTo: x => { scrollX = x; }});
+    getMaxPosition: () => ({x: 80}), scrollTo: x => { scrollX = x; disableRows(); }});
   f.components.get(tree.left.id).getScrollable = () => ({getPosition: () => ({x: 0})});
   f.document.elementFromPoint = (x, y) => {
     const hit = elementFromPoint(x, y);
-    return (scrollX && percent.contains(hit) || scrollX === 12 && progress.contains(hit)) ? tree.right : hit;
+    return (scrollWaits && container.contains(hit) || scrollX && percent.contains(hit)
+      || scrollX === 12 && progress.contains(hit)) ? tree.right : hit;
   };
   const clicks = [];
   let menu;
@@ -1577,15 +1691,39 @@ test('select and menu use the first hittable passive right cell after horizontal
   }};
   const before = await f.run('inspect');
   const params = {target: before.output.tree.rows[0].target, side: 'right'};
-  for (const scroll_x of [1, 12]) {
-    assert.equal((await f.run('scroll', {scroll_x})).status, 'SUCCEEDED');
+  for (const scroll_x of [1, 12, 12]) {
+    computedOnly = scroll_x === 12;
+    const alreadyThere = scroll_x === scrollX;
+    if (alreadyThere) disableRows();
+    const scrolled = await f.run('scroll', {scroll_x});
+    assert.equal(scrolled.status, 'SUCCEEDED', JSON.stringify(scrolled.error));
+    assert.equal(scrolled.effect_possible, !alreadyThere);
+    assert.equal(scrollWaits, 0, 'right rows must be interactive at return');
     f.document.activeElement = f.document.body;
     const selected = await f.run('select', params);
     assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected.error));
     assert.equal(selected.output.tree.rows[0].focused_right, true);
     assert.equal((await f.run('menu', params)).status, 'SUCCEEDED');
   }
-  assert.deepEqual(clicks, [['left', progress], ['right', progress], ['left', start], ['right', start]]);
+  assert.deepEqual(clicks, [['left', progress], ['right', progress], ['left', start], ['right', start],
+    ['left', start], ['right', start]]);
+});
+
+test('scroll is ambiguous when the right row container remains non-interactive until the deadline', async () => {
+  for (const initialX of [0, 12]) {
+    const f = fixture();
+    const tree = mounted(f);
+    const container = f.addElement(tree.right, 'div', {className: 'x-grid-item-container'});
+    container.style.pointerEvents = 'none';
+    let rightX = initialX;
+    f.components.get(tree.left.id).getScrollable = () => ({getPosition: () => ({x: 0})});
+    f.components.get(tree.right.id).getScrollable = () => ({getPosition: () => ({x: rightX}),
+      getMaxPosition: () => ({x: 80}), scrollTo: x => { rightX = x; }});
+    const result = await f.run('scroll', {scroll_x: 12});
+    assert.equal(result.status, 'AMBIGUOUS', 'initial position: ' + initialX);
+    assert.equal(result.error.code, 'PROCESSES_PANEL_UNCONFIRMED');
+    assert.equal(result.effect_possible, initialX !== 12);
+  }
 });
 
 for (const side of ['left', 'right']) {
@@ -1594,6 +1732,10 @@ for (const side of ['left', 'right']) {
     const tree = mounted(f);
     const group = tree.addRecord('1', {});
     const percent = group.cell(group.normal, 'Percent', 120, {text: '50'});
+    if (side === 'right') {
+      // Percent remains a fallback when the only other passive cell is covered.
+      f.addElement(f.document.body, 'div').rect = group.normal.querySelectorAll('td')[0].rect;
+    }
     const cell = side === 'left' ? group.numberCell : percent;
     f.document.activeElement = f.document.body;
     let clicks = 0;

@@ -20,6 +20,14 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     && owner.remote === conn.FRemoteSession && owner.local === conn.FSession, 'Studio session unavailable');
   const panel = one([...exact('ConsoleForm'), ...exact('MF;ConsoleForm')]
     .filter(el => !el.classList.contains('x-hidden-offsets')), 'visible Processes panel');
+  const computedPointerEvents = el => typeof globalThis.getComputedStyle === 'function'
+    ? globalThis.getComputedStyle(el)?.pointerEvents : undefined;
+  const blockingMasksOf = overlay => overlay.blockingMasks.filter(el => {
+    // Studio masks disabled column headers, including the empty recent packages list on Start.
+    if (!el.matches('.x-mask:not(.x-mask-msg):not(.bg-mask-message)') || text(el)
+      || !el.parentElement?.matches('.x-column-header') || panel?.contains(el)) return true;
+    return (computedPointerEvents(el) || el.style?.pointerEvents) !== 'none';
+  });
   const sessionRefs = [document, prep, prepared, owner, app, main, conn, conn.Session, conn.FRemoteSession, conn.FSession];
   const panelRefs = [panel, native(panel)];
   const sameRefs = (left, right) => left.length === right.length && left.every((ref, index) => ref === right[index]);
@@ -76,7 +84,7 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     const point = expected === 'toggle' ? hitPoint(toggle()) : hitPoint(inside(panel, tid + ';' + expected));
     const blockers = classifyOverlays({prep, expectedModal: allowedDialog, ownedWizard: allowedDialog});
     const blocked = blockers.foreignDialogs.some(el => action !== 'show' || !isErrorToast(el))
-      || blockers.blockingMasks.length
+      || blockingMasksOf(blockers).length
       || blockers.menus.some(element => element !== menu || !['hide', 'close'].includes(action));
     return {tid, companionTid, point: blocked ? null : point};
   }
@@ -220,10 +228,10 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
       rows: allRows.slice(offset, offset + pageSize).map(entry => entry.row)}};
   };
   const scope = {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, main,
-    terminal, closedBranch, toastComponent, toastPart, boxPart, isErrorToast, bindControl};
+    terminal, closedBranch, toastComponent, toastPart, boxPart, isErrorToast, bindControl, blockingMasksOf};
   if (step === 'scroll') {
     const overlay = classifyOverlays({prep});
-    need(tree && !overlay.blockingMasks.length && !overlay.menus.length && overlay.foreignDialogs.every(isErrorToast)
+    need(tree && !blockingMasksOf(overlay).length && !overlay.menus.length && overlay.foreignDialogs.every(isErrorToast)
       && Number.isFinite(tree.scroll.right_x)
       && Number.isFinite(tree.scroll.left_x) && Number.isFinite(tree.scroll.right_max_x)
       && typeof tree.scroller?.scrollTo === 'function', 'Processes horizontal scroll unavailable');
@@ -233,7 +241,17 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     tree.scroller.scrollTo(Math.min(task.parameters.scroll_x, proof.right_max_x), null, false);
     return true;
   }
-  if (step === 'snapshot') return {...output(), diagnostics: diagnostics(ui, task, scope, 'diagnostics')};
+  if (step === 'scroll_settled') {
+    if (!tree || tid !== data.tid || tree.scroll.left_x !== data.left_x || tree.scroll.right_x !== data.right_x) return null;
+    const container = all('.x-grid-item-container', tree.right)[0]
+      ?? allRows.find(({normal}) => normal)?.normal?.parentElement;
+    // ExtJS disables pointer events on the row container until scrollend.
+    if (container && (container.style?.pointerEvents === 'none'
+      || computedPointerEvents(container) === 'none')) return null;
+  }
+  if (step === 'snapshot' || step === 'scroll_settled') {
+    return {...output(), diagnostics: diagnostics(ui, task, scope, 'diagnostics')};
+  }
   if (['diagnostic', 'diagnostic_open', 'diagnostic_closed', 'copy_diagnostic', 'error_source', 'node_result', 'clear_navigation'].includes(step)) {
     return diagnostics(ui, task, scope, step, data);
   }
@@ -244,7 +262,7 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
   need(same && !entry.row.deleted && (cancelResult || entry.row.rendered), 'Target process is unavailable or changed');
   const overlay = classifyOverlays({prep});
   const allowsErrorToast = ['select', 'expand', 'collapse'].includes(action);
-  need(!overlay.blockingMasks.length && !overlay.menus.length
+  need(!blockingMasksOf(overlay).length && !overlay.menus.length
     && overlay.foreignDialogs.every(el => allowsErrorToast && isErrorToast(el)), 'Another Studio dialog or menu is open');
   if (cancelResult) {
     const verified = entry.row.state === 'cancelled' && closedBranch(target.process_id);

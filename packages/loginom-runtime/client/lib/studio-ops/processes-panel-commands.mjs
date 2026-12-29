@@ -1,7 +1,7 @@
 export function processesCommands(ui, task, scope, step, data) {
   const {need, one, all, exact, inside, text, native, hitPoint, classifyOverlays} = ui;
   const {panel, tid, tree, entry, same, menu, allRows, clean, output, prep, terminal, closedBranch,
-    boxPart, isErrorToast, bindControl} = scope;
+    boxPart, isErrorToast, bindControl, blockingMasksOf} = scope;
   const {action, target, side = 'left', via, answer, show_completed} = task.parameters;
   const item = name => inside(menu, 'mnContextMenu;mni' + name);
   const items = ['Cancel', 'CancelAllProcesses', 'Delete', 'ClearTerminatedProcesses',
@@ -20,7 +20,7 @@ export function processesCommands(ui, task, scope, step, data) {
   const ready = (expectedMenu = null, expectedModal = null) => {
     const overlays = classifyOverlays({prep, expectedModal});
     return dialogsAllowed(overlays)
-      && !overlays.blockingMasks.length
+      && !blockingMasksOf(overlays).length
       && overlays.menus.every(el => el === expectedMenu);
   };
   const binding = value => value.row.target;
@@ -61,8 +61,9 @@ export function processesCommands(ui, task, scope, step, data) {
     if (!tree && !data?.verifyOnly) return null;
     const overlays = classifyOverlays({prep});
     need(!menu && !overlays.menus.length && dialogsAllowed(overlays), 'A foreign overlay is open');
-    if (data?.verifyOnly && (!tree || overlays.blockingMasks.length)) return null;
-    need(!overlays.blockingMasks.length, 'A foreign overlay is open');
+    const masks = blockingMasksOf(overlays);
+    if (data?.verifyOnly && (!tree || masks.length)) return null;
+    need(!masks.length, 'A foreign overlay is open');
     need(!target || data?.after === true || (same && entry.row.rendered), 'The process target changed');
     const candidate = same && entry.row.rendered ? entry : allRows.find(({row}) => row.rendered && !row.deleted);
     const grid = side === 'right' ? tree.right : tree.left;

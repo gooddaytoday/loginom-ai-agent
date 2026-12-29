@@ -76,6 +76,7 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
   const {document_id, workflow_id, action} = task.parameters;
   const stopping = action === 'cancel' || action === 'cancel_all';
   let effect = false;
+  let settlingScroll = false;
   const inspect = (step, data, ticket = 'null') =>
     `(${surface.toString()})((${runtime.toString()})(${JSON.stringify(task)}),${JSON.stringify(task)},
       ${readTree.toString()}, ${redactor.toString()}, ${commandSurface.toString()}, ${diagnostics.toString()}, ${JSON.stringify(step)}, ${JSON.stringify(data)}, ${ticket})`;
@@ -156,14 +157,13 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
     if (action === 'scroll') {
       const before = await read('scroll');
       const x = Math.min(before.right_max_x, task.parameters.scroll_x);
-      if (before.right_x === x) return succeeded(await read());
-      effect = true;
-      if (!await read('scroll', before)) return notApplied('The scroll position changed before the request was applied.');
-      return succeeded(await wait(async () => {
-        const current = await read();
-        return current.panel.tid === before.tid && current.tree?.scroll.left_x === before.left_x
-          && current.tree.scroll.right_x === x ? current : null;
-      }, 'normal Processes horizontal scroll'));
+      if (before.right_x !== x) {
+        effect = true;
+        if (!await read('scroll', before)) return notApplied('The scroll position changed before the request was applied.');
+      }
+      settlingScroll = true;
+      const position = {tid: before.tid, left_x: before.left_x, right_x: x};
+      return succeeded(await wait(() => read('scroll_settled', position), 'normal Processes horizontal scroll'));
     }
     if (action === 'error' || action === 'show_node') {
       if (action === 'error') {
@@ -308,7 +308,7 @@ async function runProcessesPanel(page, task, runtime, poll, _evaluate, surface, 
         // Leave an unverified overlay alone.
       }
     }
-    if (!effect && cleanup) return notApplied('The prepared Studio session or the requested Processes control could not be verified.');
+    if (!effect && cleanup && !settlingScroll) return notApplied('The prepared Studio session or the requested Processes control could not be verified.');
     return receipt(task, {actionKey: task.key, status: 'AMBIGUOUS', effectPossible: effect, cleanupComplete: false,
       code: 'PROCESSES_PANEL_UNCONFIRMED',
       message: 'The Processes panel did not confirm the requested result. Inspect the original operation.'});
