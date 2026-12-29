@@ -3,6 +3,7 @@
 import argparse
 import csv
 import hashlib
+from io import StringIO
 import json
 from pathlib import Path
 import sys
@@ -15,6 +16,7 @@ SOAP11 = "http://schemas.xmlsoap.org/soap/envelope/"
 WSDL = "http://schemas.xmlsoap.org/wsdl/"
 WSDL_SOAP = "http://schemas.xmlsoap.org/wsdl/soap/"
 XSD = "http://www.w3.org/2001/XMLSchema"
+XSI_TYPE = "{http://www.w3.org/2001/XMLSchema-instance}type"
 NODE_TYPE = "integration.soap_request"
 COLUMNS = {"Group": "string", "Item": "integer"}
 CASES = {
@@ -128,14 +130,41 @@ def fixture_manifest():
 
 
 def body_payload(xml):
-    root = ET.fromstring(xml)
+    # ElementTree expands tag and attribute names but leaves QName values as text.
+    parser = ET.iterparse(StringIO(xml), events=("start-ns", "start", "end"))
+    scopes = [{}]
+    namespaces = {}
+    pending = {}
+    for event, value in parser:
+        if event == "start-ns":
+            prefix, uri = value
+            pending[prefix] = uri
+        elif event == "start":
+            scopes.append({**scopes[-1], **pending} if pending else scopes[-1])
+            namespaces[value] = scopes[-1]
+            pending.clear()
+        else:
+            scopes.pop()
+    root = parser.root
     body = root.find(f"{{{SOAP11}}}Body")
     require(root.tag == f"{{{SOAP11}}}Envelope" and body is not None and len(body) == 1,
             "unexpected SOAP envelope")
-    return body[0]
+    return body[0], namespaces
 
 
-def xsd_int(field):
+def matches_qname(value, namespaces, namespace, name):
+    prefix, separator, local = value.strip(" \t\r\n").rpartition(":")
+    return local == name and (not separator or bool(prefix)) and namespaces.get(prefix) == namespace
+
+
+def require_xsi_type(field, namespaces, name):
+    declared = field.get(XSI_TYPE)
+    require(declared is None or matches_qname(declared, namespaces[field], XSD, name),
+            f"unexpected SOAP xsi:type on {field.tag}: expected xs:{name}")
+
+
+def xsd_int(field, namespaces):
+    require_xsi_type(field, namespaces, "int")
     value = (field.text or "").strip(" \t\r\n")
     sign = value[:1]
     digits = value[1:] if sign in ("+", "-") else value
@@ -157,29 +186,35 @@ def check_ledger(path, case, audit):
         require(isinstance(request_id, str) and request_id and request_id not in ids, "invalid RequestId")
         ids.add(request_id)
         require(record["action"] == audit["action"], "different SOAPAction")
-        request = body_payload(record["envelope"])
+        request, request_namespaces = body_payload(record["envelope"])
         require(request.tag == ns + audit["operation"]
                 and all(item.tag == ns + "Items" for item in request)
-                and [xsd_int(item) for item in request] == call["Items"], "different SOAP request Items")
+                and [xsd_int(item, request_namespaces) for item in request] == call["Items"],
+                "different SOAP request Items")
         require(record["http_status"] == call["http_status"], "different HTTP status")
-        response = body_payload(record["response_envelope"])
+        response, response_namespaces = body_payload(record["response_envelope"])
         if "fault" in call:
             require(response.tag == f"{{{SOAP11}}}Fault", "expected SOAP Fault")
             for name in ("faultcode", "faultstring"):
                 fields = response.findall(name)
                 require(len(fields) == 1 and len(fields[0]) == 0 and (fields[0].text or "").strip(" \t\r\n"),
                         f"invalid SOAP Fault {name}")
+            code = response.find("faultcode")
+            require(matches_qname(code.text, response_namespaces[code], SOAP11, "Client"),
+                    "expected SOAP 1.1 Client faultcode")
             details = response.findall("detail")
             require(len(details) == 1 and [field.tag for field in details[0]] == [ns + "ItemFault"],
                     "expected SOAP Fault ItemFault detail")
             item_fault = details[0][0]
             require([field.tag for field in item_fault] == [ns + "rejectedItem", ns + "reason"]
-                    and xsd_int(item_fault[0]) == call["fault"]["rejectedItem"]
+                    and xsd_int(item_fault[0], response_namespaces) == call["fault"]["rejectedItem"]
                     and len(item_fault[1]) == 0 and item_fault[1].text == call["fault"]["reason"],
                     "different SOAP fault")
+            require_xsi_type(item_fault[1], response_namespaces, "string")
         else:
             require(response.tag == ns + "SumResponse" and [field.tag for field in response] == [ns + "total"]
-                    and xsd_int(response[0]) == call["response"]["total"], "different SOAP result")
+                    and xsd_int(response[0], response_namespaces) == call["response"]["total"],
+                    "different SOAP result")
 
 
 def json_text(value, *, sort_keys=False):

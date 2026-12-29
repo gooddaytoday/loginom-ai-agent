@@ -26,6 +26,11 @@ def envelope(*items):
 
 
 GROUPED = [("/soap", ACTION, envelope(10, 20)), ("/soap", ACTION, envelope(5))]
+XSD = "http://www.w3.org/2001/XMLSchema"
+XSD_DECLARATIONS = (
+    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+    f'xmlns:xs="{XSD}"'
+)
 
 
 class ServiceLedgerTest(unittest.TestCase):
@@ -173,6 +178,52 @@ class SoapContractTest(unittest.TestCase):
         ):
             with self.subTest(code=code, message=message):
                 self.check_ledger("fault", [(envelope(-4), 500, fault(code=code, message=message))], expected_exit=1)
+
+    def test_ledger_requires_soap11_client_faultcode(self):
+        codes = (
+            ("<faultcode>soap:Server</faultcode>", 1),
+            ("<faultcode>not a QName</faultcode>", 1),
+            ("<faultcode>alt:Client</faultcode>", 1),
+            ('<faultcode xmlns:soap="urn:synthetic:other">soap:Client</faultcode>', 1),
+            ('<faultcode xmlns:alt="http://schemas.xmlsoap.org/soap/envelope/"> alt:Client </faultcode>', 0),
+        )
+        for code, expected_exit in codes:
+            with self.subTest(code=code):
+                self.check_ledger("fault", [(envelope(-4), 500, fault(code=code))], expected_exit=expected_exit)
+
+    def test_ledger_checks_explicit_total_type_in_scope(self):
+        declarations = XSD_DECLARATIONS
+        attributes = (
+            (f'{declarations} xsi:type="xs:string"', 1),
+            (f'{declarations} xsi:type="unknown:int"', 1),
+            (f'{declarations} xsi:type="xs:int extra"', 1),
+            (declarations.replace(f'"{XSD}"', '"urn:synthetic:other"') + ' xsi:type="xs:int"', 1),
+            (f'{declarations} xsi:type=" xs:int "', 0),
+            (f'{declarations} xmlns="{XSD}" xsi:type="int"', 0),
+            (f'{declarations} xmlns="{XSD}" xsi:type=":int"', 1),
+        )
+        for attrs, expected_exit in attributes:
+            with self.subTest(attrs=attrs):
+                response = total(30).replace("<m:total>", f"<m:total {attrs}>")
+                self.check_ledger("grouped", [
+                    (envelope(10, 20), 200, response),
+                    (envelope(5), 200, total(5)),
+                ], expected_exit=expected_exit)
+
+    def test_ledger_checks_explicit_items_and_fault_detail_types(self):
+        request = envelope(-4).replace("<m:Sum>", f"<m:Sum {XSD_DECLARATIONS}>")
+        for item_type, rejected_type, reason_type, expected_exit in (
+            ("xs:string", "xs:int", "xs:string", 1),
+            ("xs:int", "xs:string", "xs:string", 1),
+            ("xs:int", "xs:int", "xs:int", 1),
+            ("xs:int", "xs:int", "xs:string", 0),
+        ):
+            with self.subTest(item_type=item_type, rejected_type=rejected_type, reason_type=reason_type):
+                typed_request = request.replace("<m:Items>", f'<m:Items xsi:type="{item_type}">')
+                response = fault().replace("<m:ItemFault>", f"<m:ItemFault {XSD_DECLARATIONS}>")
+                response = response.replace("<m:rejectedItem>", f'<m:rejectedItem xsi:type="{rejected_type}">')
+                response = response.replace("<m:reason>", f'<m:reason xsi:type="{reason_type}">')
+                self.check_ledger("fault", [(typed_request, 500, response)], expected_exit=expected_exit)
 
     def test_ledger_accepts_all_five_cases_and_xsd_integer_forms(self):
         cases = {
