@@ -1,0 +1,6 @@
+RowId,ItemKey,Status,Note
+5,B,open,third source
+4,C,open,only source
+1,A,ready,first source
+3,B,closed,second source
+2,A,ready,duplicate from another source
