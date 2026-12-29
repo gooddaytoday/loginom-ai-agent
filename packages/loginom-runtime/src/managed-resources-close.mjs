@@ -98,7 +98,8 @@ export async function closeManagedResources(state, requests, { deadline } = {}) 
   if (state.browserProfile) {
     record("profile", "started")
     const removed = await Promise.allSettled([rm(state.browserProfile, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })])
-    results.push(...removed)
+    // Host retention collects a profile left in the attempt. The Windows one is outside it, so only the close reports it.
+    if (process.platform === "win32") results.push(...removed)
     record("profile", removed[0].status)
   }
   record("complete", state.startupCleanupFailed || results.some((result) => result.status === "rejected") ? "rejected" : "fulfilled")

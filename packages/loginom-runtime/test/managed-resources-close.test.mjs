@@ -22,7 +22,7 @@ server.listen(0,'127.0.0.1');await once(server,'listening');
 browser.listen(0,'127.0.0.1');await once(browser,'listening');
 const pending=Promise.withResolvers();
 const closeSocket=handle=>new Promise((resolve,reject)=>handle.close(error=>error?reject(error):resolve()));
-const state={browserProfile:profile,session:{directory:scenario==='diagnostic-unwritable'?join(profile,'owned-profile'):diagnostic},
+const state={browserProfile:scenario==='profile-stuck'?join(profile,'owned-profile','nested'):profile,session:{directory:scenario==='diagnostic-unwritable'?join(profile,'owned-profile'):diagnostic},
   client:{async close(){calls.push('client');if(scenario==='client-reject')throw Error('private injected failure');}},
   browserServer:{async close(){calls.push('server');if(scenario==='server-reject')throw Error('private injected failure');await closeSocket(server);}},
   browser:{async close(){calls.push('browser');await closeSocket(browser);}}
@@ -54,7 +54,7 @@ process.on('message',message=>{
 process.send({kind:'ready',profile,diagnostic});
 `
 
-for (const scenario of ["success", "package-blocked", "transport-false", "process-false", "retained", "missing", "reject", "client-reject", "server-reject", "unprepared", "diagnostic-unwritable"]) {
+for (const scenario of ["success", "package-blocked", "transport-false", "process-false", "retained", "missing", "reject", "client-reject", "server-reject", "unprepared", "diagnostic-unwritable", "profile-stuck"]) {
   test(`managed resource close drains admitted work and checks bridge ACK: ${scenario}`, async (t) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", CHILD,
       new URL("../src/managed-resources-close.mjs", import.meta.url).href, scenario],
@@ -76,12 +76,13 @@ for (const scenario of ["success", "package-blocked", "transport-false", "proces
     child.send("release")
     const actual = await result
     assert.equal(actual.kind, "result")
-    if (["success", "unprepared", "diagnostic-unwritable"].includes(scenario)) {
+    // Retention collects a profile left in the attempt. Only Windows keeps it elsewhere, so there a leftover fails the close.
+    if (["success", "unprepared", "diagnostic-unwritable"].includes(scenario) || scenario === "profile-stuck" && process.platform !== "win32") {
       assert.equal(actual.closed, true)
       assert.equal(actual.server, false)
       assert.equal(actual.browser, false)
       assert.deepEqual(actual.calls, scenario !== "unprepared" ? ["client", "bridge", "server", "browser"] : ["client", "server", "browser"])
-      await assert.rejects(stat(ready.profile), { code: "ENOENT" })
+      if (scenario !== "profile-stuck") await assert.rejects(stat(ready.profile), { code: "ENOENT" })
     } else {
       assert.equal(actual.error, "LOGINOM_RUNTIME_CLEANUP_FAILED")
       assert.equal(actual.closed, undefined)
@@ -107,7 +108,8 @@ for (const scenario of ["success", "package-blocked", "transport-false", "proces
       const last = records.at(-1)
       const blocked = ["transport-false", "process-false", "retained", "missing", "reject"].includes(scenario)
       assert.equal(last.stage, blocked ? "bridge_ack" : "complete")
-      assert.equal(last.status, ["success", "unprepared"].includes(scenario) ? "fulfilled" : "rejected")
+      assert.equal(last.status, actual.closed ? "fulfilled" : "rejected")
+      if (scenario === "profile-stuck") assert.equal(records.at(-2).stage + " " + records.at(-2).status, "profile rejected")
     }
     const exited = once(child, "exit", { signal: AbortSignal.timeout(5000) })
     child.send("dispose")
