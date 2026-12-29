@@ -349,7 +349,7 @@ function form(status: ConnectionStatus): Form {
   }
 }
 
-export const sameAddress = (typed: string, saved: string) => (URL.parse(typed.trim())?.href ?? typed.trim()) === saved
+const sameAddress = (typed: string, saved: string) => (URL.parse(typed.trim())?.href ?? typed.trim()) === saved
 
 /**
  * The person's words differ from the saved connection. An empty form holds none. A saved connection that waits for the

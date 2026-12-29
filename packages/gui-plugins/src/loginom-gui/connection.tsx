@@ -20,7 +20,7 @@ import {
   type Accessor,
 } from "solid-js"
 import type definition from "./index"
-import { namesSaved, sameAddress, type Draft } from "./machine"
+import { namesSaved, type Draft } from "./machine"
 import { failureText } from "./network/refusal"
 import { profileService } from "./target"
 
@@ -61,6 +61,8 @@ export function createConnection(
   let settingsOpen = false
   // Changes the person left without saving them wait for the next visit, until the application closes.
   let unsaved: Draft | undefined
+  // The draft that the last Save took: a chat connects with the saved one while other changes wait in the settings.
+  let sent: Draft | undefined
   let confirmingRecovery = false
   let visibleChips = 0
   let visibleDiagrams = 0
@@ -158,8 +160,7 @@ export function createConnection(
   }
 
   function activated(status: Status) {
-    // A chat can connect with what is saved while other changes wait in the settings.
-    if (unsaved && sameAddress(unsaved.url, status.url) && unsaved.username.trim() === status.username) unsaved = undefined
+    if (unsaved === sent) unsaved = undefined
 
     setConnectionVersion((value) => value + 1)
     const action = intent()
@@ -225,6 +226,7 @@ export function createConnection(
 
     setIntent(turn ? { source: "card", client: target, turn } : { source: "pill", client: target })
     dispatch({ type: "reset" })
+    sent = page().draft
     dispatch({ type: "submit", submit: "save", now: Date.now() })
   }
 
@@ -267,6 +269,7 @@ export function createConnection(
           onSave={() => {
             if (!settingsOrigin()) setIntent(undefined)
 
+            sent = page().draft
             dispatch({ type: "submit", submit: "save", now: Date.now() })
           }}
           onRecover={recover}

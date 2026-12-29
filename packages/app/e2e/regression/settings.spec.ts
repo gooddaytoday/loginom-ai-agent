@@ -2392,6 +2392,77 @@ test("Loginom keeps changes left unsaved, and Stop and Discard return to them an
   expect(fixture.saves).toEqual([])
 })
 
+test("a connection saved after its settings were left does not come back as unsaved changes", async ({ page }) => {
+  const fixture = loginomSettingsFixture()
+  const saved = { ...fixture.status, revision: 8, generation: 5, username: "reviewer", folder: "/reviewer" }
+  let current = fixture.status
+
+  const form = await openLoginomSettings(page, (request) => {
+    if (request.rpcID !== "loginom.connection") return
+
+    if (request.method === "save") current = saved
+
+    if (request.method === "save" || request.method === "status") return { output: { ok: true, value: current } }
+
+    return fixture.onRpc?.(request)
+  })
+
+  await form.getByRole("textbox", { name: "Username", exact: true }).fill("reviewer")
+  await form.getByLabel("Password", { exact: true }).fill("fixture-password")
+  const held = await holdRoute(page, /\/api\/rpc\/loginom\.connection\/check(?:\?|$)/, { method: "POST" })
+
+  try {
+    await form.getByRole("button", { name: "Save", exact: true }).click()
+    await held.arrived
+    await page.getByRole("tab", { name: "Network", exact: true }).click()
+    await expect(form).toHaveCount(0)
+  } finally {
+    held.release()
+  }
+
+  await expect.poll(() => current.username).toBe("reviewer")
+  await page.getByRole("tab", { name: "Loginom", exact: true }).click()
+  await expect(form.getByText("Connected as reviewer · folder /reviewer", { exact: true })).toBeVisible()
+  await expect(form.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
+})
+
+test("connecting from the status chip keeps a password left unsaved in the settings", async ({ page }) => {
+  const fixture = loginomSettingsFixture()
+  const ready = { ...fixture.status, revision: 8, generation: 5 }
+  fixture.status.state = "recoverable-error"
+  let saved = false
+  await mockWorkspace(page, {
+    name: "Loginom reconnect",
+    directory: "/test/loginom",
+    provider: NO_PROVIDER,
+    plugins: [loginomProductPlugin],
+    seed: { storage: { "opencode.e2e.loginom-composer": "1" } },
+    onRpc: (request) => {
+      if (request.rpcID !== "loginom.connection") return
+
+      if (request.method === "save") saved = true
+
+      if (saved && (request.method === "save" || request.method === "status")) return { output: { ok: true, value: ready } }
+
+      return fixture.onRpc?.(request)
+    },
+  })
+  await page.goto("/settings?tab=loginom")
+  const password = page.getByLabel("Password", { exact: true })
+  await password.fill("fixture-next-password")
+  await page.getByRole("tab", { name: "Network", exact: true }).click()
+  await expect(password).toHaveCount(0)
+
+  // The chip signs in with the saved password, not with the one that waits in the form.
+  await page.getByRole("button", { name: "Loginom connection", exact: true }).click()
+  await page.getByRole("button", { name: "Connect", exact: true }).click()
+  await expect(page.getByText(`Connected to ${loginomAddress}`)).toBeVisible()
+  expect(fixture.checks).toMatchObject([{ input: { password: { operation: "preserve" } } }])
+
+  await page.getByRole("tab", { name: "Loginom", exact: true }).click()
+  await expect(password).toHaveValue("fixture-next-password")
+})
+
 async function openProject(page: Page) {
   const settings = page.getByTestId("settings-screen")
   await settings.getByRole("combobox", { name: "Search", exact: true }).fill("Settings demo")
