@@ -1,0 +1,483 @@
+{
+  "status": "offline_reference_pending_studio_confirmation",
+  "output_roles": [
+    "items",
+    "document_diagnostics"
+  ],
+  "external_effects": {
+    "writes": []
+  },
+  "scenarios": {
+    "continue": {
+      "source": "documents.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Amount",
+              "type": "integer"
+            }
+          ],
+          "rows": [
+            [
+              7,
+              10
+            ],
+            [
+              7,
+              20
+            ],
+            [
+              9,
+              5
+            ]
+          ]
+        },
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": [
+            [
+              7,
+              "ok"
+            ],
+            [
+              8,
+              "malformed_xml"
+            ],
+            [
+              9,
+              "ok"
+            ]
+          ]
+        }
+      ]
+    },
+    "row_id": {
+      "source": "documents.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "RowId",
+              "type": "integer"
+            },
+            {
+              "name": "Amount",
+              "type": "integer"
+            }
+          ],
+          "rows": [
+            [
+              0,
+              10
+            ],
+            [
+              0,
+              20
+            ],
+            [
+              2,
+              5
+            ]
+          ]
+        },
+        {
+          "columns": [
+            {
+              "name": "RowId",
+              "type": "integer"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": [
+            [
+              0,
+              "ok"
+            ],
+            [
+              1,
+              "malformed_xml"
+            ],
+            [
+              2,
+              "ok"
+            ]
+          ]
+        }
+      ]
+    },
+    "whole_dataset": {
+      "source": "one.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "Amount",
+              "type": "integer"
+            }
+          ],
+          "rows": [
+            [
+              10
+            ],
+            [
+              20
+            ]
+          ]
+        },
+        {
+          "columns": [
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": [
+            [
+              "ok"
+            ]
+          ]
+        }
+      ]
+    },
+    "stop": {
+      "source": "documents.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Amount",
+              "type": "integer"
+            }
+          ],
+          "rows": [
+            [
+              7,
+              10
+            ],
+            [
+              7,
+              20
+            ]
+          ]
+        },
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": [
+            [
+              7,
+              "ok"
+            ],
+            [
+              8,
+              "malformed_xml"
+            ]
+          ]
+        }
+      ]
+    },
+    "replacement": {
+      "source": "corrected.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Amount",
+              "type": "integer"
+            }
+          ],
+          "rows": [
+            [
+              7,
+              10
+            ],
+            [
+              7,
+              20
+            ],
+            [
+              8,
+              15
+            ],
+            [
+              9,
+              5
+            ]
+          ]
+        },
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": [
+            [
+              7,
+              "ok"
+            ],
+            [
+              8,
+              "ok"
+            ],
+            [
+              9,
+              "ok"
+            ]
+          ]
+        }
+      ]
+    },
+    "strict_time": {
+      "source": "xsd-time.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Ref",
+              "type": "string"
+            },
+            {
+              "name": "Amount",
+              "type": "integer"
+            },
+            {
+              "name": "At",
+              "type": "datetime"
+            }
+          ],
+          "rows": [
+            [
+              11,
+              "A-11",
+              10,
+              "2026-01-03T07:00:00Z"
+            ],
+            [
+              11,
+              "A-11",
+              20,
+              "2026-01-03T08:00:00Z"
+            ]
+          ]
+        },
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": [
+            [
+              11,
+              "ok"
+            ],
+            [
+              12,
+              "invalid_xsd"
+            ],
+            [
+              13,
+              "malformed_xml"
+            ]
+          ]
+        }
+      ]
+    },
+    "escaped_literal": {
+      "source": "escaped.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Amount",
+              "type": "integer"
+            }
+          ],
+          "rows": []
+        },
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": [
+            [
+              8,
+              "malformed_xml"
+            ]
+          ]
+        }
+      ]
+    },
+    "unescape": {
+      "source": "escaped.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Amount",
+              "type": "integer"
+            }
+          ],
+          "rows": [
+            [
+              8,
+              15
+            ]
+          ]
+        },
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": [
+            [
+              8,
+              "ok"
+            ]
+          ]
+        }
+      ]
+    },
+    "empty": {
+      "source": "empty.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Amount",
+              "type": "integer"
+            }
+          ],
+          "rows": []
+        },
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": []
+        }
+      ]
+    },
+    "null_and_empty_cells": {
+      "source": "null.csv",
+      "outputs": [
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Amount",
+              "type": "integer"
+            }
+          ],
+          "rows": []
+        },
+        {
+          "columns": [
+            {
+              "name": "RequestId",
+              "type": "integer"
+            },
+            {
+              "name": "Status",
+              "type": "string"
+            }
+          ],
+          "rows": [
+            [
+              7,
+              "null_xml"
+            ],
+            [
+              8,
+              "empty_xml"
+            ]
+          ]
+        }
+      ]
+    }
+  }
+}
