@@ -760,23 +760,52 @@ def _scan_js_tokens(text):
     i = 0
     brace_depth = 0
     template_braces = []
+    paren_stack = []
     regex_allowed = True
+    prev_tok = None
+    prev_prev_tok = None
 
-    def skip_template_chunk(pos):
+    def emit(tok):
+        nonlocal prev_tok, prev_prev_tok
+        prev_prev_tok = prev_tok
+        prev_tok = tok
+        return tok
+
+    def decode_escape(pos):
+        nxt = text[pos]
+        if nxt == "\r":
+            return (pos + 2 if pos + 1 < n and text[pos + 1] == "\n" else pos + 1), ""
+        if nxt in ("\n", "\u2028", "\u2029"):
+            return pos + 1, ""
+        if nxt == "x" and pos + 3 <= n and re.fullmatch(r"[0-9a-fA-F]{2}", text[pos + 1:pos + 3]):
+            return pos + 3, chr(int(text[pos + 1:pos + 3], 16))
+        if nxt == "u" and pos + 1 < n and text[pos + 1] == "{":
+            close = text.find("}", pos + 2)
+            hex_val = text[pos + 2:close] if close > pos + 2 else ""
+            if hex_val and re.fullmatch(r"[0-9a-fA-F]+", hex_val):
+                return close + 1, chr(int(hex_val, 16))
+        if nxt == "u" and pos + 5 <= n and re.fullmatch(r"[0-9a-fA-F]{4}", text[pos + 1:pos + 5]):
+            return pos + 5, chr(int(text[pos + 1:pos + 5], 16))
+        return pos + 1, {"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt)
+
+    def read_template_chunk(pos):
         nonlocal brace_depth
+        buf = []
         while pos < n:
             ch = text[pos]
-            if ch == "\\":
-                pos += 2
+            if ch == "\\" and pos + 1 < n:
+                pos, decoded = decode_escape(pos + 1)
+                buf.append(decoded)
                 continue
             if ch == "`":
-                return pos + 1, False
+                return pos + 1, "".join(buf), "END"
             if ch == "$" and pos + 1 < n and text[pos + 1] == "{":
                 brace_depth += 1
                 template_braces.append(brace_depth)
-                return pos + 2, True
+                return pos + 2, "".join(buf), "EXPR"
+            buf.append(ch)
             pos += 1
-        return pos, False
+        return pos, "".join(buf), "END"
 
     while i < n:
         ch = text[i]
@@ -784,49 +813,40 @@ def _scan_js_tokens(text):
             i += 1
             continue
         if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            nl = text.find("\n", i + 2)
-            i = n if nl < 0 else nl + 1
+            i += 2
+            while i < n and text[i] not in ("\n", "\r", "\u2028", "\u2029"):
+                i += 1
             continue
         if ch == "/" and i + 1 < n and text[i + 1] == "*":
             end = text.find("*/", i + 2)
             i = n if end < 0 else end + 2
             continue
         if ch in ("'", '"'):
-            quote = ch
+            quote_ch = ch
             i += 1
             buf = []
             while i < n:
                 c = text[i]
                 if c == "\\" and i + 1 < n:
-                    nxt = text[i + 1]
-                    i += 2
-                    if nxt == "x" and i + 2 <= n:
-                        buf.append(chr(int(text[i:i + 2], 16)) if re.fullmatch(r"[0-9a-fA-F]{2}", text[i:i + 2]) else nxt)
-                        i += 2 if re.fullmatch(r"[0-9a-fA-F]{2}", text[i:i + 2]) else 0
-                    elif nxt == "u" and i < n and text[i] == "{":
-                        close = text.find("}", i + 1)
-                        hex_val = text[i + 1:close] if close > i + 1 else ""
-                        if hex_val and re.fullmatch(r"[0-9a-fA-F]+", hex_val):
-                            buf.append(chr(int(hex_val, 16)))
-                            i = close + 1
-                        else:
-                            buf.append(nxt)
-                    elif nxt == "u" and i + 4 <= n and re.fullmatch(r"[0-9a-fA-F]{4}", text[i:i + 4]):
-                        buf.append(chr(int(text[i:i + 4], 16)))
-                        i += 4
-                    else:
-                        buf.append({"n": "\n", "r": "\r", "t": "\t"}.get(nxt, nxt))
+                    i, decoded = decode_escape(i + 1)
+                    buf.append(decoded)
                     continue
-                if c == quote:
+                if c == quote_ch:
                     i += 1
                     break
                 buf.append(c)
                 i += 1
-            yield ("STRING", "".join(buf))
+            yield emit(("STRING", "".join(buf)))
             regex_allowed = False
             continue
         if ch == "`":
-            i, regex_allowed = skip_template_chunk(i + 1)
+            i, chunk, end_kind = read_template_chunk(i + 1)
+            if end_kind == "END":
+                yield emit(("STRING", chunk))
+                regex_allowed = False
+            else:
+                yield emit(("TEMPLATE_HEAD", chunk))
+                regex_allowed = True
             continue
         if ch == "/" and regex_allowed:
             j = i + 1
@@ -837,7 +857,7 @@ def _scan_js_tokens(text):
                 if c == "\\":
                     j += 2
                     continue
-                if c == "\n":
+                if c in ("\n", "\r", "\u2028", "\u2029"):
                     break
                 if c == "[":
                     in_class = True
@@ -852,6 +872,7 @@ def _scan_js_tokens(text):
                 j += 1
             if closed:
                 i = j
+                emit(("REGEX", ""))
                 regex_allowed = False
                 continue
         if ch.isalpha() or ch in ("_", "$"):
@@ -859,22 +880,46 @@ def _scan_js_tokens(text):
             while j < n and (text[j].isalnum() or text[j] in ("_", "$")):
                 j += 1
             ident = text[i:j]
-            yield ("IDENT", ident)
-            regex_allowed = ident in JS_REGEX_PREFIX_KEYWORDS
+            is_member = prev_tok == ("PUNCT", ".")
+            yield emit(("IDENT", ident))
+            regex_allowed = (ident in JS_REGEX_PREFIX_KEYWORDS) and not is_member
             i = j
             continue
         if ch.isdigit():
             j = i + 1
             while j < n and (text[j].isalnum() or text[j] in ("_", ".")):
                 j += 1
-            yield ("NUM", text[i:j])
+            yield emit(("NUM", text[i:j]))
             regex_allowed = False
             i = j
             continue
+        if text[i:i + 3] == "...":
+            yield emit(("PUNCT", "..."))
+            regex_allowed = True
+            i += 3
+            continue
         if ch in ("+", "-") and i + 1 < n and text[i + 1] == ch:
-            yield ("PUNCT", ch + ch)
+            yield emit(("PUNCT", ch + ch))
             regex_allowed = False
             i += 2
+            continue
+        if ch == "(":
+            ctx = (
+                "cond"
+                if prev_tok in (("IDENT", "if"), ("IDENT", "while"), ("IDENT", "for"), ("IDENT", "with"))
+                and prev_prev_tok != ("PUNCT", ".")
+                else "expr"
+            )
+            paren_stack.append(ctx)
+            yield emit(("PUNCT", ch))
+            regex_allowed = True
+            i += 1
+            continue
+        if ch == ")":
+            ctx = paren_stack.pop() if paren_stack else "expr"
+            yield emit(("PUNCT", ch))
+            regex_allowed = ctx == "cond"
+            i += 1
             continue
         if ch == "{":
             brace_depth += 1
@@ -882,10 +927,16 @@ def _scan_js_tokens(text):
             if template_braces and brace_depth == template_braces[-1]:
                 template_braces.pop()
                 brace_depth -= 1
-                i, regex_allowed = skip_template_chunk(i + 1)
+                i, chunk, end_kind = read_template_chunk(i + 1)
+                if end_kind == "END":
+                    yield emit(("TEMPLATE_TAIL", chunk))
+                    regex_allowed = False
+                else:
+                    yield emit(("TEMPLATE_MIDDLE", chunk))
+                    regex_allowed = True
                 continue
             brace_depth = max(0, brace_depth - 1)
-        yield ("PUNCT", ch)
+        yield emit(("PUNCT", ch))
         regex_allowed = ch in JS_REGEX_PREFIX_PUNCT
         i += 1
 
@@ -912,22 +963,38 @@ def _direct_client_imports(source_bytes):
             if (nxt_kind, nxt_val) == ("PUNCT", "("):
                 if i + 3 < n and tokens[i + 2][0] == "STRING" and tokens[i + 3] in (("PUNCT", ")"), ("PUNCT", ",")):
                     add(tokens[i + 2][1])
+                elif (
+                    i + 2 < n
+                    and tokens[i + 2][0] == "TEMPLATE_HEAD"
+                    and tokens[i + 2][1].startswith(("./", "../"))
+                    and ("?" in tokens[i + 2][1] or "#" in tokens[i + 2][1])
+                ):
+                    add(tokens[i + 2][1])
                 continue
             if nxt_kind == "STRING":
                 add(nxt_val)
                 continue
             j = i + 1
+            clause_depth = 0
             while j < n and tokens[j] not in (("PUNCT", ";"), ("PUNCT", "="), ("PUNCT", "("), ("PUNCT", ")")):
-                if tokens[j] == ("IDENT", "from"):
-                    if j + 1 < n and tokens[j + 1][0] == "STRING":
-                        add(tokens[j + 1][1])
+                if tokens[j] == ("PUNCT", "{"):
+                    clause_depth += 1
+                elif tokens[j] == ("PUNCT", "}"):
+                    clause_depth = max(0, clause_depth - 1)
+                elif (
+                    clause_depth == 0
+                    and tokens[j] == ("IDENT", "from")
+                    and j + 1 < n
+                    and tokens[j + 1][0] == "STRING"
+                ):
+                    add(tokens[j + 1][1])
                     break
                 j += 1
         elif value == "export" and i + 1 < n:
             nxt = tokens[i + 1]
             if nxt == ("PUNCT", "*"):
                 j = i + 2
-                if j + 1 < n and tokens[j] == ("IDENT", "as") and tokens[j + 1][0] == "IDENT":
+                if j + 1 < n and tokens[j] == ("IDENT", "as") and tokens[j + 1][0] in ("IDENT", "STRING"):
                     j += 2
                 if j + 1 < n and tokens[j] == ("IDENT", "from") and tokens[j + 1][0] == "STRING":
                     add(tokens[j + 1][1])
@@ -961,10 +1028,22 @@ def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
                 raw = b""
             cache[path] = raw
         for rel in _direct_client_imports(cache[path]):
-            rel_path = unquote(urlsplit(rel).path)
-            if not rel_path or rel_path.startswith("/") or "\x00" in rel_path:
+            raw_path = urlsplit(rel).path
+            if not raw_path or raw_path.startswith("/") or re.search(r"%2[fF]|%5[cC]", raw_path):
                 continue
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), rel_path))
+            decoded = unquote(raw_path)
+            if "\x00" in decoded or "\\" in decoded:
+                continue
+            segments = path.split("/")[:-1]
+            for seg in decoded.split("/"):
+                if seg == ".":
+                    continue
+                if seg == "..":
+                    if segments:
+                        segments.pop()
+                    continue
+                segments.append(seg)
+            target = "/".join(segments)
             if not target.startswith(CLIENT_LIB):
                 continue
             seen.add(target)

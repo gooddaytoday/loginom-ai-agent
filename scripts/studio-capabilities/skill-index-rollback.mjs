@@ -285,9 +285,14 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     report.requiredSkillCapDelta = report.skillBytes - maxSkillBytes;
   }
 
-  // Validate all destination types before mutating anything on disk.
+  // Validate all source and destination types before mutating anything on disk.
   ensureRegularOrMissing(rootPath);
   ensureRegularOrMissing(skillPath);
+  const opsPathsToRemove = [...expectedOpsFiles].map(name => join(opsDir, name));
+  const indexPathsToRemove = indexFiles.map(name => join(studioDir, name));
+  for (const p of [...opsPathsToRemove, ...indexPathsToRemove]) {
+    ensureRegularOrMissing(p);
+  }
   const refsDirPath = join(skillDir, 'references');
   if (pendingWrites.length > 0) {
     try {
@@ -314,35 +319,54 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   for (const [dest] of pendingWrites) {
     if (existingPending.has(dest)) snapshotFile(dest);
   }
-  const opsPathsToRemove = [...expectedOpsFiles].map(name => join(opsDir, name));
-  const indexPathsToRemove = indexFiles.map(name => join(studioDir, name));
   for (const p of [...opsPathsToRemove, ...indexPathsToRemove]) {
     snapshotFile(p);
   }
-  const newPaths = pendingWrites.map(([dest]) => dest).filter(dest => !existingPending.has(dest));
+  const createdPaths = [];
+  const mutatedPaths = [];
 
   // --- Phase 2: Write new/updated files first, then remove old files; roll back on any failure. ---
   try {
     if (pendingWrites.length > 0) {
       mkdirSync(refsDirPath, {recursive: true});
       for (const [dest, body] of pendingWrites) {
+        if (!existingPending.has(dest)) createdPaths.push(dest);
+        else mutatedPaths.push(dest);
         writeFileSync(dest, body, 'utf8');
       }
     }
+    mutatedPaths.push(skillPath);
     writeFileSync(skillPath, nextSkill, 'utf8');
+    mutatedPaths.push(rootPath);
     writeFileSync(rootPath, monoRegistry, 'utf8');
     for (const p of opsPathsToRemove) {
+      mutatedPaths.push(p);
       rmSync(p, {force: true});
     }
     for (const p of indexPathsToRemove) {
+      mutatedPaths.push(p);
       rmSync(p, {force: true});
     }
   } catch (err) {
-    for (const p of newPaths) {
-      rmSync(p, {force: true});
+    const restoreErrors = [];
+    for (const p of createdPaths.toReversed()) {
+      try {
+        rmSync(p, {force: true});
+      } catch (restoreErr) {
+        restoreErrors.push(restoreErr);
+      }
     }
-    for (const [p, buf] of snapshots) {
-      writeFileSync(p, buf);
+    for (const p of [...new Set(mutatedPaths)].toReversed()) {
+      if (!snapshots.has(p)) continue;
+      if (p === err?.path) continue;
+      try {
+        writeFileSync(p, snapshots.get(p));
+      } catch (restoreErr) {
+        restoreErrors.push(restoreErr);
+      }
+    }
+    if (restoreErrors.length > 0) {
+      err.restoreErrors = restoreErrors;
     }
     throw err;
   }

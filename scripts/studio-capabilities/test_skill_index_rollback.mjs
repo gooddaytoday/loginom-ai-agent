@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -295,4 +295,34 @@ test('rollback rejects trailing code in domain registry and preserves tree when 
   rmSync(blocker, {recursive: true, force: true});
   const retryReport = rollbackStudioRouting(dirEisdir, {with2249: true});
   assert.equal(retryReport.symbols, 106);
+
+  // Symlink replacing a domain file slated for deletion must be rejected in Phase 1 before any mutation.
+  const dirSym = cloneFixture(t);
+  const opsS = join(dirSym, 'packages/loginom-runtime/client/lib/studio-ops');
+  const targetCopy = join(dirSym, 'storage-target.mjs');
+  const stSymPath = join(opsS, 'registry-storage.mjs');
+  writeFileSync(targetCopy, readFileSync(stSymPath));
+  rmSync(stSymPath);
+  symlinkSync(targetCopy, stSymPath);
+  const regSBefore = readFileSync(join(opsS, 'registry.mjs'), 'utf8');
+  assert.throws(() => rollbackStudioRouting(dirSym, {with2249: false}), /Cannot overwrite non-regular file/);
+  assert.equal(readFileSync(join(opsS, 'registry.mjs'), 'utf8'), regSBefore);
+
+  // Read-only registry.mjs failing in Phase 2 must still restore SKILL.md and delete newly written studio-operations.md.
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const dirRo = cloneFixture(t);
+    const opsR = join(dirRo, 'packages/loginom-runtime/client/lib/studio-ops');
+    const skillR = join(dirRo, 'packages/product/skills/loginom-automation');
+    const regRPath = join(opsR, 'registry.mjs');
+    const skillRBefore = readFileSync(join(skillR, 'SKILL.md'), 'utf8');
+    chmodSync(regRPath, 0o444);
+    try {
+      assert.throws(() => rollbackStudioRouting(dirRo, {with2249: true}), /EACCES|EPERM/);
+      assert.equal(readFileSync(join(skillR, 'SKILL.md'), 'utf8'), skillRBefore);
+      assert.equal(existsSync(join(skillR, 'references/studio-operations.md')), false);
+      assert.equal(readdirSync(opsR).filter(n => /^registry-.+\.mjs$/.test(n)).length, 12);
+    } finally {
+      chmodSync(regRPath, 0o644);
+    }
+  }
 });

@@ -3033,7 +3033,28 @@ class MergeGateTest(unittest.TestCase):
             ],
         )
 
-        # Comments do not trigger false CLOSURE_DEP; query/percent-encoded imports DO trigger CLOSURE_DEP.
+        # Codex & Cursor delta regression edge cases.
+        edge_cases = (
+            ("if_regex", "if (ok) /'/.test(text);\nimport './helper.mjs';\n", ["./helper.mjs"]),
+            ("while_regex", "while (flag) /\"/.test(x);\nimport {r} from './helper.mjs';\n", ["./helper.mjs"]),
+            ("default_prop_div", "const ratio = config.default / (await import('./helper.mjs')).scale;\n", ["./helper.mjs"]),
+            ("from_alias", "import { from as build } from './helper.mjs';\n", ["./helper.mjs"]),
+            ("from_binding", "import { from } from './helper.mjs';\n", ["./helper.mjs"]),
+            ("as_from_nospace", "import{abc as from}from'./helper.mjs';\n", ["./helper.mjs"]),
+            ("default_from", "import from from './helper.mjs';\n", ["./helper.mjs"]),
+            ("ns_from", "import * as from from './helper.mjs';\n", ["./helper.mjs"]),
+            ("tpl_query_interp", "await import(`./helper.mjs?${'./fake.mjs'}`);\n", ["./helper.mjs?"]),
+            ("tpl_literal", "await import(`./helper.mjs`);\n", ["./helper.mjs"]),
+            ("spread_import", "load(...import('./helper.mjs').then(() => []));\n", ["./helper.mjs"]),
+            ("export_str_ns", "export * as \"helper-lib\" from './helper.mjs';\n", ["./helper.mjs"]),
+            ("cr_line_comment", "// hello\rimport './helper.mjs';\n", ["./helper.mjs"]),
+            ("line_continuation", "import '.\\\n/helper.mjs';\n", ["./helper.mjs"]),
+        )
+        for label, src, expected in edge_cases:
+            with self.subTest(edge=label):
+                self.assertEqual(gate._direct_client_imports(src.encode("utf-8")), expected)
+
+        # Comments do not trigger false CLOSURE_DEP; query/percent-encoded and ./sub//../ imports DO trigger CLOSURE_DEP.
         check_pair(
             {STUDIO_OPS + "op-a.mjs": "export const a = 2;\n"},
             {STUDIO_OPS + "comment-only.mjs": "// import {a} from './op-a.mjs';\nexport const c = 1;\n"},
@@ -3042,13 +3063,15 @@ class MergeGateTest(unittest.TestCase):
         url_base = commit(self.domain_repo_files({
             STUDIO_OPS + "helper-mapping.mjs": "export const h = 1;\n",
             STUDIO_OPS + "helper.mjs": "export const x = 1;\n",
+            STUDIO_OPS + "sub/helper.mjs": "export const s = 1;\n",
         }))
-        for label, imp_expr in (
-            ("query_spec", "import {x} from './helper.mjs?view=1';\n"),
-            ("fragment_spec", "import {x} from './helper.mjs#part';\n"),
-            ("percent_spec", "import {h} from './helper%2dmapping.mjs';\n"),
+        for label, imp_expr, target_rel in (
+            ("query_spec", "import {x} from './helper.mjs?view=1';\n", "helper.mjs"),
+            ("fragment_spec", "import {x} from './helper.mjs#part';\n", "helper.mjs"),
+            ("percent_spec", "import {h} from './helper%2dmapping.mjs';\n", "helper-mapping.mjs"),
+            ("double_slash_dotdot", "import {s} from './sub//../helper.mjs';\n", "sub/helper.mjs"),
         ):
-            target_file = STUDIO_OPS + ("helper-mapping.mjs" if "percent" in label else "helper.mjs")
+            target_file = STUDIO_OPS + target_rel
             git("checkout", "-q", "--detach", url_base)
             u_up = commit({target_file: "export const changed = 2;\n"})
             git("checkout", "-q", "--detach", url_base)
