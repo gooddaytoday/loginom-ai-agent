@@ -67,6 +67,7 @@
 Из `acceptance/`:
 
 ```sh
+python3 test_commands.py
 python3 oracle.py --check
 python3 oracle.py | cmp - expected.json
 ```

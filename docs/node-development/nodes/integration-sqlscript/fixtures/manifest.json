@@ -13,8 +13,8 @@
   "files": {
     "commands.json": {
       "role": "Переменные и операнды одиночного и разделённого скриптов",
-      "bytes": 830,
-      "sha256": "6ebbce18dfdd4570a3231aa99ebaaa65a4babbd78dbe2e0044ee118f7fb7dbfd"
+      "bytes": 834,
+      "sha256": "cbc267752960df5ff716637ffd0201f7deb6a3364194979df20a2114d1070ebc"
     },
     "ledger-rows.csv": {
       "role": "Построчный ввод с пустой строкой",
