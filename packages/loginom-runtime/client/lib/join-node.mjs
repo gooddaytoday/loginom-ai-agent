@@ -5,11 +5,11 @@ import {closePreparedWizard} from './node-wizard-close.mjs';
 import {createTabularTransformNodeSupport} from './calculator-node.mjs';
 import {validateJoinParameters,resolveJoinKeys,joinOutputFields,requireJoinOutputLayout} from './join-parameters.mjs';
 import {configureJoin,joinReady,advanceJoinInputColumns} from './join-procedure.mjs';
-import {configureJoinInputs,configureJoinOutput,effectiveJoinInput,unboundJoinInputs} from './join-mappings.mjs';
+import {configureJoinInputs,configureJoinOutput,effectiveJoinInput} from './join-mappings.mjs';
 import {joinConfigurationReadback} from './join-readback.mjs';
 import {joinParametersSchema} from './node-api.mjs';
 import {preflightTabularSource} from './sorting-preflight.mjs';
-import {inputSchemaOrigin,savedInputRefusal} from './saved-inputs.mjs';
+import {configureLostKeyInputs,inputSchemaOrigin,savedInputRefusal} from './saved-inputs.mjs';
 import {configureDerivedInlineMapping} from './grouping-inline-mapping.mjs';
 import {verifyJoinOutputSync} from './join-output-sync.mjs';
 const need=(v,m)=>{if(!v)throw Error(m);};
@@ -82,22 +82,9 @@ async function configureJoinSettings(channel,sent,{request}){
  const done=await channel.observe({condition:'join accepted by Loginom',ready:s=>s.wizard?.stage==='done'});
  return {...changed,...(inline_mapping?{inline_mapping}:{}),validation:{status:'accepted_by_loginom_next',node_context:done.prepared_node_context}};
 }
-// Loginom keeps an input column that lost its source while a saved key uses it, and opens the node on its input columns.
-// Save the requested keys first: automatic synchronization then drops the column when the input opens again.
-async function configureSavedJoinInputs(channel,mappings,ctx,request,finishWizard,options){
- const configured=()=>configureJoinInputs(channel,mappings,ctx,request,finishWizard,options);
- const unbound=ports=>ports.flatMap(p=>unboundJoinInputs(p.native_mapping).map(name=>'input '+p.port+' '+JSON.stringify(name.slice(0,100))
-  +(p.native_mapping.autosync?'':' (automatic synchronization is off)')));
- const first=await configured();
- if(request.target.kind==='new'||!request.parameters.keys||!unbound(first.ports).length)return first;
- await openPreparedWizard(channel);
- await advanceJoinInputColumns(channel,request);
- await configureJoinSettings(channel,request.parameters,{request});
- await finishWizard('done');
- const second=await configured(),left=unbound(second.ports);
- need(!left.length,'Join input columns still have no source: '+left.slice(0,12).join(', '));
- return second;
-}
+const configureSavedJoinInputs=(channel,mappings,ctx,request,finishWizard,options)=>configureLostKeyInputs(channel,{name:'Join',finishWizard,
+ configured:()=>configureJoinInputs(channel,mappings,ctx,request,finishWizard,options),keys:request.target.kind==='existing'&&request.parameters.keys,
+ advance:()=>advanceJoinInputColumns(channel,request),settings:()=>configureJoinSettings(channel,request.parameters,{request})});
 export function createJoinNodeSupport(config){return createTabularTransformNodeSupport(config,{
  type:'transform.join_data',modes:['inner','left','right','full','difference'],revision:'join-v5-internal-1',readback:joinConfigurationReadback,parameterSchema:joinParametersSchema,
  validate:validateJoinParameters,preflight:preflightJoin,configureInputs:configureSavedJoinInputs,

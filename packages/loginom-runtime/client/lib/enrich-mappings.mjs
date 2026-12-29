@@ -34,7 +34,8 @@ export async function configureEnrichInputs(channel,mappings,ctx,request,finishW
   if(error)throw error;
  }
  try{
-  if(request.parameters.enrichment)validateEnrichSchemas(request,observations.map(o=>o.fields));
+  // A saved column without a source is neither a key nor an output field.
+  if(request.parameters.enrichment)validateEnrichSchemas(request,observations.map(o=>o.fields.filter(f=>f.source!==null)));
  }catch(e){await closePreparedWizard(channel);throw e;}
  const results=[];
  for(const port of [...ports].reverse()){
@@ -43,14 +44,15 @@ export async function configureEnrichInputs(channel,mappings,ctx,request,finishW
   let s=await channel.observe({condition:'enrich input '+port+' before configuration',readMappings:true,ready});
   const planned=observations[port],requested=planned.mapping,sources=s.node_mapping.source_fields.map(f=>({...f,used:true}));
   need(JSON.stringify(schema(effectiveEnrichInput(requested,s.node_mapping)))===JSON.stringify(schema(planned.fields)),'Enrich input changed after validation');
-  const changes=[];
+  // Order and automatic synchronization wait until the columns without a source are gone.
+  const changes=[],whole=s.node_mapping.target_fields.every(f=>f.source);
   if(requested.fields){
    changes.push(await configureOutputFields(channel,requested,sources));
    s=await channel.observe({condition:'enrich input '+port+' fields edited',readMappings:true,ready});
    const resolved=resolveConfiguredOutputMapping(requested,sources,s.node_mapping);
-   changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));
+   if(whole)changes.push(await reorderOutputFields(channel,resolved.fields.map(f=>f.current.record_id)));
   }
-  if(requested.autosync!==undefined)changes.push(await configureOutputAutosync(channel,requested.autosync));
+  if(requested.autosync!==undefined&&whole)changes.push(await configureOutputAutosync(channel,requested.autosync));
   s=await channel.observe({condition:'enrich input '+port+' final mapping',readMappings:true,ready});
   const native_mapping=s.node_mapping,definition=await readOutputDefinitionPages(channel,{expectedCount:native_mapping.target_fields.length});
   need(definition.fields.every((f,i)=>['name','label','type','data_kind'].every(k=>f[k]===native_mapping.target_fields[i][k])),'Enrich input rendered definition differs');

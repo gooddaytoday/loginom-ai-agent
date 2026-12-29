@@ -9,7 +9,7 @@ export const effectiveJoinInput=(mapping,native)=>{
  const resolved=resolveConfiguredOutputMapping(mapping,native.source_fields.map(f=>({...f,used:true})),native);
  return resolved.fields??native.target_fields;
 };
-export const unboundJoinInputs=native=>native.target_fields.filter(f=>!f.source).map(f=>f.name);
+const unboundJoinInputs=native=>native.target_fields.filter(f=>!f.source).map(f=>f.name);
 const schema=fields=>fields.map(({name,label,type})=>({name,label,type}));
 function preflightJoinSchemas(request,preflight){
  const proof=preflight?.proofs;
