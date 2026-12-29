@@ -1,0 +1,92 @@
+{
+  "format": {
+    "encoding": "utf-8",
+    "bom": false,
+    "line_ending": "LF",
+    "delimiter": ",",
+    "decimal_separator": ".",
+    "header": true,
+    "null_marker": "?",
+    "text_qualifier": "\"",
+    "empty_string_token": "\"\""
+  },
+  "files": {
+    "commands.json": {
+      "role": "Переменные и операнды одиночного и разделённого скриптов",
+      "bytes": 830,
+      "sha256": "6ebbce18dfdd4570a3231aa99ebaaa65a4babbd78dbe2e0044ee118f7fb7dbfd"
+    },
+    "ledger-rows.csv": {
+      "role": "Построчный ввод с пустой строкой",
+      "columns": [
+        {
+          "name": "Id",
+          "label": "Id",
+          "type": "integer"
+        },
+        {
+          "name": "Value",
+          "label": "Value",
+          "type": "string"
+        }
+      ],
+      "rows": 3,
+      "bytes": 30,
+      "sha256": "74fe786838b55837750dd75a8ee0f3298d06f06686e325ffd3cda683f2f497f2"
+    },
+    "ledger-empty.csv": {
+      "role": "Подключённый ввод без строк",
+      "columns": [
+        {
+          "name": "Id",
+          "label": "Id",
+          "type": "integer"
+        },
+        {
+          "name": "Value",
+          "label": "Value",
+          "type": "string"
+        }
+      ],
+      "rows": 0,
+      "bytes": 9,
+      "sha256": "f52e70cd3267b8df062da143dcb9dc9865667c31fe9d026d96dde245a5df64a2"
+    },
+    "ledger.csv": {
+      "role": "Отложенный отказ NOT NULL на второй строке",
+      "columns": [
+        {
+          "name": "Id",
+          "label": "Id",
+          "type": "integer"
+        },
+        {
+          "name": "Value",
+          "label": "Value",
+          "type": "string"
+        }
+      ],
+      "rows": 3,
+      "bytes": 29,
+      "sha256": "f748aadc731538391d5b4c86b5a9cd1129e9fe9256135d1c6c74a62cca86db9d"
+    },
+    "duplicate-keys.csv": {
+      "role": "Две последовательные записи одного ключа",
+      "columns": [
+        {
+          "name": "Key",
+          "label": "Key",
+          "type": "string"
+        },
+        {
+          "name": "Amount",
+          "label": "Amount",
+          "type": "integer"
+        }
+      ],
+      "rows": 2,
+      "bytes": 20,
+      "sha256": "0f237ed6ec888271c49fb7e90d001eca0f567ca8d9eae0b9512e2da904d275ec"
+    }
+  }
+}
