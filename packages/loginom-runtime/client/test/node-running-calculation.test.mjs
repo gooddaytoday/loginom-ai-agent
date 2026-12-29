@@ -291,3 +291,25 @@ for(const reply of ['unclicked','never'])test('a launch that may not have been m
  f.complete();if(reply==='never')return;
  const {outcome}=await f.runtime.stopNodeApply('run');assert.deepEqual([outcome.status,outcome.cleanup_complete],['FAILED',true]);assert.equal(f.runtime.hasUnsettledWork(),false);
 });
+test('a stop that comes while the end of a source run is being confirmed ends the step before its edit',async t=>{
+ const f=fixture(t,{edit:true,upstream:false});await f.running();
+ once(f,x=>x.startsWith('show_process_node'),()=>f.runtime.stopNodeApply('run'));f.complete();
+ const {outcome}=await settled(f);
+ assert.match(outcome.error.message,/source node «Порядок» had just been calculated.*stays calculated.*nothing was changed.*NEW operation_id/);
+ assert.deepEqual([outcome.status,outcome.effect_possible,outcome.cleanup_complete],['NOT_APPLIED',false,true]);
+ assert.equal(f.launches(),1);assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+// The console of a running launch is redrawn all the time: a read that caught it so says nothing about the run.
+test('a release asked while the process console is redrawn still finds that the run goes on',async t=>{
+ const f=fixture(t,{upstream:false,flicker:true});await cancelled(f);
+ for(const id of ['release-1','release-2'])assert.match((await release(f,id)).error.message,/calculation of this node is still running/);
+ f.complete();
+});
+test('a stop waits for a launch that has not returned yet, and one that failed may be asked again',async t=>{
+ const f=fixture(t,{upstream:false});await cancelled(f);
+ const drivers=f.operation().nodeApplyDrivers,gestures=f.gestures.length;drivers.launchSettled=()=>new Promise(()=>{});
+ await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/has not returned yet.*repeat dock_node_stop/);assert.equal(f.gestures.length,gestures);
+ drivers.launchSettled=()=>new Promise(resolve=>setTimeout(resolve,300));
+ const stop=f.runtime.stopNodeApply('run');await new Promise(resolve=>setTimeout(resolve,150));assert.equal(f.gestures.length,gestures);
+ assert.equal((await stop).outcome.output.execution.status,'cancelled');free(f);
+});

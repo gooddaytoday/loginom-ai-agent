@@ -68,6 +68,21 @@ async function fixture(fault,phase='finish',receipt=refused){
  return {f,page,operation,calls,records,outcome:job.outcome};
 }
 
+test('a reread of a script tells when its launch has really returned, though its source admission gave up before',async()=>{
+ const launch=Promise.withResolvers(),planned=structuredClone(request());planned.target.type='programming.javascript';
+ const need=(ok,message)=>{if(!ok)throw Error(message);},verified=value=>({verified:true,cleanup_complete:true,...value});
+ const create=vm.runInNewContext('('+createNodeReadDrivers.toString()+')',{need,verified,isUnchangedTextImportExecution:()=>false,isUnchangedTransformExecution:()=>false,
+  createNodeProcedure:()=>({}),createNodeExecutionProcedure:()=>({async prepare(){}}),finishConfiguredGraph:()=>launch.promise,
+  withJavascriptSourcePolicyBoundary:(_,work)=>work(),createJavascriptSourceAdmission:()=>({
+   admit:async()=>({intent:'preserve',effective_source:{source_sha256:'source'},settings_sha256:'settings'}),
+   withEffect:async(_,work)=>{work();throw Error('Source admission deadline');}})});
+ const operation={id:'read-ru',parameters:planned},ctx={...node,workflow_ref:workflow,node,deadline:Date.now()+1000};
+ const drivers=create({operation,now:Date.now,onRecord:async e=>e,receiptOptions:()=>({})},{targetOrigin:'https://loginom.invalid',targetBuild:build});
+ await drivers.beforeTarget(ctx);assert.equal(drivers.launchSettled(),undefined);
+ await assert.rejects(drivers.finishGraph('execute',ctx),/admission deadline/);
+ const returned=drivers.launchSettled().then(()=>'returned'),look=()=>Promise.race([returned,new Promise(r=>setTimeout(r,20,'working'))]);
+ assert.equal(await look(),'working');launch.resolve({verified:true});assert.equal(await look(),'returned');
+});
 test('a refused read finish exposes release, retains its source and admits an actual save without replay',async()=>{
  const {f,page,operation,calls,records}=await fixture();
  const inspected=(await f.inspect({operationId:'read-ru'})).output;

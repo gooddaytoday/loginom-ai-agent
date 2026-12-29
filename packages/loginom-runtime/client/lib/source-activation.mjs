@@ -164,6 +164,13 @@ export async function activateSources(options,ctx,config){
   if(operation.nodeApply)operation.nodeApply.target_preflight_effect_possible=priorEffect;
   (operation.activatedSources??=new Set()).add(found.ref.node_id);
   (operation.sourcesRun??=[]).push(String(found.label).slice(0,100));
+  // The stop came too late for this run, and not for what would follow: the next source and the edit itself.
+  if(ctx.stopSignal?.aborted){
+   const instruction='Repeat this request with a NEW operation_id if the edit is still wanted.';
+   const error=Error('This step was stopped as asked when the source node «'+operation.sourcesRun.at(-1)+'» had just been calculated: it stays calculated, and nothing was changed in this node. '+instruction);
+   error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
+   throw error;
+  }
   // The nodes below a script take its fields only from the run that made them (managedJavascriptPreviewAdmission). A read refused
   // cleanly stops nothing here: a node that needs those fields then says so itself.
   if(found.type==='programming.javascript'&&source.kind==='table'){
