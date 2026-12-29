@@ -1,0 +1,27 @@
+{
+  "id": "datamining-linregression-fit",
+  "title": "Оценка коэффициентов простой линейной регрессии",
+  "prompt": "Импортируй train.csv в Loginom как UTF-8 CSV с запятой, заголовком и десятичной точкой. X и Y — непрерывные вещественные поля.\n\nОбучи нативный узел «Линейная регрессия»: Y — целевое поле, X — единственный фактор, метод включения (Enter), с константой. Используй все строки, без разбиения, нормализации, регуляризации и отбора факторов. Выполни узел и прочитай таблицу коэффициентов из выхода 1: константа и коэффициент X.\n\nПодключи нативный текстовый экспорт к выходу 1 и скачай datamining-linregression-fit.result.csv. Используй UTF-8, технические заголовки Name,Y_coefficients, запятую, двойную кавычку и десятичную точку. Сохрани полную точность коэффициентов в выгрузке и сохрани обученный пакет.",
+  "inputs": [
+    "inputs/train.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "datamining-linregression-fit.result.csv содержит нативные коэффициенты константы и X в колонке Y_coefficients.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Нативная «Линейная регрессия» обучается по X и Y с константой и подаёт таблицу из порта 1 на текстовый экспорт.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "datamining-linregression-fit.result.csv содержит нативные коэффициенты константы и X в колонке Y_coefficients.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 1e-08
+}
