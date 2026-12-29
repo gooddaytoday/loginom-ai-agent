@@ -223,7 +223,7 @@
     & > :has([data-slot="new-session-composer"]) {
       position: static;
       flex: 1 0 auto;
-      padding-block: clamp(24px, 22vh, 25%) 24px;
+      padding-block: clamp(24px, calc(22vh - 48px), 25%) 24px;
     }
 
     & > :has(> [data-component="new-session-tip"]) {
@@ -309,8 +309,10 @@
     background: var(--v2-background-bg-layer-02);
   }
 
-  /* The page title and the connection share one bar, as the conversation header does. */
+  /* The page title and the connection share one bar, as the conversation header does. A page without a title keeps the
+     bar: the window is moved by it. */
   & [data-slot="window-header"][data-page] {
+    display: flex;
     align-items: center;
     height: 48px;
     padding: 0 22px;

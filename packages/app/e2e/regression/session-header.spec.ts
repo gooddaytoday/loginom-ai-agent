@@ -3,6 +3,7 @@ import type { SessionMessageInfo } from "@opencode/client/promise"
 import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
 import { holdRoute, NO_PROVIDER, project, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
+import { conversations, openLoginomProjects, stock } from "../utils/loginom-projects"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
@@ -271,6 +272,40 @@ for (const direction of ["ltr", "rtl"] as const) {
     await expect.poll(aligned).toBe(true)
   })
 }
+
+// A new conversation and a project page have no header of their own, so a hidden sidebar left nothing to move the window by.
+test("the product moves the window by one bar on pages without a header of their own", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const { sidebar } = await openLoginomProjects(page)
+  const bar = page.locator('[data-slot="window-header"]')
+  const create = page.locator('[data-action="new-conversation"]')
+  const heading = page.getByRole("heading", { level: 1, name: "Что сделать в Loginom?" })
+  await expectSessionTitle(page, conversations.sales.title)
+  await expect(bar).toBeHidden()
+
+  await sidebar.getByRole("button", { name: stock.name, exact: true }).click()
+  await expect(page.getByRole("heading", { level: 1, name: stock.name, exact: true })).toBeVisible()
+  await expect(bar).toHaveCSS("app-region", "drag")
+
+  // The name above the button moves the window too; the button still takes its click.
+  await expect(create.locator("xpath=..")).toHaveCSS("app-region", "drag")
+  await expect(create).toHaveCSS("app-region", "no-drag")
+  await create.click()
+  await expect(heading).toBeVisible()
+  await expect(bar).toHaveCSS("app-region", "drag")
+
+  await page.keyboard.press("Control+b")
+  await expect.poll(() => bar.boundingBox()).toMatchObject({ x: 0, width: 1280, height: 48 })
+
+  // A page's name starts after the buttons that float over the bar while the sidebar is hidden.
+  await page.keyboard.press("Control+b")
+  await page.getByRole("button", { name: "Каталог", exact: true }).click()
+  const name = bar.getByText("Каталог", { exact: true })
+  const start = async () => (await name.boundingBox())!.x - (await bar.boundingBox())!.x
+  await expect.poll(start).toBe(22)
+  await page.keyboard.press("Control+b")
+  await expect.poll(start).toBeGreaterThan(22)
+})
 
 test("the web session header leaves window dragging to the browser", async ({ page, viewport }) => {
   test.skip(
@@ -1118,6 +1153,7 @@ test.describe("revert", () => {
     viewport,
   }) => {
     const narrow = (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
+
     const switchTab = async (title: string) => {
       if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
       const links = narrow ? page.locator('[data-slot="mobile-tabs-drawer"] [data-titlebar-tab-link]') : tabs(page)
@@ -1199,10 +1235,14 @@ test.describe("revert", () => {
   })
 })
 
-for (const width of [360, 390, 1440]) {
+for (const [width, height] of [
+  [360, 740],
+  [390, 844],
+  [1440, 900],
+] as const) {
   test(`Loginom copies the confirmed path from the working package row at ${width}px`, async ({ page, context }, testInfo) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"])
-    await page.setViewportSize({ width, height: width === 360 ? 740 : width === 390 ? 844 : 900 })
+    await page.setViewportSize({ width, height })
     await page.emulateMedia({ reducedMotion: "reduce" })
     const loginom = await openLoginomWindowFixture(page, 1, { canCopy: true })
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
@@ -1223,9 +1263,11 @@ for (const width of [360, 390, 1440]) {
 
     const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Скопировано" })
     await toast.getByRole("button", { name: "Закрыть", exact: true }).click({ trial: true })
+
     const header = width < 768
       ? page.getByRole("tablist", { name: "Вид разговора", exact: true })
       : page.getByRole("button", { name: "Файлы и шаги", exact: true })
+
     const [notice, navigation, workingPackage] = await Promise.all([
       toast.boundingBox(), header.boundingBox(), strip.boundingBox(),
     ])
@@ -1413,9 +1455,11 @@ for (const width of [1280, 390]) {
       // Coming back from the diagram may or may not have kept the line and its section open.
       await expect(row).toBeVisible()
       const section = page.getByText("Переменные", { exact: true })
+
       if (!(await section.isVisible())) await row.click()
       const table = page.getByRole("table", { name: "Переменные", exact: true })
       await expect(section).toBeVisible()
+
       if (!(await table.isVisible())) await section.click()
       const usage = table.getByRole("button", { name: `${label} · Filter.Expression`, exact: true })
 
@@ -1425,6 +1469,7 @@ for (const width of [1280, 390]) {
       await expect(graph.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true")
       await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible()
       // The first node reads the saved diagram; a later one may reuse it.
+
       if (label === "Фильтр продаж") expect(loginom.schemaRequests).toHaveLength(before + 1)
 
       if (label === "Внутренняя проверка")
@@ -1567,6 +1612,7 @@ for (const width of [1440, 390]) {
     const sessionID = "ses_reports"
     const name = "Отчёты"
     const reports = project({ id: "proj_reports", name, directory })
+
     const { push } = await mockWorkspace(page, {
       name,
       directory,
@@ -1575,18 +1621,21 @@ for (const width of [1440, 390]) {
       onRpc: idleLoginomHeaderRpc,
       seed: { locale: "ru", storage: { "opencode.e2e.loginom-navigation": "1" } },
     })
+
     const desktop = new URLSearchParams({
       server: SERVER,
       mode: "stopped",
       path: sessionHref(sessionID, "sidecar"),
       loginomWindow: "taskbar",
     })
+
     await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
 
     // The product names no worktree or branch; its menu keeps the folder's submenu.
     const location = page.locator(
       width === 390 ? '[data-slot="session-location-bar"]' : '[data-slot="session-timeline-scroll"] [data-session-title]',
     )
+
     const projectButton = location.locator('button[data-slot="session-location-project"]')
     const menuButton = location.locator('[data-slot="session-location-trigger"]')
     const menu = page.getByRole("menu", { name, exact: true })
@@ -1687,6 +1736,7 @@ for (const entry of ["header", "sidebar name"] as const) {
 
     await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
     await expect(page.getByRole("region", { name: `Новый разговор в проекте «${name}»`, exact: true })).toBeVisible()
+
     for (const section of ["Инструкции", "Документы", "Разговоры"])
       await expect(page.getByRole("main").getByRole("region", { name: section, exact: true })).toBeVisible()
   })

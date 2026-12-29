@@ -19,7 +19,7 @@ export default function ProjectPage(props: { input: NavigationProjectPageInput; 
   const ctx = usePlugin<typeof definition>()
 
   return (
-    <div class="mx-auto flex w-full max-w-[920px] min-w-0 flex-col gap-5 px-4 py-6 md:px-8 md:py-12">
+    <div class="mx-auto flex w-full max-w-[920px] min-w-0 flex-col gap-5 px-4 py-6 md:px-8 md:pb-12">
       <h1 class="flex items-center gap-3 text-xl font-medium">
         <Icon name="folder" class="shrink-0" />
         <span class="min-w-0 break-words" dir="auto">
@@ -49,9 +49,11 @@ function Instructions(props: { directory: string; title: string; folders: Folder
   const dialog = useDialog()
   const [revision, setRevision] = createSignal(0)
   const refresh = () => setRevision((current) => current + 1)
+
   const text = createLatest(revision, (_, signal) =>
     props.folders.readProjectInstructions(props.directory, { signal }),
   )
+
   const written = () => (text.error ? undefined : text.latest?.trim())
 
   const edit = () => {
@@ -119,6 +121,7 @@ function Instructions(props: { directory: string; title: string; folders: Folder
 /** Files lying in the project's folder beside its documents: the agent's results, or what was put there by hand. */
 function OtherFiles(props: { directory: string; folders: Folders }) {
   const ctx = usePlugin<typeof definition>()
+
   const files = createLatest(
     () => props.directory,
     (directory, signal) => props.folders.projectSources(directory, { signal }),

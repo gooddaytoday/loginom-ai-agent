@@ -903,7 +903,11 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                                 <SidebarToggle handoff="out" />
                               </div>
                             </Show>
-                            <div class="flex w-full shrink-0 flex-col gap-[3px]">
+                            {/* The product's name above the button moves the window, as the header does. */}
+                            <div
+                              class="flex w-full shrink-0 flex-col gap-[3px]"
+                              data-tauri-drag-region={managedConnection() ? "" : undefined}
+                            >
                               <Show when={!homeInSidebarHeader() && !managedConnection()}>{homeButton(true)}</Show>
                               <RecentlyClosedTabsMenu
                                 vertical

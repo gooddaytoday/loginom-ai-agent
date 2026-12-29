@@ -157,7 +157,8 @@ export function SidebarToggle(props: { handoff?: "out" | "in" }) {
 
   return (
     <Tooltip
-      class="shrink-0 [app-region:no-drag]"
+      // The unseen one over an open sidebar's header leaves its place to move the window by.
+      class={side === "in" && settings.appearance.sidebarOpen() ? "shrink-0" : "shrink-0 [app-region:no-drag]"}
       placement="bottom"
       // Held shut while the closed sidebar peeks on hover, where it would cover the peek.
       forceOpen={!settings.appearance.sidebarOpen() ? false : undefined}
