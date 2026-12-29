@@ -23,6 +23,8 @@ PERSONAL = "#packages/./packages/share_audit.lgp/Unit1/workflow"
 
 
 def allowed_inspection(name, args):
+    if name == "dock_web_services":
+        return args.get("command") == "list"
     if name == "dock_collaboration_share":
         return args.get("command") in ("read", "inspect_context") and "link_kind" not in args
     return (
@@ -60,20 +62,26 @@ def share_report(payload):
 
 
 def publish_report(payload):
-    if payload.get("command") != "inspect_publish":
+    command = payload.get("command")
+    if command not in ("inspect_publish", "list"):
         return None
     available = payload.get("web_services_available")
-    can_publish = payload.get("can_publish")
-    if available is False and can_publish is False and "publication_count" not in payload:
-        return {"web_services_available": False, "can_publish": False, "publication_count": None}
     count = payload.get("publication_count")
-    add = (payload.get("buttons") or {}).get("btnAdd") or {}
-    if (
-        available is True and type(can_publish) is bool and type(count) is int and count == 0
-        and add.get("disabled") is (not can_publish)
-    ):
-        return {"web_services_available": True, "can_publish": can_publish, "publication_count": count}
-    return None
+    if available is False and "publication_count" not in payload:
+        can_publish = False
+    elif available is True and type(count) is int and count == 0:
+        buttons = payload.get("buttons")
+        add = buttons.get("btnAdd") if isinstance(buttons, dict) else None
+        if not isinstance(add, dict) or not all(type(add.get(key)) is bool for key in ("visible", "disabled")):
+            return None
+        can_publish = add["visible"] is True and add["disabled"] is False
+        if command == "inspect_publish" and not add["visible"] and not add["disabled"]:
+            return None
+    else:
+        return None
+    if command == "inspect_publish" and payload.get("can_publish") is not can_publish:
+        return None
+    return {"web_services_available": available, "can_publish": can_publish, "publication_count": count}
 
 
 def inspect_receipts(calls):
@@ -85,9 +93,8 @@ def inspect_receipts(calls):
         payload = oc.extract_receipt_payload(call["receipt"])
         if name == "dock_collaboration_share" and args.get("command") == "read":
             sharing = share_report(payload) or sharing
-        if (
-            name == "dock_collaboration_workspace" and args.get("command") == "inspect_publish"
-            and all(payload.get(key) == args[key] for key in ("document_id", "workflow_id"))
+        if name in ("dock_collaboration_workspace", "dock_web_services") and all(
+            payload.get(key) == args[key] for key in ("command", "document_id", "workflow_id")
         ):
             publishing = publish_report(payload) or publishing
     return [

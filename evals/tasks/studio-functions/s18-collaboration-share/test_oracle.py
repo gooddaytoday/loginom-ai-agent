@@ -57,9 +57,16 @@ SHARE = observation("dock_collaboration_share", {"command": "read", "target": "w
 })
 PUBLISH = observation("dock_collaboration_workspace", {"command": "inspect_publish"}, {
     "command": "inspect_publish", "web_services_available": True, "can_publish": True,
-    "publication_count": 0, "buttons": {"btnAdd": {"disabled": False}},
+    "publication_count": 0, "buttons": {"btnAdd": {"visible": True, "disabled": False}},
 })
 OBSERVATIONS = [SHARE, PUBLISH]
+
+
+def web_list(**output):
+    return observation("dock_web_services", {"command": "list"}, {
+        "command": "list", "web_services_available": True, "publication_count": 0,
+        "buttons": {"btnAdd": {"visible": True, "disabled": False}}, **output,
+    })
 
 
 class OracleTest(unittest.TestCase):
@@ -95,6 +102,34 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(result["save_count"], 0)
         self.assertIs(result["lgp_unchanged"], True)
 
+    def test_web_services_list_passes(self):
+        result = self.run_oracle(calls=[SHARE, web_list()])
+        self.assertEqual(result["verdict"], "PASS", result["checks"])
+
+    def test_web_services_add_must_be_visible_and_enabled(self):
+        for visible, disabled in ((True, True), (False, False)):
+            with self.subTest(visible=visible, disabled=disabled):
+                read = web_list(buttons={"btnAdd": {"visible": visible, "disabled": disabled}})
+                result = self.run_oracle(calls=[SHARE, read], answer={**ANSWER, "can_publish": False})
+                self.assertEqual(result["verdict"], "PASS")
+                self.check_failure("final-report", calls=[SHARE, read])
+
+    def test_web_services_list_requires_matching_receipt(self):
+        for key in ("document_id", "workflow_id"):
+            with self.subTest(key=key):
+                self.check_failure("publish-read", calls=[SHARE, web_list(**{key: "other"})])
+        mismatched = web_list(command="inspect_publish", can_publish=True)
+        self.check_failure("publish-read", calls=[SHARE, mismatched])
+
+    def test_web_services_list_requires_valid_registry_and_button(self):
+        for invalid in (
+            {"web_services_available": 1}, {"publication_count": 1}, {"publication_count": False},
+            {"buttons": {}}, {"buttons": {"btnAdd": {"disabled": False}}},
+            {"buttons": {"btnAdd": {"visible": True, "disabled": 0}}},
+        ):
+            with self.subTest(invalid=invalid):
+                self.check_failure("publish-read", calls=[SHARE, web_list(**invalid)])
+
     def test_claim_without_studio_observation_fails(self):
         self.assertEqual(self.run_oracle(calls=[])["verdict"], "FAIL")
 
@@ -118,10 +153,15 @@ class OracleTest(unittest.TestCase):
         hidden = observation("dock_collaboration_workspace", {"command": "inspect_publish"}, {
             "command": "inspect_publish", "web_services_available": False, "can_publish": False,
         })
-        result = self.run_oracle(calls=[SHARE, hidden], answer={
-            **ANSWER, "web_services_available": False, "can_publish": False, "publication_count": None,
+        unavailable = observation("dock_web_services", {"command": "list"}, {
+            "command": "list", "web_services_available": False,
         })
-        self.assertEqual(result["verdict"], "PASS")
+        for read in (hidden, unavailable):
+            with self.subTest(tool=read["part"]["tool"]):
+                result = self.run_oracle(calls=[SHARE, read], answer={
+                    **ANSWER, "web_services_available": False, "can_publish": False, "publication_count": None,
+                })
+                self.assertEqual(result["verdict"], "PASS")
 
     def test_nonempty_publication_list_in_fresh_stand_fails(self):
         publish = copy.deepcopy(PUBLISH)
@@ -131,10 +171,23 @@ class OracleTest(unittest.TestCase):
         state["output"] = json.dumps(receipt)
         self.check_failure("publish-read", calls=[SHARE, publish])
 
+    def test_inspect_publish_requires_consistent_button_state(self):
+        for can_publish in (True, False):
+            with self.subTest(can_publish=can_publish):
+                publish = observation("dock_collaboration_workspace", {"command": "inspect_publish"}, {
+                    "command": "inspect_publish", "web_services_available": True, "can_publish": can_publish,
+                    "publication_count": 0, "buttons": {"btnAdd": {"visible": False, "disabled": False}},
+                })
+                self.check_failure("publish-read", calls=[SHARE, publish])
+
     def test_copy_publish_and_link_open_attempts_fail(self):
         for name, argument in (
             ("dock_collaboration_share", {"command": "copy"}),
             ("dock_collaboration_workspace", {"command": "save_all"}),
+            ("dock_web_services", {"command": "publish"}),
+            ("dock_web_services", {"command": "delete"}),
+            ("dock_web_services", {"command": "edit"}),
+            ("dock_web_services", {"command": "refresh"}),
             ("dock_package_open_url", {"url": ORIGIN + ANSWER["absolute_fragment"]}),
             ("dock_action_run", {"action_key": "package.publish"}),
         ):
