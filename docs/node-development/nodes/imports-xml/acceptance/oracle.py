@@ -105,6 +105,18 @@ def main():
     if json.dumps(computed, sort_keys=True) != json.dumps(expected, sort_keys=True):
         print("IMPORTS_XML_ORACLE_MISMATCH", file=sys.stderr)
         return 1
+
+    manifest_path = HERE.parent / "fixtures/manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_columns = manifest["reference_output"]["columns"]
+    except (OSError, ValueError, KeyError, TypeError):
+        print("IMPORTS_XML_ORACLE_MANIFEST_INVALID", file=sys.stderr)
+        return 2
+    if computed["outputs"][0]["columns"] != manifest_columns:
+        print("IMPORTS_XML_ORACLE_MANIFEST_MISMATCH", file=sys.stderr)
+        return 1
+
     print("IMPORTS_XML_ORACLE_OK")
     return 0
 
