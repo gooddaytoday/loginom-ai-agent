@@ -13,7 +13,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 NODE_TYPE = "datamining.neural_net_reg"
-PREDICTION = "Y|Прогноз"
+PREDICTION = "Y_predicted"
 INPUT_COLUMNS = {"RowID": "integer", "X": "real", "Y": "real", "IsTest": "boolean"}
 RMSE_LIMIT = 1e-3
 
@@ -49,8 +49,10 @@ def table(rows, fit):
         "ordered": True,
         "column_order": "exact",
         "columns": [
+            {"name": PREDICTION, "label": "Y|Прогноз", "type": "real"}
+        ] + [
             {"name": name, "label": name, "type": kind}
-            for name, kind in {**INPUT_COLUMNS, PREDICTION: "real"}.items()
+            for name, kind in INPUT_COLUMNS.items()
         ],
         "rows": [
             {"RowID": key, "X": float(x), "Y": float(y), "IsTest": flag,
@@ -74,7 +76,8 @@ def compute(node_dir):
 
     final = table(replace, replacement_fit)
     # This per-cell cold bound is necessary for the aggregate RMSE limit.
-    final["columns"][-1]["tolerance"] = {"abs": sqrt(len(replace)) * RMSE_LIMIT}
+    prediction_column = next(column for column in final["columns"] if column["name"] == PREDICTION)
+    prediction_column["tolerance"] = {"abs": sqrt(len(replace)) * RMSE_LIMIT}
     return {
         "package_path": "/own/datamining-neuralnetreg.lgp",
         "nodes": [{"type": NODE_TYPE}],
