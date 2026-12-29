@@ -329,6 +329,15 @@ function addRecentCleanMask(f, home, ownerSuffix = 'colActionClean') {
   return mask;
 }
 
+function addEmptyRecentGrid(f, home, isLoaded = () => true) {
+  const form = home.Controller.FController.FView.el.dom;
+  const source = {isLoaded, isLoading: () => false, getCount: () => 0, getData: () => ({items: []})};
+  f.addElement(form, 'div', {tid: form.getAttribute('data-tid') + ';grdRecentPackages', ext: {
+    $className: 'Ext.grid.Panel',
+    getStore: () => ({...source, $className: 'Ext.data.ChainedStore', getSource: () => source, getRange: () => []}),
+  }});
+}
+
 test('Home settles with the persistent mask of its recent cleanup column and can select the scenario', async () => {
   const f = workspaceFixture(null);
   f.addTab('-4', 'Пакеты', 'packages', null, 'PackagesListForm');
@@ -346,6 +355,7 @@ test('Home settles with the persistent mask of its recent cleanup column and can
     steps.push(() => pending.home.el.dom.classList.add('bg-mask-message'), () => {
       pending.home.el.dom.classList.remove('bg-mask-message');
       pending.render();
+      addEmptyRecentGrid(f, pending.home);
       mask = addRecentCleanMask(f, pending.home);
     });
   });
@@ -388,12 +398,7 @@ test('Home waits for its new active card to render and select returns to the ori
     const pending = addPendingHome(f);
     let mask;
     let loaded = false;
-    const source = {isLoaded: () => loaded, getCount: () => 0, getData: () => ({items: []})};
-    const form = pending.home.Controller.FController.FView.el.dom;
-    f.addElement(form, 'div', {tid: 'MF;TF-3;HomePage;grdRecentPackages', ext: {
-      $className: 'Ext.grid.Panel',
-      getStore: () => ({...source, $className: 'Ext.data.ChainedStore', getSource: () => source, getRange: () => []}),
-    }});
+    addEmptyRecentGrid(f, pending.home, () => loaded);
     render.push(() => {
       pending.render();
       addRecentCleanMask(f, pending.home);
@@ -431,6 +436,7 @@ test('actionRuntime waits for the ModelForm mask on return from Home and accepts
   model.FDiagram = {FmxGraph: {container: diagram}};
   openHomeFromAvatar(f, () => {
     const home = f.addTab('-2', 'Начало', 'homepage');
+    addEmptyRecentGrid(f, home);
     addRecentCleanMask(f, home);
     f.activate(home);
   });
@@ -523,6 +529,7 @@ test('select only waits for the sole mask on the original ModelForm', async t =>
     await t.test(name, async () => {
       const f = workspaceFixture(null);
       const home = f.addTab('-2', 'Начало', 'homepage');
+      addEmptyRecentGrid(f, home);
       addRecentCleanMask(f, home);
       f.activate(home);
       let clicks = 0;
@@ -767,6 +774,8 @@ test('cancelling the Home create and open pickers with either modifier preserves
         const picker = f.addElement(f.document.body, 'div', {
           tid, className: 'x-window', ext: {modal: true, $className: 'bg.filedialog.view.OpenDialogForm'},
         });
+        f.WindowManager.front = f.globals.Ext.getCmp(picker.id);
+        f.WindowManager.mask = {dom: mask};
         if (!opening) {
           f.addElement(picker, 'button', {tid: tid + ';btnOpen', text: 'Сохранить', ext: {disabled: true}});
         }
@@ -828,12 +837,13 @@ function recentFixture() {
     FilePath: path, OpenDate: '2026-01-01T10:00:00Z',
   }}));
   const store = {
-    isLoaded: () => true, getCount: () => recent.length, getData: () => ({items: recent}),
+    isLoaded: () => true, isLoading: () => false, getCount: () => recent.length, getData: () => ({items: recent}),
   };
+  const chainedStore = {...store, $className: 'Ext.data.ChainedStore', getSource: () => store, getRange: () => recent};
   const root = home.Controller.FController.FView.el.dom;
   const grid = f.addElement(root, 'div', {tid: 'MF;TF;HomePage;grdRecentPackages', ext: {
     $className: 'Ext.grid.Panel',
-    getStore: () => ({...store, $className: 'Ext.data.ChainedStore', getSource: () => store, getRange: () => recent}),
+    getStore: () => chainedStore,
     getView: () => view,
     getSelectionModel: () => ({getSelection: () => selected}),
   }});
@@ -862,7 +872,7 @@ function recentFixture() {
     origin: f.globals.location.origin, loginom_account: 'analyst', loginom_build: '7.4.2',
     directories: {packages: '/analyst', inputs: '/analyst/input', exports: '/analyst/output'},
   });
-  return {...f, home, recent, rows, files, store, select: record => { selected = [record]; }};
+  return {...f, home, recent, rows, files, store, chainedStore, select: record => { selected = [record]; }};
 }
 
 test('Home preserves other blockers and protects recent cleanup', async t => {
@@ -871,7 +881,8 @@ test('Home preserves other blockers and protects recent cleanup', async t => {
     ['additional workspace mask', f => f.addElement(f.document.body, 'div', {className: 'x-mask'}), true],
     ['additional dialog', f => f.addElement(f.document.body, 'div', {className: 'x-message-box'}), true],
     ['additional menu', f => f.addElement(f.document.body, 'div', {className: 'x-menu'}), true],
-    ['recent store loading', f => { f.store.isLoading = () => true; }, true],
+    ['recent store loading', f => { f.chainedStore.isLoading = () => true; }, true],
+    ['recent source loading', f => { f.store.isLoading = () => true; }, true],
   ];
   for (const [name, block, localMask] of cases) {
     await t.test(name, async () => {
@@ -916,6 +927,55 @@ test('Ctrl-open a recent package reuses the already open scenario by exact path 
   assert.equal(result.output.tabs.length, 2);
 });
 
+test('Home opens About through its own menu while its cleanup column stays masked', async () => {
+  const f = recentFixture();
+  addRecentCleanMask(f, f.home);
+  const avatar = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnAvatar', ext: {}});
+  let clicked = 0;
+  avatar.click = () => {
+    const menu = f.addElement(f.document.body, 'div', {tid: 'MF;AppMenuForm', className: 'x-window', ext: {}});
+    const about = f.addElement(menu, 'button', {tid: 'MF;AppMenuForm;btnAbout', text: 'О программе', ext: {}});
+    about.click = () => {
+      clicked++;
+      menu.remove();
+      f.activate(f.addTab('-3', 'О программе', 'about', null, 'About'));
+    };
+  };
+  const before = await invoke(f, 'inspect');
+  const result = await invoke(f, 'about', {observation_id: before.output.observation_id});
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.active_tab_tid, barTid + ';tb-3');
+  assert.equal(clicked, 1);
+});
+
+test('Home opens a recent package through its own context menu while the cleanup column stays masked', async () => {
+  const f = recentFixture();
+  addRecentCleanMask(f, f.home);
+  const record = f.recent[0];
+  let opened = 0;
+  f.rows.get(record).cell.dispatchEvent = event => {
+    assert.equal(event.type, 'contextmenu');
+    f.select(record);
+    const menu = f.addElement(f.document.body, 'div', {tid: 'mnRecentPackages', className: 'x-menu'});
+    const open = f.addElement(menu, 'div', {tid: 'mnRecentPackages;mniOpen', ext: {}});
+    open.click = () => {
+      opened++;
+      menu.remove();
+      f.home.tab.el.dom.remove();
+      f.home.el.dom.remove();
+      f.items.splice(f.items.indexOf(f.home.tab), 1);
+      f.activate(f.card);
+    };
+  };
+  const before = await invoke(f, 'inspect');
+  const result = await invoke(f, 'recent_open', {
+    observation_id: before.output.observation_id, package_path: record.data.FilePath, row_id: 'recent-0', modifier: 'context',
+  });
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.active_tab_tid, scenarioTid);
+  assert.equal(opened, 1);
+});
+
 test('remove one recent record through its owned menu and preserve its file and the other record', async () => {
   const f = recentFixture();
   const record = f.recent[0];
@@ -950,6 +1010,7 @@ test('remove one recent record through its owned menu and preserve its file and 
 
 test('plain Home picker opens the exact assigned file and replaces Home with its scenario', async () => {
   const f = recentFixture();
+  addRecentCleanMask(f, f.home);
   const root = f.home.Controller.FController.FView.el.dom;
   const openButton = f.addElement(root, 'button', {tid: 'MF;TF;HomePage;btnOpenPackage', ext: {}});
   const path = '/analyst/copy.lgp';
@@ -960,6 +1021,8 @@ test('plain Home picker opens the exact assigned file and replaces Home with its
         modal: true, $className: 'bg.filedialog.view.OpenDialogForm',
       },
     });
+    f.WindowManager.front = f.globals.Ext.getCmp(picker.id);
+    f.WindowManager.mask = {dom: mask};
     let field;
     const fieldHost = f.addElement(picker, 'div', {tid: 'OpenDialogForm;edtFileName', ext: {
       setValue: value => { field.value = value; }, getValue: () => field.value,
@@ -1062,27 +1125,36 @@ test('double-clicking a Packages row activates its native owner and retains the 
   assert.equal(selection.getSelection()[0], record);
 });
 
-test('Packages is opened through its navigator route and repeated entry reuses the same list', async () => {
-  const f = workspaceFixture();
+function addPackagesNavigator(f, opened = () => {}) {
   const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp', PackageNode: f.pkg}};
-  const toggle = f.addElement(f.document.body, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
-  let navigated = 0;
+  const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+  const toggle = f.addElement(root, 'button', {tid: 'MF;cntMain;tlbMainToolbar;btnNavigator', ext: {}});
+  const gestures = {navigator: 0, link: 0};
   let list;
   toggle.click = () => {
-    const panel = f.addElement(f.document.body, 'div', {tid: 'MF;MapTreeForm', className: 'x-layer'});
-    const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+    gestures.navigator++;
+    const mask = f.addElement(root, 'div', {className: 'x-mask x-border-box', attrs: {role: 'presentation'}});
+    const panel = f.addElement(root, 'div', {tid: 'MF;MapTreeForm', className: 'x-layer'});
     const tree = f.addElement(panel, 'div', {tid: 'MF;MapTreeForm;tree'});
     const link = f.addElement(tree, 'span', {tid: 'MF;MapTreeForm;colNavigation_Сервер>Пакеты;TreeText', text: 'Пакеты'});
     link.rect = {x: 340, y: 170, width: 100, height: 20};
     link.dispatchEvent = event => {
       assert.equal(event.ctrlKey, true);
-      navigated++;
+      gestures.link++;
+      assert.equal(root.classList.contains('bg-mask-message'), false);
       if (!list) list = addPackagesList(f, [record]).tab;
       f.activate(list);
       panel.remove();
       mask.remove();
     };
+    opened(root, panel);
   };
+  return gestures;
+}
+
+test('Packages is opened through its navigator route and repeated entry reuses the same list', async () => {
+  const f = workspaceFixture();
+  const gestures = addPackagesNavigator(f);
   const observed = await invoke(f, 'inspect');
   const first = await invoke(f, 'packages', {observation_id: observed.output.observation_id, modifier: 'ctrl'});
   assert.equal(first.status, 'SUCCEEDED', JSON.stringify(first.error));
@@ -1094,7 +1166,100 @@ test('Packages is opened through its navigator route and repeated entry reuses t
   assert.equal(second.status, 'SUCCEEDED', JSON.stringify(second.error));
   assert.equal(first.output.active_tab_tid, second.output.active_tab_tid);
   assert.equal(second.output.package_list.rows[0].package_index, 0);
-  assert.equal(navigated, 2);
+  assert.deepEqual(gestures, {navigator: 2, link: 2});
+});
+
+test('Packages waits out the main-form mask with Home ready and clicks its link once', async () => {
+  const f = recentFixture();
+  f.recent.length = 0;
+  const localMask = addRecentCleanMask(f, f.home);
+  let root;
+  const gestures = addPackagesNavigator(f, main => {
+    root = main;
+    root.classList.add('bg-mask-message');
+  });
+  f.globals.setTimeout = resume => {
+    assert.deepEqual(gestures, {navigator: 1, link: 0});
+    assert.equal(localMask.isConnected, true);
+    root.classList.remove('bg-mask-message');
+    queueMicrotask(resume);
+  };
+  const run = workspaceRuntime(f);
+  const before = await run({command: 'inspect', operation_id: 'observe'});
+  assert.equal(before.output.blocked, false);
+  const request = {command: 'packages', operation_id: 'packages', modifier: 'ctrl',
+    observation_id: before.output.observation_id};
+  const result = await run(request);
+  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+  assert.equal(result.output.active_tab_tid, barTid + ';tb-8');
+  assert.deepEqual(result.output.packages, before.output.packages);
+  assert.equal(result.output.package_saved, false);
+  assert.deepEqual(await run(request), result);
+  assert.deepEqual(gestures, {navigator: 1, link: 1});
+});
+
+test('Packages withholds the link when the navigator never becomes safe', async t => {
+  const cases = [
+    ['persistent main-form mask', null],
+    ['mask on a child of MF', (f, root) => f.addElement(root, 'div', {className: 'bg-mask-message'})],
+    ['extra backdrop', (f, root) => f.addElement(root, 'div', {className: 'x-mask x-border-box', attrs: {role: 'presentation'}})],
+    ['duplicate cleanup mask', f => addRecentCleanMask(f, f.home)],
+    ['foreign dialog', f => f.addElement(f.document.body, 'div', {className: 'x-message-box'})],
+    ['foreign menu', f => f.addElement(f.document.body, 'div', {className: 'x-menu'})],
+    ['recent store loading', f => { f.chainedStore.isLoading = () => true; }],
+    ['recent source loading', f => { f.store.isLoading = () => true; }],
+    ['navigator replaced', (f, root, panel) => {
+      panel.remove();
+      f.addElement(root, 'div', {tid: 'MF;MapTreeForm', className: 'x-layer'});
+    }],
+    ['route changed', f => { f.globals.location.hash = '#packages/./unrelated.lgp'; }],
+  ];
+  for (const [name, change] of cases) {
+    await t.test(name, async () => {
+      const f = recentFixture();
+      addRecentCleanMask(f, f.home);
+      let polls = 0;
+      let browserTime = Date.now();
+      f.globals.Date = class extends Date {
+        static now() { return browserTime; }
+      };
+      const gestures = addPackagesNavigator(f, (root, panel) => {
+        root.classList.add('bg-mask-message');
+        f.globals.setTimeout = (resume, delay) => {
+          if (polls++ === 0 && change) {
+            root.classList.remove('bg-mask-message');
+            change(f, root, panel);
+          }
+          browserTime += delay;
+          queueMicrotask(resume);
+        };
+      });
+      const before = await invoke(f, 'inspect');
+      assert.equal(before.output.blocked, false);
+      const result = await invoke(f, 'packages', {observation_id: before.output.observation_id, modifier: 'ctrl'});
+      assert.equal(result.status, 'AMBIGUOUS');
+      assert.equal(result.error.code, 'WORKSPACE_PACKAGE_LIST_ROUTE_UNAVAILABLE');
+      assert.equal(result.cleanup_complete, false);
+      assert.deepEqual(gestures, {navigator: 1, link: 0});
+      assert.equal(f.workspace.getActiveTab(), f.home);
+      assert.ok(change ? polls === 1 : polls > 1);
+    });
+  }
+});
+
+test('Packages rechecks the link hit point immediately before clicking', async () => {
+  const f = recentFixture();
+  addRecentCleanMask(f, f.home);
+  const gestures = addPackagesNavigator(f);
+  const elementFromPoint = f.document.elementFromPoint.bind(f.document);
+  let hits = 0;
+  f.document.elementFromPoint = (x, y) => ++hits === 1 ? elementFromPoint(x, y) : f.document.body;
+  const before = await invoke(f, 'inspect');
+  const result = await invoke(f, 'packages', {observation_id: before.output.observation_id, modifier: 'ctrl'});
+  assert.equal(result.status, 'AMBIGUOUS');
+  assert.equal(result.error.code, 'WORKSPACE_PACKAGE_LIST_ROUTE_UNAVAILABLE');
+  assert.equal(hits, 2);
+  assert.deepEqual(gestures, {navigator: 1, link: 0});
 });
 
 test('middle-clicking a recent row sends one native middle click and retains Home behind the scenario', async () => {
@@ -1133,6 +1298,7 @@ function addRecentMissingFileDialog(f, path) {
 
 test('actionRuntime settles the exact recent Ctrl-open refusal after one No and can select the scenario', async () => {
   const f = recentFixture();
+  const localMask = addRecentCleanMask(f, f.home);
   const record = f.recent[1];
   const {row, cell} = f.rows.get(record);
   const path = record.data.FilePath;
@@ -1152,6 +1318,8 @@ test('actionRuntime settles the exact recent Ctrl-open refusal after one No and 
       f.home.el.dom.classList.remove('bg-mask-message');
       const {dialog, mask, no} = addRecentMissingFileDialog(f, path);
       no.click = () => {
+        assert.equal(localMask.isConnected, true);
+        assert.equal(mask.isConnected, true);
         declined++;
         dialog.remove();
         mask.remove();
@@ -1176,6 +1344,7 @@ test('actionRuntime settles the exact recent Ctrl-open refusal after one No and 
   const home = await run({operation_id: 'after-refusal', command: 'inspect'});
   assert.equal(home.status, 'SUCCEEDED');
   assert.equal(home.output.blocked, false);
+  assert.equal(localMask.isConnected, true);
   assert.deepEqual(home.output.tabs, before.output.tabs);
   assert.deepEqual(home.output.packages, before.output.packages);
   assert.deepEqual(home.output.recent, before.output.recent);
@@ -1215,9 +1384,10 @@ test('actionRuntime keeps an unverified recent Ctrl-open pending after its dialo
 });
 
 test('recent Ctrl-open keeps pending for another path, an extra overlay or an unconfirmed No', async t => {
-  for (const reason of ['other path', 'extra overlay', 'history changed']) {
+  for (const reason of ['other path', 'extra overlay', 'wrong backdrop', 'history changed', 'overlay after No']) {
     await t.test(reason, async () => {
       const f = recentFixture();
+      addRecentCleanMask(f, f.home);
       const record = f.recent[1];
       const {row, cell} = f.rows.get(record);
       const path = record.data.FilePath;
@@ -1231,12 +1401,14 @@ test('recent Ctrl-open keeps pending for another path, an extra overlay or an un
         clicks++;
         const {dialog, mask, no} = addRecentMissingFileDialog(f, reason === 'other path' ? f.recent[0].data.FilePath : path);
         if (reason === 'extra overlay') f.addElement(f.document.body, 'div', {className: 'x-mask'});
+        if (reason === 'wrong backdrop') f.WindowManager.mask = null;
         no.click = () => {
           declined++;
           dialog.remove();
           mask.remove();
           f.document.activeElement = row;
-          record.data.Favorite = true;
+          if (reason === 'history changed') record.data.Favorite = true;
+          if (reason === 'overlay after No') f.addElement(f.document.body, 'div', {className: 'x-mask'});
         };
       };
       const result = await run(request);
@@ -1245,7 +1417,7 @@ test('recent Ctrl-open keeps pending for another path, an extra overlay or an un
       await assert.rejects(run({operation_id: 'after', command: 'inspect'}), /Resolve the pending Dock operation first/);
       assert.deepEqual(await run(request), result);
       assert.equal(clicks, 1);
-      assert.equal(declined, reason === 'history changed' ? 1 : 0);
+      assert.equal(declined, ['history changed', 'overlay after No'].includes(reason) ? 1 : 0);
     });
   }
 });
@@ -1309,6 +1481,8 @@ test('Open from Packages reaches its own file picker and cancellation returns to
         modal: true, $className: 'bg.filedialog.view.OpenDialogForm',
       },
     });
+    f.WindowManager.front = f.globals.Ext.getCmp(form.id);
+    f.WindowManager.mask = {dom: mask};
     const cancel = f.addElement(form, 'button', {tid: 'OpenDialogForm;btnCancel', text: 'Отмена', ext: {}});
     cancel.click = () => {
       cancelled = true;

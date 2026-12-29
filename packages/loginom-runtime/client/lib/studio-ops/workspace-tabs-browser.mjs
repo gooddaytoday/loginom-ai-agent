@@ -145,7 +145,6 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
     }
     need(!effectPossible || route !== false, 'WORKSPACE_ROUTE_MISMATCH');
     if (after.recentOpenRefused) {
-      need(!confirmed.overlays.hasBlockingOverlay, 'WORKSPACE_RECENT_REFUSAL_UNCONFIRMED');
       return {status: 'FAILED', effectPossible, cleanupComplete: true, phase: 'verified', code: 'WORKSPACE_RECENT_OPEN_REFUSED'};
     }
     const receipt = {status: 'SUCCEEDED', effectPossible, output: {

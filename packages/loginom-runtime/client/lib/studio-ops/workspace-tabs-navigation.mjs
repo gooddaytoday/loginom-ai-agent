@@ -3,6 +3,9 @@ export async function navigateWorkspaceTabs(ctx) {
   const {need} = ui;
   const homeTab = entry => entry?.output.icon === 'maptree-icon-homepage'
     && entry.output.form_tid?.endsWith(';HomePage') && !entry.pkg;
+  const isMainBackdrop = (mask, root) => mask.parentElement === root
+    && mask.getAttribute('data-tid') === null && mask.getAttribute('role') === 'presentation'
+    && mask.matches('.x-mask.x-border-box:not(.bg-mask-message)');
   if (input.command === 'packages') {
     const isList = entry => entry?.output.form_tid?.endsWith(';PackagesListForm')
       && entry.output.icon === 'maptree-icon-packages' && !entry.pkg;
@@ -14,22 +17,43 @@ export async function navigateWorkspaceTabs(ctx) {
     const panelTid = 'MF;MapTreeForm';
     need(!ui.exact(panelTid).length, 'WORKSPACE_NAVIGATOR_ALREADY_OPEN');
     const toggle = ui.control(document, 'MF;cntMain;tlbMainToolbar;btnNavigator');
+    const root = toggle.closest('[data-tid="MF"]');
+    const findPanel = () => ui.one(ui.exact(panelTid));
+    const inScope = next => sameSnapshot(before, next) && before.active?.form === next.active?.form;
+    const routeUnavailable = 'WORKSPACE_PACKAGE_LIST_ROUTE_UNAVAILABLE';
+    const quiet = (next, expectedPanel, code) => {
+      need(ui.visible(root) && toggle.closest('[data-tid="MF"]') === root
+        && (!expectedPanel || (expectedPanel.matches('.x-layer')
+          && expectedPanel.parentElement?.closest('[data-tid]') === root)), code);
+      const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: expectedPanel});
+      const backdrop = overlays.masks.filter(mask => !overlays.blockingMasks.includes(mask));
+      need(!overlays.foreignDialogs.length && overlays.menus.every(element => expectedPanel?.contains(element))
+        && backdrop.length <= 1 && backdrop.every(mask => isMainBackdrop(mask, root)), code);
+      const masks = state.withoutRecentCleanMask(next.active, overlays.blockingMasks);
+      if (!masks.length) return true;
+      // The main form can still be masked while its navigator is appearing.
+      need(expectedPanel && masks.length === 1 && masks[0] === root
+        && root.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && root.getAttribute('role') === null, code);
+      return false;
+    };
     let panel;
     dispatch(() => toggle.click());
-    const panelOpen = await wait(next => {
-      need(sameSnapshot(before, next), 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
-      panel = ui.one(ui.exact(panelTid));
+    await wait(next => {
+      need(inScope(next), 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
+      panel = findPanel();
+      quiet(next, panel, routeUnavailable);
       return !!panel;
     }, 'WORKSPACE_NAVIGATOR_UNAVAILABLE');
-    const quiet = () => {
-      const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: panel});
-      return !overlays.foreignDialogs.length && !overlays.blockingMasks.length
-        && overlays.menus.every(element => panel.contains(element));
+    const readyLink = next => {
+      need(inScope(next) && findPanel() === panel, routeUnavailable);
+      if (!quiet(next, panel, routeUnavailable)) return null;
+      const tree = ui.inside(panel, panelTid + ';tree');
+      const link = ui.inside(tree, panelTid + ';colNavigation_Сервер>Пакеты;TreeText');
+      return link && ui.text(link) === 'Пакеты' && ui.hitPoint(link) ? link : null;
     };
-    const tree = ui.inside(panel, panelTid + ';tree');
-    const link = ui.inside(tree, panelTid + ';colNavigation_Сервер>Пакеты;TreeText');
-    need(link && ui.text(link) === 'Пакеты' && ui.hitPoint(link)
-      && quiet() && sameSnapshot(panelOpen, state.read()), 'WORKSPACE_PACKAGE_LIST_ROUTE_UNAVAILABLE');
+    let link;
+    await wait(next => (link = readyLink(next)), routeUnavailable);
+    need(readyLink(state.read()) === link, routeUnavailable);
     if (input.modifier === 'ctrl') link.dispatchEvent(new MouseEvent('click', {
       ctrlKey: true, bubbles: true, cancelable: true,
     }));
@@ -38,15 +62,20 @@ export async function navigateWorkspaceTabs(ctx) {
       const beforeWithoutHome = before.entries.filter(entry => !homeTab(entry));
       const survivors = next.entries.filter(entry => beforeWithoutHome.some(old => old.card === entry.card));
       const added = next.entries.filter(entry => !before.entries.some(old => sameEntry(old, entry)));
+      const visiblePanel = findPanel();
       need(samePackages(before, next) && sameList(beforeWithoutHome, survivors, sameEntry)
         && added.length <= (existing ? 0 : 1) && added.every(isList)
-        && quiet() && (sameEntry(next.active, before.active) || isList(next.active)),
+        && (!visiblePanel || visiblePanel === panel)
+        && quiet(next, visiblePanel, 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED')
+        && (sameEntry(next.active, before.active) || isList(next.active)),
       'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
       return isList(next.active) && (existing ? sameEntry(next.active, existing) : next.active === added[0])
         && next.grid?.kind === 'packages';
     }, 'WORKSPACE_PACKAGE_LIST_UNCONFIRMED');
     if (!ui.visible(panel)) return reached;
-    need(quiet() && sameSnapshot(reached, state.read()), 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
+    const fresh = state.read();
+    need(sameSnapshot(reached, fresh) && findPanel() === panel
+      && quiet(fresh, panel, 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED'), 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
     toggle.click();
     return wait(next => {
       need(sameSnapshot(reached, next), 'WORKSPACE_NAVIGATOR_SCOPE_CHANGED');
@@ -142,6 +171,7 @@ export async function navigateWorkspaceTabs(ctx) {
   if (existing && existing === before.active) return before;
   const appMenu = 'MF;AppMenuForm';
   const avatar = ui.control(document, 'MF;cntMain;tlbMainToolbar;btnAvatar');
+  const menuRoot = avatar.closest('[data-tid="MF"]');
   let menu;
   dispatch(() => avatar.click());
   const menuOpen = await wait(next => {
@@ -149,10 +179,15 @@ export async function navigateWorkspaceTabs(ctx) {
     menu = ui.one(ui.exact(appMenu));
     return !!menu;
   }, 'WORKSPACE_APP_MENU_UNAVAILABLE');
+  const fresh = state.read();
   const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: menu});
-  need(!overlays.foreignDialogs.length && !overlays.blockingMasks.length
+  const backdrop = overlays.masks.filter(mask => !overlays.blockingMasks.includes(mask));
+  need(!overlays.foreignDialogs.length && !state.withoutRecentCleanMask(fresh.active, overlays.blockingMasks).length
+    && backdrop.length <= 1 && backdrop.every(mask => isMainBackdrop(mask, menuRoot)
+      && menu.parentElement?.closest('[data-tid]') === menuRoot)
     && overlays.menus.every(element => menu.contains(element))
-  && sameSnapshot(menuOpen, state.read()), 'WORKSPACE_APP_MENU_BLOCKED');
+    && ui.one(ui.exact(appMenu)) === menu && menuOpen.active?.form === fresh.active?.form
+    && sameSnapshot(menuOpen, fresh), 'WORKSPACE_APP_MENU_BLOCKED');
   ui.control(menu, appMenu + (about ? ';btnAbout' : ';btnHomePage'), about ? 'О программе' : 'Начало').click();
   let createdHome;
   return wait(next => {

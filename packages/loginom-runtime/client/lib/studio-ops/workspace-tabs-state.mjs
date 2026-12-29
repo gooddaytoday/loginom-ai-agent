@@ -8,20 +8,22 @@ export function workspaceTabsState(ui, task) {
   const normalizePath = value => value ? '/' + value.replaceAll('\\', '/').replace(/^\/+/, '') : null;
   const pathOf = pkg => normalizePath(pkg?.PackageFileName);
   // Studio leaves the cleanup column masked after Home is ready.
-  const isRecentCleanMask = (entry, overlays) => {
+  const isRecentCleanMask = (entry, mask) => {
     const formTid = entry?.output.form_tid;
     if (!formTid?.endsWith(';HomePage') || entry.pkg || entry.output.icon !== 'maptree-icon-homepage'
-      || overlays.dialogs.length || overlays.menus.length || overlays.blockingMasks.length !== 1
       || task.parameters.command === 'recent_remove') return false;
-    const [mask] = overlays.blockingMasks;
     const owner = mask.closest('[data-tid]');
     const form = ui.inside(entry.card.el.dom, formTid);
-    if (tid(mask) !== null || !form?.contains(owner) || tid(owner) !== formTid + ';colActionClean'
+    if (tid(mask) !== null || form !== entry.form || !form?.contains(owner) || tid(owner) !== formTid + ';colActionClean'
       || !mask.matches('.x-mask.x-border-box:not(.x-mask-msg):not(.bg-mask-message)')
       || mask.getAttribute('role') !== 'presentation') return false;
     const grid = ui.native(ui.inside(form, formTid + ';grdRecentPackages'));
     const store = grid?.getStore?.();
-    return store?.isLoading?.() !== true && store?.getSource?.()?.isLoading?.() !== true;
+    return store?.isLoading?.() === false && store?.getSource?.()?.isLoading?.() === false;
+  };
+  const withoutRecentCleanMask = (entry, masks) => {
+    const localMasks = masks.filter(mask => isRecentCleanMask(entry, mask));
+    return localMasks.length === 1 ? masks.filter(mask => mask !== localMasks[0]) : masks;
   };
 
   const prep = globalThis.__loginomDockPreparationV1;
@@ -132,9 +134,10 @@ export function workspaceTabsState(ui, task) {
       active_tab_tid: active[0]?.output.tab_tid ?? null, document_title: document.title,
       active_focus: activeFocus,
       scroll_left: scroller?.scrollLeft ?? 0,
-      blocked: overlays.hasBlockingOverlay && !isRecentCleanMask(current, overlays),
+      blocked: !!(overlays.dialogs.length || overlays.menus.length
+        || withoutRecentCleanMask(current, overlays.blockingMasks).length),
     }};
   };
   guard();
-  return {read, guard, prep, source, map, conn, normalizePath};
+  return {read, guard, prep, source, map, conn, normalizePath, withoutRecentCleanMask};
 }
