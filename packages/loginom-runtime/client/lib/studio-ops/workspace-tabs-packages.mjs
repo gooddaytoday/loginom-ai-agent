@@ -54,12 +54,16 @@ export async function activateWorkspacePackage({ui, input, before, state, wait, 
     const [created] = added;
     const optionalHome = created ? homeTabs : [];
     const keptHome = survivors.filter(entry => optionalHome.some(old => old.card === entry.card));
-    const required = before.entries.filter(entry => !optionalHome.includes(entry));
+    const existingTarget = !modifiers ? before.entries.find(entry => entry.pkg === pkg && sameEntry(entry, next.active)) : null;
+    const listAutoClosed = !created && [';PackageListForm', ';PackageForm', ';ModelForm']
+      .some(suffix => existingTarget?.output.form_tid?.endsWith(suffix))
+      && !survivors.some(entry => entry.card === before.active.card);
+    const required = before.entries.filter(entry => !optionalHome.includes(entry)
+      && !(listAutoClosed && entry === before.active));
     const packageCard = created && (created.pkg === pkg || !created.pkg && !created.node)
       && (!created.output.form_tid || [';PackageForm', ';ModelForm'].some(suffix =>
         created.output.form_tid === created.output.card_tid + suffix))
       && (!created.output.icon || ['maptree-icon-package', 'maptree-icon-workflow'].includes(created.output.icon));
-    const existingTarget = before.entries.find(entry => entry.pkg === pkg && sameEntry(entry, next.active));
     const atList = sameEntry(next.active, before.active);
     const replaced = next.entries.find(entry => state.sameCard(before.active, entry));
     const navigationPath = before.active.output.navigation_path;

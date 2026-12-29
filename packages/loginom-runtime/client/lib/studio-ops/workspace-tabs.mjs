@@ -205,7 +205,7 @@ export const workspaceTabsOp = {
           || (activates
             ? activeTab?.package_index !== listResult.package_index || !activeTab?.form_tid
               || activeTab.form_tid.endsWith(';PackagesListForm')
-              || (listResult.list_tab_tid === output.active_tab_tid
+              || (listResult.list_tab_tid === output.active_tab_tid || !listTab
                 ? ![';PackageListForm', ';PackageForm', ';ModelForm'].some(suffix => activeTab.form_tid.endsWith(suffix))
                 : !listTab?.form_tid?.endsWith(';PackagesListForm'))
             : output.active_tab_tid !== listResult.list_tab_tid || !listTab?.form_tid?.endsWith(';PackagesListForm'))))

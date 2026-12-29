@@ -1363,10 +1363,10 @@ test('Ctrl-create from Home opens a new unsaved scenario while keeping the origi
   }
 });
 
-function recentFixture(f = workspaceFixture(), suffix = '') {
+function recentFixture(f = workspaceFixture(), suffix = '', paths = ['/analyst/demo.lgp', '/analyst/copy.lgp']) {
   const home = f.addTab(suffix, 'Начало', 'homepage');
   f.activate(home);
-  const recent = ['/analyst/demo.lgp', '/analyst/copy.lgp'].map((path, index) => ({data: {
+  const recent = paths.map((path, index) => ({data: {
     id: 'recent-' + index, UserName: 'analyst', Favorite: false, PackageName: 'demo',
     FilePath: path, OpenDate: '2026-01-01T10:00:00Z',
   }}));
@@ -3106,6 +3106,59 @@ test('Packages accepts Home auto-close only for plain gestures opening a new car
   }
 });
 
+test('Packages accepts list auto-close only when a plain gesture activates an existing package card', async t => {
+  for (const [gesture, change, succeeds] of [
+    ['enter', 'close list', true],
+    ['double_click', 'close list', true],
+    ['enter', 'close another tab too', false],
+    ['ctrl_enter', 'close list', false],
+    ['alt_enter', 'close list', false],
+    ['shift_enter', 'close list', false],
+    ['enter', 'activate foreign form', false],
+    ['enter', 'create target', false],
+    ['enter', 'change surviving list', false],
+  ]) {
+    await t.test(`${gesture} / ${change}`, async () => {
+      const f = workspaceFixture();
+      const existing = change === 'create target' ? null : f.addTab('-2', 'demo', 'package', f.pkg,
+        change === 'activate foreign form' ? 'ConnectionsForm' : 'PackageListForm');
+      const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp', PackageNode: f.pkg}};
+      const {tab, rows} = addPackagesList(f, [record], '-3');
+      f.activate(tab);
+      const cell = rows.get(record).querySelectorAll('td')[0];
+      cell.focus = () => { f.document.activeElement = cell; };
+      let gestures = 0;
+      cell.dispatchEvent = event => {
+        gestures++;
+        assert.equal(event.type, gesture === 'double_click' ? 'dblclick' : 'keydown');
+        assert.equal(!!event.ctrlKey, gesture === 'ctrl_enter');
+        assert.equal(!!event.altKey, gesture === 'alt_enter');
+        assert.equal(!!event.shiftKey, gesture === 'shift_enter');
+        if (change === 'change surviving list') {
+          tab.tab.el.dom.querySelectorAll('.maptree-icon-packages')[0].className = 'maptree-icon-package';
+        } else {
+          removeWorkspaceTab(f, tab);
+        }
+        if (change === 'close another tab too') removeWorkspaceTab(f, f.card);
+        f.activate(existing ?? f.addTab('-2', 'demo', 'package', f.pkg, 'PackageForm'));
+      };
+      const result = await workspaceTransition(f, 'package_list_activate', {gesture, row_id: 'row-1'});
+      assert.equal(gestures, 1);
+      assert.equal(result.status, succeeds ? 'SUCCEEDED' : 'AMBIGUOUS', JSON.stringify(result.error));
+      if (succeeds) {
+        assert.equal(result.output.active_tab_tid, barTid + ';tb-2');
+        assert.deepEqual(result.output.tabs.map(entry => entry.tab_tid), [scenarioTid, barTid + ';tb-2']);
+        assert.equal(result.output.tabs.find(entry => entry.active).form_tid, 'MF;TF-2;PackageListForm');
+        assert.deepEqual(result.output.package_list_result, {
+          activated: true, list_tab_tid: barTid + ';tb-3', package_index: 0, row_id: 'row-1',
+        });
+      } else {
+        assert.equal(result.error.code, 'WORKSPACE_PACKAGE_LIST_CHANGED');
+      }
+    });
+  }
+});
+
 test('Packages activation waits only on roots allowed for its gesture', async t => {
   for (const gesture of ['double_click', 'ctrl_enter']) {
     for (const overlay of [null, ...foreignOverlays]) {
@@ -3573,6 +3626,65 @@ test('recent removal validates its Home before and after the single removal gest
       }
       assert.equal(menus, 1);
       assert.equal(removals, 1);
+    });
+  }
+});
+
+test('recent removal accepts only same-second OpenDate truncation during LocalStorage sync', async t => {
+  const withMilliseconds = '2026-01-01T10:00:29.041Z';
+  const truncated = '2026-01-01T10:00:29.000Z';
+  for (const [change, fields] of [
+    ['truncate milliseconds', {OpenDate: new Date(truncated)}],
+    ['different second', {OpenDate: new Date('2026-01-01T10:00:30.000Z')}],
+    ['different milliseconds', {OpenDate: new Date('2026-01-01T10:00:29.042Z')}],
+    ['different name', {PackageName: 'renamed'}],
+    ['different path', {FilePath: '/analyst/other.lgp'}],
+    ['different favorite', {Favorite: true}],
+    ['different id', {id: 'renamed-id'}],
+    ['different owner', {UserName: 'other-user'}],
+    ['different order', {}],
+    ['null total', {}],
+  ]) {
+    await t.test(change, async () => {
+      const paths = ['/analyst/demo.lgp', '/analyst/copy.lgp'];
+      if (change === 'different order') paths.push('/analyst/third.lgp');
+      const f = recentFixture(workspaceFixture(), '', paths);
+      f.globals.Date = Date;
+      const [record, survivor] = f.recent;
+      survivor.data.OpenDate = new Date(withMilliseconds);
+      const {cell, row} = f.rows.get(record);
+      const beforeTotal = change === 'null total' ? null : f.recent.length;
+      Object.assign(f.store, {
+        $className: 'Ext.data.Store', remoteFilter: false, remoteSort: false,
+        getProxy: () => ({type: 'localstorage'}), getPageSize: () => 0, getTotalCount: () => beforeTotal,
+      });
+      let removals = 0;
+      cell.dispatchEvent = event => {
+        assert.equal(event.type, 'contextmenu');
+        f.select(record);
+        const menu = f.addElement(f.document.body, 'div', {tid: 'mnRecentPackages', className: 'x-menu', ext: {}});
+        const remove = f.addElement(menu, 'button', {tid: 'mnRecentPackages;mniRemoveRecord', ext: {}});
+        remove.click = () => {
+          removals++;
+          f.recent.shift();
+          row.remove();
+          menu.remove();
+          Object.assign(survivor.data, fields);
+          if (change === 'different order') f.recent.reverse();
+        };
+      };
+      const result = await workspaceTransition(f, 'recent_remove', {package_path: paths[0], row_id: 'recent-0'});
+      assert.equal(removals, 1);
+      if (change === 'truncate milliseconds') {
+        assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+        assert.equal(result.output.file_unchanged, true);
+        assert.deepEqual(result.output.recent, [{
+          id: 'recent-1', name: 'demo', path: paths[1], favorite: false, opened_at: truncated,
+        }]);
+      } else {
+        assert.equal(result.status, 'AMBIGUOUS', JSON.stringify(result.error));
+        assert.equal(result.error.code, 'WORKSPACE_RECENT_SCOPE_CHANGED');
+      }
     });
   }
 });

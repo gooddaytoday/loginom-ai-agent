@@ -226,15 +226,26 @@ export async function* workspaceHomeAction({
     }, 'WORKSPACE_RECENT_MENU_UNAVAILABLE');
     if (!removing) return opened(null, {element: menu});
     const expected = surface.values.filter(row => row.id !== input.row_id);
+    const sameRecentAfterRemove = (values, expected) => Array.isArray(values) && values.length === expected.length
+      && values.every((row, i) => {
+        const exp = expected[i];
+        // ExtJS LocalStorage sync can drop the milliseconds from the surviving timestamp.
+        return row.id === exp.id && row.owner === exp.owner && row.favorite === exp.favorite
+          && row.name === exp.name && row.path === exp.path
+          && (row.opened_at === exp.opened_at
+            || (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(exp.opened_at)
+              && row.opened_at === exp.opened_at.slice(0, 19) + '.000Z'));
+      });
     const removed = await wait(next => {
       const code = 'WORKSPACE_RECENT_SCOPE_CHANGED';
       const {dialogs, menus, blockingMasks} = next.overlays;
-      const matches = JSON.stringify(next.grid?.values) === JSON.stringify(expected);
+      const matches = sameRecentAfterRemove(next.grid?.values, expected);
       need(sameWorkspace(before, next) && next.grid?.grid === surface.grid && next.grid.element === surface.element
         && (matches || sameSnapshot(before, next)) && !dialogs.length && menus.every(el => el === menu), code);
       if (matches) {
         const curTotal = surface.grid.getStore()?.getSource?.()?.getTotalCount?.();
-        need((curTotal === expected.length || curTotal === beforeTotal) && curTotal <= 10000, code);
+        need(Number.isSafeInteger(curTotal) && (curTotal === expected.length || curTotal === beforeTotal)
+          && curTotal <= 10000, code);
       }
       const cleanup = matches && expected.length === 0 ? emptyRecentCleanupMask(next) : null;
       const masks = cleanup ? blockingMasks.filter(mask => mask !== cleanup) : blockingMasks;
