@@ -263,7 +263,7 @@ export async function readGraph(page, task, inspectClone) {
           source_port_guid:vs.port.FGuid,target_port_guid:vt.port.FGuid,...nativeIdentity});
       }else if(s&&t){if(s.kind!==t.kind)fail('Incompatible tree/table link');links.push({source:s.node,output:s.index,target:t.node,input:t.index,...nativeIdentity});}else {
         const source=connectionPorts.get(prefix+endpoints[0]+';'+endpoints[1]),target=connectionPorts.get(prefix+endpoints[2]+';'+endpoints[3]);
-        const warehouse=source?.node.FIconCls==='bg-vendor-icon-fbddwconnection'&&target?.node.FIconCls==='bg-vendor-icon-ddwimport';
+        const warehouse=source?.node.FIconCls==='bg-vendor-icon-fbddwconnection'&&['bg-vendor-icon-ddwimport','bg-vendor-icon-ddwexport'].includes(target?.node.FIconCls);
         if(endpoints[1]==='Output_Connection-0' && endpoints[3]==='Input_Connection-0'
           && (warehouse || source?.node.FIconCls==='bg-vendor-icon-restclientconnection' && target?.node.FIconCls==='bg-vendor-icon-restclient'
             || ['bg-vendor-icon-sqliteunidacdbconnection','bg-vendor-icon-postgresunidacdbconnection'].includes(source?.node.FIconCls) && target?.node.FIconCls==='bg-vendor-icon-dbimport')
@@ -548,7 +548,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       const service=p.edge.output==='connection:0'&&p.edge.input==='connection:0';
       const serviceEdges=service?(before.rest_connection_links??[]).filter(e=>JSON.stringify(e)===JSON.stringify(p.edge)):[];
       const warehouse=service&&before.nodes.some(node=>node.ref.node_id===p.edge.source&&node.type==='bg-vendor-icon-fbddwconnection')
-        &&before.nodes.some(node=>node.ref.node_id===p.edge.target&&node.type==='imports.warehouse');
+        &&before.nodes.some(node=>node.ref.node_id===p.edge.target&&['imports.warehouse','exports.warehouse'].includes(node.type));
       if(service&&(serviceEdges.length!==1||!warehouse&&!before.foreign_links.includes(serviceEdges[0].tid)))
         throw Error('Exact owned REST service edge disappeared');
       const source=service?null:resolve(p.edge.source,'outputs',p.edge.output),target=service?null:resolve(p.edge.target,'inputs',p.edge.input);
@@ -1023,7 +1023,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
     async choosePosition(value,graph,deadline,signal,reserved){
       // Only new REST auto-placement and its private implicit encoder (the
       // reserved argument) use the larger footprint; other nodes keep policy.
-      const clearance=value.target.kind==='new'&&!value.target.position&&(['integration.rest_request','imports.database','imports.warehouse'].includes(value.target.type)||reserved!==undefined);
+      const clearance=value.target.kind==='new'&&!value.target.position&&(['integration.rest_request','imports.database','imports.warehouse','exports.warehouse'].includes(value.target.type)||reserved!==undefined);
       signal?.throwIfAborted();
       if(JSON.stringify(await observeGraph(value,deadline))!==JSON.stringify(graph))
         throw Object.assign(Error('Graph changed before automatic placement'),{code:'NODE_PLACEMENT_GRAPH_CHANGED'});

@@ -358,7 +358,8 @@ export async function applyNode({request, operation, handlers, drivers, record,
       const importClosed=refusal?.proof?.closed;
       if(name==='configure'&&(request.target.type==='imports.lgd'&&refusal?.verification==='lgd_import_native_refused'
         ||(request.target.type==='imports.database'&&refusal?.verification==='database_import_login_prompt_refused'
-          ||request.target.type==='imports.warehouse'&&refusal?.verification==='warehouse_import_draft_discarded')
+          ||request.target.type==='imports.warehouse'&&refusal?.verification==='warehouse_import_draft_discarded'
+          ||request.target.type==='exports.warehouse'&&refusal?.verification==='warehouse_export_draft_discarded')
           &&operation.cleanupConfirmed===true&&!operation.transportUncertain&&importClosed?.mode==='close'
           &&importClosed.package_saved===false&&importClosed.node_context?.locked===false)
         &&refusal.phase===name&&refusal.status==='FAILED'&&refusal.effect_possible===true
@@ -527,7 +528,9 @@ export async function applyNode({request, operation, handlers, drivers, record,
           phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
           package_saved:false,cleanup_complete:true,warnings:[],configuration:{status:readingOnly?'not_requested':'applied'},
           checkpoint_kind:'local_node_failed',persisted_package_verified:false,error:execution.error,
-          next_step:correctNodeRequest(request,state.node)};
+          next_step:request.target.type==='exports.warehouse'?{tool:'dock_action_run',original_operation_id:operation.id,
+            instruction:'The warehouse execution can have changed the database. Audit its external effect before any further Execute.'}
+            :correctNodeRequest(request,state.node)};
         await acknowledge({phase:'node_checkpoint',signature,result});state.result=structuredClone(result);
         return result;
       }

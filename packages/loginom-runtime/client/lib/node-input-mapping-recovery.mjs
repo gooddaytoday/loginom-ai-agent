@@ -28,7 +28,7 @@ export function inputMappingGraph(graph,node){
   &&service.every(e=>{
    const rest=foreign.has(e.tid);
    const sourceType=rest?'bg-vendor-icon-restclientconnection':'bg-vendor-icon-fbddwconnection';
-   const targetTypes=rest?['integration.rest_request','bg-vendor-icon-restclient']:['imports.warehouse','bg-vendor-icon-ddwimport'];
+   const targetTypes=rest?['integration.rest_request','bg-vendor-icon-restclient']:['imports.warehouse','bg-vendor-icon-ddwimport','exports.warehouse','bg-vendor-icon-ddwexport'];
    return e.output==='connection:0'&&e.input==='connection:0'
     &&graph.nodes.filter(n=>n.ref.node_id===e.source&&n.type===sourceType&&!n.locked).length===1
     &&graph.nodes.filter(n=>n.ref.node_id===e.target&&targetTypes.includes(n.type)&&!n.locked).length===1;

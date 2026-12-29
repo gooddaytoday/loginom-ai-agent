@@ -1,3 +1,4 @@
+import {publicWarehouseExportReadback} from './exports-warehouse-readback.mjs';
 import {publicWarehouseReadback} from './imports-warehouse-readback.mjs';
 import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs';
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
@@ -8,6 +9,7 @@ const publicVariableCell = cell => cell.native?.encoding==='utf8'
   ? {...cell,native:pick(cell.native,['tag','encoding'])}:cell;
 function publicNodeConfiguration(configuration) {
   const readback=configuration?.readback;
+  if(readback?.kind==='warehouse_export')return {...configuration,readback:publicWarehouseExportReadback(readback)};
   if(readback?.kind==='warehouse_import')return {...configuration,readback:publicWarehouseReadback(readback)};
   if(readback?.kind!=='user_variables'||!Array.isArray(readback.variables))return configuration;
   const variables=readback.variables.map(variable=>({...variable,cell:publicVariableCell(variable.cell)}));

@@ -1,0 +1,158 @@
+import {withBrowserReceipt} from './executor.mjs';
+import {createNodeProcedure} from './node-procedure.mjs';
+import {createNodeExecutionProcedure} from './node-execution-procedure.mjs';
+import {openPreparedWizard} from './node-wizard-open.mjs';
+import {closePreparedWizard} from './node-wizard-close.mjs';
+import {selectPreparedGraphNode} from './node-graph-selection.mjs';
+import {configureNodeTitle} from './text-import-procedure.mjs';
+import {releasePendingNode,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import {preflightTabularSource} from './sorting-preflight.mjs';
+import {runRestStep} from './rest-step.mjs';
+import {makeWarehouseConnectionCode,makeWarehouseLinkCode,WAREHOUSE_REFERENCE_ICON} from './imports-warehouse-connection.mjs';
+import {makeWarehouseExportConfigureCode} from './exports-warehouse-procedure.mjs';
+import {validateWarehouseExportParameters,warehouseExportParametersSchema} from './exports-warehouse-parameters.mjs';
+import {warehouseExportReadback} from './exports-warehouse-readback.mjs';
+
+const target_type='bg-vendor-icon-ddwexport';
+const verified=value=>({verified:true,cleanup_complete:true,effect_possible:false,...value});
+const need=(value,message)=>{if(!value)throw Error('Warehouse export: '+message);};
+
+export function createWarehouseExportNodeSupport(config){
+ const nodeApplyHandlers=new Map([['exports.warehouse',{revision:'warehouse-export-firebird-v1',modes:['dimension'],
+  parameter_schema:warehouseExportParametersSchema,validate:validateWarehouseExportParameters,
+  configurationReadback:warehouseExportReadback,configure:(ctx,parameters,driver)=>driver.configureWarehouseExport(ctx,parameters)}]]);
+ return {nodeApplyHandlers,nodeApplyDriverFactory:options=>{
+  const {operation,execute,onRecord,now,receiptOptions}=options,request=operation.parameters;
+  const settings=request.parameters.warehouse;
+  let channel,signal,connection,source,driver,execution;
+  const observedGraph=async ctx=>{
+   const graph=await operation.nodeTargetAdapter.observe({document_id:ctx.document_id,workflow_ref:ctx.workflow_ref},ctx.deadline,ctx.signal);
+   need(graph?.complete===true&&graph.document_id===ctx.document_id
+    &&JSON.stringify(graph.workflow_ref)===JSON.stringify(ctx.workflow_ref),'owned workflow graph unavailable');
+   return graph;
+  };
+  const existingSource=(graph,node)=>{
+   const incoming=graph.links.filter(edge=>edge.target===node.node_id&&edge.input===0);
+   const from=incoming.length===1&&graph.nodes.find(item=>item.ref.node_id===incoming[0].source);
+   if(!from||!from.outputs.includes(incoming[0].output)||(from.output_kinds?.[incoming[0].output]??'data')!=='data')return null;
+   return {source:from.ref,input:0,output:incoming[0].output};
+  };
+  const enter=ctx=>{
+   signal=ctx.signal;operation.deadline=ctx.deadline;
+   channel??=createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,
+    targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,
+    signal:{throwIfAborted:()=>signal?.throwIfAborted(),get aborted(){return signal?.aborted;},get reason(){return signal?.reason;}},
+    preparedNodeContext:{document_id:ctx.document_id,workflow_ref:ctx.workflow_ref,node:ctx.node},
+    wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
+  };
+  const step=(ctx,kind,code,parameters)=>runRestStep(options,ctx,kind,code,parameters,config);
+  const cardCode=task=>makeWarehouseConnectionCode({...task,pathname:options.targetPathname});
+  const getControl=(state,key,verb)=>state.ui.elements.filter(el=>el.tid===state.wizard.root_tid+';'+key&&el.allowed_actions.includes(verb));
+
+  return {
+   verifySource:async()=>verified({source_kind:'upstream_table'}),
+   async beforeTarget(ctx){
+    const checked=await step(ctx,'connection',cardCode,{requested_connection_id:settings.connection_id,target_type,
+     ...(request.target.kind==='existing'?{existing_target:request.target.ref}:{})});
+    connection=checked.connection;
+    const graph=await observedGraph(ctx);
+    const input=request.inputs[0]??existingSource(graph,request.target.ref);
+    if(!input){
+     const error=Error('Warehouse export requires one connected table source');
+     error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};throw error;
+    }
+    source={node:input.source,output:input.output};
+    // Validate the requested source names and scalar types before the graph is edited.
+    // DW field types and the key are available only in the activated export wizard.
+    return preflightTabularSource(options,ctx,config,{required:true,existingSource:true,input,label:'warehouse_export',
+     resolve:(_parameters,fields)=>{
+      for(const link of settings.links){
+       const matches=fields.filter(field=>field.name===link.source_column);
+       need(matches.length===1&&['boolean','datetime','integer','real','string'].includes(matches[0].type),
+        'source column must exist with a supported scalar type');
+      }
+     }});
+   },
+   async mapPorts(mappings,ctx){
+    need(mappings.length===0,'use warehouse.links');
+    if(ctx.receipt_id===operation.id+':output_mapping')return verified({not_applicable:true,tabular_outputs:0});
+    const ref=await step(ctx,'warehouse_reference',cardCode,{connection_id:connection.connection_id,target_type});
+    const before=await observedGraph(ctx),reference=before.nodes.find(node=>node.ref.node_id===ref.reference_node_id);
+    need(reference?.type===WAREHOUSE_REFERENCE_ICON,'native DW reference unavailable');
+    const link=await step(ctx,'warehouse_link',makeWarehouseLinkCode,{
+     dom_epoch:before.dom_epoch,reference_node_id:ref.reference_node_id,target_type,
+    });
+    const after=await observedGraph(ctx);
+    const incoming=after.rest_connection_links?.filter(edge=>edge.target===ctx.node.node_id&&edge.input==='connection:0')??[];
+    const table=existingSource(after,ctx.node);
+    need(incoming.length===1&&incoming[0].source===ref.reference_node_id&&incoming[0].output==='connection:0',
+     'DW connection link was not verified');
+    need(table?.source.node_id===source.node.node_id&&table.output===source.output,'table input link was not verified');
+    return verified({effect_possible:ref.effect_possible||link.effect_possible,
+     connection:{...connection,reference_node_id:ref.reference_node_id},source:{node:table.source,output:table.output}});
+   },
+   async openWizard(ctx){
+    enter(ctx);
+    if(request.finish==='execute'){driver=createNodeExecutionProcedure(channel,ctx.node);await driver.prepare();}
+    await channel.revealGraphNode({target:request.target.kind==='existing'?'body':'drawing'});
+    const graph=await channel.observe({condition:'warehouse export graph ready',ready:s=>s.prepared_node_context?.surface==='graph'});
+    await selectPreparedGraphNode(channel,graph,'select warehouse export node');
+    await openPreparedWizard(channel);
+    return verified({effect_possible:true});
+   },
+   async configureWarehouseExport(ctx,{warehouse}){
+    enter(ctx);
+    try{
+     return await step(ctx,'warehouse_export_configure',makeWarehouseExportConfigureCode,{
+      settings:{object_id:warehouse.object_id,links:warehouse.links},
+      replace_source:request.inputs[0]?.replace_existing===true,
+     });
+    }catch(error){
+     if(!operation.transportUncertain){
+      const closed=await closePreparedWizard(channel).catch(()=>null);
+      if(closed?.verified){
+       operation.cleanupConfirmed=true;
+       error.nodePhaseRefusal={phase:'configure',status:'FAILED',effect_possible:true,cleanup_complete:true,
+        settings_unchanged:true,execution_started:false,verification:'warehouse_export_draft_discarded',proof:{closed}};
+      }
+     }
+     throw error;
+    }
+   },
+   async finish(mode,ctx){
+    enter(ctx);
+    const executing=mode==='execute',verb=executing?'execute_wizard':'finish_wizard',key=executing?'btnExecute':'btnDone';
+    need(executing?driver:mode==='done','unknown completion action');
+    if(request.target.label!==undefined)
+     await configureNodeTitle(channel,{mode:'custom',label:request.target.label},{subject:'Warehouse export',maxLength:200});
+    const ready=s=>s.wizard?.stage==='done'&&s.prepared_node_context?.surface==='wizard'&&getControl(s,key,verb).length===1;
+    await channel.perform({condition:'warehouse export '+mode,ready,identity:s=>s.prepared_node_context,
+     resolve:s=>({verb,ref:getControl(s,key,verb)[0].ref})});
+    const graph=await channel.observe({condition:'warehouse export returns to owned graph',
+     ready:s=>s.wizard?.status==='absent'&&s.prepared_node_context?.surface==='graph'});
+    const launched=executing?await driver.identify():null;
+    return verified({effect_possible:true,mode,settings_applied:true,execution_started:executing,
+     node_context:graph.prepared_node_context,...(launched?{execution_id:launched.execution_id,execution_group:launched}:{})});
+   },
+   async waitExecution(ctx){
+    enter(ctx);
+    const result=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});
+    execution=result.status==='failed'?{...result,error:{code:'NODE_EXECUTION_FAILED',
+     message:'Warehouse export failed. Audit the external database before retrying.'}}:result;
+    return execution;
+   },
+   async readOutput(read,ctx){
+    need(!read.ports.length&&execution?.verified&&execution.owner_verified&&execution.execution_id===ctx.execution.execution_id,
+     'verified execution receipt required');
+    return verified({status:'complete',ports:[],execution_id:execution.execution_id,evidence_ref:ctx.receipt_id});
+   },
+   releasePendingPhases:['input_mapping','open','configure','output_mapping','finish','execute'],
+   async releasePending(state,{signal:releaseSignal}={}){
+    const deadline=now()+NODE_RELEASE_BUDGET_MS;
+    enter({signal:releaseSignal,deadline,document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node});
+    releaseSignal?.throwIfAborted();
+    return releasePendingNode({operation,channel,deadline,now,readReceipt:options.readReceipt});
+   },
+  };
+ }};
+}

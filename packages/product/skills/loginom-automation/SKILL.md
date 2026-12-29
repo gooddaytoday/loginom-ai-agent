@@ -138,6 +138,7 @@ Calculator for formulas/text parsing. Replace for typed lookups. Localize «Эт
 |Loginom Data import| [`imports.lgd`](references/nodes/imports.lgd.md) / native|
 |SQLite/PostgreSQL import| [`imports.database`](references/nodes/imports.database.md) / table, sql|
 |Deductor Warehouse| [`imports.warehouse`](references/nodes/imports.warehouse.md) / process, dimension|
+|Deductor Warehouse export| [`exports.warehouse`](references/nodes/exports.warehouse.md) / dimension|
 |Loginom Data export| [`exports.lgd`](references/nodes/exports.lgd.md) / native|
 |Formulas, including Var.*| [`transform.calculator`](references/nodes/transform.calculator.md) / expression|
 |Field settings| [`transform.reform_columns`](references/nodes/transform.reform_columns.md) / scalar|
