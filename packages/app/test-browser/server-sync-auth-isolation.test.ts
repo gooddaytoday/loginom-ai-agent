@@ -6,6 +6,7 @@ import { CancelledError, QueryClient, QueryClientProvider } from "@tanstack/soli
 import type { Session, SessionV2Info } from "@opencode-ai/sdk/v2/client"
 import { createComponent, createRoot, createSignal, getOwner, onCleanup } from "solid-js"
 import { render } from "solid-js/web"
+import { createEditServerDraft, resolveEditServerSubmission } from "@/components/dialog-select-server-state"
 import { createFileController } from "@/context/file"
 import { createServerContextRegistry, createServerQueryClient, evictServerQueries } from "@/context/global"
 import { createHomeSessionIndexCache } from "@/context/global-sync/home-session-index"
@@ -26,7 +27,12 @@ import {
 } from "@/components/titlebar-tab-strip"
 import { Persist, persisted } from "@/utils/persist"
 import { getTerminalHandoff, setTerminalHandoff } from "@/pages/session/handoff"
-import { serverCredentialFingerprint, serverIdentityKey } from "@/utils/server-health"
+import {
+  checkServerHealth,
+  createServerHealthChecker,
+  serverCredentialFingerprint,
+  serverIdentityKey,
+} from "@/utils/server-health"
 import { createServerQuery } from "@/utils/server-query"
 import { ServerScope } from "@/utils/server-scope"
 import { createStore } from "solid-js/store"
@@ -1537,6 +1543,64 @@ describe("server sync auth isolation", () => {
         expect(app.key).toBe(url)
         await expectCaches(app.scope(), true)
         await expectIsolated([raw])
+      })
+    })
+
+    test("keeps active session credentials when renaming a server stored with a trailing slash", async () => {
+      const { launch, state } = profile([raw])
+      const username = "test-user"
+      const password = "synthetic-only"
+      const displayName = "Renamed server"
+      await launch(async (app, tabs) => {
+        app.add({ type: "http", http: { url, username, password } })
+        const original = app.current
+        if (original?.type !== "http") throw new Error("Expected an active HTTP server")
+        expect(original.http).toEqual({ url: raw, username, password })
+
+        const draft = { ...createEditServerDraft(original, true), name: displayName }
+        const submission = resolveEditServerSubmission(draft, original)
+        if (!submission) throw new Error("Expected an edit submission")
+        expect(submission.changed).toBe(true)
+        const http = { url: submission.normalized, username: submission.username, password: submission.password }
+        const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+          if (headers.get("authorization") !== `Basic ${btoa(`${username}:${password}`)}`) {
+            return new Response(undefined, { status: 401 })
+          }
+          return Response.json({ healthy: true, version: "test" })
+        }) as typeof fetch
+        expect(await checkServerHealth(http, fetcher, { retryCount: 0 })).toEqual({ healthy: true, version: "test" })
+
+        app.add({ type: "http", displayName: submission.name, http })
+        expect(app.key).toBe(raw)
+        expect(app.current).toEqual({
+          type: "http",
+          displayName,
+          http: { url: raw, username, password },
+          requiresAuth: true,
+        })
+        expect(tabs.store).toEqual([tab])
+        expect(state().list).toEqual([{ type: "http", displayName, http: { url: raw, username }, requiresAuth: true }])
+      })
+    })
+
+    test("invalidates health checks for the normalized URL and all raw keys on removal", async () => {
+      const storedRaw = ServerConnection.Key.make(`${raw}/`)
+      const { launch } = profile([storedRaw])
+      const check = createServerHealthChecker(globalThis.fetch, {
+        check: async () => ({ healthy: true }),
+      })
+      await launch(async (app) => {
+        const addresses = [url, raw, storedRaw]
+        const cached = addresses.map((url) => check({ url }))
+        addresses.forEach((url, index) => expect(check({ url })).toBe(cached[index]))
+
+        app.remove(raw)
+        expect(app.list).toEqual([])
+        const refreshed = addresses.map((url) => check({ url }))
+        await Promise.all([...cached, ...refreshed])
+
+        addresses.forEach((url, index) => expect(refreshed[index]).not.toBe(cached[index]))
       })
     })
 

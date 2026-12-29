@@ -156,6 +156,44 @@ describe("dialog-select-server-state", () => {
       changed: true,
     })
   })
+
+  describe("stored URLs with a trailing slash", () => {
+    const url = "https://legacy-open.example.test"
+    const legacy = { ...original, http: { ...original.http, url: `${url}/` } }
+
+    test.each([
+      { name: "Renamed server", changed: true },
+      { name: "Server A", changed: false },
+    ])("preserves password when saving '$name' (changed: $changed)", ({ name, changed }) => {
+      const draft = createEditServerDraft(legacy, true)
+
+      expect(resolveEditServerSubmission({ ...draft, name }, legacy)).toEqual({
+        normalized: url,
+        name,
+        username: legacy.http.username,
+        password: legacy.http.password,
+        changed,
+      })
+    })
+
+    test("clears the typed and preserved passwords when the address changes", () => {
+      const draft = createEditServerDraft(legacy, true)
+      const typed = applyEditServerPasswordChange(draft, "synthetic-typed-A").draft
+
+      for (const before of [draft, typed]) {
+        const edited = applyEditServerUrlChange(before, `${url}/other-path`)
+
+        expect(edited.draft.password).toBe("")
+        expect(edited.draft.preservePassword).toBe(false)
+        expect(edited.previewPassword).toBe("")
+        expect(resolveEditServerSubmission(edited.draft, legacy)).toMatchObject({
+          normalized: `${url}/other-path`,
+          password: undefined,
+          changed: true,
+        })
+      }
+    })
+  })
 })
 
 describe("add server draft", () => {

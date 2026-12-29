@@ -561,7 +561,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         setSessionCredentials(normalized, undefined)
         for (const rawKey of rawKeys) setSessionCredentials(rawKey, undefined)
         invalidateServerHealthCache(normalized)
-        if (normalized !== key) invalidateServerHealthCache(key)
+        for (const rawKey of rawKeys) invalidateServerHealthCache(rawKey)
         if (!activeRemoved) return
         const remaining = servers.filter((conn) => !matches(conn))
         setState("active", nextServerAfterRemoval(remaining, key, props.defaultServer))

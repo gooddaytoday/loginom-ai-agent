@@ -164,7 +164,7 @@ export function resolveEditServerSubmission(draft: EditServerDraft, original: Se
   if (!normalized) return
   const name = draft.name.trim() || undefined
   const username = draft.username || undefined
-  const sameUrl = normalized === original.http.url
+  const sameUrl = normalized === normalizeServerUrl(original.http.url)
   const origin = serverOrigin(normalized)
   const sameOrigin = origin !== undefined && origin === serverOrigin(original.http.url)
   const sameUser = username === original.http.username
