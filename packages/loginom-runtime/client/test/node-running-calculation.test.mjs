@@ -270,8 +270,8 @@ test('a second dock_node_stop beside the first is refused and does not disturb i
 });
 // The gesture of the launch was made, but its receipt proves nothing (live: the lock of the node changed as the scheme was read
 // right after Execute), or no reply came at all. The run goes on all the same.
-for(const reply of ['unproved','lost'])for(const edit of [false,true])test('a launch whose reply is '+reply+' is known, not passed over, and stopped'+(edit?': the run of a source':''),async t=>{
- const f=fixture(t,{reply,edit,upstream:false});await f.running();
+for(const [reply,managed] of [['unproved',false],['foreign',false],['lost',false],['lost',true]])for(const edit of [false,true])test('a launch whose reply is '+reply+' is known, not passed over, and stopped'+(managed?', its late answer collected by the watch of the connection':'')+(edit?': the run of a source':''),async t=>{
+ const f=fixture(t,{reply,managed,edit,upstream:false});await f.running();
  const left=(await settled(f)).outcome;assert.equal(left.status,'AMBIGUOUS');if(!edit)assert.equal(left.output.execution.status,'pending');
  assert.equal(await f.runtime.settleQuietStep('run',f.scheme(),new AbortController().signal,async()=>true),false);
  const refused=await release(f,'release-1').catch(error=>({error}));assert.match(refused.error.message,/still running|dock_node_stop/);
@@ -279,18 +279,27 @@ for(const reply of ['unproved','lost'])for(const edit of [false,true])test('a la
  const {state,outcome}=await f.runtime.stopNodeApply('run');
  assert.equal(state,'settled');assert.deepEqual([outcome.status,outcome.cleanup_complete,outcome.output.execution.status],['FAILED',true,edit?'not_requested':'cancelled']);free(f);
 });
-test('a launch that its late receipt denies leaves nothing to stop, and the run of a person goes on',async t=>{
- const f=fixture(t,{reply:'unsent',upstream:false});await f.running();assert.equal((await settled(f)).outcome.status,'AMBIGUOUS');f.personRuns();
+for(const [reply,managed] of [['unsent',false],['unsent',true],['refused',true]])test('a launch that never left leaves nothing to stop, and the run of a person goes on: '+reply+(managed?' in the product':''),async t=>{
+ const f=fixture(t,{reply,managed,upstream:false});await f.running();assert.equal((await settled(f)).outcome.status,'AMBIGUOUS');f.personRuns();
  const {outcome}=await f.runtime.stopNodeApply('run');
  assert.deepEqual([outcome.status,outcome.cleanup_complete,outcome.output.execution.status],['FAILED',true,'unknown']);
  assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);
 });
 // Nothing says that Execute was pressed: the next launch of this node may be a person's.
-for(const reply of ['unclicked','never'])test('a launch that may not have been made is never stopped by guess, and its step is free once nothing runs: '+reply,async t=>{
- const f=fixture(t,{reply,upstream:false});await f.running();await settled(f);if(reply==='unclicked')f.personRuns();
+for(const reply of ['unclicked','never','returned'])test('a launch that may not have been made is never stopped by guess, and its step is free once nothing runs: '+reply,async t=>{
+ const f=fixture(t,{reply,upstream:false});await f.running();await settled(f);if(reply!=='never')f.personRuns();
  await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/not confirmed as stopped.*process console/);assert.equal(f.cancelled(),0);
  f.complete();if(reply==='never')return;
  const {outcome}=await f.runtime.stopNodeApply('run');assert.deepEqual([outcome.status,outcome.cleanup_complete],['FAILED',true]);assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+test('a wizard that did not close after its Execute has launched nothing, and the run of a person goes on',async t=>{
+ const f=fixture(t,{reply:'unfinished',upstream:false});await f.running();await settled(f);f.personRuns();
+ assert.equal(f.operation().launchedRun,undefined);await Promise.resolve().then(()=>f.runtime.stopNodeApply('run')).catch(()=>{});assert.equal(f.cancelled(),0);f.complete();
+});
+test('a launch of another node by a person does not hold a step whose own launch is not proved',async t=>{
+ const f=fixture(t,{reply:'unclicked',upstream:false});await f.running();await settled(f);f.otherRuns('2');f.openConsole();
+ const done=await release(f,'release-1');assert.equal(done.status,'SUCCEEDED',done.error?.message);
+ assert.equal(f.runtime.hasUnsettledWork(),false);assert.equal(f.processes().find(p=>p.process_id==='2').progress_state.state,'running');assert.equal(f.cancelled(),0);
 });
 test('a stop that comes while the end of a source run is being confirmed ends the step before its edit',async t=>{
  const f=fixture(t,{edit:true,upstream:false});await f.running();

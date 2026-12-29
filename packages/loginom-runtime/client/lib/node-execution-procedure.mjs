@@ -546,7 +546,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
 // itself is not locked, and only its own state tells (live 28.12: a script under way passed for ended). Between the two it is
 // neither. An open process console then still shows the group of the launch. A closed one keeps the list from the time it was
 // closed (live 29.12), so there the node has to stay still for a second.
-export async function launchGoesOn({channel}) {
+export async function launchGoesOn({channel,node,made}) {
   const baseline=channel.executionBaseline;
   for(let left=50,still=0;;left--) {
     const s=await channel.readExistingProcesses(),state=s.native_state;
@@ -554,7 +554,9 @@ export async function launchGoesOn({channel}) {
     if((s.verified===true||s.reason==='duplicate_rendered_record')&&typeof state?.running==='boolean'&&typeof state.locked==='boolean') {
       if(state.running||state.locked)return true;
       const group=s.verified===true&&s.console_visible===true&&s.root_id===baseline?.root_id
-        &&s.processes.find(p=>p.parent_id===null&&isNextLaunch(baseline,{group_id:p.process_id}));
+        &&s.processes.find(p=>p.parent_id===null&&isNextLaunch(baseline,{group_id:p.process_id})
+          // An unproved launch may have left that number to a person: another node running there is no reason to wait.
+          &&(made||p.children_loaded!==true||s.processes.some(c=>c.parent_id===p.process_id&&c.owner?.node_id===node.node_id)));
       if(group)return group.state!=='completed'&&group.progress_state?.terminal!==true;
       if(++still===5)return false;
     }

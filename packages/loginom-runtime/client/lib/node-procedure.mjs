@@ -1540,7 +1540,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
       operation.cleanupConfirmed = result.cleanup_complete === true;
       if(result.effect_possible===false&&result.cleanup_complete===true)operation.nodeChangePossible=changedBefore;
       operation.nodeEffectPossible ||= result.effect_possible === true;
-      if(result.status==='SUCCEEDED'||result.effect_possible===true)keepLaunch(result);
+      if(!launchDenied(result))keepLaunch(result);
       if(result.effect_possible===true
         &&['confirm_wizard_deactivation','finish_wizard','execute_wizard','deactivate_graph_node','execute_graph_node'].includes(action.verb))
         noteTargetPreflightEffect();
@@ -1836,8 +1836,12 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
   return Object.freeze(channel);
 }
 
-// The receipt of a launch says that its gesture took place, whatever could be read after it.
-export const launchMade=receipt=>receipt.status==='SUCCEEDED'||Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='ui_gesture_applied'&&['execute_graph_node','execute_wizard'].includes(e.verb));
+// What the receipt of a launch proves. Made: the gesture took place and the node is back on its scheme, so the next launch of this
+// node is the one of this step. A press alone is no proof: a wizard may refuse it and stay open. Denied: nothing was launched.
+const launchSurface=receipt=>receipt.output?.prepared_node_context?.surface;
+export const launchMade=receipt=>receipt.status==='SUCCEEDED'||launchSurface(receipt)==='graph'&&!/^WIZARD_/.test(receipt.error?.code??'')
+  &&Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='ui_gesture_applied'&&['execute_graph_node','execute_wizard'].includes(e.verb));
+export const launchDenied=receipt=>receipt.status!=='SUCCEEDED'&&(receipt.effect_possible===false||launchSurface(receipt)==='wizard');
 
 const timeScanRefusal=(receipt,actionKey)=>scanRefusal(receipt,actionKey)&&receipt.trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='time');
 function scanRefusal(receipt,actionKey) {

@@ -21,10 +21,13 @@ export const editRequest={...request(),target:{kind:'existing',type:'transform.c
 // closed: that source permits no action, as a script did on 28.12, so its run cannot begin.
 // phases: what the driver of the node releases itself; the driver of a script leaves its launch out.
 // reply: what the browser answers to Execute: «unproved», the receipt cannot confirm the gesture that was made; «unclicked», nor whether it
-// was made at all; «lost», no answer, and the receipt is read later; «never», nor is the receipt; «unsent», read later, it says that nothing was done.
+// was made at all; «lost», no answer, and the receipt is read later; «never», nor is the receipt; «unsent», read later, it says that nothing was done;
+// «foreign», the answer to another call; «refused», the guard of a lost connection kept the call back; «unfinished», the wizard was pressed and
+// did not close; «returned», the same, and the node is back on the scheme.
+// managed: as in the product, the runtime watches the connection and collects the late answer of a call itself.
 // stale: a closed console keeps its list, as it was before the launch or right after it, and reads it anew once it is opened.
 // flicker: while the run goes on, every other read of the process console finds it being redrawn.
-export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,empty=false,phases,limit,reply:answer,stale=false}={}) {
+export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,empty=false,phases,limit,reply:answer,stale=false,managed=false}={}) {
  const events=[],gestures=[],receipts=new Map();
  const launched=edit?source:node;
  let frozen,removed=false,shown=null,at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
@@ -50,6 +53,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   if(p.owner)return proof;
   return p.parent_id===null&&child?.progress_state.state==='not_started'?{...proof,waiting_process_id:child.process_id,waiting_record_id:child.record_id}:null;
  };
+ const unlaunched=['unclicked','unsent','refused','unfinished','returned'];
  const tids=[],ref=tid=>'ui-00000000-0000-4000-8000-000000000000-'+((tids.includes(tid)||tids.push(tid))&&tids.indexOf(tid)+1);
  const element=(tid,allowed_actions,more={})=>({tid,ref:ref(tid),signature:{tid},enabled:true,allowed_actions,interaction:{state:'point_observed'},...more});
  const elements=()=>[element('MF;cntMain;tlbMainToolbar',[]),element('MF;TF-1;ModelForm;cmpDiagram',[]),element('MF;TF-1;NavigationBar;NavigationPanel',[]),
@@ -70,7 +74,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   gestures.push(action.verb+' '+tid);revision++;
   if(tid===progress)open=true;
   else if(tid==='ConsoleForm;btnClose'){open=false;menu=null;}
-  else if(action.verb==='execute_graph_node'){if(!['unclicked','unsent'].includes(answer))launch();}
+  else if(action.verb==='execute_graph_node'){if(!unlaunched.includes(answer))launch();}
   else if(action.verb==='cancel_process'){
    const p=processes.find(p=>p.record_id===menu),group=p.parent_id??p.process_id;menu=null;locked=false;
    for(const c of processes.filter(c=>c.parent_id===group&&c.progress_state.state==='running'))turn(c.process_id,p.parent_id?'cancelled':'parent_cancelled');
@@ -90,7 +94,10 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
    reconcile:async()=>({verified:true,cleanup_complete:true}),mutate:async()=>{throw Error('The run changes no node');}}),
   nodeApplyHandlers:support.nodeApplyHandlers,nodeApplyDriverFactory:options=>{operation=options.operation;return {...support.nodeApplyDriverFactory(options),...(phases&&{releasePendingPhases:phases})};},
   onRecord:async e=>{events.push(structuredClone(e));return structuredClone(e);},
+  ...(managed&&{lastLoginomReply:()=>Date.now()}),
   execute:async code=>{
+   if(managed&&code.includes("method:'HEAD'"))return {status:'SUCCEEDED',error:null,trace:[],output:{reachable:true}};
+   if(managed&&code.includes('capability_run'))return {status:'SUCCEEDED',error:null,trace:[],output:{value:structuredClone(receipts.get(operation.lastReceipt.operation_id))}};
    const done={status:'SUCCEEDED',action_revision:'1',error:null,trace:[]};
    at=code.includes(JSON.stringify(source))?source:node;
    const reply=()=>{
@@ -102,9 +109,13 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
       output:{gesture_applied:true}};
      if(answer&&step.action.verb==='execute_graph_node'){
       if(['unproved','unclicked'].includes(answer))Object.assign(receipt,{status:'AMBIGUOUS',phase:'observing',error:{code:'PREPARED_NODE_CONTEXT_CHANGED',message:'The node surface changed during observation'}});
-      if(answer==='unproved')receipt.trace=[{event:'ui_gesture_applied',verb:'execute_graph_node'}];
+      if(['unfinished','returned'].includes(answer))Object.assign(receipt,{status:'AMBIGUOUS',phase:'observing',error:{code:'WIZARD_FINISH_NOT_CONFIRMED',message:'not confirmed after one wizard completion click'}});
+      if(['unproved','unfinished','returned'].includes(answer))Object.assign(receipt,{trace:[{event:'ui_gesture_applied',verb:'execute_graph_node'}],
+       output:{...output(),prepared_node_context:{...context(),surface:answer==='unfinished'?'wizard':'graph'}}});
       if(answer==='unsent')Object.assign(receipt,{status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,error:{code:'UI_CONTROL_COVERED',message:'covered'}});
+      if(answer==='refused')throw Error('Pinned browser capability call failed [LOGINOM_DISCONNECTED] (reason=dialog)');
       if(answer!=='never')receipts.set(receipt.operation_id,receipt);
+      if(answer==='foreign')return {...structuredClone(receipt),operation_id:'other'};
       if(['lost','never','unsent'].includes(answer))throw Error('The browser reply was lost');
      }
      receipts.set(receipt.operation_id,receipt);return structuredClone(receipt);
@@ -129,7 +140,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   // A person deletes the source from the scheme.
   removeSource(){removed=true;graph.nodes=graph.nodes.filter(n=>n.ref!==source);graph.links=[];revision++;},
   // A person runs another node beside.
-  otherRuns(){processes.push(process('3','running'),process('3.1','running'));revision++;},
+  otherRuns(id='3'){processes.push(process(id,'running'),process(id+'.1','running'));revision++;},
   openConsole(){open=true;revision++;},
   // A person presses Execute on the same node.
   personRuns(){launch();revision++;},

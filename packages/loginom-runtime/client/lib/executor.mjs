@@ -29,7 +29,7 @@ import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspa
 import { createObservationPages } from './observation-pages.mjs';
 import { editedDraftAdvice, makeWorkspaceBootstrapCode, packageReadOnlyAdvice, retainedDraftCaptureCode, verifyRetainedDraft, verifyRetainedStep } from './workspace.mjs';
 import {readPreparedNodeContext} from './node-context.mjs';
-import { createNodeProcedure,launchMade } from './node-procedure.mjs';
+import { createNodeProcedure,launchDenied,launchMade } from './node-procedure.mjs';
 import {collectRunCode} from './browser-unload-dialog.mjs';
 import {connectionBackText,connectionLostText,createConnectionWatch,sessionLostText} from './connection-recovery.mjs';
 import {answerClientError,withClientErrors} from './client-error-window.mjs';
@@ -3441,9 +3441,16 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     effect_possible:result.effect_possible,cleanup_complete:result.cleanup_complete,
     output:withClientErrors(operation,structuredClone(result)),error:result.error??null,trace:[]});
   const hasPendingPreflightClose=operation=>!!operation.preflightCloseReceipt&&operation.preflightCloseReceipt===operation.lastReceipt;
+  // Nothing was launched after all: this step has no run.
+  const forgetLaunch=operation=>{
+    if(!operation.launchedRun.source)operation.nodeApply.execution={status:'not_requested',execution_id:null};
+    delete operation.launchedRun;
+  };
   const inspectNodeReleaseReceipt=async(operation,signal)=>{
-    if(!operation.transportUncertain)return;
-    const close=hasPendingPreflightClose(operation),run=operation.launchedRun,launch=!!run?.unanswered&&run.unanswered===operation.lastReceipt?.operation_id;
+    // The watch of the connection may have collected the lost answer already; what it says about the launch is still to be read.
+    const run=operation.launchedRun,launch=!!run?.unanswered&&run.unanswered===operation.lastReceipt?.operation_id;
+    if(!operation.transportUncertain&&!launch)return;
+    const close=hasPendingPreflightClose(operation);
     if(!close&&!launch&&!isRecoverableInputOpening(operation))return;
     running=true;
     try{
@@ -3458,11 +3465,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       operation.cleanupConfirmed=state.receipt.cleanup_complete===true;
       if(launch){
         delete run.unanswered;run.made=launchMade(state.receipt);
-        // The page answers late that nothing was pressed: this step has no run.
-        if(state.receipt.effect_possible===false){
-          delete operation.launchedRun;
-          if(!run.source)operation.nodeApply.execution={status:'not_requested',execution_id:null};
-        }
+        if(launchDenied(state.receipt))forgetLaunch(operation);
       }
     }finally{running=false;}
   };
@@ -3485,6 +3488,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }else if(lost.gesture&&operation.lastReceipt===lost.gesture){
         operation.receiptTrail=(operation.receiptTrail??[]).filter(reference=>reference!==lost.gesture);
         operation.lastReceipt=operation.receiptTrail.at(-1);
+        if(operation.launchedRun?.unanswered===lost.gesture.id)forgetLaunch(operation);
       }
       await remember(operation,'lost_call_settled',{status:'SUCCEEDED',not_started:lost.notStarted,receipt:lost.gesture&&value?value:null,
         read_verified:!lost.gesture&&value?value.verified===true:null});
@@ -4027,7 +4031,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     const draftKey=await checkDraftBeforeRelease(operation,signal);
     if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
-    if(operation.transportUncertain&&(hasPendingPreflightClose(operation)||isRecoverableInputOpening(operation)||operation.launchedRun?.unanswered)){
+    if(operation.launchedRun?.unanswered||operation.transportUncertain&&(hasPendingPreflightClose(operation)||isRecoverableInputOpening(operation))){
       await inspectNodeReleaseReceipt(operation,signal);
       signal?.throwIfAborted();
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
