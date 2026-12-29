@@ -382,10 +382,18 @@ test('early existing-output read retains the public read continuation',async()=>
   assert.deepEqual(f.calls,[]);
 });
 
-test('target preflight refusal before creation releases without inventing a target ref',async()=>{
-  const f=fixture('target_before_create');await stop(f);
-  assert.equal(f.state.operation.nodeApply.pending.phase,'target');
-  assert.equal(f.state.operation.targetPhase,undefined);
+test('a check that failed before any gesture ends at once as not applied, without inventing a target ref',async()=>{
+  const f=fixture('target_before_create');f.runtime.startNodeApply(f.request);
+  const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+  assert.deepEqual([outcome.status,outcome.effect_possible,outcome.cleanup_complete],['NOT_APPLIED',false,true],outcome.error.message);
+  assert.equal(outcome.output.node,null);assert.equal(outcome.output.pending_phase,null);assert.equal(f.state.operation.targetPhase,undefined);
+  assert.match(outcome.output.next_step?.instruction??outcome.error.message,/NEW operation_id/);
+  assert.equal(f.runtime.hasUnsettledWork(),false);assert.deepEqual(f.calls,[]);
+});
+test('the same check keeps its phase when the scheme is not quiet, and is released later without a target ref',async()=>{
+  const f=fixture('target_before_create'),observe=f.adapter.observe;let quiet=false;
+  f.adapter.observe=async(...args)=>({...await observe(...args),interaction_ready:quiet});
+  await stop(f);assert.equal(f.state.operation.nodeApply.pending.phase,'target');quiet=true;
   const result=await release(f);
   assert.equal(result.status,'SUCCEEDED');assert.equal(result.output.original_outcome.output.node,null);
   assert.match(result.output.original_outcome.output.next_step.instruction,/did not create/);
@@ -461,16 +469,18 @@ for(const fault of ['none','foreign-source','foreign-port'])test('existing Impor
 // whose effect is not on the scheme, an unknown one, and one after a recorded change of a node stay for the release.
 for(const kind of ['new','existing'])for(const [type,key,status,ends] of [['transform.join_data','node.input_port.open.internal','NOT_APPLIED',true],
  ['transform.union_data','node.input_port.open.internal','NOT_APPLIED',true],['transform.enrich_data','ui.act','NOT_APPLIED',true],['transform.group_data','ui.act','NOT_APPLIED',true],
+ ['transform.group_data','ui.act','SUCCEEDED',true],['transform.group_data','ui.act','menu opened',false],
  ['transform.join_data','ui.act','AMBIGUOUS',false],['transform.join_data','ui.act','changed',false],['imports.database','node.database.reference.internal','NOT_APPLIED',false]])
-test('a check of the inputs stopped by a step refused before the act: '+[kind,type,key,status].join(' '),async()=>{
-  const f=fixture('target_source_child',type),refused=status!=='AMBIGUOUS';
+test('a check of the inputs stopped by a step refused before the act, or before its next step: '+[kind,type,key,status].join(' '),async()=>{
+  const f=fixture('target_source_child',type),known=['SUCCEEDED','menu opened'].includes(status),refused=status!=='AMBIGUOUS'&&!known;
   if(kind==='existing'){
     f.request.target={kind,type,ref:node};
     f.state.graph.nodes.push({ref:node,type,label:'Target',inputs:[0],outputs:[0],position:{x:320,y:280},locked:false});
   }
   f.state.anyTarget=true;f.state.stepKey=key;f.state.preflightChanged=status==='changed';
-  f.state.receiptResult={state:'completed',receipt:{status:refused?'NOT_APPLIED':status,action_key:key,action_revision:'1',operation_id:'apply:n1',phase:'preconditions',
-    effect_possible:!refused,output:{},error:{code:'UI_REFERENCE_OBSCURED',message:'covered'},trace:[],cleanup_complete:true}};
+  f.state.receiptResult={state:'completed',receipt:{status:refused?'NOT_APPLIED':known?'SUCCEEDED':status,action_key:key,action_revision:'1',operation_id:'apply:n1',phase:'preconditions',
+    effect_possible:!refused,output:{},error:known?null:{code:'UI_REFERENCE_OBSCURED',message:'covered'},
+    trace:known?[{event:'ui_gesture_applied',verb:status==='SUCCEEDED'?'click':'right_click'}]:[],cleanup_complete:true}};
   f.runtime.startNodeApply(f.request);
   const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
   assert.deepEqual([outcome.status,outcome.cleanup_complete],ends?['NOT_APPLIED',true]:['AMBIGUOUS',false],JSON.stringify(outcome.error));

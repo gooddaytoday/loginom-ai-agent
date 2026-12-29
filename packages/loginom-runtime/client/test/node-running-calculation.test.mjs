@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture,source} from './support/running-calculation-fixture.mjs';
+import {fixture,source,editRequest} from './support/running-calculation-fixture.mjs';
 import {compactNodeResult} from '../lib/user-results.mjs';
 import {createNodeProcedure} from '../lib/node-procedure.mjs';
 
@@ -121,4 +121,15 @@ for(const upstream of [false,true])test('a slow source run before an edit is nam
  assert.equal(outcome.status,'FAILED');assert.equal(outcome.cleanup_complete,true);assert.equal(outcome.output.execution.status,'not_requested');
  assert.equal(outcome.output.next_step.original_operation_id,'run');
  free(f);
+});
+
+// Live 28.12, three times of three: the source could not be selected, nothing was run, and yet the step ended AMBIGUOUS and
+// kept the conversation. Only the process console had been opened and closed by then.
+test('a source whose run could not begin ends the edit as not applied, and the next step is accepted',async t=>{
+ const f=fixture(t,{edit:true,closed:true});f.runtime.startNodeApply(editRequest);
+ const {outcome}=await settled(f);
+ assert.deepEqual([outcome.status,outcome.effect_possible,outcome.cleanup_complete],['NOT_APPLIED',false,true],outcome.error.message);
+ assert.match(outcome.error.message,/Nothing was created or changed.*NEW operation_id/);
+ assert.equal(outcome.output.execution.status,'not_requested');assert.equal(f.launches(),0);
+ assert.equal(f.runtime.hasUnsettledWork(),false);assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
 });

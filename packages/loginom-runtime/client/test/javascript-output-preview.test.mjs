@@ -628,13 +628,15 @@ for(const disposeLost of [false,true])test('node.apply Group after a blocked JS 
  const graph={complete:true,interaction_ready:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:'document',
   nodes:[{ref:f.binding.node,type:'programming.javascript',label:'JS',locked:false,position:{x:100,y:100},inputs:[],outputs:[0]}],links:[],foreign_links:[]};
  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},targetOrigin:config.targetOrigin,targetBuild:config.targetBuild,
-  execute,onRecord:async e=>structuredClone(e),
+  // The driver works over the transport of the runtime, which is what notices a lost reply.
+  execute:async code=>({status:'SUCCEEDED',action_key:'node.apply.transport',action_revision:'1',phase:'transport',effect_possible:true,error:null,trace:[],
+   output:{value:await execute(code)}}),onRecord:async e=>structuredClone(e),
   nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),preflight:async()=>{},
    activateWorkflow:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
    verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,
     document_id:request.document_id,workflow_ref:request.workflow_ref})}),
   nodeApplyHandlers:new Map([['transform.group_data',{revision:'1',modes:['aggregate'],validate:()=>{},configure:()=>assert.fail('No target configuration')}]]),
-  nodeApplyDriverFactory:({operation})=>({
+  nodeApplyDriverFactory:({operation,execute})=>({
    ...createGroupingNodeSupport(config).nodeApplyDriverFactory({...f.options,operation,execute,now:Date.now,
     readReceipt:async()=>assert.fail('no receipt read')}),
    verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false})})});

@@ -124,3 +124,37 @@ test('ordinary import body operates through vendor FItems fixture',async()=>{
   assert.ok(target.allowed_actions.includes('click'));
   assert.equal((await f.page.act({verb:'click',ref:target.ref},s)).status,'SUCCEEDED');assert.deepEqual(f.page.events,['click']);
 });
+
+// Live 28.12, Loginom 7.4.2, the node «Долгий»: an edit below a script that had not run yet had to run it first, and the
+// body of that script had a free point but no permitted action, so the step could not even select it.
+const preparedScript=(label='Долгий')=>{
+  const f=scriptGraphFixture(label),guid='7d51aab8-f571-4b4f-b1ae-70a7c0c0eae9';
+  f.page.context.innerWidth=1440;f.page.context.innerHeight=900;
+  f.node.FGuid=guid;f.body.box={x:868,y:404,width:56,height:104};f.text.box={x:874,y:383,width:44,height:16};
+  const run=(options,prepared=guid)=>vm.runInContext('('+workspaceUiCapability.toString()+')',f.page.context)(f.page,{expected_build:build,expected_origin:origin,
+    prepared_node_context:{node:{node_id:prepared},workflow_ref:{navigation_path:[],prefix:'MF;TF-1'}},...options},async()=>({verified:true,surface:'graph'}));
+  return {...f,run,at:(s,element)=>s.output.ui.elements.find(e=>e.tid===element.getAttribute('data-tid'))};
+};
+for(const label of ['Долгий','JavaScript'])test('the script node of the running step can be selected, and nothing else is permitted on it: '+label,async()=>{
+  const f=preparedScript(label),s=await f.run({mode:'observe'}),body=f.at(s,f.body);
+  assert.equal(body.signature.native_graph.status,'script');assert.equal(body.interaction.state,'point_observed');
+  assert.deepEqual([...body.allowed_actions],['click']);
+  for(const element of [f.text,f.setting,f.views,f.input,f.output,f.add])assert.deepEqual([...f.at(s,element).allowed_actions],[]);
+  const forged=structuredClone(s.output);forged.ui.elements.find(e=>e.ref===body.ref).allowed_actions.push('double_click','press');
+  for(const action of [{verb:'double_click',ref:body.ref},{verb:'press',ref:body.ref,key:'F3'}]){
+    const r=await f.run({mode:'act',operation_id:'forged',action,snapshot:forged});
+    assert.notEqual(r.status,'SUCCEEDED');assert.equal(r.effect_possible,false);
+  }
+  assert.deepEqual(f.page.events,[]);
+  const r=await f.run({mode:'act',operation_id:'select',action:{verb:'click',ref:body.ref},snapshot:s.output});
+  assert.equal(r.status,'SUCCEEDED',JSON.stringify(r.error));assert.deepEqual(f.page.events,['click']);
+});
+for(const [name,change,prepared] of [
+  ['another node of the step',()=>{},'42e7502e-9fbb-4bff-8188-2e907fed167c'],
+  ['a node that is not confirmed',f=>f.states.delete(f.node.FCell)],
+  ['a code editor',f=>f.body.attrs.class='monaco-editor'],
+  ['a field named after a script',f=>f.body.attrs.name='javascript-editor'],
+])test('a script body stays closed for '+name,async()=>{
+  const f=preparedScript();change(f);
+  assert.deepEqual([...f.at(await f.run({mode:'observe'},prepared),f.body).allowed_actions],[]);
+});

@@ -12,12 +12,13 @@ const progress='MF;cntMain;tlbMainToolbar;btnProgress',console_='ConsoleForm;Pro
 export const request=(operation_id='run')=>({operation_id,contract_revision:'1.0.0',document_id:'doc',workflow_ref,
  target:{kind:'existing',type:'transform.group_data',ref:node},inputs:[],mode:'aggregate',parameters:{},mappings:[],finish:'execute',
  read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:300000,execute_ms:300000,total_ms:600000}});
-const editRequest={...request(),target:{kind:'existing',type:'transform.calculator',ref:node},mode:'expression',
+export const editRequest={...request(),target:{kind:'existing',type:'transform.calculator',ref:node},mode:'expression',
  parameters:{expressions:[{target:{kind:'existing',name:'Total'},formula:'Amount * 3'}]}};
 
 // upstream: a node above calculates and the own child still waits; otherwise the own child calculates itself.
 // edit: a calculator is changed whose source has not run in this session, so that source is run first.
-export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,limit}={}) {
+// closed: that source permits no action, as a script did on 28.12, so its run cannot begin.
+export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,limit}={}) {
  const events=[],gestures=[],receipts=new Map();
  const launched=edit?source:node;
  let at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
@@ -44,7 +45,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
  const tids=[],ref=tid=>'ui-00000000-0000-4000-8000-000000000000-'+((tids.includes(tid)||tids.push(tid))&&tids.indexOf(tid)+1);
  const element=(tid,allowed_actions,more={})=>({tid,ref:ref(tid),signature:{tid},enabled:true,allowed_actions,interaction:{state:'point_observed'},...more});
  const elements=()=>[element('MF;cntMain;tlbMainToolbar',[]),element('MF;TF-1;ModelForm;cmpDiagram',[]),element('MF;TF-1;NavigationBar;NavigationPanel',[]),
-  element(context().tid,['click'],{graph_node:{part:'body'}}),
+  element(context().tid,closed?[]:['click'],{graph_node:{part:'body'}}),
   ...(open?[element('ConsoleForm',[]),element(console_+'grd;tbl',['right_click']),element('ConsoleForm;btnClose',['click']),
    ...processes.map(p=>element(p.process_tid,['click','right_click'],{process_row:{record_id:p.record_id}}))]:[element(progress,['click'])]),
   ...(selected&&!locked?[element('launch',['execute_graph_node'],{graph_execution:{node_id:at.node_id,mode:'execute',source:'native_selected_graph_node',node_ref:'body'}})]:[]),
@@ -67,8 +68,8 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   else if(action.verb==='press'||tid.startsWith('mnContextMenu;'))menu=null;
   else if(tid===context().tid)selected=true;
  };
- const graph={complete:true,document_id:'doc',workflow_ref,interaction_ready:true,nodes:[...(edit?[{ref:source,type:'transform.sorting',label:'Порядок',position:{x:80,y:280},inputs:[0],outputs:[0]}]:[]),
-  {ref:node,type:edit?'transform.calculator':'transform.group_data',label:'Итог',position:{x:320,y:280},inputs:[0],outputs:[0]}],
+ const graph={complete:true,document_id:'doc',workflow_ref,interaction_ready:true,nodes:[...(edit?[{ref:source,type:'transform.sorting',label:'Порядок',position:{x:80,y:280},inputs:[0],outputs:[0],locked:false}]:[]),
+  {ref:node,type:edit?'transform.calculator':'transform.group_data',label:'Итог',position:{x:320,y:280},inputs:[0],outputs:[0],locked:false}],
   links:edit?[{source:'source',output:0,target:'group',input:0}]:[],foreign_links:[]};
  const support=createCandidateNodeSupport({targetOrigin:origin,targetBuild:build,redactor:createRedactor()});
  let operation;

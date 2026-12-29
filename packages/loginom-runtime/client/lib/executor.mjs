@@ -3758,17 +3758,21 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   }:undefined;
   // A step of a source check that was refused before the act did nothing, and every step before it is confirmed. The same reads
   // that release a stopped check then prove the scheme as it was, and the request ends here with nothing left to release.
+  // The same holds when the check gave up before sending its next step: all it had sent is confirmed, and nothing was run.
   const settleRefusedCheck=async(operation,error,ctx)=>{
-    if(error.nodePhaseRefusal||!operation.lastReceipt)return;
+    if(error.nodePhaseRefusal||ctx.signal?.aborted||operation.transportUncertain||operation.lostCalls?.length)return;
     const deadline=Math.min(ctx.deadline,now()+15000);
     try{
-      const last=await readReceipt(operation,operation.lastReceipt,ctx.signal,deadline);
-      if(last?.state!=='completed'||!refusedBeforeAct(last.receipt)||!sourceCheckKnown(operation,last.receipt))return;
+      const last=operation.lastReceipt?await readReceipt(operation,operation.lastReceipt,ctx.signal,deadline):null;
+      if(last?last.state!=='completed'||!sourceCheckKnown(operation,last.receipt):operation.lastReceipt||operation.nodeEffectPossible===true)return;
+      // The menu that a right click opened may still be there, and the scheme read below does not show it.
+      if(last?.receipt.trace?.some(e=>e.event==='ui_gesture_applied'&&e.verb==='right_click'))return;
       await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,readReceipt:async()=>last,deadline,signal:ctx.signal,now});
       delete operation.groupingPreview;
       const instruction='Nothing was created or changed, so no inspection or release is needed. Repeat this request with a NEW operation_id.';
-      error.message='The check of the inputs stopped at a gesture that was refused before it acted'
-        +(last.receipt.error?.message?': '+String(last.receipt.error.message).slice(0,400):'')+'. The scheme is unchanged. '+instruction;
+      error.message=(refusedBeforeAct(last?.receipt)?'The check of the inputs stopped at a gesture that was refused before it acted'
+        +(last.receipt.error?.message?': '+String(last.receipt.error.message).slice(0,400):''):'The check of the inputs stopped before its next gesture: '+String(error.message).slice(0,400))
+        +'. The scheme is unchanged. '+instruction;
       error.nodePhaseRefusal={phase:'target',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,instruction};
     }catch{ /* Without that proof the stopped check stays as it is, for the inspection and the release. */ }
   };
