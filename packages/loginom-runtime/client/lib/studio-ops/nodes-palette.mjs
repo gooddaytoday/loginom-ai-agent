@@ -60,11 +60,11 @@ export const nodesPaletteOp = canvasOperation({
     })},
   },
   runner: runPalettePanel,
-  extras: [palettePanel, sections, fields, fieldActions, branchActions, readPaletteTree, paletteRowRecord, settingActions, paletteSettings, paletteModeMenu, paletteSplitter],
+  extras: [palettePanel, sections, fields, fieldActions, branchActions, readPaletteTree, paletteRowRecord, settingActions, paletteSettings, paletteModeMenu, paletteSplitter, paletteResizePoint],
 });
 
 async function runPalettePanel(page, task, runtime, poll, _evaluate, surface, receipt, panel, sections, fields,
-  fieldActions, branchActions, readTree, rowRecord, settingActions, settingsSurface, modeMenu, splitter) {
+  fieldActions, branchActions, readTree, rowRecord, settingActions, settingsSurface, modeMenu, splitter, resizePoint) {
   const {action, section, query, path, mode, width_delta, ...ids} = task.parameters;
   const target = action === 'clear' ? '' : query;
   const read = (apply = false) => page.evaluate(
@@ -93,7 +93,7 @@ async function runPalettePanel(page, task, runtime, poll, _evaluate, surface, re
     }
     if (action === 'resize') {
       const resize = await page.evaluate(
-        `(${splitter})((${runtime})(${JSON.stringify(task)}),${JSON.stringify(task)},${surface})`,
+        `(${resizePoint})((${runtime})(${JSON.stringify(task)}),${JSON.stringify(task)},${surface},${splitter})`,
       );
       if (!resize) throw Error('The active palette splitter is unavailable');
       const {x, y, end} = resize;
@@ -158,10 +158,14 @@ async function runPalettePanel(page, task, runtime, poll, _evaluate, surface, re
     let stableSince;
     const output = await poll(page, task.deadline, async () => {
       const current = await read();
-      const filterReady = action !== 'filter' || (current?.query === target && current.mode === 'filter' &&
+      if (!current) {
+        previous = null;
+        return null;
+      }
+      const filterReady = action !== 'filter' || (current.query === target && current.mode === 'filter' &&
         (!target || current.rows.every(row => !row.leaf || !row.visible ||
           row.path.at(-1).toLowerCase().includes(target.toLowerCase()))));
-      const widthReady = action !== 'resize' || Math.sign(current?.width - before.width) === Math.sign(width_delta);
+      const widthReady = action !== 'resize' || Math.sign(current.width - before.width) === Math.sign(width_delta);
       const fieldReady = action === 'set_mode' ? current?.mode === mode :
         action === 'focus' ? current?.focused :
           !['clear', 'set_text'].includes(action) || current?.query === target;
@@ -189,6 +193,18 @@ async function runPalettePanel(page, task, runtime, poll, _evaluate, surface, re
       message: String(error.message).slice(0, 240),
     });
   }
+}
+
+function paletteResizePoint(rt, task, surface, splitter) {
+  const state = surface(rt, task);
+  if (!state) return null;
+  const drag = splitter(rt, task, () => state);
+  if (!drag || state.view !== 'graph' || task.parameters.width_delta < 0) return drag;
+  // Keep the 33 px of canvas Studio leaves at the observed maximum width.
+  const minWidth = Math.max(33, Number(rt.native(state.canvas)?.minWidth) || 0);
+  const maxDelta = state.canvas.getBoundingClientRect().width - minWidth;
+  const end = Math.min(drag.end, drag.x + maxDelta);
+  return end - drag.x >= 4 ? {...drag, end} : null;
 }
 
 async function palettePanel(rt, task, surface, {sections, fields, apply, target: value}, readTree, rowRecord) {

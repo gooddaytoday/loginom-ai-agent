@@ -86,7 +86,8 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
       return normalization((await data?.vendorGuid) ?? (await definition?.VendorGuid) ?? (await definition?.Guid) ?? (await data?.guid));
     }
     const node = await (data?.modelNode ?? data?.node ?? data?.Node ?? data?.Data);
-    return normalization((await node?.Guid) ?? (await data?.guid) ?? (await data?.Guid) ?? (await data?.connectionGuid));
+    return normalization((await node?.Guid) ?? (await node?.FConnectionNode?.Guid) ??
+      (await data?.guid) ?? (await data?.Guid) ?? (await data?.connectionGuid));
   };
   const entryOpen = action !== 'open_list';
   const record = await wait(async () => {
@@ -101,11 +102,15 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
       branch = ui.one(addressed, 'palette navigation path');
     }
     const leaf = branch?.isLeaf?.() ?? branch?.data?.leaf;
-    return branch && Boolean(leaf) === entryOpen ? branch : null;
+    const currentConnectionsList = !entryOpen && section === 'connections' && path.length === 1 && !external;
+    return branch && (Boolean(leaf) === entryOpen || currentConnectionsList) ? branch : null;
   }, 'ACCESS_PALETTE_ROW_UNAVAILABLE');
   if (external && !await record.data.remoteNode) refuse('ACCESS_PALETTE_OWNER_UNVERIFIED');
   const baseId = async () => {
-    const vendor = await record.data.vendor, base = await vendor?.BaseComponent;
+    const type = globalThis.bg?.IBGDerivedModelComponentVendor;
+    if (!type || typeof globalThis.safeCast !== 'function') return '';
+    const vendor = await globalThis.safeCast(await record.data.vendor, type);
+    const base = await vendor?.BaseComponent;
     return normalization(await (await base?.ParentNode)?.Guid);
   };
   const baseGuid = baseRoute ? await baseId() : null;
@@ -135,6 +140,13 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
     delete entry.menu;
     refuse('ACCESS_PALETTE_MENU_UNVERIFIED');
   }
+  const targetChild = target && entryOpen && !baseRoute ? ui.one((await Promise.all(
+    (target.FSubNodes?.FItems ?? []).map(async node => {
+      if (node.ParentNode !== target || (derived && node.constructor?.name !== 'VendorTreeNode')) return null;
+      const id = await recordId({node, vendorGuid:node.VendorGuid, Data:node.Data ?? node.VendorItem ?? node});
+      return id === normalization(guid) ? node : null;
+    }),
+  )).filter(Boolean), 'addressed list entry') : null;
   const recordStillMatches = !entryOpen || await recordId(record.data) === normalization(guid);
   const baseStillMatches = !baseRoute || await baseId() === baseGuid;
   const picked = selection.getSelection();
@@ -143,6 +155,8 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
     refuse('ACCESS_PALETTE_MENU_UNVERIFIED');
 
   if (target) entry.routes.add(target);
+  // wait() guards the active node before it reads the destination form.
+  if (targetChild) entry.routes.add(targetChild);
   click(control, {menu, effect: true});
   if (external) {
     const {box,no} = await wait(() => {
@@ -186,7 +200,9 @@ async function navigateFromPalette({ui, task, context, entry, active, wait, matc
     const view = controller.FController;
     const name = derived ? 'VendorsListForm' : 'ConnectionsViewWizard';
     const root = matching(prefix + ';' + name);
-    if (!root || active() !== target || view?.FView?.el?.dom !== root || !ready()) return null;
+    const currentNode = active();
+    const owned = currentNode === target || (currentNode === targetChild && targetChild?.ParentNode === target);
+    if (!root || !owned || target.ParentNode !== module || view?.FView?.el?.dom !== root || !ready()) return null;
     const list = derived ? ui.native(matching('ListView', root)) : view.ListView;
     const rows = readStoreRows(derived ? list?.getStore?.() : view.Store);
     if (!rows.complete) return null;

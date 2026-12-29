@@ -40,8 +40,9 @@ async function inspectSource({task, context, entry, ui, matching, unavailable, r
   const diagram = model.FDiagram, graph = diagram.FmxGraph;
   const nodes = diagram.FNodes?.FCollection ?? [], annotations = diagram.FAnnotation?.FCollection ?? [];
   const item = ui.one([...nodes, ...annotations].filter(candidate => candidate.FGuid === node_id), 'source object');
-  const cell = item?.FCell, drawing = cell && graph.view?.getState(cell)?.shape?.node;
-  if (!ui.visible(drawing) || !graph.container.contains(drawing)) refuse('DERIVED_SOURCE_UNAVAILABLE');
+  const cell = item?.FCell;
+  const drawing = cell && graph.view?.getState(cell)?.shape?.node;
+  if (!drawing || !graph.container.contains(drawing)) refuse('DERIVED_SOURCE_UNAVAILABLE');
   const note = annotations.includes(item);
   const before = graph.getSelectionCells().slice();
   const selected = () => {
@@ -52,7 +53,25 @@ async function inspectSource({task, context, entry, ui, matching, unavailable, r
   guard();
   diagram.SelectItems(note ? [] : [item], note ? [item] : []);
   if (!selected()) refuse('DERIVED_NODE_SELECTION_CHANGED');
-  const {menu} = await contextMenu(drawing, 'mn');
+  const target = await wait(() => {
+    const state = graph.view?.getState(cell);
+    const shape = state?.shape?.node;
+    if (!selected() || !shape || !graph.container.contains(shape) || !ready()) return null;
+    const box = shape.getBoundingClientRect();
+    if (box.width > 0 && box.height > 0 && ui.hitPoint(shape)) return shape;
+
+    const frame = graph.container.getBoundingClientRect();
+    const parts = [...shape.querySelectorAll('path,rect,image,ellipse,circle,polygon,text,use'), state.text?.node];
+    return parts.find(part => {
+      if (!part || !graph.container.contains(part)) return false;
+      const bounds = part.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0) return false;
+      const point = ui.hitPoint(part);
+      return point && graph.getCellAt?.(point.x - frame.x + graph.container.scrollLeft,
+        point.y - frame.y + graph.container.scrollTop) === cell;
+    }) ?? null;
+  }, 'ACCESS_CONTEXT_TARGET_UNAVAILABLE');
+  const {menu} = await contextMenu(target, 'mn');
   const cmp = ui.native(menu), owner = cmp?.ownerCmp?.el?.dom;
   if (!cmp || !selected() || !note && menu !== model.FNodeContextMenu?.el?.dom
     || owner && !graph.container.contains(owner) && !owner.contains(graph.container)) {

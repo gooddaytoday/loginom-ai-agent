@@ -177,7 +177,7 @@ async function paletteItem(rt, {task, phase, baseline, commands, placements}, su
     const packageSegment = path[0].replace(/\s/g, '_').replaceAll(',', '');
     return pkg.DisplayName === path[0] &&
       text?.getAttribute('data-tid') === prefix + ';ModelForm;pnlConnections;headercontainer;text_Root>' + packageSegment + ';TreeText' &&
-      items.some(({row}) => !row.leaf && row.path.length === 1 && row.path[0] === 'Текущий модуль');
+      items.some(({row}) => row.path.length === 1 && row.path[0] === 'Текущий модуль');
   };
   if (phase === 'row') {
     if (action === 'add') rt.need(match.row.leaf, 'Choose a component leaf before inserting');
@@ -231,7 +231,10 @@ export function graphInventory(rt, model) {
     node_id: node.FGuid, x: node.FCell?.geometry?.x, y: node.FCell?.geometry?.y,
   })).sort((a, b) => String(a.node_id).localeCompare(String(b.node_id)));
   const inheritance = globalThis.mx?.link?.InheritanceLink;
-  const links = nativeLinks.filter(link => !(typeof inheritance === 'function' && link instanceof inheritance)).map(link => [
+  const isInheritanceLink = link => typeof inheritance === 'function' ? link instanceof inheritance
+    : link?.constructor?.name === 'InheritanceLink' && link.FSourcePort?.constructor?.name === 'InheritancePort' &&
+      link.FTargetPort?.constructor?.name === 'InheritancePort';
+  const links = nativeLinks.filter(link => !isInheritanceLink(link)).map(link => [
     link.FGuid, link.FSourcePort?.parent?.FGuid, link.FSourcePort?.FGuid,
     link.FTargetPort?.parent?.FGuid, link.FTargetPort?.FGuid,
   ]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));

@@ -28,11 +28,21 @@ for (const section of ['derived', 'connections']) for (const scenario of
     model.FDiagram = {FmxGraph:{container:canvas}};
     const sourceName = 'Источник';
     const groupName = scenario==='closed_owner'?'Внешний пакет':'Текущий модуль';
+    const vendor = {};
+    let baseComponent = {ParentNode:{Guid:'{base-node}'}};
+    globals.bg.IBGDerivedModelComponentVendor = Symbol('derived vendor interface');
+    globals.safeCast = (value, type) => {
+      assert.equal(value, vendor);
+      assert.equal(type, globals.bg.IBGDerivedModelComponentVendor);
+      return {BaseComponent:Promise.resolve(baseComponent)};
+    };
     const source = {data:{text:sourceName, leaf:true, vendorGuid:'known-id', modelNode:{Guid:'known-id'},
-      vendor:{BaseComponent:{ParentNode:{Guid:'{base-node}'}}},
+      vendor:Promise.resolve(vendor),
       ...(scenario==='closed_owner'?{remoteNode:{}}:{}),
     }};
-    const group = {data:{text:groupName, expanded:true}, childNodes:[source]};
+    const emptyConnections = !derived && action==='open_list';
+    const group = {data:{text:groupName, expanded:true, leaf:emptyConnections},
+      isLeaf:() => emptyConnections, childNodes:emptyConnections ? [] : [source]};
     let selected = [];
     let checkedMenu = 0;
     const store = {getRoot:() => ({childNodes:[group]}), isLoading:() => false};
@@ -45,8 +55,9 @@ for (const section of ['derived', 'connections']) for (const scenario of
     const label = addElement(row, 'span', {tid:prefix + ';ModelForm;row;TreeText'});
     const entry = {data:{Data:{VendorGuid:'known-id'}, Node:{Guid:'known-id'}}};
     const listRecord = {data:{node:entry.data.Node, Data:entry.data.Data}};
-    const listStore = {isLoading:() => false, isLoaded:() => true, getCount:() => 1,
-      getTotalCount:() => 1, getData:() => ({items:[listRecord]})};
+    const listRows = emptyConnections ? [] : [listRecord];
+    const listStore = {isLoading:() => false, isLoaded:() => true, getCount:() => listRows.length,
+      getTotalCount:() => listRows.length, getData:() => ({items:listRows})};
     const listRoot = addElement(document.body, 'div', {tid:prefix + ';' + listName});
     const list = {getStore:() => listStore, getSelectionModel:() => ({getSelection:() => [listRecord]})};
     addElement(listRoot, 'div', {tid:prefix + ';' + listName + ';ListView', ext:list});
@@ -54,6 +65,14 @@ for (const section of ['derived', 'connections']) for (const scenario of
     const moduleList = derived ? new (class VendorsTreeNode {})() : {};
     const module = {ParentNode:pkg,FConnectionsNode:moduleList,FSubNodes:{FItems:[moduleList]}};
     moduleList.ParentNode = module;
+    const entryDestination = scenario==='open_entry';
+    class VendorTreeNode {}
+    const child = Object.assign(derived ? new VendorTreeNode() : {}, {
+      ParentNode:moduleList,
+      ...(derived ? {VendorGuid:'{known-id}'} : {FConnectionNode:{Guid:Promise.resolve('{known-id}')}}),
+    });
+    moduleList.FSubNodes = {FItems:[child]};
+    let openedChild = child;
     module.FWorkflowNode = {ParentNode:module};
     workflow.ParentNode = {ParentNode:{ParentNode:module.FWorkflowNode}};
     const destination = action==='go_to_base'?module.FWorkflowNode:moduleList;
@@ -67,7 +86,7 @@ for (const section of ['derived', 'connections']) for (const scenario of
     controller.FMapStore = {GetNodeByRef:node => [workflow,destination].includes(node) ? {data:{node}} : null};
     const show = node => {
       controller.Node = {data:{node}};
-      const opened = node === destination;
+      const opened = node === destination || node === openedChild;
       controller.FController = opened ? action==='go_to_base'?rootModel:{FView:{el:{dom:listRoot}}, ListView:list, Store:listStore} : model;
       listRoot.style.display = opened && action!=='go_to_base' ? '' : 'none';
       rootForm.style.display = opened && action==='go_to_base' ? '' : 'none';
@@ -90,7 +109,7 @@ for (const section of ['derived', 'connections']) for (const scenario of
         command.click = () => {
           checkedMenu += 1;
           menu.remove();
-          if (scenario!=='closed_owner') return show(destination);
+          if (scenario!=='closed_owner') return show(entryDestination ? openedChild : destination);
           const prompt = addElement(document.body,'div',{tid:'',className:'x-window x-message-box',ext:{modal:true}});
           addElement(prompt,'div',{tid:'msgbox-1;p.h;p.t',text:'Loginom 7.4.2'});
           addElement(prompt,'div',{tid:'msgbox-1;cnt;cnt;cmp',
@@ -127,20 +146,38 @@ for (const section of ['derived', 'connections']) for (const scenario of
     assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
     assert.equal(result.output.selected_guid, action==='open_list'?null:'known-id');
     if (action==='go_to_base') assert.equal(result.output.base_node_id, 'base-node');
+    if (emptyConnections) assert.equal(result.output.row_count, 0);
     assert.equal(checkedMenu, 1);
     assert.deepEqual(selected, []);
     assert.equal(controller.Node.data.node, workflow);
-    if (action==='go_to_base') return;
+    if (action==='go_to_base') {
+      baseComponent = null;
+      const missing = await runtime.runStudioOp(operation,{...args,operation_id:'missing-base'});
+      assert.equal(missing.status, 'NOT_APPLIED', JSON.stringify(missing));
+      assert.equal(missing.error.code, 'DERIVED_BASE_UNVERIFIED');
+      assert.equal(checkedMenu, 1);
+      return;
+    }
     destination.ParentNode = {ParentNode:{}};
     const foreign = await runtime.runStudioOp(operation,{...args,operation_id:'foreign-target'});
     assert.equal(foreign.status, 'NOT_APPLIED', JSON.stringify(foreign));
     assert.equal(checkedMenu, 1);
     assert.equal(controller.Node.data.node, workflow);
+    if (!entryDestination) return;
+    destination.ParentNode = module;
+    openedChild = Object.assign(derived ? new VendorTreeNode() : {}, {
+      ParentNode:moduleList,
+      ...(derived ? {VendorGuid:'another-id'} : {FConnectionNode:{Guid:'another-id'}}),
+    });
+    moduleList.FSubNodes.FItems.push(openedChild);
+    const wrongChild = await runtime.runStudioOp(operation,{...args,operation_id:'wrong-child'});
+    assert.equal(wrongChild.status, 'AMBIGUOUS', JSON.stringify(wrongChild));
+    assert.equal(wrongChild.error.code, 'ACCESS_WORKSPACE_CHANGED');
   });
 }
 
 test('PAL-87 reads Create Derivative for both connection node types and its absence on an annotation', async t => {
-  for (const [type,available] of [['reference',true],['inherited',true],['annotation',false]]) {
+  for (const [type,available] of [['reference',true],['inherited',true],['annotation',false],['foreign-cell',false]]) {
     await t.test(type, async()=>{
       const {globals,controller,document,addElement,workspaceContext,prep,main}=createStudioFixture();
       main.Save=main.SaveAs=()=>assert.fail('Inspecting a node menu must not save');
@@ -149,23 +186,39 @@ test('PAL-87 reads Create Derivative for both connection node types and its abse
       const model=controller.FController;
       const form=addElement(document.body,'div',{tid:prefix});
       const canvas=addElement(form,'div',{tid:prefix+';cmpDiagram'});
-      const drawing=addElement(canvas,'div',{tid:prefix+';Graph;'+type});
-      const item={FGuid:type,FCell:{}};
       const annotation=type==='annotation';
+      const drawing=addElement(canvas,annotation?'div':'g',{tid:prefix+';Graph;'+type});
+      const target=annotation?drawing:addElement(drawing,'path');
+      const item={FGuid:type,FCell:{}};
+      const foreign=type==='foreign-cell';
+      const hit=document.elementFromPoint.bind(document);
+      if (!annotation) {
+        drawing.rect={x:0,y:0,width:0,height:0};
+        target.rect={x:100,y:100,width:40,height:30};
+        document.elementFromPoint=(x,y)=>x===120 && y===115 ? target : hit(x,y);
+      }
+      canvas.rect={x:20,y:25,width:480,height:480};
+      canvas.scrollLeft=8;
+      canvas.scrollTop=5;
       let selected=[];
       model.FView.el.dom=form;
       model.FDiagram={
         FNodes:{FCollection:annotation?[]:[item]},FAnnotation:{FCollection:annotation?[item]:[]},
         FmxGraph:{container:canvas,view:{getState:cell=>cell===item.FCell?{shape:{node:drawing}}:null},
+          getCellAt:(x,y)=>x===108 && y===95 && !foreign ? item.FCell : null,
           getSelectionCells:()=>selected,setSelectionCells:cells=>{selected=cells;},model:{contains:()=>true}},
         SelectItems(nodes,annotations){selected=[...nodes,...annotations].map(target=>target.FCell);},
       };
-      const scope=runInNewContext('globalThis',{...globals,setTimeout});
+      const scope=runInNewContext('globalThis',{...globals,setTimeout:resolve=>{
+        // An unavailable target should fail without waiting in real time.
+        if (foreign) scope.Date = class extends Date { static now() { return Date.now() + 4000; } };
+        return setTimeout(resolve,0);
+      }});
       let seen=0;
       const page={
         evaluate:async code=>structuredClone(await scope.eval(code)),
         mouse:{click:async(x,y,{button})=>{
-          assert.equal(document.elementFromPoint(x,y),drawing);
+          assert.equal(document.elementFromPoint(x,y),target);
           assert.equal(button,'right');
           assert.deepEqual(selected,[item.FCell]);
           const menu=addElement(document.body,'div',{tid:'mn-1',className:'x-menu',
@@ -182,6 +235,13 @@ test('PAL-87 reads Create Derivative for both connection node types and its abse
       assert.ok(operation);
       const result=await runtime.runStudioOp(operation,{document_id:prep.id,workflow_id:workflowRef.workflow_id,
         operation_id:'source-menu',node_id:type,action:'inspect'});
+      if (foreign) {
+        assert.equal(result.status,'NOT_APPLIED',JSON.stringify(result));
+        assert.equal(result.error.code,'ACCESS_CONTEXT_TARGET_UNAVAILABLE');
+        assert.equal(seen,0);
+        assert.deepEqual(selected,[]);
+        return;
+      }
       assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
       assert.equal(result.output.create_definition,available?'available':'unavailable');
       assert.equal(result.output.applied,false);

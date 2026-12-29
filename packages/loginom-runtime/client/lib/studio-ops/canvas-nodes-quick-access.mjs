@@ -35,7 +35,7 @@ async function runQuickAccess(page, task, runtime, poll, _evaluate, surface, rec
   let clicked = false;
   try {
     let state = await poll(page, task.deadline, async () => {
-      const next = await read('quiet');
+      const next = await read('locate');
       if (!next) throw Error('Quick Access or the requested palette component is unavailable');
       return next.animating ? null : next;
     }, {label:'Quick Access to settle'});
@@ -191,6 +191,12 @@ function quickAccessSurface(rt, {task, phase, menuCommands, vendorGuid}, surface
       rowVisible:expanded && shortcuts.some(el => paletteRecord(el).record?.data?.guid?.toString?.() === guid),
     };
   }
+  let point = rt.hitPoint(component);
+  if (!point && phase === 'locate' && targetGuid && selected !== null && component.scrollIntoView) {
+    component.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
+    if (control(palette + component_path + ';TreeText') === component && paletteRecord(component).record === targetRecord &&
+      targetRecord.data?.guid?.toString?.() === targetGuid) point = rt.hitPoint(component);
+  }
   return {expanded, canExpand, components, selected, access, vendorGuid:targetGuid,
-    expander:rt.hitPoint(expander), component:rt.hitPoint(component)};
+    expander:rt.hitPoint(expander), component:point};
 }

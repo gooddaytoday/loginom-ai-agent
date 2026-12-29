@@ -1898,7 +1898,8 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
   for (const [action, mode] of [
     ['component_commands', 'inspect'], ['component_commands', 'missing hide'], ['component_commands', 'stuck menu'],
     ['component_commands', 'already closed'], ['component_commands', 'delayed hide after busy canvas'],
-    ['add_favorite', 'catalog'], ['add_favorite', 'suffixed shortcut'], ['add_favorite', 'quick access'], ['remove_favorite', 'quick access'],
+    ['add_favorite', 'catalog'], ['add_favorite', 'Python below viewport'], ['add_favorite', 'Kafka below viewport'],
+    ['add_favorite', 'row changes while scrolling'], ['add_favorite', 'suffixed shortcut'], ['add_favorite', 'quick access'], ['remove_favorite', 'quick access'],
     ['remove_frequent', 'quick access'], ['remove_frequent', 'hidden item'], ['add_favorite', 'disabled item'],
     ['add_favorite', 'foreign selection'], ['add_favorite', 'effect absent'],
   ]) await t.test(action + ': ' + mode, async () => {
@@ -1907,11 +1908,14 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     const alreadyClosed = mode === 'already closed';
     const delayedHide = mode === 'delayed hide after busy canvas';
     const quickPath = mode === 'quick access' || alreadyClosed || delayedHide;
-    const path = quickPath ? 'Быстрый_доступ>Сортировка' : 'Трансформация>Сортировка';
+    const rebound = mode === 'row changes while scrolling';
+    const belowViewport = mode.endsWith('below viewport') || rebound;
+    const path = quickPath ? 'Быстрый_доступ>Сортировка' : mode.startsWith('Kafka')
+      ? 'Экспорт>Kafka' : belowViewport ? 'Программирование>Python' : 'Трансформация>Сортировка';
     const palette = base + ';colVendors_Компоненты>';
     const prefix = palette + 'Быстрый_доступ';
     const guid = 'vendor-sort';
-    const targetRecord = {data:{guid}};
+    let targetRecord = {data:{guid}};
     const favorite = new Set(action === 'remove_favorite' ? [guid] : []);
     const stats = new Map(action === 'remove_frequent' || quickPath && action !== 'remove_favorite'
       ? [[guid, 1]] : []);
@@ -1932,7 +1936,17 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
     const row = addElement(table, 'tr');
     const tid = palette + path + ';TreeText';
     const target = addElement(row, 'div', {tid, text:'Сортировка'});
-    target.rect = {x:700, y:150, width:80, height:20};
+    target.rect = {x:700, y:belowViewport ? (mode.startsWith('Kafka') ? 2027 : 1475) : 150, width:80, height:20};
+    let scrolls = 0;
+    if (belowViewport) {
+      const hit = document.elementFromPoint.bind(document);
+      document.elementFromPoint = (x, y) => y < 900 ? hit(x, y) : null;
+      target.scrollIntoView = () => {
+        scrolls++;
+        target.rect.y = 150;
+        if (rebound) targetRecord = {data:{guid:'different-vendor'}};
+      };
+    }
     const quickTid = prefix + (mode === 'suffixed shortcut' ? '>Сортировка-2;TreeText' : '>Сортировка;TreeText');
     let shortcutRow = null;
     let quickRow = path.startsWith('Быстрый_доступ>') ? target : null;
@@ -2019,6 +2033,13 @@ test('SCNC-28–30 verifies the selected palette row and the native Quick Access
       if (waits > 3) await expireBrowserDeadline();
     };
     const result = await run('quick_access', {action, component_path:path});
+    if (belowViewport) assert.equal(scrolls, 1, JSON.stringify(result));
+    if (rebound) {
+      assert.equal(result.status, 'NOT_APPLIED', JSON.stringify(result));
+      assert.deepEqual(clicks, []);
+      assert.equal(applied, 0);
+      return;
+    }
     assert.equal(correctAtOpen, true, JSON.stringify(result));
     assert.deepEqual(clicks.slice(0, 2), [tid, tid]);
     if (['missing hide', 'stuck menu', 'effect absent'].includes(mode)) {
@@ -2637,10 +2658,21 @@ test('PAL-176 inspects and uses the numbered derived menu for the selected row',
     FGuid:'inserted-calc', FLabel:{FRawValue:'Калькулятор (выполнение)'},
     GetData:() => ({Vendor:{Guid:'calc-guid'}}),
   });
-  const {run, address, globals, diagram, menu, components, sections} = await paletteItemFixture({
+  const {run, address, globals, diagram, menu, components, sections, clicks} = await paletteItemFixture({
     section:'derived', path:['Трансформация', 'Калькулятор'], data:{guid:'calc-guid'}, node,
   });
+  class InheritanceLink {}
+  class InheritancePort {}
   globals.mx = {node:{ExecuteNode}};
+  const link = Object.assign(new InheritanceLink(), {
+    FGuid:'definition-relation', FSourcePort:new InheritancePort(), FTargetPort:{},
+  });
+  diagram.FLinks.FCollection.push(link);
+  clicks.length = 0;
+  const invalid = await run('palette_item', {action:'add', ...address, mode:'execute'}, 'invalid-link');
+  assert.match(invalid.error.message, /ambiguous node or link identities/);
+  assert.deepEqual(clicks, []);
+  link.FTargetPort = new InheritancePort();
   const inspection = await run('palette_item', {action:'inspect_commands', ...address});
   assert.equal(inspection.status, 'SUCCEEDED', JSON.stringify(inspection));
   assert.deepEqual(inspection.output.commands[0], {id:'mniAddExecNode',state:'available'});
@@ -2701,18 +2733,20 @@ test('palette inspect resolves native connection GUIDs for same-name rows before
 });
 
 test('PAL-149 distinguishes the package folder in an empty Connections tree from module and unknown menus', async t => {
-  for (const [label,opensMenu,status] of [
+  for (const [label,opensMenu,status,filter = ''] of [
     ['Пустой пакет',false,'SUCCEEDED'],
+    ['Пустой пакет',false,'AMBIGUOUS','SQLite'],
     ['Текущий модуль',true,'SUCCEEDED'],
     ['Текущий модуль',false,'AMBIGUOUS'],
     ['Пустой_пакет',false,'AMBIGUOUS'],
   ]) {
-    await t.test(label + (opensMenu?' with menu':' without menu'),async()=>{
+    await t.test(label + (opensMenu?' with menu':' without menu') + (filter?' while filtered':''),async()=>{
       const {run,base,pkg,document,sections,addElement,components,handlers,expireBrowserDeadline} = palettePanelFixture();
       pkg.DisplayName = 'Пустой пакет';
       await run('palette_panel',{action:'select_section',section:'connections'});
-      const {root,tree} = sections.connections;
-      const folder = text => ({data:{text,leaf:false},childNodes:[]});
+      const {root,tree,field} = sections.connections;
+      field.setValue(filter);
+      const folder = text => ({data:{text,leaf:text==='Текущий модуль'},childNodes:[]});
       const group = folder(label);
       root.childNodes = label==='Текущий модуль' ? [group,folder(pkg.DisplayName)] : [folder('Текущий модуль'),group];
       const row = addElement(tree,'tr');
@@ -2800,6 +2834,54 @@ test('PAL-07 resizes the palette using its adjacent vertical splitter', async ()
   const result = await run('palette_panel', {action:'resize', width_delta:-120});
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result));
   assert.equal(result.output.width, 150);
+});
+
+test('PAL-07 clamps a large resize and waits for the prepared canvas to recover', async t => {
+  for (const blocked of [false, true]) {
+    await t.test(blocked ? 'canvas stays blocked' : 'canvas recovers after the drag', async () => {
+      const {run, base, form, panel, canvas, graph, page, globals, addElement, expireBrowserDeadline} = palettePanelFixture();
+      globals.innerWidth = 1440;
+      form.rect = {x:0, y:0, width:1385, height:500};
+      panel.rect = {x:0, y:70, width:40, height:400};
+      canvas.rect = {x:45, y:70, width:1340, height:400};
+      const splitter = addElement(form, 'div', {tid:base + ';bordersplitter', className:'x-splitter x-splitter-vertical', ext:{}});
+      splitter.rect = {x:40, y:70, width:5, height:400};
+      let x, start, draggedBy;
+      let releases = 0, waitsWithBlockedCanvas = 0;
+      page.mouse.move = async next => { x = next; };
+      page.mouse.down = async () => { start = x; };
+      page.mouse.up = async () => {
+        releases++;
+        draggedBy = x - start;
+        const actualDelta = Math.min(draggedBy, 1307);
+        panel.rect.width += actualDelta;
+        canvas.rect.width -= actualDelta;
+        graph.isMouseDown = true;
+      };
+      page.waitForTimeout = async () => {
+        if (!graph.isMouseDown) return;
+        waitsWithBlockedCanvas++;
+        if (blocked || waitsWithBlockedCanvas > 2 && draggedBy > 1307) {
+          await expireBrowserDeadline();
+        } else if (waitsWithBlockedCanvas === 2 && draggedBy === 1307) {
+          graph.isMouseDown = false;
+        }
+      };
+      const result = await run('palette_panel', {action:'resize', width_delta:1700});
+      assert.equal(result.status, blocked ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result));
+      assert.equal(draggedBy, 1307);
+      assert.equal(releases, 1);
+      assert.equal(panel.rect.width, 1347);
+      assert.equal(canvas.rect.width, 33);
+      if (blocked) {
+        assert.equal(result.error.code, 'CANVAS_NODES_UNCONFIRMED');
+        assert.equal(result.effect_possible, true);
+      } else {
+        assert.equal(waitsWithBlockedCanvas, 2);
+        assert.equal(result.output.width, 1347);
+      }
+    });
+  }
 });
 
 test('PAL-67/PAL-68 moves favorites by GUID and preserves usage and the graph', async () => {
