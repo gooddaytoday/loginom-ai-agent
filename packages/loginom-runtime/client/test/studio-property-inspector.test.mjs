@@ -7,7 +7,7 @@ import {createStudioFixture} from './support/studio-fixture.mjs';
 
 function inspectorFixture() {
   const studio = createStudioFixture({readOnly:true});
-  const {addElement, controller, document, page, workspaceContext} = studio;
+  const {addElement, controller, document, globals, page, workspaceContext} = studio;
   const {workflowRef} = workspaceContext.studioWorkspace.metadata;
   const base = workflowRef.prefix + ';ModelForm';
   const model = controller.FController;
@@ -37,7 +37,22 @@ function inspectorFixture() {
     static now() { return Date.now() + elapsed; }
   }
   const expire = () => { elapsed += 16_000; };
+  const advance = ms => { elapsed += ms; };
   page.waitForTimeout = async () => expire();
+  const focusEvents = new EventTarget();
+  document.hasFocus = () => true;
+  document.addEventListener = globals.addEventListener = focusEvents.addEventListener.bind(focusEvents);
+  document.removeEventListener = globals.removeEventListener = focusEvents.removeEventListener.bind(focusEvents);
+  let selectionChanges = [];
+  globals.MutationObserver = class {
+    observe(target) { assert.equal(target, tree); }
+    takeRecords() { return selectionChanges.splice(0); }
+    disconnect() { selectionChanges = []; }
+  };
+  const moveFocus = target => {
+    document.activeElement = target;
+    focusEvents.dispatchEvent(Object.assign(new Event('focusout'), {relatedTarget:target}));
+  };
   const runtime = createActionRuntime({
     pinned:{actions:new Map(), selectors:new Map()}, ...workspaceContext,
     execute:async code => structuredClone(await runInNewContext(code, {Date:BrowserDate})(page)),
@@ -47,7 +62,9 @@ function inspectorFixture() {
     document_id:studio.prep.id, workflow_id:workflowRef.workflow_id, operation_id:'inspector-' + ++operation,
     ...parameters,
   });
-  return {...studio, run, base, form, canvas, model, node, selection, panel, tree, root, store, expire,
+  return {...studio, run, base, form, canvas, model, node, selection, panel, tree, root, store, expire, advance, moveFocus,
+    blurWindow: () => focusEvents.dispatchEvent(new Event('blur')),
+    selectionChanges: changes => selectionChanges.push(...changes),
     setRecords:rows => { records = rows; }};
 }
 
@@ -494,7 +511,7 @@ test('PI-53 arrows move the focused inspector cell one row or column at a time',
 });
 
 test('PI-57/59 copies the owned focused cell through Studio, without reading the clipboard', async () => {
-  const {run, document, page, tree, root, components, addElement, setRecords} = inspectorFixture();
+  const {run, document, page, tree, root, components, addElement, setRecords, advance} = inspectorFixture();
   const header = tree.querySelectorAll('[data-tid="' + tree.getAttribute('data-tid') + ';headercontainer;DisplayValue"]')[0];
   header.id = 'value-column';
   components.set(header.id, {id:header.id, el:{dom:header}, dataIndex:'DisplayValue'});
@@ -505,6 +522,8 @@ test('PI-57/59 copies the owned focused cell through Studio, without reading the
   components.get(tree.id).getView = () => ({getNode:record => record === empty && row, getRecord:() => empty});
   document.elementFromPoint = () => cell;
   const gestures = [];
+  page.context = () => ({grantPermissions:async () => gestures.push('permissions')});
+  page.waitForTimeout = async ms => advance(ms);
   page.mouse = {click:async () => {
     gestures.push('click');
     cell.classList.add('x-grid-cell-selected');
@@ -518,7 +537,7 @@ test('PI-57/59 copies the owned focused cell through Studio, without reading the
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.output.copy_dispatched, true);
   assert.equal(result.output.selected_cells, 1);
-  assert.deepEqual(gestures, ['click', 'Control+c']);
+  assert.deepEqual(gestures, ['permissions', 'click', 'Control+c']);
 });
 
 test('PI-54/55 verifies the native property sort cycle and the inert value header', async () => {
@@ -730,9 +749,12 @@ test('PI-04 confirms both directions through the scenario background menu', asyn
 
 test('PI-58/60 confirms the exact focused range around native Copy', async t => {
   for (const mode of ['unchanged', 'clipboard focus restores', 'clipboard focus never restores',
-    'canvas before Copy', 'canvas after Copy', 'range changed after Copy']) {
+    'canvas before Copy', 'canvas after Copy', 'range changed after Copy', 'permission refused', 'permission API missing',
+    'delayed clipboard denial', 'unrelated message box', 'clipboard denial stays open',
+    'canvas focus recovers', 'unknown focus recovers', 'range recovers', 'window focus recovers']) {
     await t.test(mode, async () => {
-      const {run, document, page, tree, root, canvas, components, addElement, setRecords, expire} = inspectorFixture();
+      const {run, document, page, tree, root, canvas, components, addElement, setRecords, advance,
+        showErrorDialog, globals, moveFocus, blurWindow, selectionChanges} = inspectorFixture();
       const port = {data:{text:'Вход', DisplayValue:'\u00a0'}, parentNode:root};
       const records = [root, port];
       setRecords(records);
@@ -750,8 +772,20 @@ test('PI-58/60 confirms the exact focused range around native Copy', async t => 
         getNode:record => rows[records.indexOf(record)],
         getRecord:row => records[rows.indexOf(row)],
       });
-      document.elementFromPoint = (x, y) => range[(y >= 130 ? 2 : 0) + (x >= 150 ? 1 : 0)];
+      let ok, dialog, mask;
+      document.elementFromPoint = (x, y) => x === 480 && y === 314
+        ? ok : range[(y >= 130 ? 2 : 0) + (x >= 150 ? 1 : 0)];
       const gestures = [];
+      if (mode !== 'permission API missing') {
+        page.context = () => ({
+          grantPermissions:async (permissions, options) => {
+            assert.deepEqual(structuredClone(permissions), ['clipboard-read', 'clipboard-write']);
+            assert.deepEqual(structuredClone(options), {origin:globals.location.origin});
+            gestures.push('permissions');
+            if (mode === 'permission refused') throw Error('Permission denied');
+          },
+        });
+      }
       page.mouse = {
         move:async (x, y) => gestures.push([x, y]),
         down:async () => gestures.push('down'),
@@ -760,32 +794,72 @@ test('PI-58/60 confirms the exact focused range around native Copy', async t => 
           range.forEach(cell => cell.classList.add('x-grid-cell-selected'));
           document.activeElement = range[3];
         },
+        click:async (x, y) => {
+          assert.equal(document.elementFromPoint(x, y), ok);
+          gestures.push('OK');
+          if (mode !== 'clipboard denial stays open') {
+            dialog.remove();
+            mask.remove();
+            document.activeElement = range[3];
+          }
+        },
+      };
+      let elapsedAfterCopy = 0;
+      let copied = false;
+      let readsAfterCopy = 0;
+      let clipboard;
+      page.waitForTimeout = async ms => {
+        advance(ms);
+        if (!copied) return;
+        elapsedAfterCopy += ms;
+        if (mode === 'clipboard focus restores' && document.activeElement === clipboard)
+          document.activeElement = range[3];
+        if (!dialog && elapsedAfterCopy >= 67 &&
+          ['delayed clipboard denial', 'unrelated message box', 'clipboard denial stays open'].includes(mode)) {
+          assert.ok(readsAfterCopy > 0, 'Observe the clean first snapshot before the delayed message box');
+          dialog = showErrorDialog(mode === 'unrelated message box' ? 'Пакет недоступен' :
+            "Failed to execute 'writeText' on 'Clipboard': Write permission denied.");
+          dialog.setAttribute('data-tid', 'msgbox');
+          mask = addElement(document.body, 'div', {className:'x-mask'});
+          ok = addElement(dialog, 'a', {tid:'msgbox;tlb;ok', ext:{}, text:'OK'});
+          ok.rect = {x:420, y:300, width:120, height:28};
+          moveFocus(ok);
+        }
       };
       page.keyboard = {press:async key => {
         assert.equal(document.activeElement, range[3]);
         gestures.push(key);
+        copied = true;
         if (mode === 'canvas after Copy') document.activeElement = canvas;
         if (mode === 'range changed after Copy') {
           range[0].classList.remove('x-grid-cell-selected');
           addElement(rows[0], 'td', {className:'x-grid-cell-selected'});
         }
+        if (mode === 'canvas focus recovers' || mode === 'unknown focus recovers') {
+          moveFocus(mode === 'canvas focus recovers' ? canvas : addElement(document.body, 'input'));
+          moveFocus(range[3]);
+        }
+        if (mode === 'window focus recovers') blurWindow();
+        if (mode === 'range recovers') {
+          const cell = range[0];
+          const oldSelected = cell.className;
+          cell.classList.remove('x-grid-cell-selected');
+          selectionChanges([{target:cell, oldValue:oldSelected}, {target:cell, oldValue:cell.className}]);
+          cell.classList.add('x-grid-cell-selected');
+        }
         if (mode.startsWith('clipboard focus')) {
-          const clipboard = addElement(document.body, 'textarea');
+          clipboard = addElement(document.body, 'textarea');
           clipboard.tabIndex = -1;
           Object.assign(clipboard.style, {position:'absolute', top:'-1000px', width:'1px', height:'1px'});
           Object.defineProperty(clipboard, 'value', {get:() => assert.fail('Unexpected clipboard read')});
           document.activeElement = clipboard;
-          if (mode === 'clipboard focus restores') page.waitForTimeout = async () => {
-            assert.equal(document.activeElement, clipboard);
-            document.activeElement = range[3];
-            page.waitForTimeout = async () => expire();
-          };
         }
       }};
       const evaluate = page.evaluate;
       let reads = 0;
       page.evaluate = async (...args) => {
         if (++reads === 3 && mode === 'canvas before Copy') document.activeElement = canvas;
+        if (copied) readsAfterCopy++;
         return evaluate(...args);
       };
 
@@ -795,13 +869,31 @@ test('PI-58/60 confirms the exact focused range around native Copy', async t => 
         assert.equal(result.status, 'SUCCEEDED');
         assert.equal(result.output.selected_cells, 4);
         assert.equal(result.output.copy_dispatched, true);
+        assert.ok(elapsedAfterCopy > 67);
+      } else if (mode.startsWith('permission ')) {
+        assert.equal(result.status, 'NOT_APPLIED');
+        assert.equal(result.effect_possible, false);
+        assert.equal(result.cleanup_complete, true);
+        assert.deepEqual(gestures, mode === 'permission refused' ? ['permissions'] : []);
+        return;
       } else {
         assert.equal(result.status, 'AMBIGUOUS');
         assert.equal(result.output?.copy_dispatched, undefined);
-        assert.match(result.error.message, mode === 'clipboard focus never restores' ? /Timed out waiting/ : /changed/);
+        if (mode === 'delayed clipboard denial') {
+          assert.match(result.error.message, /denied/);
+          assert.equal(result.cleanup_complete, true);
+          assert.equal(dialog.isConnected, false);
+          assert.equal(mask.isConnected, false);
+        } else if (mode === 'unrelated message box' || mode === 'clipboard denial stays open') {
+          assert.equal(result.cleanup_complete, false);
+          assert.equal(dialog.isConnected, true);
+        } else {
+          assert.match(result.error.message, mode === 'clipboard focus never restores' ? /Timed out waiting/ : /changed/);
+        }
       }
-      assert.deepEqual(gestures, [[124, 114], 'down', [174, 144], 'up',
-        ...(mode === 'canvas before Copy' ? [] : ['Control+c'])]);
+      assert.deepEqual(gestures, ['permissions', [124, 114], 'down', [174, 144], 'up',
+        ...(mode === 'canvas before Copy' ? [] : ['Control+c']),
+        ...(['delayed clipboard denial', 'clipboard denial stays open'].includes(mode) ? ['OK'] : [])]);
     });
   }
 });

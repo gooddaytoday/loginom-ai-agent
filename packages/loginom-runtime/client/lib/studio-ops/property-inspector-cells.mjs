@@ -63,11 +63,6 @@ export function inspectorCells(rt, state, {tree, element}, {root, records}, para
   rt.need(expected.size === size, 'The rendered inspector range is ambiguous');
   const active = document.activeElement;
   const focused = element.contains(active);
-  // Ext JS temporarily focuses this offscreen textarea while the browser handles Ctrl+C.
-  const clipboardFocus = action === 'copy' && active?.tagName === 'TEXTAREA' &&
-    active.parentElement === document.body && active.tabIndex === -1 &&
-    active.style.position === 'absolute' && active.style.top === '-1000px' &&
-    active.style.width === '1px' && active.style.height === '1px';
   const target = records[firstRow];
   if (action === 'tooltip') {
     const dom = targetCell(firstRow, firstColumn);
@@ -93,7 +88,8 @@ export function inspectorCells(rt, state, {tree, element}, {root, records}, para
     : leaf(target) || (menu_command === 'expand' ? expanded(target) : collapsed(target)));
   return {
     start:rt.hitPoint(targetCell(firstRow, firstColumn)), end:rt.hitPoint(targetCell(lastRow, lastColumn)),
-    size, focused, clipboardFocus, menuResult,
+    size, focused, menuResult,
     selected:selectedCells.length === size && selectedCells.every(cell => expected.has(cell)),
+    copyCells:action === 'copy' ? expected : null,
   };
 }

@@ -55,18 +55,20 @@ export const propertyInspectorUiOp = canvasOperation({
   runner:runInspectorUi,
   extras:[
     inspectorUi, inspectorPanel, inspectorRecords, inspectorSelectedNode, inspectorTableNodes,
-    inspectorCells, inspectorDisplay, createTextRedactor, backgroundPoint, inspectorColumnGrip,
+    inspectorCells, inspectorDisplay, createTextRedactor, backgroundPoint, inspectorColumnGrip, watchInspectorCopy,
   ],
 });
 
 async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, receipt,
-  inspect, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor, background, columnGrip) {
+  inspect, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor, background, columnGrip, watchCopy) {
   const {action, document_id, workflow_id, column, width_px, menu_command, node_ids, direction} = task.parameters;
   const read = (step, menuId) => page.evaluate(
     `(${inspect})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, step, menuId})},${surface},
-      ${panelFor},${recordsFor},${nodeFor},${tableNodes},${cellsFor},${display},${redactor},${background},${columnGrip})`,
+      ${panelFor},${recordsFor},${nodeFor},${tableNodes},${cellsFor},${display},${redactor},${background},${columnGrip},${watchCopy})`,
   );
   let effect = false;
+  let watchingCopy = false;
+  let denialClosed = false;
   const drag = async (start, end) => {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
@@ -77,6 +79,13 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
     }
   };
   try {
+    if (action === 'copy') {
+      try {
+        await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], {origin:task.origin});
+      } catch {
+        throw Error('Inspector clipboard permissions could not be granted');
+      }
+    }
     const initial = await poll(page, task.deadline, () => read(), {label:'the active property inspector'});
     const success = (state, output = {}) => receipt(task, {
       actionKey:task.key, status:'SUCCEEDED', effectPossible:effect,
@@ -233,29 +242,79 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
       await poll(page, task.deadline, confirmRange, {label:'the exact focused inspector range'});
     }
     if (action === 'copy') {
-      if (!await confirmRange()) throw Error('Inspector focus or selection changed before Copy');
+      watchingCopy = true;
+      if (await read('watch_copy') !== size) throw Error('Inspector focus or selection changed before Copy');
       await page.keyboard.press('Control+c');
+      // Studio can report a rejected asynchronous write after the first clean snapshot.
+      const confirmAfter = Date.now() + 250;
+      let observed = false;
       const state = await poll(page, task.deadline, async () => {
-        const next = await read();
-        if (next?.size !== size || !next.selected || (!next.focused && !next.clipboardFocus))
+        const confirming = observed && Date.now() >= confirmAfter;
+        const next = await read('verify_copy');
+        if (next?.denied) return next;
+        if (next?.size !== size || !next.selected)
           throw Error('Inspector focus or selection changed during Copy');
-        return next.focused ? next : null;
+        observed = true;
+        return confirming && next.focused && Date.now() < task.deadline ? next : null;
       }, {label:'inspector focus to return after Copy'});
+      if (state.denied) {
+        if (state.point && Date.now() < task.deadline) {
+          await page.mouse.click(state.point.x, state.point.y);
+          await poll(page, task.deadline, () => read('copy_cleared'), {label:'the clipboard denial dialog to close'});
+          denialClosed = true;
+        }
+        throw Error('Studio denied the inspector clipboard write');
+      }
       return success(state, {selected_cells:size, copy_dispatched:true});
     }
     return success(initial, {selected_cells:size});
   } catch (error) {
     return receipt(task, {actionKey:task.key, status:effect ? 'AMBIGUOUS' : 'NOT_APPLIED',
-      effectPossible:effect, cleanupComplete:!effect, code:effect ? 'CANVAS_NODES_UNCONFIRMED' : 'CANVAS_NODES_PREFLIGHT',
+      effectPossible:effect, cleanupComplete:!effect || denialClosed,
+      code:effect ? 'CANVAS_NODES_UNCONFIRMED' : 'CANVAS_NODES_PREFLIGHT',
       message:String(error.message).slice(0, 240)});
+  } finally {
+    if (watchingCopy) await read('stop_copy').catch(() => {});
   }
 }
 
 function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, nodeFor, tableNodes, cellsFor, display, redactor,
-  background, columnGrip) {
+  background, columnGrip, watchCopy) {
+  const {action, node_id, node_ids, column, width_px} = task.parameters;
+  const prep = action === 'copy' ? globalThis.__loginomDockPreparationV1 : null;
+  const watch = prep?.inspectorCopy?.id === task.operationId ? prep.inspectorCopy : null;
+  if (step === 'stop_copy') {
+    if (watch) {
+      watch.stop();
+      delete prep.inspectorCopy;
+    }
+    return true;
+  }
+  if (step === 'verify_copy' || step === 'copy_cleared') {
+    rt.requireSession({writable:task.writable});
+    rt.need(watch, 'Inspector Copy observation is unavailable');
+    const overlays = rt.classifyOverlays({prep});
+    if (step === 'copy_cleared') {
+      rt.need(!overlays.menus.length && overlays.dialogs.every(dialog => dialog === watch.denial),
+        'Inspector focus or selection changed during Copy');
+      return !overlays.hasBlockingOverlay && !rt.visible(watch.denial);
+    }
+    // The usual canvas preflight blocks modals before it can read the inspector.
+    const box = overlays.dialogs.length === 1 && overlays.dialogs[0];
+    const messageView = box && rt.inside(box, 'msgbox;cnt;cnt;MessagesView');
+    const message = box && rt.text(messageView ?? rt.inside(box, 'msgbox;cnt;cnt;cmp') ?? box);
+    const denied = box && box.getAttribute('data-tid')?.split(';').at(-1) === 'msgbox' &&
+      rt.native(box)?.$className === 'Ext.window.MessageBox' &&
+      (Boolean(messageView && message.endsWith('Write permission denied.')) ||
+        /clipboard|буфер обмена/i.test(message) &&
+        /denied|notallowederror|failed to execute ['"]write|не удалось запис|отказ/i.test(message));
+    if (denied && !rt.classifyOverlays({prep, expectedModal:box}).hasBlockingOverlay && watch.intact(box)) {
+      watch.denial = box;
+      return {denied:true, point:rt.hitPoint(rt.inside(box, 'msgbox;tlb;ok'))};
+    }
+  }
   const state = surface(rt, task, {allowMenus:step === 'menu' || step === 'dismiss' || step === 'verify_toggle' && Boolean(menuId)});
   if (!state) return null;
-  const {action, node_id, node_ids, column, width_px} = task.parameters;
   const panel = panelFor(rt, state);
   if (!panel && action !== 'inspect') return null;
   const tableAction = action === 'select_table_nodes';
@@ -349,7 +408,17 @@ function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, no
       'The selected inspector column has unexpected sorting behavior');
     return {panel:info, point:rt.hitPoint(header), sort, order:ready.records.map(record => record.getId?.())};
   }
-  const cells = cellsFor(rt, state, panel, ready, task.parameters, display, redactor);
+  const {copyCells, ...cells} = cellsFor(rt, state, panel, ready, task.parameters, display, redactor);
+  if (step === 'watch_copy') {
+    if (!cells.focused || !cells.selected || !document.hasFocus()) return null;
+    prep.inspectorCopy = watchCopy(task.operationId, panel.element, copyCells);
+    return cells.size;
+  }
+  if (step === 'verify_copy') {
+    const intact = watch.element === panel.element && watch.cells.size === copyCells.size &&
+      [...copyCells].every(cell => watch.cells.has(cell)) && watch.intact();
+    rt.need(intact, 'Inspector focus or selection changed during Copy');
+  }
   if (step === 'menu' || step === 'dismiss') {
     const menu = rt.one(state.overlays.menus, 'inspector context menu');
     if (!cells.selected || menu?.getAttribute('data-tid') !== 'mnInspector' || !rt.native(menu)) return null;
@@ -364,6 +433,55 @@ function inspectorUi(rt, {task, step, menuId}, surface, panelFor, recordsFor, no
     return {menu:{expand:Boolean(items.expand), collapse:Boolean(items.collapse), point:items[task.parameters.menu_command]}};
   }
   return {panel:info, selectedCells, ...cells};
+}
+
+function watchInspectorCopy(id, element, cells) {
+  const departures = new Set();
+  // Preserve the existing allowance for ExtJS's temporary offscreen clipboard textarea.
+  const inside = active => element.contains(active) || active?.tagName === 'TEXTAREA' &&
+    active.parentElement === document.body && active.tabIndex === -1 &&
+    active.style.position === 'absolute' && active.style.top === '-1000px' &&
+    active.style.width === '1px' && active.style.height === '1px';
+  const recordFocus = event => {
+    const target = event.type === 'focusout' ? event.relatedTarget : event.target;
+    if (!inside(target)) departures.add(target);
+  };
+  const blur = () => departures.add(null);
+  let rangeChanged = false;
+  const selectedClass = 'x-grid-cell-selected';
+  const recordSelection = changes => {
+    rangeChanged ||= changes.some(({type, target, oldValue, removedNodes, addedNodes}) => {
+      if (type === 'childList') {
+        return [...removedNodes].some(node => [...cells].some(cell => node.contains(cell))) ||
+          [...addedNodes].some(node => node.classList?.contains(selectedClass) || node.querySelector?.('.' + selectedClass));
+      }
+      const selectedBefore = oldValue?.split(/\s+/).includes(selectedClass) ?? false;
+      const selectedNow = target.classList.contains(selectedClass);
+      return target.classList.contains('x-grid-cell') &&
+        (selectedBefore !== cells.has(target) || selectedNow !== cells.has(target));
+    });
+  };
+  const observer = new MutationObserver(recordSelection);
+  observer.observe(element, {subtree:true, childList:true, attributeFilter:['class'], attributeOldValue:true});
+  document.addEventListener('focusin', recordFocus);
+  document.addEventListener('focusout', recordFocus);
+  globalThis.addEventListener('blur', blur);
+  return {
+    id, element, cells,
+    intact(dialog) {
+      recordSelection(observer.takeRecords());
+      const active = document.activeElement;
+      return !rangeChanged && element.isConnected && document.hasFocus() &&
+        [...cells].every(cell => element.contains(cell) && cell.classList.contains(selectedClass)) &&
+        [...departures].every(target => dialog?.contains(target)) && (inside(active) || dialog?.contains(active));
+    },
+    stop() {
+      observer.disconnect();
+      document.removeEventListener('focusin', recordFocus);
+      document.removeEventListener('focusout', recordFocus);
+      globalThis.removeEventListener('blur', blur);
+    },
+  };
 }
 
 function inspectorColumnGrip(rt, tree, panel, property, value, width) {
