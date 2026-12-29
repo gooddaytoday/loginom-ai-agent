@@ -1,0 +1,92 @@
+{
+  "kind": "data-to-xml-semantic-reference",
+  "cases": {
+    "orders.csv": {
+      "single": [
+        {
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>10</Code><When>2024-02-29T00:00:00</When><Details Code=\"A\"/></Item><Item><Code>20</Code><When>2024-03-01T00:00:00</When><Details Code=\"A\"/></Item><Item><Code>5</Code><When>2024-03-02T00:00:00</When><Details Code=\"B\"/></Item></Order>"
+        }
+      ],
+      "per_row": [
+        {
+          "source_row": 1,
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>10</Code><When>2024-02-29T00:00:00</When><Details Code=\"A\"/></Item></Order>"
+        },
+        {
+          "source_row": 2,
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>20</Code><When>2024-03-01T00:00:00</When><Details Code=\"A\"/></Item></Order>"
+        },
+        {
+          "source_row": 3,
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>5</Code><When>2024-03-02T00:00:00</When><Details Code=\"B\"/></Item></Order>"
+        }
+      ],
+      "by_group": [
+        {
+          "id": "A",
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>10</Code><When>2024-02-29T00:00:00</When><Details Code=\"A\"/></Item><Item><Code>20</Code><When>2024-03-01T00:00:00</When><Details Code=\"A\"/></Item></Order>"
+        },
+        {
+          "id": "B",
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>5</Code><When>2024-03-02T00:00:00</When><Details Code=\"B\"/></Item></Order>"
+        }
+      ]
+    },
+    "orders-replaced.csv": {
+      "single": [
+        {
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>15</Code><When>2024-02-29T00:00:00</When><Details Code=\"A\"/></Item><Item><Code>5</Code><When>2024-03-01T00:00:00</When><Details Code=\"A\"/></Item><Item><Code>5</Code><When>2024-03-02T00:00:00</When><Details Code=\"B\"/></Item></Order>"
+        }
+      ],
+      "per_row": [
+        {
+          "source_row": 1,
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>15</Code><When>2024-02-29T00:00:00</When><Details Code=\"A\"/></Item></Order>"
+        },
+        {
+          "source_row": 2,
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>5</Code><When>2024-03-01T00:00:00</When><Details Code=\"A\"/></Item></Order>"
+        },
+        {
+          "source_row": 3,
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>5</Code><When>2024-03-02T00:00:00</When><Details Code=\"B\"/></Item></Order>"
+        }
+      ],
+      "by_group": [
+        {
+          "id": "A",
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>15</Code><When>2024-02-29T00:00:00</When><Details Code=\"A\"/></Item><Item><Code>5</Code><When>2024-03-01T00:00:00</When><Details Code=\"A\"/></Item></Order>"
+        },
+        {
+          "id": "B",
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item><Code>5</Code><When>2024-03-02T00:00:00</When><Details Code=\"B\"/></Item></Order>"
+        }
+      ]
+    },
+    "empty.csv": {
+      "single": [],
+      "per_row": [],
+      "by_group": []
+    },
+    "types-escaping.csv": {
+      "single": [
+        {
+          "xml": "<Order xmlns=\"urn:example:orders\"><Item Note=\"Текст &quot;двойные&quot; и 'одинарные' &amp; &lt;&#9;строка&#10;вторая\"><Code>7</Code><When>2024-02-29T23:30:01.250000+03:00</When><Details Code=\"Заказ\"/><Date>2024-02-29</Date></Item></Order>"
+        }
+      ]
+    }
+  },
+  "id_probe": {
+    "a_items_in_source_order": [
+      15,
+      5,
+      5
+    ],
+    "null_source_rows": [
+      2
+    ],
+    "empty_string_source_rows": [
+      5
+    ]
+  }
+}
