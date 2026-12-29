@@ -256,7 +256,8 @@ export function nodeReadHandler(handler){
     need(matches.length===1&&Array.isArray(matches[0].schema)&&matches[0].schema.length>0,
      'Unique retained schema required for every read port');
     const fields=matches[0].schema;
-    need(new Set(fields.map(f=>releasedTree?f.path:f.name)).size===fields.length&&fields.every(f=>typeof f.name==='string'&&typeof f.label==='string'&&typeof f.type==='string'),
+    need(new Set(fields.map(f=>releasedTree?f.path:f.name)).size===fields.length&&fields.every(f=>typeof f.name==='string'
+     &&typeof f.label==='string'&&typeof f.type==='string'&&(!releasedTree||typeof f.path==='string')),
      'Complete named output schema required');
    }
   },configure(){throw Error('Existing output read cannot configure a node');}};

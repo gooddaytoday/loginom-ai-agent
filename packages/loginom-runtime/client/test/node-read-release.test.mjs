@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {isDeepStrictEqual} from 'node:util';
-import {alignReadSchema,buildNodeReadRequest,isUnchangedTextImportExecution,isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
+import {alignReadSchema,buildNodeReadRequest,isUnchangedTextImportExecution,isUnchangedTransformExecution,nodeReadHandler} from '../lib/node-read-contract.mjs';
 import {releasePendingNode,NODE_RELEASE_BUDGET_MS} from '../lib/node-pending-release.mjs';
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
 import {existingOutputExecution} from '../lib/node-execution-evidence.mjs';
@@ -24,13 +24,16 @@ const treeNodes=[
  {path:'/items',name:'items',label:'items',type:'object',is_array:true},
  {path:'/items/When',name:'When',label:'When',type:'datetime',is_array:false,source_field:'OccurredAt'},
  {path:'/items/Value',name:'Value',label:'Value',type:'variant',is_array:false,source_field:'Payload'},
+ {path:'/items/archive',name:'archive',label:'archive',type:'object',is_array:false},
+ {path:'/items/archive/When',name:'When',label:'When',type:'datetime',is_array:false,source_field:'ArchivedAt'},
 ];
 const treeSchema=treeNodes.map(({source_field,...field},index)=>({...field,index,
- parent:[null,0,1,1][index],children:[[1],[2,3],[],[]][index],is_container:field.type==='object'}));
+ parent:[null,0,1,1,1,4][index],children:[[1],[2,3,4],[],[],[5],[]][index],is_container:field.type==='object'}));
 
-async function releasedTreeFixture({nativeNode=treeNode,nativeGroup='1',schema=treeSchema}={}){
- const type='trees.from_table',executionId='doc:root:1',calls=[];
+async function releasedTreeFixture({nativeNode=treeNode,nativeGroup='1',schema=treeSchema,browserRecovery=false}={}){
+ const type='trees.from_table',calls=[];
  const ok=value=>({verified:true,cleanup_complete:true,...value});
+ const releaseProof=async()=>ok({node_context:treeNode,cleanup:{}});
  const {nodeApplyHandlers}=createTreeConversionNodeSupport({},{table:true});
  const graph={complete:true,document_id:'doc',workflow_ref:workflow,
   nodes:[{ref:treeNode,type,label:'Tree',inputs:[0],outputs:[0]}],links:[],foreign_links:[]};
@@ -42,25 +45,29 @@ async function releasedTreeFixture({nativeNode=treeNode,nativeGroup='1',schema=t
     owner:{verified:true,node_id:nativeNode.node_id,source:'native_process_model_identity'}}]};
  const output={port:0,port_guid:'tree-port',port_kind:'tree',fresh:true,execution_id:'doc:root:'+nativeGroup,
   freshness_basis:'completed_execution_port_source',sample_complete:true,tree:{complete:true,schema}};
- const f=runtime(new Page(),{nodeApplyHandlers,onRecord:async event=>event,
+ const f=runtime(new Page(),{nodeApplyHandlers,browserRecovery,onRecord:async event=>event,
   nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),preflight:async()=>{},
    verifyWorkflow:async()=>ok({status:'SUCCEEDED',effect_possible:false,document_id:'doc',workflow_ref:workflow})}),
   nodeApplyDriverFactory:options=>{
    const {operation}=options;
-   if(operation.id==='tree-apply')return {
-    verifySource:async()=>ok({}),mapPorts:async()=>ok({}),openWizard:async()=>ok({}),
-    configureCalculator:async()=>ok({configuration:{verified:true,inventory_complete:true,kind:'table_to_tree',node_context:treeNode,nodes:treeNodes},
-     validation:{status:'accepted_by_loginom_next'}}),
-    finish:async(mode)=>ok({mode,settings_applied:true,execution_started:false}),
-    finishGraph:async(mode)=>{calls.push('execute');return ok({mode,settings_applied:true,execution_started:true,execution_id:executionId});},
-    waitExecution:async()=>ok({status:'completed',execution_id:executionId}),
-    readOutput:async()=>{calls.push('first-read');throw Error('The first tree read stopped');},
-    verifyContinuation:async()=>false,
-    releasePendingPhases:['read'],
-    releasePending:async()=>ok({node_context:treeNode,cleanup:{}}),
-   };
+   if(operation.parameters.mode==='manual_structure'){
+    const executionId=operation.id==='tree-apply'?'doc:root:1':'doc:root:2';
+    return {
+     verifySource:async()=>ok({}),mapPorts:async()=>ok({}),openWizard:async()=>ok({}),
+     configureCalculator:async()=>ok({configuration:{verified:true,inventory_complete:true,kind:'table_to_tree',node_context:treeNode,nodes:treeNodes},
+      validation:{status:'accepted_by_loginom_next'}}),
+     finish:async(mode)=>ok({mode,settings_applied:true,execution_started:false}),
+     finishGraph:async(mode)=>{calls.push('execute');return ok({mode,settings_applied:true,execution_started:true,execution_id:executionId});},
+     waitExecution:async()=>ok({status:'completed',execution_id:executionId}),
+     readOutput:async()=>{calls.push('first-read');throw Error('The first tree read stopped');},
+     verifyContinuation:async()=>false,
+     releasePendingPhases:browserRecovery?[]:['read'],
+     releasePending:releaseProof,
+     recoveryReleasePending:releaseProof,
+    };
+   }
    const channel={readExistingProcesses:async()=>structuredClone(snapshot),readOutputPort:async({port,execution,requireExactNumbers})=>{
-    calls.push('reread');assert.equal(port,0);assert.equal(execution.execution_id,executionId);
+    calls.push('reread');assert.equal(port,0);assert.equal(execution.execution_id,output.execution_id);
     assert.equal(requireExactNumbers,true);
     return {output};
    }};
@@ -70,22 +77,38 @@ async function releasedTreeFixture({nativeNode=treeNode,nativeGroup='1',schema=t
     need:(value,message)=>{if(!value)throw Error(message);},verified:ok,
     alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution,
    });
-   return create(options,{});
+   return {...create(options,{}),releasePending:releaseProof};
   }});
  const request={operation_id:'tree-apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
   target:{kind:'existing',type,ref:treeNode},inputs:[],mode:'manual_structure',parameters:{},mappings:[],finish:'execute',
   read:{ports:[0],sample_rows:10,require_exact_numbers:true},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}};
- f.startNodeApply(request);
- const first=await f.waitNodeApply(request.operation_id,{timeoutMs:1000});
- assert.equal(first.outcome?.status,'AMBIGUOUS',JSON.stringify(first));
- assert.equal(first.outcome.output.pending_phase,'read');
- const release=await f.recover(request.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release-tree'});
- assert.equal(release.status,'SUCCEEDED',JSON.stringify(release));
- const released=release.output.original_outcome.output;
+ async function stopRead(operationId){
+  f.startNodeApply({...request,operation_id:operationId});
+  const stopped=await f.waitNodeApply(operationId,{timeoutMs:1000});
+  assert.equal(stopped.outcome?.status,'AMBIGUOUS',JSON.stringify(stopped));
+  assert.equal(stopped.outcome.output.pending_phase,'read');
+  assert.equal(stopped.outcome.output.execution.status,'completed');
+ }
+ async function releaseInBrowser(operationId,reason){
+  const basis=f.browserRecoveryBasis(operationId);
+  assert.equal(basis.reason,reason);
+  assert.equal((await f.browserRecoveryHandoff(operationId)).stopped,true);
+  const verified=await f.verifyBrowserRecovery({operationId,step:basis.step,attested:{actions_performed:['Returned to the scenario graph']}});
+  assert.equal(verified.status,'continuable',JSON.stringify(verified));
+  return {basis,verified};
+ }
+ await stopRead(request.operation_id);
+ if(browserRecovery)await releaseInBrowser(request.operation_id,'NO_RECOVERY_OPTION');
+ else {
+  const release=await f.recover(request.operation_id,{strategy:'abandon_operation',recoveryOperationId:'release-tree'});
+  assert.equal(release.status,'SUCCEEDED',JSON.stringify(release));
+ }
+ const outcome=f.nodeApplyStatus(request.operation_id).outcome;
+ const released=outcome.output;
  assert.deepEqual(released.output.ports,[]);
- assert.equal(released.execution.execution_id,executionId);
+ assert.equal(released.execution.execution_id,'doc:root:1');
  assert.match(released.next_step.instruction,/source_operation_id:"tree-apply"/);
- return {calls,output,async reread(args={}){
+ return {runtime:f,source:{parameters:request,outcome},calls,output,stopRead,releaseInBrowser,async reread(args={}){
   await f.startNodeRead({operation_id:'reread-tree',source_operation_id:request.operation_id,...args});
   const job=await f.waitNodeApply('reread-tree',{timeoutMs:1000});
   assert.ok(job.outcome,JSON.stringify(job));
@@ -93,12 +116,41 @@ async function releasedTreeFixture({nativeNode=treeNode,nativeGroup='1',schema=t
  }};
 }
 
-test('a released table-to-tree execution can read port zero when its first read returned no receipt',async()=>{
+test('browser release after a repeated stopped table-to-tree read points to the original completed operation',async()=>{
+ const f=await releasedTreeFixture({browserRecovery:true,nativeGroup:'2'});
+ await f.stopRead('tree-apply-retry');
+ const {basis,verified}=await f.releaseInBrowser('tree-apply-retry','REPEATED_PHASE_FAILURE');
+ assert.doesNotMatch(basis.goal.required_result,/and the node executed/);
+ assert.equal(verified.next_step.tool,'dock_node_read');
+ const sourceId=verified.next_step.instruction.match(/source_operation_id:"([^"]+)"/)?.[1];
+ assert.equal(sourceId,'tree-apply-retry');
+ assert.match(verified.receipt_id,/^tree-apply-retry:br\d+$/);
+ await assert.rejects(()=>f.reread({source_operation_id:verified.receipt_id}),/Use the original released table-to-tree operation/);
+ const result=await f.reread({source_operation_id:sourceId});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+ assert.deepEqual(result.output.output.ports,[f.output]);
+ assert.deepEqual(f.calls,['execute','first-read','execute','first-read','reread']);
+});
+
+test('a released table-to-tree execution reads port zero with names shared across container paths',async()=>{
  const f=await releasedTreeFixture();
  const result=await f.reread();
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
  assert.deepEqual(result.output.output.ports,[f.output]);
+ assert.deepEqual(result.output.output.ports[0].tree.schema.filter(field=>field.name==='When').map(field=>field.path),
+  ['/items/When','/items/archive/When']);
  assert.deepEqual(f.calls,['execute','first-read','reread']);
+});
+
+test('a released table-to-tree read handler rejects duplicate and non-string paths',async()=>{
+ const {source}=await releasedTreeFixture();
+ const read=buildNodeReadRequest({operation_id:'reread-tree',source_operation_id:'tree-apply'},source);
+ const validate=nodeReadHandler({revision:'1'}).validate;
+ const fields=read.parameters.schemas[0].schema;
+ fields[5].path=fields[2].path;
+ assert.throws(()=>validate(read.parameters,read.mode,read),/Complete named output schema required/);
+ fields[5].path=5;
+ assert.throws(()=>validate(read.parameters,read.mode,read),/Complete named output schema required/);
 });
 
 test('a released table-to-tree read refuses a changed native tree schema without another Execute',async()=>{
@@ -106,9 +158,12 @@ test('a released table-to-tree read refuses a changed native tree schema without
  schema[2].type='string';
  const f=await releasedTreeFixture({schema});
  const result=await f.reread();
- assert.notEqual(result.status,'SUCCEEDED');
+ assert.equal(result.status,'AMBIGUOUS');
  assert.match(result.error.message,/Retained table-to-tree schema changed/);
  assert.deepEqual(result.output.output.ports,[]);
+ const release=await f.runtime.recover('reread-tree',{strategy:'abandon_operation',recoveryOperationId:'release-changed-schema'});
+ assert.equal(release.status,'SUCCEEDED',JSON.stringify(release));
+ assert.equal(release.output.original_outcome.output.next_step.tool,'dock_node_apply');
  assert.deepEqual(f.calls,['execute','first-read','reread']);
 });
 
