@@ -92,12 +92,20 @@ export async function readNodeProcesses(page,binding,readNode=readPreparedNodeCo
     if(new Set(processes.map(p=>p.process_id)).size!==processes.length||new Set(processes.map(p=>p.record_id)).size!==processes.length)
       return fail(duplicated?'duplicate_rendered_record':'duplicate_process');
     // Loginom 7.4.2, live 29.12: hiding the console drops its subscription to the processes. Shown again, it still has the old list, then
-    // subscribes and queues a new reading, 0.2 s and more later. Only after that the list holds every process the server had by then.
-    // The very first console is subscribed before it is shown and has read nothing: FRefreshGrid appears with the first reading.
-    const form=globalThis.Ext?.getCmp?.(panels[0].id)?.Controller?.FProgressForm;
-    const listCurrent=form?.FTreeStore===store&&typeof store.updating==='number'?!!form.FProgressTrackerCookie&&store.updating===0
-      &&typeof form.FRefreshGrid==='boolean'&&Object.getOwnPropertySymbols(form).every(key=>form[key]?.FQueue?.IsEmpty!==false):undefined;
-    const list=typeof listCurrent==='boolean'?{list_current:listCurrent}:{};
+    // subscribes and queues a new reading, 0.2 s and more later. Once that has ended, the list holds every process the server had by then.
+    // Each report of a calculation under way queues one more, and the list may never rest, so the end of a reading is remembered with its
+    // subscription and filter; until the next one ends, rows are only added. A console at rest has been read as well, except the very
+    // first one: it is subscribed before it is shown, and FRefreshGrid appears with its first reading. A reading that broke off leaves
+    // rows marked Deleted.
+    const form=globalThis.Ext?.getCmp?.(panels[0].id)?.Controller?.FProgressForm,key=Symbol.for('loginom-dock.process-list.v1');
+    let list={};
+    if(form?.FTreeStore===store&&typeof store.updating==='number'&&typeof store.addListener==='function') {
+      const ended=()=>{if(!(store.getRoot?.()??root).childNodes.some(n=>n.data?.Deleted===true))store[key].read={subscription:form.FProgressTrackerCookie,completed:form.FShowCompletedProcesses};};
+      if(!store[key]){Object.defineProperty(store,key,{value:{}});store.addListener('endupdate',ended);}
+      if(store.updating===0&&typeof form.FRefreshGrid==='boolean'&&Object.getOwnPropertySymbols(form).every(lock=>form[lock]?.FQueue?.IsEmpty!==false))ended();
+      const {read}=store[key];
+      list={list_current:!!form.FProgressTrackerCookie&&read?.subscription===form.FProgressTrackerCookie&&read.completed===checked};
+    }
     const native=existingOutput&&owner?{native_state:{active:owner.FStatus===1,running:owner.FRunning,locked:owner.FLocked===true}}:{};
     if(duplicated)return {...fail('duplicate_rendered_record'),show_completed:checked,...list,...native,
       native_history:processes.map(({process_id,parent_id,caption,state,error,progress_state})=>({process_id,parent_id,caption,state,error,progress_state}))};

@@ -137,10 +137,8 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
   }
   const processes=s=>s.node_processes?.verified===true&&s.node_processes.show_completed===true;
   // The list before the launch must hold the groups that the settings of this node have made: one that comes later would pass for
-  // the launch. A console just opened still shows the list from before it was closed. While something is calculated the list is read
-  // again and again and may never rest; it is then taken as it is.
-  const history=s=>processes(s)&&(s.node_processes.list_current!==false||s.node_processes.processes.some(p=>p.parent_id===null
-    &&p.progress_state?.verified===true&&p.progress_state.terminal===false));
+  // the launch. A console just opened still shows the list from before it was closed, and a calculation under way in it may have ended.
+  const history=s=>processes(s)&&s.node_processes.list_current!==false;
   async function revealChildren(s,group) {
     // The current guarded inventory can already contain the expanded tree.
     // An empty group still needs the regular rendering and load path.

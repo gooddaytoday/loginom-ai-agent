@@ -99,7 +99,8 @@ test('a launch of a person beside the own one is still refused after a late list
 test('a list that never becomes current gives no baseline, and nothing is launched',async()=>{
  const f=staleConsole({late:Infinity});await assert.rejects(f.driver.prepare(),/readiness timeout/);assert.equal(closed(f.actions),false);
 });
-// Each report of a calculation under way queues another reading, so its list may never come to rest.
-test('a calculation that goes on beside does not keep a node from its launch',async()=>{
- const f=staleConsole({late:Infinity,busy:true,own:[]});assert.deepEqual((await f.driver.prepare()).roots.map(r=>r.process_id),['1']);assert.ok(closed(f.actions));
+// A calculation that looked under way when the console was closed may have ended long ago: its row proves nothing about the list.
+test('an old list with a calculation under way is not taken for the present one',async()=>{
+ const f=staleConsole({busy:true,own:[2]}),baseline=await f.driver.prepare();assert.deepEqual(baseline.roots.map(r=>r.process_id),['1','2']);
+ const own=f.launch();assert.equal(own,'3');assert.equal((await f.driver.identify()).group_id,own);
 });

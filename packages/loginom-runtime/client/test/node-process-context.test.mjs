@@ -208,17 +208,46 @@ test('a duplicated painted record refuses evidence but keeps the cached filter a
  assert.equal(broken.reason,'duplicate_rendered_record');assert.equal(broken.native_history,undefined);
 });
 
-// The own code of Loginom 7.4.2: hiding the console drops its subscription, showing it subscribes and queues a new reading of the list.
-test('a process read says whether the console has read its list anew since it was opened',async()=>{
- const f=fixture(),lock=Symbol('MethodLock_DoProgressUpdate'),read=async()=>(await readNodeProcesses(f.page,{},f.readNode)).list_current;
- assert.equal(await read(),undefined,'another version of the client says nothing');
- const form={FTreeStore:f.store,FProgressTrackerCookie:null,FRefreshGrid:true,[lock]:{FQueue:{IsEmpty:false}}};f.store.updating=0;
+// The own code of Loginom 7.4.2: hiding the console drops its subscription; showing it subscribes and queues a reading of the whole list,
+// and so does each report of a calculation under way and the filter of completed processes.
+function processForm(f){
+ const lock=Symbol('MethodLock_DoProgressUpdate'),listeners=[];
+ const form={FTreeStore:f.store,FProgressTrackerCookie:null,FShowCompletedProcesses:true,FRefreshGrid:true,[lock]:{FQueue:{IsEmpty:true}}};
+ Object.assign(f.store,{updating:0,addListener:(event,fn)=>{assert.equal(event,'endupdate');listeners.push(fn);}});
  f.panel.id='panel';f.views.panel={Controller:{FProgressForm:form}};
- assert.equal(await read(),false,'opened, not subscribed yet');
- form.FProgressTrackerCookie={};assert.equal(await read(),false,'subscribed, the reading waits in the queue');
- f.store.updating=1;assert.equal(await read(),false,'the list is being read');
- f.store.updating=0;form[lock].FQueue.IsEmpty=true;assert.equal(await read(),true);
- // The very first console subscribes before it is shown and has read nothing until its filter is pressed.
- delete form.FRefreshGrid;assert.equal(await read(),false);
- form.FRefreshGrid=false;form.FTreeStore={};assert.equal(await read(),undefined,'the list of another form');
+ return {form,listeners,read:async()=>(await readNodeProcesses(f.page,{},f.readNode)).list_current,
+  hide(){form.FProgressTrackerCookie=null;},show(){form[lock].FQueue.IsEmpty=false;},subscribe(){form.FProgressTrackerCookie={};},
+  begin(){form[lock].FQueue.IsEmpty=false;f.store.updating=1;form.FRefreshGrid=false;f.root.childNodes.forEach(n=>{n.data.Deleted=true;});},
+  end({failed=false}={}){if(!failed)f.root.childNodes.forEach(n=>{n.data.Deleted=false;});f.store.updating=0;listeners.forEach(fn=>fn());},rest(){form[lock].FQueue.IsEmpty=true;}};
+}
+test('a process read says whether the console has read its list anew since it was opened',async()=>{
+ const f=fixture();assert.equal((await readNodeProcesses(f.page,{},f.readNode)).list_current,undefined,'another version of the client says nothing');
+ const c=processForm(f);
+ assert.equal(await c.read(),false,'not subscribed');
+ c.show();assert.equal(await c.read(),false,'opened, not subscribed yet');
+ c.subscribe();assert.equal(await c.read(),false,'subscribed, the reading waits in the queue');
+ c.begin();assert.equal(await c.read(),false,'the list is being read');
+ c.end();c.rest();assert.equal(await c.read(),true);
+ c.hide();assert.equal(await c.read(),false,'closed');
+ c.show();c.subscribe();assert.equal(await c.read(),false,'opened again: the reading before the closing does not count');
+ c.form.FTreeStore={};assert.equal(await c.read(),undefined,'the list of another form');
+});
+test('one whole reading since the opening is enough though a calculation under way keeps the list being read',async()=>{
+ const f=fixture(),c=processForm(f);assert.equal(await c.read(),false);
+ c.show();c.subscribe();c.begin();assert.equal(await c.read(),false);
+ c.end();c.begin();assert.equal(await c.read(),true,'the second reading is under way, the first has ended');
+ assert.equal(c.listeners.length,1,'the client is listened to once per page');
+});
+test('a reading that failed half way or was made with the other filter does not count',async()=>{
+ const f=fixture(),c=processForm(f);await c.read();
+ c.show();c.subscribe();c.begin();c.end({failed:true});c.rest();assert.equal(await c.read(),false,'the connection broke off');
+ c.form.FShowCompletedProcesses=false;c.begin();c.end();c.rest();assert.equal(await c.read(),false,'only the running ones were asked for');
+ c.form.FShowCompletedProcesses=true;c.begin();c.end();assert.equal(await c.read(),true);
+});
+// It subscribes before it is shown and reads nothing: no report has come, and the filter of completed processes is off in each new session.
+test('the first console of a session has no list until its filter is pressed',async()=>{
+ const f=fixture(),c=processForm(f);c.form.FShowCompletedProcesses=false;delete c.form.FRefreshGrid;c.subscribe();
+ f.menu.attrs.class='x-menu-item-unchecked';assert.equal(await c.read(),false);
+ f.menu.attrs.class='x-menu-item-checked';assert.equal(await c.read(),false,'pressed, not read');
+ c.form.FShowCompletedProcesses=true;c.begin();c.end();c.rest();assert.equal(await c.read(),true);
 });
