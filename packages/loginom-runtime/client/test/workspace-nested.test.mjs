@@ -26,6 +26,15 @@ test('NW1 fresh native Supernode renders entry only after owned selection (live 
   assert.equal(f.clicks(),1);assert.equal(f.selections(),1);
 });
 
+// Live 28.12: a submodel that has just been edited stays selected, so it shows its controls instead of «Войти». The map of the scenario,
+// opened earlier to reach a far node, had left a hidden copy of them, and the agent could not enter the submodel five times in a row.
+test('a selected submodel is entered although the closed map of the scenario keeps a copy of its controls',async()=>{
+  const f=fixture({entryOnSelection:true,mapCopies:true});
+  const entered=await f.navigate(f.ref);
+  assert.equal(entered.status,'READY',JSON.stringify(entered));
+  assert.equal(f.clicks(),1);assert.equal(f.selections(),1);
+});
+
 test('NW1 refuses a foreign selection overlay without selecting or navigating',async()=>{
   const f=fixture({entryOnSelection:true,foreignSelection:true});
   const result=await f.navigate(f.ref);

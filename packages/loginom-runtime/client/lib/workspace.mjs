@@ -1432,6 +1432,8 @@ async function navigatePreparedGraph(page, options) {
     const card=app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab(),model=card.Controller.FController;
     const roots=exact(ref.prefix+';ModelForm;cmpDiagram'),graph=model?.FDiagram?.FmxGraph;
     if(!(model instanceof app.ModelForm)||roots.length!==1||graph?.container!==roots[0]||!visible(roots[0]))fail('Graph model/DOM binding unavailable');
+    // The map of the scenario, once opened, keeps a copy of every shape under the same tid, also after it is closed.
+    const drawn=tid=>exact(tid).filter(e=>roots[0].contains(e));
     const ancestors=[];let workflow,packageNode;
     for(let n=card.Controller.Node?.data?.node;n&&ancestors.length<32&&!ancestors.includes(n);n=n.ParentNode){
       ancestors.push(n);
@@ -1496,22 +1498,22 @@ async function navigatePreparedGraph(page, options) {
       if(nativeControl?.parent!==owner||nativeControl.FCell?.parent!==owner.FCell)fail('Submodel entry label owner changed');
       if(mode==='lookup')return {exists:false};
       if(mode==='selection'){
-        const entry=exact(controlTid),rendered=graph.view.getState(nativeControl.FCell)?.text?.node;
+        const entry=drawn(controlTid),rendered=graph.view.getState(nativeControl.FCell)?.text?.node;
         if(entry.length===1&&entry[0]===rendered&&visible(entry[0]))return {};
-        // Live fresh Supernodes have no rendered entry until selected. Bind
-        // the native selection overlay, never an arbitrary covering element.
+        // While a Supernode is selected (just created or edited), Loginom shows its controls instead of the entry; a click on
+        // them takes the selection away. Bind that native overlay, never an arbitrary covering element.
         if(entry.length||nativeControl.FCell.visible!==false||rendered)fail('Graph navigation control unavailable');
         const selection=owner.FControls,element=selection&&graph.view.getState(selection.FCell)?.shape?.node;
-        const selectionTid=tid+';NodesControls',matches=exact(selectionTid);
+        const selectionTid=tid+';NodesControls',matches=drawn(selectionTid);
         if(selection?.parent!==owner||selection.FCell?.parent!==owner.FCell||matches.length!==1
-          ||matches[0]!==element||!roots[0].contains(element)||!visible(element))fail('Submodel selection control unavailable');
+          ||matches[0]!==element||!visible(element))fail('Submodel selection control unavailable');
         return {control_tid:selectionTid};
       }
     }else{
       if(!source.navigationParentWorkflow)fail('Prepared graph has no bound parent');
       controlTid=ref.prefix+';Graph;LeaveSubmodelLabel;Label';
     }
-    const controls=exact(controlTid);
+    const controls=direction==='enter'?drawn(controlTid):exact(controlTid);
     if(controls.length!==1||!visible(controls[0]))fail('Graph navigation control unavailable');
     if(direction==='enter'&&graph.view.getState(nativeControl.FCell)?.text?.node!==controls[0])fail('Submodel entry label DOM changed');
     if(Date.now()>=deadline)fail('DEADLINE');
@@ -1530,6 +1532,8 @@ async function navigatePreparedGraph(page, options) {
     }
     return {control_tid:controlTid,exists:false};
   },{options,mode,deadline});
+  const located=tid=>'[data-tid='+JSON.stringify(tid)+']';
+  const scheme=options.graphNavigation.direction==='enter'?page.locator(located(options.workflowRef.prefix+';ModelForm;cmpDiagram')):page;
   const result=(status,reason,extra={})=>({status,reason,phase:'graph_navigation',target:{profile_id:options.profileId,loginom_build:options.expectedBuild,platform:options.platform,browser:'chromium'},
     authenticated:true,created_draft:false,effect_possible:effectPossible,operation_id:options.operationId,session_id:options.sessionId,trace,...extra});
   try{
@@ -1541,7 +1545,7 @@ async function navigatePreparedGraph(page, options) {
       if(options.graphNavigation.direction==='enter'){
         const selection=await inspect('selection');
         if(selection.control_tid){
-          const control=page.locator('[data-tid='+JSON.stringify(selection.control_tid)+']');
+          const control=scheme.locator(located(selection.control_tid));
           await control.click({trial:true,timeout:remaining()});remaining();
           const fresh=await inspect('selection');
           if(fresh.control_tid){
@@ -1552,7 +1556,7 @@ async function navigatePreparedGraph(page, options) {
         }
       }
       const before=await inspect('reserve');trace.push({event:'graph_navigation_prepared',direction:options.graphNavigation.direction,control_tid:before.control_tid});
-      const control=page.locator('[data-tid='+JSON.stringify(before.control_tid)+']');
+      const control=scheme.locator(located(before.control_tid));
       await control.click({trial:true,timeout:remaining()});remaining();
       try{await inspect('dispatch');}
       catch(error){

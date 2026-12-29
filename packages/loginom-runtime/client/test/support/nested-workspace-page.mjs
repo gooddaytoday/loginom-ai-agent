@@ -3,7 +3,7 @@ import vm from 'node:vm';
 
 // LAB-1543 DOM: entering keeps TF-1 and changes breadcrumbs; service GUIDs
 // repeat. Leaving can retain the selected owner's breadcrumb.
-export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,playwrightErrors=false}={}) {
+export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=false,trialFail=null,loseDispatchReply=false,entryOnSelection=false,foreignSelection=false,mapCopies=false,playwrightErrors=false}={}) {
   class PackageTreeNode {}; class WorkFlowTreeNode {}; class ModelForm {};
   const prefix='MF;TF-1',tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
   const element=(tid,text='')=>({tid,textContent:text,isConnected:true,getAttribute:()=>tid,
@@ -44,8 +44,10 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
   composite.FControls={parent:foreignSelection?{}:composite,FCell:{parent:composite.FCell}};
   states.set(composite.FControls.FCell,{shape:{node:selection}});
   const leave=element(prefix+';Graph;LeaveSubmodelLabel;Label');
+  // Live 28.12: once opened, the map of the scenario keeps a copy of every shape under the same tid, zero-sized after it is closed.
+  const copies=mapCopies?[{...element(selection.tid),getBoundingClientRect:()=>({width:0,height:0})}]:[];
   const crumbsNow=()=>crumbs.map((v,i)=>element(prefix+';cnrNaviMode;b.s_'+crumbs.slice(0,i+1).join('>'),v));
-  const all=()=>[tab,root,selection,...(current===outer?(entryVisible?[enter]:[]):[leave]),...crumbsNow(),...model.FDiagram.FNodes.FCollection.flatMap(n=>[states.get(n.FCell).shape.node,states.get(n.FLabel.FCell).text.node])];
+  const all=()=>[tab,root,selection,...copies,...(current===outer?(entryVisible?[enter]:[]):[leave]),...crumbsNow(),...model.FDiagram.FNodes.FCollection.flatMap(n=>[states.get(n.FCell).shape.node,states.get(n.FLabel.FCell).text.node])];
   const mask={...element('mask'),matches:()=>true};
   const document={querySelectorAll:q=>q.startsWith('[data-tid^=')?crumbsNow():q.startsWith('[role=')?(masked||block?[mask]:[]):all().filter(e=>q==='[data-tid='+JSON.stringify(e.tid)+']')};
   const ref={workflow_id:'outer',tab_tid:tabTid,prefix,navigation_path:crumbsNow().map(e=>({tid:e.tid,label:e.textContent}))};
@@ -64,10 +66,12 @@ export function nestedWorkspacePage({loseReply=false,foreignOwner=false,block=fa
       if(loseDispatchReply&&args?.mode==='dispatch'){loseDispatchReply=false;throw Error('lost dispatch reply');}
       return value;
     },
-    locator:selector=>({hover:async()=>{
+    locator:(selector,owned=false)=>({locator:child=>{assert.equal(selector,'[data-tid='+JSON.stringify(root.tid)+']');return page.locator(child,true);},hover:async()=>{
       assert.equal(selector,'[data-tid='+JSON.stringify(prefix+';Graph;Подмодель')+']');
       // Hover alone does not reveal the entry in the observed live DOM.
-    },click:async options=>{if(selector.includes('NodesControls')){if(!options?.trial){selections++;entryVisible=true;composite.FEnterLabel.FCell.visible=true;states.set(composite.FEnterLabel.FCell,{text:{node:enter}});}return;}if(options?.trial){
+    },click:async options=>{
+      if(document.querySelectorAll(selector).filter(e=>!owned||root.contains(e)).length>1)throw Error('locator.click: strict mode violation: '+selector);
+      if(selector.includes('NodesControls')){if(!options?.trial){selections++;entryVisible=true;composite.FEnterLabel.FCell.visible=true;states.set(composite.FEnterLabel.FCell,{text:{node:enter}});}return;}if(options?.trial){
       const failure=trialFail;trialFail=null;
       if(failure==='throw')throw Error('locator.click: Timeout exceeded (trial)');
       if(failure==='block')masked=true;
