@@ -1,7 +1,7 @@
 export async function mainMenuAddress(ctx) {
   const {ui, before, input, task, pick, tid, click, wait, clear, snapshot,
-    breadcrumbPath, sameView, unchanged, guard, markGesture} = ctx;
-  const {need, inside, native, one, all, visible, text} = ui;
+    breadcrumbPath, sameView, unchanged, guard, markGesture, active, disabled} = ctx;
+  const {need, inside, native, one, all, text} = ui;
   const isPath = (current, path) => {
     const actual = breadcrumbPath(current);
     return actual.length === path.length && actual.every((label, index) => label === path[index]);
@@ -15,12 +15,16 @@ export async function mainMenuAddress(ctx) {
   };
   const atPath = path => current => clear(current) && !current.panel
     && isPath(current, path) && snapshot(current);
+  const historyDisabled = (current, direction) => {
+    const control = current.addressButton(direction);
+    return active(control) && disabled(control);
+  };
 
   if (input.command === 'backspace_outside') {
     const path = breadcrumbPath(before);
     const url = location.href;
     const safe = current => unchanged(current) && current.panelRoot === before.panelRoot
-      && !current.addressButton('cnrEditMode') && ctx.disabled(current.addressButton('back'))
+      && !current.addressButton('cnrEditMode') && historyDisabled(current, 'back')
       && isPath(current, path) && location.href === url && document.activeElement === document.body
       && globalThis.history?.length === 1 && globalThis.navigation?.canGoBack === false;
     need((!before.panel || before.panel === 'packages') && path.length === 2 && path[0] === 'Сервер'
@@ -62,15 +66,47 @@ export async function mainMenuAddress(ctx) {
   const backspace = input.command === 'address_backspace';
   const cancelTyped = backspace || input.command === 'address_cancel';
   if (!cancelTyped && !['address_edit', 'address_apply', 'address_reject', 'address_empty'].includes(input.command)) return null;
-  need(!before.panel && before.bar, 'MAIN_MENU_ADDRESS_BLOCKED');
+  need(!before.panel, 'MAIN_MENU_ADDRESS_BLOCKED');
+  const unavailable = 'MAIN_MENU_CONTROL_UNAVAILABLE';
+  if (input.command === 'address_empty') need(active(before.addressButton('up')), unavailable);
+  const addressParts = (root, id) => root?.querySelectorAll('[data-tid=' + JSON.stringify(id) + ']') ?? [];
+  const addressPart = (root, id) => {
+    const matches = addressParts(root, id);
+    return matches.length === 1 ? matches[0] : null;
+  };
+  const ownedPanel = current => {
+    const toolbar = native(current.bar);
+    const panel = native(current.nav);
+    return toolbar && panel?.ownerCt === toolbar ? panel : null;
+  };
+  const editorOpen = current =>
+    [...addressParts(current.nav, current.prefix + ';cnrEditMode')].some(active);
   const field = current => {
-    const editor = current.addressButton('cnrEditMode');
-    const cmp = native(inside(editor, current.prefix + ';cnrEditMode;inputItem'));
+    const panel = ownedPanel(current);
+    if (!panel) return null;
+    const editor = addressPart(current.nav, current.prefix + ';cnrEditMode');
+    const owner = native(editor);
+    if (!active(editor) || owner?.ownerCt !== panel || disabled(editor)) return null;
+    const root = addressPart(editor, current.prefix + ';cnrEditMode;inputItem');
+    const cmp = native(root);
     const el = cmp?.inputEl?.dom;
-    return cmp?.getXType?.() === 'combobox' && visible(el) && editor.contains(el) && !el.readOnly && !el.disabled
+    return cmp?.ownerCt === owner && cmp.getXType?.() === 'combobox' && active(root) && !disabled(root)
+      && active(el) && root.contains(el) && el.tagName === 'INPUT' && !el.readOnly && !disabled(el)
       ? el : null;
   };
-  const editorOpen = current => Boolean(current.addressButton('cnrEditMode'));
+  const switchControl = current => {
+    const panel = ownedPanel(current);
+    if (!panel || editorOpen(current)) return null;
+    const mode = addressPart(current.nav, current.prefix + ';cnrNaviMode');
+    const owner = native(mode);
+    if (!active(mode) || owner?.ownerCt !== panel || disabled(mode)) return null;
+    const buttons = mode.querySelectorAll('.navigation-panel-btn-switch');
+    if (buttons.length !== 1) return null;
+    const button = buttons[0];
+    const component = native(button);
+    return active(button) && mode.contains(button) && component?.ownerCt === owner && !disabled(button)
+      ? {button, component, mode, owner, panel} : null;
+  };
   const cursorControl = current => {
     const model = current.card.Controller?.FController?.FView?.el?.dom;
     return one([current.prefix + ';ModelForm;btnCursor', 'ModelForm;btnCursor']
@@ -84,14 +120,31 @@ export async function mainMenuAddress(ctx) {
       || cursor && ui.hitPoint(cursor) && typeof native(cursor)?.focus === 'function'),
     'MAIN_MENU_ADDRESS_BLOCKED');
   }
-  if (!editorOpen(before)) click(before.addressButton('cnrNaviMode;b-3'));
-  const el = await wait(current => unchanged(current) && field(current));
+  const alreadyOpen = editorOpen(before);
+  let el;
+  if (alreadyOpen) {
+    el = field(before);
+    need(el, unavailable);
+  } else {
+    const target = switchControl(before);
+    need(target, unavailable);
+    click(target.button, {stillOwned: () => {
+      const current = ctx.state();
+      if (!current || current.tab !== before.tab || current.nav !== before.nav || current.bar !== before.bar
+        || !unchanged(current) || current.panel) return false;
+      const found = switchControl(current);
+      return found?.button === target.button && found.component === target.component
+        && found.mode === target.mode && found.owner === target.owner && found.panel === target.panel;
+    }});
+    el = await wait(current => unchanged(current) && field(current));
+  }
   const original = el.value;
-  const key = value => {
-    guard();
-    const live = ctx.state();
-    need(live && sameView(live) && clear(live) && field(live) === el && ui.hitPoint(el),
-      'MAIN_MENU_ADDRESS_BLOCKED');
+  const readyField = () => {
+    const current = ctx.state();
+    return current && unchanged(current) && field(current) === el && ui.hitPoint(el);
+  };
+  const key = (value, code = 'MAIN_MENU_ADDRESS_BLOCKED') => {
+    need(readyField(), code);
     el.focus();
     need(document.activeElement === el, 'MAIN_MENU_ADDRESS_FOCUS_UNVERIFIED');
     markGesture();
@@ -100,7 +153,7 @@ export async function mainMenuAddress(ctx) {
       which: keyCode, bubbles: true, cancelable: true}));
   };
   if (input.command === 'address_edit') {
-    key('Escape');
+    key('Escape', alreadyOpen ? unavailable : 'MAIN_MENU_ADDRESS_BLOCKED');
     return current => unchanged(current) && !editorOpen(current)
       && (!priorPath.length || isPath(current, priorPath))
       && {...snapshot(current), editor_path: original, editor_open: false, address_result: 'cancelled'};
@@ -108,8 +161,7 @@ export async function mainMenuAddress(ctx) {
 
   const address = input.command === 'address_empty' ? '' : input.address;
   if (cancelTyped) need(el.tagName === 'INPUT' && el.type === 'text', 'MAIN_MENU_ADDRESS_BLOCKED');
-  need(ui.hitPoint(el), 'MAIN_MENU_ADDRESS_FOCUS_UNVERIFIED');
-  guard();
+  need(readyField(), alreadyOpen ? unavailable : 'MAIN_MENU_ADDRESS_FOCUS_UNVERIFIED');
   el.focus();
   need(document.activeElement === el, 'MAIN_MENU_ADDRESS_FOCUS_UNVERIFIED');
   markGesture();
@@ -140,7 +192,7 @@ export async function mainMenuAddress(ctx) {
   if (input.command === 'address_apply') return current => !editorOpen(current) && atPath(input.path)(current)
     && {...snapshot(current), editor_open: false, address_result: 'applied'};
   if (input.command === 'address_empty') return current => unchanged(current) && !editorOpen(current)
-    && isPath(current, ['']) && ctx.disabled(current.addressButton('up'))
+    && isPath(current, ['']) && historyDisabled(current, 'up')
     && {...snapshot(current), editor_open: false, address_result: 'empty'};
 
   const earliest = Date.now() + 3000;
