@@ -288,31 +288,9 @@ test('declines the bulk question when a new root starts before the Yes click', a
   assert.equal(f.group.record.data.Status, 1);
 });
 
-test('copies exactly the cleaned technical details only on explicit request', async () => {
+function mountProcessError(message, rawDetails) {
   const f = fixture();
   const tree = mounted(f, 'MF;ConsoleForm');
-  const parts = ["Demo (Owners') Files", 'sample-input.dat'];
-  const drivePath = ['T:', ...parts].join('\\');
-  const forwardPath = ['T:', ...parts].join('/');
-  const posixPath = ['', 'fixture', ...parts].join('/');
-  const uncPath = ['', '', 'fixture-host', 'share', ...parts].join('\\');
-  const fileUri = 'file://' + ['','T:', ...parts].join('/');
-  const posixWithColon = ['', 'fixture', 'Team Archive: April statement.xlsx'].join('/');
-  const message = `Failed to open path=${drivePath}: access denied. Fallback: ${posixWithColon}`;
-  const cleanedMessage = 'Failed to open path=[redacted-path]: access denied. Fallback: [redacted-path]';
-  const timestamp = '01.01.2026, 10:00:00,000';
-  const rawDetails = [timestamp, message,
-    `Skipped ${forwardPath}: file unavailable`,
-    `Tried "${posixPath}" and "${uncPath}"`,
-    `Read "${posixWithColon}": access denied`,
-    `Read '${fileUri}': access denied`,
-    'password: artificial-value', 'TestError'].join('\n');
-  const cleanedDetails = [timestamp, cleanedMessage,
-    'Skipped [redacted-path]: file unavailable',
-    'Tried "[redacted-path]" and "[redacted-path]"',
-    'Read "[redacted-path]": access denied',
-    "Read '[redacted-path]': access denied",
-    'password: [redacted]', 'TestError'].join('\n');
   const group = tree.addRecord('1', {Status: 5, ErrorDetails: message,
     ProgressBarCls: 'bg-progress-ptpsError', ExceptionInfo: {Message: message, ExceptionClass: 'TestError'}});
   const errorCell = group.cell(group.normal, 'ErrorDetails', 260,
@@ -336,6 +314,33 @@ test('copies exactly the cleaned technical details only on explicit request', as
       box.remove();
     }
   }};
+  return {f, dialog: () => box};
+}
+
+test('copies exactly the cleaned technical details only on explicit request', async () => {
+  const parts = ["Demo (Owners') Files", 'sample-input.dat'];
+  const drivePath = ['T:', ...parts].join('\\');
+  const forwardPath = ['T:', ...parts].join('/');
+  const posixPath = ['', 'fixture', ...parts].join('/');
+  const uncPath = ['', '', 'fixture-host', 'share', ...parts].join('\\');
+  const fileUri = 'file://' + ['','T:', ...parts].join('/');
+  const posixWithColon = ['', 'fixture', 'Team Archive: April statement.xlsx'].join('/');
+  const message = `Failed to open path=${drivePath}: access denied. Fallback: ${posixWithColon}`;
+  const cleanedMessage = 'Failed to open path=[redacted-path]: access denied. Fallback: [redacted-path]';
+  const timestamp = '01.01.2026, 10:00:00,000';
+  const rawDetails = [timestamp, message,
+    `Skipped ${forwardPath}: file unavailable`,
+    `Tried "${posixPath}" and "${uncPath}"`,
+    `Read "${posixWithColon}": access denied`,
+    `Read '${fileUri}': access denied`,
+    'password: artificial-value', 'TestError'].join('\n');
+  const cleanedDetails = [timestamp, cleanedMessage,
+    'Skipped [redacted-path]: file unavailable',
+    'Tried "[redacted-path]" and "[redacted-path]"',
+    'Read "[redacted-path]": access denied',
+    "Read '[redacted-path]': access denied",
+    'password: [redacted]', 'TestError'].join('\n');
+  const {f, dialog} = mountProcessError(message, rawDetails);
   const before = await f.run('inspect');
   assert.equal(before.status, 'SUCCEEDED', JSON.stringify(before.error));
   assert.equal(before.output.tree.rows[0].error_details, cleanedMessage);
@@ -371,7 +376,7 @@ test('copies exactly the cleaned technical details only on explicit request', as
   assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
   assert.equal(result.output.command.clipboard_written, false);
   assert.equal(result.output.command.copy_text, cleanedDetails);
-  assert.equal(box.isConnected, false);
+  assert.equal(dialog().isConnected, false);
   assert.deepEqual(events, []);
   const copied = await f.run('error', {target, copy_details: true});
   assert.equal(copied.status, 'SUCCEEDED', JSON.stringify(copied.error));
@@ -380,7 +385,7 @@ test('copies exactly the cleaned technical details only on explicit request', as
   assert.equal(copied.output.command.copy_text, cleanedDetails);
   assert.equal(clipboard, cleanedDetails);
   assert.deepEqual(events, ['write', 'read']);
-  assert.equal(box.isConnected, false);
+  assert.equal(dialog().isConnected, false);
 
   for (const {deny, permission, changed, status, expected} of [
     {deny: true, permission: 'granted', status: 'unavailable', expected: ['write']},
@@ -397,8 +402,51 @@ test('copies exactly the cleaned technical details only on explicit request', as
     assert.equal(result.output.command.clipboard_status, status);
     assert.doesNotMatch(JSON.stringify(result), /changed clipboard text/);
     assert.deepEqual(events, expected);
-    assert.equal(box.isConnected, false);
+    assert.equal(dialog().isConnected, false);
   }
+});
+
+async function assertQuotedPathRedacted(filename, reason) {
+  const path = ['', 'fixture', filename].join('/');
+  const message = `Read '${path}'${reason}`;
+  const cleaned = `Read '[redacted-path]'${reason}`;
+  const {f} = mountProcessError(message, message + '\nTestError');
+  const inspected = await f.run('inspect');
+  assert.equal(inspected.status, 'SUCCEEDED', JSON.stringify(inspected.error));
+  const [row] = inspected.output.tree.rows;
+  let clipboard = 'existing text';
+  f.globals.navigator = {
+    permissions: {async query() { return {state: 'granted'}; }},
+    clipboard: {
+      async writeText(value) { clipboard = value; },
+      async readText() { return clipboard; },
+    },
+  };
+  const details = await f.run('error', {target: row.target, details: true});
+  assert.equal(details.status, 'SUCCEEDED', JSON.stringify(details.error));
+  assert.equal(clipboard, 'existing text');
+  const copied = await f.run('error', {target: row.target, copy_details: true});
+  assert.equal(copied.status, 'SUCCEEDED', JSON.stringify(copied.error));
+  assert.equal(copied.output.command.clipboard_status, 'verified');
+  assert.deepEqual({
+    row: row.error_details,
+    toast: inspected.output.diagnostics.toasts[0].message,
+    diagnostic: details.output.command.message,
+    copyText: details.output.command.copy_text,
+    copiedText: copied.output.command.copy_text,
+    clipboard,
+  }, {
+    row: cleaned, toast: cleaned, diagnostic: cleaned,
+    copyText: cleaned + '\nTestError', copiedText: cleaned + '\nTestError', clipboard: cleaned + '\nTestError',
+  });
+}
+
+test('redacts the full quoted path with an apostrophe and colon in its name', async () => {
+  await assertQuotedPathRedacted("Owner's log: April.xlsx", ': access denied');
+});
+
+test('preserves the diagnostic suffix containing a slash after a quoted path', async () => {
+  await assertQuotedPathRedacted('April.xlsx', ' (disk I/O): access denied');
 });
 
 test('ShowNode compares the selected native cell with the process ModelNode', async () => {

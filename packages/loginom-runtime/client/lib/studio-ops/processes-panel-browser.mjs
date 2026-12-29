@@ -61,23 +61,56 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     return {tid, companionTid, point: blocked ? null : point};
   }
   const sanitize = redactor().text;
-  const windowsPathStart = /(?:\\\\|[A-Za-z]:[/\\])/.source;
-  const otherPathStart = /(?:file:\/\/|\/(?=[^\s/]))/.source;
-  const pathStart = `(?:${windowsPathStart}|${otherPathStart})`;
-  // A colon followed by whitespace can belong to an unquoted POSIX name.
-  // Preserve Windows diagnostic suffixes and keep ambiguous tails private.
-  const unquotedPath = String.raw`(?:${windowsPathStart}[^"\r\n]*?(?=:(?:[ \t]|$)|"|$)|${otherPathStart}[^\r\n]*)`;
-  const absolutePath = new RegExp([
-    String.raw`(")${pathStart}[^"\r\n]*"`,
-    String.raw`(')${pathStart}[^"\r\n]*?'(?=[^'"/\\\r\n]*(?::[ \t]|$)|[ \t]+[^'"/\\\r\n]*["']${pathStart})`,
-    String.raw`(^|[\s"'(=])${unquotedPath}`,
-  ].join('|'), 'gm');
-  const clean = (value, limit) => sanitize(value, true)
-    .replace(absolutePath, (match, doubleQuote, singleQuote, prefix) => {
-      const quote = doubleQuote ?? singleQuote;
-      return quote ? quote + '[redacted-path]' + quote
-        : prefix + '[redacted-path]' + match.slice(match.trimEnd().length);
-    })
+  const lineEnd = char => char === undefined || char === '\r' || char === '\n';
+  const whitespace = /\s/;
+  const windowsPathAt = (value, index) => value.startsWith('\\\\', index)
+    || (/[A-Za-z]/.test(value[index] ?? '') && value[index + 1] === ':' && /[/\\]/.test(value[index + 2] ?? ''));
+  const pathAt = (value, index) => windowsPathAt(value, index) || value.startsWith('file://', index)
+    || (value[index] === '/' && value[index + 1] !== undefined && /[^\s/]/.test(value[index + 1]));
+  const boundary = (value, index) => index === 0 || /[\s"'(=]/.test(value[index - 1]);
+  const reasonAt = (value, index) => value[index] === ':'
+    && (lineEnd(value[index + 1]) || /[ \t]/.test(value[index + 1]));
+  const quotedPathEnd = (value, start, quote) => {
+    let candidate = -1;
+    let index = start;
+    for (; !lineEnd(value[index]); index++) {
+      const char = value[index];
+      if (candidate !== -1 && (char === "'" || char === '"') && pathAt(value, index + 1)) break;
+      if (char !== quote) continue;
+      const next = index + 1;
+      if (quote === '"' || lineEnd(value[next]) || reasonAt(value, next)) return {end: index, closed: true};
+      // Remember the quote before a suffix while allowing apostrophes inside the name.
+      if (whitespace.test(value[next])) candidate = index;
+    }
+    return candidate === -1 ? {end: index, closed: false} : {end: candidate, closed: true};
+  };
+  const redactPaths = value => {
+    const parts = [];
+    let retained = 0;
+    for (let index = 0; index < value.length;) {
+      const char = value[index];
+      if ((char === '"' || char === "'") && pathAt(value, index + 1)) {
+        const {end, closed} = quotedPathEnd(value, index + 1, char);
+        parts.push(value.slice(retained, index + 1), '[redacted-path]');
+        index = closed ? end + 1 : end;
+        retained = end;
+      } else if (boundary(value, index) && pathAt(value, index)) {
+        const windows = windowsPathAt(value, index);
+        // A colon followed by whitespace can belong to an unquoted POSIX name.
+        let end = index + 1;
+        while (!lineEnd(value[end]) && !(windows && (value[end] === '"' || reasonAt(value, end)))) end++;
+        const path = value.slice(index, end);
+        parts.push(value.slice(retained, index), '[redacted-path]');
+        retained = index + path.trimEnd().length;
+        index = end;
+      } else {
+        index++;
+      }
+    }
+    parts.push(value.slice(retained));
+    return parts.join('');
+  };
+  const clean = (value, limit) => redactPaths(sanitize(value, true))
     .slice(0, limit).replace(/[\uD800-\uDBFF]$/, '');
   const tree = panel && readTree(ui, panel, tid + ';ProgressForm;', clean);
   const {action, target, side = 'left'} = task.parameters;
