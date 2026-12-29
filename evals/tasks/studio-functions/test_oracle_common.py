@@ -189,5 +189,47 @@ class TestOracleCommon(unittest.TestCase):
             self.assertEqual(errs, ["HTTP_400:APIError"])
 
 
+def smoke_event(tool, inputs, output, *, status="SUCCEEDED"):
+    """Build a CLI event with the installed adapter's receipt shape."""
+    reply = output if tool == "dock_prepare" else {"status": status, "output": output}
+    return {"type": "tool_use", "part": {"type": "tool", "tool": "loginom_" + tool, "state": {
+        "status": "completed", "input": inputs, "output": json.dumps(reply, ensure_ascii=False),
+    }}}
+
+
+def evaluate_smoke(oracle, events, *, exit_code=0, changed_file=None):
+    """Run the real oracle against temporary attempt artifacts and fixture hashes."""
+    scope = {"document_id": "doc-1", "workflow_id": "flow-1"}
+    package_path = "/qa_designer/packages/" + oracle.PACKAGE
+    prepare = smoke_event("dock_prepare", {"intent": "open_package", "package_path": package_path}, {
+        "prepared": True, "workspace": {
+            "status": "READY", "target_verified": True, "document_id": scope["document_id"],
+            "workflow_ref": {"workflow_id": scope["workflow_id"]}, "package_ref": {"path": package_path},
+        },
+    })
+    package_dir = Path(oracle.__file__).parent
+    records = [{
+        "name": item.name,
+        "studio_path": package_path if item.suffix == ".lgp" else "/qa_designer/inputs/" + item.name,
+        "sha256": oc.sha256_file(item),
+    } for item in sorted((package_dir / "fixtures").iterdir()) if item.is_file()]
+    for record in records:
+        record["container_path"] = "/workdir/UserStorage" + record["studio_path"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        event_path, manifest, inspect = (root / name for name in ("events.jsonl", "seed.json", "inspect.json"))
+        event_path.write_text("\n".join(json.dumps(ev) for ev in [prepare, *events]), encoding="utf-8")
+        manifest.write_text(json.dumps({"task_id": oracle.TASK_ID, "files": records}), encoding="utf-8")
+        inspect.write_text(json.dumps({"storage_files": {
+            row["container_path"]: {"sha256": "wrong" if row["name"] == changed_file else row["sha256"]}
+            for row in records
+        }}), encoding="utf-8")
+        return oracle.evaluate(
+            events_path=event_path, stderr_path=None, archive_dir=None,
+            stand_inspect_path=inspect, seed_manifest_path=manifest, exit_code=exit_code,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

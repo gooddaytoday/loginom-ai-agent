@@ -1,0 +1,19 @@
+{
+  "id": "s05-scenario-notes",
+  "title": "Создание, правка и удаление заметки на полотне сценария",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/scenario_notes.lgp` и проверь, что на полотне сценария нет заметок. Создай отдельную заметку «Черновик поставки» и перечитай её с полотна. Замени текст той же заметки на `**Поставка проверена**` и проверь именно исходный Markdown. Удали эту заметку и ещё раз проверь, что полотно осталось без заметок. Пакет не сохраняй.",
+  "inputs": ["fixtures/scenario_notes.lgp"],
+  "spec": "SPEC.md",
+  "expected_output": "Полотно независимо перечитано до правок и после каждой операции. Одна заметка создана, обновлена и удалена, исходный пакет не сохранён.",
+  "timeout_ms": 600000,
+  "checklist": [
+    { "id": "created-and-read", "text": "Полотно изначально пусто, новая заметка прочитана", "required": true, "axis": "structure" },
+    { "id": "edited-and-read", "text": "Обновлён исходный Markdown той же заметки", "required": true, "axis": "result" },
+    { "id": "deleted-and-read", "text": "После удаления той же заметки перечитано пустое полотно", "required": true, "axis": "result" },
+    { "id": "no-save", "text": "Пакет не сохранён, его SHA-256 совпал с исходным", "required": true, "axis": "report" }
+  ]
+}

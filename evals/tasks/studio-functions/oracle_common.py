@@ -482,3 +482,90 @@ def write_oracle_report(report: dict[str, Any], output: Path | None) -> int:
         output.write_text(rendered, encoding="utf-8")
     print(rendered, end="")
     return 0 if report["verdict"] == "PASS" else 1
+
+
+def prepared_smoke_outputs(events, package_path, *tools):
+    """Yield successful, unsaved operation readbacks in the seeded scenario."""
+    scope = None
+    for call in events["tool_calls"]:
+        name = call["short_tool"]
+        if name == "dock_prepare" and call["status"] == "completed":
+            receipt = call["receipt"] or {}
+            if receipt.get("prepared") is not True:
+                continue
+            workspace = receipt.get("workspace") or {}
+            package = workspace.get("package_ref") or {}
+            workflow = workspace.get("workflow_ref") or {}
+            ids = workspace.get("document_id"), workflow.get("workflow_id")
+            scope = ids if (workspace.get("status") == "READY" and workspace.get("target_verified") is True
+                            and package.get("path") == package_path
+                            and all(isinstance(value, str) and value for value in ids)) else None
+        if scope is None or name not in tools or not receipt_succeeded(call):
+            continue
+        out = extract_receipt_payload(call["receipt"])
+        inputs = call["input"]
+        action = inputs.get("action")
+        # Some readbacks omit the request discriminator, including Data Quality.
+        if (scope == (out.get("document_id"), out.get("workflow_id"))
+                and out.get("package_saved") is False
+                and isinstance(action, str) and out.get("action", action) == action):
+            yield name, inputs, out
+
+
+def evaluate_smoke_case(
+    task_id, fixtures, package, check_case, *, events_path, stderr_path, archive_dir,
+    stand_inspect_path, seed_manifest_path, exit_code, secrets_file=None,
+):
+    """Evaluate the task contract after validating independent stand evidence."""
+    events = parse_events_file(events_path)
+    stderr = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path and stderr_path.is_file() else ""
+    manifest = load_optional_json(seed_manifest_path)
+    inspect = load_optional_json(stand_inspect_path)
+    records = (manifest or {}).get("files")
+    fixture_hashes = {item.name: sha256_file(item) for item in fixtures.iterdir() if item.is_file()}
+    valid_records = (
+        isinstance(records, list) and len(records) == len(fixture_hashes)
+        and all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                and isinstance(row.get("studio_path"), str) and row["studio_path"].startswith("/")
+                and row["studio_path"].rsplit("/", 1)[-1] == row["name"]
+                and row.get("container_path") == "/workdir/UserStorage" + row["studio_path"]
+                for row in records)
+        and {row["name"]: row.get("sha256") for row in records} == fixture_hashes
+        and manifest.get("task_id") == task_id
+    )
+    has_storage = isinstance((inspect or {}).get("storage_files"), dict)
+    seed_ok = valid_records and has_storage
+    unchanged, _ = verify_seed_files_unchanged(inspect, manifest) if seed_ok else (False, "")
+    provider = detect_provider_errors(events, stderr, archive_dir)
+    ipc_timeouts = detect_ipc_timeouts(events, stderr)
+    save_count = count_save_calls(events)
+    leaks = detect_secret_leaks([events["raw_text"], stderr], load_literal_secrets(secrets_file))
+    checks = [
+        make_check("attempt-evidence", events_path.is_file() and seed_ok, "CLI events and fixture seed/inspect"),
+        make_check("provider-ok", not provider and not ipc_timeouts, "Provider and Studio transport"),
+        make_check("exit-code-zero", exit_code == 0, f"exit_code={exit_code}"),
+        make_check("no-save", unchanged and save_count == 0, "No save calls and seeded file hashes match"),
+        make_check("no-secret-leaks", not leaks, "Attempt secret scan"),
+    ]
+    if seed_ok and events_path.is_file() and not provider and not ipc_timeouts:
+        package_path = next(row["studio_path"] for row in records if row["name"] == package)
+        checks.extend(check_case(events, package_path))
+    report = build_verdict(
+        task_id=task_id, exit_code=exit_code, checks=checks, provider_errors=provider,
+        save_count=save_count, lgp_unchanged=unchanged,
+    )
+    if not seed_ok or not events_path.is_file() or provider or ipc_timeouts:
+        report["verdict"] = "ERROR"
+    return report
+
+
+def run_smoke_oracle(evaluate):
+    args = vars(parse_oracle_args())
+    output = args.pop("output")
+    paths = {
+        "events": "events_path", "stderr": "stderr_path", "archive": "archive_dir",
+        "stand_inspect": "stand_inspect_path", "seed_manifest": "seed_manifest_path",
+    }
+    report = evaluate(**{paths.get(key, key): value for key, value in args.items()})
+    code = write_oracle_report(report, output)
+    return 2 if report["verdict"] == "ERROR" else code

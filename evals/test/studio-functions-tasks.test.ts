@@ -8,11 +8,14 @@ const expectedIds = [
   "s01-access-manage",
   "s02-variables",
   "s04-table-layout",
+  "s05-scenario-notes",
+  "s06-data-quality",
+  "s07-connections-sqlite",
   "s09-scheduler",
   "s13-collaboration-ro",
 ]
 
-test("studio-functions corpus loads 5 Tier 1 tasks without tool hints in prompts", async () => {
+test("studio-functions corpus loads all Tier 1 tasks without tool hints in prompts", async () => {
   const tasks = await loadTasks(studioTasksDir)
   expect(tasks.map((task) => task.id)).toEqual(expectedIds)
   for (const task of tasks) {

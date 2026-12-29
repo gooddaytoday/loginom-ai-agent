@@ -1,0 +1,20 @@
+{
+  "id": "s06-data-quality",
+  "title": "Расчёт и чтение сводки качества данных",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/data_quality.lgp`, запусти узел «Контрольная выборка» и открой «Качество данных» на его выходной таблице. Выбери все поля и рассчитай показатели. Для запуска разрешаю чтение исходного файла этой задачи `/qa_designer/inputs/quality_sample.csv`. Перечитай рассчитанную сводку в визуализаторе и сообщи количество записей, количество полей, их имена и долю полных записей. Пакет не сохраняй.",
+  "inputs": ["fixtures/data_quality.lgp", "fixtures/quality_sample.csv"],
+  "spec": "SPEC.md",
+  "expected_output": "На выходном порту указанного узла рассчитана и отдельно прочитана сводка. Числа, имена выбранных полей и доля полных записей совпадают с независимым подсчётом по CSV.",
+  "timeout_ms": 600000,
+  "checklist": [
+    { "id": "summary-read", "text": "Прочитана рассчитанная сводка того же визуализатора", "required": true, "axis": "structure" },
+    { "id": "dataset-size", "text": "Количество записей и полей совпадает с CSV", "required": true, "axis": "result" },
+    { "id": "complete-records", "text": "Доля полных записей совпадает с CSV", "required": true, "axis": "result" },
+    { "id": "selected-fields", "text": "Все поля из CSV присутствуют и выбраны", "required": true, "axis": "result" },
+    { "id": "no-save", "text": "Пакет не сохранён, SHA-256 пакета и CSV совпали с исходными", "required": true, "axis": "report" }
+  ]
+}
