@@ -31,8 +31,8 @@ function put(path: string, text = "x", days = 0) {
   utimesSync(path, time, time)
 }
 /** An attempt as the runtime leaves it: everything a person may still need sits next to what retention may remove. */
-function attempt(stateDir: string, input: { days?: number; pid?: number; bytes?: number; chat?: string; session?: string } = {}) {
-  const directory = join(stateDir, "generations", "1", "chats", input.chat ?? sha(randomUUID()), "attempts", randomUUID())
+function attempt(stateDir: string, input: { days?: number; pid?: number; bytes?: number; chat?: string; session?: string; generation?: number } = {}) {
+  const directory = join(stateDir, "generations", String(input.generation ?? 1), "chats", input.chat ?? sha(randomUUID()), "attempts", randomUUID())
   if (input.pid !== undefined) put(join(directory, "owner.json"), JSON.stringify({ version: 1, pid: input.pid }))
   put(join(directory, "execution-events.jsonl"), "x".repeat(input.bytes ?? 10), input.days)
   put(join(directory, "session.json"), JSON.stringify({ sessionId: input.session ?? randomUUID() }), input.days)
@@ -92,6 +92,72 @@ test("the last finished conversation stays whatever its age and size, until the 
   await retainRuns(stateDir, { limits: { ...RUN_RETENTION, bytes: 1000 } })
   expect(cleaned(last)).toBe(true)
   expect(intact(next)).toBe(true)
+})
+
+test("every run of the last conversation stays, so the one before a window restart keeps its journal", async () => {
+  const stateDir = state()
+  const chat = sha("restarted")
+  const limits = { ...RUN_RETENTION, bytes: 1000 }
+  const session = randomUUID()
+  const failed = attempt(stateDir, { days: 30, pid: deadPid, chat, bytes: 600, session })
+  const diagnostics = join(stateDir, "diagnostics", sha("dock:" + session), "events.jsonl")
+  put(diagnostics, "x", 30)
+  // The connection was saved again in between, so the restarted window belongs to the next generation.
+  const restarted = attempt(stateDir, { days: 1, pid: deadPid, chat, bytes: 600, generation: 2 })
+  const other = attempt(stateDir, { days: 2, pid: deadPid })
+  await retainRuns(stateDir, { limits })
+  expect([failed, restarted].map(intact)).toEqual([true, true])
+  expect(existsSync(diagnostics)).toBe(true)
+  // Together they exceed the limit, which the other conversations pay for.
+  expect(cleaned(other)).toBe(true)
+
+  const next = attempt(stateDir, { pid: deadPid, bytes: 600 })
+  await retainRuns(stateDir, { limits })
+  expect([failed, restarted].map(cleaned)).toEqual([true, true])
+  expect(intact(next)).toBe(true)
+})
+
+test("an open window makes its conversation the last one, even before it writes a journal", async () => {
+  const stateDir = state()
+  const chat = sha("open")
+  const failed = attempt(stateDir, { days: 3, pid: deadPid, chat })
+  const other = attempt(stateDir, { days: 1, pid: deadPid })
+  // A run cleaned by hand names no owner. Its directory changed last, which says nothing about its conversation.
+  put(join(stateDir, "generations", "1", "chats", sha("emptied"), "attempts", randomUUID(), "playwright.json"))
+  put(join(stateDir, "generations", "1", "chats", chat, "attempts", randomUUID(), "owner.json"), JSON.stringify({ version: 1, pid: process.pid }))
+  await retainRuns(stateDir, { limits: { ...RUN_RETENTION, bytes: 1 } })
+  expect(intact(failed)).toBe(true)
+  expect(cleaned(other)).toBe(true)
+})
+
+test("a dead run on Windows gives back its profile in the temporary directory, and only that one", async () => {
+  const stateDir = state()
+  const temporary = (prefix: string) => {
+    const path = mkdtempSync(join(tmpdir(), prefix))
+    roots.push(path)
+    put(join(path, "Default", "Cookies"))
+    return path
+  }
+  const owned = (profile: string, pid = deadPid) => {
+    const directory = join(stateDir, "generations", "1", "chats", sha(randomUUID()), "attempts", randomUUID())
+    put(join(directory, "owner.json"), JSON.stringify({ version: 1, pid, profile }))
+    return directory
+  }
+  const dead = temporary("lb")
+  owned(dead)
+  const live = temporary("lb")
+  owned(live, process.pid)
+  const foreign = temporary("other-")
+  owned(foreign)
+  const nested = join(temporary("other-"), "lbAbc123")
+  put(join(nested, "Cookies"))
+  owned(nested)
+  const unrecorded = temporary("lb")
+  await retainRuns(stateDir)
+  expect(existsSync(dead)).toBe(true)
+  await retainRuns(stateDir, { now: Date.now() + 15 * DAY })
+  expect(existsSync(dead)).toBe(false)
+  expect([live, foreign, nested, unrecorded].map(existsSync)).toEqual([true, true, true, true])
 })
 
 test("a run whose owner may be alive is never touched", async () => {
@@ -246,13 +312,67 @@ test("what cannot be moved or removed is reported by code and does not stop the 
   ])
 })
 
-test("a stopped cleanup removes nothing more", async () => {
+/** Stops the cleanup at its nth look at the signal, wherever that is. */
+function stopAt(look: number) {
+  const seen = { looks: 0 }
+  return Object.defineProperty(new AbortController().signal, "aborted", { get: () => ++seen.looks >= look })
+}
+
+test("a cleanup stopped before it starts moves nothing", async () => {
   const stateDir = state()
   const old = attempt(stateDir, { days: 15, pid: deadPid })
+  put(join(stateDir, "startup-phases.jsonl"), "large")
   attempt(stateDir, { pid: deadPid })
-  await retainRuns(stateDir, { signal: AbortSignal.abort() })
+  await retainRuns(stateDir, { signal: AbortSignal.abort(), limits: { ...RUN_RETENTION, startupBytes: 1 } })
   expect(intact(old)).toBe(true)
+  expect(existsSync(join(stateDir, "startup-phases.jsonl"))).toBe(true)
 })
+
+test("a cleanup stopped while it lists the runs, measures a profile or lists the diagnostics removes nothing", async () => {
+  const runs = state()
+  const listed = [15, 16, 17].map((days) => attempt(runs, { days, pid: deadPid, chat: randomUUID() }))
+  for (const directory of listed) rmSync(join(directory, "browser-profile"), { recursive: true })
+  await retainRuns(runs, { signal: stopAt(3) })
+  expect(listed.map((directory) => existsSync(join(directory, "execution-events.jsonl")))).toEqual([true, true, true])
+
+  const profiles = state()
+  const measured = attempt(profiles, { days: 15, pid: deadPid, chat: randomUUID() })
+  for (const name of ["a", "b", "c"]) put(join(measured, "browser-profile", name))
+  await retainRuns(profiles, { signal: stopAt(4) })
+  expect(intact(measured)).toBe(true)
+
+  const diagnostics = state()
+  const events = ["a", "b", "c"].map((name) => join(diagnostics, "diagnostics", sha(name), "events.jsonl"))
+  for (const path of events) put(path, "x", 15)
+  await retainRuns(diagnostics, { signal: stopAt(3) })
+  expect(events.map(existsSync)).toEqual([true, true, true])
+})
+
+test("a cleanup stopped while it removes finishes the run it is at and leaves the next", async () => {
+  const stateDir = state()
+  const runs = [17, 16, 15].map((days) => attempt(stateDir, { days, pid: deadPid }))
+  attempt(stateDir, { pid: deadPid })
+  const signal = Object.defineProperty(new AbortController().signal, "aborted", { get: () => cleaned(runs[0]) })
+  await retainRuns(stateDir, { signal })
+  expect(runs.map(cleaned)).toEqual([true, false, false])
+  expect(runs.map(intact)).toEqual([false, true, true])
+})
+
+test("closing the Host stops the cleanup and waits for the removal it is at", async () => {
+  const stateDir = state()
+  const root = dirname(stateDir)
+  const removing = attempt(stateDir, { days: 30, pid: deadPid })
+  // Large enough that the close comes while it is being removed.
+  for (let i = 0; i < 3000; i++) put(join(removing, "browser-profile", String(i % 30), String(i)))
+  const waiting = [15, 16, 17].map((days) => attempt(stateDir, { days, pid: deadPid }))
+  attempt(stateDir, { pid: deadPid })
+  const host = await createLoginomHost({ root, resources: join(root, "absent"), codec: credentials("linux"), environment: {} })
+  const deadline = Date.now() + 20_000
+  while (!existsSync(join(removing, "journal-expired.json")) && Date.now() < deadline) await Bun.sleep(1)
+  await host.close()
+  expect(cleaned(removing)).toBe(true)
+  expect(waiting.map(intact)).toEqual([true, true, true])
+}, 30_000)
 
 test("the Host cleans old runs in the background after its start and after a conversation or a package view closes", async () => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE

@@ -306,9 +306,6 @@ async function handle(message) {
         state.owner.attempt,
       )
       await mkdir(directory, { recursive: true, mode: 0o700 })
-      // Retention in any Host of this profile leaves the attempt alone while this process lives.
-      await writeFile(join(directory, "owner.json"), JSON.stringify({ version: 1, pid: process.pid }) + "\n", { mode: 0o600, flag: "wx" })
-        .catch(() => undefined)
       // Chromium creates nested files below user-data-dir. The normal Desktop
       // state path is already close to MAX_PATH on Windows, so a valid profile
       // can otherwise fail before Loginom authentication even starts.
@@ -317,6 +314,11 @@ async function handle(message) {
           : join(directory, "browser-profile")
       // The supervisor removes the package list's own profile.
       state.browserProfile = input.packageBrowserProfile ? undefined : browserProfile
+      // Retention in any Host of this profile leaves the attempt alone while this process lives, and afterwards finds the
+      // Windows profile by the recorded path.
+      await writeFile(join(directory, "owner.json"), JSON.stringify({ version: 1, pid: process.pid,
+        ...(process.platform === "win32" ? { profile: state.browserProfile } : {}) }) + "\n", { mode: 0o600, flag: "wx" })
+        .catch(() => undefined)
       await startupPhase({ phase: "runtime.profile", status: "ready", duration_ms: Math.round(performance.now() - profileStarted) })
       const knownSecrets = [input.connection.apiKey, input.connection.password]
       const login = {

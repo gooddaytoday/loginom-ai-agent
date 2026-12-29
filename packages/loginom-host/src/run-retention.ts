@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto"
 import type { Dirent } from "node:fs"
 import { appendFile, lstat, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises"
-import { uptime } from "node:os"
-import { basename, join } from "node:path"
+import { tmpdir, uptime } from "node:os"
+import { basename, join, relative } from "node:path"
+import { Option, Schema } from "effect"
 import { alive } from "../../loginom-runtime/client/lib/local-diagnostics.mjs"
 
 export const RUN_RETENTION = Object.freeze({
@@ -22,7 +23,11 @@ const closeReceipt = new RegExp(`^runtime-close-\\d+-${uuid}\\.json(?:\\.tmp)?$`
 const startupJournal = /^startup-(?:phases|failures)(?:\.old)?\.jsonl$/
 const diagnosticFile = /^(?:events\.jsonl|records-lost)$/
 
-type Leftover = { time: number; size: number; paths: string[]; directory?: string; journal?: boolean }
+const decodeOwner = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ pid: Schema.Int.check(Schema.isGreaterThan(0)), profile: Schema.optionalKey(Schema.String) })),
+)
+
+type Leftover = { time: number; size: number; paths: string[]; directory?: string; journal?: boolean; chat?: string }
 
 /**
  * Removes what finished runs leave in a runtime state directory: journals, tool catalogs, browser profiles and diagnostics
@@ -77,36 +82,51 @@ export async function retainRuns(
   // Listed before the runs: a run writes `session.json` before its first diagnostics, so a live one is recognized below.
   const diagnostics = await directories(join(stateDir, "diagnostics"), /^[0-9a-f]{64}$/)
   const records: Leftover[] = []
-  const conversations: Leftover[] = []
+  const activity: { chat: string; time: number }[] = []
   const owned: string[] = []
   for (const generation of await directories(join(stateDir, "generations"), /^\d+$/))
     for (const chat of await directories(join(generation, "chats"), chatName))
       for (const directory of await directories(join(chat, "attempts"), attemptName)) {
         if (options.signal?.aborted) return
-        const paths = await files(directory, attemptFile)
-        const profile = await directories(directory, /^browser-profile$/)
-        if (!paths.length && !profile.length) continue
+        const entries = await list(directory, () => true)
+        const named = (name: RegExp) => entries.filter((entry) => entry.isFile() && name.test(entry.name)).map((entry) => join(directory, entry.name))
         const own = await guard(lstat(directory))
-        if (!own || !(await finished(directory, own.mtimeMs))) {
+        if (!own) continue
+        const [note] = named(/^owner\.json$/)
+        const owner = Option.getOrUndefined(decodeOwner(note && (await readFile(note, "utf8").catch(() => undefined))))
+        // Only proof that the owner is gone finishes a run. Any Host of this profile, of any version, may own the others.
+        // The previous version names no owner. Its run cannot have outlived a restart of the system.
+        const finished = named(/^terminal-close\.jsonl$/).length > 0 || (owner ? !alive(owner.pid) : own.mtimeMs < booted)
+        const paths = named(attemptFile)
+        const profiles = [
+          ...entries.filter((entry) => entry.isDirectory() && entry.name === "browser-profile").map((entry) => join(directory, entry.name)),
+          ...(owner?.profile ? await temporaryProfile(owner.profile) : []),
+        ]
+        const measured = await measure(paths)
+        const time = measured.time || own.mtimeMs
+        // An emptied directory is dated by its cleanup, so without files only a known live owner tells of a conversation.
+        if (conversationName.test(basename(chat)) && (paths.length || (owner && !finished))) activity.push({ chat: basename(chat), time })
+        if (!paths.length && !profiles.length) continue
+        if (!finished) {
           owned.push(directory)
           continue
         }
-        const measured = await measure(paths)
-        const record = {
+        const sizes = await Promise.all(profiles.map(treeSize))
+        records.push({
           directory,
+          chat: basename(chat),
           journal: paths.some((path) => path.endsWith("execution-events.jsonl")),
-          paths: [...paths, ...profile],
-          time: measured.time || own.mtimeMs,
-          size: measured.size + (profile[0] ? await treeSize(profile[0]) : 0),
-        }
-        records.push(record)
-        if (conversationName.test(basename(chat))) conversations.push(record)
+          paths: [...paths, ...profiles],
+          time,
+          size: sizes.reduce((sum, size) => sum + size, measured.size),
+        })
       }
-  // The last finished conversation stays with its diagnostics whatever its age and size.
-  const last = conversations.toSorted((a, b) => b.time - a.time)[0]
-  if (last?.directory) owned.push(last.directory)
-  const live = new Set(await Promise.all(owned.map(diagnosticsName)))
+  // Every run of the last conversation stays whatever its age and size: a failure can be in the run before a window restart.
+  const last = activity.toSorted((a, b) => b.time - a.time)[0]?.chat
+  const kept = records.filter((record) => record.chat !== undefined && record.chat === last)
+  const live = new Set(await Promise.all([...owned, ...kept.flatMap((record) => record.directory ?? [])].map(diagnosticsName)))
   for (const directory of diagnostics) {
+    if (options.signal?.aborted) return
     if (live.has(basename(directory))) continue
     const paths = await files(directory, diagnosticFile)
     records.push({ ...(await measure(paths)), paths, directory })
@@ -121,8 +141,8 @@ export async function retainRuns(
     small.push({ ...(await measure([path])), paths: [path] })
 
   const old = (record: Leftover) => now - record.time > limits.ageMs
-  const newest = records.filter((record) => record !== last && record.paths.length).sort((a, b) => b.time - a.time)
-  let total = last?.size ?? 0
+  const newest = records.filter((record) => !kept.includes(record) && record.paths.length).sort((a, b) => b.time - a.time)
+  let total = kept.reduce((sum, record) => sum + record.size, 0)
   const first = newest.findIndex((record) => old(record) || (total += record.size) > limits.bytes)
   const expired = [...small.filter((record) => record.paths.length && old(record)), ...(first < 0 ? [] : newest.slice(first).reverse())]
   for (const record of expired) {
@@ -135,7 +155,7 @@ export async function retainRuns(
       }).catch(() => undefined)
     const before = failures.length
     for (const path of record.paths)
-      await guard(rm(path, { recursive: path.endsWith("browser-profile"), force: true, maxRetries: 4, retryDelay: 100 }))
+      await guard(rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }))
     // Only an emptied directory goes; a run keeps its results, so this leaves it.
     if (record.directory) await rmdir(record.directory).catch(() => undefined)
     if (failures.length > before) continue
@@ -158,13 +178,11 @@ export async function retainRuns(
     { mode: 0o600 },
   ).catch(() => undefined)
 
-  // Only proof that the owner is gone finishes a run. Any Host of this profile, of any version, may own the others.
-  async function finished(directory: string, modified: number) {
-    if ((await files(directory, /^terminal-close\.jsonl$/)).length) return true
-    const [path] = await files(directory, /^owner\.json$/)
-    const owner = path && (await readFile(path, "utf8").then(JSON.parse).catch(() => undefined))
-    // The previous version names no owner. Its run cannot have outlived a restart of the system.
-    return Number.isSafeInteger(owner?.pid) && owner.pid > 0 ? !alive(owner.pid) : modified < booted
+  // Windows keeps the profile outside the run (MAX_PATH). Only the name that `mkdtemp` gave there is accepted.
+  async function temporaryProfile(recorded: string) {
+    const path = join(tmpdir(), basename(recorded))
+    if (!/^lb[A-Za-z0-9]{6}$/.test(basename(recorded)) || relative(recorded, path) !== "") return []
+    return (await guard(lstat(path)))?.isDirectory() ? [path] : []
   }
 }
 

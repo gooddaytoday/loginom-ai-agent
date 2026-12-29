@@ -148,8 +148,11 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
   const attempts = join(directory, "state/generations/1/chats/fixture/attempts")
   const [attempt] = await readdir(attempts)
   const trace = join(attempts, attempt, "terminal-close.jsonl")
-  assert.deepEqual(JSON.parse(await readFile(join(attempts, attempt, "owner.json"), "utf8")), { version: 1, pid: child.pid })
-  // The Windows profile lives in the system's temporary directory.
+  // The Windows profile lives in the system's temporary directory, so the owner records where.
+  const owner = JSON.parse(await readFile(join(attempts, attempt, "owner.json"), "utf8"))
+  assert.equal(owner.pid, child.pid)
+  if (process.platform === "win32") assert.match(owner.profile, /[\\/]lb[A-Za-z0-9]{6}$/)
+  else assert.deepEqual(Object.keys(owner), ["version", "pid"])
   const profile = process.platform !== "win32" && join(attempts, attempt, "browser-profile")
   if (profile) {
     await mkdir(join(profile, "Default"), { recursive: true })
