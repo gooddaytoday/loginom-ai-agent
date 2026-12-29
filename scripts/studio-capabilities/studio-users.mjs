@@ -9,6 +9,8 @@ import { safeStudioLogin } from "./studio-safe-login.mjs"
 
 export const PERMANENT_ACCOUNT_SPECS = Object.freeze([
   { username: "qa-r6", group: "qa", role: "designer", testable: false, label: "Проверяющий Studio (runner-6)" },
+  { username: "qa-r6-2", group: "qa", role: "designer", testable: false, label: "Проверяющий Studio · r6-2 (runner-6)" },
+  { username: "qa-r6-3", group: "qa", role: "designer", testable: false, label: "Проверяющий Studio · r6-3 (runner-6)" },
   { username: "qa-r7", group: "qa", role: "designer", testable: false, label: "Проверяющий Studio · 3 (runner-7)" },
   { username: "qa-r8", group: "qa", role: "designer", testable: false, label: "Проверяющий Studio · 2 (runner-8)" },
   { username: "qa-r10", group: "qa", role: "designer", testable: false, label: "Проверяющий Studio · 4 (runner-10)" },
