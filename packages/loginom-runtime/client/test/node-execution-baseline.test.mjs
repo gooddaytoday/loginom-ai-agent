@@ -8,8 +8,8 @@ import {identifyNewExecution} from '../lib/node-execution-evidence.mjs';
 // were still repainting into the console; Close met the repaint, and after the launch the history held two fresh groups:
 // AMBIGUOUS «Exactly one new execution group is required».
 const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
-function fixture({repaint=true,foreign=false}={}){
- let consoleOpen=false,history=[1],pending=repaint;const actions=[];
+function fixture({repaint=true,foreign=false,start=[1],repainted=foreign?[2,3]:[1,2,3]}={}){
+ let consoleOpen=false,history=start,pending=repaint;const actions=[];
  const group=i=>({process_id:String(i),record_id:'r'+i,parent_id:null,state:'completed',error:false,rendered:true,selected:false,
   children_loaded:true,expanded:true,progress_state:{verified:true,state:'completed',terminal:true,can_cancel:false,source:'native_progress_record'}});
  const element=(tid,allowed)=>({tid,ref:tid,allowed_actions:allowed});
@@ -24,7 +24,7 @@ function fixture({repaint=true,foreign=false}={}){
    const s0=spec.initialObservation??state(),a=spec.resolve(s0),before=JSON.stringify(spec.identity(s0));
    if(a.ref==='ConsoleForm;btnClose'&&pending){
     // The repaint lands just before the gesture: the native perform refuses it, observes again and compares identities.
-    pending=false;history=foreign?[2,3]:[1,2,3];
+    pending=false;history=repainted;
     if(JSON.stringify(spec.identity(state()))!==before)throw Error('Node procedure recovery target or intent changed');
    }
    actions.push(a);
@@ -43,6 +43,15 @@ test('D39 a history that loses a retained group before the launch is still refus
  const f=fixture({foreign:true});
  await assert.rejects(f.driver.prepare(),/Process history changed before launch/);
  assert.equal(f.actions.some(a=>a.verb==='execute_graph_node'),false);
+});
+const range=(from,to)=>Array.from({length:to-from+1},(_,i)=>from+i);
+test('D39 in a full history the oldest groups leave as those of the node come',async()=>{
+ const f=fixture({start:range(1,20),repainted:range(3,22)}),baseline=await f.driver.prepare();
+ assert.deepEqual(baseline.roots.map(r=>r.process_id),range(3,22).map(String));
+});
+test('D39 a full history that loses a group from its middle is still refused',async()=>{
+ const f=fixture({start:range(1,20),repainted:[...range(1,9),...range(11,21)]});
+ await assert.rejects(f.driver.prepare(),/Process history changed before launch/);
 });
 test('D39 an unchanged history closes once and keeps its baseline',async()=>{
  const f=fixture({repaint:false}),baseline=await f.driver.prepare();

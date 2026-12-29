@@ -13,14 +13,16 @@ import {node as releasedNode,workflow,graphOf} from './support/node-pending-rele
 // open; release then refused UI_PORT_MENU_VISIBLE.
 const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
 const grid='ConsoleForm;ProgressForm;trpProgress;grd;tbl',filter='mnContextMenu;mniShowCompletedProcesses';
-function consoleFixture({restored=true,duplicated=true,groups=3}={}){
+// limit: Loginom keeps so many groups; arrive: own groups of the node that come while the list is refreshed; loaded: how many the list got.
+function consoleFixture({restored=true,duplicated=true,groups=3,children=false,limit=Infinity,arrive=0,loaded=Infinity}={}){
  let consoleOpen=false,menuOpen=false,showCompleted=true,generation=0,history=Array.from({length:groups},(_,i)=>i+1);
  const actions=[];
  // Group 2 failed earlier. A filter toggle reloads the list with new local record IDs.
  const group=i=>{const failed=i===2;return {process_id:String(i),record_id:'r'+generation+'-'+i,parent_id:null,
   state:failed?'pending_or_failed':'completed',error:failed,rendered:true,selected:false,children_loaded:true,expanded:true,caption:'Group '+i,
   progress_state:{verified:true,state:failed?'failed':'completed',terminal:true,can_cancel:false,source:'native_progress_record'}};};
- const shown=()=>(showCompleted?history:history.filter(i=>i===2)).map(group);
+ const rows=i=>children?[group(i),{...group(i),process_id:i+'.1',record_id:group(i).record_id+'-1',parent_id:String(i),caption:'Node '+i}]:[group(i)];
+ const shown=()=>(showCompleted?history.slice(0,generation?loaded:undefined):history.filter(i=>i===2)).flatMap(rows);
  const processes=()=>duplicated?{verified:false,reason:'duplicate_rendered_record',show_completed:showCompleted,
   native_history:shown().map(({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error}))}
   :{verified:true,show_completed:showCompleted,inventory_complete:true,root_id:'root',node_context:{verified:true,...node},processes:shown()};
@@ -41,6 +43,7 @@ function consoleFixture({restored=true,duplicated=true,groups=3}={}){
    if(a.ref===filter&&a.verb==='click'){
     menuOpen=false;showCompleted=!showCompleted;generation++;duplicated=false;
     if(showCompleted&&!restored)history=history.slice(1);
+    if(showCompleted)for(let i=0;i<arrive;i++)history=[...history,history.at(-1)+1].slice(-limit);
    }
    return {status:'SUCCEEDED'};}};
  return {driver:createNodeExecutionProcedure(channel,node),actions,
@@ -69,6 +72,23 @@ test('a short settled history only closes its menu',async()=>{
  const f=consoleFixture({duplicated:false,groups:29}),baseline=await f.driver.prepare();
  assert.deepEqual(f.actions.map(a=>a.verb+' '+a.ref+(a.key?' '+a.key:'')).slice(1,3),['right_click '+grid,'press '+filter+' Escape']);
  assert.equal(baseline.roots.length,29);
+});
+
+// The Beta's own journals of 23–27.12.2026: Loginom keeps the last 20 groups. While the list was refreshed, two groups of the node's
+// own configure came (107, 108) and the two oldest left (87, 88), so the wait for the very same list could only run out.
+test('groups that come while a full history is refreshed belong to the baseline, and the oldest leave it',async()=>{
+ const f=consoleFixture({duplicated:false,groups:20,children:true,limit:20,arrive:2}),baseline=await f.driver.prepare();
+ assert.deepEqual(baseline.roots.map(r=>r.process_id),Array.from({length:20},(_,i)=>String(i+3)));
+ assert.equal(identifyNewExecution(baseline,f.launch()).group_id,'23');
+});
+test('groups that come while a shorter history is refreshed belong to the baseline',async()=>{
+ const f=consoleFixture({duplicated:false,groups:16,children:true,limit:20,arrive:2}),baseline=await f.driver.prepare();
+ assert.equal(baseline.roots.length,18);assert.equal(identifyNewExecution(baseline,f.launch()).group_id,'19');
+});
+// 27.12.2026, the connection was lost in the middle of a refresh: 6 rows of 40 had come. A part of the list is no baseline.
+test('a history that came back only in part is no baseline',async()=>{
+ const f=consoleFixture({duplicated:false,groups:20,children:true,limit:20,loaded:4});
+ await assert.rejects(f.driver.prepare(),/complete history refreshed before execution baseline/);
 });
 
 test('D52 prepare takes no baseline when the refreshed history differs from the cached one',async()=>{
