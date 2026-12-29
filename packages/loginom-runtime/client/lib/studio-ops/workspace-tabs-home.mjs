@@ -21,8 +21,12 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
     && entry.output.icon === 'maptree-icon-workflow';
   const existing = pkgBefore && ui.one(before.entries.filter(entry => entry.pkg === pkgBefore
     && isScenario(entry) && entry.chain.length <= 3), 'open package scenario');
-  const opened = onDialog => wait(next => {
-    if (onDialog && next.overlays.dialogs.length) return onDialog(next);
+  const openScope = 'WORKSPACE_HOME_OPEN_SCOPE_CHANGED';
+  const trackOpened = state.trackNewCard(openScope);
+  const opened = (onDialog, leaving = null) => wait(next => {
+    const {dialogs, menus, blockingMasks} = next.overlays;
+    const refusalReady = onDialog?.(next);
+    if (refusalReady !== undefined) return refusalReady;
     const added = next.packages.filter(pkg => !before.packages.includes(pkg));
     const samePackage = pkg => {
       const old = before.output.packages[before.packages.indexOf(pkg)];
@@ -30,18 +34,30 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
       return JSON.stringify(old) === JSON.stringify(current);
     };
     const others = before.entries.filter(entry => entry !== origin);
-    const newTabs = next.entries.filter(entry => !before.entries.some(old => sameEntry(old, entry)));
-    need(before.packages.every(samePackage) && added.length <= (pkgBefore ? 0 : 1) && newTabs.length <= (existing ? 0 : 1)
-      && sameList(others, next.entries.filter(entry => others.some(old => old.card === entry.card)), sameEntry)
-      && !next.overlays.dialogs.length && !next.overlays.menus.length, 'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
+    const newTabs = next.entries.filter(entry => !before.entries.some(old => state.sameCard(old, entry)));
+    const [created] = newTabs;
     const target = pkgBefore ?? added[0];
     const pkg = next.output.packages[next.packages.indexOf(target)];
+    const keepHome = ['ctrl', 'middle'].includes(input.modifier);
     const homeTabs = next.entries.filter(entry => entry.output.form_tid?.endsWith(';HomePage'));
-    const homeAsRequested = ['ctrl', 'middle'].includes(input.modifier)
-      ? homeTabs.length === 1 && sameEntry(homeTabs[0], origin)
-      : homeTabs.length === 0;
-    return !next.output.blocked && homeAsRequested && isScenario(next.active)
-      && next.active.pkg === target && (existing ? sameEntry(next.active, existing) : next.active === newTabs[0])
+    const homeAsRequested = keepHome ? homeTabs.length === 1 && sameEntry(homeTabs[0], origin) : homeTabs.length === 0;
+    need(next.root === before.root && before.packages.every(samePackage) && added.length <= (pkgBefore ? 0 : 1)
+      && newTabs.length <= (existing ? 0 : 1)
+      && (!created || (!created.pkg || created.pkg === target)
+        && (!created.output.form_tid || created.output.form_tid === created.output.card_tid + ';ModelForm')
+        && (!created.output.icon || created.output.icon === 'maptree-icon-workflow'))
+      && sameList(others, next.entries.filter(entry => others.some(old => old.card === entry.card)),
+        (a, b) => sameEntry(a, b) && a.form === b.form && state.sameCard(a, b))
+      && next.entries.filter(entry => entry.card === origin.card).every(entry =>
+        sameEntry(origin, entry) && state.sameCard(origin, entry) && origin.form === entry.form)
+      && dialogs.every(dialog => dialog === leaving?.element) && menus.every(menu => menu === leaving?.element),
+    openScope);
+    trackOpened(created);
+    const masks = state.withoutRecentCleanMask(next.active, blockingMasks.filter(mask =>
+      mask !== leaving?.backdrop || !state.isPlainBackdrop(mask)));
+    if (!state.readyAfterMask(masks, openScope) || ui.visible(leaving?.element) || ui.visible(leaving?.backdrop)) return false;
+    return homeAsRequested && isScenario(next.active)
+      && next.active.pkg === target && (existing ? sameEntry(next.active, existing) : next.active === created)
       && (draft ? pkg?.path === null && pkg.read_only === false : pkg?.path === path);
   }, 'WORKSPACE_HOME_OPEN_UNCONFIRMED');
 
@@ -81,48 +97,56 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
       const ownedRefusal = next => {
         const {dialogs, menus, blockingMasks} = next.overlays;
         const masks = state.withoutRecentCleanMask(next.active, blockingMasks);
-        const [backdrop] = masks;
         const [dialog] = dialogs;
         const cmp = ui.native(dialog);
         const manager = cmp?.zIndexManager ?? globalThis.Ext?.WindowManager;
         const front = typeof manager?.getActive === 'function' ? manager.getActive() : manager?.front;
+        const backdrop = manager?.mask?.dom;
         need(sameSnapshot(before, next) && next.grid.element === surface.element
           && next.active.form === form && next.active.output.form_tid === formTid && dialogs.length === 1 && !menus.length
           && dialog.matches('.x-message-box') && dialog.getAttribute('data-tid') === null
           && cmp?.$className === 'Ext.window.MessageBox' && cmp.modal === true && front === cmp
-          && masks.length === 1 && backdrop === manager.mask?.dom
-          && backdrop.matches('.x-mask:not(.bg-mask-message):not(.x-mask-msg)') && !ui.text(backdrop)
+          && masks.includes(backdrop)
+          && state.isPlainBackdrop(backdrop)
           && ui.text(ui.inside(dialog, 'msgbox-1;p.h;p.t')) === title
           && ui.inside(dialog, 'msgbox-1;cnt;cnt;cmp')?.textContent.trim() === message
           && ui.text(ui.inside(dialog, 'msgbox-1;tlb;yes')) === 'Удалить',
         'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
-        return {dialog, backdrop, no: ui.control(dialog, 'msgbox-1;tlb;no', 'Нет')};
+        const no = ui.control(dialog, 'msgbox-1;tlb;no', 'Нет');
+        return {dialog, backdrop, no, ready: state.readyAfterMask(masks.filter(mask => mask !== backdrop), openScope)};
       };
       let refusal;
-      const reached = await opened(next => {
-        refusal = ownedRefusal(next);
-        return true;
-      });
+      const probeRefusal = next => {
+        if (!refusal && !next.overlays.dialogs.length) return undefined;
+        const current = ownedRefusal(next);
+        need(!refusal || current.dialog === refusal.dialog && current.backdrop === refusal.backdrop
+          && current.no === refusal.no, openScope);
+        refusal = current;
+        return current.ready;
+      };
+      const reached = await opened(probeRefusal);
       if (!refusal) return reached;
-      const fresh = ownedRefusal(state.read());
-      need(fresh.dialog === refusal.dialog && fresh.backdrop === refusal.backdrop && fresh.no === refusal.no,
-        'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
-      refusal.no.click();
+      await wait(next => {
+        if (!probeRefusal(next)) return false;
+        refusal.no.click();
+        return true;
+      }, 'WORKSPACE_HOME_OPEN_UNCONFIRMED');
 
       const settled = next => {
         const {menus, dialogs, blockingMasks} = next.overlays;
         need(sameWorkspace(before, next) && next.active.form === form && next.active.output.form_tid === formTid
-          && !menus.length && dialogs.every(dialog => dialog === refusal.dialog)
-          && state.withoutRecentCleanMask(next.active, blockingMasks).every(mask => mask === refusal.backdrop),
-        'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
-        if (next.output.blocked || !next.grid) return false;
+          && !menus.length && dialogs.every(dialog => dialog === refusal.dialog), openScope);
+        const masks = state.withoutRecentCleanMask(next.active, blockingMasks.filter(mask =>
+          mask !== refusal.backdrop || !state.isPlainBackdrop(mask)));
+        if (!state.readyAfterMask(masks, openScope) || next.output.blocked || !next.grid) return false;
         need(sameSnapshot(before, next) && next.grid.element === surface.element, 'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
         const selected = surface.grid.getSelectionModel?.()?.getSelection?.();
         return !ui.visible(refusal.dialog) && selected?.length === 0 && row.contains(document.activeElement);
       };
-      const refused = await wait(settled, 'WORKSPACE_RECENT_REFUSAL_UNCONFIRMED');
-      need(await storage.FileExists(path) === true && settled(state.read()), 'WORKSPACE_RECENT_REFUSAL_UNCONFIRMED');
-      return {...refused, recentOpenRefused: true};
+      const refusalCode = 'WORKSPACE_RECENT_REFUSAL_UNCONFIRMED';
+      await wait(settled, refusalCode);
+      need(await storage.FileExists(path) === true, refusalCode);
+      return {...await wait(settled, refusalCode), recentOpenRefused: true};
     }
 
     const readFile = async () => {
@@ -166,21 +190,25 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
     if (middle) return opened();
     let menu;
     const menuTid = 'mnRecentPackages';
+    const menuCode = 'WORKSPACE_RECENT_CONTEXT_CHANGED';
     const ownedMenu = next => {
-      need(sameSnapshot(before, next) && next.active.form === form && !next.overlays.dialogs.length
-        && !state.withoutRecentCleanMask(next.active, next.overlays.blockingMasks).length,
-        'WORKSPACE_RECENT_CONTEXT_CHANGED');
-      menu = ui.one(ui.exact(menuTid), 'recent packages menu');
-      if (!menu && !next.overlays.menus.length) return false;
-      const selected = surface.grid.getSelectionModel?.()?.getSelection?.();
-      need(next.overlays.menus.length === 1 && next.overlays.menus[0] === menu
-        && selected?.length === 1 && selected[0] === record, 'WORKSPACE_RECENT_CONTEXT_CHANGED');
-      return true;
+      need(sameSnapshot(before, next) && next.active.form === form && !next.overlays.dialogs.length, menuCode);
+      const current = ui.one(ui.exact(menuTid), 'recent packages menu');
+      need(!menu || menu === current, menuCode);
+      menu ??= current;
+      if (menu || next.overlays.menus.length) {
+        const selected = surface.grid.getSelectionModel?.()?.getSelection?.();
+        need(menu && next.overlays.menus.length === 1 && next.overlays.menus[0] === menu
+          && selected?.length === 1 && selected[0] === record, menuCode);
+      }
+      return state.readyAfterMask(state.withoutRecentCleanMask(next.active, next.overlays.blockingMasks), menuCode) && !!menu;
     };
-    await wait(ownedMenu, 'WORKSPACE_RECENT_MENU_UNAVAILABLE');
-    need(ownedMenu(state.read()), 'WORKSPACE_RECENT_CONTEXT_CHANGED');
-    ui.control(menu, menuTid + (removing ? ';mniRemoveRecord' : ';mniOpen')).click();
-    if (!removing) return opened();
+    await wait(next => {
+      if (!ownedMenu(next)) return false;
+      ui.control(menu, menuTid + (removing ? ';mniRemoveRecord' : ';mniOpen')).click();
+      return true;
+    }, 'WORKSPACE_RECENT_MENU_UNAVAILABLE');
+    if (!removing) return opened(null, {element: menu});
     const expected = surface.values.filter(row => row.id !== input.row_id);
     const removed = await wait(next => {
       need(sameWorkspace(before, next) && next.grid?.grid === surface.grid && !next.overlays.dialogs.length,
@@ -206,58 +234,65 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
 
   let picker;
   let pickerTid;
-  const pickerQuiet = next => {
-    const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: picker});
-    const cmp = ui.native(picker);
-    const manager = cmp?.zIndexManager ?? globalThis.Ext?.WindowManager;
-    const front = typeof manager?.getActive === 'function' ? manager.getActive() : manager?.front;
-    const backdrop = overlays.masks.filter(mask => !overlays.blockingMasks.includes(mask));
-    return !overlays.foreignDialogs.length && !overlays.menus.length
-      && !state.withoutRecentCleanMask(next.active, overlays.blockingMasks).length
-      && backdrop.every(mask => front === cmp && mask === manager?.mask?.dom && !mask.matches('.bg-mask-message'));
-  };
-  const shown = await wait(next => {
-    need(sameSnapshot(before, next) && next.active.form === form, 'WORKSPACE_HOME_PICKER_SCOPE_CHANGED');
-    const dialogs = next.overlays.dialogs;
-    if (dialogs.length === 0) return false;
-    picker = ui.one(dialogs, 'Home file picker');
-    const tid = picker.getAttribute('data-tid');
-    pickerTid = tid;
-    const cmp = ui.native(picker);
+  let pickerBackdrop;
+  const pickerCode = 'WORKSPACE_HOME_PICKER_SCOPE_CHANGED';
+  const pickerQuiet = (next, allowClosed = false) => {
+    const current = ui.one(next.overlays.dialogs, 'Home file picker');
+    need(sameSnapshot(before, next) && next.active.form === form && !next.overlays.menus.length
+      && (!picker || current === picker || allowClosed && !current), pickerCode);
+    if (!current) {
+      const masks = next.overlays.blockingMasks.filter(mask => mask !== pickerBackdrop || !state.isPlainBackdrop(mask));
+      return state.readyAfterMask(state.withoutRecentCleanMask(next.active, masks), pickerCode)
+        && allowClosed && !ui.visible(pickerBackdrop);
+    }
+    const tid = current.getAttribute('data-tid');
+    const cmp = ui.native(current);
     need(cmp?.$className === 'bg.filedialog.view.OpenDialogForm' && cmp.modal === true
-      && (opening ? tid === 'OpenDialogForm' : ['OpenDialogForm', 'SaveDialogForm'].includes(tid)),
-    'WORKSPACE_HOME_PICKER_UNVERIFIED');
-    if (!pickerQuiet(next)) return false;
+      && (opening ? tid === 'OpenDialogForm' : ['OpenDialogForm', 'SaveDialogForm'].includes(tid))
+      && (!picker || pickerTid === tid), 'WORKSPACE_HOME_PICKER_UNVERIFIED');
+    picker = current;
+    pickerTid = tid;
+    const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: picker});
+    const manager = cmp.zIndexManager ?? globalThis.Ext?.WindowManager;
+    const front = typeof manager?.getActive === 'function' ? manager.getActive() : manager?.front;
+    const backdrops = overlays.masks.filter(mask => !overlays.blockingMasks.includes(mask));
+    need(!overlays.foreignDialogs.length && !overlays.menus.length && backdrops.every(mask =>
+      front === cmp && mask === manager?.mask?.dom && state.isPlainBackdrop(mask)
+      && (!pickerBackdrop || pickerBackdrop === mask)), pickerCode);
+    pickerBackdrop ??= backdrops[0];
+    if (!state.readyAfterMask(state.withoutRecentCleanMask(next.active, overlays.blockingMasks), pickerCode)) return false;
     // Both pickers use btnOpen. The caption distinguishes the create/save picker.
     if (!opening) {
       const save = ui.inside(picker, tid + ';btnOpen');
       need(ui.native(save) && ui.text(save) === 'Сохранить', 'WORKSPACE_HOME_PICKER_UNVERIFIED');
     }
     return true;
-  }, 'WORKSPACE_HOME_PICKER_UNVERIFIED');
-  const checkPicker = () => {
-    const next = state.read();
-    need(sameSnapshot(shown, next) && next.active.form === form
-      && next.overlays.dialogs.length === 1 && next.overlays.dialogs[0] === picker && pickerQuiet(next),
-    'WORKSPACE_HOME_PICKER_SCOPE_CHANGED');
   };
-  checkPicker();
+  const whenPickerReady = action => wait(next => {
+    if (!pickerQuiet(next)) return false;
+    action();
+    return true;
+  }, 'WORKSPACE_HOME_PICKER_UNVERIFIED');
   if (opensFile) {
-    const host = ui.inside(picker, pickerTid + ';edtFileName');
-    const cmp = ui.native(host);
-    const field = host && ui.one(ui.all('input', host), 'package path field');
-    need(field && !field.disabled && !field.readOnly && typeof cmp?.setValue === 'function',
-      'WORKSPACE_HOME_PICKER_UNVERIFIED');
-    cmp.setValue(path);
+    let host, cmp, field;
+    await whenPickerReady(() => {
+      host = ui.inside(picker, pickerTid + ';edtFileName');
+      cmp = ui.native(host);
+      field = host && ui.one(ui.all('input', host), 'package path field');
+      need(field && !field.disabled && !field.readOnly && typeof cmp?.setValue === 'function',
+        'WORKSPACE_HOME_PICKER_UNVERIFIED');
+      cmp.setValue(path);
+    });
     need(await storage.FileExists(path) === true, 'WORKSPACE_HOME_FILE_UNAVAILABLE');
-    checkPicker();
-    need(field.value === path && cmp.getValue?.() === path, 'WORKSPACE_HOME_FILE_PATH_CHANGED');
-    ui.control(picker, pickerTid + ';btnOpen', 'Открыть').click();
-    return opened();
+    await whenPickerReady(() => {
+      need(ui.inside(picker, pickerTid + ';edtFileName') === host && ui.native(host) === cmp
+        && host.contains(field) && !field.disabled && !field.readOnly
+        && field.value === path && cmp.getValue?.() === path, 'WORKSPACE_HOME_FILE_PATH_CHANGED');
+      ui.control(picker, pickerTid + ';btnOpen', 'Открыть').click();
+    });
+    return opened(null, {element: picker, backdrop: pickerBackdrop});
   }
-  ui.control(picker, pickerTid + ';btnCancel', 'Отмена').click();
-  return wait(next => {
-    need(sameSnapshot(before, next), 'WORKSPACE_HOME_PICKER_SCOPE_CHANGED');
-    return !next.output.blocked && !ui.visible(picker);
-  }, 'WORKSPACE_HOME_CANCEL_UNCONFIRMED');
+  await whenPickerReady(() => ui.control(picker, pickerTid + ';btnCancel', 'Отмена').click());
+  return wait(next => pickerQuiet(next, true) && !next.output.blocked && !ui.visible(picker),
+    'WORKSPACE_HOME_CANCEL_UNCONFIRMED');
 }

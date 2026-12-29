@@ -38,19 +38,39 @@ export async function closeWorkspaceTab(ctx) {
     const extras = next.entries.filter(entry => !neighbors.some(old => old.tab === entry.tab));
     const survivors = next.entries.filter(entry => !extras.includes(entry));
     need(!next.entries.some(entry => removedEntries.some(old => entry.card === old.card || entry.output.tab_tid === old.output.tab_tid))
-      && sameList(neighbors, survivors, sameEntry) && sameList(packages, next.packages, (a, b) => a === b)
+      && sameList(neighbors, survivors, (a, b) => sameEntry(a, b) && a.form === b.form)
+      && sameList(packages, next.packages, (a, b) => a === b)
       && JSON.stringify(packageDetails) === JSON.stringify(next.output.packages)
       && (extras.length === 0 || (allowUnload && extras.length === 1 && extras[0].output.form_tid?.endsWith(';HomePage')))
       && (removedEntries.includes(before.active) || sameEntry(before.active, next.active)), 'WORKSPACE_CLOSE_SCOPE_CHANGED');
   };
   const message = dialog => ui.text(ui.inside(dialog, 'msgbox;cnt;cnt;cmp') ?? ui.inside(dialog, 'msgbox;cnt;cnt'));
-  const answer = (next, pattern, button, label = null) => {
-    const [dialog] = next.overlays.dialogs;
-    need(next.overlays.dialogs.length === 1 && !next.overlays.errorDialogs.length
-      && dialog?.matches('.x-window.x-message-box') && pattern.test(message(dialog))
-      && !ui.classifyOverlays({prep: state.prep, expectedModal: dialog}).hasBlockingOverlay,
-    'WORKSPACE_CLOSE_DIALOG_UNVERIFIED');
-    ui.control(dialog, 'msgbox;' + button, label).click();
+  const dialogCode = 'WORKSPACE_CLOSE_DIALOG_UNVERIFIED';
+  const quiet = (next, prompt, previous) => {
+    const {dialogs, errorDialogs, menus, blockingMasks} = next.overlays;
+    const [dialog] = dialogs;
+    need(dialogs.length <= 1 && !errorDialogs.length && !menus.length, dialogCode);
+    if (!dialog) {
+      need(!prompt?.dialog, dialogCode);
+      const masks = blockingMasks.filter(mask => mask !== previous?.backdrop || !state.isPlainBackdrop(mask));
+      return state.readyAfterMask(state.withoutRecentCleanMask(next.active, masks), dialogCode);
+    }
+    const current = previous?.dialog === dialog && previous.pattern.test(message(dialog)) ? previous : prompt;
+    need(current && (!current.dialog || current.dialog === dialog) && dialog.matches('.x-window.x-message-box')
+      && current.pattern.test(message(dialog)), dialogCode);
+    const cmp = ui.native(dialog);
+    const manager = cmp?.zIndexManager ?? globalThis.Ext?.WindowManager;
+    const front = typeof manager?.getActive === 'function' ? manager.getActive() : manager?.front;
+    need(cmp?.$className === 'Ext.window.MessageBox' && cmp.modal === true && front === cmp, dialogCode);
+    const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: dialog});
+    const backdrops = overlays.masks.filter(mask => !overlays.blockingMasks.includes(mask));
+    need(!overlays.foreignDialogs.length && !overlays.menus.length && backdrops.every(mask =>
+      mask === manager?.mask?.dom && state.isPlainBackdrop(mask)
+      && (!current.backdrop || current.backdrop === mask)), dialogCode);
+    current.dialog = dialog;
+    current.backdrop ??= backdrops[0];
+    const ready = state.readyAfterMask(state.withoutRecentCleanMask(next.active, overlays.blockingMasks), dialogCode);
+    return ready && current === prompt;
   };
   const question = prefix => {
     const name = pkg?.PackageName?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -72,36 +92,42 @@ export async function closeWorkspaceTab(ctx) {
   }
 
   dispatch(() => close.click());
+  const first = last ? {pattern: firstQuestion} : null;
   const removed = await wait(next => {
-    if (next.entries.some(entry => entry.tab === target.tab)) return false;
+    if (next.entries.some(entry => entry.tab === target.tab)) {
+      quiet(next, first);
+      return false;
+    }
     inspectAfter(next);
-    return last ? next.overlays.dialogs.length > 0 : !next.output.blocked;
+    return quiet(next, first) && (!last || !!first.dialog);
   }, 'WORKSPACE_TAB_CLOSE_UNCONFIRMED');
   if (!last) return {after: removed, closeResult: 'tab_closed'};
 
-  let first = removed;
+  const answer = async (prompt, button, label, timeout, previous) => {
+    await wait(next => {
+      inspectAfter(next);
+      if (!quiet(next, prompt, previous) || !prompt.dialog) return false;
+      ui.control(prompt.dialog, 'msgbox;' + button, label).click();
+      return true;
+    }, timeout);
+  };
   if (mode !== 'keep_package') {
     need(await readModified() === modified, 'WORKSPACE_PACKAGE_MODIFIED_STATE_CHANGED');
-    first = state.read();
-    inspectAfter(first);
-    need(first.overlays.dialogs[0] === removed.overlays.dialogs[0], 'WORKSPACE_CLOSE_DIALOG_UNVERIFIED');
   }
-  answer(first, firstQuestion, mode === 'keep_package' ? 'tlb;no' : 'tlb;yes',
-    mode === 'keep_package' ? 'Нет' : 'Да');
+  await answer(first, mode === 'keep_package' ? 'tlb;no' : 'tlb;yes',
+    mode === 'keep_package' ? 'Нет' : 'Да', 'WORKSPACE_TAB_CLOSE_UNCONFIRMED');
+  let answered = first;
   if (cancel || (mode === 'discard_package' && modified)) {
-    const prompt = await wait(next => {
-      inspectAfter(next);
-      return next.overlays.dialogs.length > 0 && !firstQuestion.test(message(next.overlays.dialogs[0]));
-    }, 'WORKSPACE_SAVE_QUESTION_UNCONFIRMED');
     // Saving from this prompt can irreversibly drop a draft if the filename picker is cancelled.
     const [button, label] = mode === 'discard_package' ? ['tlb;no', 'Не сохранять']
       : mode === 'dismiss_save_prompt' ? ['p.h;close', null] : ['tlb;cancel', 'Отмена'];
-    answer(prompt, saveQuestion, button, label);
+    answered = {pattern: saveQuestion};
+    await answer(answered, button, label, 'WORKSPACE_SAVE_QUESTION_UNCONFIRMED', first);
   }
   const after = await wait(next => {
-    if (next.output.blocked || (unload && next.packages.includes(pkg))) return false;
-    inspectAfter(next, unload);
-    return true;
+    const unloaded = unload && !next.packages.includes(pkg);
+    inspectAfter(next, unloaded);
+    return quiet(next, null, answered) && !next.output.blocked && (!unload || unloaded);
   }, 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED');
   return {after, closeResult: unload ? 'package_unloaded' : 'package_retained'};
 }

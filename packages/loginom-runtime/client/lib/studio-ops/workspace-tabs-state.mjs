@@ -26,6 +26,28 @@ export function workspaceTabsState(ui, task) {
     return localMasks.length === 1 ? masks.filter(mask => mask !== localMasks[0]) : masks;
   };
 
+  const isPlainBackdrop = mask => mask?.matches('.x-mask:not(.bg-mask-message):not(.x-mask-msg)') && !text(mask);
+  const isTransitionMask = (masks, root) => masks.length === 1 && masks[0] === root
+    && root.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && root.getAttribute('role') === null;
+  const readyAfterMask = (masks, code) => {
+    if (!masks.length) return true;
+    need(isTransitionMask(masks, mainRoot) && one(exact('MF')) === mainRoot, code);
+    return false;
+  };
+  const sameCard = (a, b) => !!a && !!b && a.card === b.card && a.tab === b.tab && a.el === b.el && a.cardEl === b.cardEl
+    && a.output.tab_tid === b.output.tab_tid;
+  const trackNewCard = code => {
+    let first;
+    return entry => {
+      need(!first || (sameCard(first, entry) && (!first.output.active || entry.output.active)
+        && (!first.output.form_tid || first.form === entry.form && first.output.form_tid === entry.output.form_tid)
+        && (!first.output.icon || first.output.icon === entry.output.icon)
+        && (!first.pkg || first.pkg === entry.pkg) && (!first.node || first.node === entry.node)), code);
+      first = entry;
+    };
+  };
+
+  const mainRoot = one(exact('MF'));
   const prep = globalThis.__loginomDockPreparationV1;
   const app = globalThis.bg?.app;
   const main = app?.Application?.FInstance?.FMainForm;
@@ -109,7 +131,7 @@ export function workspaceTabsState(ui, task) {
       const x = el.getBoundingClientRect();
       const visibility = x.x >= bounds.x + bounds.width || x.x + x.width <= bounds.x ? 'clipped'
         : x.x < bounds.x || x.x + x.width > bounds.x + bounds.width ? 'partial' : 'full';
-      return {tab, el, card, node, pkg, chain, model, form, output: {
+      return {tab, el, card, cardEl, node, pkg, chain, model, form, output: {
         tab_tid: tabTid, card_tid: cardTid, title: label.textContent.trim(), icon: icons[0] ?? null, form_tid: formTid,
         active, focused: el.classList.contains('x-tab-focus'),
         closable: !!close, close_label: text(close) || null, visibility,
@@ -139,5 +161,6 @@ export function workspaceTabsState(ui, task) {
     }};
   };
   guard();
-  return {read, guard, prep, source, map, conn, normalizePath, withoutRecentCleanMask};
+  return {read, guard, prep, source, map, conn, normalizePath, withoutRecentCleanMask,
+    isPlainBackdrop, isTransitionMask, readyAfterMask, sameCard, trackNewCard};
 }

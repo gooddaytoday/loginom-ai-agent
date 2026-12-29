@@ -44,17 +44,28 @@ export async function activateWorkspacePackage({ui, input, before, state, wait, 
     }));
   });
   const settlesAt = Date.now() + 75;
+  const scope = 'WORKSPACE_PACKAGE_LIST_CHANGED';
+  const trackCreated = state.trackNewCard(scope);
   const after = await wait(next => {
     const survivors = next.entries.filter(entry => before.entries.some(old => old.card === entry.card));
     const added = next.entries.filter(entry => !survivors.includes(entry));
+    const [created] = added;
     const records = surface.readRows();
-    need(samePackages(before, next) && sameList(before.entries, survivors, sameEntry)
-      && added.length <= (modifiers ? 0 : 1) && added.every(entry => entry.pkg === pkg)
-      && (!added.length || next.active === added[0]) && !next.overlays.dialogs.length && !next.overlays.menus.length
-      && (sameEntry(next.active, before.active) || !modifiers && next.active?.pkg === pkg)
+    const pendingOwner = created && !created.pkg && !created.node
+      && (!created.output.form_tid || [';PackageForm', ';ModelForm'].some(suffix =>
+        created.output.form_tid === created.output.card_tid + suffix))
+      && (!created.output.icon || ['maptree-icon-package', 'maptree-icon-workflow'].includes(created.output.icon));
+    const known = (a, b) => sameEntry(a, b) && a.form === b.form;
+    const existingTarget = before.entries.some(entry => entry.pkg === pkg && known(entry, next.active));
+    need(next.root === before.root && samePackages(before, next) && sameList(before.entries, survivors, known)
+      && added.length <= (modifiers ? 0 : 1)
+      && (!created || next.active === created && (created.pkg === pkg || pendingOwner))
+      && !next.overlays.dialogs.length && !next.overlays.menus.length
+      && (known(next.active, before.active) || !modifiers && (existingTarget || !!created))
       && surface.element.isConnected && records.complete && sameList(surface.records, records.items, (a, b) => a === b)
-      && isSelected() && record.data.PackageNode === pkg, 'WORKSPACE_PACKAGE_LIST_CHANGED');
-    if (next.output.blocked) return false;
+      && isSelected() && record.data.PackageNode === pkg, scope);
+    trackCreated(created);
+    if (!state.readyAfterMask(state.withoutRecentCleanMask(next.active, next.overlays.blockingMasks), scope)) return false;
     return modifiers ? Date.now() >= settlesAt : next.active?.pkg === pkg && !!next.active.output.form_tid;
   }, 'WORKSPACE_PACKAGE_LIST_ACTIVATION_UNCONFIRMED');
   return {after, packageListResult: {

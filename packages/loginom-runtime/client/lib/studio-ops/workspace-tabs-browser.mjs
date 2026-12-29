@@ -3,6 +3,7 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
   const input = task.parameters;
   let effectPossible = false;
   const sameEntry = (a, b) => a?.card === b?.card && a?.tab === b?.tab && a?.el === b?.el
+    && a?.cardEl === b?.cardEl && a?.output.tab_tid === b?.output.tab_tid
     && a?.node === b?.node && a?.pkg === b?.pkg
     && a?.output.package_path === b?.output.package_path
     && JSON.stringify(a?.output.navigation_path) === JSON.stringify(b?.output.navigation_path);
@@ -15,8 +16,8 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
   const sameGrid = (a, b) => a?.grid === b?.grid && sameList(a?.records ?? [], b?.records ?? [], (x, y) => x === y)
     && JSON.stringify(a?.values) === JSON.stringify(b?.values) && JSON.stringify(a?.output) === JSON.stringify(b?.output);
   const sameSnapshot = (a, b) => sameWorkspace(a, b) && sameGrid(a.grid, b.grid);
-  const clear = (state, waitingForModelMask = false) => {
-    need(!state.output.blocked || waitingForModelMask, 'WORKSPACE_UI_BLOCKED');
+  const clear = (state, waitingForMask = false) => {
+    need(!state.output.blocked || waitingForMask, 'WORKSPACE_UI_BLOCKED');
     need(!ui.all('.mxCellEditor').length, 'WORKSPACE_LABEL_EDIT_ACTIVE');
     need(!document.activeElement?.closest?.('input,textarea,select,[contenteditable="true"]'),
       'WORKSPACE_TEXT_INPUT_ACTIVE');
@@ -54,7 +55,7 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
     let after = before;
     let closeResult;
     let packageListResult;
-    let selectedModelForm;
+    let selectedForm;
     if (task.verifyOnly) {
       need(observed?.id === task.operationId && observed.source === source && sameSnapshot(observed.state, before)
         && observed.state.output.blocked === before.output.blocked && observed.receipt.output.route_consistent === beforeRoute,
@@ -115,31 +116,35 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
           dispatch(() => target.el.click());
           after = await wait(next => {
             const selected = sameEntry(next.active, target);
-            const sameForm = selected && next.active.form === target.form
-              && next.active.output.form_tid === target.output.form_tid;
+            const sameForm = (a, b) => sameEntry(a, b) && a?.form === b?.form
+              && a?.output.form_tid === b?.output.form_tid;
             const {blockingMasks, dialogs, menus} = next.overlays;
-            const [mask] = blockingMasks;
+            const masks = state.withoutRecentCleanMask(next.active, blockingMasks);
+            const sameRoute = next.hash === before.hash;
+            const exactTarget = selected && sameForm(next.active, target);
             // Studio can briefly mask the active ModelForm root after hiding Home.
-            const waitingForModelMask = returningToModel && sameForm && next.hash === before.hash
-              && !ui.visible(before.active.card.el.dom) && !dialogs.length && !menus.length
-              && blockingMasks.length === 1 && mask === target.form
-              && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && mask.getAttribute('role') === null;
-            clear(next, waitingForModelMask);
-            need(sameTabs(before, next) && samePackages(before, next)
-              && (sameEntry(next.active, before.active) || (selected && (!returningToModel || sameForm))),
-            'WORKSPACE_TAB_CHANGED');
-            return selected && !waitingForModelMask;
+            const modelMask = returningToModel && exactTarget && sameRoute
+              && !ui.visible(before.active.card.el.dom) && state.isTransitionMask(masks, target.form);
+            const waitingForMask = !dialogs.length && !menus.length && (modelMask ||
+              sameRoute && (sameForm(next.active, before.active) || exactTarget)
+              && !state.readyAfterMask(masks, 'WORKSPACE_UI_BLOCKED'));
+            clear(next, waitingForMask);
+            need(next.root === before.root && sameList(before.entries, next.entries, sameForm) && samePackages(before, next)
+              && (sameForm(next.active, before.active) || exactTarget), 'WORKSPACE_TAB_CHANGED');
+            return exactTarget && !waitingForMask;
           }, 'WORKSPACE_TAB_UNCONFIRMED');
-          if (returningToModel) selectedModelForm = target.form;
+          selectedForm = target.form;
         }
       }
     }
 
     const route = after === before ? beforeRoute : await routeMatches(after);
     const confirmed = read();
-    need(sameSnapshot(after, confirmed) && (!effectPossible || !confirmed.output.blocked), 'WORKSPACE_TAB_CHANGED');
-    if (selectedModelForm) {
-      need(confirmed.active.form === selectedModelForm
+    need(sameSnapshot(after, confirmed) && (!effectPossible || (
+      !confirmed.output.blocked && confirmed.active?.form === after.active?.form
+      && confirmed.active?.output.form_tid === after.active?.output.form_tid)), 'WORKSPACE_TAB_CHANGED');
+    if (selectedForm) {
+      need(confirmed.active.form === selectedForm
         && confirmed.active.output.form_tid === after.active.output.form_tid, 'WORKSPACE_TAB_CHANGED');
       clear(confirmed);
     }
