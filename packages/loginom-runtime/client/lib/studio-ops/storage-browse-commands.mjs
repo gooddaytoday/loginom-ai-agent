@@ -30,10 +30,49 @@ export function storageBrowseCommand(ui, before, request, task) {
     const toolbar = ui.one(ui.exact(toolbarTid));
     const button = control(toolbar, toolbarTid + ';btnFilestorage');
     const sourceTab = before.tab;
-    const openedFiles = after => !!after.form && after.tab.isConnected
-      && after.prepared.tab.isConnected && before.tabs.every(tab => tab.isConnected)
-      && after.tab !== sourceTab && !before.tabs.includes(after.tab)
-      && after.tabs.filter(tab => !before.tabs.includes(tab)).length === 1;
+    const workspaceTabs = () => [...document.querySelectorAll('[data-tid]')].filter(tab =>
+      /^MF;cntMain;cntWorkspace;Workspace;t\.br;tb(?:-\d+)?$/.test(tab.getAttribute('data-tid')));
+    const tabElements = workspaceTabs();
+    const tabTids = new Set(tabElements.map(tab => tab.getAttribute('data-tid')));
+    const cards = before.workspace.items?.items;
+    const fromWorkflow = before.preparedWorkflow && !before.favorites && before.directory === undefined;
+    const roster = fromWorkflow && Array.isArray(cards)
+      ? cards.map(card => ({card, tab: card.tab, element: card.tab?.el?.dom})) : [];
+    const filesCards = roster.filter(({card}) => card.Controller?.FController?.constructor?.name === 'FileStorageForm');
+    const existing = filesCards.length === 1 ? filesCards[0] : null;
+    const existingTid = existing?.element?.getAttribute('data-tid');
+    const controller = existing?.card.Controller;
+    const form = controller?.FController;
+    const formRoot = form?.FView?.el?.dom ?? form?.View?.el?.dom;
+    const sourceController = before.controller;
+    const sourceForm = sourceController?.FController;
+    const workflow = sourceController?.Node?.data?.node;
+    const owner = before.prepared.stepSession;
+    const packageNode = before.prepared.packageNode;
+    const reopenedFiles = after => {
+      if (!existing || after.card !== existing.card || after.tab !== existing.element || after.tabTid !== existingTid
+        || after.controller !== controller || after.form !== form || !formRoot?.isConnected
+        || (form.FView?.el?.dom ?? form.View?.el?.dom) !== formRoot
+        || (after.directory !== undefined && after.directory !== '/')) return false;
+      const currentCards = after.workspace.items?.items;
+      const currentTabs = workspaceTabs();
+      return workflow && roster.some(({card}) => card === before.card)
+        && after.prepared.stepSession === owner && after.prepared.packageNode === packageNode
+        && after.prepared.tab === sourceTab
+        && (after.prepared.nodeTargetWorkflowNode ?? after.prepared.stepWorkflowNode) === workflow
+        && before.card.Controller === sourceController && sourceController.FController === sourceForm
+        && sourceController.Node?.data?.node === workflow
+        && currentCards?.length === roster.length
+        && roster.every(({card, tab, element}, index) =>
+          currentCards[index] === card && card.tab === tab && tab?.el?.dom === element)
+        && tabElements.length === currentTabs.length && tabElements.every(tab => currentTabs.includes(tab));
+    };
+    const openedFiles = after => {
+      if (!after.form || !after.tab.isConnected || !after.prepared.tab.isConnected
+        || after.tab === sourceTab || !before.tabs.every(tab => tab.isConnected)) return false;
+      if (tabElements.includes(after.tab)) return reopenedFiles(after);
+      return !tabTids.has(after.tabTid) && after.tabs.filter(tab => !before.tabs.includes(tab)).length === 1;
+    };
     return {
       perform: () => button.click(),
       recoveryTarget: openedFiles,
