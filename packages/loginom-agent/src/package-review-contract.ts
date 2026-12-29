@@ -173,9 +173,11 @@ export function wrongFindings(report: PackageFixReport, plan: PackageReviewPlan)
 
 /**
  * Whether what a step of this fix read is still the original's, and whether it is what the saved copy gives. `unsaved`: it
- * would be, once the copy is saved.
+ * would be, once the copy is saved. `behind`: it is, until the copy gets a change that the report calls done.
  */
-export type NumbersRead = (operationId: string) => { original: boolean; current: boolean; unsaved?: boolean } | undefined
+export type NumbersRead = (operationId: string) =>
+  | { original: boolean; current: boolean; unsaved?: boolean; behind?: boolean }
+  | undefined
 
 /**
  * Everything wrong with a report at once, so that one repair is enough. `shown` tells whether a step of this turn with that
@@ -270,7 +272,11 @@ function wrongTotals({ items, totals = [], totalsMissing = "" }: PackageFixRepor
     ],
     [
       `afterBy is not after the last change of the calculation in this turn, read these numbers again now with a new operation_id, ${refusedRead}`,
-      by("afterBy", (at) => at?.current === false && !at.unsaved),
+      by("afterBy", (at) => at?.current === false && !at.unsaved && !at.behind),
+    ],
+    [
+      `afterBy is before a change that a finding calls done and the file does not have yet, save the copy and, if its comparison shows that change, read these numbers again after it with a new operation_id, ${refusedRead}`,
+      by("afterBy", (at) => at?.behind === true),
     ],
   ])
 }

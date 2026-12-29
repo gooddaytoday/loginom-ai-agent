@@ -389,10 +389,16 @@ const mayHaveSaved = (call: Call) =>
 /**
  * Where the steps of a fix read the numbers of the result: before its first change of the calculation, also in an earlier
  * round, or in the state of the saved copy. A change that never reached the file does not make its numbers old, and neither
- * do settings that a node had already. The review itself reads no numbers, and what was read before it may have changed
- * since: the person works in Loginom between the turns.
+ * do settings that a node had already. Where the report calls a finding done by such a change, no numbers from before it
+ * count: the next save puts it into the file. The review itself reads no numbers, and what was read before it may have
+ * changed since: the person works in Loginom between the turns.
  */
-export function numbersRead(stored: readonly SessionMessage.MediaInfo[], turn: Messages, packagePath: string): NumbersRead {
+export function numbersRead(
+  stored: readonly SessionMessage.MediaInfo[],
+  turn: Messages,
+  packagePath: string,
+  items: PackageFixReport["items"],
+): NumbersRead {
   const own = new Set(turn.map(({ id }) => id))
   const { rounds, calls, foreign, edits } = fixSteps([...stored.filter(({ id }) => !own.has(id)), ...turn], packagePath)
   const begun = calls.length - callsOf(turn).length
@@ -403,20 +409,24 @@ export function numbersRead(stored: readonly SessionMessage.MediaInfo[], turn: M
   )
   const file = calls.findLastIndex((call, at) => !foreign(at) && mayHaveSaved(call))
   const saved = changed.filter(({ at }) => file < 0 || at <= file)
+  const ahead = changed.find((edit) => !saved.includes(edit))?.at ?? Infinity
+  // The first one: Loginom answers a repeated operation_id with the result it already had.
+  const place = (operationId?: string) =>
+    calls.findIndex(({ name, state }) => !isPoll(name) && state.status !== "streaming" && state.input.operation_id === operationId)
+  const done = changedFindings(items).some(({ checkedBy }) => checkedBy && place(checkedBy) >= ahead)
 
   return (operationId) => {
     if (!stepShown(rounds, operationId)) return
-    // The first one: Loginom answers a repeated operation_id with the result it already had.
-    const at = calls.findIndex(
-      ({ name, state }) => !isPoll(name) && state.status !== "streaming" && state.input.operation_id === operationId,
-    )
+    const at = place(operationId)
     if (foreign(at)) return
+    const current = at >= Math.max(begun, saved.at(-1)?.at ?? 0)
     // A change that calculates at once shows its own result.
-    const unsaved = changed.some((edit) => !saved.includes(edit) && edit.at <= at)
+    const unsaved = at >= ahead
     return {
       original: at < (changed[0]?.at ?? Infinity),
-      current: at >= Math.max(begun, saved.at(-1)?.at ?? 0) && !unsaved,
+      current: current && !unsaved && !done,
       ...(unsaved && at >= Math.max(begun, changed.at(-1)?.at ?? 0) && { unsaved }),
+      ...(current && !unsaved && done && { behind: done }),
     }
   }
 }

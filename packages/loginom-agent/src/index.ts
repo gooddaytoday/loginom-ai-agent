@@ -947,7 +947,7 @@ export default (
             throw new Tool.Error({ message: `LOGINOM_SCOPE_DENIED: tool ${packageFixReportTool} is not available in this task` })
           const messages = await ctx.session.turnMessages({ sessionID: call.sessionID, promptID })
           const stored = await storedMessages(call.sessionID)
-          const read = numbersRead(stored, messages, plan.packagePath)
+          const read = numbersRead(stored, messages, plan.packagePath, report.items)
           const settled = detailsSettled(messages)
           const taken = settled ? withoutWrongDetails(report, read) : report
           const wrong = validateFixReport(taken, plan, (operationId) => stepShown(messages, operationId), settled ? undefined : read)

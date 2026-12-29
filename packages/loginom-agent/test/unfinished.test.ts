@@ -569,7 +569,7 @@ const path = "/user/a.lgp"
 const reviewed = { ...answer([call(packageReviewReportTool, { packagePath: path })]), id: "review" }
 /** Where these steps read the numbers of a fix: `turn` is the one that reports, `stored` what the conversation had before. */
 const readBy = (turn: Part[], ...stored: unknown[]) =>
-  numbersRead(stored as Messages, [{ type: "user", id: "ask" }, { ...answer(turn), id: "own" }] as unknown as Messages, path)
+  numbersRead(stored as Messages, [{ type: "user", id: "ask" }, { ...answer(turn), id: "own" }] as unknown as Messages, path, [])
 const set = (id: string) => edit(id, { parameters: { formula: id } })
 
 test("the numbers of the original are read before the first change of the fix, and those of the copy after the last", () => {
@@ -689,6 +689,23 @@ test("a report that calls the numbers unread goes back once, with the steps that
   expect(untold([step("base"), set("edit"), step("check"), save()])).toBeUndefined()
   expect(untold(turn, { totals: [] })).toBeUndefined()
   expect(untold(turn, { totalsMissing: "Не считал", items: [{ ...items[0]!, status: "failed" }] })).toBeUndefined()
+})
+
+test("numbers from before a change that the report calls done and the file does not have are not those of the copy", () => {
+  const read = (turn: Part[], ...items: { status: "fixed" | "unchecked" | "failed"; checkedBy?: string; findingId?: string }[]) =>
+    numbersRead([], [{ type: "user", id: "ask" }, { ...answer(turn), id: "own" }] as unknown as Messages, path,
+      items.map((item) => ({ findingId: "period", text: "Что вышло", ...item })))("check")
+  const turn = [step("base"), set("edit"), step("check"), compared("save", "total"), setOn("more", "joined")]
+  const first = { status: "fixed" as const, checkedBy: "check" }
+  // The next save puts that change into the file, and the card would have the numbers of a copy that is no longer there.
+  expect(read(turn, first, { status: "fixed", checkedBy: "more" })).toEqual({ original: false, current: false, behind: true })
+  expect(read([...turn, step("refused", "FAILED")], first, { status: "unchecked", checkedBy: "refused" })).toMatchObject({ current: false, behind: true })
+  // Once it is saved, the comparison tells whether it changed anything.
+  expect(read([...turn, compared("again", "total", "joined")], first, { status: "fixed", checkedBy: "more" })).toEqual({ original: false, current: false })
+  expect(read([...turn, compared("again", "total")], first, { status: "fixed", checkedBy: "more" })).toEqual({ original: false, current: true })
+  // Seen on 28.12: what came after the save failed, and the numbers of the saved copy stand. So with a name given last.
+  expect(read([...turn, step("refused", "FAILED")], first, { status: "failed", checkedBy: "refused" })).toEqual({ original: false, current: true })
+  expect(read([...turn, step("name")], first, { status: "fixed", checkedBy: "name", findingId: "tidy-scheme" })).toEqual({ original: false, current: true })
 })
 
 test("a further round has the numbers of the original from the first one, and reads those of the copy again", () => {

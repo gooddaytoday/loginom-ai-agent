@@ -385,6 +385,7 @@ describe("package review report and plan", () => {
     const steps: Record<string, NonNullable<ReturnType<NumbersRead>>> = {
       first: { original: true, current: false },
       ahead: { original: false, current: false, unsaved: true },
+      behind: { original: false, current: false, behind: true },
       between: { original: false, current: false },
       last: { original: false, current: true },
     }
@@ -433,6 +434,12 @@ describe("package review report and plan", () => {
       const refused = told({ totals: [{ ...revenue, afterBy: "ahead" }] }, period)
       expect(refused).toMatch(/not in the file yet[^:]*save the copy[^:]*run nothing[^:]*: «Выручка» \(ahead\)/)
       expect(refused).not.toContain("again now")
+    })
+
+    test("from before a change that is done but not in the file ask for a save first, and for one read after it", () => {
+      const refused = told({ totals: [{ ...revenue, afterBy: "behind" }] }, period)
+      expect(refused).toMatch(/calls done and the file does not have yet[^:]*save the copy[^:]*if its comparison shows that change, read these numbers again[^:]*totalsMissing[^:]*: «Выручка» \(behind\)/)
+      expect(refused).not.toMatch(/run nothing|again now/)
     })
 
     test("come back together with everything else that is wrong, so that one repair is enough", () => {
