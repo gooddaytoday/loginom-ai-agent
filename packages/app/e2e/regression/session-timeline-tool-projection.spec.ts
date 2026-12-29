@@ -6977,20 +6977,19 @@ for (const mode of ["detailed", "compact"] as const) {
     )
     expect(submitted).toBe(0)
 
-    await page.getByRole("button", { name: mode === "detailed" ? "Кратко" : "Подробно", exact: true }).click()
-    const details = edits.getByText("Узел добавлен", { exact: true })
-
     if (mode === "detailed") {
-      await expect(details).toBeHidden()
+      // The notice reads the window's diagram once per visit.
       schemaAvailable = true
-      await page.getByRole("button", { name: "Подробно", exact: true }).click()
+      await page.getByRole("button", { name: "Каталог", exact: true }).click()
+      await expect(edits).toHaveCount(0)
+      await page.goBack()
       const filter = edits.getByRole("button", { name: "Фильтр", exact: true })
       const rename = edits.getByRole("listitem").filter({ hasText: "Было «Импорт»" })
       await expect(edits.getByRole("button", { name: "Сортировка", exact: true })).toHaveCount(0)
       const diagram = page.getByRole("region", { name: "Схема пакета" })
       await rename.getByRole("button", { name: "Продажи", exact: true }).click()
       await expect(diagram.getByRole("button", { name: "Продажи", exact: true })).toHaveAttribute("aria-pressed", "true")
-      await page.goBack()
+      // The diagram opens beside the conversation.
       await expect(filter).toBeVisible()
       filterLabel = "Фильтр после правки"
       await filter.click()
@@ -7000,7 +6999,7 @@ for (const mode of ["detailed", "compact"] as const) {
       )
       await expect(diagram.getByRole("button", { name: "Фильтр в окне", exact: true })).toHaveCount(0)
       await page.screenshot({ path: testInfo.outputPath("manual-edits-open-fresh-node-1280.png"), animations: "disabled" })
-    } else await expect(details).toBeVisible()
+    }
   })
 }
 

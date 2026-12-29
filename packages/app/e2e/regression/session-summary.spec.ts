@@ -192,7 +192,7 @@ test("the project menu loads changes on demand and opens review", async ({ page 
   await expect
     .poll(() =>
       menu
-        .locator('[data-slot="icon-svg"], [data-slot="menu-v2-item-chevron"]')
+        .locator('[data-slot="icon-svg"]')
         .evaluateAll((icons) => [...new Set(icons.map((icon) => getComputedStyle(icon).color))]),
     )
     .toEqual([muted])

@@ -866,6 +866,9 @@ function mockHandlers(
 
       if (response) return response
 
+      // Every window asks its server for the network mode; a scenario without one is not on Loginom's network.
+      if (ctx.params.rpcID === "loginom.network" && ctx.params.method === "status") return { output: {} }
+
       // The goal plugin's pill reads each routed session's goal; no scenario sets one.
       if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get") return { output: null }
 

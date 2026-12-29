@@ -967,7 +967,8 @@ for (const viewport of [
     status = "ready"
     const packageAction = page.getByRole("button", { name: "Example package action" })
 
-    await expect(packageAction).toHaveCount(0)
+    // An action that accepts a file is offered for a package from the computer too.
+    await expect(packageAction).toHaveCount(1)
     const fromComputer = page.getByRole("button", { name: "С компьютера", exact: true })
     const copyFromPage = page.getByRole("button", { name: "Загрузить копию и открыть" })
 

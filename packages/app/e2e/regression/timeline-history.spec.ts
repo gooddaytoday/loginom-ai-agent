@@ -471,7 +471,7 @@ test.describe("timeline history", () => {
       const timeline = await setupTimeline(page, {
         sessionMessages: messages,
         sessionStatus: { [sessionID]: { type: "busy" } },
-        viewport: { width: 646, height: 1385 },
+        viewport: { width: 620, height: 1385 },
         beforeMessagesResponse: (request) => (request.before ? history.promise : Promise.resolve()),
         onMessages: ({ before, limit, phase }) => {
           if (limit === recoveryHistoryLimit) return

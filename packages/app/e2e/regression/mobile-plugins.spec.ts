@@ -41,7 +41,7 @@ test("mobile files browse, comment, search, and close tabs", async ({ page }) =>
     return !!box && Math.abs(box.x - panel.x - 12) < 2 && Math.abs(box.width - panel.width + 24) < 2
   }
 
-  for (const width of [390, 700]) {
+  for (const width of [390, 620]) {
     await page.setViewportSize({ width, height: 844 })
     await expect.poll(() => fullWidth(editor)).toBe(true)
   }

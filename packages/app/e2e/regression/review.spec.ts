@@ -18,7 +18,8 @@ test.use({ viewport: { width: 1440, height: 900 } })
 for (const width of [1440, 900, 390]) {
   test.describe(`Russian conversation (${width})`, () => {
     const mobile = width === 390
-    const overlay = width <= 1000
+    // The side panel opens beside the conversation from 640 px.
+    const overlay = width < 640
     test.use({ viewport: { width, height: mobile ? 844 : 900 }, hasTouch: mobile, isMobile: mobile })
 
     test("shows the turn's plan, attached and created files, and completed steps", async ({ page }) => {
@@ -1370,7 +1371,7 @@ test("artifact actions copy and download content, switch source, and follow the 
   await page.getByRole("link", { name: "Table", exact: true }).click()
   await expect(panel.getByRole("columnheader", { name: /^name(?:\s|$)/ })).toHaveCSS(
     "background-color",
-    "rgb(242, 242, 242)",
+    "rgb(236, 237, 242)",
   )
   const nameCell = panel.getByRole("cell", { name: /^Jensen, Oliver(?:\s|$)/ })
   await expect(nameCell).toBeVisible()

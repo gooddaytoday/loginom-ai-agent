@@ -2286,7 +2286,7 @@ for (const delivery of ["steer", "queue"] as const) {
       await expect(bubble).toHaveCSS("transition-duration", "0s")
       await expect(pending.locator('[data-slot="user-message-copy-wrapper"]')).toHaveCSS("opacity", "1")
       await expect(meta.getByText("Pending", { exact: true })).toBeVisible()
-      await expect(meta).toHaveText(narrow ? "Pending" : /^Build\s*·\s*Queue Model\s*·\s*Pending$/, {
+      await expect(meta).toHaveText(narrow ? "Pending" : /^Queue Model\s*·\s*Pending$/, {
         useInnerText: true,
       })
       await bubble.evaluate((element) => (element.dataset.deliveryMarker = "pending"))
@@ -2370,7 +2370,7 @@ for (const delivery of ["steer", "queue"] as const) {
 
     if (colors) {
       await expect(bubble).toHaveAttribute("data-delivery-marker", "pending")
-      await expect(meta).toHaveText(narrow ? "" : /^Build\s*·\s*Queue Model$/, {
+      await expect(meta).toHaveText(narrow ? "" : /^Queue Model$/, {
         useInnerText: true,
       })
       await expect(bubble).toHaveCSS("background-color", colors.delivered.background)
