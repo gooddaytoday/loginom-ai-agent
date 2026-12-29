@@ -350,7 +350,8 @@ page = context.pages()[0]
   }
 
   const execNodeAudit=expected.execnode_stage1
-   ?await observeSavedExecNode({graph,want:expected.execnode_stage1,execute,channelFor,origin,load}):null;
+   ?await observeSavedExecNode({graph,want:expected.execnode_stage1,execute,channelFor,origin,load,
+    onDispatch:()=>{state.executionDispatched=true;}}):null;
   if(execNodeAudit)await record({phase:'cold_execnode_graph_verified',...execNodeAudit,settings_applied:false});
   let conditionGraph=null;
   if(expected.condition_audit||expectedOutputs.some(o=>o.output_node_type==='control.condition')){

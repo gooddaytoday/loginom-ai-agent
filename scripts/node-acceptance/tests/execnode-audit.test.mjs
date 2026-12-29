@@ -83,14 +83,21 @@ test('cold graph audit resolves the native reader from the candidate build',asyn
  }),error=>error===absent);
 });
 
-test('cold audit executes the shared base import before either Calculator wizard and always cancels drafts',async()=>{
- for(const fault of [null,'read','lost-links','already-on-formula']){
+test('cold audit executes the shared base import before either Calculator wizard and always cancels drafts',async t=>{
+ for(const [fault,title] of [
+  [null,'both Calculator wizards are inspected and cancelled'],
+  ['read','the wizard is cancelled on a formula read error'],
+  ['lost-links','an import is marked as dispatched before launch even if the wizard reports lost links'],
+  ['already-on-formula','the formula page can open directly'],
+ ])await t.test(title,async()=>{
   const actions=[];
+  const state={executionDispatched:false};
   const importSteps=['prepare import','launch import','identify import','complete import'];
   const importChannel={};
   const readError=Error('formula observation failed');
   const params={
    graph,want:{...expected,base:{...expected.base,expression:'X+1'},decoy:{...expected.decoy,expression:'X+2'}},
+   onDispatch(){state.executionDispatched=true;},
    load:async path=>{
     if(path==='client/lib/control-execnode-context.mjs')return {makeExecNodeReadCode:()=>null};
     assert.equal(path,'client/lib/node-execution-procedure.mjs');
@@ -100,7 +107,10 @@ test('cold audit executes the shared base import before either Calculator wizard
      assert.deepEqual(options,{allowDeactivate:true});
      return {
       async prepare(){actions.push('prepare import');},
-      async launchGraph(){actions.push('launch import');},
+      async launchGraph(){
+       assert.equal(state.executionDispatched,true,'The import must be marked before launchGraph');
+       actions.push('launch import');
+      },
       async identify(){actions.push('identify import');},
       async waitCompleted(){
        actions.push('complete import');
@@ -167,5 +177,5 @@ test('cold audit executes the shared base import before either Calculator wizard
    const steps=fault==='already-on-formula'?['read','close']:['next','read','close'];
    assert.deepEqual(actions,[...importSteps,'open main',...steps,'open decoy',...steps]);
   }
- }
+ });
 });

@@ -28,7 +28,7 @@ export function verifyExecNodeGraph(graph,want,proof){
  return {node:exec.ref,bases:[base.ref,decoy.ref],input:source.ref,output:proof.output,vendor_id:proof.vendor_id,save_own_configuration:false};
 }
 
-export async function observeSavedExecNode({graph,want,execute,channelFor,origin,load}){
+export async function observeSavedExecNode({graph,want,execute,channelFor,origin,load,onDispatch}){
  const node=single(labeled(graph,'control.exec_node',want.exec_node.label),'NODE').ref;
  const calculator_ids=graph.nodes.filter(n=>n.type==='transform.calculator'
   &&[want.base.label,want.decoy.label].includes(n.label)).map(n=>n.ref.node_id);
@@ -42,6 +42,7 @@ export async function observeSavedExecNode({graph,want,execute,channelFor,origin
   const {ref}=single(labeled(graph,'imports.text',label),'BASE_IMPORT');
   const driver=createNodeExecutionProcedure(channelFor(ref,'execnode-base-import'),ref,{allowDeactivate:true});
   await driver.prepare();
+  onDispatch();
   await driver.launchGraph();
   await driver.identify();
   const execution=await driver.waitCompleted();
