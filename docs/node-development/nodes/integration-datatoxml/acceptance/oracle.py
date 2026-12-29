@@ -102,6 +102,8 @@ def compute():
 
 
 def datetime_content(value):
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
     # XSD validates the syntax. Keep exact fractional digits separate from datetime's microseconds.
     fraction = re.search(r"\.([0-9]+)", value)
     if fraction is None:
