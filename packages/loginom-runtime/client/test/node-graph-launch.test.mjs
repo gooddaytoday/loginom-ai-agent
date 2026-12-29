@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createNodeExecutionProcedure,finishConfiguredGraph} from '../lib/node-execution-procedure.mjs';
+import {createNodeProcedure,NodeReadinessTimeout} from '../lib/node-procedure.mjs';
 const node={document_id:'doc',workflow_id:'flow',node_id:'node'};
 function fixture({selected=false,fail=false,active=false,allowDeactivate=false,loseDeactivation=false,createDriver=createNodeExecutionProcedure}={}){
  const actions=[],observations=[];let consoleOpen=false;
@@ -85,6 +86,95 @@ test('lost deactivation response blocks retries and does not execute',async()=>{
  const f=fixture({active:true,allowDeactivate:true,loseDeactivation:true});await f.driver.prepare();await assert.rejects(f.driver.launchGraph(),/lost deactivation/);
  await assert.rejects(f.driver.launchGraph());assert.equal(f.actions.filter(a=>a.verb==='deactivate_graph_node').length,1);
  assert.equal(f.actions.filter(a=>a.verb==='execute_graph_node').length,0);
+});
+
+function replayLaunchEpoch({unstable=false,refuseFirst=false}={}) {
+ const workflow={workflow_id:node.workflow_id,prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',
+  navigation_path:[{tid:'flow',label:'Scenario'}]};
+ const operation={id:'graph-launch',deadline:1800,action:{action_key:'node.apply',revision:'1'}};
+ const prepared={...node,verified:true,surface:'graph',tid:'MF;TF-1;Graph;Node',locked:false};
+ const processes={verified:true,show_completed:true,inventory_complete:true,root_id:'root',processes:[],node_context:prepared};
+ const state={origin:'http://example.test',loginom_build:'7.4.2',workflow_ref:workflow,
+  scan:{complete:true},wizard:{status:'absent'},prepared_node_context:prepared};
+ const control=(ref,tid,verb)=>({ref:'ui-'+ref,tid,allowed_actions:[verb],signature:{tag:'button'},enabled:true});
+ const button=control('progress','MF;cntMain;tlbMainToolbar;btnProgress','click');
+ const grid=control('grid','ConsoleForm;ProgressForm;trpProgress;grd;tbl','right_click');
+ const close=control('close','ConsoleForm;btnClose','click');
+ const filter={...control('filter','mnContextMenu;mniShowCompletedProcesses','press'),allowed_actions:['press','click']};
+ const records=[],gestures=[],executeAttempts=[];
+ let time=1,consoleOpen=false,menuOpen=false,active=true,settlingSince,firstRevision=1;
+ const channel=createNodeProcedure({
+  operation,preparedNodeContext:{document_id:node.document_id,workflow_ref:workflow,node},
+  targetOrigin:state.origin,targetBuild:state.loginom_build,now:()=>time,monotonicNow:()=>time,
+  wait:async ms=>{time+=ms;},
+  record:async row=>{records.push(structuredClone(row));return structuredClone(row);},
+  wrapMutation:(code,reference)=>({code,reference}),
+  execute:async code=>{
+   if(typeof code==='string'){
+    if(code.includes('async function readNodeProcesses('))return structuredClone(processes);
+    if(code.includes('async function readOutputContext('))return {verified:true,node_selected:true,node_context:prepared};
+    const revision=active?1:firstRevision+(unstable?time-settlingSince:Number(time>settlingSince));
+    const mode=active?'deactivate':'execute';
+    const launch={...control('launch',workflow.prefix+';ModelForm;btnToggleActivateCurrent',mode+'_graph_node'),
+     graph_execution:{node_id:node.node_id,mode,source:'native_selected_graph_node'}};
+    const elements=[button,launch,...(consoleOpen?[grid,close]:[]),...(menuOpen?[filter]:[])];
+    return {status:'SUCCEEDED',output:structuredClone({...state,dom_epoch:{document:'dom',revision},
+     ui:{elements,masks:[],dialogs:[],truncated:{dialogs:false,masks:false}}})};
+   }
+   const {action}=records.findLast(r=>r.phase==='node_step_prepared');
+   const receipt={action_key:'ui.act',operation_id:code.reference.id,cleanup_complete:true};
+   if(action.verb==='deactivate_graph_node'){
+    active=false;settlingSince=time;firstRevision=2;
+   }
+   if(action.verb==='execute_graph_node'){
+    const {revision}=records.findLast(r=>r.phase==='node_observation_completed').outcome.output.dom_epoch;
+    executeAttempts.push(revision);
+    if(refuseFirst&&executeAttempts.length===1){
+     settlingSince=time;firstRevision=4;
+     return {...receipt,status:'NOT_APPLIED',phase:'preconditions',effect_possible:false,error:{code:'UI_EPOCH_CHANGED'},trace:[]};
+    }
+   }
+   if(action.ref===button.ref)consoleOpen=true;
+   if(action.ref===grid.ref)menuOpen=true;
+   if(action.ref===filter.ref)menuOpen=false;
+   if(action.ref===close.ref)consoleOpen=false;
+   if(action.verb.endsWith('_graph_node'))gestures.push(action.verb);
+   return {...receipt,status:'SUCCEEDED',effect_possible:true};
+  },
+ });
+ const driver=createNodeExecutionProcedure(channel,node,{allowDeactivate:true});
+ const samples=condition=>records.filter(r=>r.phase==='node_observation_sample'&&r.readiness.condition===condition)
+  .map(r=>r.outcome.output.dom_epoch.revision);
+ return {driver,records,gestures,executeAttempts,samples,operation,now:()=>time};
+}
+
+test('LAB-8909 executes once after two ready snapshots at the same post-deactivation epoch',async()=>{
+ const f=replayLaunchEpoch();
+ await f.driver.prepare();
+ await f.driver.launchGraph();
+ assert.deepEqual(f.samples('native execution control for selected node'),[2,3,3]);
+ assert.deepEqual(f.executeAttempts,[3]);
+ assert.deepEqual(f.gestures,['deactivate_graph_node','execute_graph_node']);
+});
+
+test('LAB-8909 dispatches no Execute while the DOM keeps changing through the original deadline',async()=>{
+ const f=replayLaunchEpoch({unstable:true});
+ await f.driver.prepare();
+ await assert.rejects(f.driver.launchGraph(),NodeReadinessTimeout);
+ assert.equal(f.now(),1800);
+ assert.equal(f.operation.deadline,1800);
+ assert.deepEqual(f.executeAttempts,[]);
+ assert.deepEqual(f.gestures,['deactivate_graph_node']);
+});
+
+test('LAB-8909 an authorized Execute refresh requires two ready snapshots at the refreshed epoch',async()=>{
+ const f=replayLaunchEpoch({refuseFirst:true});
+ await f.driver.prepare();
+ await f.driver.launchGraph();
+ assert.equal(f.records.filter(r=>r.phase==='node_step_refresh_authorized').length,1);
+ assert.deepEqual(f.samples('execute the configured graph node'),[4,5,5]);
+ assert.deepEqual(f.executeAttempts,[3,5]);
+ assert.deepEqual(f.gestures,['deactivate_graph_node','execute_graph_node']);
 });
 
 test('process prepare materializes console before requesting its native history',async()=>{
