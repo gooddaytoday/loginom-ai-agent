@@ -27,7 +27,8 @@ const columns = {
   path: ['colFilePath', 'FilePath', 'ASC'],
   delete: ['colDelete', null, null],
 };
-const direction = {enum: ['ASC', 'DESC', null]};
+const sortDirection = {enum: ['ASC', 'DESC']};
+const direction = {enum: [...sortDirection.enum, null]};
 
 const browserArgs = [storageBrowseModel, readStorageFavorites, storageFavoritesCommand, storageBrowseCommand,
   storageBrowseMenu, storageBrowseColumn, storageBrowseShare, makeStudioReceipt];
@@ -55,6 +56,7 @@ export const storageBrowseOp = {
       group: bool, visible: bool, service: {enum: ['publish', 'job']},
       view: {enum: ['tile', 'table']},
       column: {enum: Object.keys(columns).filter(column => column !== 'delete')},
+      direction: {...sortDirection, description: 'Exact sort direction. Omit to toggle the visible column.'},
       movement: {enum: ['first', 'last', 'previous', 'next']},
     }, ['operation_id', 'command', 'tab_tid']),
     annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false},
@@ -138,6 +140,8 @@ export const storageBrowseOp = {
         throw Error('Navigate requires both the current Files directory and a target destination');
       admitNativeName(parameters.destination);
     }
+    if (parameters.direction !== undefined && parameters.command !== 'sort')
+      throw Error('Direction is only supported by sort');
     if (parameters.command === 'cancel_service' && !['publish', 'job'].includes(parameters.service))
       throw Error('Choose an explicit service form to open and cancel');
     const packagePath = ['open_package', 'cancel_service'].includes(parameters.command)
@@ -292,7 +296,8 @@ async function runStorageBrowse(page, task, runtime, poll, _evaluate, model, rea
         }
         if (!task.verifyOnly && attempt.plan.advance?.(current, expectedModal))
           return attempt.plan.permissionDenied?.() === true ? waiting() : null;
-        if (expectedModal || expectedMenu || (attempt.plan.perform && !attempt.plan.verified(current))) return waiting();
+        if (expectedModal || expectedMenu
+          || ((attempt.plan.perform || attempt.plan.verified) && !attempt.plan.verified?.(current))) return waiting();
         const serviceForbidden = attempt.plan.permissionDenied?.() === true;
         const result = serviceForbidden ? null : output(current, attempt.plan.result?.(current) ?? attempt.plan.details);
         current.prep.storageBrowseVerified = {...attempt, verified: context};

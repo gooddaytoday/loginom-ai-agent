@@ -156,19 +156,50 @@ export function storageBrowseCommand(ui, before, request, task) {
     };
   }
   if (request.command === 'sort') {
-    const header = before.headers.find(item => item.column === request.column);
-    need(header?.first && control(formEl, header.element.getAttribute('data-tid')) === header.element,
-      'The requested sort column is hidden or unavailable');
-    const label = ui.one(ui.all('.x-column-header-text-inner', header.element));
-    need(label && !label.closest('.bg-gridheader-checker-icon'), 'The sort label is unavailable');
-    const direction = header.direction === 'ASC' ? 'DESC' : header.direction === 'DESC' ? 'ASC' : header.first;
-    const checked = before.entries.filter(entry => entry.checked).map(entry => entry.path);
+    const findHeader = state => state.headers.find(item => item.column === request.column);
+    const header = findHeader(before);
+    need(header?.first, 'The requested sort column is hidden or unavailable');
+    const opposite = direction => direction === 'ASC' ? 'DESC' : 'ASC';
+    const confirmed = (state, direction) => {
+      const current = findHeader(state);
+      return current?.direction === direction
+        && !current.element.classList.contains('x-column-header-sort-' + opposite(direction))
+        && state.sorters.some(sorter => sorter.property === header.property && sorter.direction === direction);
+    };
+    const loadCount = store.loadCount;
+    const rows = new Map(before.rows.map(({record, entry}) => [record, entry]));
+    const sameModel = after => after.grid === before.grid && after.view === before.view && after.store === store
+      && after.directory === before.directory && store.loadCount === loadCount && after.rows.length === rows.size
+      && after.rows.every(({record, entry}) => {
+        const prior = rows.get(record);
+        return prior?.path === entry.path && prior.kind === entry.kind
+          && prior.selected === entry.selected && prior.checked === entry.checked;
+      });
+    if (request.direction && header.direction) {
+      need(confirmed(before, header.direction), 'The current sort arrow differs from the Files sorters');
+      if (request.direction === header.direction)
+        return {verified: after => sameModel(after) && confirmed(after, request.direction)};
+    }
+    const sortLabel = (state, item) => {
+      const element = control(state.formEl, item.element.getAttribute('data-tid'));
+      const label = ui.one(ui.all('.x-column-header-text-inner', element));
+      need(element === item.element && label && !label.closest('.bg-gridheader-checker-icon'),
+        'The sort label is unavailable');
+      return label;
+    };
+    const label = sortLabel(before, header);
+    let expected = header.direction ? opposite(header.direction) : header.first;
+    const target = request.direction ?? expected;
     return {
       perform: () => clickAtCenter(label),
-      verified: after => after.headers.some(item => item.column === header.column && item.direction === direction)
-        && after.sorters.some(sorter => sorter.property === header.property && sorter.direction === direction)
-        && after.entries.filter(entry => entry.checked).length === checked.length
-        && after.entries.every(entry => entry.checked === checked.includes(entry.path)),
+      advance: expected === target ? undefined : after => {
+        if (expected === target || !sameModel(after) || !confirmed(after, expected)) return false;
+        const nextLabel = sortLabel(after, findHeader(after));
+        expected = target;
+        clickAtCenter(nextLabel);
+        return true;
+      },
+      verified: after => expected === target && sameModel(after) && confirmed(after, target),
     };
   }
   const exactRow = before.rows?.find(row => row.entry.name === request.name && before.entries.includes(row.entry));

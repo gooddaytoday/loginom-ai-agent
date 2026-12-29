@@ -23,7 +23,7 @@ directories is refused. To enter a nested assigned root, use `navigate` with tha
 | `range` | From one focused and selected anchor, supply the rendered endpoint `name`. The range follows current table order and includes both ends. |
 | `move` | Supply `movement` as `first`, `last`, `previous` or `next`. Moves within the current order when the target is rendered. |
 | `search` | Supply the whole `query` on each call. Returns matches in table order and focuses the first match from the current focus with wraparound. Empty query resets this request's search. No match preserves the choice. |
-| `sort` | Supply visible `column` as `name`, `type`, `path`, `size`, `modified`, `read_only` or `checked`. Advances the native sort direction and returns the header and store sorters. |
+| `sort` | Visible `column`: `name`, `type`, `path`, `size`, `modified`, `read_only` or `checked`. Set `direction` to `ASC` or `DESC`. Omit it to toggle. Returns the header, sorters and row order. |
 | `column` | Supply `column` and boolean `visible`. Set visibility through the Columns submenu. The last visible column stays available. |
 | `context` | Supply `name` for one rendered row, `group: true` for the verified group, or omit both for the table background. Returns observed menu commands and closes the menu. |
 | `full_paths` | Supply exact `name` or use the verified current selection. Returns text in table order, with LF between paths and trailing slash on folders. |
@@ -31,6 +31,9 @@ directories is refused. To enter a nested assigned root, use `navigate` with tha
 | `return` | From Files or Favorites, reactivate the prepared scenario tab. Both tabs stay open. |
 | `cancel_service` | With a single exact LGP already selected, supply `name` and `service` as `publish` or `job`. Verifies the package field and uses the form's cancel control. |
 | `share` | Read the current Files page's absolute and relative Share fields and close the popup. At the root only the absolute field is visible. |
+
+Use `column` to show hidden sort columns (`path`, `read_only`). A matching arrow and store
+sorter need no click. Initial name order has no arrow. Inspect unconfirmed sorts by operation ID.
 
 A complete model can contain rows that are outside the current virtual viewport. `rendered`,
 `focused`, `selected` and `checked` describe separate states. A row gesture requires a visible
