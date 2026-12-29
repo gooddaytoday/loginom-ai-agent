@@ -1,0 +1,58 @@
+{
+  "origin": "synthetic Stage 0 fixtures",
+  "csv": {
+    "encoding": "UTF-8",
+    "delimiter": ",",
+    "decimal_separator": ".",
+    "null_marker": "\\N",
+    "columns": [
+      {
+        "name": "Id",
+        "label": "Id",
+        "type": "integer"
+      },
+      {
+        "name": "Text",
+        "label": "Text",
+        "type": "string"
+      },
+      {
+        "name": "Occurred",
+        "label": "Occurred",
+        "type": "datetime"
+      },
+      {
+        "name": "Amount",
+        "label": "Amount",
+        "type": "real"
+      }
+    ]
+  },
+  "files": [
+    {
+      "path": "acceptance/data/schema.xsd",
+      "size_bytes": 1288,
+      "sha256": "a690941580493c267f0dc4141ae35fe3d553886cbe8c82921f65a28c36fd3f38"
+    },
+    {
+      "path": "acceptance/data/xml-source.csv",
+      "size_bytes": 218,
+      "sha256": "4760586485df825de099c2e359173d46161a8282913b2f8f3a261e0e098b1817"
+    },
+    {
+      "path": "acceptance/data/duplicates.csv",
+      "size_bytes": 85,
+      "sha256": "2270949881f299cf7c2bfdc33450b03ee519d8ea2cf175c2d2ffa397bbe9b542"
+    },
+    {
+      "path": "acceptance/data/empty.csv",
+      "size_bytes": 24,
+      "sha256": "a5779f4663dc2677f697d187670b9e02dc523a0bdf14baeac3178296865971bb"
+    },
+    {
+      "path": "acceptance/data/replace.csv",
+      "size_bytes": 97,
+      "sha256": "9aa84bc362dff0aec499f424c7f111e31c4dfdef602884e6e3769b15a1a68f97"
+    }
+  ]
+}
