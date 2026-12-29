@@ -275,9 +275,10 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         let request;
         try { request = JSON.parse(r?.request ?? 'null'); } catch { return null; }
         const owner = r?.stepSession;
-        if (request?.session !== o.sessionId || request.intent !== 'open_package' || request.packagePath !== entry.packagePath
-            || !['verified','superseded'].includes(r.phase) || r.openSubmitted !== true
-            || !Array.isArray(r.before) || r.before.includes(r.tab) && r.packageInventoryBefore !== 0
+        const opened = request?.intent === 'open_package' && request.packagePath === entry.packagePath
+          && r.openSubmitted === true && Array.isArray(r.before) && (!r.before.includes(r.tab) || r.packageInventoryBefore === 0);
+        const draftReplacement = r?.draftReplaced === true && r.boundPackagePath === entry.packagePath;
+        if (request?.session !== o.sessionId || (!opened && !draftReplacement) || !['verified','superseded'].includes(r.phase)
             || !r.packageNode || normalized(r.packageNode.PackageFileName) !== entry.packagePath || r.packageNode.ReadOnly !== entry.readOnly
             || r.tab?.getAttribute('data-tid') !== entry.tabTid || !document.contains(r.tab)
             || owner?.account !== o.account || owner.connection !== state.connection || owner.nativeSession !== state.serverSession
@@ -692,6 +693,8 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
             || m.FServerConnection.Connected !== true || m.PackageNodes?.Count !== 0
             || cleanup?.document !== document || cleanup.identity !== JSON.stringify(o)
             || cleanup.connection !== m.FServerConnection || cleanup.serverSession !== m.FServerConnection.Session) return {safe:false};
+        if (o.ownedPackages && cleanup.inventoryAfterClose?.() !== true) return {safe:false,reason:'PACKAGE_INVENTORY_CHANGED'};
+        if (cleanup.hasCloseDialog?.()) return {safe:false,reason:'DIALOG_OR_OPERATION_OPEN'};
         const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
         const hasBlocker = selector => cleanup.hasBlockingDialog?.(selector) ?? [...document.querySelectorAll(selector)].some(visible);
         if (hasBlocker('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')) return false;
@@ -705,7 +708,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       }, options, {timeout:remaining(30000)});
       const state = await observed.jsonValue();
       await observed.dispose();
-      if (!state?.safe) return finish('BLOCKED', 'CLEANUP_UNCONFIRMED');
+      if (!state?.safe) return finish('BLOCKED', state?.reason ?? 'CLEANUP_UNCONFIRMED');
       if (!state.menu) {
         receipt.logout_menu_step='retry_click';
         await at('MF;cntMain;tlbMainToolbar;btnAvatar').click({timeout:remaining()});
@@ -713,9 +716,12 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     }
     receipt.stage = 'logout_account_readback';
     if ((await at('MF;AppMenuForm;p.h;p.t').innerText({timeout:remaining()})).trim() !== account) return finish('BLOCKED', 'LOGOUT_ACCOUNT_CHANGED');
-    // Native close already removed every package; logout cannot discard work.
+    const logoutSelector = '[data-tid="MF;AppMenuForm;btnLogOut"]';
+    const disabled = ':disabled,[aria-disabled="true"],.x-item-disabled,.x-btn-disabled,.x-menu-item-disabled';
+    receipt.stage = 'logout_click';
+    await page.locator(logoutSelector+':not(:is('+disabled+'),:is('+disabled+') *)').click({trial:true,timeout:remaining()});
     receipt.stage = 'logout_inventory_readback';
-    const logoutGuard = await page.evaluate(o => {
+    const logoutGuard = await page.evaluate(({options:o,deadline,logoutSelector,disabled}) => {
       const m = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree;
       const state = globalThis.__loginomDockCleanupV1;
       // Close may await native callbacks. Its original session must still own
@@ -726,11 +732,23 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if (o.ownedPackages && state.inventoryAfterClose?.() !== true) return 'PACKAGE_INVENTORY_CHANGED';
       if (state.hasCloseDialog?.())
         return 'DIALOG_OR_OPERATION_OPEN';
-      return m?.PackageNodes?.Count === 0 && m.FServerConnection.UserName === o.account ? null : 'LOGOUT_INVENTORY_CHANGED';
-    }, options);
-    if(logoutGuard)return finish('BLOCKED',logoutGuard);
-    receipt.stage = 'logout_click';
-    await at('MF;AppMenuForm;btnLogOut').click({timeout:remaining()});
+      if (!(m?.PackageNodes?.Count === 0 && m.FServerConnection.UserName === o.account && m.FServerConnection.Connected === true))
+        return 'LOGOUT_INVENTORY_CHANGED';
+      const accounts = document.querySelectorAll('[data-tid="MF;AppMenuForm;p.h;p.t"]');
+      if (accounts.length !== 1 || accounts[0].innerText.trim() !== o.account) return 'LOGOUT_ACCOUNT_CHANGED';
+      // Recheck the button after the trial. Do not yield between these checks
+      // and the sole Logout gesture.
+      const buttons = document.querySelectorAll(logoutSelector);
+      const button = buttons.length === 1 && buttons[0];
+      if (!button || button.closest(disabled)
+          || getComputedStyle(button).visibility !== 'visible') return 'CLEANUP_UNCONFIRMED';
+      const {x,y,width,height} = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(x+width/2,y+height/2);
+      if (width <= 0 || height <= 0 || !button.contains(hit) || Date.now() >= deadline) return 'CLEANUP_UNCONFIRMED';
+      button.click();
+      return null;
+    }, {options,deadline,logoutSelector,disabled});
+    if (logoutGuard) return finish('BLOCKED',logoutGuard);
     receipt.stage = 'login_form_wait';
     await at('LoginForm;Login;edtUsername').locator('input').waitFor({state:'visible', timeout:remaining()});
     receipt.stage = 'logout_readback';

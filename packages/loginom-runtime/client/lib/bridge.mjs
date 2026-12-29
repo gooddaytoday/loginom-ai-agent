@@ -486,6 +486,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       // The new document was verified with only the reopened package.
       ownedOpens.clear();
       ownedOpenedPackage=opened;
+      ownedOpens.set(openedPackageKey(ownedOpenedPackage),ownedOpenedPackage);
       reopenedSave=null;
       ownedUnsavedDraft=null;
       nativeStepDocument=reopenedNativeStepDocument;
@@ -521,6 +522,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             // The replacement receipt proves this is the only open package.
             ownedOpens.clear();
             ownedOpenedPackage=structuredClone(state);
+            ownedOpens.set(openedPackageKey(ownedOpenedPackage),ownedOpenedPackage);
             ownedUnsavedDraft=null;
             lastSavedPackage=null;
             reopenedSave=null;

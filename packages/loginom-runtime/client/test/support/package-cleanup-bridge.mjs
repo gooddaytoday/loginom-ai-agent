@@ -225,14 +225,11 @@ class ExternalClient {
       if(this.f.scenario==='foreign-account')value.account='foreign';
       if(this.f.scenario==='discard-receipt')value.unsaved_changes_discarded=true;
       if(options.cliDiscard)value.unsaved_mutations_discarded=false;
-      if(this.f.scenario==='opened-multi'&&this.f.replaced){
+      if(this.f.scenario==='opened-multi'){
         value.document_id=this.f.documentId??'own-doc';
-      }else if(this.f.scenario==='opened-multi'){
-        if(options.ownedPackages?.length===2){
-          value.package_path=secondPath;
-          value.packages_before=2;
-        }else value={...value,status:'BLOCKED',package_closed:false,logged_out:false,
-          package_path:secondPath,reason:'PACKAGE_INVENTORY_CHANGED'};
+        const packagesBefore=this.f.packageCount??2;
+        if((options.ownedPackages?.length??1)===packagesBefore)value.packages_before=packagesBefore;
+        else value={...value,status:'BLOCKED',package_closed:false,logged_out:false,reason:'PACKAGE_INVENTORY_CHANGED'};
       }
       if(['mutated-after-save','opened-dirty','opened-edited','opened-saved-edited','opened-saved-manual-edit-share-url',
         'opened-export-unknown','opened-nav-refused-dirty','draft-dirty','draft-edited','draft-nav-refused-dirty'].includes(this.f.scenario)
@@ -1258,12 +1255,13 @@ for(const scenario of ['opened-clean','opened-navigated',...openedNavigationRefu
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
-for(const transition of [null,'reload','draft replacement'])
-test(transition?'normal shutdown drops stale Open bindings after '+transition:
-  'normal shutdown uses both confirmed Open bindings and accepts the aggregate cleanup receipt',async t=>{
+for(const [transition,openAgain] of [[null,false],['reload',false],['draft replacement',false],['reload',true],['draft replacement',true]])
+test(openAgain?'normal shutdown tracks both Open bindings after '+transition+' and another Open':
+  transition?'normal shutdown drops stale Open bindings after '+transition:
+    'normal shutdown uses both confirmed Open bindings and accepts the aggregate cleanup receipt',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-multi-open-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
-  const f=current={scenario:'opened-multi',events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
+  const f=current={scenario:'opened-multi',events:[],busy:false,saves:0,path:secondPath,receipts:new Map(),catalog};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -1279,9 +1277,9 @@ test(transition?'normal shutdown drops stale Open bindings after '+transition:
       const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',operation_id,package_path}});
       assert.equal(JSON.parse(reply.content[0].text).workspace?.status,'READY',reply.content[0].text);
     }
+    let replaced;
     if(transition){
-      f.replaced=true;
-      f.path=secondPath;
+      f.packageCount=1;
       const state=session.metadata.workspacePreparation.state;
       if(transition==='reload'){
         f.documentId='reloaded-doc';
@@ -1294,14 +1292,24 @@ test(transition?'normal shutdown drops stale Open bindings after '+transition:
         {output:{workflow_ref:{...state.workflow_ref,tab_tid:'replacement-tab'},package_ref:state.package_ref},
           trace:[{event:'draft_package_replaced'}]},f.studioWorkspace);
       }
+      replaced=session.metadata.workspacePreparation.state;
+    }
+    if(openAgain){
+      const reply=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',operation_id:'open-again',package_path:path}});
+      assert.equal(JSON.parse(reply.content[0].text).workspace?.status,'READY',reply.content[0].text);
+      f.path=path;
+      f.packageCount=2;
     }
     const {package_cleanup}=await bridge.close();
-    assert.equal(package_cleanup.status,'SUCCEEDED',package_cleanup.reason);
-    assert.deepEqual(f.cleanupOptions.ownedPackages,transition?undefined:[
+    assert.deepEqual(f.cleanupOptions.ownedPackages,openAgain?[
+      {operationId:replaced.operation_id,tabTid:transition==='reload'?'other-tab':'replacement-tab',packagePath:secondPath,readOnly:false},
+      {operationId:'open-again',tabTid:'own-tab',packagePath:path,readOnly:false},
+    ]:transition?undefined:[
       {operationId:'open-first',tabTid:'own-tab',packagePath:path,readOnly:false},
       {operationId:'open-second',tabTid:'other-tab',packagePath:secondPath,readOnly:false},
     ]);
-    if(transition){
+    assert.equal(package_cleanup.status,'SUCCEEDED',package_cleanup.reason);
+    if(transition&&!openAgain){
       assert.equal(f.cleanupOptions.packagePath,secondPath);
       assert.equal(f.cleanupOptions.documentId,f.documentId??'own-doc');
       assert.equal(f.cleanupOptions.tabTid,transition==='reload'?'other-tab':'replacement-tab');
@@ -2007,13 +2015,17 @@ function fixture(overrides = {}) {
       return state.closeResult;
     }};
   const dialog = {getBoundingClientRect:() => ({x:0,y:0,width:10,height:10}),getAttribute:()=>'fixture-mask',closest:()=>dialog};
+  const logout = {...dialog,closest:()=>null,contains:element=>element===logout,
+    click(){events.push('logout');state.loggedOut=true;}};
   const tab = {getAttribute:() => state.tabTid ?? options.tabTid};
   const doc = {querySelectorAll:query => {
+    if(query.includes('btnLogOut'))return state.menu?[logout]:[];
+    if(query.includes('p.h;p.t'))return state.menu?[{innerText:state.account}]:[];
     if(query.includes('MF;AppMenuForm'))return state.menu ? Array(state.menuCount??1).fill(dialog) : [];
     if(query.includes('btnAvatar'))return state.avatarAbsent ? [] : [dialog];
     // Timeout adds a plain backdrop; initial masks also expose busy markers.
     return state.dialog || state.mask && (query.split(',').includes('.x-mask') || !state.maskAfterTimeout) ? [dialog] : [];
-  }, contains:value => value === tab && state.tab,elementFromPoint:()=>dialog};
+  }, contains:value => value === tab && state.tab,elementFromPoint:()=>state.menu?logout:dialog};
   const context = vm.createContext({document:doc, location:{origin:'http://loginom.invalid'},
     ownedPackage:state.foreignPreparedPackage ? {} : node, ownedTab:tab,
     getComputedStyle:() => ({visibility:'visible'}), bg:{app:{Version:'7.4.2', Application:{FInstance:{FMainForm:{FMapTree:m}}}}}});
@@ -2031,7 +2043,7 @@ function fixture(overrides = {}) {
       timed(query.includes('tlb;no')?'discard_click':query.includes('btnLogOut')?'logout_click':'logout_menu_open',settings);
       fail(query.includes('tlb;no')?'discard_click':query.includes('btnLogOut')?'logout_click':'logout_menu_open');
       if (query.includes('tlb;no')) {events.push('discard');state.confirm();}
-      else if (query.includes('btnLogOut')) { events.push('logout'); state.loggedOut=true; }
+      else if (query.includes('btnLogOut')) { if (!settings.trial) logout.click(); }
       else {
         state.avatarClicks++; state.avatarBudgets.push(settings.timeout); events.push('avatar');
         if(state.avatarTimeouts >= state.avatarClicks){
@@ -2116,7 +2128,8 @@ function failedOpenFixture(fault='none') {
   q==='[data-tid="MF;TF-1"]'?[root]:q==='.bg-error-messages'?[body]:q==='[data-tid="msgbox;tlb;ok"]'?[ok]:
   q==='[data-tid^="msgbox;tlb;"]'?(fault==='confirmation'?[ok,element('msgbox;tlb;yes')]:[ok]):
   q.startsWith('[role="dialog"]')?[...(f.state.mask?[root]:[]),...(f.state.openError?[error]:[]),...(fault==='foreign dialog'?[element('foreign')]:[])]:query(q);
- c.document.elementFromPoint=()=>fault==='covered'?element('cover'):ok;
+ const hit=c.document.elementFromPoint;
+ c.document.elementFromPoint=()=>f.state.menu?hit():fault==='covered'?element('cover'):ok;
  Object.assign(r,{request:JSON.stringify({session:options.sessionId,intent:'open_package',packagePath:options.packagePath}),phase:'effect_possible',before:[],openSubmitted:true,
   openAccount:options.account,openConnection:m.FServerConnection,openServerSession:m.FServerConnection.Session,packageInventoryBefore:0,
   openError:{instance,message,root:error,messages,info,element:body}});
