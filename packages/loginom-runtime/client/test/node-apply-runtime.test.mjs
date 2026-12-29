@@ -2091,7 +2091,9 @@ test('unknown server stop preserves the unresolved execution and prevents anothe
  assert.equal(done.outcome.status,'AMBIGUOUS');assert.equal(done.outcome.output.pending_phase,'execute');
  assertJob(done);
  assert.equal(done.outcome.output.execution.execution_id,'doc:root:1');assert.equal(done.outcome.cleanup_complete,false);
- assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);assert.deepEqual(f.runtime.stopNodeApply('apply'),done);
+ assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+ // The old outcome would read as an answer to the stop, while the run may go on.
+ assert.throws(()=>f.runtime.stopNodeApply('apply'),/not confirmed as stopped/);assert.deepEqual(f.runtime.nodeApplyStatus('apply'),done);
  await assert.rejects(f.runtime.runNodeApply({...r,operation_id:'other'}),/pending/);
 });
 

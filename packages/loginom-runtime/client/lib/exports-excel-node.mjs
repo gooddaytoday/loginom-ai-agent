@@ -140,7 +140,7 @@ export function createExcelExportNodeSupport({targetOrigin,targetBuild,storageDi
      if(!ctx.stopSignal?.aborted||error!==ctx.stopSignal.reason||operation.transportUncertain)throw error;
      const saved=await onRecord({phase:'node_server_stop_requested',operation_id:operation.id,execution:structuredClone(ctx.execution),node:structuredClone(ctx.node)});
      need(saved?.phase==='node_server_stop_requested'&&saved.operation_id===operation.id&&saved.execution?.execution_id===ctx.execution.execution_id,'Export stop request not acknowledged');
-     return driver.stop();
+     return execution=await driver.stop();
     }
     return execution;
    },

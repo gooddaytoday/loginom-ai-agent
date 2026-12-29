@@ -589,6 +589,8 @@ export async function applyNode({request, operation, handlers, drivers, record, 
             &&['document_id','workflow_id','node_id'].every(k=>value.node?.[k]===state.node[k])&&id(value.root_id)&&id(value.group_id)&&id(value.group_record_id)
             &&value.execution_id===state.node.document_id+':'+value.root_id+':'+value.group_id
             &&value.error?.code==='NODE_EXECUTION_FAILED'&&typeof value.error.message==='string'&&value.error.message.trim().length>0&&value.error.message.length<=1000), 'Execution has no verified terminal outcome')});
+      // The end of this launch is confirmed: there is nothing left to stop.
+      delete operation.launchedRun;
       if(execution.status==='failed') {
         state.execution={status:'failed',execution_id:execution.execution_id,failure_verified:true,
           root_id:execution.root_id,group_id:execution.group_id,group_record_id:execution.group_record_id};
@@ -684,6 +686,7 @@ export async function applyNode({request, operation, handlers, drivers, record, 
       const first=await phase('materialization_start',ctx=>drivers.materializeOutput(ctx),{verify:value=>requireValue(
         value.mode==='execute'&&id(value.execution_id),'Materialization requires a fresh execution identity')});
       state.execution={...launchedAt(state),status:'pending',execution_id:first.execution_id};
+      if(operation.launchedRun)operation.launchedRun.execution_id=first.execution_id;
       const terminal=await waitForExecution('materialization_execute');
       if(terminal)return terminal;
     }
@@ -711,6 +714,7 @@ export async function applyNode({request, operation, handlers, drivers, record, 
     }});
     if(request.finish==='execute'||existingOutputRead) {
       state.execution={...launchedAt(state),status:'pending',execution_id:finish.execution_id};
+      if(operation.launchedRun)operation.launchedRun.execution_id=finish.execution_id;
       const terminal=await waitForExecution('execute');
       if(terminal)return terminal;
       // Output reading has its own work (formats, paging, restoration). The
@@ -973,7 +977,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
       phases:state.phases.map(({value,...p})=>p),node:proof.node,execution:state.execution,output:state.output,
       package_saved:false,cleanup_complete:true,configuration:{status:request.mode===NODE_ADD_ONLY_MODE&&proof.node?'unknown':'not_requested'},warnings:proof.warnings??[],
       checkpoint_kind:'local_node_released',persisted_package_verified:false,pending_phase:null,released_phase:pending.phase,
-      error:failure??{code:'NODE_OPERATION_RELEASED',message:'Early node phase released after confirmed browser completion and a quiet original graph; the stopped phase was not repeated.'},
+      error:failure??proof.failure??{code:'NODE_OPERATION_RELEASED',message:'Early node phase released after confirmed browser completion and a quiet original graph; the stopped phase was not repeated.'},
       next_step:request.mode===NODE_READ_MODE?{tool:'dock_node_read',original_operation_id:operation.id,
         instruction:'The early read was released without reading output. Call dock_node_read with a NEW operation_id and source_operation_id:'
           +JSON.stringify(request.parameters.source_operation_id)+'. Do not reconfigure or recreate its existing node.'}
@@ -988,6 +992,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     const saved=await record(event);
     requireValue(saved&&hash(Object.fromEntries(Object.keys(event).map(k=>[k,saved[k]])))===hash(journalCopy(event,saved)),'Node phase journal acknowledgement differs');
     state.pending=null;state.cleanup_complete=true;state.result=structuredClone(result);
+    delete operation.launchedRun;
     return result;
   }
   requireValue(pending&&state.node&&!state.result&&typeof drivers?.releasePending==='function',
@@ -1075,6 +1080,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   const saved=await record(event);
   requireValue(saved&&hash(Object.fromEntries(Object.keys(event).map(k=>[k,saved[k]])))===hash(journalCopy(event,saved)),'Node phase journal acknowledgement differs');
   state.pending=null;state.cleanup_complete=true;state.effect_possible=!nothingDone;state.result=structuredClone(result);
+  delete operation.launchedRun;
   return result;
 }
 

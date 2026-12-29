@@ -1,6 +1,6 @@
 import {NodeReadinessTimeout} from './node-procedure.mjs';
 import {isPreparedBodyReplacement,isPreparedNodeCut} from './node-graph-selection.mjs';
-import {captureExecutionBaseline,identifyNewExecution,verifyCompletedExecution,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution,selectExecutionChild,expectedExecutionStopProof,executionAtRest,verifyCancelledExecution,verifyExecutionReadWait} from './node-execution-evidence.mjs';
+import {captureExecutionBaseline,identifyNewExecution,isNextLaunch,verifyCompletedExecution,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution,selectExecutionChild,expectedExecutionStopProof,executionAtRest,verifyCancelledExecution,verifyExecutionReadWait} from './node-execution-evidence.mjs';
 
 const requireValue=(v,m)=>{if(!v)throw new Error(m);};
 const one=(xs,message)=>{requireValue(xs.length===1,message);return xs[0];};
@@ -191,7 +191,79 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     return observe('execution child processes loaded',s=>processes(s)&&s.node_processes.processes.some(p=>
       p.process_id===group.process_id&&p.record_id===group.record_id&&p.children_loaded===true&&p.expanded===true));
   }
-  return Object.freeze({
+  const runGroup=s=>one(s.node_processes.processes.filter(p=>p.parent_id===null&&p.process_id===execution.group_id
+    &&p.record_id===execution.group_record_id),'Stop execution group replaced');
+  const ended=s=>{const state=runGroup(s).progress_state;return state?.verified===true&&state.terminal===true;};
+  // Everything up to the open menu of the exact process of this launch; null when the run has ended by itself.
+  async function openCancelMenu() {
+    // A running console is redrawn, and the cancelled node loses its lock between two reads: a read that proves nothing is
+    // taken again, while another root or record in a proved one refuses.
+    let s=await openConsole('process console visible',processes);
+    requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
+    if(ended(s))return null;
+    s=await revealChildren(s,runGroup(s));
+    const target=expectedExecutionStopProof(execution,s.node_processes);
+    const child=one(s.node_processes.processes.filter(p=>p.record_id===target.record_id),'Stop child replaced');
+    const childTid=processControl(child);
+    s=await revealExecutionControl(channel,node,s,child,childTid,'right_click');
+    const sameTarget=s=>processes(s)&&JSON.stringify(expectedExecutionStopProof(execution,s.node_processes))===JSON.stringify(target);
+    const cancellableRow=s=>control(s,childTid,'right_click').filter(e=>e.process_row?.record_id===target.record_id);
+    await channel.perform({condition:'open exact cancellable process menu',initialObservation:s,processControl:execution,
+      ready:s=>sameTarget(s)&&cancellableRow(s).length===1,
+      resolve:s=>({verb:'right_click',ref:one(cancellableRow(s),'Stop process row unavailable').ref}),
+      identity:()=>({node,...target})});
+    const cancel=s=>control(s,'mnContextMenu;mniCancel','cancel_process').filter(e=>
+      JSON.stringify(e.process_menu?.cancellation)===JSON.stringify(target));
+    s=await observe('native owner-bound process cancel available',s=>processes(s)&&(!sameTarget(s)||cancel(s).length===1));
+    requireValue(sameTarget(s),'The process to stop changed as its menu opened');
+    return {s,target,sameTarget,cancel};
+  }
+  async function cancelRun() {
+    requireValue(execution,'An identified execution is required');
+    let menu;
+    for(let again=true;;again=false) {
+      try{menu=await openCancelMenu();if(!menu)return null;break;}
+      catch(error) {
+        // Nothing is cancelled yet. Between two reads the run may have ended, or the calculation may have passed from the node
+        // above to this one: look once more. A gesture with an unknown outcome is never followed by another.
+        if(channel.uncertain||error.receipt&&error.receipt.status!=='NOT_APPLIED')throw error;
+        const s=await observe('own launch after an interrupted stop',processes);
+        requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
+        if(control(s,filter,'press').length===1) {
+          await act(s,filter,'press',()=>node,'Escape');
+          await observe('process menu closed after an interrupted stop',s=>processes(s)&&!control(s,filter,'press').length);
+        }
+        if(ended(s))return null;
+        if(!again)throw error;
+      }
+    }
+    const {target,sameTarget,cancel}=menu;
+    let {s}=menu;
+    const proof=structuredClone(one(cancel(s),'Native stop proof unavailable').process_menu.cancellation);
+    await channel.perform({condition:'cancel exact node execution',initialObservation:s,processControl:execution,
+      ready:s=>sameTarget(s)&&cancel(s).length===1,
+      resolve:s=>({verb:'cancel_process',ref:one(cancel(s),'Native stop control changed').ref}),
+      identity:()=>({node,...proof})});
+    const terminal=s=>{
+      if(!processes(s))return false;
+      requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
+      const group=s.node_processes.processes.find(p=>p.process_id===execution.group_id&&p.record_id===execution.group_record_id);
+      const child=s.node_processes.processes.find(p=>p.process_id===proof.process_id&&p.record_id===proof.record_id);
+      requireValue(group&&child,'Stopped process records replaced');
+      return [group,child].every(p=>p.progress_state?.verified===true&&p.progress_state.terminal===true)
+        &&(target.waiting_record_id===undefined||executionAtRest(execution,s.node_processes));
+    };
+    // A request to an outside service may need its time to break off. This wait only reads; four windows bound it.
+    const condition='same node execution terminal after cancel';
+    for(let left=3;;left--){
+      try{s=await observe(condition,terminal);break;}
+      catch(error){if(!left||!(error instanceof NodeReadinessTimeout)||error.condition!==condition)throw error;}
+    }
+    const receipt=verifyCancelledExecution(execution,s.node_processes,proof);
+    await closeConsole(s);
+    return {...receipt,cleanup_complete:true};
+  }
+  const driver=Object.freeze({
     async prepare({keepConsoleOpen=false}={}) {
       requireValue(typeof keepConsoleOpen==='boolean','Owned process console mode must be boolean');
       requireValue(!baseline,'Execution baseline has already been captured');
@@ -333,67 +405,31 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       launchSucceeded=result.status==='SUCCEEDED';
       return {verified:true,launch_gesture_verified:true,execution_completed:false,receipt:result};
     },
-    async identify() {
+    // known: the identity this launch already had, when the stop comes after the step has left.
+    async identify({known}={}) {
       requireValue(baseline&&!execution,'A pre-launch baseline without an identified execution is required');
       const old=new Set(baseline.roots.map(p=>p.process_id));
       const s=await openConsole('one new node execution group',s=>{
         if(!processes(s))return false;
         return s.node_processes.processes.some(p=>p.parent_id===null&&!old.has(p.process_id));
       },{pollExecution:true});
-      execution=identifyNewExecution(baseline,s.node_processes);
+      const found=identifyNewExecution(baseline,s.node_processes);
+      requireValue(known?found.execution_id===known:channel.stopRequested!==true||isNextLaunch(baseline,found),
+        'The launch of this step is not in the process history any more, and the launch found there is another one');
+      execution=found;
       return structuredClone(execution);
     },
+    // The terminal receipt of the cancelled run, or of one that ended by itself before there was anything to cancel.
     stop() {
       // Even an unknown receipt or failed terminal wait must not cause a
       // second cancel gesture on another call. Recovery inspects this execution.
-      if(stopPromise)return stopPromise;
-      requireValue(execution,'An identified execution is required');
-      stopPromise=(async()=>{
-        // A running console is redrawn, and the cancelled node loses its lock between two reads: a read that proves nothing is
-        // taken again, while another root or record in a proved one refuses.
-        let s=await openConsole('process console visible',processes);
-        requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
-        const group=one(s.node_processes.processes.filter(p=>p.parent_id===null&&p.process_id===execution.group_id
-          &&p.record_id===execution.group_record_id),'Stop execution group replaced');
-        s=await revealChildren(s,group);
-        const target=expectedExecutionStopProof(execution,s.node_processes);
-        const child=one(s.node_processes.processes.filter(p=>p.record_id===target.record_id),'Stop child replaced');
-        const childTid=processControl(child);
-        s=await revealExecutionControl(channel,node,s,child,childTid,'right_click');
-        const sameTarget=s=>processes(s)&&JSON.stringify(expectedExecutionStopProof(execution,s.node_processes))===JSON.stringify(target);
-        const cancellableRow=s=>control(s,childTid,'right_click').filter(e=>e.process_row?.record_id===target.record_id);
-        await channel.perform({condition:'open exact cancellable process menu',initialObservation:s,processControl:execution,
-          ready:s=>sameTarget(s)&&cancellableRow(s).length===1,
-          resolve:s=>({verb:'right_click',ref:one(cancellableRow(s),'Stop process row unavailable').ref}),
-          identity:()=>({node,...target})});
-        const cancel=s=>control(s,'mnContextMenu;mniCancel','cancel_process').filter(e=>
-          JSON.stringify(e.process_menu?.cancellation)===JSON.stringify(target));
-        s=await observe('native owner-bound process cancel available',s=>sameTarget(s)&&cancel(s).length===1);
-        const proof=structuredClone(one(cancel(s),'Native stop proof unavailable').process_menu.cancellation);
-        await channel.perform({condition:'cancel exact node execution',initialObservation:s,processControl:execution,
-          ready:s=>sameTarget(s)&&cancel(s).length===1,
-          resolve:s=>({verb:'cancel_process',ref:one(cancel(s),'Native stop control changed').ref}),
-          identity:()=>({node,...proof})});
-        const terminal=s=>{
-          if(!processes(s))return false;
-          requireValue(s.node_processes.root_id===execution.root_id,'Stop process root changed');
-          const group=s.node_processes.processes.find(p=>p.process_id===execution.group_id&&p.record_id===execution.group_record_id);
-          const child=s.node_processes.processes.find(p=>p.process_id===proof.process_id&&p.record_id===proof.record_id);
-          requireValue(group&&child,'Stopped process records replaced');
-          return [group,child].every(p=>p.progress_state?.verified===true&&p.progress_state.terminal===true)
-            &&(target.waiting_record_id===undefined||executionAtRest(execution,s.node_processes));
-        };
-        // A request to an outside service may need its time to break off. This wait only reads; four windows bound it.
-        const condition='same node execution terminal after cancel';
-        for(let left=3;;left--){
-          try{s=await observe(condition,terminal);break;}
-          catch(error){if(!left||!(error instanceof NodeReadinessTimeout)||error.condition!==condition)throw error;}
-        }
-        const receipt=verifyCancelledExecution(execution,s.node_processes,proof);
-        await closeConsole(s);
-        return {...receipt,cleanup_complete:true};
-      })();
-      return stopPromise;
+      return stopPromise??=cancelRun().then(receipt=>receipt??driver.waitCompleted());
+    },
+    // The same for a step that has left: a run that ended by itself is not read, only its console is closed.
+    async stopRetained() {
+      const receipt=await (stopPromise??=cancelRun());
+      if(!receipt)await closeConsole(await openConsole('process console visible',processes));
+      return receipt;
     },
     async verifyReadWaitContinuation(proof) {
       requireValue(retainReadWait&&execution&&readWaitBinding&&!stopPromise&&proof?.read_only===true
@@ -498,19 +534,20 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       return failed?{...receipt,cleanup_complete:true,effect_possible:false}:receipt;
     },
   });
+  return driver;
 }
 
 // The step that launched its node has stopped waiting, while the run goes on and holds the node. A request to stop it
 // identifies the run by the inventory taken before that launch, exactly as the step itself would have done.
-export async function stopLaunchedExecution(channel,node) {
+export async function stopLaunchedExecution(channel,node,known) {
   const s=await channel.observe({condition:'launched node before its stop',ready:s=>s.prepared_node_context?.verified===true
     &&s.prepared_node_context.surface==='graph'&&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===node[k])});
   // It has ended by itself: nothing to stop, and its result stays unverified.
   if(s.prepared_node_context.locked===false)return null;
   requireValue(channel.launchConfirmed===true&&channel.executionBaseline,'No confirmed launch of this step is known');
   const driver=createNodeExecutionProcedure(channel,node,{launched:channel.executionBaseline});
-  await channel.recordStop(await driver.identify());
-  return driver.stop();
+  await channel.recordStop(await driver.identify({known}));
+  return driver.stopRetained();
 }
 
 // Final lifecycle after a separate output-port wizard has saved its settings.

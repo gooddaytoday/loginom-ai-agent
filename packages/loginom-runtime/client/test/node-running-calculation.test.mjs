@@ -133,3 +133,79 @@ test('a source whose run could not begin ends the edit as not applied, and the n
  assert.equal(outcome.output.execution.status,'not_requested');assert.equal(f.launches(),0);
  assert.equal(f.runtime.hasUnsettledWork(),false);assert.doesNotThrow(()=>f.runtime.assertPreparationAllowed());
 });
+
+// The step has left, by its own time or by dock_node_cancel, while the source it had started for an edit goes on.
+for(const how of ['cancel','limit'])for(const refusedFirst of [false,true])test('dock_node_stop ends the source run of a step gone by '+how+(refusedFirst?', after its release was refused':''),async t=>{
+ const f=fixture(t,{edit:true,...(how==='limit'?{limit:1500}:{})});await f.running();
+ if(how==='cancel')f.runtime.cancelNodeApply('run');
+ assert.equal((await settled(f)).outcome.status,'AMBIGUOUS');
+ if(refusedFirst){
+  const refused=await release(f,'release-1');
+  assert.match(refused.error.message,/calculation of the source node «Порядок».*still running/);assert.equal(refused.output.next_step.tool,'dock_node_stop');
+  assert.equal((await f.runtime.inspect({operationId:'run'})).output.next_steps[0].tool,'dock_node_stop');
+ }
+ const {state,outcome}=await f.runtime.stopNodeApply('run');
+ assert.equal(state,'settled');assert.deepEqual([outcome.status,outcome.cleanup_complete,outcome.output.execution.status],['FAILED',true,'not_requested']);
+ assert.match(outcome.error.message,/calculation of the source node «Порядок».*was stopped as asked.*nothing was changed/);free(f);
+});
+test('a source run that ended after its step had left is released, and the edit may be repeated',async t=>{
+ const f=fixture(t,{edit:true});await f.running();f.runtime.cancelNodeApply('run');await settled(f);f.complete();
+ const done=await release(f,'release-1');assert.equal(done.status,'SUCCEEDED',done.error?.message);
+ assert.match(done.output.original_outcome.error.message,/source node «Порядок».*has ended.*NEW operation_id/);
+ assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+// The driver of a script releases neither its launch nor the wait for it.
+for(const ended of [false,true])test('dock_node_stop frees a step whose own driver cannot release its launch'+(ended?', also when the run has ended':''),async t=>{
+ const f=fixture(t,{limit:1500,phases:['read']});await f.running();
+ assert.equal((await settled(f)).outcome.status,'AMBIGUOUS');if(ended)f.complete();
+ await assert.rejects(release(f,'release-1'),/dock_node_stop/);
+ assert.equal((await f.runtime.inspect({operationId:'run'})).output.next_steps[0].tool,'dock_node_stop');
+ const {outcome}=await f.runtime.stopNodeApply('run');
+ assert.deepEqual([outcome.status,outcome.cleanup_complete,outcome.output.execution.status],['FAILED',true,ended?'unknown':'cancelled']);
+ assert.equal(f.runtime.hasUnsettledWork(),false);assert.equal(f.cancelled(),ended?0:1);
+});
+// A cancelled wait for a script is only paused: no phase is pending, and the step may be continued.
+for(const lost of [false,true])test('dock_node_stop ends the run behind a paused wait'+(lost?', and a stop that failed leaves the pause':''),async t=>{
+ const f=fixture(t,{phases:['read'],unowned:lost});await cancelled(f);
+ const state=f.operation().nodeApply;state.execution_wait={...state.pending,phase:'execute'};state.pending=null;
+ if(lost){await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/not confirmed as stopped/);assert.equal(state.pending,null);assert.equal(state.execution_wait.phase,'execute');assert.equal(f.cancelled(),0);f.complete();return;}
+ const {outcome}=await f.runtime.stopNodeApply('run');
+ assert.deepEqual([outcome.status,outcome.output.execution.status],['FAILED','cancelled']);free(f);
+});
+test('dock_node_stop never answers with an old outcome while the run may go on',async t=>{
+ const f=fixture(t);await cancelled(f);f.operation().transportUncertain=true;
+ await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/not confirmed as stopped/);assert.equal(f.cancelled(),0);
+ f.operation().transportUncertain=false;f.complete();
+});
+// Loginom keeps a limited history, and a person can delete from it. What is left there may be a later launch of the same node.
+for(const [name,empty,keep] of [['its own launch gone',false,false],['its own launch still there',false,true],['no earlier history and its own launch gone',true,false]])
+test('a later launch of the same node by a person is never cancelled: '+name,async t=>{
+ const f=fixture(t,{upstream:false,...(empty&&{empty})});await cancelled(f);f.complete();f.runAgain({keep});
+ await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/not confirmed as stopped/);assert.equal(f.cancelled(),0);
+});
+// The run ends by itself while it is being stopped.
+const once=(f,condition,act)=>{let done=false;f.gestures.push=function(x){Array.prototype.push.call(this,x);if(!done&&condition(x)){done=true;queueMicrotask(act);}return this.length;};};
+const consoleOpened=x=>x.startsWith('click')&&x.endsWith('btnProgress'),menuOpened=x=>x.startsWith('right_click ConsoleForm;ProgressForm;colProcess_');
+for(const [name,when] of [['as the console opens',consoleOpened],['as its menu opens',menuOpened]])test('a run that ends by itself '+name+' is taken as completed at once',async t=>{
+ const f=fixture(t,{upstream:false});await f.running();const from=Date.now();
+ once(f,x=>f.launches()===1&&when(x),()=>f.complete());f.runtime.stopNodeApply('run');
+ const {outcome}=await settled(f);
+ assert.deepEqual([outcome.status,outcome.output.execution.status],['SUCCEEDED','completed'],outcome.error?.message);
+ assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);assert.ok(Date.now()-from<8000);
+});
+test('a run whose step has left ends by itself while it is being stopped',async t=>{
+ const f=fixture(t,{upstream:false});await cancelled(f);once(f,x=>f.launches()===1&&consoleOpened(x),()=>f.complete());
+ const {outcome}=await f.runtime.stopNodeApply('run');
+ assert.deepEqual([outcome.status,outcome.cleanup_complete,outcome.output.execution.status],['FAILED',true,'unknown']);
+ assert.equal(f.cancelled(),0);assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+test('the node above ends as the menu of the launch opens: its own calculation is stopped instead',async t=>{
+ const f=fixture(t);await f.running();once(f,menuOpened,()=>f.startOwn());f.runtime.stopNodeApply('run');
+ const {outcome}=await settled(f);assert.equal(outcome.output.execution.status,'cancelled',outcome.error.message);free(f);
+});
+test('a second dock_node_stop beside the first is refused and does not disturb it',async t=>{
+ const f=fixture(t);await cancelled(f);
+ const first=Promise.resolve(f.runtime.stopNodeApply('run'));first.catch(()=>{});await new Promise(r=>setTimeout(r,30));
+ await assert.rejects(async()=>f.runtime.stopNodeApply('run'),/already being stopped/);
+ assert.equal((await first).outcome.output.execution.status,'cancelled');free(f);
+});

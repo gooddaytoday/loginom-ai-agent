@@ -1549,11 +1549,14 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
         launchEvidence=executionBaseline?{baseline:structuredClone(executionBaseline),browser_document:before.dom_epoch.document,
           operation_id:id,started_at:launchStartedAt,toast_absent:before.ui.dialogs.length===0}:undefined;
         // The node of the step is calculated from here on; its process is identified later, for a long run much later.
-        const run=operation.nodeApply;
-        if(!trainingLaunch&&run?.execution?.status==='not_requested'&&['finish','materialization_start'].includes(run.pending?.phase)
-          &&['document_id','workflow_id','node_id'].every(k=>run.node?.[k]===preparedNodeContext.node[k]))
-          run.execution={status:'pending',execution_id:null,started_at:new Date(launchStartedAt).toISOString()};
-        else onLaunch?.(new Date(launchStartedAt).toISOString());
+        // Until its end is confirmed the run is kept with the channel that launched it: a later stop works through that channel,
+        // whether or not the step still waits and whatever its driver releases itself.
+        const run=operation.nodeApply,launched={channel,node:structuredClone(preparedNodeContext.node),started_at:new Date(launchStartedAt).toISOString()};
+        if(!trainingLaunch&&['finish','materialization_start'].includes(run?.pending?.phase)
+          &&['document_id','workflow_id','node_id'].every(k=>run.node?.[k]===preparedNodeContext.node[k])){
+          operation.launchedRun=launched;
+          if(run.execution?.status==='not_requested')run.execution={status:'pending',execution_id:null,started_at:launched.started_at};
+        }else if(!trainingLaunch)onLaunch?.(launched);
       }
       // Only the explicitly verified readback above supplies fresh refs.
       return structuredClone(result);
@@ -1800,6 +1803,13 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation, 
       if(saved?.phase!=='node_server_stop_requested'||saved.operation_id!==operation.id||saved.execution?.execution_id!==execution.execution_id)
         throw Error('Server stop request was not durably acknowledged');
     },
+    // The step that owns the signal of this channel may be over; the stop of its run brings its own.
+    async withSignal(next,work) {
+      const own=signal;signal=next;
+      try{return await work();}finally{signal=own;}
+    },
+    get stopRequested() { return operation.stopSignal?.aborted===true; },
+    get uncertain() { return operation.transportUncertain===true; },
     get executionBaseline() { return executionBaseline&&structuredClone(executionBaseline); },
     get launchConfirmed() { return launchConfirmed; },
     // Execution drivers can be recreated between JS materialization/finish.

@@ -358,9 +358,12 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   if(inputRelease)await channel.reconcileInputPortOpening(inputRelease.reference,inputRelease.opening,{release:true});
   return proof;
  };
- if(operation.stopSignal?.aborted&&runGoesOn(state)){
-  const stopped=await stopLaunchedExecution(channel,node);
-  if(stopped)state.execution={status:'cancelled',execution_id:stopped.execution_id,stop_verified:true};
+ if(operation.stopSignal?.aborted&&runGoesOn(operation)){
+  const stopped=await stopLaunchedExecution(channel,node,operation.launchedRun.execution_id);
+  // A run that has ended by itself was not read: its result stays unknown, and so does that of an earlier launch of this step.
+  state.execution=stopped?{status:'cancelled',execution_id:stopped.execution_id,stop_verified:true}
+   :{status:'pending',execution_id:operation.launchedRun.execution_id??null};
+  operation.launchedRun.over=true;
  }
  if(restoreRead)cleanup.read_view_restored=await restoreRead();
  if(inputOpeningRefused)return verifyRelease();
@@ -520,8 +523,8 @@ export async function verifyRecoveredPendingNode({operation,channel,readReceipt,
 }
 
 // The step launched its node and has no terminal receipt of that run.
-const runGoesOn=state=>state.execution?.status==='pending'
- &&['finish','execute','materialization_start','materialization_execute'].includes(state.pending?.phase);
+const runGoesOn=operation=>!!operation.launchedRun&&!operation.launchedRun.source&&!operation.launchedRun.over
+ &&['finish','execute','materialization_start','materialization_execute'].includes(operation.nodeApply.pending?.phase);
 
 async function verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation}) {
  requireValue(now()<deadline,'Original release graph deadline elapsed');
@@ -529,7 +532,7 @@ async function verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup
   &&sameNode(s.prepared_node_context,node)&&s.prepared_node_context.locked===false
   &&s.ui?.dialogs?.length===0&&s.ui?.masks?.length===0;
  // Its own run keeps the node locked on the same quiet graph: no window is open, so there is nothing to close.
- const calculated=s=>runGoesOn(operation.nodeApply)&&s.prepared_node_context?.locked===true
+ const calculated=s=>runGoesOn(operation)&&s.prepared_node_context?.locked===true
   &&quiet({...s,prepared_node_context:{...s.prepared_node_context,locked:false}});
  let first;
  try{first=await channel.observe({condition:'released node rests on its unlocked graph',quietGraph:true,ready:s=>quiet(s)||calculated(s)});}

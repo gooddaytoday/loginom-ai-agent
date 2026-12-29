@@ -43,6 +43,7 @@ function fixture(phase='target',type='imports.text'){
           state.preflightCalls=(state.preflightCalls??0)+1;
           assert.ok(state.anyTarget||events.find(e=>e.phase==='node_target_checkpoint'&&e.target_state.last_graph));
           if(state.preflightChanged)operation.nodeApply.target_preflight_effect_possible=true;
+          if(state.sourcesRun)operation.sourcesRun=state.sourcesRun;
           operation.nodeEffectPossible=true;operation.cleanupConfirmed=false;
           operation.lastReceipt={id:'apply:n1',operation_id:'apply:n1',action_key:state.stepKey??'ui.act',signature:'signature'};
           if(state.preflightSuccess)return ok();
@@ -485,6 +486,15 @@ test('a check of the inputs stopped by a step refused before the act, or before 
   const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
   assert.deepEqual([outcome.status,outcome.cleanup_complete],ends?['NOT_APPLIED',true]:['AMBIGUOUS',false],JSON.stringify(outcome.error));
   assert.equal(f.runtime.hasUnsettledWork(),!ends);assert.deepEqual(f.calls,[]);
+});
+
+test('an edit not applied after its source had run names that run instead of saying that nothing happened',async()=>{
+  const f=fixture('target_source_child','transform.group_data');f.state.anyTarget=true;f.state.sourcesRun=['Порядок'];
+  f.state.receiptResult={state:'completed',receipt:{status:'SUCCEEDED',action_key:'ui.act',action_revision:'1',operation_id:'apply:n1',phase:'completed',
+    effect_possible:true,output:{},error:null,trace:[{event:'ui_gesture_applied',verb:'click'}],cleanup_complete:true}};
+  f.runtime.startNodeApply(f.request);
+  const {outcome}=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+  assert.equal(outcome.status,'NOT_APPLIED');assert.match(outcome.error.message,/source node «Порядок» was run for this check and stays calculated.*Nothing was created or changed beside that/);
 });
 
 test('completed parent callback without cleanup admits handoff but retains strict early release',async()=>{

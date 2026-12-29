@@ -79,6 +79,12 @@ export function identifyNewExecution(baseline,snapshot) {
     owner_verified:false,completed:false};
 }
 
+// Loginom numbers the launches of a session one after another, from one. A launch looked for only when its stop is asked for
+// is this step's own exactly when it is the next one after the inventory taken before the click. A later number is a later
+// launch, by a person as a rule, whatever has become of the own one in the limited history.
+export const isNextLaunch=(baseline,execution)=>
+  BigInt(execution.group_id)===baseline.roots.reduce((last,p)=>BigInt(p.process_id)>last?BigInt(p.process_id):last,0n)+1n;
+
 export function verifyCompletedExecution(execution,snapshot,owner) {
   const ps=inventory(snapshot,execution.node,execution.root_id);
   const group=ps.find(p=>p.parent_id===null&&p.process_id===execution.group_id&&p.record_id===execution.group_record_id);

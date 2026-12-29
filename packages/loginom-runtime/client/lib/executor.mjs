@@ -14,7 +14,8 @@ import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {awaitDeliveryStep} from './artifact-delivery-timeout.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, refusedBeforeAct, sourceCheckKnown, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
-import {isRecoverableInputOpening,settledRecoverableInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import {isRecoverableInputOpening,settledRecoverableInputOpening,releasePendingNode,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import {endSourceRun} from './source-activation.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
@@ -3751,10 +3752,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     &&operation.outcome?.error?.cause?.code==='LOGINOM_RECONNECT_PENDING';
   const earlyRelease=(operation,signal)=>earlyNodePhase(operation)?async()=>{
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
+    const failure=await endSourceRun(operation,{signal,deadline});
     await operation.nodeApplyDrivers?.releaseBeforeTarget?.({signal,deadline});
-    return releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
+    const proof=await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
       record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref,signal,deadline),
       settleChild:operation.nodeApplyDrivers?.settleBeforeTarget,deadline,signal,now});
+    return failure?{...proof,failure}:proof;
   }:undefined;
   // A step of a source check that was refused before the act did nothing, and every step before it is confirmed. The same reads
   // that release a stopped check then prove the scheme as it was, and the request ends here with nothing left to release.
@@ -3769,7 +3772,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(last?.receipt.trace?.some(e=>e.event==='ui_gesture_applied'&&e.verb==='right_click'))return;
       await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,readReceipt:async()=>last,deadline,signal:ctx.signal,now});
       delete operation.groupingPreview;
-      const instruction='Nothing was created or changed, so no inspection or release is needed. Repeat this request with a NEW operation_id.';
+      const ran=operation.sourcesRun?.length?'The source node «'+operation.sourcesRun.join('», «')+'» was run for this check and stays calculated. ':'';
+      const instruction=ran+'Nothing was created or changed'+(ran?' beside that':'')+', so no inspection or release is needed. Repeat this request with a NEW operation_id.';
       error.message=(refusedBeforeAct(last?.receipt)?'The check of the inputs stopped at a gesture that was refused before it acted'
         +(last.receipt.error?.message?': '+String(last.receipt.error.message).slice(0,400):''):'The check of the inputs stopped before its next gesture: '+String(error.message).slice(0,400))
         +'. The scheme is unchanged. '+instruction;
@@ -3790,16 +3794,34 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     requires:['own_launch_identified_in_process_console'],provides:['cancelled_run','released_node_operation','unblocked_workspace'],
     instruction:'The calculation launched by this step is still running and keeps its node locked. No window is open and there is nothing to close. '
       +'Stop it with dock_node_stop if its result is not needed: the step is then released and other edits may go on. Otherwise release it with dock_operation_recover after the calculation ends.'});
+  // A launch, its own or of a source, whose end this step has not confirmed.
+  const retainedRun=operation=>operation&&pending===operation&&!nodeJobs.busy&&operation.nodeApply&&!operation.nodeApply.result?operation.launchedRun:undefined;
+  const notStopped='. The calculation is not confirmed as stopped. Ask the user to look at it in the Loginom process console and cancel it there, then ';
   // The step no longer waits, but the run it launched goes on: stop that run and release the step in one call.
   const stopRetainedRun=async(operation,signal)=>{
+    if(operation.stopSignal)throw Error('This calculation is already being stopped. Wait for that reply; do not repeat the request.');
+    const state=operation.nodeApply,run=operation.launchedRun;
     operation.stopSignal=AbortSignal.abort();
+    // The wait of a script can be paused for a continuation; its stop gives that up.
+    const paused=!state.pending&&state.execution_wait;
+    if(paused)state.pending=structuredClone(paused);
     try{
-      const reply=await runtime.recover(operation.id,{strategy:'abandon_operation',recoveryOperationId:'stop-'+randomUUID(),signal});
-      if(reply.status!=='SUCCEEDED')throw Error(reply.error.message+(operation.nodeApply.execution.status==='pending'
-        ?'. The calculation is not confirmed as stopped. Ask the user to look at it in the Loginom process console and cancel it there, or release the step with dock_operation_recover after it ends.'
-        :'. The calculation is stopped; release the step with dock_operation_recover.'));
+      const settled=await Promise.race([Promise.resolve(operation.nodeApplyDrivers?.launchSettled?.()).then(()=>true),new Promise(resolve=>setTimeout(resolve,5000,false))]);
+      if(!settled)throw Error('The launch of this step has not returned yet. Nothing was stopped: repeat dock_node_stop in a few seconds.');
+      const reply=await runtime.recover(operation.id,{strategy:'abandon_operation',recoveryOperationId:'stop-'+randomUUID(),signal}).catch(error=>({error}));
+      if(reply.status!=='SUCCEEDED')throw Error(String(reply.error.message).replace(/\.$/,'')+(run.over?'. The calculation is over; repeat dock_node_stop to release the step.'
+        :notStopped+'repeat dock_node_stop for this operation: it releases the step once the calculation is over.'));
       return nodeJobs.status(operation.id);
-    }finally{delete operation.stopSignal;}
+    }finally{
+      delete operation.stopSignal;
+      if(paused&&!state.result&&!run.over)state.pending=null;
+    }
+  };
+  // Release through the channel that launched the run: a driver may leave its launch out of what it releases itself.
+  const releaseLaunched=operation=>async(state,{signal})=>{
+    const {channel}=operation.launchedRun,deadline=now()+NODE_RELEASE_BUDGET_MS;
+    operation.deadline=deadline;
+    return channel.withSignal(signal,()=>releasePendingNode({operation,channel,deadline,now,readReceipt:ref=>readReceipt(operation,ref,signal,deadline)}));
   };
   const releaseAfterReload=async(operation,signal)=>{
     const state=operation.nodeApply, request=state.request;
@@ -3993,10 +4015,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       signal?.throwIfAborted();
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     }
-    const releaseAvailable=nodeReleaseStep(operation);
+    const stopping=!!operation.launchedRun&&operation.stopSignal?.aborted===true&&!operation.transportUncertain;
+    const releaseAvailable=nodeReleaseStep(operation)??stopping;
     if(!releaseAvailable){
       if(!await inspectChangedNodeDocument(operation,signal))
-        throw new Error('Release proof unavailable: inspect the operation; its last browser call is unconfirmed or its stopped phase has no node release verifier');
+        throw new Error('Release proof unavailable: inspect the operation; its last browser call is unconfirmed or its stopped phase has no node release verifier'
+          +(operation.launchedRun?'. This step has launched a calculation: end it and release the step with dock_node_stop':''));
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     }
     running=true;
@@ -4012,7 +4036,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         else{
           try{
             if(!releaseAvailable)throw Object.assign(new Error(operation.releaseRefused.message),{code:'LOGINOM_IDENTITY_CHANGED'});
-            result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,record:onRecord,signal,
+            result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,
+              drivers:stopping&&!operation.launchedRun.source?{...operation.nodeApplyDrivers,releasePending:releaseLaunched(operation)}:operation.nodeApplyDrivers,
               releaseBeforeTarget:earlyRelease(operation,signal)});
           }catch(error){
             if(error?.code!=='LOGINOM_IDENTITY_CHANGED'||!canReleaseAfterReload(operation))throw error;
@@ -4191,7 +4216,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const recoveryAdvice = operation => {
     const advice = dockRecoveryAdvice(operation);
     if(operation?.retainedDraftChanged)return advice;
-    if(operation&&pending===operation&&operation.releaseRefused?.running)return {...advice,next_steps:[stopRunStep(operation),...advice.next_steps]};
+    if(operation&&pending===operation&&operation.releaseRefused?.running||retainedRun(operation)&&!nodeReleaseStep(operation))return {...advice,next_steps:[stopRunStep(operation),...advice.next_steps]};
     const manualStep=addOnlyWindowStep(operation);
     if(manualStep)return {...advice,next_steps:[manualStep,...advice.next_steps.filter(step=>step.tool!==manualStep.tool)]};
     const trigger = browserRecoveryTrigger(operation, advice);
@@ -4239,7 +4264,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         || other.nodeApply.request.parameters.destination === destination));
   }
   function browserRecoveryTrigger(operation, advice) {
-    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged||operation?.releaseRefused?.userOnly||operation?.releaseRefused?.running) return null;
+    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged||operation?.releaseRefused?.userOnly||operation?.releaseRefused?.running
+      ||retainedRun(operation)&&!nodeReleaseStep(operation)) return null;
     const exported = exportRecoveryTrigger(operation);
     if (exported) return exported;
     if (!browserRecovery || !operation || addOnlyWindowStep(operation) || pending !== operation || operation.action.capability !== 'node.apply'
@@ -4549,7 +4575,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     progress:id=>{
       const state=operations.get(id)?.nodeApply;
-      const execution=state?.pending?.phase==='target'&&state.source_run?{status:'pending',execution_id:null,...state.source_run}:state?.execution;
+      const run=operations.get(id)?.launchedRun;
+      const execution=state?.pending?.phase==='target'&&run?.source?{status:'pending',execution_id:null,source_node:run.node,started_at:run.started_at}:state?.execution;
       return state?structuredClone({node:state.node,execution:execution.started_at
           ?{...execution,waited_ms:Math.max(0,Math.floor(now()-Date.parse(execution.started_at)))}:execution,
         accepted_phases:state.phases.map(p=>p.phase),pending_phase:state.pending?.phase??null,
@@ -5133,8 +5160,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     cancelNodeApply:id=>sourceReads.has(id)?sourceReads.cancel(id):nodeJobs.cancel(id),
     stopNodeApply:(id,{signal}={})=>{
       const operation=operations.get(id);
-      return operation&&pending===operation&&!nodeJobs.busy&&operation.nodeApply?.execution?.status==='pending'&&nodeReleaseStep(operation)
-        ?stopRetainedRun(operation,signal):nodeJobs.stop(id);
+      if(retainedRun(operation))return stopRetainedRun(operation,signal);
+      // An old outcome would read as an answer to the stop, while the calculation may go on.
+      if(operation&&pending===operation&&!nodeJobs.busy&&operation.nodeApply?.execution?.status==='pending')
+        throw Error('This step has no launch that can be stopped here'+notStopped+'inspect this operation with dock_operation_inspect and follow its next step.');
+      return nodeJobs.stop(id);
     },
     tools: [...executorTools,...(allowCandidate&&serverDownloads?serverDownloadTools.map(tool=>!serverSourceCache&&tool.name==='dock_storage_download_start'
       ?{...tool,description:'Server source cache is disabled in this release. No download or sample→full cycle starts. For a server file exact N verification is unavailable; use bounded preview and the existing storage source without upload. Native exports.text file_artifacts are downloaded by their ordinary export path.'}:tool):[]),...(allowCandidate && artifactStore ? [artifactUploadTool,artifactVerifyTool,...deliveryApiTools] : []),

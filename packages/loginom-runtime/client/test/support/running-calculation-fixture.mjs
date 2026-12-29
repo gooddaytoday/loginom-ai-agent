@@ -18,11 +18,12 @@ export const editRequest={...request(),target:{kind:'existing',type:'transform.c
 // upstream: a node above calculates and the own child still waits; otherwise the own child calculates itself.
 // edit: a calculator is changed whose source has not run in this session, so that source is run first.
 // closed: that source permits no action, as a script did on 28.12, so its run cannot begin.
+// phases: what the driver of the node releases itself; the driver of a script leaves its launch out.
 // flicker: while the run goes on, every other read of the process console finds it being redrawn.
-export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,limit}={}) {
+export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false,closed=false,flicker=false,empty=false,phases,limit}={}) {
  const events=[],gestures=[],receipts=new Map();
  const launched=edit?source:node;
- let at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
+ let shown=null,at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
  const state=(name,can_cancel=false)=>({verified:true,state:name,can_cancel,source:'native_progress_record',
   terminal:['completed','cancelled','failed','parent_cancelled'].includes(name)});
  const process=(process_id,name,more={})=>({process_id,record_id:'r'+process_id,parent_id:process_id.includes('.')?process_id.split('.')[0]:null,
@@ -30,11 +31,12 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   expanded:true,children_loaded:true,caption:process_id,progress_state:state(name,name==='running'),...more});
  const owner={verified:true,node_id:launched.node_id,source:'native_process_model_identity'};
  const turn=(id,name)=>{const at=processes.findIndex(p=>p.process_id===id);processes[at]={...process(id,name),...(processes[at].owner?{owner:processes[at].owner}:{})};};
- const own=upstream?'2.2':'2.1';
- const launch=()=>{locked=true;processes.push(process('2','running'),
-  ...(upstream?[process('2.1','running'),process('2.2','not_started',unowned?{}:{owner})]:[process('2.1','running',{owner})]));
+ // The launches of a session are numbered one after another.
+ const group=empty?'1':'2',own=group+(upstream?'.2':'.1');
+ const launch=()=>{locked=true;processes.push(process(group,'running'),
+  ...(upstream?[process(group+'.1','running'),process(own,'not_started',unowned?{}:{owner})]:[process(own,'running',{owner})]));
   if(foreignGroup)processes.push(process('3','running'),process('3.1','running'));};
- processes.push(process('1','completed'),process('1.1','completed'));
+ if(!empty)processes.push(process('1','completed'),process('1.1','completed'));
  const context=()=>({verified:true,...at,surface:'graph',tid:'MF;TF-1;ModelForm;'+at.node_id,locked});
  const cancellation=()=>{
   const p=processes.find(p=>p.record_id===menu),child=processes.find(c=>c.parent_id===p?.process_id&&c.owner);
@@ -51,11 +53,12 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
    ...processes.map(p=>element(p.process_tid,['click','right_click'],{process_row:{record_id:p.record_id}}))]:[element(progress,['click'])]),
   ...(selected&&!locked?[element('launch',['execute_graph_node'],{graph_execution:{node_id:at.node_id,mode:'execute',source:'native_selected_graph_node',node_ref:'body'}})]:[]),
   ...(menu?[element('mnContextMenu',[]),element('mnContextMenu;mniShowCompletedProcesses',['click','press']),
+   ...(menu!=='grid'?[element('mnContextMenu;mniShowNodeToProcess',['show_process_node'])]:[]),
    ...(menu!=='grid'&&cancellation()?[element('mnContextMenu;mniCancel',['cancel_process'],{process_menu:{action:'mniCancel',cancellation:cancellation()}})]:[])]:[])];
- const output=()=>({origin,loginom_build:build,workflow_ref,dom_epoch:{document:'dom',revision},prepared_node_context:context(),wizard:{status:'absent'},
+ const output=()=>({origin,loginom_build:build,workflow_ref,dom_epoch:{document:'dom',revision},prepared_node_context:context(),wizard:{status:'absent'},navigation_context:{status:'observed'},
   scan:{complete:true},ui:{elements:elements(),dialogs:[],masks:[],truncated:{elements:false,masks:false,dialogs:false}}});
  let reads=0;
- const inventory=()=>flicker&&processes.some(p=>p.process_id==='2')&&++reads%2?{verified:false,reason:'console_store'}:({verified:true,inventory_complete:true,root_id:'root',show_completed:true,processes:structuredClone(processes),node_context:context()});
+ const inventory=()=>flicker&&processes.some(p=>p.process_id===group)&&++reads%2?{verified:false,reason:'console_store'}:({verified:true,inventory_complete:true,root_id:'root',show_completed:true,processes:processes.map(p=>({...structuredClone(p),selected:p.record_id===menu||p.record_id===shown})),node_context:context()});
  const press=action=>{
   const tid=tids[action.ref.slice(action.ref.lastIndexOf('-')+1)-1];
   gestures.push(action.verb+' '+tid);revision++;
@@ -66,7 +69,8 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
    const p=processes.find(p=>p.record_id===menu),group=p.parent_id??p.process_id;menu=null;locked=false;
    for(const c of processes.filter(c=>c.parent_id===group&&c.progress_state.state==='running'))turn(c.process_id,p.parent_id?'cancelled':'parent_cancelled');
    turn(group,'cancelled');
-  }else if(action.verb==='right_click')menu=processes.find(p=>p.process_tid===tid)?.record_id??'grid';
+  }else if(action.verb==='show_process_node'){shown=menu;menu=null;selected=true;}
+  else if(action.verb==='right_click')menu=processes.find(p=>p.process_tid===tid)?.record_id??'grid';
   else if(action.verb==='press'||tid.startsWith('mnContextMenu;'))menu=null;
   else if(tid===context().tid)selected=true;
  };
@@ -78,7 +82,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
  const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,browserRecovery,
   nodeTargetAdapterFactory:()=>({observe:async()=>structuredClone(graph),preflight:async()=>{},verifyWorkflow:async()=>({status:'SUCCEEDED',verified:true,cleanup_complete:true,effect_possible:false,document_id:'doc',workflow_ref}),positionMatches:()=>true,
    reconcile:async()=>({verified:true,cleanup_complete:true}),mutate:async()=>{throw Error('The run changes no node');}}),
-  nodeApplyHandlers:support.nodeApplyHandlers,nodeApplyDriverFactory:options=>{operation=options.operation;return support.nodeApplyDriverFactory(options);},
+  nodeApplyHandlers:support.nodeApplyHandlers,nodeApplyDriverFactory:options=>{operation=options.operation;return {...support.nodeApplyDriverFactory(options),...(phases&&{releasePendingPhases:phases})};},
   onRecord:async e=>{events.push(structuredClone(e));return structuredClone(e);},
   execute:async code=>{
    const done={status:'SUCCEEDED',action_revision:'1',error:null,trace:[]};
@@ -99,10 +103,13 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
    return code.includes('output:{value:await (')?{...done,phase:'transport',output:{value:reply()}}:reply();
   }});
  t.after(async()=>{runtime.cancelNodeApply('run');await runtime.waitNodeApply('run',{timeoutMs:5000});});
- return {runtime,events,gestures,launches:()=>gestures.filter(g=>g.startsWith('execute_graph_node')).length,own,
+ return {runtime,events,gestures,operation:()=>operation,launches:()=>gestures.filter(g=>g.startsWith('execute_graph_node')).length,own,
   cancelled:()=>gestures.filter(g=>g.startsWith('cancel_process')).length,processes:()=>processes,
-  complete(){for(const p of processes.filter(p=>p.process_id.startsWith('2')))turn(p.process_id,'completed');locked=false;revision++;},
-  startOwn(){turn('2.1','completed');turn('2.2','running');},
+  complete(){for(const p of processes.filter(p=>p.process_id.startsWith(group)))turn(p.process_id,'completed');locked=false;revision++;},
+  // A person starts the node again; keep: the launch of the step stays in the history beside it.
+  runAgain({keep=false}={}){const own=processes.filter(p=>p.process_id.startsWith(group));if(!keep)processes=processes.filter(p=>!own.includes(p));
+   for(const p of own)processes.push({...process(p.process_id.replace(group,String(+group+1)),'running'),...(p.owner?{owner:p.owner}:{})});locked=true;revision++;},
+  startOwn(){turn(group+'.1','completed');turn(own,'running');},
   // The step has pressed Execute and waits.
   async running(){runtime.startNodeApply({...(edit?editRequest:request()),...(limit?{budgets:{configure_ms:limit,execute_ms:limit,total_ms:limit}}:{})});await this.until(()=>this.launches()===1&&events.at(-1)?.phase==='node_observation_sample');},
   async until(condition){for(const end=Date.now()+10000;!condition();await new Promise(r=>setTimeout(r,20)))

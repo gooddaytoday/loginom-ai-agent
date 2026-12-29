@@ -838,7 +838,7 @@ export function createTextImportNodeSupport({targetOrigin,targetBuild}) {
             execution:structuredClone(ctx.execution),node:structuredClone(ctx.node)});
           requireValue(requested?.phase==='node_server_stop_requested'&&requested.operation_id===operation.id
             &&requested.execution?.execution_id===ctx.execution.execution_id,'Server stop request was not durably acknowledged');
-          return executionDriver.stop();
+          return executionReceipt=await executionDriver.stop();
         }
         return executionReceipt;
       },

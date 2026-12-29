@@ -502,7 +502,7 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
       execution:structuredClone(ctx.execution),node:structuredClone(ctx.node)});
      requireValue(saved?.phase==='node_server_stop_requested'&&saved.operation_id===operation.id
       &&saved.execution?.execution_id===ctx.execution.execution_id,'Calculator stop request was not durably acknowledged');
-     return executionDriver.stop();
+     return executionReceipt=await executionDriver.stop();
     }
     return executionReceipt;
    },
