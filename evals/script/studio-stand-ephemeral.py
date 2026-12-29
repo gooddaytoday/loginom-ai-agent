@@ -32,6 +32,7 @@ LABEL_MANAGED = "loginom.studio.ephemeral"
 LABEL_RUN_ID = "loginom.studio.run_id"
 SERVER_UID = 701
 SERVER_GID = 701
+PRESEEDED_SHARED_DIR = "Common"
 PORT_MIN = 18610
 PORT_MAX = 18649
 RUN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,32}$")
@@ -927,10 +928,17 @@ def cmd_up(
             ("workdir/Logs", None, 0o700),
             ("workdir/Settings.cfg", SETTINGS_XML.encode("utf-8"), 0o600),
             ("workdir/Log.cfg", LOG_XML.encode("utf-8"), 0o600),
+            (
+                "workdir/SharedDirectories.cfg",
+                _build_shared_dirs_xml(PRESEEDED_SHARED_DIR, ["qa_designer", "qa_viewer"]),
+                0o660,
+            ),
         ]
         if gn_bytes is not None:
             entries.append(("workdir/gnclient.ini", gn_bytes, 0o600))
         _docker_cp_tar(runner, names["server"], "/", build_tar_bytes(entries))
+        shared_root = [(f"workdir/UserStorage/{PRESEEDED_SHARED_DIR}", None, 0o555)]
+        _docker_cp_tar(runner, names["server"], "/", build_tar_bytes(shared_root, uid=0, gid=0))
         runner.run(["docker", "start", names["server"]])
 
         runner.run([
@@ -991,6 +999,7 @@ def cmd_up(
             "http_id": http_info["Id"],
             "server_image": server_image,
             "http_image": http_image,
+            "preseeded_shared_dir": PRESEEDED_SHARED_DIR,
             "users": [u for u, _ in USERS_SPEC],
             "credentials_files": cred_files,
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -1053,21 +1062,22 @@ def cmd_seed(
         raise StandError(f"fixtures directory missing: {fixtures_dir}")
 
     task_id = task_dir.name
-    use_shared = shared_dir or ("Common" if task_id == "s13-collaboration-ro" else None)
+    use_shared = shared_dir or (PRESEEDED_SHARED_DIR if task_id == "s13-collaboration-ro" else None)
 
     tar_entries: list[tuple[str, bytes | None, int]] = []
     expected_records: list[dict] = []
 
     if use_shared:
-        # Read-only shared package directory owned by root (0555 dir / 0444 file)
-        # so non-root loginomd (uid 701) opens the shared package strictly read-only.
-        tar_entries.append((f"UserStorage/{use_shared}", None, 0o555))
+        needs_shared_config = use_shared != meta.get("preseeded_shared_dir")
+        # The preseeded directory already has the required owner and mode.
+        if needs_shared_config:
+            tar_entries.append((f"UserStorage/{use_shared}", None, 0o555))
         for item in sorted(fixtures_dir.iterdir()):
             if not item.is_file():
                 continue
             raw = item.read_bytes()
             rel = f"UserStorage/{use_shared}/{item.name}"
-            mode = 0o444 if item.suffix.lower() == ".lgp" else 0o644
+            mode = 0o444 if not needs_shared_config or item.suffix.lower() == ".lgp" else 0o644
             tar_entries.append((rel, raw, mode))
             expected_records.append({
                 "container_path": f"/workdir/{rel}",
@@ -1077,17 +1087,19 @@ def cmd_seed(
                 "sha256": hashlib.sha256(raw).hexdigest(),
                 "size_bytes": len(raw),
             })
-        # Stop loginomd before replacing SharedDirectories.cfg, which it writes on shutdown.
-        runner.run(["docker", "stop", server_name])
+        if needs_shared_config:
+            # Stop loginomd before replacing the config it writes on shutdown.
+            runner.run(["docker", "stop", server_name])
         _docker_cp_tar(runner, server_name, "/workdir", build_tar_bytes(tar_entries, uid=0, gid=0))
-        _docker_cp_tar(
-            runner,
-            server_name,
-            "/workdir",
-            build_tar_bytes([("SharedDirectories.cfg", _build_shared_dirs_xml(use_shared, [user, "qa_viewer"]), 0o660)]),
-        )
-        runner.run(["docker", "start", server_name])
-        _wait_ready(runner, server_name, meta["port"])
+        if needs_shared_config:
+            _docker_cp_tar(
+                runner,
+                server_name,
+                "/workdir",
+                build_tar_bytes([("SharedDirectories.cfg", _build_shared_dirs_xml(use_shared, [user, "qa_viewer"]), 0o660)]),
+            )
+            runner.run(["docker", "start", server_name])
+            _wait_ready(runner, server_name, meta["port"])
     else:
         # S04's package opens inputs/sales_sample.csv relative to its own directory.
         inputs_dir = "packages/inputs" if task_id == "s04-table-layout" else "inputs"

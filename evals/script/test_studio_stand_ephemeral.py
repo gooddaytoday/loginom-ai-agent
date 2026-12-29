@@ -34,9 +34,12 @@ class FakeRunner:
         self.mount_leak = mount_leak
         self.bad_label = bad_label
         self.server_state = server_state
+        self.copy_archives: list[tuple[int, bytes]] = []
 
     def run(self, args: list[str], *, check: bool = True, input_bytes: bytes | None = None, env=None) -> str:
         self.calls.append(list(args))
+        if args[:3] == ["docker", "cp", "-"] and input_bytes is not None:
+            self.copy_archives.append((len(self.calls) - 1, input_bytes))
         joined = " ".join(args)
         if self.fail_on and self.fail_on in joined:
             raise MOD.StandError(f"forced failure on {self.fail_on}")
@@ -152,6 +155,32 @@ MOD.cmd_up(KilledRunner(), run_id="demo-1", port=18610, state_dir=Path(sys.argv[
             self.assertFalse((state / "stand-pending.json").exists())
             self.assertEqual(MOD.cmd_teardown(runner, state_dir=state, run_id=None)["status"], "noop")
 
+    def test_up_preseeds_read_only_common_before_first_server_start(self) -> None:
+        runner = FakeRunner()
+        server = MOD.stand_names("demo-1")["server"]
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            MOD.cmd_up(runner, run_id="demo-1", port=18625, state_dir=state, provision_users=False)
+            meta = json.loads((state / "stand.json").read_text())
+
+        self.assertEqual(meta.get("preseeded_shared_dir"), "Common")
+        start = runner.calls.index(["docker", "start", server])
+        before_start = {}
+        for index, archive in runner.copy_archives:
+            if index < start:
+                with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                    for member in tar:
+                        data = tar.extractfile(member).read() if member.isfile() else None
+                        before_start[member.name] = (member, data)
+        directory, _ = before_start["workdir/UserStorage/Common"]
+        self.assertTrue(directory.isdir())
+        self.assertEqual((directory.mode, directory.uid, directory.gid), (0o555, 0, 0))
+        cfg, data = before_start["workdir/SharedDirectories.cfg"]
+        self.assertEqual((cfg.mode, cfg.uid, cfg.gid), (0o660, MOD.SERVER_UID, MOD.SERVER_GID))
+        root = ET.fromstring(data)
+        allowed = root.findall("./Item[@Name='Common']/Permissions/Item")
+        self.assertEqual([entry.get("User") for entry in allowed], ["qa_designer", "qa_viewer"])
+
     def test_up_reports_exited_server_before_readiness_probes(self) -> None:
         runner = FakeRunner(server_state="exited 1")
         server = MOD.stand_names("demo-1")["server"]
@@ -243,7 +272,44 @@ MOD.cmd_up(KilledRunner(), run_id="demo-1", port=18610, state_dir=Path(sys.argv[
             self.assertIn(expected, list(runner.files))
             self.assertIn(expected, [f["container_path"] for f in manifest["files"]])
 
-    def test_seed_s13_copies_shared_storage_and_config_while_server_is_stopped(self) -> None:
+    def test_seed_s13_copies_read_only_package_into_preseeded_common_without_restart(self) -> None:
+        package = b"fixture package"
+        fixture_path = "UserStorage/Common/collab_ro.lgp"
+
+        class SeedRunner(FakeRunner):
+            def run(self, args, **kwargs):
+                result = super().run(args, **kwargs)
+                if args[3:5] == ["find", "/workdir/UserStorage"]:
+                    return f"/workdir/{fixture_path}\t{hashlib.sha256(package).hexdigest()}\t{len(package)}\n"
+                return result
+
+        runner = SeedRunner()
+        server = "demo-server"
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            task_dir = state / "s13-collaboration-ro"
+            (task_dir / "fixtures").mkdir(parents=True)
+            (task_dir / "fixtures" / "collab_ro.lgp").write_bytes(package)
+            (state / "stand.json").write_text(json.dumps({
+                "server_container": server, "run_id": "demo-1", "port": 18625,
+                "preseeded_shared_dir": "Common",
+            }))
+
+            result = MOD.cmd_seed(runner, state_dir=state, task_dir=task_dir)
+
+        self.assertEqual(result["file_count"], 1)
+        lifecycle_calls = [call for call in runner.calls if call[1] in {"stop", "start", "restart"}]
+        self.assertEqual(lifecycle_calls, [])
+        self.assertEqual(len(runner.copy_archives), 1)
+        index, archive = runner.copy_archives[0]
+        self.assertEqual(runner.calls[index], ["docker", "cp", "-", f"{server}:/workdir"])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            self.assertEqual(tar.getnames(), [fixture_path])
+            fixture = tar.getmember(fixture_path)
+            self.assertEqual((fixture.mode, fixture.uid, fixture.gid), (0o444, 0, 0))
+            self.assertEqual(tar.extractfile(fixture).read(), package)
+
+    def test_seed_shared_without_matching_preseed_copies_config_while_server_is_stopped(self) -> None:
         runner = FakeRunner()
         server = "demo-server"
         with tempfile.TemporaryDirectory() as tmp:
