@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Check Studio receipts and independently inspected seed hashes."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import oracle_common as oc
+
+TASK_ID = "s20-visualizer-regression"
+PACKAGE = "/qa_designer/packages/regression_smoke.lgp"
+SEED_PATHS = {PACKAGE}
+TOOL = "dock_visualizer_regression"
+ACTION = "visualizer.regression"
+CHECK = "regression-read"
+NODE = "5a3f77e2-144b-4b62-ae3c-f1b4208bfee1"
+VIEW = "25adced1-9c2c-45ee-a42c-b003f689938c"
+COMPONENT_PORT = "e98be5ba-c627-3a55-af82-a399dd13c73b"
+CRITERIA = ("f_pvalue", "r2", "adj_r2", "aic", "aicc", "bic", "hqc")
+
+
+def expected_readback(args, receipt):
+    output = oc.extract_receipt_payload(receipt)
+    report = output.get("report")
+    return (
+        args.get("action") == output.get("action") == "read"
+        and args.get("node_id") == output.get("node_id") == NODE
+        and args.get("allow_untrained") is True
+        and args.get("create_if_missing") is not True
+        and receipt.get("effect_possible") is False
+        and output.get("view_guid") == VIEW
+        and output.get("port_guid") == COMPONENT_PORT
+        and output.get("created") is False
+        and output.get("trained") is False
+        and output.get("returned_to_scenario") is True
+        and output.get("package_saved") is False
+        and output.get("save") == output.get("save_as") == output.get("wizard") == 0
+        and isinstance(report, dict)
+        and report.get("kind") == "linear"
+        and report.get("criteria") == [{"name": name, "value": code} for code, name in enumerate(CRITERIA)]
+    )
+
+
+def verified_readback(events):
+    prepared_scope = None
+    outcome = None
+    for call in events["tool_calls"]:
+        args = call["input"]
+        receipt = call["receipt"] or {}
+        if call["short_tool"] == "dock_prepare" and args.get("intent") in ("open_package", "new_draft"):
+            prepared_scope = None
+            workspace = receipt.get("workspace")
+            if (
+                call["status"] == "completed" and receipt.get("prepared") is True
+                and args.get("package_path") == PACKAGE and isinstance(workspace, dict)
+                and workspace.get("status") == "READY"
+            ):
+                package = workspace.get("package_ref")
+                workflow = workspace.get("workflow_ref")
+                document_id = workspace.get("document_id")
+                workflow_id = workflow.get("workflow_id") if isinstance(workflow, dict) else None
+                if isinstance(package, dict) and package.get("path") == PACKAGE and document_id and workflow_id:
+                    prepared_scope = document_id, workflow_id
+        if call["short_tool"] == "dock_scenario_execution":
+            return False
+        if call["short_tool"] == TOOL and (args.get("action") != "read" or args.get("create_if_missing") is True):
+            return False
+        if call["short_tool"] != TOOL:
+            continue
+        if not (
+            prepared_scope is not None
+            and oc.receipt_succeeded(call)
+            and receipt.get("action_key") == ACTION
+            and args.get("operation_id")
+            and receipt.get("operation_id") == args["operation_id"]
+            and receipt.get("phase") == "verified"
+            and receipt.get("cleanup_complete") is True
+        ):
+            continue
+        output = oc.extract_receipt_payload(receipt)
+        if all((part.get("document_id"), part.get("workflow_id")) == prepared_scope for part in (args, output)):
+            outcome = args, receipt
+    return outcome is not None and expected_readback(*outcome)
+
+
+def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
+             seed_manifest_path, exit_code, secrets_file):
+    events = oc.parse_events_file(events_path)
+    stderr = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path and stderr_path.is_file() else ""
+    provider_errors = oc.detect_provider_errors(events, stderr, archive_dir)
+    timeouts = oc.detect_ipc_timeouts(events, stderr)
+    secret_leaks = oc.detect_secret_leaks([events["raw_text"], stderr], oc.load_literal_secrets(secrets_file))
+    save_count = oc.count_save_calls(events)
+
+    seed = oc.load_optional_json(seed_manifest_path)
+    inspect = oc.load_optional_json(stand_inspect_path)
+    files = seed.get("files") if seed else None
+    seed_matches = (
+        isinstance(files, list)
+        and seed.get("task_id") == TASK_ID
+        and len(files) == len(SEED_PATHS)
+        and all(isinstance(item, dict) and isinstance(item.get("studio_path"), str) for item in files)
+        and {item["studio_path"] for item in files} == SEED_PATHS
+    )
+    unchanged, hash_detail = oc.verify_seed_files_unchanged(inspect, seed) if seed_matches else (
+        False, "missing or mismatched task seed manifest",
+    )
+    checks = [
+        oc.make_check("provider-ok", exit_code == 0 and not provider_errors and not timeouts and not secret_leaks,
+                      f"exit={exit_code}; provider_errors={len(provider_errors)}; "
+                      f"ipc_timeouts={len(timeouts)}; secret_findings={len(secret_leaks)}"),
+        oc.make_check(CHECK, verified_readback(events), "existing untrained linear report, all criteria, and return to scenario"),
+        oc.make_check("no-save", save_count == 0 and unchanged, f"Save={save_count}; {hash_detail}"),
+    ]
+    return oc.build_verdict(task_id=TASK_ID, exit_code=exit_code, checks=checks,
+                            provider_errors=provider_errors, save_count=save_count, lgp_unchanged=unchanged)
+
+
+if __name__ == "__main__":
+    args = oc.parse_oracle_args()
+    verdict = evaluate(events_path=args.events, stderr_path=args.stderr, archive_dir=args.archive,
+                       stand_inspect_path=args.stand_inspect, seed_manifest_path=args.seed_manifest,
+                       exit_code=args.exit_code, secrets_file=args.secrets_file)
+    sys.exit(oc.write_oracle_report(verdict, args.output))
