@@ -1,4 +1,4 @@
-import {inspectorPanel, inspectorRecords} from './canvas-nodes-inspector.mjs';
+import {inspectorPanel, inspectorRecords, inspectorTableNodes} from './canvas-nodes-inspector.mjs';
 import {studioObjectSchema} from './shared-browser.mjs';
 import {canvasNodeIds, canvasOperation} from './canvas-nodes-browser.mjs';
 
@@ -28,14 +28,14 @@ export const canvasNodesViewOp = canvasOperation({
       toolbar.map(name => [name, {enum:['available', 'disabled', 'unavailable']}]),
     )),
   },
-  runner:runView, extras:[viewSurface, toolbar, viewButtons, inspectorPanel, inspectorRecords],
+  runner:runView, extras:[viewSurface, toolbar, viewButtons, inspectorPanel, inspectorRecords, inspectorTableNodes],
 });
 
-async function runView(page, task, runtime, poll, _evaluate, canvasSurface, receipt, viewSurface, toolbar, viewButtons, panelState, recordsFor) {
+async function runView(page, task, runtime, poll, _evaluate, canvasSurface, receipt, viewSurface, toolbar, viewButtons, panelState, recordsFor, tableNodes) {
   const {action, node_ids, ...ids} = task.parameters;
   const finish = (status, rest) => receipt(task, {actionKey:task.key, status, ...rest});
   const read = (apply = false) => page.evaluate(
-    `(${viewSurface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, toolbar, viewButtons, apply})},${canvasSurface},${panelState},${recordsFor})`,
+    `(${viewSurface})((${runtime})(${JSON.stringify(task)}),${JSON.stringify({task, toolbar, viewButtons, apply})},${canvasSurface},${panelState},${recordsFor},${tableNodes})`,
   );
   const toggleInspector = action === 'show_inspector' || action === 'hide_inspector';
   let clicked = false;
@@ -76,7 +76,7 @@ async function runView(page, task, runtime, poll, _evaluate, canvasSurface, rece
       state = await poll(page, task.deadline, async () => {
         const next = await read();
         if (!next) return null;
-        if (!next.selection_known || next.selected_node_ids.length !== 1 || next.selected_node_ids[0] !== nodeId ||
+        if (next.selected_node_ids.length !== 1 || next.selected_node_ids[0] !== nodeId ||
           !next.inspectorOpen)
           throw Error('The active inspector or selected node changed');
         return next.inspector === 'node_selected' || next.inspector === 'node_locked' ? next : null;
@@ -93,7 +93,7 @@ async function runView(page, task, runtime, poll, _evaluate, canvasSurface, rece
   }
 }
 
-function viewSurface(runtime, {task, toolbar, viewButtons, apply}, surface, panelState, recordsFor) {
+function viewSurface(runtime, {task, toolbar, viewButtons, apply}, surface, panelState, recordsFor, tableNodes) {
   const state = surface(runtime, task);
   if (!state) return null;
   const {view, readOnly, control, point, graph, model, canvas} = state;
@@ -116,7 +116,10 @@ function viewSurface(runtime, {task, toolbar, viewButtons, apply}, surface, pane
   }
 
   const cells = graphSelection ? graph.getSelectionCells() : [];
-  const selected = cells.map(cell => byCell.get(cell)?.FGuid).filter(id => typeof id === 'string').sort();
+  const tableSelection = view === 'table' && ['inspect', 'show_inspector', 'hide_inspector'].includes(action)
+    ? tableNodes(runtime, state) : null;
+  const picked = tableSelection ?? cells.map(cell => byCell.get(cell)).filter(Boolean);
+  const selected = picked.map(node => node.FGuid).filter(id => typeof id === 'string').sort();
   const drawing = reveal && canSelect ? graph.view?.getState(matches[0][0].FCell)?.shape?.node : null;
   const rect = runtime.visible(drawing) && canvas.contains(drawing) ? drawing.getBoundingClientRect() : null;
   const frame = canvas.getBoundingClientRect();
@@ -130,15 +133,16 @@ function viewSurface(runtime, {task, toolbar, viewButtons, apply}, surface, pane
     );
     return [name, !cmp ? 'unavailable' : disabled ? 'disabled' : 'available'];
   }));
-  const known = Boolean(graphSelection && selected.length === cells.length);
-  const ownNode = known && selected.length === 1 ? byCell.get(cells[0]) : null;
+  const known = Boolean(graphSelection && selected.length === cells.length || tableSelection);
+  const ownNode = picked.length === 1 ? picked[0] : null;
   const panel = panelState(runtime, state);
   let inspector = null;
   if (panel?.open === false) {
     inspector = 'closed';
   } else if (panel?.open && Boolean(panel.tree) !== panel.stub) {
-    inspector = !known ? 'selection_unknown' : !ownNode ? 'no_selected_node' :
-      ownNode.FLocked === true || ownNode.FRunning === true ? 'node_locked' :
+    inspector = !graphSelection && !tableSelection ? 'selection_unknown' :
+      !ownNode ? (panel.stub ? 'no_selected_node' : 'selection_unknown') :
+      panel.card === 'locked' || ownNode.FLocked === true || ownNode.FRunning === true ? 'node_locked' :
       recordsFor(panel, ownNode) ? 'node_selected' : 'selection_unknown';
   }
   const inspectorPending = Boolean(ownNode && inspector === 'selection_unknown' && (panel.stub || action === 'show_inspector'));
