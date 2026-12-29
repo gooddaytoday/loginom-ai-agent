@@ -77,7 +77,7 @@ async function executionFixture(t,{acknowledgeStop=true}={}){
  const close='ConsoleForm;btnClose',filter='mnContextMenu;mniShowCompletedProcesses',cancel='mnContextMenu;mniCancel';
  const proof={root_id:'root',record_id:'child',process_id:'1.1',node_id:node.node_id,owner_verified:true,
   can_cancel:true,source:'native_process_model_identity'};
- let pending,consoleOpen=false,menu=false,wizard=false,launched=false,toast=false,state='running';
+ let pending,consoleOpen=false,menu=false,wizard=false,launched=false,toast=false,messageBox=false,state='running';
  const uiRef=tid=>'ui-'+tid.replace(/[^a-zA-Z0-9-]/g,'-');
  const element=(tid,allowed_actions=['click'],extra={})=>({tid,ref:uiRef(tid),signature:{tid},enabled:true,allowed_actions,...extra});
  const context=()=>({...node,tid:'body',verified:true,surface:wizard?'wizard':'graph',locked:false});
@@ -100,7 +100,8 @@ async function executionFixture(t,{acknowledgeStop=true}={}){
   wizard:wizard?{status:'observed',stage:'done',root_tid:'W',owner_context:{status:'observed',
    node:owner,path:[...workflow_ref.navigation_path,owner,{tid:'settings',label:'Settings'}]}}:{status:'absent'},
   ui:{dialogs:toast?[{ref:'ui-toast',identity:{anchor_tid:'toast'},text:firebirdError,
-   ...(withToast?{error_toast:{kind:'error',caption:'Export:',message:firebirdError,text:firebirdError,details:firebirdError}}:{})}]:[],
+   ...(withToast?{error_toast:{kind:'error',caption:'Export:',message:firebirdError,text:firebirdError,details:firebirdError}}:{})}]
+   :messageBox?[{ref:'ui-message',identity:{anchor_tid:'msgbox'},text:firebirdError,title:databasePath}]:[],
    masks:[],truncated:{elements:false,dialogs:false,masks:false},elements:[
    element(toolbar),
    element(workflow_ref.prefix+';NavigationBar;NavigationPanel'),
@@ -147,6 +148,7 @@ async function executionFixture(t,{acknowledgeStop=true}={}){
  const launchedExecution=await driver.finish('execute',ctx);
  return {actions,records,run:()=>driver.waitExecution({...ctx,execution:launchedExecution.execution_group}),
   stop:()=>controller.abort(Error('User requested Stop')),
+  showMessageBox:()=>{messageBox=true;},
   fail:({withToast=false}={})=>{state='failed';toast=withToast;},
   journal:()=>readFile(join(directory,'execution-events.jsonl'),'utf8')};
 }
@@ -199,6 +201,17 @@ test('warehouse export redacts an owned native error toast and still closes it',
  assert.equal(fixture.actions.filter(a=>a.ref==='ui-toast-p-h-close').length,1);
  assert.ok(fixture.records.some(e=>e.phase==='node_execution_error_toast_observed'));
  assert.equal(JSON.stringify(fixture.records).includes(databasePath),false);
+ assert.equal((await fixture.journal()).includes(databasePath),false);
+});
+
+test('warehouse export redacts unexpected dialog text and title before journaling',async t=>{
+ const fixture=await executionFixture(t);
+ fixture.showMessageBox();
+ await assert.rejects(fixture.run(),/blocked by a mask or dialog/);
+ const sample=fixture.records.find(e=>e.outcome?.output?.ui?.dialogs?.[0]?.ref==='ui-message');
+ assert.deepEqual(sample?.outcome.output.ui.dialogs[0],{
+  ref:'ui-message',identity:{anchor_tid:'msgbox'},text:'[redacted]',title:'[redacted]',
+ });
  assert.equal((await fixture.journal()).includes(databasePath),false);
 });
 
@@ -311,6 +324,58 @@ for(const maskMs of [12000,21000]){
    assert.equal(result.effect_possible,true);
    assert.match(result.error,/could not verify Firebird activation/);
   }
+ });
+}
+
+for(const [failure,activationMs,diagnosticMs] of [
+ ['masked error button',0,0],
+ ['rejected error click',0,1000],
+ ['missing MessagesView',0,5000],
+ ['missing MessagesView near the deadline',16800,2200],
+ ['unavailable error close control',0,5000],
+]){
+ test('warehouse export leaves time to discard the draft after '+failure,async t=>{
+  let now=1000,activatedAt,openedError=false,modalReads=0;
+  const errorClickTimeouts=[];
+  t.mock.method(Date,'now',()=>now);
+  const deadline=now+20000;
+  const {workflow_ref,parameters:{warehouse:settings}}=makeRequest();
+  const run=Function('return '+makeWarehouseExportConfigureCode({document_id:node.document_id,workflow_ref,node,deadline,settings}))();
+  const page={
+   evaluate:async code=>{
+    if(typeof code==='function')return {...node,verified:true,surface:'wizard'};
+    if(code.includes(',"state",null,')){
+     const btn_error=activatedAt!==undefined&&now>=activatedAt;
+     return {stage:'DWObjectWizard',connection_present:true,can_connect:activatedAt===undefined,connected:false,
+      quiet:activatedAt===undefined||btn_error&&failure!=='masked error button'&&!openedError,btn_error,
+      dialog:openedError?'error':null};
+    }
+    if(code.includes(',"control","btnConnect",'))return 'btnConnect';
+    if(code.includes(',"control","btnError",'))return 'btnError';
+    if(code.includes(',"modal",')){
+     modalReads++;
+     return openedError&&code.includes('"read":true')?'Studio rejected the wizard step':null;
+    }
+    assert.fail('Unexpected wizard observation');
+   },
+   waitForTimeout:async ms=>{now+=ms;},
+   locator:control=>({click:async options=>{
+    if(control==='btnError')errorClickTimeouts.push(options.timeout);
+    if(options.trial)return;
+    if(control==='btnConnect'){activatedAt=now+activationMs;return;}
+    now+=1000;
+    if(failure==='rejected error click')throw Error('Control unavailable');
+    openedError=failure==='unavailable error close control';
+   }}),
+  };
+  const result=await run(page);
+  assert.equal(result.verified,false);
+  assert.match(result.error,/Firebird connection did not activate/);
+  assert.ok(now<deadline,'wizard cleanup still has time to run');
+  assert.equal(now-activatedAt,diagnosticMs);
+  assert.equal(modalReads>0,diagnosticMs>=2000);
+  const clickTimeout=activationMs?2200:5000;
+  assert.deepEqual(errorClickTimeouts,diagnosticMs?[clickTimeout,clickTimeout]:[]);
  });
 }
 

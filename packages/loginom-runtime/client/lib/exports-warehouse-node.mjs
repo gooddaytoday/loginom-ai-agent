@@ -26,6 +26,8 @@ function redactWarehouseEvidence(value){
  if(!value||typeof value!=='object')return value;
  redactFields(value,['error_details']);
  if(value.error_toast||value.identity?.anchor_tid==='toast')redactFields(value,['text','title']);
+ if(Array.isArray(value.ui?.dialogs))
+  for(const dialog of value.ui.dialogs)redactFields(dialog,['text','title']);
  redactFields(value.error_toast,['text','details','message','caption']);
  redactFields(value.error,['message','details']);
  if(value.failure?.code===executionFailure.code){

@@ -129,7 +129,7 @@ function readWarehouseExportWizard(task,command,value,runtime){
 }
 
 async function configureWarehouseExport(page,task,readContext,inspect,runtime,poll,plan){
- let stage='open wizard',reason,effect=false,owner;
+ let stage='open wizard',reason,effect=false,owner,diagnosticDeadline;
  const binding={document_id:task.document_id,workflow_ref:task.workflow_ref,node:task.node};
  const refuse=message=>{reason=message;throw Error(message);};
  const read=async(command,value=null)=>{
@@ -139,28 +139,30 @@ async function configureWarehouseExport(page,task,readContext,inspect,runtime,po
   owner=context;
   return page.evaluate(`(${inspect})(${JSON.stringify(task)},${JSON.stringify(command)},${JSON.stringify(value)},${runtime})`);
  };
- const wait=(command,value=null,ready=()=>true)=>poll(page,task.deadline,async()=>{
+ const wait=(command,value=null,ready=()=>true,deadline=task.deadline)=>poll(page,deadline,async()=>{
   const result=await read(command,value);
   return result&&ready(result)?result:null;
  },{label:command});
- const timeout=()=>Math.max(1,Math.min(5000,task.deadline-Date.now()));
- const click=async(command,value,select=value=>value)=>{
-  const control=select(await wait(command,value,select)),locator=page.locator(control);
-  await locator.click({trial:true,timeout:timeout()});
-  if(select(await read(command,value))!==control||Date.now()>=task.deadline)throw Error('Warehouse control changed');
+ const timeout=(deadline=task.deadline)=>Math.max(1,Math.min(5000,deadline-Date.now()));
+ const click=async(command,value,select=value=>value,deadline=task.deadline)=>{
+  const control=select(await wait(command,value,select,deadline)),locator=page.locator(control);
+  if(Date.now()>=deadline)throw Error('Warehouse control deadline exceeded');
+  await locator.click({trial:true,timeout:timeout(deadline)});
+  if(select(await read(command,value))!==control||Date.now()>=deadline)throw Error('Warehouse control changed');
   effect=true;
-  await locator.click({timeout:timeout()});
+  await locator.click({timeout:timeout(deadline)});
  };
+ // Leave the last second of the task for discarding the prepared wizard.
+ const diagnosticEnd=()=>Math.min(task.deadline-1000,Date.now()+5000);
  const diagnose=async state=>{
-  if(state.quiet&&state.btn_error)await click('control','btnError').catch(()=>{});
-  if(state.dialog==='error'||state.btn_error){
-   const message=await wait('modal',{kind:'error',read:true}).catch(()=>null);
-   if(message){
-    await click('modal',{kind:'error'}).catch(()=>{});
-    return message;
-   }
-  }
-  return null;
+  if(state.dialog!=='error'&&(!state.quiet||!state.btn_error))return null;
+  diagnosticDeadline=diagnosticEnd();
+  try{
+   if(state.dialog!=='error')await click('control','btnError',undefined,diagnosticDeadline);
+   const message=await wait('modal',{kind:'error',read:true},undefined,diagnosticDeadline);
+   await click('modal',{kind:'error'},undefined,diagnosticDeadline).catch(()=>{});
+   return message;
+  }catch{return null;}
  };
  const next=async (expected,{allowLost=false}={})=>{
   await click('control','btnNext');
@@ -229,7 +231,7 @@ async function configureWarehouseExport(page,task,readContext,inspect,runtime,po
     await to.scrollIntoViewIfNeeded({timeout:timeout()});
     await from.hover({timeout:timeout()});
     const box=await to.boundingBox({timeout:timeout()});
-    if(!box||JSON.stringify(pair(await read('links')))!==JSON.stringify([source,target])||Date.now()>=task.deadline)
+    if(!box||box.width<=0||box.height<=0||JSON.stringify(pair(await read('links')))!==JSON.stringify([source,target])||Date.now()>=task.deadline)
      throw Error('Dimension link identity changed');
     effect=true;
     await page.mouse.down();
@@ -245,8 +247,10 @@ async function configureWarehouseExport(page,task,readContext,inspect,runtime,po
   return {verified:true,cleanup_complete:true,effect_possible:effect,configuration:{node_context:owner,object_id,links}};
  }catch{
   const state=await read('state').catch(()=>null);
-  if(['login','lost','clear','error'].includes(state?.dialog))
-   await click('modal',{kind:state.dialog,cancel:true}).catch(()=>{});
+  if(['login','lost','clear','error'].includes(state?.dialog)){
+   const deadline=state.dialog==='error'?(diagnosticDeadline??diagnosticEnd()):task.deadline;
+   await click('modal',{kind:state.dialog,cancel:true},undefined,deadline).catch(()=>{});
+  }
   return {verified:false,cleanup_complete:false,effect_possible:effect,error:'Warehouse export: '+(reason??'could not verify '+stage)};
  }
 }
