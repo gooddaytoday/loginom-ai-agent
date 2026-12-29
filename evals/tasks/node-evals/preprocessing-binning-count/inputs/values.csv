@@ -1,0 +1,9 @@
+RowID,X,Note
+1,0,start
+2,10,boundary
+3,10.5,right
+4,10,tie
+5,20,end
+6,?,?
+7,9.5,left
+8,5,""

@@ -54,9 +54,16 @@ export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: 
   const contract = Object.hasOwn(genericNodeCases, id) ? genericNodeCases[id] : undefined
   if (!contract) return { errors: [`unsupported node case: ${id}`], failures: [] }
   const acceptance = await loadAcceptance(taskDir)
-  const helperType = contract.variant === "diff" ? "TBGCalcData" : contract.variant === "composite" ? "TBGSortingEngine" : undefined
+  const lgd = contract.mode === "native"
+  const helperType = contract.variant === "diff" ? "TBGCalcData"
+    : lgd || contract.variant === "composite" ? "TBGSortingEngine" : undefined
+  const sourceType = lgd ? contract.engine : "TBGImportTextFile"
+  const expectedTypes = [sourceType, ...(lgd ? [] : [contract.engine]), ...(helperType ? [helperType] : []), "TBGExportTextFile"]
   if (!acceptance.required_type_fragments.includes(contract.engine) ||
     JSON.stringify(acceptance.inputs?.suffixes ?? []) !== JSON.stringify(Object.keys(contract.imports)) ||
+    contract.strictTable && (!acceptance.linked_nodes || acceptance.path.from !== sourceType ||
+      acceptance.path.to !== "TBGExportTextFile" || acceptance.required_type_fragments.length !== expectedTypes.length ||
+      !expectedTypes.every(type => acceptance.required_type_fragments.includes(type))) ||
     contract.variant && (!acceptance.linked_nodes || acceptance.path.from !== "TBGImportTextFile" ||
       acceptance.path.to !== "TBGExportTextFile" ||
       contract.variant === "diff" && !acceptance.required_type_fragments.includes("TBGCalcData")))
@@ -115,36 +122,43 @@ export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: 
   const variables: Field[] | undefined = contract.mode === "columns"
     ? await Bun.file(path.join(taskDir, "data/variables.json")).json() : undefined
   const fields = variables ?? Object.entries(contract.output!).map(([name, type]) => ({
-    name, type, label: contract.variant === "composite" && name === "RefName" ? "LookupName" : undefined,
+    name, type, label: lgd ? name : contract.variant === "composite" && name === "RefName" ? "LookupName" : undefined,
   }))
   const targetFields = contract.variant === "diff" ? fields.slice(0, -1) : fields
-  const ordered = !!variables || !!contract.variant
+  const ordered = !!variables || !!contract.variant || !!contract.strictTable
   const sources = starts.map(key => nodes.get(key)!)
-  const ports = Object.keys(target?.inputs ?? {}).filter(port => portKind(target?.inputs[port]) === "data")
+  const ports = dataPorts(target?.inputs)
   for (const [index, suffix] of (acceptance.inputs?.suffixes ?? []).entries()) {
     const types = Object.entries(contract.imports[suffix]!)
-    const readers = sources.filter(node => {
-      const file = path.posix.basename(node.engine.FileName ?? "")
-      return file === suffix || file.endsWith(`-${suffix}`)
-    })
+    const readers = sources.filter(node => inputFileMatches(node.engine.FileName, suffix))
     const reader = readers[0]
     if (readers.length !== 1 || !reader) {
       failures.push(`inputs: expected one reader for ${suffix}`)
       continue
     }
+    if (lgd) {
+      const file = Bun.file(path.join(taskDir, "inputs", suffix))
+      if (!await file.exists() || new Bun.CryptoHasher("sha256").update(await file.bytes()).digest("hex") !== lgdSha256)
+        failures.push("inputs: LGD fixture digest differs")
+      continue
+    }
     if (!csvSettings(reader) || reader.columns.length !== types.length ||
-      (contract.mode === "left" || contract.variant) && (reader.engine.ValueNull ?? "?") !== "?" ||
+      (contract.mode === "left" || contract.variant || contract.strictTable) && (reader.engine.ValueNull ?? "?") !== "?" ||
       types.some(([name, type]) => !reader.columns.some(c => c.Name === name && c.DataType === xmlTypes[type] && c.UsageType === "utActive")))
       failures.push(`engine: CSV settings or input types differ for ${suffix}`)
-    if ((sources.length > 1 || contract.variant) && !xml.links.some(link => link.scope === target?.scope && link.source.NodeGuid === reader.id &&
-      link.target.NodeGuid === target?.id && link.target.PortGuid === ports[index]))
+    if ((sources.length > 1 || contract.variant || contract.strictTable) &&
+      !xml.links.some(link => link.scope === target?.scope && link.source.NodeGuid === reader.id &&
+        link.target.NodeGuid === target?.id && link.target.PortGuid === ports[index] &&
+        (!contract.strictTable || link.source.PortGuid === dataPorts(reader.outputs)[0])))
       failures.push(`graph: wrong input for ${suffix}`)
   }
   const chain = [target, ...(helperType ? [helper] : []), resultNode]
   const outputPorts = chain.slice(0, -1).map((current, i) => xml.links.find(link => current &&
     link.scope === current.scope && link.source.NodeGuid === current.id && link.target.NodeGuid === chain[i + 1]?.id)?.source.PortGuid)
-  if (contract.variant && (nodes.size !== starts.length + chain.length || helperType && helpers.length !== 1 ||
-    xml.links.length !== starts.length + chain.length - 1 || outputPorts.some(port => !port))) {
+  const chainSize = (lgd ? 0 : starts.length) + chain.length
+  if ((contract.variant || contract.strictTable) && (nodes.size !== chainSize || helperType && helpers.length !== 1 ||
+    xml.links.length !== chainSize - 1 || outputPorts.some((port, i) => !port ||
+      contract.strictTable && port !== dataPorts(chain[i]?.outputs)[0]))) {
     failures.push("graph: unexpected native source-to-export chain")
   }
   if (!target || !engineSettings(contract, target.engine) ||
@@ -157,6 +171,9 @@ export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: 
   if (helper && contract.variant === "composite" &&
     !await engineXPath(artifactDir, helper, "SortingColumns/Item", "@Name='RowID' and (not(@SortDirection) or @SortDirection='sdAsc')"))
     failures.push("engine: ascending RowID sort required")
+  if (helper && lgd && (!savedSchema(helper, fields, true) ||
+    !await engineXPath(artifactDir, helper, "SortingColumns/Item", "@Name='Id' and @SortDirection='sdDesc'")))
+    failures.push("engine: descending Id sort required")
   if (!resultNode || !csvSettings(resultNode) || resultNode.engine.CaptionType !== "ctUseColumnNames" || (resultNode.engine.ValueNull ?? "?") !== "?")
     failures.push("engine: native CSV export settings differ")
   if (variables && sources[0] && !await calculatorSchema(artifactDir, sources[0], variables))
@@ -166,22 +183,36 @@ export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: 
     const raw = Bun.file(path.join(attemptDir, "events.jsonl"))
     if (!await raw.exists()) failures.push("events: missing events.jsonl")
     else {
-      const readProof = executionProof(await raw.text(), sessionId)
+      const readProof = executionProof(await raw.text(), sessionId, lgd)
       const oracle = await Bun.file(path.join(taskDir, "oracle.csv")).text()
-      const targetOracle = contract.variant === "diff" ? await Bun.file(path.join(taskDir, "window-oracle.csv")).text() : oracle
-      const proof = readProof(contract, target, targetFields, targetOracle, contract.variant ? outputPorts[0] : undefined, sources[0])
+      const targetOracle = lgd ? "source-oracle.csv" : contract.variant === "diff" ? "window-oracle.csv" : undefined
+      const primary = { fields: targetFields, oracle: targetOracle ? await Bun.file(path.join(taskDir, targetOracle)).text() : oracle,
+        guid: contract.variant || contract.strictTable ? outputPorts[0] : undefined, realTolerances: contract.realTolerances }
+      const secondary = await Promise.all((contract.sideOutputs ?? []).map(async (columns, index) => ({
+        fields: Object.entries(columns).map(([name, type]) => ({ name, type })),
+        oracle: await Bun.file(path.join(taskDir, `port-${index + 1}-oracle.csv`)).text(),
+        guid: dataPorts(target.outputs)[index + 1],
+      })))
+      const proof = readProof(contract, target, [primary, ...secondary], sources[0])
       if (!proof) failures.push("events: matching native settings, completed execution and full typed read required")
       if (helper && contract.variant === "diff") {
         const calculator = { type: "transform.calculator", mode: "expression", variant: "diff" } as const
-        const calc = readProof(calculator, helper, fields, oracle, outputPorts[1])
+        const calc = readProof(calculator, helper, [{ fields, oracle, guid: outputPorts[1] }])
         if (!calc || !proof || !sameNode(calc.receipt.output.node, { ...proof.receipt.output.node, node_id: helper.id }) ||
           !after(calc.request, proof.receipt))
           failures.push("events: matching Diff expression, completed execution and full calculator read required")
       }
+      if (helper && lgd) {
+        const sorting = { type: "transform.sorting", mode: "keys", strictTable: true } as const
+        const sorted = readProof(sorting, helper, [{ fields, oracle, guid: outputPorts[1] }])
+        if (!sorted || !proof || !sameNode(sorted.receipt.output.node, { ...proof.receipt.output.node, node_id: helper.id }) ||
+          !after(sorted.request, proof.reads[0]!.receipt))
+          failures.push("events: full sorted read after the standalone LGD read required")
+      }
     }
   }
 
-  const csv = await checkOracle({ dir: taskDir, oracle: "oracle.csv", oracleTolerance: 0 }, artifactDir, csvContract(fields, ordered))
+  const csv = await checkOracle({ dir: taskDir, oracle: "oracle.csv", oracleTolerance: 0 }, artifactDir, csvContract(fields, ordered, contract.realTolerances))
   if (!csv.passed) failures.push(`result: ${csv.error}`)
   const filename = path.posix.basename(resultNode?.engine.FileName ?? "")
   if (!filename.endsWith(".result.csv") || !(await Bun.file(path.join(artifactDir, "results", filename)).exists()))
@@ -190,13 +221,31 @@ export async function validateGenericNodeArtifacts(taskDir: string, attemptDir: 
 }
 
 type Field = { name: string; type: string; label?: string }
-function csvContract(fields: Field[], ordered: boolean) {
-  return { columns: Object.fromEntries(fields.map(({ name, type }) => [name, type])), ordered }
+type TableRead = { fields: Field[]; oracle: string; guid?: string; realTolerances?: Record<string, number> }
+
+function csvContract(fields: Field[], ordered: boolean, realTolerances?: Record<string, number>) {
+  return { columns: Object.fromEntries(fields.map(({ name, type }) => [name, type])), ordered, realTolerances }
+}
+
+function sameList(actual: unknown, expected: unknown[]) {
+  return Array.isArray(actual) && actual.length === expected.length && actual.every((value, i) => value === expected[i])
+}
+
+function dataPorts(ports: NodeXml["outputs"] = {}) {
+  return Object.keys(ports).filter(port => portKind(ports[port]) === "data")
+}
+
+function inputFileMatches(filename: string | undefined, suffix: string) {
+  const base = path.posix.basename(filename ?? "")
+  return base === suffix || base.endsWith(`-${suffix}`)
 }
 type Evidence = NodeCall["output"]
 const xmlTypes: Record<string, string> = { integer: "dtInteger", real: "dtFloat", boolean: "dtBoolean", datetime: "dtDateTime", string: "dtString" }
 const tools = new Set(["loginom_dock_node_apply", "loginom_dock_node_wait", "loginom_dock_node_resume",
   "loginom_dock_node_status", "loginom_dock_node_read"])
+const deliveryTool = "loginom_dock_artifact_deliver"
+const deliveryTools = new Set([deliveryTool, "loginom_dock_artifact_delivery_resume", "loginom_dock_artifact_delivery_status"])
+const lgdSha256 = "f748f8652775e1173a34c91fe83c5ffe2d51f3b4985e2d612dbab5d086d18725"
 
 function csvSettings(node: NodeXml) {
   return node.engine.CodePage === "65001" && node.engine.DelimiterChar === "," && (node.engine.DecimalSeparator ?? ".") === "."
@@ -215,6 +264,10 @@ function engineSettings(contract: GenericNodeCase, engine: NodeXml["engine"]) {
     case "left": return engine.UsePrefixes === "true" && engine.NamePrefix === "Ref"
     case "columns": return engine.ResultTableKind === "vdtrColumns"
     case "shares": return true // Rounding and balancing are checked in the observed readback.
+    case "pearson": return engine.CorrTypes === "caPirson"
+    case "native":
+    case "internal":
+    case "edit": return true // Checked against the observed native settings below.
   }
 }
 
@@ -251,12 +304,35 @@ function sameNode(node: Evidence, ref: Evidence | undefined) {
   return ["node_id", "document_id", "workflow_id"].every(key => typeof node[key] === "string" && node[key].trim() && node[key] === ref?.[key])
 }
 
-type NativeOperation = Pick<GenericNodeCase, "type" | "variant"> & { mode: GenericNodeCase["mode"] | "expression" }
+type NativeOperation = Pick<GenericNodeCase, "type" | "variant" | "strictTable"> & { mode: GenericNodeCase["mode"] | "expression" | "keys" }
 
-function nativeSettings(contract: NativeOperation, rb: Evidence, target: NodeXml, source?: NodeXml) {
+function nativeSettings(contract: NativeOperation, rb: Evidence, target: NodeXml, execution: string, source?: NodeXml) {
   if (rb.scope !== "observed_before_verified_finish" || rb.values_are !== "observed_ui_values" ||
-    rb.mode !== contract.mode || contract.mode !== "lag" && rb.output_mapping?.port !== 0) return false
+    contract.mode !== "native" && rb.mode !== contract.mode ||
+    !contract.strictTable && contract.mode !== "lag" && rb.output_mapping?.port !== 0) return false
   switch (contract.mode) {
+    case "native":
+      return rb.kind === "lgd_import" && rb.source?.checksum === true && rb.source.compression === "LZ4" &&
+        rb.source.written_checksum === "Сжатых данных" && rb.source.connection === "Локальное" &&
+        !rb.source.source_variable && rb.source.source_path === target.engine.FileName && rb.output_mapping?.port === 0
+    case "keys":
+      return rb.kind === "sorting" && rb.output_mapping?.port === 0 && rb.keys?.length === 1 &&
+        rb.keys[0].name === "Id" && rb.keys[0].direction === "DESC"
+    case "internal":
+      return rb.kind === "binning" && rb.field === "X" && rb.type === "real" && rb.method === "count" &&
+        rb.size === 2 && sameList(rb.limits, [0, 20]) && rb.rounding === false && rb.open_ends === false &&
+        rb.state === "materialized" && twoIntervals(rb.intervals) && rb.training?.model?.state === "materialized" &&
+        twoIntervals(rb.training.model.intervals) && trainedOnInput(rb, execution, source)
+    case "edit": {
+      const field = rb.fields?.[0]
+      return rb.kind === "elim_outlier" && rb.ordered === false && rb.fields?.length === 1 &&
+        field?.name === "X" && field.method === "sd" && field.outlier_factor === 1 && field.extreme_factor === 2 &&
+        field.outlier_policy === "mean" && field.extreme_policy === "mean" &&
+        rb.training_basis === "current_input" && trainedOnInput(rb, execution, source)
+    }
+    case "pearson":
+      return rb.kind === "corr_analysis" && sameList(rb.coefficients, ["pearson"]) &&
+        sameList(rb.first_set, ["X", "Y"]) && sameList(rb.second_set, ["Z", "W"])
     case "lag": {
       const diff = contract.variant === "diff"
       const windows = diff ? [["RowID", 0, 0], ["Value", 1, 0]] : [["Month", 0, 0], ["Sales", 3, 1], ["Price", 1, 0]]
@@ -294,35 +370,75 @@ function nativeSettings(contract: NativeOperation, rb: Evidence, target: NodeXml
   }
 }
 
-function executionProof(raw: string, sessionId: string) {
-  let bound: ReturnType<typeof operationReceipts>["receipts"]
+function twoIntervals(intervals: Evidence[] | undefined) {
+  return Array.isArray(intervals) && intervals.length === 2 && intervals.every((bin, i) =>
+    bin.number === i && bin.lower === i * 10 && bin.upper === (i + 1) * 10 &&
+    bin.label === (i === 0 ? "[0..10]" : "(10..20]") && bin.lower_included === (i === 0) && bin.upper_included === true)
+}
+
+function trainedOnInput(rb: Evidence, execution: string, source?: NodeXml) {
+  const training = rb.training, input = training?.source?.[0]
+  return !!source && training?.status === "trained" && typeof training.execution_id === "string" &&
+    !!training.execution_id.trim() && training.execution_id !== execution && sameNode(rb.node, training.node) &&
+    training.source?.length === 1 && input?.input === 0 && input.output === 0 &&
+    sameNode({ ...rb.node, node_id: source.id }, input.node)
+}
+
+type Receipts = ReturnType<typeof operationReceipts>["receipts"]
+
+function verifiedLgdDelivery(deliveries: Receipts, request: NodeCall, destination: string) {
+  const input = request.input.parameters?.source
+  const transfer = deliveries.findLast(({ receipt }) =>
+    after(request, receipt) && (receipt.output.outcome ?? receipt.output.output)?.destination === destination)
+  if (!transfer || input?.kind !== "verified_delivery" || typeof input.upload_operation_id !== "string" ||
+    !input.upload_operation_id || !input.artifact_id) return false
+  const output = transfer.receipt.output.outcome ?? transfer.receipt.output.output
+  return transfer.request.input.operation_id === transfer.receipt.input.operation_id &&
+    (transfer.request === transfer.receipt || after(transfer.receipt, transfer.request)) &&
+    transfer.request.input.artifact_id === input.artifact_id && output.upload_operation_id === input.upload_operation_id &&
+    output.cleanup_complete === true && output.upload_completion_verified === true && output.bytes === 334 && output.sha256 === lgdSha256
+}
+
+function executionProof(raw: string, sessionId: string, lgd: boolean) {
+  let bound: Receipts
+  let deliveries: Receipts = []
   try {
-    const { receipts, failures } = operationReceipts(readNodeEvents(raw, { sessionId, tools }))
+    const events = readNodeEvents(raw, { sessionId, tools: lgd ? new Set([...tools, ...deliveryTools]) : tools })
+    const { receipts, failures } = operationReceipts({ ...events, calls: events.calls.filter(call => tools.has(call.tool)) })
     if (failures.length) return () => undefined
     bound = receipts.filter(({ request, receipt }) => request.input.operation_id?.trim() &&
       request.input.operation_id === receipt.input.operation_id && (request === receipt || after(receipt, request)))
+    if (lgd) {
+      const delivery = operationReceipts({ ...events, calls: events.calls.filter(call => deliveryTools.has(call.tool)) },
+        call => call.tool === deliveryTool, call => (call.output.outcome ?? call.output.output)?.status === "SUCCEEDED")
+      if (delivery.failures.length) return () => undefined
+      deliveries = delivery.receipts
+    }
   } catch {
     return () => undefined
   }
-  return (contract: NativeOperation, target: NodeXml, fields: Field[], oracle: string, portGuid?: string, source?: NodeXml) => {
+  return (contract: NativeOperation, target: NodeXml, tables: TableRead[], source?: NodeXml) => {
     try {
       const applied = bound.findLast(({ request, receipt }) => request.tool.endsWith("node_apply") &&
         receipt.output.node?.node_id === target.id && receipt.output.configuration?.status === "applied")
       if (!applied) return
       const request = applied.request.input, result = applied.receipt.output, node = result.node, rb = result.configuration.readback
+      const execution = result.execution?.execution_id
       if (request.target?.type !== contract.type || request.mode !== contract.mode || request.finish !== "execute" ||
         request.document_id !== node.document_id || request.workflow_ref?.workflow_id !== node.workflow_id ||
         !(request.target.kind === "new" || request.target.kind === "existing" && sameNode(node, request.target.ref)) ||
-        !sameNode(node, rb?.node) || !nativeSettings(contract, rb, target, source) || result.execution?.status !== "completed" ||
-        !result.execution.execution_id?.trim()) return
-      const read = bound.some(pair => {
+        !sameNode(node, rb?.node) || result.execution?.status !== "completed" || !execution?.trim() ||
+        !nativeSettings(contract, rb, target, execution, source)) return
+      if (contract.mode === "native" && !verifiedLgdDelivery(deliveries, applied.request, rb.source.source_path)) return
+      const reads = tables.map((table, index) => bound.find(pair => {
         const read = pair.request.input, r = pair.receipt.output
         if (pair !== applied && !(pair.request.tool.endsWith("node_read") && read.source_operation_id === request.operation_id &&
           after(pair.request, applied.receipt) && sameNode(node, r.node) && r.execution?.status === "completed" &&
-          (read.execution === "execute" || r.execution.execution_id === result.execution.execution_id))) return false
-        return completeTable(r, rb, target, contract, fields, oracle, portGuid)
-      })
-      if (read) return applied
+          (r.execution.execution_id === execution || !contract.strictTable && read.execution === "execute"))) return false
+        if (contract.strictTable && !(read.read?.ports ?? [0]).includes(index)) return false
+        return completeTable(r, rb, target, contract, table, index)
+      }))
+      if (reads.every(read => read !== undefined)) return { ...applied, reads }
     } catch {
       // Malformed tool evidence cannot establish a completed run.
       return
@@ -330,24 +446,32 @@ function executionProof(raw: string, sessionId: string) {
   }
 }
 
-function completeTable(result: Evidence, rb: Evidence, target: NodeXml, contract: NativeOperation, fields: Field[], oracle: string, portGuid?: string) {
-  const { mode, variant } = contract
-  const ordered = mode === "columns" || !!variant && mode !== "lag"
-  const execution = result.execution.execution_id, output = result.output, port = output?.ports?.[0]
-  if (!execution?.trim() || output?.status !== "complete" || output.execution_id !== execution || output.ports?.length !== 1 ||
-    port?.port !== 0 || port.fresh !== true || port.execution_id !== execution || portKind(target.outputs[port.port_guid]) !== "data" ||
-    (portGuid !== undefined && port.port_guid !== portGuid) ||
+function completeTable(result: Evidence, rb: Evidence, target: NodeXml, contract: NativeOperation, table: TableRead, index: number) {
+  const { mode, variant, strictTable } = contract
+  const { fields, oracle, guid, realTolerances } = table
+  const ordered = !!strictTable || mode === "columns" || !!variant && mode !== "lag"
+  const execution = result.execution.execution_id, output = result.output
+  if (!execution?.trim() || output?.status !== "complete" || output.execution_id !== execution || !Array.isArray(output.ports) ||
+    !strictTable && output.ports.length !== 1) return false
+  const ports: Evidence[] = output.ports
+  const port = ports.find(p => p.port === index)
+  if (!port || ports.filter(p => p.port === index).length !== 1 || port.fresh !== true || port.execution_id !== execution ||
+    portKind(target.outputs[port.port_guid]) !== "data" || (guid !== undefined && port.port_guid !== guid) || (strictTable && guid === undefined) ||
     port.precision?.numbers_verified !== true || port.precision.limitations?.length || port.sample_complete !== true || !Array.isArray(port.sample) ||
     port.sample.length !== port.row_count || port.sample_rows !== port.row_count) return false
-  const mapping = mode === "lag" ? rb.fields : rb.output_mapping?.fields
+  const mapping = mode === "lag" ? rb.fields : mode === "internal" || mode === "edit"
+    ? rb.output_mappings?.find((p: Evidence) => p.port === index)?.fields : rb.output_mapping?.fields
   const schema: (Field & { index: number })[] = port.schema
-  if (!Array.isArray(schema) || !Array.isArray(mapping) || mapping.length !== fields.length || schema.length !== fields.length ||
-    !savedSchema(target, schema, ordered, mode === "columns") || new Set(schema.map(c => c.name)).size !== fields.length || schema.some((c, i) => {
+  if (!Array.isArray(schema) || mode !== "pearson" && (!Array.isArray(mapping) || mapping.length !== fields.length) || schema.length !== fields.length ||
+    (index === 0 && !savedSchema(target, schema, ordered, mode === "columns")) || new Set(schema.map(c => c.name)).size !== fields.length || schema.some((c, i) => {
       const expected = ordered ? fields[i] : fields.find(field => field.name === c.name)
+      if (!expected || c.index !== i || c.name !== expected.name || c.type !== expected.type || typeof c.label !== "string" ||
+        expected.label !== undefined && c.label !== expected.label) return true
+      if (mode === "pearson") return false
       const mapped = mapping[i]
-      return c.index !== i || c.name !== expected?.name || c.type !== expected.type || typeof c.label !== "string" ||
-        mapped.name !== c.name || mapped.type !== c.type || mapped.label !== c.label || mapped.excluded !== false ||
-        expected.label !== undefined && c.label !== expected.label ||
+      return mapped.name !== c.name || mapped.type !== c.type || mapped.label !== c.label ||
+        (strictTable ? mapped.excluded === true || mapped.source_name !== c.name : mapped.excluded !== false) ||
+        mode === "native" && mapped.data_kind !== (c.type === "real" ? "Непрерывный" : "Дискретный") ||
         mode === "lag" && !windowOrigin(mapped, variant === "diff") ||
         (mode === "columns" || mode === "expression" || variant === "composite" || variant === "null-shares") && mapped.source_name !== c.name
     })) return false
@@ -367,6 +491,8 @@ function completeTable(result: Evidence, rb: Evidence, target: NodeXml, contract
       if (cell.type === "boolean" && typeof value === "boolean") return value ? "True" : "False"
       if (cell.type === "integer" && (Number.isSafeInteger(value) || typeof value === "string" && /^-?\d+$/.test(value))) return String(value)
       if (cell.type === "real" && Number.isFinite(value)) return String(value)
+      if (cell.type === "datetime" && typeof value === "string" && strictTable)
+        return value.replace(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.000)?$/, "$1 $2")
       if (["string", "datetime"].includes(cell.type) && typeof value === "string") return value
       throw Error("invalid typed value")
     })
@@ -384,7 +510,7 @@ function completeTable(result: Evidence, rb: Evidence, target: NodeXml, contract
     rows.sort((a, b) => Number(a[key]) - Number(b[key]) || a[ref]!.localeCompare(b[ref]!))
   }
   const csv = [names, ...rows].map(row => row.map(value => `"${value.replaceAll('"', '""')}"`).join(",")).join("\n")
-  return compareCsv(oracle, csv, 0, csvContract(fields, ordered)).passed
+  return compareCsv(oracle, csv, 0, csvContract(fields, ordered, realTolerances)).passed
 }
 
 function windowOrigin(field: Evidence, diff: boolean) {

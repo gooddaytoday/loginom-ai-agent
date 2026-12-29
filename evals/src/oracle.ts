@@ -2,7 +2,11 @@ import path from "node:path"
 import { readdir } from "node:fs/promises"
 import type { Task } from "./task"
 
-type CsvContract = { columns: Readonly<Record<string, string>>; ordered: boolean }
+type CsvContract = {
+  columns: Readonly<Record<string, string>>
+  ordered: boolean
+  realTolerances?: Readonly<Record<string, number>>
+}
 
 export async function checkOracle(task: Pick<Task, "dir" | "oracle" | "oracleTolerance">, artifactDir: string, contract?: CsvContract) {
   if (!task.oracle) return { passed: null, error: null }
@@ -34,6 +38,10 @@ export function compareCsv(expected: string, actual: string, tolerance = 0.01, c
       !Object.hasOwn(contract.columns, name) || contract.ordered && schema[i] !== name)) {
       throw new Error("Колонки oracle CSV не совпадают с контрактом")
     }
+    for (const [name, limit] of Object.entries(contract.realTolerances ?? {})) {
+      if (contract.columns[name] !== "real" || !Number.isFinite(limit) || limit < 0)
+        throw new Error(`Некорректный допуск для колонки ${name}`)
+    }
   }
   const missing = columns.filter((name) => !header.includes(name))
   const extra = header.filter((name) => !columns.includes(name))
@@ -52,13 +60,17 @@ export function compareCsv(expected: string, actual: string, tolerance = 0.01, c
     for (const [column, value] of row.entries()) {
       const found = right[index]?.[positions[column] ?? -1] ?? ""
       if (value === found) continue
-      const type = contract?.columns[columns[column]!]
+      const name = columns[column]!
+      const type = contract?.columns[name]
       if (type === "integer" && /^[+-]?\d+$/.test(value) && /^[+-]?\d+$/.test(found) && BigInt(value) === BigInt(found)) continue
       if (type === undefined || type === "real") {
         const expectedNumber = number(value)
         const actualNumber = number(found)
-        if (expectedNumber !== undefined && actualNumber !== undefined &&
-          Math.abs(expectedNumber - actualNumber) <= tolerance + (tolerance ? Number.EPSILON * Math.max(1, Math.abs(expectedNumber), Math.abs(actualNumber)) : 0)) continue
+        if (expectedNumber !== undefined && actualNumber !== undefined) {
+          const limit = contract ? contract.realTolerances?.[name] ?? 0 : tolerance
+          const legacyRounding = !contract && tolerance ? Number.EPSILON * Math.max(1, Math.abs(expectedNumber), Math.abs(actualNumber)) : 0
+          if (Math.abs(expectedNumber - actualNumber) <= limit + legacyRounding) continue
+        }
       }
       return { passed: false, error: `Строка ${index}, колонка ${left[0]?.[column]}: результат не совпадает с oracle` }
     }

@@ -42,12 +42,17 @@ export function nodeCase(id: string) {
 
 export type GenericNodeCase = {
   type: string
-  mode: "lag" | "positional" | "left" | "columns" | "shares"
+  mode: "lag" | "positional" | "left" | "columns" | "shares" | "native" | "internal" | "edit" | "pearson"
   variant?: "named" | "composite" | "diff" | "null-shares"
   engine: string
   imports: Record<string, Record<string, string>>
   output?: Record<string, string>
+  strictTable?: true
+  realTolerances?: Record<string, number>
+  sideOutputs?: Record<string, string>[]
 }
+
+const readings = { RowID: "integer", X: "real", Note: "string" }
 
 export const genericNodeCases: Record<string, GenericNodeCase> = {
   "sliding-window-lag": {
@@ -88,5 +93,30 @@ export const genericNodeCases: Record<string, GenericNodeCase> = {
     type: "transform.ungroup_data", mode: "shares", variant: "null-shares", engine: "TBGUngroupDataEngine",
     imports: { "null-totals.csv": { Group: "string", Total: "real" }, "edge-shares.csv": { Group: "string", Item: "string", Share: "real" } },
     output: { Group: "string", Total: "real", Total_Rounded: "real", Item: "string", OutputValue: "real" },
+  },
+  "imports-lgd-standalone": {
+    type: "imports.lgd", mode: "native", engine: "TBGImportNative", strictTable: true,
+    imports: { "source.lgd": {} },
+    output: { Id: "integer", Text: "string", Amount: "real", Occurred: "datetime", Active: "boolean" },
+  },
+  "preprocessing-binning-count": {
+    type: "preprocessing.binning", mode: "internal", engine: "TBGBinningEngine", strictTable: true,
+    imports: { "values.csv": readings },
+    output: { RowID: "integer", X: "real", X_BinsID: "string", X_Number: "integer", X_Label: "string", X_LowBound: "real",
+      X_UppBound: "real", X_LowBoundIncl: "boolean", X_UppBoundIncl: "boolean", X_LowLimOpen: "boolean",
+      X_UppLimOpen: "boolean", X_OutOfBins: "integer", Note: "string" },
+    sideOutputs: [{ BinsID: "string", BoundsDataType: "integer", Number: "integer", LowBound: "real", UppBound: "real", Label: "string",
+      LowBoundQuota: "real", UppBoundQuota: "real", BinQuota: "real", LowDev: "real", UppDev: "real", LowLimitOpen: "boolean", UppLimitOpen: "boolean" }],
+  },
+  "preprocessing-elimoutlier-mean": {
+    type: "preprocessing.elim_outlier", mode: "edit", engine: "TBGElimOutlierEngine", strictTable: true,
+    imports: { "readings.csv": readings }, output: readings, realTolerances: { X: 1e-10 },
+    sideOutputs: [readings, readings],
+  },
+  "research-corranalysis-pairs": {
+    type: "research.corr_analysis", mode: "pearson", engine: "TBGCorrAnalysisEngine", strictTable: true,
+    imports: { "pairs.csv": { RowID: "integer", X: "real", Y: "real", Z: "real", W: "real" } },
+    output: { ColSet1: "string", ColSet1_Label: "string", ColSet2: "string", ColSet2_Label: "string", Pirson: "real" },
+    realTolerances: { Pirson: 1e-8 },
   },
 }
