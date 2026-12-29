@@ -21,6 +21,12 @@ export function nodeCaseChecks(id: string) {
   if ((nodeCaseIds as readonly string[]).includes(id)) return crossTableChecks
 }
 
+export function requireNodeCaseChecks(id: string) {
+  const checks = nodeCaseChecks(id)
+  if (!checks) throw Error(`unsupported node case: ${id}`)
+  return checks
+}
+
 export async function assessNodeAttempt(input: { runDir: string; taskId: string; tasksDir: string;
   slot?: NodeSlot }) {
   const errors: string[] = [], failures: string[] = []
@@ -29,8 +35,8 @@ export async function assessNodeAttempt(input: { runDir: string; taskId: string;
   let result: AttemptResult | undefined
   try {
     const task = await Bun.file(path.join(input.tasksDir, input.taskId, "task.json")).json() as NodeTask
-    const checks = nodeCaseChecks(task.id)
-    if (task.id !== input.taskId || !checks) throw Error("unsupported node case or task identity differs")
+    if (task.id !== input.taskId) throw Error("node task identity differs")
+    const checks = requireNodeCaseChecks(task.id)
     for (const item of task.checklist)
       if (item.required && !checks.includes(item.id))
         throw Error(`unknown required ID: ${item.id}`)

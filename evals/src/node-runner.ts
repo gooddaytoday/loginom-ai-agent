@@ -2,7 +2,7 @@ import path from "node:path"
 import { main } from "./run"
 import { evalsRoot, loadConfig } from "./config"
 import { loadTasks } from "./task"
-import { nodeCaseChecks, validateNodeRun } from "./node-evals"
+import { requireNodeCaseChecks, validateNodeRun } from "./node-evals"
 import { textImportIds, assertTextImportModel } from "./text-import"
 
 export async function runNodeEvals(argv: string[], env: Record<string, string | undefined>) {
@@ -17,13 +17,12 @@ async function executeNodeEvals(argv: string[], env: Record<string, string | und
   const args = ["--tasks", path.join(evalsRoot, "tasks/node-evals"), ...argv, "--skip-judge", "--repeat", "1"]
   const config = loadConfig(args, env)
   const tasks = await loadTasks(config.tasksDir, config.only)
-  if (tasks.some(task => textImportIds.includes(task.id))) assertTextImportModel(config)
   for (const task of tasks) {
-    const checks = nodeCaseChecks(task.id)
-    if (!checks) throw Error(`unsupported node case: ${task.id}`)
+    const checks = requireNodeCaseChecks(task.id)
     for (const item of task.checklist) if (item.required && !checks.includes(item.id))
       throw Error(`unknown required ID: ${item.id}`)
   }
+  if (tasks.some(task => textImportIds.includes(task.id))) assertTextImportModel(config)
   const run = await main(args, env, { nodeEvaluation: true })
   state.runDir = run.runDir
   const verdict = await validateNodeRun(run.runDir, tasks.map((task) => task.id), config.tasksDir)
