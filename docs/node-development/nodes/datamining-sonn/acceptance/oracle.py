@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import io
+from itertools import permutations
 import json
 import math
 from pathlib import Path
@@ -152,6 +153,10 @@ def verify_geometry(snapshot, source_rows, contract):
     return by_node, partition
 
 
+def same_coordinates(first, second, tolerance):
+    return all(math.isclose(a, b, rel_tol=0, abs_tol=tolerance) for a, b in zip(first, second))
+
+
 def check_observed(captures, contract):
     phases = dict(contract["phases"])
     comparisons = [("repeat", "initial"), ("holdout", "repeat")]
@@ -184,13 +189,20 @@ def check_observed(captures, contract):
             raise ValueError(f"{phase}: {error}") from error
 
     tolerance = contract["same_model_absolute_tolerance"]
+    previous_centers = [weights[1:] for weights in verified["holdout"][0].values()]
+    replacement_centers = [weights[1:] for weights in verified["replacement"][0].values()]
+    require(not any(
+        all(same_coordinates(before, after, tolerance)
+            for before, after in zip(previous_centers, reordered))
+        for reordered in permutations(replacement_centers)
+    ), "replacement: model coordinates match the previous model")
+
     for phase, reference in comparisons:
         weights, partition = verified[phase]
         previous_weights, previous_partition = verified[reference]
         require(weights.keys() == previous_weights.keys()
                 and all(cluster == previous_weights[node][0]
-                        and math.isclose(x, previous_weights[node][1], rel_tol=0, abs_tol=tolerance)
-                        and math.isclose(y, previous_weights[node][2], rel_tol=0, abs_tol=tolerance)
+                        and same_coordinates((x, y), previous_weights[node][1:], tolerance)
                         for node, (cluster, x, y) in weights.items()), f"{phase}: model weights or IDs changed")
         if phases[phase] == phases[reference]:
             require(all(row[:2] == before[:2]

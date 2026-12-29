@@ -68,3 +68,35 @@ class ObservedLifecycleTest(unittest.TestCase):
         del self.captures["final_holdout"]
         del self.captures["reopened_holdout"]
         check_observed(self.captures, self.contract)
+
+    def test_replacement_rejects_stale_model(self):
+        self.captures["replacement"] = self.snapshot("replace.csv", [(0, 0), (20, 0), (0, 20)])
+        for cold in (False, True):
+            with self.subTest(cold=cold):
+                captures = self.captures.copy()
+                for phase in ("final_holdout", "reopened_holdout"):
+                    if cold:
+                        captures[phase] = captures["holdout"]
+                    else:
+                        del captures[phase]
+                with self.assertRaisesRegex(ValueError, "replacement: model coordinates match"):
+                    check_observed(captures, self.contract)
+
+    def test_replacement_rejects_relabelled_weights_within_tolerance(self):
+        delta = self.contract["same_model_absolute_tolerance"] / 2
+        replacement = self.snapshot("replace.csv", [(0, 20), (delta, 0), (20, 0)])
+        for row in replacement["coordinates"]["rows"]:
+            row[0], row[1] = row[0] + 10, 7
+        replacement["coordinates"]["rows"].reverse()
+        for row in replacement["partition"]["rows"]:
+            row[0], row[1] = 7, row[1] + 10
+        captures = {phase: self.captures[phase] for phase in self.contract["phases"]}
+        captures["replacement"] = replacement
+        with self.assertRaisesRegex(ValueError, "replacement: model coordinates match"):
+            check_observed(captures, self.contract)
+
+    def test_replacement_accepts_one_coordinate_changed_beyond_tolerance(self):
+        delta = self.contract["same_model_absolute_tolerance"] * 2
+        captures = {phase: self.captures[phase] for phase in self.contract["phases"]}
+        captures["replacement"] = self.snapshot("replace.csv", [(delta, 0), (20, 0), (0, 20)])
+        check_observed(captures, self.contract)
