@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {observeSavedExecNode,verifyExecNodeGraph,verifyExecNodeProcesses} from '../execnode-audit.mjs';
+import {runInNewContext} from 'node:vm';
+import {observeExecNodeProcesses,observeSavedExecNode,verifyExecNodeGraph,verifyExecNodeProcesses} from '../execnode-audit.mjs';
 
 const ref=node_id=>({document_id:'document',workflow_id:'workflow',node_id});
 const node=(node_id,type,label)=>({ref:ref(node_id),type,label,inputs:[0],outputs:[0]});
@@ -43,6 +44,33 @@ test('process proof requires complete children of the fresh owned execution grou
  assert.throws(()=>verifyExecNodeProcesses(audited,execution,{...journal,group_record_id:'stale'}),/COLD_EXECNODE/);
 });
 
+test('cold process ownership matches numeric Studio record IDs to string snapshot IDs',async()=>{
+ const audited=verifyExecNodeGraph(graph,expected,native);
+ const execution={group_id:'7',group_record_id:'101',process_id:'7.2',process_record_id:'103',
+  execution_id:'document:100:7',owner_verified:true,verified:true,status:'completed'};
+ const snapshot={verified:true,inventory_complete:true,show_completed:true,node_context:audited.node,root_id:'100',processes:[
+  {process_id:'7',record_id:'101',parent_id:null,children_loaded:true,state:'completed'},
+  {process_id:'7.1',record_id:'102',parent_id:'7'},
+  {process_id:'7.2',record_id:'103',parent_id:'7'},
+ ]};
+ const collection=[{FGuid:'new',data:{}},{FGuid:'exec',data:{}}];
+ const tree={internalId:100,childNodes:[{internalId:101,data:{id:'7'},childNodes:[
+  {internalId:102,data:{id:'7.1',ModelNode:collection[0].data}},
+  {internalId:103,data:{id:'7.2',ModelNode:collection[1].data}},
+ ]}]};
+ const view={id:'process-tree'};
+ const workspace={getActiveTab:()=>({Controller:{FController:{FDiagram:{FNodes:{FCollection:collection}}}}})};
+ const sandbox={
+  document:{querySelectorAll:()=>[view]},
+  Ext:{getCmp:()=>({el:{dom:view},getStore:()=>({getRoot:()=>tree})})},
+  bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace:workspace}}}}}},
+  __loginomDockPreparationV1:{id:'document'},
+ };
+ const execute=code=>runInNewContext(`(${code})`,sandbox)({evaluate:(reader,args)=>reader(args)});
+ assert.deepEqual(await observeExecNodeProcesses({readExistingProcesses:async()=>snapshot},execute,audited,execution),
+  {execution_id:'document:100:7',group_record_id:'101',base_nodes_executed:0});
+});
+
 test('cold graph audit resolves the native reader from the candidate build',async()=>{
  const absent=Error('candidate ExecNode reader unavailable');
  await assert.rejects(observeSavedExecNode({
@@ -55,14 +83,34 @@ test('cold graph audit resolves the native reader from the candidate build',asyn
  }),error=>error===absent);
 });
 
-test('saved Calculator advances before reading and always cancels the draft',async()=>{
+test('cold audit executes the shared base import before either Calculator wizard and always cancels drafts',async()=>{
  for(const fault of [null,'read','lost-links','already-on-formula']){
   const actions=[];
+  const importSteps=['prepare import','launch import','identify import','complete import'];
+  const importChannel={};
   const readError=Error('formula observation failed');
   const params={
    graph,want:{...expected,base:{...expected.base,expression:'X+1'},decoy:{...expected.decoy,expression:'X+2'}},
-   load:async()=>({makeExecNodeReadCode:()=>null}),execute:async()=>native,
+   load:async path=>{
+    if(path==='client/lib/control-execnode-context.mjs')return {makeExecNodeReadCode:()=>null};
+    assert.equal(path,'client/lib/node-execution-procedure.mjs');
+    return {createNodeExecutionProcedure(channel,node,options){
+     assert.equal(channel,importChannel);
+     assert.deepEqual(node,ref('old'));
+     assert.deepEqual(options,{allowDeactivate:true});
+     return {
+      async prepare(){actions.push('prepare import');},
+      async launchGraph(){actions.push('launch import');},
+      async identify(){actions.push('identify import');},
+      async waitCompleted(){
+       actions.push('complete import');
+       return {status:'completed',verified:true,owner_verified:true};
+      },
+     };
+    }};
+   },execute:async()=>native,
    channelFor(ref){
+    if(ref.node_id==='old')return importChannel;
     const context={...ref,verified:true,tid:'Graph;Node',locked:false};
     const owner={status:'observed',node:{tid:'Workflow>Расчёт',label:'Расчёт'},path:[{tid:'Workflow',label:'Workflow'},{},{}]};
     const opening={node:{node_label:'Расчёт'},workflow_path:[{tid:'Workflow',label:'Workflow'}]};
@@ -87,7 +135,7 @@ test('saved Calculator advances before reading and always cancels the draft',asy
      async perform({ready,resolve}){
       assert.ok(ready(state));
       const action=resolve(state);
-      actions.push(action.ref);
+      actions.push(action.ref==='open'?'open '+ref.node_id:action.ref);
       if(action.ref==='open')state=wizardState(fault==='already-on-formula'?'calculator':'input_mapping');
       if(action.ref==='next'){
        assert.equal(action.expected_stage,'calculator');
@@ -110,14 +158,14 @@ test('saved Calculator advances before reading and always cancels the draft',asy
   };
   if(fault==='read'){
    await assert.rejects(observeSavedExecNode(params),error=>error===readError);
-   assert.deepEqual(actions,['open','next','close']);
+   assert.deepEqual(actions,[...importSteps,'open main','next','close']);
   }else if(fault==='lost-links'){
    await assert.rejects(observeSavedExecNode(params),/COLD_EXECNODE_CALCULATOR_LOST_LINKS/);
-   assert.deepEqual(actions,['open','next','cancel','close']);
+   assert.deepEqual(actions,[...importSteps,'open main','next','cancel','close']);
   }else{
    await observeSavedExecNode(params);
-   const steps=fault==='already-on-formula'?['open','read','close']:['open','next','read','close'];
-   assert.deepEqual(actions,[...steps,...steps]);
+   const steps=fault==='already-on-formula'?['read','close']:['next','read','close'];
+   assert.deepEqual(actions,[...importSteps,'open main',...steps,'open decoy',...steps]);
   }
  }
 });

@@ -36,6 +36,17 @@ export async function observeSavedExecNode({graph,want,execute,channelFor,origin
  const proof=await execute(makeExecNodeReadCode({document_id:graph.document_id,workflow_ref:graph.workflow_ref,node},
   {origin,build:'7.4.2',deadline:Date.now()+30000,calculator_ids}));
  const audit=verifyExecNodeGraph(graph,want,proof);
+ // Dynamic text imports only expose their columns after execution.
+ const {createNodeExecutionProcedure}=await load('client/lib/node-execution-procedure.mjs');
+ for(const label of new Set([want.base.upstream_label,want.decoy.upstream_label])){
+  const {ref}=single(labeled(graph,'imports.text',label),'BASE_IMPORT');
+  const driver=createNodeExecutionProcedure(channelFor(ref,'execnode-base-import'),ref,{allowDeactivate:true});
+  await driver.prepare();
+  await driver.launchGraph();
+  await driver.identify();
+  const execution=await driver.waitCompleted();
+  need(execution.status==='completed'&&execution.verified===true&&execution.owner_verified===true,'IMPORT_EXECUTION_UNCONFIRMED');
+ }
  for(const [i,ref] of audit.bases.entries()){
   const channel=channelFor(ref,'execnode-calculator');
   await openPreparedWizard(channel);
@@ -198,7 +209,7 @@ function readProcessOwners({root,group,children,node}){
  const view=views.length===1&&globalThis.Ext?.getCmp(views[0].id), tree=view?.getStore?.()?.getRoot?.();
  const form=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab()?.Controller?.FController;
  const nodes=form?.FDiagram?.FNodes?.FCollection;
- const groups=tree?.childNodes?.filter(r=>r.internalId===group.record_id&&String(r.data?.id)===group.process_id);
+ const groups=tree?.childNodes?.filter(r=>String(r.internalId)===group.record_id&&String(r.data?.id)===group.process_id);
  if(globalThis.__loginomDockPreparationV1?.id!==node.document_id||!nodes?.some(n=>n.FGuid===node.node_id)
   ||view?.el?.dom!==views[0]||String(tree?.internalId)!==root||groups?.length!==1)return null;
  const records=[];
@@ -206,7 +217,7 @@ function readProcessOwners({root,group,children,node}){
  collect(groups[0]);
  if(records.length!==children.length)return null;
  return children.map(p=>{
-  const record=records.find(r=>r.internalId===p.record_id&&String(r.data?.id)===p.process_id);
+  const record=records.find(r=>String(r.internalId)===p.record_id&&String(r.data?.id)===p.process_id);
   const owners=record?.data?.ModelNode?nodes.filter(n=>n.data===record.data.ModelNode):[];
   return owners.length===1?owners[0].FGuid:null;
  });
