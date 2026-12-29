@@ -1,0 +1,26 @@
+[
+  {
+    "module": "./preview-panel.mjs",
+    "symbol": "previewPanelOp",
+    "tool": "dock_preview_panel",
+    "action_key": "preview.panel"
+  },
+  {
+    "module": "./preview-table.mjs",
+    "symbol": "previewStructuredOp",
+    "tool": "dock_preview_structured",
+    "action_key": "preview.structured"
+  },
+  {
+    "module": "./preview-table.mjs",
+    "symbol": "previewTableOp",
+    "tool": "dock_preview_table",
+    "action_key": "preview.table"
+  },
+  {
+    "module": "./scenario-preview.mjs",
+    "symbol": "scenarioPreviewOp",
+    "tool": "dock_scenario_preview",
+    "action_key": "scenario.preview"
+  }
+]

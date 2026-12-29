@@ -1,0 +1,68 @@
+[
+  {
+    "module": "./visualizer-chart-cube.mjs",
+    "symbol": "visualizerChartCubeOp",
+    "tool": "dock_visualizer_chart_cube",
+    "action_key": "visualizer.chart_cube"
+  },
+  {
+    "module": "./visualizer-chart-manage.mjs",
+    "symbol": "visualizerChartManageOp",
+    "tool": "dock_visualizer_chart_manage",
+    "action_key": "visualizer.chart.manage"
+  },
+  {
+    "module": "./visualizer-chart.mjs",
+    "symbol": "visualizerChartOp",
+    "tool": "dock_visualizer_chart",
+    "action_key": "visualizer.chart"
+  },
+  {
+    "module": "./visualizer-cluster-profiles.mjs",
+    "symbol": "visualizerClusterProfilesOp",
+    "tool": "dock_visualizer_cluster_profiles",
+    "action_key": "visualizer.cluster_profiles"
+  },
+  {
+    "module": "./visualizer-coarse-classes.mjs",
+    "symbol": "visualizerCoarseClassesOp",
+    "tool": "dock_visualizer_coarse_classes",
+    "action_key": "visualizer.coarse_classes"
+  },
+  {
+    "module": "./visualizer-duplicates.mjs",
+    "symbol": "visualizerDuplicatesOp",
+    "tool": "dock_visualizer_duplicates",
+    "action_key": "visualizer.duplicates"
+  },
+  {
+    "module": "./visualizer-ml-manage.mjs",
+    "symbol": "visualizerMlManageOp",
+    "tool": "dock_visualizer_ml_manage",
+    "action_key": "visualizer.ml.manage"
+  },
+  {
+    "module": "./visualizer-regression-report.mjs",
+    "symbol": "visualizerRegressionReportOp",
+    "tool": "dock_visualizer_regression_report",
+    "action_key": "visualizer.regression_report"
+  },
+  {
+    "module": "./visualizer-regression.mjs",
+    "symbol": "visualizerRegressionOp",
+    "tool": "dock_visualizer_regression",
+    "action_key": "visualizer.regression"
+  },
+  {
+    "module": "./visualizer-roc.mjs",
+    "symbol": "visualizerRocOp",
+    "tool": "dock_visualizer_binary_classification",
+    "action_key": "visualizer.binary_classification"
+  },
+  {
+    "module": "./visualizer-statistics.mjs",
+    "symbol": "visualizerStatisticsOp",
+    "tool": "dock_visualizer_statistics",
+    "action_key": "visualizer.statistics"
+  }
+]

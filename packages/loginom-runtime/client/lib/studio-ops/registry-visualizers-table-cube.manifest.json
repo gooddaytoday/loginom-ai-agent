@@ -1,0 +1,98 @@
+[
+  {
+    "module": "./visualizer-card.mjs",
+    "symbol": "visualizerCardOp",
+    "tool": "dock_visualizer_card",
+    "action_key": "visualizer.card"
+  },
+  {
+    "module": "./visualizer-cube-charts.mjs",
+    "symbol": "visualizerCubeChartsOp",
+    "tool": "dock_visualizer_cube_charts",
+    "action_key": "visualizer.cube_charts"
+  },
+  {
+    "module": "./visualizer-cube-detail-records.mjs",
+    "symbol": "visualizerCubeDetailRecordsOp",
+    "tool": "dock_visualizer_cube_detail_records",
+    "action_key": "visualizer.cube.detail_records"
+  },
+  {
+    "module": "./visualizer-cube-detail-stats.mjs",
+    "symbol": "visualizerCubeDetailStatsOp",
+    "tool": "dock_visualizer_cube_detail_stats",
+    "action_key": "visualizer.cube_detail_stats"
+  },
+  {
+    "module": "./visualizer-cube-filters.mjs",
+    "symbol": "visualizerCubeFiltersOp",
+    "tool": "dock_visualizer_cube_filters",
+    "action_key": "visualizer.cube_filters"
+  },
+  {
+    "module": "./visualizer-cube-format.mjs",
+    "symbol": "visualizerCubeFormatOp",
+    "tool": "dock_visualizer_cube_format",
+    "action_key": "visualizer.cube_format"
+  },
+  {
+    "module": "./visualizer-cube-layout.mjs",
+    "symbol": "visualizerCubeLayoutOp",
+    "tool": "dock_visualizer_cube_layout",
+    "action_key": "visualizer.cube_layout"
+  },
+  {
+    "module": "./visualizer-cube-manage.mjs",
+    "symbol": "visualizerCubeManageOp",
+    "tool": "dock_visualizer_cube_manage",
+    "action_key": "visualizer.cube.manage"
+  },
+  {
+    "module": "./visualizer-cube-measures.mjs",
+    "symbol": "visualizerCubeMeasuresOp",
+    "tool": "dock_visualizer_cube_measures",
+    "action_key": "visualizer.cube_measures"
+  },
+  {
+    "module": "./visualizer-data-quality-manage.mjs",
+    "symbol": "visualizerDataQualityManageOp",
+    "tool": "dock_visualizer_data_quality_manage",
+    "action_key": "visualizer.data_quality.manage"
+  },
+  {
+    "module": "./visualizer-data-quality.mjs",
+    "symbol": "visualizerDataQualityOp",
+    "tool": "dock_visualizer_data_quality",
+    "action_key": "visualizer.data_quality"
+  },
+  {
+    "module": "./visualizer-table-detail.mjs",
+    "symbol": "visualizerTableDetailOp",
+    "tool": "dock_visualizer_table_detail",
+    "action_key": "visualizer.table.detail"
+  },
+  {
+    "module": "./visualizer-table-layout.mjs",
+    "symbol": "visualizerTableLayoutOp",
+    "tool": "dock_visualizer_table_layout",
+    "action_key": "visualizer.table_layout"
+  },
+  {
+    "module": "./visualizer-table-manage.mjs",
+    "symbol": "visualizerTableManageOp",
+    "tool": "dock_visualizer_table_manage",
+    "action_key": "visualizer.table.manage"
+  },
+  {
+    "module": "./visualizer-table-wizard-preview.mjs",
+    "symbol": "visualizerTableWizardPreviewOp",
+    "tool": "dock_visualizer_table_wizard_preview",
+    "action_key": "visualizer.table.wizard_preview"
+  },
+  {
+    "module": "./visualizer-table.mjs",
+    "symbol": "visualizerTableOp",
+    "tool": "dock_visualizer_table",
+    "action_key": "visualizer.table"
+  }
+]

@@ -1,0 +1,19 @@
+import {connectionRestWizardOp} from './connection-rest-wizard.mjs';
+import {connectionRestScenarioOp} from './connection-rest-scenario.mjs';
+import {connectionSoapOp} from './connection-soap.mjs';
+import {connectionXsdScenarioOp} from './connection-xsd-scenario.mjs';
+import {connectionXsdWizardOp} from './connection-xsd-wizard.mjs';
+import {webServicesOp} from './web-services.mjs';
+import {webServicesModesOp} from './web-services-modes.mjs';
+import {soapRequestOp} from './soap-request.mjs';
+
+export const CONNECTIONS_SERVICES_STUDIO_OPS = Object.freeze([
+  connectionRestWizardOp,
+  connectionRestScenarioOp,
+  connectionSoapOp,
+  connectionXsdScenarioOp,
+  connectionXsdWizardOp,
+  webServicesOp,
+  webServicesModesOp,
+  soapRequestOp,
+]);

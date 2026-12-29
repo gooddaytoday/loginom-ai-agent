@@ -1,0 +1,26 @@
+[
+  {
+    "module": "./scheduler-jobs.mjs",
+    "symbol": "schedulerJobsOp",
+    "tool": "dock_scheduler_jobs",
+    "action_key": "scheduler.jobs"
+  },
+  {
+    "module": "./scheduler-sessions.mjs",
+    "symbol": "schedulerRunOp",
+    "tool": "dock_scheduler_run",
+    "action_key": "scheduler.run"
+  },
+  {
+    "module": "./scheduler-sessions.mjs",
+    "symbol": "schedulerSessionsOp",
+    "tool": "dock_scheduler_sessions",
+    "action_key": "scheduler.sessions"
+  },
+  {
+    "module": "./scheduler-triggers.mjs",
+    "symbol": "schedulerTriggersOp",
+    "tool": "dock_scheduler_triggers",
+    "action_key": "scheduler.triggers"
+  }
+]

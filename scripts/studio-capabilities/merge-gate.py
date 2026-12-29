@@ -9,10 +9,11 @@ import json
 import math
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +27,38 @@ OWNER_ISSUE = "LAB-3108"
 CLIENT_LIB = "packages/loginom-runtime/client/lib/"
 STUDIO_OPS = CLIENT_LIB + "studio-ops/"
 REGISTRY = STUDIO_OPS + "registry.mjs"
+CORE_RESERVED = STUDIO_OPS + "core-reserved-identities.json"
+DOMAIN_REGISTRY_EXPORTS = {
+    STUDIO_OPS + "registry-storage.mjs": "STORAGE_STUDIO_OPS",
+    STUDIO_OPS + "registry-packages-modules.mjs": "PACKAGES_MODULES_STUDIO_OPS",
+    STUDIO_OPS + "registry-scenario.mjs": "SCENARIO_STUDIO_OPS",
+    STUDIO_OPS + "registry-preview.mjs": "PREVIEW_STUDIO_OPS",
+    STUDIO_OPS + "registry-visualizers-table-cube.mjs": "VISUALIZERS_TABLE_CUBE_STUDIO_OPS",
+    STUDIO_OPS + "registry-visualizers-charts-ml.mjs": "VISUALIZERS_CHARTS_ML_STUDIO_OPS",
+    STUDIO_OPS + "registry-variables.mjs": "VARIABLES_STUDIO_OPS",
+    STUDIO_OPS + "registry-connections-db.mjs": "CONNECTIONS_DB_STUDIO_OPS",
+    STUDIO_OPS + "registry-connections-services.mjs": "CONNECTIONS_SERVICES_STUDIO_OPS",
+    STUDIO_OPS + "registry-scheduler.mjs": "SCHEDULER_STUDIO_OPS",
+    STUDIO_OPS + "registry-collaboration.mjs": "COLLABORATION_STUDIO_OPS",
+    STUDIO_OPS + "registry-admin-workspace.mjs": "ADMIN_WORKSPACE_STUDIO_OPS",
+}
+DOMAIN_MANIFEST_PATHS = {
+    path.removesuffix(".mjs") + ".manifest.json": path
+    for path in DOMAIN_REGISTRY_EXPORTS
+}
+REGISTRY_TO_MANIFEST = {reg: man for man, reg in DOMAIN_MANIFEST_PATHS.items()}
+DOMAIN_REG_FILES = frozenset(DOMAIN_REGISTRY_EXPORTS) | frozenset(DOMAIN_MANIFEST_PATHS)
+CLOSURE_HARD_BARRIERS = frozenset({REGISTRY, CLIENT_LIB + "bridge.mjs", CLIENT_LIB + "executor.mjs"})
+CLOSURE_TRAVERSAL_BARRIERS = CLOSURE_HARD_BARRIERS | DOMAIN_REG_FILES
+CLOSURE_ONE_HOP_BARRIERS = frozenset({CLIENT_LIB + "bridge.mjs", CLIENT_LIB + "executor.mjs"})
+NON_TOOL_DOCK_IDENTIFIERS = frozenset({"dock_bottom", "dock_saved_package_state"})
+MANIFEST_KEYS = frozenset({"module", "symbol", "tool", "action_key"})
+RELATIVE_ESM_IMPORT = re.compile(
+    r"""(?:(?:import|export)\s+(?:[^'"]*?\s+from\s+)?|import\s*\(\s*)['"]((?:\./|\.\./)[^'"]+)['"]"""
+)
+MARKDOWN_LINK = re.compile(r'\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)')
+EXTERNAL_SCHEME = re.compile(r"^(?:https?:|viking:|mailto:|#)", re.I)
+DOCK_TOKEN = re.compile(r"(?:loginom_)?(dock_[a-z0-9_]+)(\*(?!\*))?")
 SKILL = "packages/product/skills/loginom-automation/"
 IDENTIFIER = r"[A-Za-z_$][\w$]*"
 ACTIONS_APP_ID = 15368
@@ -336,12 +369,16 @@ def file_changes(base, head):
     return changes
 
 
-def registry_parts(commit):
-    source = run("git", "show", f"{commit}:{REGISTRY}", binary=True)
-    imports, declaration, rest = source.partition(b"export const STUDIO_OPS = Object.freeze([")
+def registry_parts(commit, path=REGISTRY):
+    expected_export = DOMAIN_REGISTRY_EXPORTS.get(path, "STUDIO_OPS")
+    source = run("git", "show", f"{commit}:{path}", binary=True)
+    decl_bytes = f"export const {expected_export} = Object.freeze([".encode("ascii")
+    imports, declaration, rest = source.partition(decl_bytes)
     entries, end, suffix = rest.partition(b"]);")
     if not declaration or not end:
         raise ValueError("unrecognized Studio registry")
+    if path == REGISTRY and b"..." in entries:
+        raise ValueError("Studio root registry aggregator is not additive")
     imports = imports.decode("utf-8")
     entries = entries.decode("utf-8")
     # Python treats these controls as whitespace, but JavaScript does not.
@@ -361,10 +398,92 @@ def registry_parts(commit):
             if name in bindings:
                 raise ValueError("unrecognized Studio registry import")
             bindings[name] = (STUDIO_OPS + match[3], line)
-    entries = [item.strip() for item in entries.rstrip().removesuffix(",").split(",")]
+    entries = [item.strip() for item in entries.rstrip().removesuffix(",").split(",") if item.strip()]
     if len(entries) != len(bindings) or set(entries) != bindings.keys():
         raise ValueError("unrecognized Studio registry entries")
     return bindings, entries, suffix
+
+
+def parse_aggregator_spreads(source):
+    text = source.decode("utf-8")
+    imports, declaration, rest = text.partition("export const STUDIO_OPS = Object.freeze([")
+    entries, end, _ = rest.partition("]);")
+    if not declaration or not end:
+        raise ValueError("unrecognized Studio root aggregator")
+    imported = {}
+    for line in imports.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(
+            rf"""import\s+\{{\s*({IDENTIFIER})\s*\}}\s+from\s+(['"])\./([A-Za-z0-9_-]+\.mjs)\2;""",
+            line,
+        )
+        if not match:
+            raise ValueError("unrecognized Studio root aggregator import")
+        sym, mod_path = match[1], STUDIO_OPS + match[3]
+        if sym in imported:
+            raise ValueError("duplicate Studio root aggregator import")
+        imported[sym] = mod_path
+    spreads = []
+    for raw in entries.rstrip().removesuffix(",").split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        if not item.startswith("..."):
+            raise ValueError("Studio root aggregator must spread domain arrays")
+        spreads.append(item[3:].strip())
+    return imported, spreads
+
+
+def parse_manifest_bytes(raw):
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, list):
+        raise ValueError("Studio domain manifest must be a JSON array")
+    entries = []
+    seen_symbols = set()
+    seen_tools = set()
+    seen_keys = set()
+    for item in data:
+        if not isinstance(item, dict) or set(item.keys()) != MANIFEST_KEYS:
+            raise ValueError("invalid Studio domain manifest entry keys")
+        if any(not isinstance(item[k], str) or not item[k] for k in MANIFEST_KEYS):
+            raise ValueError("invalid Studio domain manifest entry values")
+        if not re.fullmatch(r"\./[A-Za-z0-9_-]+\.mjs", item["module"]):
+            raise ValueError("invalid Studio domain manifest module path")
+        if not re.fullmatch(IDENTIFIER, item["symbol"]):
+            raise ValueError("invalid Studio domain manifest symbol")
+        if not item["tool"].startswith("dock_"):
+            raise ValueError("Studio tool name must start with dock_")
+        if item["symbol"] in seen_symbols or item["tool"] in seen_tools or item["action_key"] in seen_keys:
+            raise ValueError("duplicate identity in Studio domain manifest")
+        seen_symbols.add(item["symbol"])
+        seen_tools.add(item["tool"])
+        seen_keys.add(item["action_key"])
+        entries.append(item)
+    return entries
+
+
+def manifest_entries(commit, path):
+    return parse_manifest_bytes(run("git", "show", f"{commit}:{path}", binary=True))
+
+
+def manifest_additions(base_entries, head_entries):
+    before = {entry["symbol"]: entry for entry in base_entries}
+    after = {entry["symbol"]: entry for entry in head_entries}
+    if [e["symbol"] for e in head_entries if e["symbol"] in before] != [e["symbol"] for e in base_entries]:
+        return None
+    if any(after[sym] != entry for sym, entry in before.items()):
+        return None
+    return [entry for entry in head_entries if entry["symbol"] not in before]
+
+
+def same_manifest_additions(previous_base, previous, base, head, path):
+    try:
+        reviewed = manifest_additions(manifest_entries(previous_base, path), manifest_entries(previous, path))
+        rebased = manifest_additions(manifest_entries(base, path), manifest_entries(head, path))
+    except (RuntimeError, ValueError):
+        return False
+    return reviewed is not None and rebased is not None and reviewed == rebased
 
 
 def registry_additions(base_parts, head_parts):
@@ -388,7 +507,14 @@ def same_regular_mode(old_mode, new_mode):
 def studio_additive(paths, obligations):
     if any(not path.startswith(STUDIO_OPS) for path in paths):
         return False
-    new_paths = paths - {REGISTRY}
+    if REGISTRY in paths or CORE_RESERVED in paths:
+        return False
+    reg_paths = paths & set(DOMAIN_REGISTRY_EXPORTS)
+    manifest_paths = paths & set(DOMAIN_MANIFEST_PATHS)
+    new_paths = paths - reg_paths - manifest_paths
+    for mpath in manifest_paths:
+        if DOMAIN_MANIFEST_PATHS[mpath] not in reg_paths:
+            return False
     head = obligations["head"]
     for base in {obligations["base"], obligations["merge_base"]}:
         changes = file_changes(base, head)
@@ -396,16 +522,36 @@ def studio_additive(paths, obligations):
                  if state == "A" and mode in ("100644", "100755")}
         if not new_paths <= added:
             return False
-        if REGISTRY in paths:
-            old_mode, new_mode, _, _, state = changes.get(REGISTRY, ("", "", "", "", ""))
+        base_tree = set(run("git", "ls-tree", "--name-only", base, STUDIO_OPS).splitlines())
+        registered_pairs = set()
+        for rpath in sorted(reg_paths):
+            old_mode, new_mode, _, _, state = changes.get(rpath, ("", "", "", "", ""))
             if state != "M" or not same_regular_mode(old_mode, new_mode):
                 return False
             try:
-                registrations = registry_additions(registry_parts(base), registry_parts(head))
+                registrations = registry_additions(registry_parts(base, rpath), registry_parts(head, rpath))
             except ValueError:
                 return False
             if not registrations or not {path for path, _ in registrations.values()} <= new_paths:
                 return False
+            registered_pairs.update((path, sym) for sym, (path, _) in registrations.items())
+            paired_manifest = REGISTRY_TO_MANIFEST[rpath]
+            if paired_manifest in base_tree and paired_manifest not in manifest_paths:
+                return False
+        manifest_pairs = set()
+        for mpath in sorted(manifest_paths):
+            old_mode, new_mode, _, _, state = changes.get(mpath, ("", "", "", "", ""))
+            if state != "M" or not same_regular_mode(old_mode, new_mode):
+                return False
+            try:
+                m_adds = manifest_additions(manifest_entries(base, mpath), manifest_entries(head, mpath))
+            except (RuntimeError, ValueError):
+                return False
+            if not m_adds:
+                return False
+            manifest_pairs.update((STUDIO_OPS + entry["module"][2:], entry["symbol"]) for entry in m_adds)
+        if manifest_paths and manifest_pairs != registered_pairs:
+            return False
     return True
 
 
@@ -422,12 +568,12 @@ def verify_approval(obligations, args):
                          args.owner_id or os.getenv("STUDIO_OWNER_ID"), decision)
 
 
-def same_registry_additions(previous_base, previous, base, head):
+def same_registry_additions(previous_base, previous, base, head, path=REGISTRY):
     try:
-        previous_parts = registry_parts(previous)
-        head_parts = registry_parts(head)
-        reviewed = registry_additions(registry_parts(previous_base), previous_parts)
-        rebased = registry_additions(registry_parts(base), head_parts)
+        previous_parts = registry_parts(previous, path)
+        head_parts = registry_parts(head, path)
+        reviewed = registry_additions(registry_parts(previous_base, path), previous_parts)
+        rebased = registry_additions(registry_parts(base, path), head_parts)
     except (RuntimeError, ValueError):
         return False
     return (reviewed is not None and rebased is not None
@@ -447,11 +593,18 @@ def verify_trivial_rebase(previous, head, base):
     upstream = file_changes(previous_base, base)
     rebased = file_changes(base, head)
     for path in sorted(reviewed.keys() | rebased.keys()):
-        is_doc = path == SKILL + "SKILL.md" or re.fullmatch(SKILL + r"references/studio/[^/]+\.md", path)
-        if path == REGISTRY:
+        is_doc = path == SKILL + "SKILL.md" or re.fullmatch(SKILL + r"references/studio/(?!index-)[^/]+\.md", path)
+        if path in (REGISTRY, CORE_RESERVED):
+            raise RuntimeError(f"REVIEW_REQUIRED: non-trivial rebase delta at {path!r}")
+        if path in DOMAIN_REGISTRY_EXPORTS:
             deltas = [changes[path] for changes in (reviewed, rebased) if path in changes]
             if (all(state == "M" and same_regular_mode(old, new) for old, new, _, _, state in deltas)
-                    and same_registry_additions(previous_base, previous, base, head)):
+                    and same_registry_additions(previous_base, previous, base, head, path)):
+                continue
+        elif path in DOMAIN_MANIFEST_PATHS:
+            deltas = [changes[path] for changes in (reviewed, rebased) if path in changes]
+            if (all(state == "M" and same_regular_mode(old, new) for old, new, _, _, state in deltas)
+                    and same_manifest_additions(previous_base, previous, base, head, path)):
                 continue
         elif is_doc:
             if path not in rebased:
@@ -463,6 +616,311 @@ def verify_trivial_rebase(previous, head, base):
         elif path not in upstream and reviewed.get(path) == rebased.get(path):
             continue
         raise RuntimeError(f"REVIEW_REQUIRED: non-trivial rebase delta at {path!r}")
+
+
+def _merged_paths(target_base, prefix, pr_changes):
+    paths = set(run("git", "ls-tree", "-r", "--name-only", target_base, prefix).splitlines())
+    for path, (_, _, _, _, state) in pr_changes.items():
+        if not path.startswith(prefix):
+            continue
+        if state == "D":
+            paths.discard(path)
+        elif state in ("A", "M", "R", "C"):
+            paths.add(path)
+    return paths
+
+
+def _merged_blob(path, target_base, head, pr_changes, upstream_changes):
+    if pr_changes.get(path, ("", "", "", "", ""))[4] == "D":
+        return None
+    if upstream_changes.get(path, ("", "", "", "", ""))[4] == "D":
+        return None
+    commit = head if path in pr_changes else target_base
+    return run("git", "show", f"{commit}:{path}", binary=True)
+
+
+def _registry_parts_from_bytes(source, path):
+    expected_export = DOMAIN_REGISTRY_EXPORTS.get(path, "STUDIO_OPS")
+    decl_bytes = f"export const {expected_export} = Object.freeze([".encode("ascii")
+    imports, declaration, rest = source.partition(decl_bytes)
+    entries, end, suffix = rest.partition(b"]);")
+    if not declaration or not end:
+        raise ValueError(f"unrecognized Studio registry {path}")
+    imports = imports.decode("utf-8")
+    entries = entries.decode("utf-8")
+    if any(re.search(r"[\x1c-\x1f\x85]", block) for block in (imports, entries)):
+        raise ValueError(f"invalid control character in {path}")
+    bindings = {}
+    for line in imports.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(
+            rf"""import\s+\{{\s*({IDENTIFIER}(?:\s*,\s*{IDENTIFIER})*)(?:\s*,)?\s*\}}\s+from\s+(['"])\./([A-Za-z0-9_-]+\.mjs)\2;""",
+            line,
+        )
+        if not match:
+            raise ValueError(f"unrecognized Studio registry import in {path}")
+        for name in [name.strip() for name in match[1].split(",")]:
+            if name in bindings:
+                raise ValueError(f"duplicate binding {name} in {path}")
+            bindings[name] = "./" + match[3]
+    entry_names = [item.strip() for item in entries.rstrip().removesuffix(",").split(",") if item.strip()]
+    if len(entry_names) != len(bindings) or set(entry_names) != bindings.keys():
+        raise ValueError(f"unrecognized Studio registry entries in {path}")
+    return bindings, entry_names, suffix
+
+
+def _load_core_reserved(raw):
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict) or set(data.keys()) != {"tools", "action_key_prefixes", "action_keys"}:
+        raise ValueError("invalid core-reserved-identities.json schema")
+    return {k: set(data[k]) for k in ("tools", "action_key_prefixes", "action_keys")}
+
+
+def verify_merged_registry_structure(target_base, head, pr_changes, upstream_changes):
+    trigger = {REGISTRY, CORE_RESERVED} | DOMAIN_REG_FILES
+    if not (set(pr_changes.keys()) & trigger):
+        return None
+    ops_paths = _merged_paths(target_base, STUDIO_OPS, pr_changes)
+    present_domain = ops_paths & DOMAIN_REG_FILES
+    if not present_domain:
+        raw = _merged_blob(REGISTRY, target_base, head, pr_changes, upstream_changes)
+        if raw is None:
+            raise RuntimeError("REGISTRY_CONFLICT: monolithic registry.mjs is missing")
+        try:
+            _registry_parts_from_bytes(raw, REGISTRY)
+        except ValueError as error:
+            raise RuntimeError(f"REGISTRY_CONFLICT: {error}") from error
+        return set()
+
+    expected_all = set(DOMAIN_REG_FILES) | {REGISTRY, CORE_RESERVED}
+    missing = sorted(p for p in expected_all if p not in ops_paths)
+    if missing:
+        raise RuntimeError(f"REGISTRY_CONFLICT: missing domain registry files: {', '.join(missing)}")
+
+    agg_raw = _merged_blob(REGISTRY, target_base, head, pr_changes, upstream_changes)
+    core_raw = _merged_blob(CORE_RESERVED, target_base, head, pr_changes, upstream_changes)
+    if agg_raw is None or core_raw is None:
+        raise RuntimeError("REGISTRY_CONFLICT: missing root aggregator or core-reserved-identities.json")
+    try:
+        imported, spreads = parse_aggregator_spreads(agg_raw)
+        core = _load_core_reserved(core_raw)
+    except (ValueError, UnicodeDecodeError) as error:
+        raise RuntimeError(f"REGISTRY_CONFLICT: {error}") from error
+
+    expected_map = {exp: path for path, exp in DOMAIN_REGISTRY_EXPORTS.items()}
+    if imported != expected_map or set(spreads) != set(expected_map) or len(spreads) != len(expected_map):
+        raise RuntimeError("REGISTRY_CONFLICT: root registry.mjs does not import and spread all 12 domain exports")
+
+    module_owner = {}
+    seen_symbols = {}
+    seen_tools = {}
+    seen_keys = {}
+    all_tools = set()
+    for mpath, rpath in sorted(DOMAIN_MANIFEST_PATHS.items()):
+        mraw = _merged_blob(mpath, target_base, head, pr_changes, upstream_changes)
+        rraw = _merged_blob(rpath, target_base, head, pr_changes, upstream_changes)
+        if mraw is None or rraw is None:
+            raise RuntimeError(f"REGISTRY_CONFLICT: missing {mpath} or {rpath}")
+        try:
+            entries = parse_manifest_bytes(mraw)
+            bindings, _, _ = _registry_parts_from_bytes(rraw, rpath)
+        except (ValueError, UnicodeDecodeError) as error:
+            raise RuntimeError(f"REGISTRY_CONFLICT: {error}") from error
+        reg_pairs = {(mod, sym) for sym, mod in bindings.items()}
+        man_pairs = {(e["module"], e["symbol"]) for e in entries}
+        if man_pairs != reg_pairs:
+            raise RuntimeError(f"REGISTRY_CONFLICT: manifest/registry mismatch in {mpath}")
+        for entry in entries:
+            mod, sym, tool, key = entry["module"], entry["symbol"], entry["tool"], entry["action_key"]
+            if mod in module_owner and module_owner[mod] != rpath:
+                raise RuntimeError(f"REGISTRY_CONFLICT: module {mod} registered in both {module_owner[mod]} and {rpath}")
+            module_owner[mod] = rpath
+            if sym in seen_symbols:
+                raise RuntimeError(f"REGISTRY_CONFLICT: duplicate symbol {sym} in {seen_symbols[sym]} and {rpath}")
+            seen_symbols[sym] = rpath
+            if tool in seen_tools:
+                raise RuntimeError(f"REGISTRY_CONFLICT: duplicate tool {tool} in {seen_tools[tool]} and {rpath}")
+            seen_tools[tool] = rpath
+            if key in seen_keys:
+                raise RuntimeError(f"REGISTRY_CONFLICT: duplicate action_key {key} in {seen_keys[key]} and {rpath}")
+            seen_keys[key] = rpath
+            if tool in core["tools"]:
+                raise RuntimeError(f"REGISTRY_CONFLICT: tool {tool} collides with core-reserved-identities.json")
+            if key in core["action_keys"] or any(key.startswith(pfx) for pfx in core["action_key_prefixes"]):
+                raise RuntimeError(f"REGISTRY_CONFLICT: action_key {key} collides with core-reserved-identities.json")
+            all_tools.add(tool)
+    return all_tools
+
+
+def _direct_client_imports(source_bytes):
+    text = source_bytes.decode("utf-8", errors="ignore")
+    return [m.group(1) for m in RELATIVE_ESM_IMPORT.finditer(text)]
+
+
+def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
+    seen = set()
+    queue = list(seeds)
+    cache = {}
+    while queue:
+        path = queue.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        expand_barrier_one_hop = path in CLOSURE_ONE_HOP_BARRIERS and path in seeds
+        if path in CLOSURE_TRAVERSAL_BARRIERS and not expand_barrier_one_hop:
+            continue
+        if path not in cache:
+            blob_commit = alt_commit if (alt_commit is not None and path in alt_paths) else commit
+            try:
+                raw = run("git", "show", f"{blob_commit}:{path}", binary=True)
+            except RuntimeError:
+                raw = b""
+            cache[path] = raw
+        for rel in _direct_client_imports(cache[path]):
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), rel))
+            if not target.startswith(CLIENT_LIB):
+                continue
+            if expand_barrier_one_hop:
+                seen.add(target)
+            elif target not in seen:
+                queue.append(target)
+    return seen
+
+
+def verify_client_import_closure(target_base, head, pr_changes, upstream_changes):
+    pr_client = [p for p in pr_changes if p.startswith(CLIENT_LIB)]
+    up_client = [p for p in upstream_changes if p.startswith(CLIENT_LIB)]
+    if not pr_client or not up_client:
+        return
+    upstream_mod = {
+        p for p, (*_, st) in upstream_changes.items()
+        if p.startswith(CLIENT_LIB) and p not in DOMAIN_REG_FILES and st in ("M", "R", "D")
+    }
+    pr_mod = {
+        p for p, (*_, st) in pr_changes.items()
+        if p.startswith(CLIENT_LIB) and p not in DOMAIN_REG_FILES and st in ("M", "R", "D")
+    }
+    if not upstream_mod and not pr_mod:
+        return
+    head_seeds = {
+        p for p, (*_, st) in pr_changes.items()
+        if p.startswith(CLIENT_LIB) and p not in DOMAIN_REG_FILES and st in ("A", "M") and p.endswith((".mjs", ".js"))
+    }
+    target_seeds = {
+        p for p, (*_, st) in upstream_changes.items()
+        if p.startswith(CLIENT_LIB) and p not in DOMAIN_REG_FILES and st in ("A", "M") and p.endswith((".mjs", ".js"))
+    }
+    pr_paths = set(pr_changes.keys())
+    if upstream_mod and head_seeds:
+        head_hits = sorted(_client_closure(head_seeds, target_base, head, pr_paths) & upstream_mod)
+        if head_hits:
+            raise RuntimeError(f"REBASE_REQUIRED: CLOSURE_DEP head depends on upstream-modified {', '.join(head_hits)}")
+    if pr_mod and target_seeds:
+        target_hits = sorted(_client_closure(target_seeds, target_base) & pr_mod)
+        if target_hits:
+            raise RuntimeError(f"REBASE_REQUIRED: CLOSURE_DEP upstream depends on PR-modified {', '.join(target_hits)}")
+
+
+def _skill_link_target(source_md, raw_target):
+    target = unquote(raw_target.split("#", 1)[0].split("?", 1)[0])
+    if not target:
+        return None
+    if target.startswith(("/", "\\")) or re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I):
+        raise RuntimeError(f"SKILL_LINK_CONFLICT: absolute/external path {raw_target!r} in {source_md}")
+    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(source_md), target))
+    if not resolved.startswith(SKILL) or resolved == SKILL.rstrip("/"):
+        raise RuntimeError(f"SKILL_LINK_CONFLICT: resource escape {raw_target!r} in {source_md}")
+    return resolved
+
+
+def verify_merged_skill_links(target_base, head, pr_changes, upstream_changes):
+    trigger = set(DOMAIN_MANIFEST_PATHS) | {CORE_RESERVED}
+    if not (any(p.startswith(SKILL) for p in pr_changes) or (set(pr_changes) & trigger)):
+        return
+    all_paths = _merged_paths(target_base, SKILL, pr_changes)
+    for path in list(all_paths):
+        if upstream_changes.get(path, ("", "", "", "", ""))[4] == "D":
+            all_paths.discard(path)
+    md_paths = sorted(p for p in all_paths if p.endswith(".md"))
+    contents = {}
+    for md in md_paths:
+        raw = _merged_blob(md, target_base, head, pr_changes, upstream_changes)
+        if raw is None:
+            continue
+        text = raw.decode("utf-8")
+        contents[md] = text
+        for match in MARKDOWN_LINK.finditer(text):
+            target = match.group(1) or match.group(2)
+            if EXTERNAL_SCHEME.match(target):
+                continue
+            resolved = _skill_link_target(md, target)
+            if resolved is not None and resolved not in all_paths:
+                raise RuntimeError(f"SKILL_LINK_CONFLICT: missing {resolved} referenced by {md}")
+
+    has_index = any(re.fullmatch(SKILL + r"references/studio/index-[^/]+\.md", p) for p in md_paths)
+    if not has_index:
+        return
+    entry = SKILL + "SKILL.md"
+    if entry not in contents:
+        raise RuntimeError("SKILL_LINK_CONFLICT: missing SKILL.md")
+    visited = set()
+    queue = [entry]
+    while queue:
+        current = queue.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        for match in MARKDOWN_LINK.finditer(contents.get(current, "")):
+            target = match.group(1) or match.group(2)
+            if EXTERNAL_SCHEME.match(target):
+                continue
+            resolved = _skill_link_target(current, target)
+            if resolved is not None and resolved.endswith(".md") and resolved not in visited:
+                queue.append(resolved)
+    studio_mds = sorted(p for p in md_paths if re.fullmatch(SKILL + r"references/studio/[^/]+\.md", p))
+    orphans = [p for p in studio_mds if p not in visited]
+    if orphans:
+        raise RuntimeError(f"SKILL_LINK_CONFLICT: unreachable studio references: {', '.join(orphans)}")
+
+    ops_paths = _merged_paths(target_base, STUDIO_OPS, pr_changes)
+    if not (ops_paths & set(DOMAIN_MANIFEST_PATHS)) or CORE_RESERVED not in ops_paths:
+        return
+    manifest_tools = set()
+    for mpath in sorted(DOMAIN_MANIFEST_PATHS):
+        mraw = _merged_blob(mpath, target_base, head, pr_changes, upstream_changes)
+        if mraw is None:
+            raise RuntimeError(f"SKILL_LINK_CONFLICT: missing manifest {mpath}")
+        try:
+            manifest_tools.update(e["tool"] for e in parse_manifest_bytes(mraw))
+        except (ValueError, UnicodeDecodeError) as error:
+            raise RuntimeError(f"SKILL_LINK_CONFLICT: {error}") from error
+    core_raw = _merged_blob(CORE_RESERVED, target_base, head, pr_changes, upstream_changes)
+    if core_raw is None:
+        raise RuntimeError("SKILL_LINK_CONFLICT: missing core-reserved-identities.json")
+    try:
+        core_tools = _load_core_reserved(core_raw)["tools"]
+    except (ValueError, UnicodeDecodeError) as error:
+        raise RuntimeError(f"SKILL_LINK_CONFLICT: {error}") from error
+    known_tools = manifest_tools | core_tools
+    mentioned = set()
+    for md in visited:
+        for match in DOCK_TOKEN.finditer(contents.get(md, "")):
+            if match.group(2) != "*":
+                mentioned.add(match.group(1))
+    missing_tools = sorted(manifest_tools - mentioned)
+    if missing_tools:
+        raise RuntimeError(f"SKILL_LINK_CONFLICT: unmentioned studio tools: {', '.join(missing_tools)}")
+    for md, text in contents.items():
+        for match in DOCK_TOKEN.finditer(text):
+            token, wildcard = match.group(1), match.group(2)
+            if token in NON_TOOL_DOCK_IDENTIFIERS:
+                continue
+            if wildcard == "*":
+                if not any(t.startswith(token) for t in known_tools):
+                    raise RuntimeError(f"SKILL_LINK_CONFLICT: unknown wildcard {token}* in {md}")
+            elif token not in known_tools:
+                raise RuntimeError(f"SKILL_LINK_CONFLICT: unknown tool {token} in {md}")
 
 
 def verify_code_review(evidence_file, reviewed_sha, previous_sha):
@@ -922,6 +1380,11 @@ def check_pr(args):
         raise RuntimeError("BASE_CHANGED: the PR base is not an ancestor of the live branch") from error
     if obligations.get("paths", {}).get("head-retest"):
         raise RuntimeError("REBASE_REQUIRED: the PR and live base changed overlapping paths")
+    pr_changes = file_changes(obligations["merge_base"], args.reviewed_sha)
+    upstream_changes = file_changes(obligations["merge_base"], target_base)
+    verify_merged_registry_structure(target_base, args.reviewed_sha, pr_changes, upstream_changes)
+    verify_client_import_closure(target_base, args.reviewed_sha, pr_changes, upstream_changes)
+    verify_merged_skill_links(target_base, args.reviewed_sha, pr_changes, upstream_changes)
     verify_studio_scoped_skips(skipped_checks, obligations)
     if previous_sha:
         verify_trivial_rebase(previous_sha, args.reviewed_sha, obligations["merge_base"])

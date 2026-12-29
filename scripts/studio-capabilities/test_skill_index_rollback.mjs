@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import {cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {rollbackStudioRouting} from './skill-index-rollback.mjs';
+
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const LINK_RE = /\[[^\]]*\]\(([^)\s]+)\)/g;
+
+function cloneFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'srd-rollback-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  cpSync(
+    join(REPO_ROOT, 'packages/loginom-runtime/client/lib/studio-ops'),
+    join(dir, 'packages/loginom-runtime/client/lib/studio-ops'),
+    {recursive: true},
+  );
+  cpSync(
+    join(REPO_ROOT, 'packages/product/skills/loginom-automation'),
+    join(dir, 'packages/product/skills/loginom-automation'),
+    {recursive: true},
+  );
+  return dir;
+}
+
+function reachableStudioFiles(skillDir) {
+  const visited = new Set();
+  const queue = ['SKILL.md'];
+  while (queue.length > 0) {
+    const rel = queue.pop();
+    if (visited.has(rel)) continue;
+    visited.add(rel);
+    const full = join(skillDir, rel);
+    if (!existsSync(full)) continue;
+    const text = readFileSync(full, 'utf8');
+    const base = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+    for (const m of text.matchAll(LINK_RE)) {
+      const target = m[1].split('#')[0];
+      if (!target.endsWith('.md') || /^https?:/i.test(target)) continue;
+      const parts = (base ? `${base}/${target}` : target).split('/');
+      const norm = [];
+      for (const p of parts) {
+        if (!p || p === '.') continue;
+        if (p === '..') norm.pop();
+        else norm.push(p);
+      }
+      const next = norm.join('/');
+      if (!visited.has(next)) queue.push(next);
+    }
+  }
+  return visited;
+}
+
+test('round-trip rollback restores monolithic registry (incl. multi-symbol) and 82 reachable docs', t => {
+  const dir = cloneFixture(t);
+  const report = rollbackStudioRouting(dir, {with2249: false});
+  assert.equal(report.modules, 100);
+  assert.equal(report.symbols, 106);
+  assert.equal(report.routes, 82);
+  assert.ok(report.skillBytes <= 45_000);
+  assert.equal(report.requiredSkillCapDelta, 0);
+
+  const opsDir = join(dir, 'packages/loginom-runtime/client/lib/studio-ops');
+  const reg = readFileSync(join(opsDir, 'registry.mjs'), 'utf8');
+  assert.match(reg, /import \{packageVariableOp, packageVariableUpdateOp, packageVariableDeleteOp\} from '\.\/package-variable\.mjs';/);
+  assert.equal(readdirSync(opsDir).some(n => /^registry-.+\.(?:mjs|manifest\.json)$/.test(n)), false);
+  assert.equal(existsSync(join(opsDir, 'core-reserved-identities.json')), false);
+
+  const skillDir = join(dir, 'packages/product/skills/loginom-automation');
+  const reachable = reachableStudioFiles(skillDir);
+  for (const name of readdirSync(join(skillDir, 'references/studio')).filter(n => n.endsWith('.md'))) {
+    assert.ok(reachable.has(`references/studio/${name}`), `lost route ${name}`);
+  }
+});
+
+test('rollback preserves unrelated post-PR1 op and post-PR1 package-properties.md across direct and #2249 overflow modes', t => {
+  const dir = cloneFixture(t);
+  const opsDir = join(dir, 'packages/loginom-runtime/client/lib/studio-ops');
+  const studioDir = join(dir, 'packages/product/skills/loginom-automation/references/studio');
+
+  // Simulate post-PR1 unrelated accepted op in storage.
+  const storageReg = readFileSync(join(opsDir, 'registry-storage.mjs'), 'utf8');
+  writeFileSync(
+    join(opsDir, 'registry-storage.mjs'),
+    `import {storageKeepOp} from './storage-keep.mjs';\n${storageReg.replace(']);', '  storageKeepOp,\n]);')}`,
+    'utf8',
+  );
+  // Simulate post-PR1 new reference package-properties.md (#2236) + >1000 B overflow batch.
+  writeFileSync(join(studioDir, 'package-properties.md'), '# Package properties\n', 'utf8');
+  const extraRows = [];
+  for (let i = 0; i < 18; i += 1) {
+    const f = `extra-op-${i}.md`;
+    writeFileSync(join(studioDir, f), `# Extra ${i}\n`, 'utf8');
+    extraRows.push(`| Extra Studio Operation Number ${i} | [Manage extra feature number ${i}](${f}) |`);
+  }
+  const idxPath = join(studioDir, 'index-packages-modules.md');
+  writeFileSync(
+    idxPath,
+    `${readFileSync(idxPath, 'utf8')}| Package properties | [Edit full package properties](package-properties.md) |\n${extraRows.join('\n')}\n`,
+    'utf8',
+  );
+
+  const report = rollbackStudioRouting(dir, {with2249: true});
+  assert.ok(report.symbols === 107);
+  assert.ok(report.splitFiles.length >= 2, `expected overflow split, got ${report.splitFiles}`);
+  const reg = readFileSync(join(opsDir, 'registry.mjs'), 'utf8');
+  assert.match(reg, /storageKeepOp/);
+
+  const refsDir = join(dir, 'packages/product/skills/loginom-automation/references');
+  for (const name of report.splitFiles) {
+    assert.ok(Buffer.byteLength(readFileSync(join(refsDir, name))) <= 6_000, `${name} > 6000 B`);
+  }
+  const reachable = reachableStudioFiles(join(dir, 'packages/product/skills/loginom-automation'));
+  assert.ok(reachable.has('references/studio/package-properties.md'));
+  for (let i = 0; i < 18; i += 1) {
+    assert.ok(reachable.has(`references/studio/extra-op-${i}.md`));
+  }
+});
+
+test('rollback reports requiredSkillCapDelta instead of dropping routes when SKILL.md overflows 17 000 B', t => {
+  const dir = cloneFixture(t);
+  const skillPath = join(dir, 'packages/product/skills/loginom-automation/SKILL.md');
+  writeFileSync(skillPath, `${readFileSync(skillPath, 'utf8')}\n${'x'.repeat(2000)}\n`, 'utf8');
+  const report = rollbackStudioRouting(dir, {with2249: true});
+  assert.ok(report.requiredSkillCapDelta > 0);
+  assert.equal(report.routes, 82);
+});

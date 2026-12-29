@@ -9,7 +9,41 @@ test("automation entry explains where to look for task files", () => {
   const fileScope = "Look for task files only in the working directory and at exact paths from the request."
   expect(skill).toContain(fileScope)
   expect(skill).toContain("In the CLI, `glob`, `read`, and `list` outside the working directory are rejected and terminate the run.")
+  expect(skill).toContain("Base directory for this skill")
   expect(skill.indexOf(fileScope)).toBeLessThan(skill.indexOf("If the user explicitly asks to upload the complete attachment first"))
+  const baseDirPos = skill.indexOf("Base directory for this skill")
+  const studioHeadingPos = skill.indexOf("## Studio Operations")
+  expect(baseDirPos).toBeGreaterThan(-1)
+  expect(studioHeadingPos).toBeGreaterThan(baseDirPos)
+})
+
+test("SKILL.md links all 12 Studio domain index files above the node table", async () => {
+  const indices = [
+    "references/studio/index-storage.md",
+    "references/studio/index-packages-modules.md",
+    "references/studio/index-scenario.md",
+    "references/studio/index-preview.md",
+    "references/studio/index-visualizers-table-cube.md",
+    "references/studio/index-visualizers-charts-ml.md",
+    "references/studio/index-variables.md",
+    "references/studio/index-connections-db.md",
+    "references/studio/index-connections-services.md",
+    "references/studio/index-scheduler.md",
+    "references/studio/index-collaboration.md",
+    "references/studio/index-admin-workspace.md",
+  ]
+  const sampleNotePos = skill.indexOf("at most 10 files")
+  expect(sampleNotePos).toBeGreaterThan(-1)
+  expect(sampleNotePos).toBeLessThan(skill.indexOf("## Node Selection"))
+  for (const indexPath of indices) {
+    expect(skill).toContain(`(${indexPath})`)
+    expect(await Bun.file(new URL(indexPath, root)).exists()).toBe(true)
+  }
+  const actualIndices = (await readdir(new URL("references/studio/", root)))
+    .filter((name) => name.startsWith("index-") && name.endsWith(".md"))
+    .map((name) => `references/studio/${name}`)
+    .toSorted()
+  expect(actualIndices).toEqual(indices.toSorted())
 })
 
 test("row filter routing includes both registered modes without growing its row", () => {

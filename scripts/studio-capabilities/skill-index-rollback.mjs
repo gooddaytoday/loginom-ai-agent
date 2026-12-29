@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const DOMAIN_FILES = [
+  ['registry-storage.mjs', 'STORAGE_STUDIO_OPS'],
+  ['registry-packages-modules.mjs', 'PACKAGES_MODULES_STUDIO_OPS'],
+  ['registry-scenario.mjs', 'SCENARIO_STUDIO_OPS'],
+  ['registry-preview.mjs', 'PREVIEW_STUDIO_OPS'],
+  ['registry-visualizers-table-cube.mjs', 'VISUALIZERS_TABLE_CUBE_STUDIO_OPS'],
+  ['registry-visualizers-charts-ml.mjs', 'VISUALIZERS_CHARTS_ML_STUDIO_OPS'],
+  ['registry-variables.mjs', 'VARIABLES_STUDIO_OPS'],
+  ['registry-connections-db.mjs', 'CONNECTIONS_DB_STUDIO_OPS'],
+  ['registry-connections-services.mjs', 'CONNECTIONS_SERVICES_STUDIO_OPS'],
+  ['registry-scheduler.mjs', 'SCHEDULER_STUDIO_OPS'],
+  ['registry-collaboration.mjs', 'COLLABORATION_STUDIO_OPS'],
+  ['registry-admin-workspace.mjs', 'ADMIN_WORKSPACE_STUDIO_OPS'],
+];
+
+const LINK_RE = /\[[^\]]*\]\(([^)\s]+)\)/g;
+
+export function rollbackStudioRouting(repoRoot, options = {}) {
+  const with2249 = Boolean(options.with2249);
+  const maxSkillBytes = with2249 ? 17_000 : 45_000;
+  const maxRefBytes = 6_000;
+  const opsDir = join(repoRoot, 'packages/loginom-runtime/client/lib/studio-ops');
+  const skillDir = join(repoRoot, 'packages/product/skills/loginom-automation');
+  const studioDir = join(skillDir, 'references/studio');
+
+  // 1. Dynamically merge ALL current domain registries (preserving multi-symbol imports & post-PR1 ops).
+  const rootPath = join(opsDir, 'registry.mjs');
+  const rootSrc = readFileSync(rootPath, 'utf8');
+  const freezeMarker = 'export const STUDIO_OPS = Object.freeze([';
+  const freezeIdx = rootSrc.indexOf(freezeMarker);
+  const suffixIdx = freezeIdx >= 0 ? rootSrc.indexOf(']);', freezeIdx) : -1;
+  if (freezeIdx < 0 || suffixIdx < 0) {
+    throw new Error('Cannot parse root registry.mjs aggregator');
+  }
+  const suffix = rootSrc.slice(suffixIdx + 3);
+  const groupedImports = new Map();
+  const orderedSymbols = [];
+  for (const [fileName] of DOMAIN_FILES) {
+    const filePath = join(opsDir, fileName);
+    if (!existsSync(filePath)) continue;
+    const text = readFileSync(filePath, 'utf8');
+    const declIdx = text.indexOf('export const ');
+    const importsPart = declIdx >= 0 ? text.slice(0, declIdx) : text;
+    for (const line of importsPart.split('\n')) {
+      const m = line.match(/^import\s+\{\s*([^}]+)\s*\}\s+from\s+(['"])(\.\/[A-Za-z0-9_-]+\.mjs)\2;$/);
+      if (!m) continue;
+      const modPath = m[3];
+      const existing = groupedImports.get(modPath) ?? [];
+      for (const sym of m[1].split(',').map(s => s.trim()).filter(Boolean)) {
+        if (!existing.includes(sym)) existing.push(sym);
+      }
+      groupedImports.set(modPath, existing);
+    }
+    const bodyMatch = text.match(/Object\.freeze\(\[([\s\S]*?)\]\);/);
+    if (bodyMatch) {
+      for (const sym of bodyMatch[1].split(',').map(s => s.trim()).filter(Boolean)) {
+        if (!orderedSymbols.includes(sym)) orderedSymbols.push(sym);
+      }
+    }
+  }
+  const importLines = [...groupedImports.entries()].map(([mod, syms]) => `import {${syms.join(', ')}} from '${mod}';`);
+  const monoRegistry = `${importLines.join('\n')}\nexport const STUDIO_OPS = Object.freeze([\n${orderedSymbols.map(s => `  ${s},`).join('\n')}\n]);${suffix}`;
+  writeFileSync(rootPath, monoRegistry, 'utf8');
+
+  for (const name of readdirSync(opsDir)) {
+    if (/^registry-.+\.(?:mjs|manifest\.json)$/.test(name) || name === 'core-reserved-identities.json') {
+      rmSync(join(opsDir, name), {force: true});
+    }
+  }
+
+  // 2. Dynamically collect ALL studio reference routes from every index-*.md (preserving post-PR1 refs).
+  const routes = [];
+  const seenTargets = new Set();
+  const indexFiles = readdirSync(studioDir).filter(name => /^index-.+\.md$/.test(name)).toSorted();
+  for (const indexName of indexFiles) {
+    const content = readFileSync(join(studioDir, indexName), 'utf8');
+    for (const line of content.split('\n')) {
+      if (!line.startsWith('|') || line.startsWith('| ---') || line.startsWith('| Area')) continue;
+      const matches = [...line.matchAll(LINK_RE)];
+      if (!matches.length) continue;
+      for (const match of matches) {
+        const target = match[1];
+        if (!target.endsWith('.md') || target.includes('SKILL.md')) continue;
+        if (seenTargets.has(target)) continue;
+        seenTargets.add(target);
+        const cells = line.split('|').slice(1, -1).map(c => c.trim());
+        const area = cells[0] || target;
+        const refCell = cells[1] || `[${target}](${target})`;
+        routes.push({area, refCell, target});
+      }
+    }
+  }
+  // Ensure any non-index leaf file in references/studio/ is never silently dropped.
+  for (const name of readdirSync(studioDir).filter(n => n.endsWith('.md') && !n.startsWith('index-')).toSorted()) {
+    if (!seenTargets.has(name)) {
+      seenTargets.add(name);
+      routes.push({area: name.replace(/\.md$/, ''), refCell: `[${name}](${name})`, target: name});
+    }
+  }
+
+  const skillPath = join(skillDir, 'SKILL.md');
+  const skillTxt = readFileSync(skillPath, 'utf8');
+  const startMarker = '## Studio Operations\n';
+  const endMarker = '\nUse exact Studio labels in the references and in observed identities.';
+  const sIdx = skillTxt.indexOf(startMarker);
+  const eIdx = skillTxt.indexOf(endMarker, sIdx);
+  if (sIdx < 0 || eIdx < 0) {
+    throw new Error('Cannot locate ## Studio Operations section in SKILL.md');
+  }
+
+  const report = {
+    with2249,
+    modules: groupedImports.size,
+    symbols: orderedSymbols.length,
+    routes: routes.length,
+    splitFiles: [],
+    skillBytes: 0,
+    maxSkillBytes,
+    requiredSkillCapDelta: 0,
+  };
+
+  if (!with2249) {
+    const rows = routes.map(r => `| ${r.area} | ${r.refCell.replace(LINK_RE, (_, t) => _.replace(`(${t})`, `(references/studio/${t})`))} |`);
+    const section = `## Studio Operations\n\n| Area | Reference |\n| --- | --- |\n${rows.join('\n')}\n`;
+    const nextSkill = skillTxt.slice(0, sIdx) + section + skillTxt.slice(eIdx);
+    writeFileSync(skillPath, nextSkill, 'utf8');
+    report.skillBytes = Buffer.byteLength(nextSkill, 'utf8');
+  } else {
+    // Split overflow cleanly across references/studio-operations.md, -part2.md, etc. (each <= 6 000 B).
+    const header = '# Studio Operations\n\n| Area | Reference |\n| --- | --- |\n';
+    const chunks = [];
+    let current = header;
+    for (const route of routes) {
+      const refText = route.refCell.replace(LINK_RE, (_, t) => _.replace(`(${t})`, `(studio/${t})`));
+      const row = `| ${route.area} | ${refText} |\n`;
+      // Reserve space for continuation link footer (~80 B).
+      if (Buffer.byteLength(current + row, 'utf8') + 96 > maxRefBytes && current !== header) {
+        chunks.push(current);
+        current = header;
+      }
+      current += row;
+    }
+    chunks.push(current);
+    const refsDir = join(skillDir, 'references');
+    mkdirSync(refsDir, {recursive: true});
+    for (let i = 0; i < chunks.length; i += 1) {
+      const fileName = i === 0 ? 'studio-operations.md' : `studio-operations-part${i + 1}.md`;
+      const footer = i + 1 < chunks.length ? `\nContinued in [part ${i + 2}](studio-operations-part${i + 2}.md).\n` : '';
+      const body = chunks[i] + footer;
+      if (Buffer.byteLength(body, 'utf8') > maxRefBytes) {
+        throw new Error(`Rollback chunk ${fileName} exceeds ${maxRefBytes} B`);
+      }
+      writeFileSync(join(refsDir, fileName), body, 'utf8');
+      report.splitFiles.push(fileName);
+    }
+    const section = '## Studio Operations\n\nSee [Studio operations](references/studio-operations.md).\n';
+    const nextSkill = skillTxt.slice(0, sIdx) + section + skillTxt.slice(eIdx);
+    writeFileSync(skillPath, nextSkill, 'utf8');
+    report.skillBytes = Buffer.byteLength(nextSkill, 'utf8');
+  }
+
+  for (const indexName of indexFiles) {
+    rmSync(join(studioDir, indexName), {force: true});
+  }
+
+  if (report.skillBytes > maxSkillBytes) {
+    report.requiredSkillCapDelta = report.skillBytes - maxSkillBytes;
+  }
+  return report;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const args = process.argv.slice(2);
+  const with2249 = args.includes('--with-2249');
+  const rootArg = args.find(arg => !arg.startsWith('--')) ?? process.cwd();
+  const report = rollbackStudioRouting(rootArg, {with2249});
+  console.log(JSON.stringify(report, null, 2));
+}

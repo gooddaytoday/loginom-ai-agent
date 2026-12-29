@@ -1,0 +1,26 @@
+[
+  {
+    "module": "./collaboration-autosave.mjs",
+    "symbol": "collaborationAutosaveOp",
+    "tool": "dock_collaboration_autosave",
+    "action_key": "collaboration.autosave"
+  },
+  {
+    "module": "./collaboration-share.mjs",
+    "symbol": "collaborationShareOp",
+    "tool": "dock_collaboration_share",
+    "action_key": "collaboration.share"
+  },
+  {
+    "module": "./collaboration-workspace.mjs",
+    "symbol": "collaborationWorkspaceOp",
+    "tool": "dock_collaboration_workspace",
+    "action_key": "collaboration.workspace"
+  },
+  {
+    "module": "./package-open-url.mjs",
+    "symbol": "packageOpenUrlOp",
+    "tool": "dock_package_open_url",
+    "action_key": "package.open_url"
+  }
+]

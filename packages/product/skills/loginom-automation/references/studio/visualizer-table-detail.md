@@ -42,4 +42,4 @@
 доступность панели и сочетание меток и имён. Для
 `VISUALIZER_FIELD_UNAVAILABLE` проверь техническое имя и видимость поля.
 При `TABLE_DETAIL_UNCONFIRMED` проверь исходную операцию через
-`dock_action_inspect` перед повтором изменения.
+`dock_operation_inspect` перед повтором изменения.

@@ -1376,6 +1376,6 @@ test('cycle 8 / 12 routes unfiltered SQLite lists to list_cards within skill bud
   assert.ok(op().tool.description.startsWith('For SQLite-only inventory, always use action "list_cards", including unfiltered lists. Use dock_connection_manage(list) for mixed-provider inventory. Inspect import/export links with inspect_references. inspect_node_id supports SQLite references and connected imports only.'));
   assert.ok(skill.toString().includes('Always use dock_connection_sqlite_manage(list_cards) for SQLite-only inventory, including unfiltered lists. Inspect, link, replace or delete'));
   assert.ok(reference.toString().includes('For any SQLite-only list or search, use list_cards even without query or scope. Reserve dock_connection_manage(list) for inventories across providers.'));
-  assert.ok(skill.byteLength <= 45_000);
+  assert.ok(skill.byteLength <= 30_000);
   assert.ok(reference.byteLength <= 6000);
 });
