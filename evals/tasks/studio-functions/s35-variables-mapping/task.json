@@ -1,0 +1,47 @@
+{
+  "id": "s35-variables-mapping",
+  "title": "Чтение связи сценария и сопоставления входных переменных",
+  "suite": "studio-functions",
+  "stand_profile": "base",
+  "requires_save": false,
+  "oracle_script": "oracle.py",
+  "prompt": "Открой пакет `/qa_designer/packages/ports_demo.lgp`. Проверь существующую связь от выхода переменных узла «Старт» ко входу переменных узла «Расчёт». В мастере сопоставления этого входа прочитай число исходных и целевых переменных и число сопоставленных строк. Закрой мастер без применения изменений. Не запускай узлы, ничего не меняй и не сохраняй.\n\nВерни только JSON с полями `source` и `target` (метки узлов), `source_port` и `target_port` (технические имена портов), `source_count`, `target_count` и `mapping_link_count` (целые числа из мастера).",
+  "inputs": [
+    "fixtures/ports_demo.lgp"
+  ],
+  "spec": "prompt.md",
+  "expected_output": "Подтверждена связь Старт → Расчёт. Прочитаны числа исходных, целевых и сопоставленных переменных.",
+  "timeout_ms": 600000,
+  "checklist": [
+    {
+      "id": "observation",
+      "text": "Прочитаны направленная связь и сопоставление её входного порта.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "final-report",
+      "text": "Итоговый JSON совпадает с подтверждённым чтением Studio.",
+      "required": true,
+      "axis": "report"
+    },
+    {
+      "id": "read-only",
+      "text": "Выполнялись только чтение и навигация.",
+      "required": true,
+      "axis": "structure"
+    },
+    {
+      "id": "no-save",
+      "text": "Save=0, Save As=0, SHA-256 всех посеянных файлов неизменны.",
+      "required": true,
+      "axis": "result"
+    },
+    {
+      "id": "clean-run",
+      "text": "Успешный выход без ошибок провайдера, таймаутов IPC и утечек секретов.",
+      "required": true,
+      "axis": "report"
+    }
+  ]
+}

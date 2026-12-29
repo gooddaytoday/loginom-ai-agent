@@ -1,0 +1,50 @@
+from pathlib import Path
+
+from oracle import ADDRESS, CARD_ID, LABEL, PACKAGE
+import oracle_test_support
+from oracle_test_support import SCOPE, receipt_tool, tool
+
+
+class PostgresOracleTest(oracle_test_support.OracleTest):
+    case = Path(__file__).resolve().parent
+    package = PACKAGE
+    answer = {"provider": "postgres", "active": False, "connection_string": ADDRESS,
+              "login_prompt": False, "use_ssl": False}
+
+    def evidence(self, *, args_patch=None, output_patch=None):
+        args = {**SCOPE, "operation_id": "read-pg", "action": "read", "label": LABEL}
+        args.update(args_patch or {})
+        output = {
+            **SCOPE, "action": "read", "connection_id": CARD_ID, "provider": "postgres",
+            "label": LABEL, "status": "untested", "active": False, "package_saved": False,
+            "settings": {"connection_string": ADDRESS, "login_prompt": False, "ssl": {"use_ssl": False}},
+        }
+        output.update(output_patch or {})
+        return [receipt_tool("dock_connection_postgres", "connection.postgres", args, output)]
+
+    def test_inspect_only_connection_dialog_is_allowed(self):
+        self.assert_verdict(evidence=self.evidence(args_patch={"connection_dialog": {"action": "inspect"}}),
+                            extra=[tool("dock_connection_manage", {"action": "list"}, {}),
+                                   tool("dock_connection_card", {"action": "read"}, {}),
+                                   tool("dock_connection_ui", {"action": "inspect_properties"}, {}),
+                                   tool("dock_connection_postgres_manage", {"action": "inspect_references"}, {})])
+
+    def test_deactivation_flag_is_refused_even_on_read(self):
+        self.assert_verdict(verdict="FAIL", failed=("read-only", "observation", "final-report"),
+                            evidence=self.evidence(args_patch={"allow_deactivate": True}))
+
+    def test_test_connect_and_wizard_creation_are_refused(self):
+        for name, action in (
+            ("dock_connection_postgres", "test"), ("dock_connection_postgres", "connect"),
+            ("dock_connection_manage", "batch_test"), ("dock_connection_card", "set_active"),
+            ("dock_connection_dialog", "inspect_new_wizard"),
+        ):
+            with self.subTest(name=name, action=action):
+                self.assert_verdict(verdict="FAIL", failed=("read-only",), extra=[tool(name, {"action": action}, {})])
+
+    def test_active_or_unrelated_card_cannot_prove_read(self):
+        for patch in ({"active": True}, {"connection_id": "00000000-0000-0000-0000-000000000000"},
+                      {"document_id": "wrong-doc"}):
+            with self.subTest(patch=patch):
+                self.assert_verdict(verdict="FAIL", failed=("observation", "final-report"),
+                                    evidence=self.evidence(output_patch=patch))
