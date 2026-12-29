@@ -6,6 +6,7 @@ import { acquireJudgeLease, globalLockRoot, writeLeaseReceipt } from "./lease"
 import { loadJudgeEnvironment } from "./slots"
 import { finishPendingJudge, readPendingJudge, rejudge, requireRejudgeRunDirectory } from "./rejudge"
 import { calibrate } from "./calibrate"
+import { checkRunnerAuth, UnverifiedRunnerAuth } from "./runner-auth"
 
 export async function runOfflineJudge(config: EvalConfig, lockRoot = globalLockRoot, pendingResult?: string) {
   if (!config.slotsFile || (config.judgeOnly === undefined && !config.calibrate))
@@ -15,7 +16,8 @@ export async function runOfflineJudge(config: EvalConfig, lockRoot = globalLockR
     if (pending.complete) return { code: pending.result.judge_cleanup_unconfirmed ? 1 : 0, runDir: pending.runDir, judgeCleanupConfirmed: !pending.result.judge_cleanup_unconfirmed }
   }
   const environment = await loadJudgeEnvironment(config.slotsFile)
-  if (path.basename(config.judge.command[0] ?? "") === "codex") {
+  const checkPrivateAuth = async () => {
+    if (path.basename(config.judge.command[0] ?? "") !== "codex") return
     const auth = path.join(environment.codexHome, "auth.json")
     const info = await lstat(auth).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined
@@ -25,6 +27,7 @@ export async function runOfflineJudge(config: EvalConfig, lockRoot = globalLockR
     if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 || (info.mode & 0o777) !== 0o600)
       throw new EvalFailure("JUDGE_AUTH_PRIVATE", 2)
   }
+  if (!environment.runnerAuthBinding) await checkPrivateAuth()
   if (config.judgeOnly !== undefined && !pendingResult) await requireRejudgeRunDirectory(config.resultsDir, config.judgeOnly)
   const directory = await mkdtemp(path.join(environment.stateDir, "judge-command-"))
   const commandId = crypto.randomUUID()
@@ -41,7 +44,24 @@ export async function runOfflineJudge(config: EvalConfig, lockRoot = globalLockR
     runDir = directory
     await writeLeaseReceipt(journal, { ...record, state: "running", runDir })
   }
+  const release = async (reason: string) => {
+    const proof = path.join(directory, "cleanup.json")
+    await writeLeaseReceipt(proof, { version: 2, status: "confirmed", reason,
+      key: lease.reservation.key, token: lease.reservation.token, revision: lease.reservation.revision, runDir })
+    await lease.release(proof)
+    released = true
+    await writeLeaseReceipt(journal, { ...record, state: "released", runDir })
+  }
   try {
+    if (environment.runnerAuthBinding) {
+      try {
+        await checkRunnerAuth("judge", environment.runnerAuthBinding, environment.codexHome)
+        await checkPrivateAuth()
+      } catch (error) {
+        if (!(error instanceof UnverifiedRunnerAuth)) await release("judge-command-not-started")
+        throw error
+      }
+    }
     const result = pendingResult ? await finishPendingJudge(scoped, pendingResult, recordRunDirectory)
       : scoped.judgeOnly === undefined ? await calibrate(scoped, undefined, recordRunDirectory) : await rejudge(scoped, scoped.judgeOnly, recordRunDirectory)
     runDir = result.runDir
@@ -49,12 +69,7 @@ export async function runOfflineJudge(config: EvalConfig, lockRoot = globalLockR
       await writeLeaseReceipt(journal, { ...record, state: "quarantined", runDir: result.runDir })
       return { ...result, code: 1 }
     }
-    const proof = path.join(directory, "cleanup.json")
-    await writeLeaseReceipt(proof, { version: 2, status: "confirmed", reason: "judge-processes-confirmed",
-      key: lease.reservation.key, token: lease.reservation.token, revision: lease.reservation.revision, runDir: result.runDir })
-    await lease.release(proof)
-    released = true
-    await writeLeaseReceipt(journal, { ...record, state: "released", runDir: result.runDir })
+    await release("judge-processes-confirmed")
     return result
   } catch (error) {
     if (!released) await writeLeaseReceipt(journal, { ...record,

@@ -12,8 +12,11 @@ import { readPendingJudge } from "../src/rejudge"
 import { runOfflineJudge } from "../src/judge-environment"
 import { requireResourceBudgetScopes, validResourceBound } from "../src/parallel-resource-budget"
 
-type CampaignKey = { corpus: string; taskId: string; round: number }
+type CampaignKey = { corpus: string; taskId: string; round: number
+  experiment?: { family: string; pair: string; arm: string; order: number; condition: string }
+}
 export type CampaignManifest = {
+  seriesPurpose?: "pilot" | "held-out" | "controlled" | "corpus"
   id: string; server: string; executor: string; parallel: number; batchSize: number
   keys: CampaignKey[]; pins: Record<string, string | number>; issueId?: string; wakeupIds?: string[]
   limits?: { consecutiveErrors?: number; maxStartedAttempts?: number; noProgressMs?: number }
@@ -331,6 +334,10 @@ export async function finalizeCampaign(manifest: CampaignManifest, journal: Camp
 export async function prepareCampaignBatch(manifest: CampaignManifest, journal: CampaignJournal, keys: CampaignKey[], invocation: string,
   config: Pick<CampaignServerConfig, "harnessRoot" | "slotsFile" | "batchEnvFile" | "resourceBudgetFile" | "corpora" | "controllerLock"> & { stateDir: string }) {
   if (journal.repairing || journal.final || journal.blocker || journal.executor !== manifest.executor) throw Error("CAMPAIGN_DISPATCH_BLOCKED")
+  const probes = ["P1", "P2", "P3", "P4", "P5"]
+  if (!["pilot", "held-out", "controlled"].includes(manifest.seriesPurpose ?? "") &&
+      manifest.keys.some(key => key.experiment && probes.includes(key.experiment.condition)))
+    throw Error("CAMPAIGN_PROBE_SERIES_PURPOSE")
   const previous = journal.batches.at(-1)
   const batch = previous && !previous.accounted ? previous : {
     id: `${manifest.id}-${crypto.randomUUID()}`, keys, invocationBefore: invocation, started: false,
@@ -350,6 +357,9 @@ export async function prepareCampaignBatch(manifest: CampaignManifest, journal: 
   if ([entrypoint, tasks].some(file => !file.startsWith(config.harnessRoot + path.sep))) throw Error("CAMPAIGN_CORPUS_PATH")
   const environment = { ...campaignEnvironment(manifest, config), EVAL_ENTRYPOINT: entrypoint, EVAL_TASKS: tasks,
     EVAL_ONLY: batch.keys.map(key => key.taskId).join(","), EVAL_LABEL: batch.id, EVAL_RESULTS_DIR: batch.resultsDir,
+    ...Object.fromEntries(probes.map(condition => [`EVAL_CAMPAIGN_${condition}_TASKS`,
+      batch.keys.filter(key => manifest.keys.some(assigned => keyId(assigned) === keyId(key) &&
+        assigned.experiment?.condition === condition)).map(key => key.taskId).join(",")])),
     EVAL_CAMPAIGN_CONSECUTIVE_ERRORS: journal.consecutiveErrors, EVAL_CAMPAIGN_ERROR_LIMIT: campaignLimits(manifest).consecutiveErrors,
     EVAL_CAMPAIGN_LAST_PROGRESS_AT: journal.lastProgressAt, EVAL_CAMPAIGN_NO_PROGRESS_MS: campaignLimits(manifest).noProgressMs,
     EVAL_CAMPAIGN_JOURNAL: path.join(config.stateDir, "journal.json"), EVAL_CAMPAIGN_LOCK: config.controllerLock,

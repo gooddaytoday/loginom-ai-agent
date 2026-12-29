@@ -71,7 +71,7 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-tar -xf "$bundle/loginom-dashboard-c74c2d1dd4d18dfd.tar.gz" -C "$tmp"
+tar -xf "$bundle/loginom-dashboard-74d224066546bd97.tar.gz" -C "$tmp"
 (cd "$tmp/loginom-dashboard" && sha256sum -c SHA256SUMS)
 install -m 755 -- "$bundle/containers-742.sh" "$bundle/normalize-m7-image.sh" "$tmp/loginom-dashboard/"
 dashboard="$tmp/loginom-dashboard/containers-742.sh"

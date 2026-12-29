@@ -1,114 +1,146 @@
+<h1 align="center">Loginom AI Agent</h1>
+
+<p align="center"><strong>Создавайте и проверяйте аналитические сценарии в Loginom.</strong><br>
+Опишите задачу в приложении или терминале. Агент поможет загрузить данные, настроить узлы и проверить результаты в Loginom.</p>
+
 <p align="center">
-  <a href="https://opencode.ai">
-    <picture>
-      <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset=".github/assets/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src=".github/assets/logo-ornate-light.svg" alt="OpenCode logo">
-    </picture>
-  </a>
-</p>
-<p align="center">The open source AI coding agent.</p>
-<p align="center">
-  <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
-  <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
-  <a href="https://github.com/anomalyco/opencode/actions/workflows/release.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/anomalyco/opencode/release.yml?style=flat-square&branch=dev" /></a>
+  <a href="https://github.com/gooddaytoday/loginom-ai-agent/releases/latest"><img alt="Последний стабильный выпуск" src="https://img.shields.io/github/v/release/gooddaytoday/loginom-ai-agent?style=flat-square&amp;label=release"></a>
+  <a href="#установка"><img alt="Windows, macOS и Linux" src="https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux-3d444d?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> |
-  <a href="docs/upstream/README.zh.md">简体中文</a> |
-  <a href="docs/upstream/README.zht.md">繁體中文</a> |
-  <a href="docs/upstream/README.ko.md">한국어</a> |
-  <a href="docs/upstream/README.de.md">Deutsch</a> |
-  <a href="docs/upstream/README.es.md">Español</a> |
-  <a href="docs/upstream/README.fr.md">Français</a> |
-  <a href="docs/upstream/README.it.md">Italiano</a> |
-  <a href="docs/upstream/README.da.md">Dansk</a> |
-  <a href="docs/upstream/README.ja.md">日本語</a> |
-  <a href="docs/upstream/README.pl.md">Polski</a> |
-  <a href="docs/upstream/README.ru.md">Русский</a> |
-  <a href="docs/upstream/README.bs.md">Bosanski</a> |
-  <a href="docs/upstream/README.ar.md">العربية</a> |
-  <a href="docs/upstream/README.no.md">Norsk</a> |
-  <a href="docs/upstream/README.br.md">Português (Brasil)</a> |
-  <a href="docs/upstream/README.th.md">ไทย</a> |
-  <a href="docs/upstream/README.tr.md">Türkçe</a> |
-  <a href="docs/upstream/README.uk.md">Українська</a> |
-  <a href="docs/upstream/README.bn.md">বাংলা</a> |
-  <a href="docs/upstream/README.gr.md">Ελληνικά</a> |
-  <a href="docs/upstream/README.vi.md">Tiếng Việt</a>
+  <a href="https://github.com/gooddaytoday/loginom-ai-agent/releases/latest"><strong>Скачать</strong></a> ·
+  <a href="#быстрый-старт">Быстрый старт</a> ·
+  <a href="#примеры-запросов">Примеры</a> ·
+  <a href="#документация-и-разработка">Документация</a> ·
+  <a href="#поддержка">Поддержка</a> ·
+  <a href="README.en.md" lang="en">English</a>
 </p>
 
-[![OpenCode Terminal UI](services/site/public/v1/docs/assets/lander/screenshot.png)](https://opencode.ai)
+![Запрос из приложения или терминала поступает в Loginom AI Agent. Агент работает со сценарием в Loginom.](docs/assets/readme/workflow.svg)
 
----
+## Установка
 
-### Installation
+Выберите файл для своей системы в [последнем стабильном выпуске](https://github.com/gooddaytoday/loginom-ai-agent/releases/latest). Там же опубликованы заметки о выпуске и контрольные суммы SHA-256 для проверки скачанных файлов.
 
-```bash
-# YOLO
-curl -fsSL https://opencode.ai/v2/install | bash
+| Система | Приложение | Командная строка (CLI) |
+| --- | --- | --- |
+| Windows 11+ · x64 | EXE | ZIP |
+| macOS 14+ · Apple Silicon | DMG | TAR.GZ |
+| Ubuntu 22.04+ / Debian 12+ · x64 | DEB, AppImage | TAR.GZ |
 
-# Package managers
-npm i -g @opencode/cli@latest      # or bun/pnpm/yarn
-brew install anomalyco/tap/opencode-v2 # macOS and Linux (recommended, always up to date)
-brew install opencode              # macOS and Linux (official brew formula, updated less)
-sudo pacman -S opencode            # Arch Linux (Stable)
-paru -S opencode-beta              # Arch Linux (Latest from AUR)
-mise use -g opencode               # Any OS
-nix run github:anomalyco/opencode  # Nix
+Приложение и CLI включают браузер и среду выполнения для подключения к Loginom.
+
+<details>
+<summary>Имена файлов и установка приложения</summary>
+
+- **Windows.** Запустите `loginom-ai-agent-win-x64.exe`. Архив CLI — `loginom-ai-agent-cli-*-win32-x64.zip`.
+- **macOS.** Откройте `loginom-ai-agent-mac-arm64.dmg` и перенесите приложение в «Программы». Архив CLI — `loginom-ai-agent-cli-*-darwin-arm64.tar.gz`.
+- **Linux.** Установите `loginom-ai-agent-linux-amd64.deb` из папки загрузки или выберите переносимый `loginom-ai-agent-linux-x86_64.AppImage`. Архив CLI — `loginom-ai-agent-cli-*-linux-x64.tar.gz`.
+
+`*` в имени архива обозначает версию.
+
+```sh
+sudo apt install ./loginom-ai-agent-linux-amd64.deb
 ```
 
-> [!TIP]
-> Remove versions older than 0.1.x before installing.
+Для AppImage потребуется FUSE или предварительное извлечение файлов. Системные зависимости описаны в [руководстве для Linux](docs/testing/loginom-ai-agent/linux.md).
 
-### Desktop App (BETA)
+Сведения о подписи установщиков есть в заметках к выпуску. Для неподписанных сборок и сборок macOS без заверения Apple операционная система может показать предупреждение.
 
-OpenCode is also available as a desktop application. Download it from [opencode.ai/download](https://opencode.ai/download).
+</details>
 
-| Platform              | Download                           |
-| --------------------- | ---------------------------------- |
-| macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
-| macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
-| Windows               | `opencode-desktop-win-x64.exe`     |
-| Linux                 | `.deb`, `.rpm`, or `.AppImage`     |
+## Быстрый старт
 
-```bash
-# macOS (Homebrew)
-brew install --cask opencode-desktop
+Для работы со сценариями подготовьте адрес веб-приложения Loginom и данные входа. Отдельно понадобится доступ к [модели ИИ](#модели-ии).
+
+### Приложение
+
+1. Откройте **Loginom AI Agent**. В мастере запуска или в разделе настроек **Loginom** укажите адрес веб-приложения, имя пользователя и пароль. Сохраните настройки.
+2. Откройте **Провайдеры**, подключите поставщика модели и выберите модель в чате.
+3. Создайте чат и отправьте [запрос из примера](#первый-сценарий). Если запрос связан с файлом, приложите его через **Прикрепить файл**.
+
+### Командная строка
+
+1. Распакуйте архив CLI в отдельную папку и выполните шаги из вложенного `INSTALL.md`. На Linux и macOS сохраните права файлов при распаковке. В новом терминале проверьте установку командой `loginom-ai-agent-cli --version`.
+2. Настройте доступ к Loginom и к модели.
+
+   ```sh
+   loginom-ai-agent-cli loginom setup
+   loginom-ai-agent-cli loginom check
+   loginom-ai-agent-cli providers login
+   ```
+
+3. Перейдите в каталог учебного файла и запустите `loginom-ai-agent-cli`. Выберите модель и отправьте [запрос из примера](#первый-сценарий). Укажите имя файла в запросе.
+
+<details>
+<summary>Один запрос из терминала</summary>
+
+Команда `models` покажет доступные идентификаторы моделей. Подставьте нужный вместо `provider/model` и запустите `run`. Перед этим закройте интерактивный чат, если он использует тот же профиль CLI.
+
+```sh
+loginom-ai-agent-cli models
+loginom-ai-agent-cli run --model "provider/model" "Объясни, как работает узел Фильтр в Loginom"
 ```
 
-#### Installation Directory
+Справка по командам доступна через `loginom-ai-agent-cli --help`.
 
-The install script installs OpenCode to `$HOME/.loginom-ai-agent/bin`.
+</details>
 
-### Agents
+## Первый сценарий
 
-OpenCode includes two built-in agents you can switch between with the `Tab` key.
+Откройте учебный [`sales.csv`](apps/loginom-site/assets/sales.csv) и скачайте его через **Download raw file**. В приложении прикрепите файл к чату. В терминале перейдите в папку с файлом, затем запустите CLI. Отправьте запрос.
 
-- **build** - Default, full-access agent for development work
-- **plan** - Read-only agent for analysis and code exploration
-  - Denies file edits by default
-  - Asks permission before running bash commands
-  - Ideal for exploring unfamiliar codebases or planning changes
+> Загрузи sales.csv в Loginom. Разделитель столбцов — точка с запятой. Построй и выполни сценарий. Рассчитай выручку как quantity × price, сложи её по регионам и покажи три региона с наибольшей выручкой.
 
-Also included is a **general** subagent for complex searches and multistep tasks.
-This is used internally and can be invoked using `@general` in messages.
+Один из способов построить сценарий — **Импорт → Калькулятор → Группировка → Сортировка**. Сверьте результат с контрольными значениями по файлу.
 
-Learn more about [agents](https://opencode.ai/docs/agents).
+| Регион | Выручка |
+| --- | ---: |
+| Москва | 245 000 |
+| Казань | 226 000 |
+| Санкт-Петербург | 202 800 |
 
-### Documentation
+## Возможности и примеры
 
-For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
+Агент помогает строить и редактировать сценарии, настраивать узлы, импортировать данные и читать результаты. Для вопросов о функциях и настройках он использует встроенную справку Loginom.
 
-### Contributing
+С локальным пакетом `.lgp` можно подготовить описание сценария или оценить его структуру. Генерация документов предусмотрена в приложении для Linux и в CLI. Проверка качества требует Python 3.9–3.11 с библиотекой `lxml`.
 
-If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
+Если ваш Loginom Studio поддерживает действие **Создать dashboard**, приложение может подготовить черновик по данным выбранного узла. Подключите приложение к тому же серверу Loginom.
 
-### Building on OpenCode
+### Примеры запросов
 
-If you are working on a project that's related to OpenCode and is using "opencode" as part of its name, for example "opencode-dashboard" or "opencode-mobile", please add a note to your README to clarify that it is not built by the OpenCode team and is not affiliated with us in any way.
+- **Импорт.** «Импортируй приложенный CSV в Loginom и покажи, какие типы получили колонки».
+- **Проверка данных.** «Посчитай пропуски по колонкам и покажи, сколько строк останется после фильтра по региону».
+- **Разбор сценария.** «Покажи, откуда поступают данные в последнюю группировку и какие поля она сохраняет».
+- **Документация.** «Подготовь PDF с описанием модулей и потока данных в приложенном пакете `.lgp`».
+- **Качество пакета.** «Оцени наименования узлов и полноту заметок в этом `.lgp`. Собери рекомендации в отчёт».
+- **Дашборд.** «Создай черновик с выручкой по месяцам и разбивкой по регионам» в чате, открытом из узла в Studio.
 
----
+## Модели ИИ
 
-**Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
+Выберите поставщика в разделе **Провайдеры** в приложении или через `loginom-ai-agent-cli providers login`. В зависимости от поставщика можно войти через браузер или ввести ключ API. Для своего сервера в приложении выберите **Пользовательский провайдер, совместимый с OpenAI** и укажите базовый URL, идентификатор модели и ключ, если сервер его требует.
+
+## Безопасность
+
+- Проверьте, какие данные можно передавать выбранному поставщику модели. Запрос и данные, которые агент прочитал для ответа, могут попасть в запрос к модели. При импорте локального файла агент загружает его в подключённый Loginom.
+- При запросе разрешения проверяйте действие и целевой файл или пакет. Используйте учебные данные или копию пакета для первых запусков.
+- На Linux пароль подключения к Loginom хранится без шифрования в приватном профиле пользователя. На Windows и macOS для его хранения используются средства защиты системы.
+
+## Документация и разработка
+
+- [Сборка, установка и проверка Linux](docs/testing/loginom-ai-agent/linux.md)
+- [Проверки Windows и macOS](docs/testing/loginom-ai-agent/README.md)
+- [Разработка и приёмка обработчиков узлов](docs/node-development/README.md)
+- [Правила работы с исходным кодом](AGENTS.md)
+
+Для разработки установите зависимости из корня командой `bun install --frozen-lockfile` с Bun 1.3.14. Выполняйте `bun test` и `bun typecheck` из каталога нужного пакета.
+
+## Поддержка
+
+Сообщите об ошибке или предложите улучшение в [GitHub Issues](https://github.com/gooddaytoday/loginom-ai-agent/issues). Укажите версию агента, систему, приложение или CLI, шаги и ожидаемый результат. Удалите из примеров ключи, пароли и данные клиентов.
+
+## Лицензии
+
+Loginom AI Agent основан на [OpenCode](https://github.com/anomalyco/opencode) ([MIT](LICENSE)) и включает компоненты Loginom Dock ([AGPL-3.0-only](packages/loginom-runtime/LICENSE)). Сведения об исходном проекте собраны в [архиве OpenCode](docs/upstream/README.md). Уведомления о сторонних компонентах и соответствующие исходники доступны с установщиками в [выпусках](https://github.com/gooddaytoday/loginom-ai-agent/releases).

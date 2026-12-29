@@ -1,0 +1,31 @@
+#!/usr/bin/python3 -I
+"""Launch the Multica Codex stdio backend through its runner-local binding."""
+
+import os
+import re
+import sys
+from pathlib import Path
+
+if len(sys.argv) < 2 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", sys.argv[1]):
+    print("Multica Codex binding is required", file=sys.stderr)
+    sys.exit(64)
+binding, *args = sys.argv[1:]
+runner = str(Path(__file__).resolve().with_name("runner-auth"))
+selection = ["--role", "runtime", "--binding", binding]
+if args == ["login", "status"]:
+    command = ["check", *selection]
+elif args in (["--help"], ["--version"]):
+    command = ["inspect", *selection, "--", *args]
+elif args[:3] == ["app-server", "--listen", "stdio://"] or args in (["debug", "models"], ["debug", "models", "--bundled"]):
+    command = ["run", *selection, "--", *args]
+else:
+    print("Multica Codex invocation is unsupported", file=sys.stderr)
+    sys.exit(64)
+
+# Multica task overrides cannot select the manager's policy registry.
+env = {key: value for key, value in os.environ.items() if not key.startswith("RUNNER_AUTH_")}
+try:
+    os.execve(runner, [runner, *command], env)
+except OSError:
+    print("runner-auth: unverified", file=sys.stderr)
+    sys.exit(75)

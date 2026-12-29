@@ -1026,6 +1026,35 @@ test("a workflow tree without a generic form node preserves the ROI binding", as
   })
 })
 
+test("a new package must be saved before creating a dashboard", async t => {
+  const { page, snapshots } = await fixture(t, { lateForm: true, status: "inactive" })
+  await page.evaluate(() => {
+    window.bg.ScopeFindObject = () => ({ FileName: window.fixture.packageFileName })
+    window.fixture.showScenario()
+  })
+  const dashboard = page.getByRole("button", { name: /^(Dashboard|Создать dashboard)$/ })
+  const back = page.getByRole("button", { name: "Вернуться к сценарию", exact: true })
+  const link = page.getByRole("link", { name: "Открыть чат в Desktop", exact: true })
+
+  await dashboard.click()
+  await page.getByText("Не удалось определить пакет и сценарий узла.", { exact: true }).waitFor()
+  await back.click()
+
+  await page.evaluate(() => { window.fixture.packageFileName = "" })
+  await dashboard.click()
+  await page.getByText("Сначала сохраните пакет.", { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => window.fixture.calls), 0)
+  assert.deepEqual(snapshots, [])
+  assert.equal(await link.count(), 0)
+  await back.click()
+
+  await page.evaluate(() => { window.fixture.packageFileName = "user/fixture/campaign.lgp" })
+  await dashboard.click()
+  await link.waitFor()
+  assert.equal(snapshots.length, 1)
+  assert.equal(snapshots[0].binding.packagePath, "/user/fixture/campaign.lgp")
+})
+
 test("creation sends a strict snapshot and links Desktop to its returned ID", async t => {
   const app = await fixture(t)
   const created = app.page.waitForRequest(request => request.url() === app.origin + "/dashboard/snapshots")

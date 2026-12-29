@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 import os from "node:os"
 import path from "node:path"
+import { parseEnv } from "node:util"
 import { mkdir, mkdtemp, rm, stat, utimes } from "node:fs/promises"
-import { emptyResult } from "../src/run"
+import { campaignProbe, emptyResult } from "../src/run"
 import { writeLeaseReceipt } from "../src/lease"
 import { campaignEnvironment, campaignTick, prepareCampaignBatch, publishCampaign, type CampaignManifest, type CampaignJournal } from "../script/run-campaign"
 import { pendingJudgeFixture } from "./helpers/pending-judge"
@@ -301,12 +302,30 @@ test("campaign durably records a batch before exposing its parameters and reuses
     const manifest: CampaignManifest = { id: "admission", server: "runner2", executor: "EvalBaseline", parallel: 1, batchSize: 1,
       keys: [{ corpus: "ordinary", taskId: "first", round: 1 }], pins: { EVAL_CLI_MODE: "binary", EVAL_CLI_BIN: "/pinned/cli",
         EVAL_AGENT_MODEL: "pinned/model", EVAL_AGENT_VARIANT: "medium", JUDGE_MODEL: "judge", JUDGE_REASONING: "xhigh" } }
-    const state: CampaignJournal = { manifestHash: "test", server: manifest.server, campaignId: manifest.id, executor: manifest.executor,
+    const state: CampaignJournal = { manifestHash: "a".repeat(64), server: manifest.server, campaignId: manifest.id, executor: manifest.executor,
       repairing: false, repairer: null, batches: [], attempts: [], lastProgressAt: 1000, consecutiveErrors: 0,
       cleanupVerified: true, verificationAttempted: true, verificationDir: path.join(root, "previous-verification") }
     const config = { stateDir: root, controllerLock: path.join(root, "controller.lock"), harnessRoot: path.join(root, "harness"), slotsFile: path.join(root, "slots.json"),
       batchEnvFile: path.join(root, "batch.env"), resourceBudgetFile: path.join(root, "budget.json"),
       corpora: { ordinary: { entrypoint: "src/run.ts", tasks: "tasks" } } }
+    const legacy = { ...config, stateDir: path.join(root, "legacy"), batchEnvFile: path.join(root, "legacy", "batch.env") }
+    await prepareCampaignBatch(manifest, structuredClone(state), manifest.keys, "old-unit", legacy)
+    expect(loadConfig(["--skip-judge", "--dry-run"], parseEnv(await Bun.file(legacy.batchEnvFile).text())).campaign?.control?.probeTasks).toBeUndefined()
+    manifest.keys.push({ corpus: "ordinary", taskId: "second", round: 1, experiment: {
+      family: "save", pair: "test", arm: "before", order: 1, condition: "P5" } })
+    manifest.keys.push({ corpus: "ordinary", taskId: "export", round: 1, experiment: {
+      family: "execute", pair: "test", arm: "before", order: 1, condition: "P3" } })
+    manifest.keys.push({ corpus: "ordinary", taskId: "import", round: 1, experiment: {
+      family: "import", pair: "test", arm: "before", order: 1, condition: "P1" } })
+    const before = structuredClone(state)
+    for (const seriesPurpose of ["corpus", undefined, "unknown"]) {
+      const unassigned = JSON.parse(JSON.stringify({ ...manifest, seriesPurpose }))
+      await expect(prepareCampaignBatch(unassigned, state, manifest.keys, "old-unit", config)).rejects.toThrow("CAMPAIGN_PROBE_SERIES_PURPOSE")
+      expect(state).toEqual(before)
+      expect(await Bun.file(path.join(root, "journal.json")).exists()).toBe(false)
+      expect(await Bun.file(config.batchEnvFile).exists()).toBe(false)
+    }
+    manifest.seriesPurpose = "controlled"
     const batch = await prepareCampaignBatch(manifest, state, manifest.keys, "old-unit", config)
     const saved = await Bun.file(path.join(root, "journal.json")).json()
     expect(saved.batches).toEqual([batch])
@@ -314,6 +333,13 @@ test("campaign durably records a batch before exposing its parameters and reuses
     expect(saved.verificationAttempted).not.toBe(true)
     expect(saved.verificationDir).toBeUndefined()
     const env = await Bun.file(config.batchEnvFile).text()
+    const probes = loadConfig(["--skip-judge", "--dry-run"], parseEnv(env)).campaign?.control?.probeTasks
+    expect(probes).toEqual(new Map([["second", "P5"], ["export", "P3"], ["import", "P1"]]))
+    const csv = path.join(root, "source.csv")
+    await Bun.write(csv, "abc")
+    expect(await campaignProbe(probes?.get("import"), "/owner/task.lgp", [csv])).toEqual({
+      condition: "P1", packagePath: "/owner/task.lgp", inputSha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" })
+    for (const files of [[], [csv, csv]]) await expect(campaignProbe("P1", "/owner/task.lgp", files)).rejects.toThrow("CSV")
     expect(env).toContain('EVAL_AGENT_MODEL="pinned/model"')
     expect(env).toContain(`EVAL_ENTRYPOINT=${JSON.stringify(path.join(config.harnessRoot, "src/run.ts"))}`)
     expect(env).toContain(`EVAL_TASKS=${JSON.stringify(path.join(config.harnessRoot, "tasks"))}`)
@@ -326,7 +352,8 @@ test("campaign durably records a batch before exposing its parameters and reuses
     expect(env).toContain(`EVAL_CAMPAIGN_JOURNAL=${JSON.stringify(path.join(root, "journal.json"))}`)
     expect(env).toContain(`EVAL_CAMPAIGN_LOCK=${JSON.stringify(config.controllerLock)}`)
     expect(env).toContain(`EVAL_CAMPAIGN_MANIFEST_HASH=${JSON.stringify(state.manifestHash)}`)
-    expect((await prepareCampaignBatch(manifest, state, manifest.keys, "old-unit", config)).id).toBe(batch.id)
+    for (const seriesPurpose of ["pilot", "held-out"] as const)
+      expect((await prepareCampaignBatch({ ...manifest, seriesPurpose }, state, manifest.keys, "old-unit", config)).id).toBe(batch.id)
     expect(state.batches).toHaveLength(1)
     config.corpora.ordinary.entrypoint = "/old/harness/src/run.ts"
     await expect(prepareCampaignBatch(manifest, state, manifest.keys, "old-unit", config)).rejects.toThrow("CAMPAIGN_CORPUS_PATH")

@@ -105,7 +105,7 @@ export function judgeEnvironment(env?: Record<string, string>) {
   return {
     ...Object.fromEntries(
       Object.entries(process.env).flatMap(([key, value]) =>
-        value === undefined || /^(LOGINOM_|EVAL_|JUDGE_|FAKE_CODEX_)/.test(key) ? [] : [[key, value] as const],
+        value === undefined || /^(LOGINOM_|EVAL_|JUDGE_|FAKE_CODEX_|RUNNER_AUTH_)/.test(key) ? [] : [[key, value] as const],
       ),
     ),
     ...env,
