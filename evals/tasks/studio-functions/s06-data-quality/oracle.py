@@ -35,8 +35,10 @@ METRIC_CLAUSE_VALUE = (
 )
 CLAUSE_START = (
     rf"(?:то{SPACE}+есть\b|(?:всего|total)\b{METRIC_CLAUSE_VALUE}"
-    rf"|(?:(?:всего|total){SPACE}+)?{METRIC_PREFIX}(?:{INCOMPLETE_SHARE_LABEL}"
-    rf"|{INCOMPLETE_LABEL}|{SHARE_LABEL}|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL})\b{METRIC_CLAUSE_VALUE})"
+    rf"|(?:(?:всего|total){SPACE}+)?{METRIC_PREFIX}(?:"
+    rf"(?:{INCOMPLETE_SHARE_LABEL}|{INCOMPLETE_LABEL}|{SHARE_LABEL})\b"
+    rf"(?:{METRIC_CLAUSE_VALUE}|(?={SPACE}+{NUMBER}{SPACE}*%))"
+    rf"|(?:{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL})\b{METRIC_CLAUSE_VALUE}))"
 )
 # Commas in a field list continue the qualifier. Leave report clauses for their own checks.
 QUALIFIER_COMMA = rf",{SPACE}*(?!{CLAUSE_START})"
@@ -108,8 +110,11 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
                 percentages[share_metric].add(Decimal(percent[1].replace(",", ".")))
         if metric not in reported:
             continue
-        count = (COUNT_AFTER_LABEL.match(text, end) or COUNT_BEFORE.search(text[:label.start()])
-                 or COUNT_AFTER_SPACE.match(text, end) or COUNT_IN_PARENS.match(text, end))
+        count = COUNT_AFTER_LABEL.match(text, end)
+        # A dash can introduce the result of a calculation using the preceding count.
+        if count is None or count[0].lstrip().startswith(("—", "–", "-")):
+            count = COUNT_BEFORE.search(text[:label.start()]) or count
+        count = count or COUNT_AFTER_SPACE.match(text, end) or COUNT_IN_PARENS.match(text, end)
         if count is None and metric in percentages:
             count = COUNT_AFTER_PERCENT.match(text, end)
         if count is None:

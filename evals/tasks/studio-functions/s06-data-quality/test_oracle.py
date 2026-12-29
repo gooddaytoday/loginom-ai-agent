@@ -394,6 +394,57 @@ class QualityOracleTest(unittest.TestCase):
                 result = evaluate_quality(quality_events(), text)
                 self.assertEqual(result["verdict"], expected, result["failures"])
 
+    def test_checks_percentages_after_complete_records_qualifier(self):
+        report = "Записей: 5, полей: 2 (RecordId, Amount). 4 полные записи — без пропусков"
+        share = " Доля полных записей: 80%."
+        for suffix, expected in (
+            (f" в RecordId и Amount, доля неполных записей 80%.{share}", "FAIL"),
+            (f" в RecordId и Amount, доля неполных записей 20%.{share}", "PASS"),
+            (" в RecordId и Amount, доля неполных записей 80%.", "FAIL"),
+            (f" в RecordId и Amount и доля неполных записей 80%.{share}", "FAIL"),
+            (f" в RecordId и Amount, доля неполных записей 80,00%.{share}", "FAIL"),
+            (f" в RecordId и Amount, доля неполных записей 80.0%.{share}", "FAIL"),
+            (f" в RecordId и Amount, доля неполных записей 80 %.{share}", "FAIL"),
+            (f" в каждом поле, доля неполных записей 80%.{share}", "FAIL"),
+            (f" в каждом поле, доля неполных записей 20%.{share}", "PASS"),
+            (f" в каждом поле, неполных записей 80%.{share}", "FAIL"),
+            (f" в каждом поле, неполных записей 20%.{share}", "PASS"),
+            (f" в каждом поле, missing rows 80%.{share}", "FAIL"),
+            (f" в каждом поле, missing rows 20%.{share}", "PASS"),
+            (f" в каждом поле, incomplete rows 80%.{share}", "FAIL"),
+            (" в каждом поле, доля полных записей 80%.", "PASS"),
+        ):
+            with self.subTest(suffix=suffix):
+                result = evaluate_quality(quality_events(), report + suffix)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_accepts_row_count_in_completeness_explanation_after_table(self):
+        table = (
+            "| Показатель | Результат |\n"
+            "|---|---:|\n"
+            "| Количество записей | **5** |\n"
+            "| Количество полей | **2** |\n"
+            "| Имена полей | `RecordId`, `Amount` |\n"
+            "| Полные записи — без пропусков во всех полях | **4 из 5** |\n"
+            "| Доля полных записей | **80,00%** |\n\n"
+        )
+        explanation = (
+            "В поле Amount обнаружен один пропуск. "
+            "Количество полных записей соответствует показанной в сводке доле: 80% от 5 записей — 4."
+        )
+        for dash in ("—", "–", "-"):
+            with self.subTest(dash=dash):
+                text = table + explanation.replace("записей — 4", f"записей {dash} 4")
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_rejects_conflicting_row_counts_around_a_separator(self):
+        for conflicting_rows in ("5 записей: 6", "5 записей = 6", "| 5 записей | 6 |", "5 записей — 6 записей"):
+            with self.subTest(conflicting_rows=conflicting_rows):
+                result = evaluate_quality(quality_events(), f"{REPORT}\n{conflicting_rows}")
+                self.assertEqual(result["verdict"], "FAIL")
+                self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
     def test_reads_columns_after_a_comma_following_total_rows(self):
         for column_count, expected in ((2, "PASS"), (3, "FAIL")):
             with self.subTest(column_count=column_count):
