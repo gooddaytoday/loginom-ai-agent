@@ -93,6 +93,13 @@ class QualityOracleTest(unittest.TestCase):
         self.assertEqual(result["verdict"], "FAIL")
         self.assertIn("summary-read", [check["id"] for check in result["checks"] if not check["passed"]])
 
+    def test_explicit_empty_tab_does_not_fall_back_to_active_summary(self):
+        events = quality_events()
+        events[1]["part"]["state"]["input"]["tab"] = ""
+        result = evaluate_quality(events)
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertIn("summary-read", [check["id"] for check in result["checks"] if not check["passed"]])
+
     def test_discarded_configuration_does_not_count_as_calculation(self):
         events = [configure_event(discard_dialog=True), quality_events()[1]]
         self.assertEqual(evaluate_quality(events)["verdict"], "FAIL")
@@ -189,6 +196,29 @@ class QualityOracleTest(unittest.TestCase):
                     state["output"] = json.dumps({**json.loads(state["output"]), "effect_possible": True, **receipt_patch})
                 result = evaluate_quality(quality_events() + [event])
                 self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_inspect_preserves_the_summary_only_with_confirmed_ready_card(self):
+        for snapshot, receipt_patch, expected in (
+            ({}, {}, "PASS"),
+            ({"ready": False}, {"effect_possible": False}, "FAIL"),
+            ({"changed": True}, {"effect_possible": False}, "FAIL"),
+            ({"view_guid": "another-card"}, {"effect_possible": False}, "FAIL"),
+            ({}, {"status": "AMBIGUOUS"}, "FAIL"),
+            ({}, {"status": "FAILED"}, "FAIL"),
+            ({}, None, "FAIL"),
+        ):
+            with self.subTest(snapshot=snapshot, receipt_patch=receipt_patch):
+                calculate, read = quality_events()
+                read["part"]["state"]["input"]["tab"] = "summary"
+                inspect = configure_event(action="inspect", snapshot={"dataset": None, "fields": None, **snapshot})
+                state = inspect["part"]["state"]
+                if receipt_patch is None:
+                    del state["output"]
+                else:
+                    state["output"] = json.dumps({**json.loads(state["output"]), "effect_possible": True, **receipt_patch})
+                for events in ([calculate, inspect, read], [calculate, read, inspect]):
+                    result = evaluate_quality(events)
+                    self.assertEqual(result["verdict"], expected, result["failures"])
 
     def test_checks_reported_counts_percentage_and_field_names(self):
         for text, expected in (
@@ -294,6 +324,21 @@ class QualityOracleTest(unittest.TestCase):
             with self.subTest(complete=complete):
                 result = evaluate_quality(quality_events(), f"5 записей, 2 поля (RecordId, Amount). {complete}.")
                 self.assertEqual(result["verdict"], "PASS", result["failures"])
+
+    def test_checks_denominator_after_complete_records_qualifier(self):
+        report = "Записей: 5, полей: 2 (RecordId, Amount). 4 полные записи — без пропусков"
+        for suffix, expected in (
+            (" из 5.", "PASS"),
+            (" из 6.", "FAIL"),
+            (" of 6.", "FAIL"),
+            (" out of 6.", "FAIL"),
+            (".", "PASS"),
+            (",", "PASS"),
+        ):
+            with self.subTest(suffix=suffix):
+                text = f"{report}{suffix} Доля полных записей: 80%."
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], expected, result["failures"])
 
     def test_attributes_completeness_percentage_to_complete_records(self):
         for text, expected in (

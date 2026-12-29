@@ -24,7 +24,7 @@ METRIC_LABEL = re.compile(
     rf"(?P<incomplete>(?:неполн\w*|пропущен\w*|incomplete|missing){SPACE}+(?:{ROW_LABEL}))"
     rf"|(?P<share>(?:доля|процент){SPACE}+полных записей|completeness|(?:share|percentage) of complete records)"
     r"|(?P<complete>(?:полных (?:записей|строк)|полная запись|полные (?:записи|строки)|complete (?:records?|rows?))\b"
-    rf"(?:{SPACE}*(?:[—–-]{SPACE}*без пропусков[^|\n:=()—–\d]*|\(без пропусков[^)\n\d]*\)))?)"
+    rf"(?:{SPACE}*(?:[—–-]{SPACE}*без пропусков(?:{SPACE}+(?!из\b|of\b|out{SPACE}+of\b)[^\s|\n:=()—–,\d.]+)*|\(без пропусков[^)\n\d]*\)))?)"
     rf"|(?P<rows>{ROW_LABEL})"
     r"|(?P<columns>пол(?:е|я|ей)|столб(?:ец|ца|цов)|fields?|columns?))(?!\w)",
     re.IGNORECASE,
@@ -139,11 +139,11 @@ def check_case(events, package_path):
         action = inputs.get("action")
         out = prepared.get(id(inputs))
         if action == "read":
-            if out is not None and card == card_key(out) and (inputs.get("tab") or out.get("active_tab")) == "summary":
+            if out is not None and card == card_key(out) and (inputs["tab"] if inputs.get("tab") is not None else out.get("active_tab")) == "summary":
                 summary = out
             continue
-        if action == "view":
-            # Switching tabs or units can have a UI effect and keep the calculation valid.
+        if action in ("view", "inspect"):
+            # Switching tabs or units, or inspecting the card, can have a UI effect and keep the calculation valid.
             if (out is not None and card == card_key(out) and ready(out)
                     and out.get("changed") is not True and out.get("summary_ready") is not False):
                 continue
