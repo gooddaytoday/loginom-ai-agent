@@ -1450,7 +1450,9 @@ export async function createBridge(config, session, { browserTransport: managedB
             // Local lifecycle calls must remain available while another request is
             // awaiting browser work. The runtime owns exclusion through cleanup.
             const local=['dock_node_status','dock_node_wait','dock_node_cancel','dock_node_stop','dock_artifact_delivery_status','dock_artifact_delivery_cancel'].includes(request.params.name);
-            return await (local?invoke():dockGate(request.params.name,invoke));
+            // A step that no longer waits has no worker to stop its run: that stop works in the browser itself.
+            const stopsHere=request.params.name==='dock_node_stop'&&actionRuntime.stoppedOperation()===request.params.arguments?.operation_id;
+            return await (local&&!stopsHere?invoke():dockGate(request.params.name,invoke));
           }
           if (request.params.name === 'dock_action_describe') {
             const invoke=async()=>{

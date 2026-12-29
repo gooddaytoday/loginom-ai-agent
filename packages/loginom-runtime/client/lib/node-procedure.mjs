@@ -116,7 +116,7 @@ const canonical = value => Array.isArray(value) ? value.map(canonical)
 // Private transport for fixed, client-pinned node procedures. No recipes, UI
 // selectors or step arrays are accepted from the caller. The enclosing action
 // runtime owns its mutation gate for the whole procedure, including observations.
-export function createNodeProcedure({ operation, execute, record, wrapMutation,
+export function createNodeProcedure({ operation, execute, record, wrapMutation, onLaunch,
   targetOrigin, targetBuild, settleReportedErrorToast = false, now = Date.now, monotonicNow = now === Date.now ? () => performance.now() : now, maxSteps = 96, signal, preparedNodeContext,
   wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   let sequence = 0;
@@ -1553,6 +1553,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         if(!trainingLaunch&&run?.execution?.status==='not_requested'&&['finish','materialization_start'].includes(run.pending?.phase)
           &&['document_id','workflow_id','node_id'].every(k=>run.node?.[k]===preparedNodeContext.node[k]))
           run.execution={status:'pending',execution_id:null,started_at:new Date(launchStartedAt).toISOString()};
+        else onLaunch?.(new Date(launchStartedAt).toISOString());
       }
       // Only the explicitly verified readback above supplies fresh refs.
       return structuredClone(result);
@@ -1636,6 +1637,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           throw Error('Running node console owner is unknown');
         // Only the driver's succeeded launch opts in. Poll before a console
         // gesture; keep the original deadline and every later epoch guard.
+        // The node stays locked until its run ends, on a page that has long been still (live 28.12: five minutes). A
+        // request to stop that run does not wait for its end; the two equal epochs and the guards of the click stay.
         if(settleProcessConsole&&(quietConsole||observed.prepared_node_context.locked===true)){
           const originalIdentity=digest(canonical(identity(observed)));
           const originalAction=resolve(observed),button=observed.ui.elements.find(e=>e.ref===originalAction.ref);
@@ -1645,7 +1648,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           observed=await channel.observe({condition:'launched own node stops repainting its console control',readProcessControls:true,
             settleProcessConsole:{...settleProcessConsole,...(quietConsole?{quiet:true}:{})},
             ...(quietConsole?{confirmIdentity:s=>s.dom_epoch}:{}),
-            ready:s=>s.prepared_node_context?.locked===false&&(!quietConsole||typeof s.dom_epoch?.document==='string'
+            ready:s=>(s.prepared_node_context?.locked===false||quietConsole&&operation.stopSignal?.aborted===true)&&(!quietConsole||typeof s.dom_epoch?.document==='string'
               &&Number.isFinite(s.dom_epoch.revision))&&ready(s)});
           const freshAction=resolve(observed);
           if(digest(canonical(identity(observed)))!==originalIdentity||freshAction.verb!==originalAction.verb
@@ -1791,6 +1794,13 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       }
       executionBaseline=structuredClone(baseline);
     },
+    // The stop of a run is durable before any of its gestures.
+    async recordStop(execution) {
+      const saved=await entry('node_server_stop_requested',{execution:structuredClone(execution),node:structuredClone(preparedNodeContext.node)});
+      if(saved?.phase!=='node_server_stop_requested'||saved.operation_id!==operation.id||saved.execution?.execution_id!==execution.execution_id)
+        throw Error('Server stop request was not durably acknowledged');
+    },
+    get executionBaseline() { return executionBaseline&&structuredClone(executionBaseline); },
     get launchConfirmed() { return launchConfirmed; },
     // Execution drivers can be recreated between JS materialization/finish.
     // Retain the pre-launch control; never recapture its replacement afterwards.

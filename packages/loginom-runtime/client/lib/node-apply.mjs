@@ -606,7 +606,9 @@ export async function applyNode({request, operation, handlers, drivers, record, 
           phases:state.phases.map(({value,...p})=>p),node:state.node,execution:state.execution,output:state.output,
           package_saved:false,cleanup_complete:true,warnings:stepWarnings(state),configuration:{status:readingOnly?'not_requested':'applied'},
           checkpoint_kind:'local_node_stopped',persisted_package_verified:false,
-          error:{code:'NODE_EXECUTION_CANCELLED',message:'The identified server execution was cancelled; configured node retained'}};
+          error:{code:'NODE_EXECUTION_CANCELLED',message:'The identified server execution was cancelled; configured node retained'},
+          next_step:{tool:'dock_node_apply',original_operation_id:operation.id,
+            instruction:'The calculation was stopped as asked. The node keeps its settings and is free, and no operation is pending: go on with other edits. Launch it again only if the task needs its result, with a NEW operation_id.'}};
         await acknowledge({phase:'node_checkpoint',signature,result});state.result=structuredClone(result);
         return result;
       }

@@ -101,6 +101,13 @@ test('stop driver cancels only its identified native child and returns terminal 
  assert.equal(f.cancelCalls,1);assert.equal(await f.driver.stop(),result);
  assert.deepEqual(f.actions.map(a=>a.verb),['right_click','cancel_process','click']);
 });
+for(const windows of [3,4])test('a run that breaks off slowly after Cancel is waited for in '+windows+' more windows, and Cancel is not repeated',async()=>{
+ const {NodeReadinessTimeout}=await import('../lib/node-procedure.mjs');
+ const f=await fixture(),original=f.channel.observe;let missed=0;
+ f.channel.observe=async o=>{if(o.condition==='same node execution terminal after cancel'&&missed++<windows)throw new NodeReadinessTimeout(o.condition);return original(o);};
+ if(windows===3)assert.equal((await f.driver.stop()).stop_verified,true);else await assert.rejects(f.driver.stop(),NodeReadinessTimeout);
+ assert.equal(f.cancelCalls,1);
+});
 for(const fault of ['foreign_owner','reused_row','unknown_receipt','replaced_terminal','completed_race'])
  test('stop driver preserves '+fault+' without a second gesture',async()=>{
   const f=await fixture(fault);const first=f.driver.stop();await assert.rejects(first);

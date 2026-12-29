@@ -9339,6 +9339,31 @@ test('cancel process is typed and binds exact native record root and owner',asyn
  const applied=await f.execute({mode:'act',action:{verb:'cancel_process',ref:item.ref},snapshot:r.output});
  assert.equal(applied.status,'SUCCEEDED');assert.equal(f.page.events.filter(e=>e==='click').length,1);
 });
+// Live 28.12: the launched node waited for a request above it, so only its launch as a whole could be cancelled.
+const waitingLaunch=f=>{
+ const child=(internalId,id,data)=>({isModel:true,internalId,data:{id,Status:0,...data},childNodes:[]});
+ const waiting=child('waiting','15.2',{ModelNode:f.owner.data,CanCancelProcess:false,ProgressBarCls:'bg-progress-ptpsNotStarted'});
+ Object.assign(f.record.data,{id:'15',ModelNode:null,loaded:true});
+ f.record.childNodes=[child('above','15.1',{ModelNode:{},CanCancelProcess:true,ProgressBarCls:'bg-progress-ptpsProcessing'}),waiting];
+ return waiting;
+};
+test('a running launch is offered for cancelling through the child of the prepared node that waits in it',async()=>{
+ const f=await cancelProcessFixture();waitingLaunch(f);
+ const item=(await f.execute({mode:'observe'})).output.ui.elements.find(e=>e.tid==='mnContextMenu;mniCancel');
+ assert.deepEqual(clone(item.process_menu.cancellation),{root_id:'root-a',record_id:'2854',process_id:'15',node_id:'node-a',
+  owner_verified:true,can_cancel:true,source:'native_process_model_identity',waiting_process_id:'15.2',waiting_record_id:'waiting'});
+});
+for(const [name,change] of Object.entries({
+ 'another launch':(f,waiting)=>waiting.data.ModelNode={},
+ 'a launch whose own child has started':(f,waiting)=>Object.assign(waiting.data,{CanCancelProcess:true,ProgressBarCls:'bg-progress-ptpsProcessing'}),
+ 'a launch whose children are not loaded':f=>f.record.data.loaded=false,
+ 'a finished launch':f=>Object.assign(f.record.data,{CanCancelProcess:false,Status:3,ProgressBarCls:'bg-progress-ptpsCompleted'}),
+ 'two own children':(f,waiting)=>f.record.childNodes[0].data.ModelNode=waiting.data.ModelNode,
+}))test('cancelling is not offered for '+name,async()=>{
+ const f=await cancelProcessFixture();change(f,waitingLaunch(f));
+ const item=(await f.execute({mode:'observe'})).output.ui.elements.find(e=>e.tid==='mnContextMenu;mniCancel');
+ assert.equal(item?.process_menu?.cancellation,undefined);assert.ok(!item?.allowed_actions.includes('cancel_process'));
+});
 for(const fault of ['owner','record','root','completed','not_cancellable','unknown_status','duplicate','selected','unbound'])
  test('cancel process refuses '+fault+' before any gesture',async()=>{
   const f=await cancelProcessFixture(),r=await f.execute({mode:'observe'});

@@ -203,19 +203,40 @@ export function expectedExecutionStopProof(execution,snapshot) {
   const group=ps.find(p=>p.parent_id===null&&p.process_id===execution.group_id&&p.record_id===execution.group_record_id);
   requireValue(group?.children_loaded===true,'Execution group is missing or not loaded');
   const child=selectExecutionChild(execution,snapshot),state=child.progress_state;
-  requireValue(state?.verified===true && ['running','not_responding'].includes(state.state)
-    && state.terminal===false && state.can_cancel===true,'Execution child is not cancellable');
-  return {root_id:execution.root_id,record_id:child.record_id,process_id:child.process_id,node_id:execution.node.node_id,
-    owner_verified:true,can_cancel:true,source:'native_process_model_identity'};
+  const cancellable=p=>p.progress_state?.verified===true && ['running','not_responding'].includes(p.progress_state.state)
+    && p.progress_state.terminal===false && p.progress_state.can_cancel===true;
+  const proof=(p,waiting={})=>({root_id:execution.root_id,record_id:p.record_id,process_id:p.process_id,node_id:execution.node.node_id,
+    owner_verified:true,can_cancel:true,source:'native_process_model_identity',...waiting});
+  if(cancellable(child))return proof(child);
+  // While a node above is calculated, the requested child only waits and has nothing to cancel. Its group is this very
+  // launch: Loginom offers the same Cancel on the row of a group. The waiting child of this node binds it.
+  requireValue(state?.verified===true&&state.state==='not_started'&&state.terminal===false&&state.can_cancel===false
+    &&child.owner?.verified===true&&child.owner.node_id===execution.node.node_id&&child.owner.source==='native_process_model_identity'
+    &&group.error===false&&cancellable(group),'Execution child is not cancellable');
+  return proof(group,{waiting_process_id:child.process_id,waiting_record_id:child.record_id});
 }
+
+// Nothing of this launch is calculated any more, at any depth.
+export const executionAtRest=(execution,snapshot)=>snapshot.processes.filter(p=>p.process_id.startsWith(execution.group_id+'.'))
+  .every(p=>p.progress_state?.verified===true&&p.progress_state.can_cancel===false);
 
 export function verifyCancelledExecution(execution,snapshot,proof) {
   const ps=inventory(snapshot,execution.node,execution.root_id);
   requireValue(proof?.root_id===execution.root_id&&proof.node_id===execution.node.node_id&&proof.owner_verified===true
     &&proof.can_cancel===true&&proof.source==='native_process_model_identity','Native cancellation ownership proof required');
   const group=ps.find(p=>p.parent_id===null&&p.process_id===execution.group_id&&p.record_id===execution.group_record_id);
-  const child=ps.find(p=>p.parent_id===execution.group_id&&p.process_id===proof.process_id&&p.record_id===proof.record_id);
   const owned=selectExecutionChild(execution,snapshot);
+  if(proof.waiting_record_id!==undefined){
+    requireValue(proof.process_id===execution.group_id&&proof.record_id===execution.group_record_id
+      &&owned.process_id===proof.waiting_process_id&&owned.record_id===proof.waiting_record_id,'Cancelled process ownership changed');
+    requireValue(group?.progress_state?.verified===true&&group.progress_state.state==='cancelled'&&group.progress_state.terminal===true
+      &&group.progress_state.can_cancel===false,'Same execution group must be terminal cancelled');
+    requireValue(executionAtRest(execution,snapshot)&&['not_started','cancelled','parent_cancelled'].includes(owned.progress_state.state),
+      'A process of the cancelled execution is still active');
+    return {verified:true,status:'cancelled',execution_id:execution.execution_id,group_id:execution.group_id,
+      process_id:owned.process_id,process_record_id:owned.record_id,owner_verified:true,output_refreshed:false,stop_verified:true};
+  }
+  const child=ps.find(p=>p.parent_id===execution.group_id&&p.process_id===proof.process_id&&p.record_id===proof.record_id);
   requireValue(owned.process_id===proof.process_id&&owned.record_id===proof.record_id,
     'Cancelled process ownership changed');
   for(const p of [group,child])requireValue(p?.progress_state?.verified===true&&p.progress_state.state==='cancelled'

@@ -3015,13 +3015,21 @@ function readRenderedInputMapping(observation) {
         else valid=false;
         const row=selectedProcesses[0],record=records.get(row.record_id),d=record?.data;
         const selected=[...grid.querySelectorAll('table.x-grid-item')].filter(e=>e.classList.contains('x-grid-item-selected'));
-        const states=typeof d?.ProgressBarCls==='string'?d.ProgressBarCls.split(/\s+/).filter(t=>t.startsWith('bg-progress-ptps')):[];
-        if(valid&&owners.length===1&&owners[0].data&&d?.ModelNode===owners[0].data
+        const statesOf=d=>typeof d?.ProgressBarCls==='string'?d.ProgressBarCls.split(/\s+/).filter(t=>t.startsWith('bg-progress-ptps')):[];
+        const states=statesOf(d);
+        if(valid&&owners.length===1&&owners[0].data
           &&selected.length===1&&selected[0].getAttribute('data-recordid')===row.record_id
-          &&String(d.id).includes('.')&&d.CanCancelProcess===true&&d.Status!==3
-          &&states.length===1&&['bg-progress-ptpsProcessing','bg-progress-ptpsNotResponding'].includes(states[0]))
-          cancellation={root_id:String(root.internalId),record_id:row.record_id,process_id:String(d.id),node_id:preparedNodeId,
-            owner_verified:true,can_cancel:true,source:'native_process_model_identity'};
+          &&d?.CanCancelProcess===true&&d.Status!==3
+          &&states.length===1&&['bg-progress-ptpsProcessing','bg-progress-ptpsNotResponding'].includes(states[0])) {
+          // A running group is offered only through the one child of the prepared node that still waits in it.
+          const own=(record.childNodes??[]).filter(r=>r.data?.ModelNode===owners[0].data);
+          const waiting=!String(d.id).includes('.')&&d.loaded===true&&own.length===1&&own[0].data.CanCancelProcess===false
+            &&statesOf(own[0].data).join()==='bg-progress-ptpsNotStarted'?own[0]:null;
+          if(String(d.id).includes('.')?d.ModelNode===owners[0].data:waiting)
+            cancellation={root_id:String(root.internalId),record_id:row.record_id,process_id:String(d.id),node_id:preparedNodeId,
+              owner_verified:true,can_cancel:true,source:'native_process_model_identity',
+              ...(waiting?{waiting_process_id:String(waiting.data.id),waiting_record_id:String(waiting.internalId)}:{})};
+        }
       }
       for(const action of ['mniShowNodeToProcess','mniShowCompletedProcesses',...(cancellation?['mniCancel']:[])]) {
         const tid='mnContextMenu;'+action,items=tids.get(tid)??[];

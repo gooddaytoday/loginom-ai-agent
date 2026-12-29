@@ -59,6 +59,8 @@ export function refuseUnasked(request,source,nodes,reason){
 function sourceChannel({operation,execute,onRecord,now,receiptOptions},ctx,config,source){
  const request=operation.parameters;
  return createNodeProcedure({operation,execute,record:onRecord,now,maxSteps:4096,...config,signal:ctx.signal,settleReportedErrorToast:true,
+  // The edit waits for this run, which can take long: its answers name the source, and the run can be stopped.
+  onLaunch:started_at=>{if(operation.nodeApply)operation.nodeApply.source_run={source_node:structuredClone(source.ref),started_at};},
   preparedNodeContext:{document_id:request.document_id,workflow_ref:request.workflow_ref,node:source.ref},
   wrapMutation:(code,r)=>withBrowserReceipt('('+code+')(page)',{...receiptOptions(r.id,r.action_key,r.signature),operation_id:r.id})});
 }
@@ -120,8 +122,12 @@ export async function activateSources(options,ctx,config){
   let execution;
   try{
    await driver.prepare();
-   await (config.finishGraph??finishConfiguredGraph)(channel,driver,'execute',found.ref);
-   execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});
+   const launched=await (config.finishGraph??finishConfiguredGraph)(channel,driver,'execute',found.ref);
+   execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal}).catch(async error=>{
+    if(!ctx.stopSignal?.aborted||error!==ctx.stopSignal.reason||operation.transportUncertain)throw error;
+    await channel.recordStop(launched.execution_group);
+    return driver.stop();
+   });
   }catch(error){
    // Loginom answered this launch in its own error window, so its outcome is as known as a failed process. The channel has
    // proved and recorded that window and a free node. Any other stop keeps the outcome unknown.
@@ -134,12 +140,16 @@ export async function activateSources(options,ctx,config){
    execution={verified:true,status:'failed',failure_verified:true,cleanup_complete:true,execution_id:native?.execution_id??null,
     error:{...failure,message:native?.message??failure.message}};
   }
-  if(execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true){
+  if(operation.nodeApply)delete operation.nodeApply.source_run;
+  const stopped=execution?.verified===true&&execution.status==='cancelled'&&execution.stop_verified===true;
+  if(stopped||execution?.verified===true&&execution.status==='failed'&&execution.failure_verified===true&&execution.cleanup_complete===true){
    const verification='source_activation_failed',proof={verified:true,settings_unchanged:true,cleanup_complete:true,
     source:found.ref,execution:{execution_id:execution.execution_id,error:execution.error??null}};
    const saved=await onRecord({operation_id:operation.id,action_key:'node.apply',phase:verification,proof});
    need(saved?.phase===verification&&JSON.stringify(saved.proof)===JSON.stringify(proof),'Source failure was not durably acknowledged');
-   const error=Error('The source node «'+String(found.label).slice(0,100)+'» feeding this node could not run, so nothing was changed. Loginom: '
+   const error=Error(stopped?'The calculation of the source node «'+String(found.label).slice(0,100)+'» feeding this node was stopped as asked, so nothing was changed in this node: '
+    +'without that calculation Loginom shows only a part of its fields. This edit has to wait until the source can be calculated in time: go on with the other work and name it in the summary.'
+    :'The source node «'+String(found.label).slice(0,100)+'» feeding this node could not run, so nothing was changed. Loginom: '
     +String(execution.error?.message||'failed').slice(0,400)+'. Fix that source first, then repeat this request with a NEW operation_id. If it cannot be fixed now, this edit has to wait: go on with the other work and name it in the summary.');
    error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,settings_unchanged:true,verification,proof};
    // The step card shows the person Loginom's own words.

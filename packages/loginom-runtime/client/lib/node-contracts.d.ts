@@ -221,7 +221,9 @@ export interface ReplacementConfigurationReadback {
 export interface NodeError {code: string; message: string; cause?: {code: string; message: string}}
 export type NodeExecution = {status: 'not_requested' | 'pending' | 'completed' | 'cancelled'; execution_id: string | null; stop_verified?: boolean;
   /** When this operation launched its node, and how long ago that is; without an execution_id its process is not identified yet. */
-  started_at?: string; waited_ms?: number}
+  started_at?: string; waited_ms?: number;
+  /** The source of the edited node that this operation runs first; its own node is not launched yet. */
+  source_node?: NodeRef}
   | {status: 'failed'; execution_id: string; failure_verified: true; root_id: string; group_id: string; group_record_id: string};
 export interface LegacyTableCell {
   cell_type?: never; native?: never;

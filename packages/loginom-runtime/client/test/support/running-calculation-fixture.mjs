@@ -6,34 +6,38 @@ import {actions} from './executor-fixture.mjs';
 // The real runtime and the real node drivers over a page that behaves like Loginom 7.4.2 while a launched node is
 // calculated: the node stays locked, the page is still and the process console was closed before the launch.
 const origin='http://example.test',build='7.4.2';
-export const node={document_id:'doc',workflow_id:'wf',node_id:'group'};
+export const node={document_id:'doc',workflow_id:'wf',node_id:'group'},source={...node,node_id:'source'};
 const workflow_ref={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const progress='MF;cntMain;tlbMainToolbar;btnProgress',console_='ConsoleForm;ProgressForm;trpProgress;',row=id=>'ConsoleForm;ProgressForm;colProcess_'+id;
 export const request=(operation_id='run')=>({operation_id,contract_revision:'1.0.0',document_id:'doc',workflow_ref,
  target:{kind:'existing',type:'transform.group_data',ref:node},inputs:[],mode:'aggregate',parameters:{},mappings:[],finish:'execute',
  read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:300000,execute_ms:300000,total_ms:600000}});
+const editRequest={...request(),target:{kind:'existing',type:'transform.calculator',ref:node},mode:'expression',
+ parameters:{expressions:[{target:{kind:'existing',name:'Total'},formula:'Amount * 3'}]}};
 
 // upstream: a node above calculates and the own child still waits; otherwise the own child calculates itself.
-export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false}={}) {
+// edit: a calculator is changed whose source has not run in this session, so that source is run first.
+export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false,unowned=false,edit=false}={}) {
  const events=[],gestures=[],receipts=new Map();
- let locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
+ const launched=edit?source:node;
+ let at=launched,locked=false,open=false,menu=null,selected=false,revision=1,processes=[];
  const state=(name,can_cancel=false)=>({verified:true,state:name,can_cancel,source:'native_progress_record',
   terminal:['completed','cancelled','failed','parent_cancelled'].includes(name)});
  const process=(process_id,name,more={})=>({process_id,record_id:'r'+process_id,parent_id:process_id.includes('.')?process_id.split('.')[0]:null,
   state:name==='completed'?'completed':'pending_or_failed',error:name==='cancelled',rendered:true,selected:false,process_tid:row(process_id),expander_tid:null,
   expanded:true,children_loaded:true,caption:process_id,progress_state:state(name,name==='running'),...more});
- const owner={verified:true,node_id:node.node_id,source:'native_process_model_identity'};
+ const owner={verified:true,node_id:launched.node_id,source:'native_process_model_identity'};
  const turn=(id,name)=>{const at=processes.findIndex(p=>p.process_id===id);processes[at]={...process(id,name),...(processes[at].owner?{owner:processes[at].owner}:{})};};
  const own=upstream?'2.2':'2.1';
  const launch=()=>{locked=true;processes.push(process('2','running'),
   ...(upstream?[process('2.1','running'),process('2.2','not_started',unowned?{}:{owner})]:[process('2.1','running',{owner})]));
   if(foreignGroup)processes.push(process('3','running'),process('3.1','running'));};
  processes.push(process('1','completed'),process('1.1','completed'));
- const context=()=>({verified:true,...node,surface:'graph',tid:'MF;TF-1;ModelForm;group',locked});
+ const context=()=>({verified:true,...at,surface:'graph',tid:'MF;TF-1;ModelForm;'+at.node_id,locked});
  const cancellation=()=>{
   const p=processes.find(p=>p.record_id===menu),child=processes.find(c=>c.parent_id===p?.process_id&&c.owner);
   if(!p?.progress_state.can_cancel)return null;
-  const proof={root_id:'root',record_id:p.record_id,process_id:p.process_id,node_id:node.node_id,owner_verified:true,can_cancel:true,source:'native_process_model_identity'};
+  const proof={root_id:'root',record_id:p.record_id,process_id:p.process_id,node_id:launched.node_id,owner_verified:true,can_cancel:true,source:'native_process_model_identity'};
   if(p.owner)return proof;
   return p.parent_id===null&&child?.progress_state.state==='not_started'?{...proof,waiting_process_id:child.process_id,waiting_record_id:child.record_id}:null;
  };
@@ -43,7 +47,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   element(context().tid,['click'],{graph_node:{part:'body'}}),
   ...(open?[element('ConsoleForm',[]),element(console_+'grd;tbl',['right_click']),element('ConsoleForm;btnClose',['click']),
    ...processes.map(p=>element(p.process_tid,['click','right_click'],{process_row:{record_id:p.record_id}}))]:[element(progress,['click'])]),
-  ...(selected&&!locked?[element('launch',['execute_graph_node'],{graph_execution:{node_id:node.node_id,mode:'execute',source:'native_selected_graph_node',node_ref:'body'}})]:[]),
+  ...(selected&&!locked?[element('launch',['execute_graph_node'],{graph_execution:{node_id:at.node_id,mode:'execute',source:'native_selected_graph_node',node_ref:'body'}})]:[]),
   ...(menu?[element('mnContextMenu',[]),element('mnContextMenu;mniShowCompletedProcesses',['click','press']),
    ...(menu!=='grid'&&cancellation()?[element('mnContextMenu;mniCancel',['cancel_process'],{process_menu:{action:'mniCancel',cancellation:cancellation()}})]:[])]:[])];
  const output=()=>({origin,loginom_build:build,workflow_ref,dom_epoch:{document:'dom',revision},prepared_node_context:context(),wizard:{status:'absent'},
@@ -63,7 +67,9 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   else if(action.verb==='press'||tid.startsWith('mnContextMenu;'))menu=null;
   else if(tid===context().tid)selected=true;
  };
- const graph={complete:true,document_id:'doc',workflow_ref,interaction_ready:true,nodes:[{ref:node,type:'transform.group_data',label:'Итог',position:{x:320,y:280},inputs:[0],outputs:[0]}],links:[],foreign_links:[]};
+ const graph={complete:true,document_id:'doc',workflow_ref,interaction_ready:true,nodes:[...(edit?[{ref:source,type:'transform.sorting',label:'Порядок',position:{x:80,y:280},inputs:[0],outputs:[0]}]:[]),
+  {ref:node,type:edit?'transform.calculator':'transform.group_data',label:'Итог',position:{x:320,y:280},inputs:[0],outputs:[0]}],
+  links:edit?[{source:'source',output:0,target:'group',input:0}]:[],foreign_links:[]};
  const support=createCandidateNodeSupport({targetOrigin:origin,targetBuild:build,redactor:createRedactor()});
  let operation;
  const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,browserRecovery,
@@ -73,6 +79,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   onRecord:async e=>{events.push(structuredClone(e));return structuredClone(e);},
   execute:async code=>{
    const done={status:'SUCCEEDED',action_revision:'1',error:null,trace:[]};
+   at=code.includes(JSON.stringify(source))?source:node;
    const reply=()=>{
     if(code.includes('"receipt_read":true'))return {...done,action_key:'operation.receipt',operation_id:'run',phase:'observed',effect_possible:false,
      output:{state:'completed',receipt:receipts.get(operation.lastReceipt.operation_id)}};
@@ -84,7 +91,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
     if(code.includes('const nativeProcesses=await ('))return {nativeProcesses:inventory(),result:{...done,output:output()}};
     if(code.includes('"mode":"observe"'))return {...done,output:output()};
     if(code.includes('async function readNodeProcesses('))return inventory();
-    return {verified:true,surface:'graph',node_selected:selected,tables:[],node_context:context()};
+    return {verified:true,surface:'graph',node_selected:selected,tables:[],ports:[{index:0,active:false}],variable_ports:[],node_context:context()};
    };
    return code.includes('output:{value:await (')?{...done,phase:'transport',output:{value:reply()}}:reply();
   }});
@@ -94,7 +101,7 @@ export function fixture(t,{upstream=true,browserRecovery=true,foreignGroup=false
   complete(){for(const p of processes.filter(p=>p.process_id.startsWith('2')))turn(p.process_id,'completed');locked=false;revision++;},
   startOwn(){turn('2.1','completed');turn('2.2','running');},
   // The step has pressed Execute and waits.
-  async running(){runtime.startNodeApply(request());await this.until(()=>this.launches()===1&&events.at(-1)?.phase==='node_observation_sample');},
+  async running(){runtime.startNodeApply(edit?editRequest:request());await this.until(()=>this.launches()===1&&events.at(-1)?.phase==='node_observation_sample');},
   async until(condition){for(const end=Date.now()+10000;!condition();await new Promise(r=>setTimeout(r,20)))
    if(Date.now()>end)throw Error('Waited in vain: '+JSON.stringify([gestures,runtime.nodeApplyStatus('run').outcome?.error,events.at(-1)?.phase,events.at(-1)?.condition]));}};
 }

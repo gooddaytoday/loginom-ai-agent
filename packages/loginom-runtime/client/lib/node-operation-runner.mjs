@@ -107,7 +107,9 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
    const job=find(id);
    if(job.stopController.signal.aborted||job.state!=='running')return snapshot(job);
    const state=progress(job.id);
-   if(!['execute','materialization_execute'].includes(state?.pending_phase)||state.execution?.status!=='pending'||!state.execution.execution_id)
+   // A long run is launched and holds its node before its process is identified: the driver identifies it for the stop.
+   const launched=['target','finish','materialization_start'].includes(state?.pending_phase)&&!!state.execution?.started_at;
+   if(!launched&&!['execute','materialization_execute'].includes(state?.pending_phase)||state.execution?.status!=='pending'||!launched&&!state.execution.execution_id)
     throw Error('Server stop requires an identified execution currently being awaited');
    job.stopController.abort(new Error('Server node stop requested'));
    return snapshot(job);

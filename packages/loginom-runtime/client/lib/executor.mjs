@@ -3782,6 +3782,21 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         :earlyNodePhase(operation)?'Release this early source/workflow/target failure with a NEW recovery_operation_id. Dock only reads the original receipts and quiet graph, proving that the target was not created or finding its exact partial node. Unknown effects remain blocked. Follow the released next_step; do not replay creation.'
         :'Release this stopped node operation with a NEW recovery_operation_id; observation_id is not used. Dock itself proves that the node rests unlocked on an unchanged quiet graph. It may cancel only this node\'s own wizard draft or output Table view and never repeats the stopped gesture. Then follow next_step of the released outcome.'
           +(filterReconnectPending(operation)?' Release requires the original Loginom session to reconnect. If it cannot reconnect, report the operation as blocked.':'')}:null;
+  const stopRunStep=operation=>({tool:'dock_node_stop',arguments:{operation_id:operation.id},required_fields:[],
+    requires:['own_launch_identified_in_process_console'],provides:['cancelled_run','released_node_operation','unblocked_workspace'],
+    instruction:'The calculation launched by this step is still running and keeps its node locked. No window is open and there is nothing to close. '
+      +'Stop it with dock_node_stop if its result is not needed: the step is then released and other edits may go on. Otherwise release it with dock_operation_recover after the calculation ends.'});
+  // The step no longer waits, but the run it launched goes on: stop that run and release the step in one call.
+  const stopRetainedRun=async(operation,signal)=>{
+    operation.stopSignal=AbortSignal.abort();
+    try{
+      const reply=await runtime.recover(operation.id,{strategy:'abandon_operation',recoveryOperationId:'stop-'+randomUUID(),signal});
+      if(reply.status!=='SUCCEEDED')throw Error(reply.error.message+(operation.nodeApply.execution.status==='pending'
+        ?'. The calculation is not confirmed as stopped. Ask the user to look at it in the Loginom process console and cancel it there, or release the step with dock_operation_recover after it ends.'
+        :'. The calculation is stopped; release the step with dock_operation_recover.'));
+      return nodeJobs.status(operation.id);
+    }finally{delete operation.stopSignal;}
+  };
   const releaseAfterReload=async(operation,signal)=>{
     const state=operation.nodeApply, request=state.request;
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
@@ -4028,14 +4043,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const waitingForLoginom=!reloaded&&filterReconnectPending(operation)&&diagnostic.code==='LOGINOM_DISCONNECTED'
           &&diagnostic.detail==='reason=awaiting_original_attempt';
         if(reloaded)refuseChangedNodeIdentity(operation,message);
-        else if(!waitingForLoginom)operation.releaseRefused={message,ui_blocker:error?.userAction??null,userOnly:error?.userOnly===true};
+        else if(!waitingForLoginom)operation.releaseRefused={message,ui_blocker:error?.userAction??null,userOnly:error?.userOnly===true,...(error?.running===true?{running:true}:{})};
         const retry=reloaded&&canReleaseAfterReload(operation)?dockRecoveryAdvice(operation):null;
         const userAction=waitingForLoginom?error?.userAction:operation.releaseRefused.ui_blocker;
         const trigger=retry||waitingForLoginom?null:browserRecoveryTrigger(operation,null);
         const windowStep=addOnlyWindowStep(operation);
         const nextStep=windowStep??(waitingForLoginom?{
           instruction:'Wait for the original Loginom session to reconnect. Then call dock_operation_recover with abandon_operation for the original operation_id and a NEW recovery_operation_id. If the original session cannot reconnect, report the operation as blocked.'
-        }:trigger?browserRecoveryNext(operation,trigger)
+        }:operation.releaseRefused?.running?stopRunStep(operation):trigger?browserRecoveryNext(operation,trigger)
           :earlyNodePhase(operation)&&operation.releaseRefused?.userOnly?{instruction:userAction}:null);
         returned={status:'AMBIGUOUS',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'release_refused',
           effect_possible:true,trace:[],recovery_operation_id:recoveryOperationId,
@@ -4097,7 +4112,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         requires:['fresh_same_node_and_settled_open_receipt'],provides:['continuation_of_original_operation'],
         instruction:'Reobserve the original node; retry only opening if no wizard is open, otherwise continue its owned wizard.'},...(release?[release]:[])],internal_resume_available:true};
     }
-    if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='finish'&&!operation.nodeApply.finish_resume_refused
+    if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='finish'&&!operation.nodeApply.finish_resume_refused&&operation.nodeApply.execution.status!=='pending'
       &&typeof operation.nodeApplyDrivers?.verifyPendingFinish==='function'&&!operation.transportUncertain){
       const release=nodeReleaseStep(operation);
       return {recovery_options:['resume',...(release?['abandon_operation']:[])],next_steps:[{tool:'dock_node_resume',arguments:{operation_id:operation.id},required_fields:[],
@@ -4172,6 +4187,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const recoveryAdvice = operation => {
     const advice = dockRecoveryAdvice(operation);
     if(operation?.retainedDraftChanged)return advice;
+    if(operation&&pending===operation&&operation.releaseRefused?.running)return {...advice,next_steps:[stopRunStep(operation),...advice.next_steps]};
     const manualStep=addOnlyWindowStep(operation);
     if(manualStep)return {...advice,next_steps:[manualStep,...advice.next_steps.filter(step=>step.tool!==manualStep.tool)]};
     const trigger = browserRecoveryTrigger(operation, advice);
@@ -4219,7 +4235,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         || other.nodeApply.request.parameters.destination === destination));
   }
   function browserRecoveryTrigger(operation, advice) {
-    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged||operation?.releaseRefused?.userOnly) return null;
+    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged||operation?.releaseRefused?.userOnly||operation?.releaseRefused?.running) return null;
     const exported = exportRecoveryTrigger(operation);
     if (exported) return exported;
     if (!browserRecovery || !operation || addOnlyWindowStep(operation) || pending !== operation || operation.action.capability !== 'node.apply'
@@ -4529,8 +4545,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     progress:id=>{
       const state=operations.get(id)?.nodeApply;
-      return state?structuredClone({node:state.node,execution:state.execution.started_at
-          ?{...state.execution,waited_ms:Math.max(0,Math.floor(now()-Date.parse(state.execution.started_at)))}:state.execution,
+      const execution=state?.pending?.phase==='target'&&state.source_run?{status:'pending',execution_id:null,...state.source_run}:state?.execution;
+      return state?structuredClone({node:state.node,execution:execution.started_at
+          ?{...execution,waited_ms:Math.max(0,Math.floor(now()-Date.parse(execution.started_at)))}:execution,
         accepted_phases:state.phases.map(p=>p.phase),pending_phase:state.pending?.phase??null,
         effect_possible:state.effect_possible,cleanup_complete:state.cleanup_complete,
         ...(connection.since()===null?{}:{connection:{status:'lost',message:connectionLostText(connection.since()),
@@ -5110,7 +5127,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     waitNodeApply:(id,options)=>sourceReads.has(id)?sourceReads.wait(id,options):nodeJobs.wait(id,options),
     cancelNodeApply:id=>sourceReads.has(id)?sourceReads.cancel(id):nodeJobs.cancel(id),
-    stopNodeApply:id=>nodeJobs.stop(id),
+    stopNodeApply:(id,{signal}={})=>{
+      const operation=operations.get(id);
+      return operation&&pending===operation&&!nodeJobs.busy&&operation.nodeApply?.execution?.status==='pending'&&nodeReleaseStep(operation)
+        ?stopRetainedRun(operation,signal):nodeJobs.stop(id);
+    },
     tools: [...executorTools,...(allowCandidate&&serverDownloads?serverDownloadTools.map(tool=>!serverSourceCache&&tool.name==='dock_storage_download_start'
       ?{...tool,description:'Server source cache is disabled in this release. No download or sample→full cycle starts. For a server file exact N verification is unavailable; use bounded preview and the existing storage source without upload. Native exports.text file_artifacts are downloaded by their ordinary export path.'}:tool):[]),...(allowCandidate && artifactStore ? [artifactUploadTool,artifactVerifyTool,...deliveryApiTools] : []),
       ...(allowCandidate&&nodeApplyHandlers.has('imports.text')&&nodeApplyDriverFactory?nodeApiTools:[])],
@@ -6270,6 +6291,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
         operations.set(operation.id,operation);pending=operation;observations.clear();
         let result;
+        operation.stopSignal=stopSignal;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
           record:onRecord,signal,stopSignal,now,resume,releaseStoppedTarget:()=>earlyRelease(operation,signal)?.(),deadlineAt:admissionDeadline,admissionUncertainty,
           nextReceiptSequence:receiptSequence?.next});}
@@ -6285,7 +6307,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             cleanup_complete:operation.nodeApply?operation.nodeApply.cleanup_complete===true:true,
             pending_phase:operation.nodeApply?.pending?.phase??null,
             error:{code:'NODE_APPLY_STOPPED',message:String(error.message).slice(0,1000)}};
-        }
+        }finally{delete operation.stopSignal;}
         result=await withConnectionLoss(result,operation.id);
         operation.outcome=nodeApplyOutcome(operation,result);operation.cleanupConfirmed=result.cleanup_complete===true;
         try{await remember(operation,'completed',operation.outcome);}

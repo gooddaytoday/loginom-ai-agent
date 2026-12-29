@@ -146,6 +146,7 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
    try{execution=await driver.waitCompleted({signal:ctx.signal,stopSignal:ctx.stopSignal});}
    catch(error){
     if(!ctx.stopSignal?.aborted||error!==ctx.stopSignal.reason||operation.transportUncertain)throw error;
+    await channel.recordStop(ctx.execution);
     execution=await driver.stop();
    }
    return execution;
@@ -185,9 +186,9 @@ export function createNodeReadDrivers(options,{targetOrigin,targetBuild,redactor
   // Same-ID delivery retries return the original worker. Unknown browser effects
   // stay blocked; this route never restarts an uncertain execution automatically.
   verifyContinuation:async()=>false,
-   releasePendingPhases:javascript?['read']:['finish','read'],
+   releasePendingPhases:javascript?['read']:['finish','execute','read'],
    async releasePending(state,{signal}={}){
-    need((javascript?['read']:['finish','read']).includes(state.pending?.phase),'Only a stopped output-read finish or read can be released here');
+    need((javascript?['read']:['finish','execute','read']).includes(state.pending?.phase),'Only a stopped output-read finish, wait or read can be released here');
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
     enter({signal,deadline,document_id:state.request.document_id,
      workflow_ref:state.request.workflow_ref,node:state.node});

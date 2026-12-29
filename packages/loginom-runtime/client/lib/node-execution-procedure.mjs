@@ -1,6 +1,6 @@
 import {NodeReadinessTimeout} from './node-procedure.mjs';
 import {isPreparedBodyReplacement,isPreparedNodeCut} from './node-graph-selection.mjs';
-import {captureExecutionBaseline,identifyNewExecution,verifyCompletedExecution,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution,selectExecutionChild,expectedExecutionStopProof,verifyCancelledExecution,verifyExecutionReadWait} from './node-execution-evidence.mjs';
+import {captureExecutionBaseline,identifyNewExecution,verifyCompletedExecution,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution,selectExecutionChild,expectedExecutionStopProof,executionAtRest,verifyCancelledExecution,verifyExecutionReadWait} from './node-execution-evidence.mjs';
 
 const requireValue=(v,m)=>{if(!v)throw new Error(m);};
 const one=(xs,message)=>{requireValue(xs.length===1,message);return xs[0];};
@@ -91,8 +91,8 @@ export async function revealExecutionControl(channel,node,initial,process,tid,ve
   throw new Error('Process reveal exceeded bounded scroll steps');
 }
 
-export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false,verifyFailedChild=false,retainReadWait=false}={}) {
-  let baseline,execution,stopPromise,readWaitBinding,consoleControl,launchSucceeded=false,launchAttempted=false,deactivationAttempted=false,failedChildAttempted=false;
+export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false,verifyFailedChild=false,retainReadWait=false,launched:launchedFrom}={}) {
+  let baseline=launchedFrom,execution,stopPromise,readWaitBinding,consoleControl,launchSucceeded=false,launchAttempted=false,deactivationAttempted=false,failedChildAttempted=false;
   const launched=()=>launchSucceeded||channel.launchConfirmed===true;
   const observe=(condition,ready=()=>true,extra={})=>channel.observe({condition,readProcesses:true,ready,...extra});
   const control=(s,tid,verb='click')=>{const current=typeof tid==='function'?tid(s):tid;
@@ -372,13 +372,20 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
           ready:s=>sameTarget(s)&&cancel(s).length===1,
           resolve:s=>({verb:'cancel_process',ref:one(cancel(s),'Native stop control changed').ref}),
           identity:()=>({node,...proof})});
-        s=await observe('same node execution terminal after cancel',s=>{
+        const terminal=s=>{
           requireValue(processes(s)&&s.node_processes.root_id===execution.root_id,'Stop process root changed');
           const group=s.node_processes.processes.find(p=>p.process_id===execution.group_id&&p.record_id===execution.group_record_id);
           const child=s.node_processes.processes.find(p=>p.process_id===proof.process_id&&p.record_id===proof.record_id);
           requireValue(group&&child,'Stopped process records replaced');
-          return [group,child].every(p=>p.progress_state?.verified===true&&p.progress_state.terminal===true);
-        });
+          return [group,child].every(p=>p.progress_state?.verified===true&&p.progress_state.terminal===true)
+            &&(target.waiting_record_id===undefined||executionAtRest(execution,s.node_processes));
+        };
+        // A request to an outside service may need its time to break off. This wait only reads; four windows bound it.
+        const condition='same node execution terminal after cancel';
+        for(let left=3;;left--){
+          try{s=await observe(condition,terminal);break;}
+          catch(error){if(!left||!(error instanceof NodeReadinessTimeout)||error.condition!==condition)throw error;}
+        }
         const receipt=verifyCancelledExecution(execution,s.node_processes,proof);
         await closeConsole(s);
         return {...receipt,cleanup_complete:true};
@@ -488,6 +495,19 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       return failed?{...receipt,cleanup_complete:true,effect_possible:false}:receipt;
     },
   });
+}
+
+// The step that launched its node has stopped waiting, while the run goes on and holds the node. A request to stop it
+// identifies the run by the inventory taken before that launch, exactly as the step itself would have done.
+export async function stopLaunchedExecution(channel,node) {
+  const s=await channel.observe({condition:'launched node before its stop',ready:s=>s.prepared_node_context?.verified===true
+    &&s.prepared_node_context.surface==='graph'&&['document_id','workflow_id','node_id'].every(k=>s.prepared_node_context[k]===node[k])});
+  // It has ended by itself: nothing to stop, and its result stays unverified.
+  if(s.prepared_node_context.locked===false)return null;
+  requireValue(channel.launchConfirmed===true&&channel.executionBaseline,'No confirmed launch of this step is known');
+  const driver=createNodeExecutionProcedure(channel,node,{launched:channel.executionBaseline});
+  await channel.recordStop(await driver.identify());
+  return driver.stop();
 }
 
 // Final lifecycle after a separate output-port wizard has saved its settings.
