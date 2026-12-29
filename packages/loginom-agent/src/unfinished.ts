@@ -141,22 +141,28 @@ function comparison({ state }: Call) {
   return { edits: edits.map((edit) => JSON.stringify(edit)).toSorted().join("\n"), nodes: new Set(nodes.map(plainGuid)) }
 }
 
+/** Whether these settings go into a connection of the package, which the comparison does not read. */
+const intoConnection = (parameters: unknown) =>
+  isRecord(parameters) && (filled(parameters.connection) || (isRecord(parameters.soap) && filled(parameters.soap.connection)))
+
 /**
  * The existing nodes that got settings in this turn and still are what they were in the package, with the steps that
- * wrote them. The saved copy is compared with the package anyway; a turn without such a comparison tells nothing.
+ * wrote them. The saved copy is compared with the package anyway; a turn without such a comparison tells nothing, and
+ * neither does the comparison of a node whose connection was set.
  */
 function untouchedNodes(calls: readonly Call[]) {
   const at = calls.findLastIndex(comparison)
   const changed = at < 0 ? undefined : comparison(calls[at])?.nodes
-
-  return calls.slice(0, Math.max(at, 0)).flatMap((call) => {
-    if (call.name !== "loginom_dock_node_apply" || call.state.status !== "completed") return []
-    const { operation_id: step, target, parameters, inputs, mappings } = call.state.input
+  const steps = calls.flatMap(({ name, state }, index) => {
+    if (name !== "loginom_dock_node_apply" || state.status === "streaming") return []
+    const { operation_id: step, target, parameters, inputs, mappings } = state.input
     const ref = isRecord(target) && target.kind === "existing" && isRecord(target.ref) ? target.ref : undefined
-    const node = plainGuid(ref?.node_id)
+    const told = index < at && state.status === "completed" && [parameters, inputs, mappings].some(filled)
 
-    return ref && [parameters, inputs, mappings].some(filled) && !changed?.has(node) ? [{ node, step }] : []
+    return ref ? [{ node: plainGuid(ref.node_id), step, told, unread: intoConnection(parameters) }] : []
   })
+  const unread = new Set(steps.flatMap((step) => (step.unread ? [step.node] : [])))
+  return steps.filter(({ node, told }) => told && !changed?.has(node) && !unread.has(node))
 }
 
 /**
@@ -333,7 +339,7 @@ function changes(calls: readonly Call[]) {
     if (!(deleted || applied) || !(own.length || (operation_id && configured.has(operation_id)))) return []
     const ref = deleted ?? (isRecord(applied?.ref) ? applied.ref : undefined)
     const stepNode = own.find((receipt) => receipt?.stepNode)?.stepNode
-    return [{ at, step: operation_id, node: plainGuid(ref?.node_id ?? stepNode?.node_id ?? operation_id), made: applied?.kind === "new", gone: !!deleted }]
+    return [{ at, step: operation_id, node: plainGuid(ref?.node_id ?? stepNode?.node_id ?? operation_id), made: applied?.kind === "new", gone: !!deleted, unread: intoConnection(parameters) }]
   })
 }
 
@@ -426,7 +432,7 @@ export function numbersRead(
   // each node changed since is in it as the package has it, all of that was set back.
   const setBack = (from: number) => {
     const beside = compared.find(({ at }) => !changed.some((edit) => edit.at > Math.min(from, at) && edit.at <= Math.max(from, at)))
-    return beside?.edits === latest?.edits && saved.every(({ at, node }) => at <= from || latest?.nodes.has(node) === false)
+    return beside?.edits === latest?.edits && saved.every(({ at, node, unread }) => at <= from || (!unread && latest?.nodes.has(node) === false))
   }
 
   return (operationId) => {

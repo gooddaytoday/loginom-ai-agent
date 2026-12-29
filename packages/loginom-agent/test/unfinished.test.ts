@@ -652,6 +652,26 @@ test("a change that was set back leaves the numbers of the copy as they were, wh
   expect(current(there, beside, back, last)).toBe(false)
 })
 
+test("a change of a connection counts, although the comparison of the copy does not read connections", () => {
+  const start = [step("base"), set("edit"), step("check"), compared("one", "total")]
+  const current = (...parts: Part[]) => readBy([...start, ...parts, compared("two", "total")])("check")?.current
+  const target = { kind: "existing", type: "integration.rest_request", ref: { node_id: "rates" } }
+  const rest = (id: string, base_url: string) => edit(id, { target, parameters: { connection: { name: "Курсы", base_url } } })
+  const soap = edit("wsdl", { target, parameters: { soap: { connection: { wsdl_url: "https://b.example/?wsdl" } } } })
+  const query = edit("query", { target, parameters: { query_parameters: [{ name: "date" }] } })
+  expect(current(rest("url", "https://b.example"))).toBe(false)
+  expect(current(rest("url", "https://b.example"), rest("back", "https://a.example"))).toBe(false)
+  expect(current(soap)).toBe(false)
+  expect(current(query)).toBe(true)
+  expect(readBy([rest("url", "https://b.example"), step("later"), compared("one")])("later")?.original).toBe(false)
+  // The files cannot say that this node still is what it was.
+  const told = (checkedBy: string, ...parts: Part[]) =>
+    openReport([{ type: "user" }, answer([...parts, compared("save")])] as unknown as Messages, { version: 1, items: [outcome("rates", "fixed", checkedBy)] }, () => ["rates"])
+  expect(told("url", rest("url", "https://b.example"))).toBeUndefined()
+  expect(told("url", rest("url", "https://b.example"), query)).toBeUndefined()
+  expect(told("query", query)).toStartWith("Not finished yet: rates.")
+})
+
 test("a save that Loginom refused wrote nothing, one with an unknown outcome or by the application itself may have", () => {
   const saving = (state: Part) => call("loginom_dock_action_run", { action_key: "package.save_checkpoint", operation_id: "late" }, state)
   const outcomeOf = (outcome: string, status: string) =>
