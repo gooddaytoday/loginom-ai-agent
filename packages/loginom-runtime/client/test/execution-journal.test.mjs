@@ -111,7 +111,7 @@ test('journal masks an OAuth user code in a diagnostic URL', async t => {
   assert.equal(redactor.text(detail), expected);
 });
 
-test('JSONL diagnostics redact fields after quoted URLs and preserve punctuation', async t => {
+test('JSONL diagnostics redact adjacent fields and compact URL lists', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'dock-execution-journal-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const record = createExecutionJournal({ directory, metadata: {} });

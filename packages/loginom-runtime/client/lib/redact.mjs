@@ -20,8 +20,12 @@ export function createTextRedactor(known = new Set()) {
   const headerStart = String.raw`(?:(?<!${httpToken})|(?<=\.))`;
   const headerField = String.raw`${headerStart}(?:${headerName})[ \t]*:`;
   const header = String.raw`${headerField}[ \t]*[^\r\n]+`;
-  // Treat URLs as units so a free-text replacement cannot split their query.
-  const url = /https?:\/\/[^\s<>"`]+/i;
+  const urlPrefix = /https?:\/\//i;
+  const urlBoundary = /[\s<>"`]/;
+  const atUrlTokenEnd = (value, pos) => pos === value.length || urlBoundary.test(value[pos]);
+  const urlPunctuation = /^[;,.)\]}]+$/;
+  const stickyUrlPrefix = new RegExp(urlPrefix.source, 'iy');
+  const odataParen = /\((?:[^()'/?#\s<>"`]|'[^()'/?#\s<>"`]*')*\)/y;
   const labeledHeader = String.raw`(?:${headerStart}|(?<=[&']))(?:${headerName})["']?`;
   const odbcKey = /(?:password|passwd|pwd)["']?[ \t]*[:=][ \t]*(?![ \t])/.source;
   const inlineOdbcField = String.raw`(?<![\w-])${odbcKey}`;
@@ -39,17 +43,23 @@ export function createTextRedactor(known = new Set()) {
   // Match field names and separators even when whitespace puts the value outside the URL token.
   const diagnosticField = new RegExp(`${headerField}|${inlineOdbcField}|${credentialField}`, 'i');
   const binary = /data:(?:image|audio|video|application)\/[^\s"']+/i;
-  const diagnosticParts = new RegExp(`(${url.source})|(${header}|${odbc}|${credential})|${binary.source}`, 'gi');
+  const diagnosticParts = new RegExp(`(${urlPrefix.source})|(${header}|${odbc}|${credential})|${binary.source}`, 'gi');
   const connectionDiagnostic = /\bREST(?:[ _-]+(?:connection|reference|сервис)|\s*:)|\bconnection[._ -]ref(?:erence)?\b|;Graph;https?:\/\/|;pnlConnections[;_]/i;
   function text(raw, connection = false) {
     let value = raw;
     if (raw.includes('://') && (connection || connectionDiagnostic.test(raw))) {
-      // Consume the whole connection URL before credential patterns can split its path.
-      value = value.replace(new RegExp(url.source, 'gi'), (rawUrl, index) => {
-        const end = quotedUrlEnd(rawUrl, raw[index - 1] === "'");
-        try { return new URL(rawUrl.slice(0, end)).origin+'/' + rawUrl.slice(end); }
-        catch { return '[URL omitted: invalid]' + rawUrl.slice(end); }
-      });
+      // Remove each connection URL's path before credential fields are scanned.
+      const prefixes = new RegExp(urlPrefix.source, 'gi');
+      let cursor = 0, stripped = '';
+      for (let match; (match = prefixes.exec(raw));) {
+        if (atUrlTokenEnd(raw, prefixes.lastIndex)) continue;
+        const end = scanUrlEnd(raw, match.index, raw[match.index - 1] === "'");
+        stripped += raw.slice(cursor, match.index);
+        try { stripped += new URL(raw.slice(match.index, end)).origin+'/'; }
+        catch { stripped += '[URL omitted: invalid]'; }
+        cursor = prefixes.lastIndex = end;
+      }
+      value = stripped + raw.slice(cursor);
     }
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
@@ -64,7 +74,7 @@ export function createTextRedactor(known = new Set()) {
     let cursor = 0, result = '';
     diagnosticParts.lastIndex = 0;
     for (let part; (part = diagnosticParts.exec(value));) {
-      const [match, urlText, field, unquoted] = part;
+      const [match, matchedUrlPrefix, field, unquoted] = part;
       result += value.slice(cursor, part.index);
       if (unquoted !== undefined) {
         // Stop looking for a semicolon or embedded quote at the next assignment.
@@ -78,12 +88,15 @@ export function createTextRedactor(known = new Set()) {
           diagnosticParts.lastIndex = boundary.index;
         }
       }
-      if (urlText) {
+      if (matchedUrlPrefix) {
         const singleQuoted = value[part.index - 1] === "'";
-        const end = quotedUrlEnd(urlText, singleQuoted);
-        result += redactUrl(urlText.slice(0, end), singleQuoted && end === urlText.length);
+        const end = scanUrlEnd(value, part.index, singleQuoted);
+        const reachedTokenEnd = atUrlTokenEnd(value, end);
+        // A bare scheme can be the invalid input shown by the REST wizard.
+        result += reachedTokenEnd && end === diagnosticParts.lastIndex ? match
+          : redactUrl(value.slice(part.index, end), singleQuoted && reachedTokenEnd);
         // Resume at the quote so trailing assignments go through the diagnostic scanner.
-        diagnosticParts.lastIndex = part.index + end;
+        diagnosticParts.lastIndex = end;
       } else {
         result += field ? match.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker) : '[binary omitted]';
       }
@@ -91,30 +104,45 @@ export function createTextRedactor(known = new Set()) {
     }
     return result + value.slice(cursor);
   }
-  function quotedUrlEnd(urlText, singleQuoted) {
-    // Apostrophes inside URL userinfo and parameter values can be literal data.
-    const userinfoEnd = /^https?:\/\/[^/?#]*@/i.exec(urlText)?.[0].length ?? 0;
-    const suffix = urlText.slice(userinfoEnd);
-    if (singleQuoted) {
-      const lastQuote = suffix.lastIndexOf("'");
-      // OData key expressions can contain quoted literals followed by commas or parentheses.
-      for (const part of suffix.matchAll(/\((?:[^()'/?#]|'[^()'/?#]*')*\)|(')(?=[;,.)\]}]|$)/g)) {
-        if (!part[1]) continue;
-        const afterQuote = part.index + 1;
-        if (part.index === lastQuote && /^[;,.)\]}]*$/.test(suffix.slice(afterQuote))) return userinfoEnd + part.index;
-        if (suffix[afterQuote] !== ';' && suffix[afterQuote] !== ',') continue;
-        // Check each gap between apostrophes at most once. A field beyond the
-        // next apostrophe cannot end the URL at this one.
-        const nextQuote = suffix.indexOf("'", afterQuote);
-        const tail = suffix.slice(afterQuote, nextQuote < 0 ? suffix.length : nextQuote);
-        if (diagnosticField.test(tail)) return userinfoEnd + part.index;
-      }
-      return urlText.length;
+  function urlStartsAt(value, pos) {
+    stickyUrlPrefix.lastIndex = pos;
+    return stickyUrlPrefix.test(value);
+  }
+  function scanUrlEnd(value, start, singleQuoted) {
+    // Apostrophes inside the authority's userinfo are data.
+    let pos = start + (value[start + 4] === ':' ? 7 : 8);
+    for (let authority = pos; authority < value.length && !/[/?#\s<>"`]/.test(value[authority]); authority++) {
+      if (value[authority] === '@') pos = authority + 1;
     }
-    const boundary = suffix.indexOf("';");
-    if (boundary < 0) return urlText.length;
-    const tail = suffix.slice(boundary + 1);
-    return tail === ';' || diagnosticField.test(tail) ? userinfoEnd + boundary : urlText.length;
+    while (pos < value.length && !urlBoundary.test(value[pos])) {
+      if (value[pos] === '(') {
+        // OData keys may contain quoted literals followed by commas or parentheses.
+        odataParen.lastIndex = pos;
+        if (odataParen.test(value)) {
+          pos = odataParen.lastIndex;
+          continue;
+        }
+      }
+      if (value[pos++] !== "'") continue;
+      const quote = pos - 1;
+      const next = value[pos];
+      if (singleQuoted && atUrlTokenEnd(value, pos)) return quote;
+      if (singleQuoted ? !urlPunctuation.test(next) : next !== ';') continue;
+
+      let end = pos;
+      while (end < value.length && !urlBoundary.test(value[end]) && value[end] !== "'" && !urlStartsAt(value, end)) end++;
+      const tail = value.slice(pos, end);
+      const reachedTokenEnd = atUrlTokenEnd(value, end);
+      if (!reachedTokenEnd && (value[end] !== "'" || urlStartsAt(value, end + 1))) return quote;
+      if (diagnosticField.test(tail)) return quote;
+      if (reachedTokenEnd) {
+        // Keep ambiguous suffixes inside the URL through the token boundary.
+        return (singleQuoted ? urlPunctuation.test(tail) : tail === ';') ? quote : end;
+      }
+      // Revisit only the next apostrophe, never the gap already scanned.
+      pos = end;
+    }
+    return pos;
   }
   // URLSearchParams uses form encoding, including spaces as "+" and escaped "! ' ( ) ~".
   const formEscapes = {'%20': '+', '!': '%21', "'": '%27', '(': '%28', ')': '%29', '~': '%7E'};

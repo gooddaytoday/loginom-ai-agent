@@ -211,6 +211,45 @@ for (const [name, input, expected] of quotedUrlDiagnostics) {
   });
 }
 
+test('compact URL lists with trailing credential fields scale linearly', t => {
+  const {text} = createTextRedactor();
+  const url = "'https://example.invalid/activate?user_code=FIXTURE1&page=1'";
+  const entry = url + ';refresh_token=FIXTUREVALUE';
+  const expectedEntries = [
+    url.replace('FIXTURE1', '%5Bredacted%5D'),
+    "'https://example.invalid/'",
+  ].map(item => item + ';refresh_token= [redacted]');
+  for (const [mode, connection] of [['text', false], ['connection', true]]) {
+    const expectedEntry = expectedEntries[Number(connection)];
+    text(Array(100).fill(entry).join(','), connection);
+    const outputs = [200, 400, 800].map(count => {
+      const input = Array(count).fill(entry).join(',');
+      let cleaned;
+      const samples = Array.from({length: 7}, () => {
+        const start = performance.now();
+        cleaned = text(input, connection);
+        return performance.now() - start;
+      });
+      const median = samples.sort((a, b) => a - b)[3];
+      t.diagnostic(mode + ', ' + count + ' compact URLs: ' + median.toFixed(2) + ' ms');
+      return {count, cleaned, median};
+    });
+    for (const {count, cleaned} of outputs) {
+      assert.equal(cleaned, Array(count).fill(expectedEntry).join(','));
+    }
+    // Quadrupling the input should take about four times as long, with room for timer noise.
+    assert.ok(outputs[2].median < 6 * outputs[0].median, mode + ' scaling exceeded 6x');
+  }
+});
+
+test('bare URL schemes remain visible in validation diagnostics', () => {
+  const {text} = createTextRedactor();
+  for (const input of ['http://', 'draft HTTPS:// is incomplete', 'draft "http://"']) {
+    assert.equal(text(input), input);
+    assert.equal(text(input, true), input);
+  }
+});
+
 test('repeated apostrophes and semicolons in a quoted URL stay fast', t => {
   const {text} = createTextRedactor();
   const base = "'https://example.invalid/view";

@@ -1286,7 +1286,7 @@ test('SCN-42 masks an OAuth user code in read_error',async()=>{
   assert.equal(receipt.output.diagnostic,'https://example.invalid/activate?user_code=%5Bredacted%5D');
 });
 
-test('SCN-42 redacts fields after quoted URLs and preserves punctuation in read_error',async()=>{
+test('SCN-42 redacts adjacent fields and compact URL lists in read_error',async()=>{
   const {run,addNode}=fixture();
   const node=addNode('js','js','JS',3);
   node.data.GetLastActivateExceptionInfo=async ref=>{
