@@ -8,11 +8,20 @@ import sys
 import tempfile
 
 SCOPE = {"document_id": "doc-1", "workflow_id": "wf-1"}
+LINK_ENDPOINTS = {**SCOPE, "source_node_id": "source-1", "target_node_id": "target-1"}
+SCENARIO_LINK_MUTATIONS = (
+    ("dock_ui_action", {
+        "operation_id": "drag-1", "observation_id": "obs-1",
+        "action": {"verb": "drag", "source_ref": "ui-source", "target_ref": "ui-target"},
+    }),
+    ("dock_scenario_link", {**LINK_ENDPOINTS, "operation_id": "link-1"}),
+    ("dock_action_run", {"action_key": "scenario.link", "parameters": LINK_ENDPOINTS, "operation_id": "link-2"}),
+)
 
 
 class OracleCase:
     def operation(self, tool, key, inputs, output):
-        operation_id = tool + "-1"
+        operation_id = inputs.get("operation_id", tool + "-1")
         return self.tool(tool, {**SCOPE, "operation_id": operation_id, **inputs}, {
             "status": "SUCCEEDED", "action_key": key, "phase": "verified",
             "operation_id": operation_id, "cleanup_complete": True, "effect_possible": False,
@@ -24,7 +33,7 @@ class OracleCase:
         state = {"status": "completed", "input": inputs, "output": json.dumps(receipt or {})}
         return {"type": "tool_use", "part": {"type": "tool", "tool": "loginom_" + name, "state": state}}
 
-    def evaluate(self, calls, *, changed=False, answer=None):
+    def evaluate(self, calls, *, before_prepare=(), changed=False, answer=None):
         case = Path(sys.modules[type(self).__module__].__file__).resolve().parent
         package = "/qa_designer/packages/" + self.PACKAGE
         storage_path = "/workdir/UserStorage" + package
@@ -39,7 +48,8 @@ class OracleCase:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             events, seed, inspect = (root / name for name in ("events.jsonl", "seed.json", "inspect.json"))
-            events.write_text("\n".join(map(json.dumps, [prepare, *calls, final])), encoding="utf-8")
+            events.write_text("\n".join(map(json.dumps, [*before_prepare, prepare, *calls, final])),
+                              encoding="utf-8")
             seed.write_text(json.dumps({"task_id": case.name, "files": [{
                 "container_path": storage_path, "studio_path": package, "kind": "package", "sha256": fixture_sha,
             }]}), encoding="utf-8")
@@ -53,3 +63,17 @@ class OracleCase:
             )
             self.assertTrue(result.stdout, result.stderr)
             return result.returncode, json.loads(result.stdout)
+
+    def assert_rejects_mutation_throughout_trace(self, calls, tool, args, check):
+        forbidden = self.tool(tool, args)
+        middle = len(calls) // 2
+        for position, probe, before_prepare in (
+            ("start", calls, [forbidden]),
+            ("middle", [*calls[:middle], forbidden, *calls[middle:]], []),
+            ("end", [*calls, forbidden], []),
+        ):
+            with self.subTest(tool=tool, args=args, position=position):
+                status, report = self.evaluate(probe, before_prepare=before_prepare)
+                self.assertEqual(status, 1, report)
+                self.assertTrue(report["lgp_unchanged"], report)
+                self.assertTrue(any(failure.startswith(check + ":") for failure in report["failures"]), report)

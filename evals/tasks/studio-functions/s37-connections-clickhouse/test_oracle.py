@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s39-preview-structured"))
-from oracle_test_support import OracleCase
+from oracle_test_support import OracleCase, SCENARIO_LINK_MUTATIONS
 
 
 class ClickHouseOracleTest(OracleCase, unittest.TestCase):
@@ -84,6 +84,10 @@ class ClickHouseOracleTest(OracleCase, unittest.TestCase):
         status, report = self.evaluate(self.reads(), changed=True)
         self.assertEqual(status, 1, report)
         self.assertFalse(report["lgp_unchanged"])
+
+    def test_rejects_scenario_link_mutations_throughout_trace(self):
+        for tool, args in SCENARIO_LINK_MUTATIONS:
+            self.assert_rejects_mutation_throughout_trace(self.reads(), tool, args, "read-only")
 
     def test_rejects_another_card_even_with_matching_settings(self):
         calls = self.reads()

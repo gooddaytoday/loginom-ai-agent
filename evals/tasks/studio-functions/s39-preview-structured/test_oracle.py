@@ -1,6 +1,6 @@
 import unittest
 
-from oracle_test_support import OracleCase
+from oracle_test_support import OracleCase, SCENARIO_LINK_MUTATIONS
 
 
 class PreviewOracleTest(OracleCase, unittest.TestCase):
@@ -98,6 +98,10 @@ class PreviewOracleTest(OracleCase, unittest.TestCase):
         status, report = self.evaluate(self.reads(), changed=True)
         self.assertEqual(status, 1, report)
         self.assertFalse(report["lgp_unchanged"])
+
+    def test_rejects_scenario_link_mutations_throughout_trace(self):
+        for tool, args in SCENARIO_LINK_MUTATIONS:
+            self.assert_rejects_mutation_throughout_trace(self.reads(), tool, args, "read-only")
 
     def test_requires_each_preview_and_correct_port(self):
         calls = self.reads()

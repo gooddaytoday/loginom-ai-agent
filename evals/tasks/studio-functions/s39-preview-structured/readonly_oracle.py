@@ -1,4 +1,4 @@
-"""Audit the read-only Wave 12 cases against tool receipts and stand hashes."""
+"""Audit Wave 12 traces against tool receipts and stand hashes."""
 
 from pathlib import Path
 import re
@@ -112,7 +112,7 @@ def workspace_scope(call, package):
 
 
 def verified_output(call, action_key, scope):
-    if not oc.receipt_succeeded(call):
+    if scope is None or not oc.receipt_succeeded(call):
         return {}
     args, (receipt, output) = call["input"], receipt_parts(call)
     if (receipt.get("action_key") == action_key and receipt.get("phase") == "verified"
@@ -134,8 +134,7 @@ def scoped_calls(calls, package):
             workflow = obj(output.get("workflow_ref")).get("workflow_id")
             if oc.receipt_succeeded(call) and output.get("document_id") == scope[0] and workflow:
                 scope = scope[0], workflow
-        if scope:
-            yield call, scope
+        yield call, scope
 
 
 def unchanged_fixture(case, package, args):
@@ -154,7 +153,7 @@ def unchanged_fixture(case, package, args):
     return oc.verify_seed_files_unchanged(oc.load_optional_json(args.stand_inspect), seed)
 
 
-def run(script, package_name, case_allows, observations):
+def run(script, package_name, case_allows, observations, *, allowlist_check="read-only"):
     case = Path(script).resolve().parent
     package = f"{PACKAGE_DIR}/{package_name}"
     args = oc.parse_oracle_args()
@@ -175,13 +174,13 @@ def run(script, package_name, case_allows, observations):
         oc.make_check("provider-ok", args.exit_code == 0 and not provider_errors and not leaks and not timeouts,
                       f"exit={args.exit_code}; provider errors={len(provider_errors)}; "
                       f"IPC timeouts={len(timeouts)}; secret findings={len(leaks)}"),
-        oc.make_check("observation", bool(answer_set), "verified Studio readback for the seeded package"),
+        oc.make_check("observation", bool(answer_set), "verified Studio receipts for the seeded package"),
         oc.make_check("final-report", isinstance(answer, dict) and any(
             answer.keys() == expected.keys() and all(
                 type(answer[key]) is type(value) and answer[key] == value for key, value in expected.items()
             ) for expected in answer_set
         ), "final JSON matches the verified readback"),
-        oc.make_check("read-only", not forbidden, f"forbidden tools={forbidden}"),
+        oc.make_check(allowlist_check, not forbidden, f"forbidden tools={forbidden}"),
         oc.make_check("no-save", saves == 0 and unchanged, f"Save/Save As={saves}; {hash_detail}"),
     ]
     report = oc.build_verdict(task_id=case.name, exit_code=args.exit_code, checks=checks,
