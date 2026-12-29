@@ -1,0 +1,27 @@
+{
+  "id": "transform-datetime-parts",
+  "title": "Части даты и разность календарных дней",
+  "prompt": "Импортируй intervals.csv в Loginom как UTF-8 CSV с запятой, заголовком, двойной кавычкой и маркером NULL ?. EventID — целое, StartAt и EndAt — поля «Дата/время» формата YYYY-MM-DD HH:MM:SS без часового пояса.\n\nВыполни нативный узел «Дата и время» в календарном режиме. Для StartAt создай StartDay (дата в полночь), Year (год), Month (месяц), Day (день месяца) и Hour (час). Для EndAt создай EndDay (дата в полночь). StartDay и EndDay имеют тип «Дата/время», Year, Month, Day и Hour — целые. Если исходное поле равно NULL, все извлечённые из него значения остаются NULL.\n\nПодключи к его выходу 0 нативный Калькулятор в режиме «Выражение». Добавь целое поле DayDelta как EndDay минус StartDay в календарных днях. Сохрани знак. Если любая из этих дат равна NULL, DayDelta тоже NULL. Сохрани порядок входных строк.\n\nВыполни сценарий и скачай transform-datetime-parts.result.csv через нативный текстовый экспорт. Выгрузи EventID,StartDay,EndDay,Year,Month,Day,Hour,DayDelta в указанном порядке. Используй UTF-8, запятую, двойную кавычку, ? для NULL и YYYY-MM-DD HH:MM:SS для даты и времени. Сохрани пакет.",
+  "inputs": [
+    "inputs/intervals.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "transform-datetime-parts.result.csv содержит календарные части StartAt, обе даты в полночь и знаковую разность календарных дней с сохранением NULL.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Нативный узел «Дата и время» создаёт календарные поля. Подключённый к порту 0 нативный Калькулятор вычисляет только разность StartDay и EndDay, его результат подключён к текстовому экспорту.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "transform-datetime-parts.result.csv содержит календарные части StartAt, обе даты в полночь и знаковую разность календарных дней с сохранением NULL.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}
