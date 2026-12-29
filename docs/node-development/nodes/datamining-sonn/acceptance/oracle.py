@@ -4,7 +4,6 @@ import argparse
 import csv
 import hashlib
 import io
-from itertools import permutations
 import json
 import math
 from pathlib import Path
@@ -192,10 +191,10 @@ def check_observed(captures, contract):
     previous_centers = [weights[1:] for weights in verified["holdout"][0].values()]
     replacement_centers = [weights[1:] for weights in verified["replacement"][0].values()]
     require(not any(
-        all(same_coordinates(before, after, tolerance)
-            for before, after in zip(previous_centers, reordered))
-        for reordered in permutations(replacement_centers)
-    ), "replacement: model coordinates match the previous model")
+        same_coordinates(before, after, tolerance)
+        for after in replacement_centers
+        for before in previous_centers
+    ), "replacement: model coordinates match a previous center")
 
     for phase, reference in comparisons:
         weights, partition = verified[phase]

@@ -82,9 +82,9 @@ class ObservedLifecycleTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "replacement: model coordinates match"):
                     check_observed(captures, self.contract)
 
-    def test_replacement_rejects_relabelled_weights_within_tolerance(self):
+    def test_replacement_rejects_one_relabelled_center_within_tolerance(self):
         delta = self.contract["same_model_absolute_tolerance"] / 2
-        replacement = self.snapshot("replace.csv", [(0, 20), (delta, 0), (20, 0)])
+        replacement = self.snapshot("replace.csv", [(100, -30), (delta, 0), (100, -10)])
         for row in replacement["coordinates"]["rows"]:
             row[0], row[1] = row[0] + 10, 7
         replacement["coordinates"]["rows"].reverse()
@@ -95,8 +95,17 @@ class ObservedLifecycleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "replacement: model coordinates match"):
             check_observed(captures, self.contract)
 
-    def test_replacement_accepts_one_coordinate_changed_beyond_tolerance(self):
-        delta = self.contract["same_model_absolute_tolerance"] * 2
-        captures = {phase: self.captures[phase] for phase in self.contract["phases"]}
-        captures["replacement"] = self.snapshot("replace.csv", [(delta, 0), (20, 0), (0, 20)])
-        check_observed(captures, self.contract)
+    def test_replacement_rejects_two_stale_centers_after_one_changes(self):
+        centers = [(100, -30), (20, 0), (0, 20)]
+        self.captures["replacement"] = self.snapshot("replace.csv", centers)
+        self.captures["final_holdout"] = self.snapshot("holdout.csv", centers)
+        self.captures["reopened_holdout"] = self.snapshot("holdout.csv", centers)
+        with self.assertRaisesRegex(ValueError, "replacement: model coordinates match"):
+            check_observed(self.captures, self.contract)
+
+    def test_replacement_accepts_three_fresh_centers(self):
+        centers = [(100.05, -30), (120, -30.05), (100, -10)]
+        self.captures["replacement"] = self.snapshot("replace.csv", centers)
+        self.captures["final_holdout"] = self.snapshot("holdout.csv", centers)
+        self.captures["reopened_holdout"] = self.snapshot("holdout.csv", centers)
+        check_observed(self.captures, self.contract)
