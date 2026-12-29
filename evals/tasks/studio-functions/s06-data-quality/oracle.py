@@ -68,6 +68,7 @@ COUNT_AFTER_PERCENT = re.compile(
     rf"(?:{LABEL_SEPARATOR}|{SPACE}+){NUMBER}{SPACE}*%{SPACE}*\({SPACE}*{COUNT}{SPACE}*\)",
     re.IGNORECASE,
 )
+PERCENT_OF = re.compile(rf"(?<![\w.,+-]){NUMBER}{SPACE}*%{SPACE}+(?:от|of){SPACE}+\Z", re.IGNORECASE)
 PERCENT_AFTER_LABEL = re.compile(rf"(?:{LABEL_SEPARATOR}|{SPACE}+)({NUMBER}){SPACE}*%")
 PERCENT_AFTER_COUNT = re.compile(rf"{SPACE}*\({SPACE}*({NUMBER}){SPACE}*%{SPACE}*\)")
 PERCENT_AFTER_CONNECTOR = re.compile(
@@ -111,9 +112,13 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
         if metric not in reported:
             continue
         count = COUNT_AFTER_LABEL.match(text, end)
-        # A dash can introduce the result of a calculation using the preceding count.
-        if count is None or count[0].lstrip().startswith(("—", "–", "-")):
-            count = COUNT_BEFORE.search(text[:label.start()]) or count
+        # A dash can introduce the result of applying a percentage to the preceding row count.
+        if count is None or (
+            metric == "rows" and count["total"] is None and count[0].lstrip().startswith(("—", "–", "-"))
+        ):
+            leading_count = COUNT_BEFORE.search(text, 0, label.start())
+            if leading_count and (count is None or PERCENT_OF.search(text, 0, leading_count.start())):
+                count = leading_count
         count = count or COUNT_AFTER_SPACE.match(text, end) or COUNT_IN_PARENS.match(text, end)
         if count is None and metric in percentages:
             count = COUNT_AFTER_PERCENT.match(text, end)

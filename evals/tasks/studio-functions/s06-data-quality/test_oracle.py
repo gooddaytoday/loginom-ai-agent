@@ -428,18 +428,41 @@ class QualityOracleTest(unittest.TestCase):
             "| Полные записи — без пропусков во всех полях | **4 из 5** |\n"
             "| Доля полных записей | **80,00%** |\n\n"
         )
-        explanation = (
-            "В поле Amount обнаружен один пропуск. "
-            "Количество полных записей соответствует показанной в сводке доле: 80% от 5 записей — 4."
-        )
-        for dash in ("—", "–", "-"):
-            with self.subTest(dash=dash):
-                text = table + explanation.replace("записей — 4", f"записей {dash} 4")
+        for calculation in (
+            "80% от 5 записей — 4.",
+            "80% от 5 записей – 4.",
+            "80% от 5 записей - 4.",
+            "80,00% от 5 записей — 4.",
+            "80% of 5 rows — 4.",
+        ):
+            with self.subTest(calculation=calculation):
+                text = table + (
+                    "В поле Amount обнаружен один пропуск. "
+                    f"Количество полных записей соответствует показанной в сводке доле: {calculation}"
+                )
                 result = evaluate_quality(quality_events(), text)
                 self.assertEqual(result["verdict"], "PASS", result["failures"])
 
+    def test_rejects_conflicting_ratios_after_a_dash(self):
+        for ratio in ("4 из 6", "3 из 5"):
+            with self.subTest(ratio=ratio):
+                text = (
+                    f"Записей: 5, полей: 2 (RecordId, Amount). 4 полные записи — {ratio}. "
+                    "Доля полных записей: 80%."
+                )
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], "FAIL")
+                self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
+    def test_rejects_explicit_ratio_after_a_completeness_calculation(self):
+        result = evaluate_quality(quality_events(), f"{REPORT} 80% от 5 записей — 4 из 6.")
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual([check["id"] for check in result["checks"] if not check["passed"]], ["final-report"])
+
     def test_rejects_conflicting_row_counts_around_a_separator(self):
-        for conflicting_rows in ("5 записей: 6", "5 записей = 6", "| 5 записей | 6 |", "5 записей — 6 записей"):
+        for conflicting_rows in (
+            "5 записей: 6", "5 записей = 6", "| 5 записей | 6 |", "5 записей — 6 записей", "5 записей — 6.",
+        ):
             with self.subTest(conflicting_rows=conflicting_rows):
                 result = evaluate_quality(quality_events(), f"{REPORT}\n{conflicting_rows}")
                 self.assertEqual(result["verdict"], "FAIL")
