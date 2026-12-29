@@ -357,6 +357,32 @@ class QualityOracleTest(unittest.TestCase):
                 result = evaluate_quality(quality_events(), text)
                 self.assertEqual(result["verdict"], expected, result["failures"])
 
+    def test_checks_metrics_after_complete_records_qualifier(self):
+        russian = "4 полные записи — без пропусков в RecordId и Amount"
+        english = "4 complete records — без пропусков in RecordId and Amount"
+        for text, expected in (
+            (f"Полей: 2. {russian}, всего записей: 5. Доля полных записей: 80%.", "PASS"),
+            (f"Записей: 5, полей: 2. {russian}, всего записей: 4. Доля полных записей: 80%.", "FAIL"),
+            (f"Записей: 5, полей: 2. {russian}, а неполных записей: 1. Доля полных записей: 80%.", "PASS"),
+            (f"Записей: 5, полей: 2. {russian}, а неполных записей: 4. Доля полных записей: 80%.", "FAIL"),
+            (f"Записей: 5, полей: 2. {russian}, и доля неполных записей: 20%. Доля полных записей: 80%.", "PASS"),
+            (f"Записей: 5, полей: 2. {russian}, и доля неполных записей: 80%. Доля полных записей: 80%.", "FAIL"),
+            (f"Записей: 5, полей: 2. {russian} и неполных записей: 4. Доля полных записей: 80%.", "FAIL"),
+            (f"Rows: 5, columns: 2. {english}, and incomplete rows: 1. Completeness: 80%.", "PASS"),
+            (f"Columns: 2. {english}, total rows: 5. Completeness: 80%.", "PASS"),
+            (f"Rows: 5, columns: 2. {english} and share of incomplete rows: 80%. Completeness: 80%.", "FAIL"),
+        ):
+            with self.subTest(text=text):
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_reads_columns_after_a_comma_following_total_rows(self):
+        for column_count, expected in ((2, "PASS"), (3, "FAIL")):
+            with self.subTest(column_count=column_count):
+                text = f"5 записей, из {column_count} столбцов (RecordId, Amount). Полных записей: 4 (80%)."
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
     def test_attributes_completeness_percentage_to_complete_records(self):
         for text, expected in (
             ("Записей: 5, полей: 2 (RecordId, Amount), полных записей: 4 (80,00%), "

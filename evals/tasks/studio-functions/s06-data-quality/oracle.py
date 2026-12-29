@@ -25,12 +25,14 @@ INCOMPLETE_LABEL = rf"(?:неполн\w*|пропущен\w*|incomplete|missing)
 SHARE_LABEL = rf"(?:доля|процент){SPACE}+полных записей|completeness|(?:share|percentage) of complete records"
 COMPLETE_LABEL = r"полных (?:записей|строк)|полная запись|полные (?:записи|строки)|complete (?:records?|rows?)"
 RATIO_CONNECTOR = rf"(?:из|of|out{SPACE}+of)"
-QUALIFIER_WORD = rf"(?!{RATIO_CONNECTOR}\b)[^\s|:=()—–,\d.]+"
-# Commas in a field list continue the qualifier. Leave report clauses for their own checks.
-QUALIFIER_COMMA = (
-    rf",{SPACE}*(?!(?:то{SPACE}+есть|{METRIC_PREFIX}"
-    rf"(?:{INCOMPLETE_LABEL}|{SHARE_LABEL}|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL}))\b)"
+INCOMPLETE_SHARE_LABEL = rf"(?:доля|процент|(?:share|percentage)(?:{SPACE}+of)?){SPACE}+(?:{INCOMPLETE_LABEL})"
+CLAUSE_START = (
+    rf"(?:то{SPACE}+есть|всего|total|{METRIC_PREFIX}(?:{INCOMPLETE_SHARE_LABEL}"
+    rf"|{INCOMPLETE_LABEL}|{SHARE_LABEL}|{COMPLETE_LABEL}|{ROW_LABEL}|{COLUMN_LABEL}))\b"
 )
+# Commas in a field list continue the qualifier. Leave report clauses for their own checks.
+QUALIFIER_COMMA = rf",{SPACE}*(?!{CLAUSE_START})"
+QUALIFIER_WORD = rf"(?!{CLAUSE_START}|{RATIO_CONNECTOR}\b)[^\s|:=()—–,\d.]+"
 METRIC_LABEL = re.compile(
     rf"\b{METRIC_PREFIX}(?:"
     rf"(?P<incomplete>{INCOMPLETE_LABEL})"
@@ -48,7 +50,8 @@ RATIO = rf"{SPACE}+{RATIO_TOTAL}"
 COUNT = rf"(?P<value>{NUMBER})(?:{RATIO})?"
 LABEL_SEPARATOR = rf"{SPACE}*(?:[:=|—–]|-(?={SPACE})){SPACE}*"
 COUNT_END = rf"(?!\w|[.,]\d|{SPACE}*%)"
-RATIO_AFTER_LABEL = re.compile(rf"(?:{SPACE}+|{SPACE}*,{SPACE}*){RATIO_TOTAL}{COUNT_END}", re.IGNORECASE)
+RATIO_AFTER_LABEL = re.compile(rf"{RATIO}{COUNT_END}", re.IGNORECASE)
+RATIO_AFTER_QUALITY_LABEL = re.compile(rf"(?:{SPACE}+|{SPACE}*,{SPACE}*){RATIO_TOTAL}{COUNT_END}", re.IGNORECASE)
 COUNT_AFTER_LABEL = re.compile(rf"{LABEL_SEPARATOR}{COUNT}{COUNT_END}", re.IGNORECASE)
 COUNT_BEFORE = re.compile(rf"(?<![\w.,+-]){COUNT}{SPACE}+$", re.IGNORECASE)
 COUNT_AFTER_SPACE = re.compile(rf"{SPACE}+{COUNT}{COUNT_END}", re.IGNORECASE)
@@ -110,7 +113,9 @@ def report_matches(text, columns, row_count, complete_rows, completeness):
             reported["rows"].add(Decimal(count["total"].replace(",", ".")))
         after_count = max(end, count.end())
         if count.re is COUNT_BEFORE:
-            ratio = RATIO_AFTER_LABEL.match(text, end)
+            # A comma after a dataset dimension can introduce the next dimension.
+            ratio_pattern = RATIO_AFTER_QUALITY_LABEL if metric in percentages else RATIO_AFTER_LABEL
+            ratio = ratio_pattern.match(text, end)
             if ratio:
                 reported["rows"].add(Decimal(ratio["total"].replace(",", ".")))
                 after_count = ratio.end()
