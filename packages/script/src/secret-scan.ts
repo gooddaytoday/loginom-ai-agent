@@ -4,16 +4,40 @@ import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join, posix } from "node:path"
 
 type Finding = { File: string; StartLine: number; RuleID: string; Commit?: string }
-type Archive = { oid: string; file: string; current?: boolean; blob?: Uint8Array }
+type Archive = { oid: string; file: string; current?: boolean; blob?: Uint8Array; upstream?: boolean }
 class ScanFailure extends Error {}
 const archivePaths = ["lgp", "zip", "tgz", "gz", "tar", "7z", "xz", "bz2", "zst"].map((ext) => `:(icase)*.${ext}`)
 const archivePattern = /\.(lgp|zip|tgz|tar\.gz|gz|tar|7z|xz|bz2|zst)$/i
+// В-108: a pin must be a release commit of official OpenCode. The address is code, not repository policy, so a branch
+// cannot point the check elsewhere by editing a file it controls.
+const opencode = "https://github.com/anomalyco/opencode"
 
 async function main() {
   const started = performance.now()
   const mode = Bun.argv[2]
-  if (!["staged", "range", "push", "audit"].includes(mode))
-    throw new ScanFailure("Usage: bun run secrets <staged|push REMOTE|range BASE HEAD|audit>")
+  if (!["staged", "range", "push", "audit", "pins"].includes(mode))
+    throw new ScanFailure("Usage: bun run secrets <staged|push REMOTE|range BASE HEAD|audit|pins [REVISION]>")
+  if (mode === "pins") {
+    const pins = (await upstreamPins(Bun.argv[3])).map((pin) => pin.sha)
+    // No pins exempt nothing, so there is nothing to ask the network about.
+    const released = pins.length ? releaseCommits() : new Set<string>()
+    const foreign = pins.filter((pin) => !released.has(pin))
+    if (foreign.length)
+      throw new ScanFailure(
+        `Pin check failed: .gitleaks-upstream pins ${foreign.join(", ")}, not the commit of any OpenCode release tag v* at ${opencode}.`,
+      )
+    console.log(
+      JSON.stringify({ status: "verified", pins: pins.length, elapsed_ms: Math.round(performance.now() - started) }),
+    )
+    return 0
+  }
+  // A large merge must not cut rename detection short: gitleaks relays Git's warning and the scan stops.
+  const count = Number(process.env.GIT_CONFIG_COUNT || 0)
+  process.env[`GIT_CONFIG_KEY_${count}`] = "diff.renameLimit"
+  process.env[`GIT_CONFIG_VALUE_${count}`] = "0"
+  process.env.GIT_CONFIG_COUNT = String(count + 1)
+  const listed = mode === "audit" ? [] : await upstreamPins()
+  const pins = listed.filter((pin) => pin.present).map((pin) => pin.sha)
   const references =
     mode === "audit"
       ? git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes", "refs/tags")
@@ -21,7 +45,7 @@ async function main() {
           .split("\n")
           .filter(Boolean)
       : undefined
-  const revisions =
+  const selected =
     mode === "audit"
       ? [...new Set([commit("HEAD"), ...references!.map((reference) => reference.split(" ")[1])])]
       : mode === "range"
@@ -29,6 +53,8 @@ async function main() {
         : mode === "push"
           ? pushRevisions(await Bun.stdin.text(), Bun.argv[3])
           : []
+  // History reachable from a pinned OpenCode commit is upstream code, not a fork change (В-93).
+  const revisions = selected.length ? [...selected, ...pins.map((pin) => `^${pin}`)] : selected
   const commits =
     mode === "staged" || !revisions.length
       ? []
@@ -36,9 +62,22 @@ async function main() {
           .trim()
           .split("\n")
           .filter(Boolean)
-  if (mode === "staged" ? !git("diff", "--staged", "--name-only", "-z") : mode !== "audit" && !commits.length) {
+  const upstreamCommits =
+    pins.length && selected.length ? Number(git("rev-list", "--count", ...selected).trim()) - commits.length : 0
+  if (
+    mode === "staged"
+      ? !git("diff", "--staged", "--name-only", "--no-renames", "-z")
+      : mode !== "audit" && !commits.length
+  ) {
     console.log(
-      JSON.stringify({ status: "clean", commits: 0, archives: 0, elapsed_ms: Math.round(performance.now() - started) }),
+      JSON.stringify({
+        status: "clean",
+        commits: 0,
+        archives: 0,
+        upstream_commits: listed.length ? upstreamCommits : undefined,
+        upstream_missing: listed.length ? listed.length - pins.length : undefined,
+        elapsed_ms: Math.round(performance.now() - started),
+      }),
     )
     return 0
   }
@@ -63,7 +102,22 @@ async function main() {
         : join(process.cwd(), ".gitleaks.toml")
     const ignore =
       mode !== "audit" && existsSync(".gitleaksignore") ? join(process.cwd(), ".gitleaksignore") : join(temp, "ignore")
-    const findings = await scan(
+    // В-93: only a blob identical to a pinned commit's blob at the same path is upstream code.
+    const upstream = pins.map((pin) => blobs("ls-tree", "-r", "-z", "--full-tree", pin))
+    const pinned = (file: string, oid: string | undefined) =>
+      oid !== undefined && upstream.some((files) => files.get(file) === oid)
+    const snapshots = new Map<string, ReturnType<typeof blobs>>()
+    const snapshot = (revision: string) => {
+      if (!snapshots.has(revision))
+        snapshots.set(
+          revision,
+          revision ? blobs("ls-tree", "-r", "-z", "--full-tree", revision) : blobs("ls-files", "--stage", "-z"),
+        )
+      return snapshots.get(revision)!
+    }
+    const findings: Finding[] = []
+    const upstreamFindings: Finding[] = []
+    for (const finding of await scan(
       binary,
       mode === "staged"
         ? ["git", "--staged"]
@@ -72,7 +126,14 @@ async function main() {
       "history",
       config,
       ignore,
-    )
+    )) {
+      const revision = mode === "staged" ? "" : finding.Commit || undefined
+      const upstreamFile =
+        revision !== undefined &&
+        upstream.some((files) => files.has(finding.File)) &&
+        pinned(finding.File, snapshot(revision).get(finding.File))
+      ;(upstreamFile ? upstreamFindings : findings).push(finding)
+    }
     const archives = new Map<string, Archive>()
     const raw = (
       mode === "staged"
@@ -96,7 +157,11 @@ async function main() {
       if (/^0+$/.test(oid)) continue
       if (!/^[a-f0-9]{40,64}$/.test(oid))
         throw new ScanFailure("Secret scan incomplete: invalid Git archive inventory.")
-      archives.set(oid, { oid, file: raw[i + 1] })
+      const known = archives.get(oid)
+      const upstreamArchive = pinned(raw[i + 1], oid)
+      // One blob is unpacked once; a copy outside its pinned path keeps the findings reported.
+      if (!known || known.upstream || !upstreamArchive)
+        archives.set(oid, { oid, file: raw[i + 1], upstream: upstreamArchive })
     }
     const skipped: { file: string; reason: string }[] = []
     const current =
@@ -146,6 +211,10 @@ async function main() {
         const oid = finding.File.split("/")[0]
         const archive = oid ? archives.get(oid) : undefined
         if (!archive) throw new ScanFailure("Secret scan incomplete: archive report cannot be mapped.")
+        if (archive.upstream) {
+          upstreamFindings.push(finding)
+          continue
+        }
         findings.push({
           ...finding,
           File: finding.File.slice(oid.length + 1),
@@ -171,6 +240,9 @@ async function main() {
         current_files: current.length,
         skipped,
         references,
+        upstream_commits: listed.length ? upstreamCommits : undefined,
+        upstream_findings: listed.length ? upstreamFindings.length : undefined,
+        upstream_missing: listed.length ? listed.length - pins.length : undefined,
         elapsed_ms: Math.round(performance.now() - started),
       }),
     )
@@ -187,6 +259,7 @@ function archiveOrigin(archive: Archive, revisions: string[]) {
     "--diff-merges=first-parent",
     "--reverse",
     "--format=%H",
+    "--no-renames",
     `--find-object=${archive.oid}`,
     ...revisions,
   )
@@ -291,6 +364,73 @@ async function indexSnapshot(directory: string, env: NodeJS.ProcessEnv) {
   // Disable repository-supplied filters and diff drivers in this private snapshot.
   await Bun.write(join(directory, ".git", "info", "attributes"), "* -filter -text diff\n")
   gitInput(undefined, ["-C", directory, "-c", "core.autocrlf=false", "add", "--all", "--force"], env)
+}
+
+async function upstreamPins(revision?: string) {
+  // CI reads an incoming PR's pin file as Git data, without checking the PR out.
+  const blob =
+    revision === undefined
+      ? undefined
+      : blobs("ls-tree", "-z", "--full-tree", commit(revision), "--", ".gitleaks-upstream").get(".gitleaks-upstream")
+  if (revision === undefined ? !existsSync(".gitleaks-upstream") : !blob) return []
+  return (blob ? git("cat-file", "blob", blob) : await Bun.file(".gitleaks-upstream").text())
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line) => {
+      // Anyone who can push a ref can move it; only a full commit SHA pins OpenCode.
+      if (!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(line))
+        throw new ScanFailure("Secret scan incomplete: .gitleaks-upstream must list full commit SHAs.")
+      // An absent commit cannot be in the range or a merge parent; leaving it out only makes the scan stricter.
+      // A partial clone must not fetch the pin from its promisor; Git before 2.44 ignores this variable.
+      const type = Bun.spawnSync(["git", "cat-file", "-t", line], {
+        stderr: "ignore",
+        env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+      })
+      if (type.exitCode) return { sha: line, present: false }
+      if (type.stdout.toString().trim() !== "commit")
+        throw new ScanFailure("Secret scan incomplete: .gitleaks-upstream must list full commit SHAs.")
+      return { sha: line, present: true }
+    })
+}
+
+function releaseCommits() {
+  const result = Bun.spawnSync(["git", "ls-remote", "--tags", opencode, "refs/tags/v*"], {
+    // Without a terminal a moved or private repository must fail rather than wait for credentials.
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    stdin: "ignore",
+    stderr: "ignore",
+    timeout: 60_000,
+  })
+  if (!result.success) throw new ScanFailure(`Pin check incomplete: cannot list release tags of ${opencode}.`)
+  const tags = result.stdout
+    .toString()
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split("\t"))
+  // An annotated tag is listed twice: its tag object, then the commit it points to as "<ref>^{}".
+  const annotated = new Set(tags.filter((tag) => tag[1].endsWith("^{}")).map((tag) => tag[1].slice(0, -3)))
+  return new Set(tags.filter((tag) => !annotated.has(tag[1])).map((tag) => tag[0]))
+}
+
+function blobs(...args: string[]) {
+  // ls-tree and ls-files --stage print "<mode> <fields> TAB <path>"; the object ID is the hex field.
+  return new Map(
+    git(...args)
+      .split("\0")
+      .filter(Boolean)
+      .map((entry) => {
+        const tab = entry.indexOf("\t")
+        return [
+          entry.slice(tab + 1),
+          entry
+            .slice(0, tab)
+            .split(" ")
+            .find((field) => /^[a-f0-9]{40,64}$/.test(field)),
+        ] as const
+      }),
+  )
 }
 
 function commit(ref: string) {

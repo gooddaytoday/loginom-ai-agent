@@ -41,6 +41,357 @@ function invoke(root: string, args: string[], input = "", env: Record<string, st
   return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() }
 }
 
+function report(output: string) {
+  const lines = output
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+  return { findings: lines.filter((line) => line.rule), summary: lines.at(-1) }
+}
+
+const upstreamKey = "ghp_" + "tR7mPQ2x9L4n6V1s3X5z0C8w2B7d4F6h9J1k"
+
+// A fork commit merges an upstream tag whose history added and removed a key before the tag.
+async function upstreamMerge(root: string, resolve = async () => {}) {
+  const start = git(root, "rev-parse", "HEAD")
+  git(root, "checkout", "-qb", "upstream")
+  await Bun.write(join(root, "upstream", "old.txt"), `token=${upstreamKey}\n`)
+  git(root, "add", "upstream/old.txt")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "upstream history")
+  const history = git(root, "rev-parse", "HEAD")
+  // A separate commit keeps Git from pairing the next file with this one as a rename.
+  git(root, "rm", "-q", "upstream/old.txt")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "upstream cleanup")
+  await Bun.write(join(root, "upstream", "client.txt"), `token=${upstreamKey}\n`)
+  git(root, "add", "upstream/client.txt")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "upstream tag")
+  const upstream = git(root, "rev-parse", "HEAD")
+  git(root, "checkout", "-qb", "fork", start)
+  await Bun.write(join(root, "fork.txt"), "fork change\n")
+  git(root, "add", "fork.txt")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fork")
+  const fork = git(root, "rev-parse", "HEAD")
+  git(root, "merge", "--no-ff", "--no-commit", "upstream")
+  await resolve()
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "merge upstream tag")
+  return { history, upstream, fork, merge: git(root, "rev-parse", "HEAD") }
+}
+
+test("range and pre-push skip pinned upstream history and files identical to the pinned commit", async () => {
+  const root = await repo()
+  const fixture = await upstreamMerge(root)
+  await Bun.write(join(root, ".gitleaks-upstream"), `# upstream v1.0.0\n${fixture.upstream}\n`)
+  for (const result of [
+    run(root, "range", fixture.fork, fixture.merge),
+    invoke(root, ["push", "origin"], `refs/heads/fork ${fixture.merge} refs/heads/fork ${fixture.fork}\n`),
+  ]) {
+    expect(result.code).toBe(0)
+    expect(report(result.output).summary).toMatchObject({
+      status: "clean",
+      commits: 1,
+      upstream_commits: 3,
+      upstream_findings: 1,
+    })
+    expect(result.output).not.toContain("upstream/")
+    expect(result.output).not.toContain(upstreamKey)
+  }
+})
+
+test("a key added to a pinned file and later restored to the pinned blob is reported where it was added", async () => {
+  const root = await repo()
+  const fixture = await upstreamMerge(root)
+  await Bun.write(join(root, ".gitleaks-upstream"), `${fixture.upstream}\n`)
+  await Bun.write(join(root, "upstream", "client.txt"), `token=${upstreamKey}\nfork token=${upstreamKey}\n`)
+  git(root, "add", "upstream/client.txt")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fork key")
+  const added = git(root, "rev-parse", "HEAD")
+  git(root, "checkout", fixture.upstream, "--", "upstream/client.txt")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "restore pinned file")
+  const result = run(root, "range", fixture.merge, "HEAD")
+  expect(result.code).toBe(2)
+  expect(report(result.output).findings).toEqual([
+    { file: "upstream/client.txt", line: 2, rule: "github-pat", commit: added },
+  ])
+  expect(result.output).not.toContain(upstreamKey)
+})
+
+test("pinning a fork commit exempts its history, and the summary shows it", async () => {
+  const root = await repo()
+  const base = git(root, "rev-parse", "HEAD")
+  await Bun.write(join(root, "config.txt"), `token=${upstreamKey}\n`)
+  git(root, "add", "config.txt")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fork key")
+  const pinned = git(root, "rev-parse", "HEAD")
+  await Bun.write(join(root, ".gitleaks-upstream"), `${pinned}\n`)
+  const exempt = run(root, "range", base, pinned)
+  expect(exempt.code).toBe(0)
+  expect(report(exempt.output).summary).toMatchObject({ status: "clean", commits: 0, upstream_commits: 1 })
+  git(root, "add", ".gitleaks-upstream")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "pin fork commit")
+  const result = run(root, "range", base, "HEAD")
+  expect(result.code).toBe(0)
+  expect(report(result.output).summary).toMatchObject({ status: "clean", commits: 1, upstream_commits: 1 })
+})
+
+test("audit ignores the pin file and keeps upstream history", async () => {
+  const root = await repo()
+  const fixture = await upstreamMerge(root)
+  await Bun.write(join(root, ".gitleaks-upstream"), `${fixture.upstream}\n`)
+  const result = run(root, "audit")
+  expect(result.code).toBe(2)
+  expect(
+    report(result.output)
+      .findings.filter((finding) => finding.commit)
+      .map((finding) => `${finding.file} ${finding.commit}`)
+      .sort(),
+  ).toEqual(
+    [
+      `upstream/client.txt ${fixture.merge}`,
+      `upstream/client.txt ${fixture.upstream}`,
+      `upstream/old.txt ${fixture.history}`,
+    ].sort(),
+  )
+  expect(report(result.output).summary).toMatchObject({ commits: 6 })
+  expect(report(result.output).summary).not.toHaveProperty("upstream_findings")
+  expect(result.output).not.toContain(upstreamKey)
+})
+
+test("a pinned upstream file changed by the fork is still reported", async () => {
+  const root = await repo()
+  const fixture = await upstreamMerge(root, async () => {
+    await Bun.write(join(root, "upstream", "client.txt"), `token=${upstreamKey}\nfork edit\n`)
+    git(root, "add", "upstream/client.txt")
+  })
+  await Bun.write(join(root, ".gitleaks-upstream"), `${fixture.upstream}\n`)
+  const result = run(root, "range", fixture.fork, fixture.merge)
+  expect(result.code).toBe(2)
+  expect(report(result.output).findings).toEqual([
+    { file: "upstream/client.txt", line: 1, rule: "github-pat", commit: fixture.merge },
+  ])
+  expect(report(result.output).summary).toMatchObject({ commits: 1, upstream_findings: 0 })
+  expect(result.output).not.toContain(upstreamKey)
+})
+
+test("pinned upstream content at a new path is still reported", async () => {
+  const root = await repo()
+  const fixture = await upstreamMerge(root, async () => {
+    await Bun.write(join(root, "fork", "client.txt"), Bun.file(join(root, "upstream", "client.txt")))
+    git(root, "add", "fork/client.txt")
+  })
+  await Bun.write(join(root, ".gitleaks-upstream"), `${fixture.upstream}\n`)
+  const result = run(root, "range", fixture.fork, fixture.merge)
+  expect(result.code).toBe(2)
+  expect(report(result.output).findings).toEqual([
+    { file: "fork/client.txt", line: 1, rule: "github-pat", commit: fixture.merge },
+  ])
+  expect(report(result.output).summary).toMatchObject({ commits: 1, upstream_findings: 1 })
+  expect(result.output).not.toContain(upstreamKey)
+})
+
+test("staged scan skips only an indexed blob identical to the pinned commit at the same path", async () => {
+  const root = await repo()
+  const start = git(root, "rev-parse", "HEAD")
+  git(root, "checkout", "-qb", "upstream")
+  await Bun.write(join(root, "upstream", "client.txt"), `token=${upstreamKey}\n`)
+  git(root, "add", "upstream/client.txt")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "upstream tag")
+  await Bun.write(join(root, ".gitleaks-upstream"), `${git(root, "rev-parse", "HEAD")}\n`)
+  git(root, "checkout", "-q", "--detach", start)
+  git(root, "checkout", "upstream", "--", "upstream/client.txt")
+  const pinned = run(root, "staged")
+  expect(pinned.code).toBe(0)
+  expect(report(pinned.output).summary).toMatchObject({ status: "clean", upstream_findings: 1 })
+  await Bun.write(join(root, "upstream", "client.txt"), `token=${upstreamKey}\nfork edit\n`)
+  git(root, "add", "upstream/client.txt")
+  const changed = run(root, "staged")
+  expect(changed.code).toBe(2)
+  expect(report(changed.output).findings).toEqual([{ file: "upstream/client.txt", line: 1, rule: "github-pat" }])
+  expect(report(changed.output).summary).toMatchObject({ upstream_findings: 0 })
+  expect(changed.output).not.toContain(upstreamKey)
+})
+
+test("a pinned archive is skipped only at its pinned path", async () => {
+  // Fork copies sort before and after the pinned path, so neither the first nor the last occurrence may decide.
+  for (const copy of [undefined, "fork/package.lgp", "zfork/package.lgp"]) {
+    const root = await repo()
+    const start = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-qb", "upstream")
+    await Bun.write(join(root, "settings.xml"), `<token>${upstreamKey}</token>`)
+    expect(Bun.spawnSync(["zip", "-q", "package.lgp", "settings.xml"], { cwd: root }).exitCode).toBe(0)
+    git(root, "add", "package.lgp")
+    git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "upstream tag")
+    await Bun.write(join(root, ".gitleaks-upstream"), `${git(root, "rev-parse", "HEAD")}\n`)
+    git(root, "checkout", "-qb", "fork", start)
+    git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fork", "--allow-empty")
+    const fork = git(root, "rev-parse", "HEAD")
+    git(root, "merge", "--no-ff", "--no-commit", "upstream")
+    if (copy) {
+      await Bun.write(join(root, copy), Bun.file(join(root, "package.lgp")))
+      git(root, "add", copy)
+    }
+    git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "merge upstream tag")
+    const merge = git(root, "rev-parse", "HEAD")
+    const result = run(root, "range", fork, merge)
+    expect(result.code).toBe(copy ? 2 : 0)
+    expect(report(result.output).findings).toEqual(
+      copy ? [{ file: `${copy}!settings.xml`, line: 1, rule: "github-pat", commit: merge }] : [],
+    )
+    expect(report(result.output).summary).toMatchObject({ archives: 1, upstream_findings: copy ? 0 : 1 })
+    expect(result.output).not.toContain(upstreamKey)
+  }
+})
+
+test("without a pin file upstream history and files are scanned as before", async () => {
+  const root = await repo()
+  const fixture = await upstreamMerge(root)
+  const result = run(root, "range", fixture.fork, fixture.merge)
+  expect(result.code).toBe(2)
+  expect(
+    report(result.output)
+      .findings.map((finding) => `${finding.file} ${finding.commit}`)
+      .sort(),
+  ).toEqual(
+    [
+      `upstream/client.txt ${fixture.merge}`,
+      `upstream/client.txt ${fixture.upstream}`,
+      `upstream/old.txt ${fixture.history}`,
+    ].sort(),
+  )
+  expect(report(result.output).summary).toMatchObject({ commits: 4 })
+  expect(report(result.output).summary).not.toHaveProperty("upstream_findings")
+})
+
+test.each(["ref name", "abbreviated SHA", "tag object", "blob"])("a %s pin blocks the scan", async (kind) => {
+  const root = await repo()
+  const base = git(root, "rev-parse", "HEAD")
+  await Bun.write(join(root, "notes.md"), "safe\n")
+  git(root, "add", "notes.md")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "safe")
+  git(root, "tag", "-a", "-m", "release", "v1.0.0", base)
+  const pin = {
+    "ref name": "v1.0.0",
+    "abbreviated SHA": base.slice(0, 12),
+    "tag object": git(root, "rev-parse", "v1.0.0"),
+    blob: git(root, "rev-parse", "HEAD:notes.md"),
+  }[kind]
+  await Bun.write(join(root, ".gitleaks-upstream"), `${pin}\n`)
+  const result = run(root, "range", base, "HEAD")
+  expect(result.code).toBe(1)
+  expect(result.output).toContain("incomplete")
+})
+
+test("a pinned commit missing from the repository is not applied and the scan continues", async () => {
+  const root = await repo()
+  const base = git(root, "rev-parse", "HEAD")
+  await Bun.write(join(root, "config.txt"), `token=${upstreamKey}\n`)
+  git(root, "add", "config.txt")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "added")
+  const head = git(root, "rev-parse", "HEAD")
+  await Bun.write(join(root, ".gitleaks-upstream"), `${"1".repeat(40)}\n`)
+  const result = run(root, "range", base, head)
+  expect(result.code).toBe(2)
+  expect(report(result.output).findings).toEqual([{ file: "config.txt", line: 1, rule: "github-pat", commit: head }])
+  expect(report(result.output).summary).toMatchObject({ upstream_missing: 1, upstream_findings: 0 })
+  expect(result.output).not.toContain(upstreamKey)
+})
+
+// A bare repository stands in for OpenCode: a lightweight and an annotated release tag, and a branch tip that only
+// carries a non-release tag. A commit made after the push exists only in the fork.
+async function opencodeRemote(root: string) {
+  const remote = await mkdtemp(join(tmpdir(), "secret-remote-"))
+  roots.push(remote)
+  git(remote, "init", "-q", "--bare")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "v1.0.0", "--allow-empty")
+  git(root, "tag", "v1.0.0")
+  const lightweight = git(root, "rev-parse", "HEAD")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "v1.1.0", "--allow-empty")
+  git(root, "tag", "-am", "release", "v1.1.0")
+  const annotated = git(root, "rev-parse", "HEAD")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "untagged", "--allow-empty")
+  git(root, "tag", "latest")
+  const untagged = git(root, "rev-parse", "HEAD")
+  git(root, "-c", "core.hooksPath=/dev/null", "push", "-q", remote, "HEAD:refs/heads/dev", "--tags")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fork", "--allow-empty")
+  return { remote, lightweight, annotated, untagged, fork: git(root, "rev-parse", "HEAD") }
+}
+
+// Git rewrites the scanner's constant OpenCode address to the stand-in; only local transport is allowed, so a check
+// that missed the rewrite fails instead of reaching GitHub.
+function pinCheck(root: string, remote: string, ...args: string[]) {
+  return invoke(root, ["pins", ...args], "", {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `url.${remote}.insteadOf`,
+    GIT_CONFIG_VALUE_0: "https://github.com/anomalyco/opencode",
+    GIT_ALLOW_PROTOCOL: "file",
+  })
+}
+
+test("a pin on a release tag commit passes the pin check", async () => {
+  const root = await repo()
+  const opencode = await opencodeRemote(root)
+  await Bun.write(join(root, ".gitleaks-upstream"), `# OpenCode v1.0.0\n${opencode.lightweight}\n`)
+  const result = pinCheck(root, opencode.remote)
+  expect(result.code).toBe(0)
+  expect(report(result.output).summary).toMatchObject({ status: "verified", pins: 1 })
+})
+
+test("a pin on a commit that no release tag names fails the pin check and names it", async () => {
+  const root = await repo()
+  const opencode = await opencodeRemote(root)
+  await Bun.write(join(root, ".gitleaks-upstream"), `${opencode.lightweight}\n${opencode.untagged}\n${opencode.fork}\n`)
+  const result = pinCheck(root, opencode.remote)
+  expect(result.code).toBe(1)
+  expect(result.output).toContain(`pins ${opencode.untagged}, ${opencode.fork}, not the commit of any OpenCode release`)
+  expect(result.output).not.toContain(opencode.lightweight)
+})
+
+test("a pin on the commit of an annotated release tag passes the pin check", async () => {
+  const root = await repo()
+  const opencode = await opencodeRemote(root)
+  await Bun.write(join(root, ".gitleaks-upstream"), `${opencode.annotated}\n`)
+  const result = pinCheck(root, opencode.remote)
+  expect(result.code).toBe(0)
+  expect(report(result.output).summary).toMatchObject({ status: "verified", pins: 1 })
+})
+
+test("an empty pin file passes the pin check without contacting OpenCode", async () => {
+  const root = await repo()
+  const missing = join(root, "missing.git")
+  await Bun.write(join(root, ".gitleaks-upstream"), "# no pins: nothing is exempt from the scan\n")
+  const result = pinCheck(root, missing)
+  expect(result.code).toBe(0)
+  expect(report(result.output).summary).toMatchObject({ status: "verified", pins: 0 })
+  await Bun.write(join(root, ".gitleaks-upstream"), `${git(root, "rev-parse", "HEAD")}\n`)
+  const unreachable = pinCheck(root, missing)
+  expect(unreachable.code).toBe(1)
+  expect(unreachable.output).toContain("Pin check incomplete: cannot list release tags")
+})
+
+test("a merge beyond Git's default rename limit completes range and audit scans", async () => {
+  const root = await repo()
+  // Git 2.43 skips exhaustive rename detection above 1000 x 1000 unmatched files and warns.
+  const files = Array.from({ length: 1001 }, (_, index) => index)
+  await Promise.all(files.map((index) => Bun.write(join(root, "old", `a${index}.txt`), `old ${index}\n`)))
+  git(root, "add", "old")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "old files")
+  const start = git(root, "rev-parse", "HEAD")
+  git(root, "checkout", "-qb", "upstream")
+  git(root, "rm", "-rq", "old")
+  await Promise.all(files.map((index) => Bun.write(join(root, "new", `b${index}.txt`), `new content ${index}\n`)))
+  git(root, "add", "new")
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "replace files")
+  git(root, "checkout", "-qb", "fork", start)
+  git(root, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fork", "--allow-empty")
+  const fork = git(root, "rev-parse", "HEAD")
+  git(root, "-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "-qm", "merge", "upstream")
+  const result = run(root, "range", fork, "HEAD")
+  expect(result.code).toBe(0)
+  expect(report(result.output).summary).toMatchObject({ status: "clean", commits: 2 })
+  const audit = run(root, "audit")
+  expect(audit.code).toBe(0)
+  expect(report(audit.output).summary).toMatchObject({ status: "clean", commits: 5, current_files: 1002 })
+})
+
 test("staged scan blocks a secret without printing its value", async () => {
   const root = await repo()
   const token = "ghp_" + "tR7mPQ2x9L4n6V1s3X5z0C8w2B7d4F6h9J1k"
