@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {join, posix} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const DOMAIN_FILES = [
@@ -67,13 +67,24 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     throw new Error('Root registry.mjs is not a complete 12-domain aggregator; rollback already applied?');
   }
   const suffix = rootSrc.slice(suffixIdx + 3);
-  if (/registry-[A-Za-z0-9_-]+\.mjs/.test(suffix)) {
+  if (suffixReferencesDeletedRegistryFile(suffix)) {
     throw new Error('Root registry.mjs suffix references a domain registry file');
   }
 
   const missingDomainFiles = DOMAIN_FILES.map(([fileName]) => fileName).filter(fileName => !existsSync(join(opsDir, fileName)));
   if (missingDomainFiles.length > 0) {
     throw new Error(`Missing domain registry files before rollback: ${missingDomainFiles.join(', ')}`);
+  }
+  const expectedOpsFiles = new Set([
+    ...DOMAIN_FILES.map(([fileName]) => fileName),
+    ...DOMAIN_FILES.map(([fileName]) => fileName.replace(/\.mjs$/, '.manifest.json')),
+    'core-reserved-identities.json',
+  ]);
+  const unexpectedDomainFiles = readdirSync(opsDir)
+    .filter(name => /^registry-.+\.(?:mjs|manifest\.json)$/.test(name) && !expectedOpsFiles.has(name))
+    .toSorted();
+  if (unexpectedDomainFiles.length > 0) {
+    throw new Error(`Unexpected domain registry files before rollback: ${unexpectedDomainFiles.join(', ')}`);
   }
 
   const groupedImports = new Map();
@@ -266,6 +277,115 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   }
 
   return report;
+}
+
+const DELETED_REGISTRY_FILE_RE = /^(?:registry-.+\.(?:mjs|manifest\.json)|core-reserved-identities\.json)$/;
+
+function unescapeJsLiteral(raw) {
+  return raw.replace(/\\(?:\r\n|[\r\n]|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))/g, (match, uBrace, u4, x2, ch) => {
+    if (uBrace !== undefined) {
+      const code = Number.parseInt(uBrace, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }
+    if (u4 !== undefined) return String.fromCharCode(Number.parseInt(u4, 16));
+    if (x2 !== undefined) return String.fromCharCode(Number.parseInt(x2, 16));
+    if (ch === undefined) return '';
+    if (ch === 'n') return '\n';
+    if (ch === 'r') return '\r';
+    if (ch === 't') return '\t';
+    if (ch === 'b') return '\b';
+    if (ch === 'f') return '\f';
+    if (ch === 'v') return '\v';
+    if (ch === '0') return '\0';
+    return ch;
+  });
+}
+
+function referencesDeletedRegistryFile(value) {
+  const clean = value.split(/[?#]/, 1)[0].replaceAll('\\', '/');
+  const base = posix.basename(posix.normalize(clean));
+  return DELETED_REGISTRY_FILE_RE.test(base);
+}
+
+function suffixReferencesDeletedRegistryFile(suffix) {
+  const literals = [];
+  collectStringLiterals(suffix, 0, suffix.length, literals, false);
+  return literals.some(raw => referencesDeletedRegistryFile(unescapeJsLiteral(raw)));
+}
+
+function collectStringLiterals(src, start, end, out, stopOnBrace) {
+  let i = start;
+  let braceDepth = 0;
+  while (i < end) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < end && src[i] !== '\n' && src[i] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < end && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < end) {
+        if (src[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (src[j] === quote) break;
+        j += 1;
+      }
+      out.push(src.slice(i + 1, j));
+      i = j + 1;
+      continue;
+    }
+    if (ch === '`') {
+      let j = i + 1;
+      let stitched = '';
+      let quasiStart = j;
+      while (j < end) {
+        if (src[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (src[j] === '$' && src[j + 1] === '{') {
+          const quasi = src.slice(quasiStart, j);
+          out.push(quasi);
+          stitched += quasi + 'X';
+          j = collectStringLiterals(src, j + 2, end, out, true);
+          quasiStart = j;
+          continue;
+        }
+        if (src[j] === '`') {
+          const quasi = src.slice(quasiStart, j);
+          out.push(quasi);
+          stitched += quasi;
+          out.push(stitched);
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+    if (stopOnBrace) {
+      if (ch === '{') {
+        braceDepth += 1;
+      } else if (ch === '}') {
+        if (braceDepth === 0) return i + 1;
+        braceDepth -= 1;
+      }
+    }
+    i += 1;
+  }
+  return i;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

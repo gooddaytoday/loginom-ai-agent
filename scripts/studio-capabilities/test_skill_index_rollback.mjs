@@ -196,3 +196,45 @@ test('rollback validates SKILL.md and every domain registry before mutating any 
     assert.equal(readFileSync(join(ops3, 'registry.mjs'), 'utf8'), reg3Before);
   }
 });
+
+test('rollback rejects obfuscated/extra suffix references and unexpected domain files without mutating disk', t => {
+  const cases = [
+    ["export const extra = () => import('./registry-extra.v2.mjs');\n", /suffix references a domain registry/],
+    ["import './registry-stor\\u0061ge.mjs';\n", /suffix references a domain registry/],
+    ["import './sub/../registry-storage.mjs?v=1';\n", /suffix references a domain registry/],
+    ["export const load = name => import(`./registry-${name}.mjs`);\n", /suffix references a domain registry/],
+    ["import './core-reserved-identities.json';\n", /suffix references a domain registry/],
+  ];
+  for (const [suffix, pattern] of cases) {
+    const dir = cloneFixture(t);
+    const opsDir = join(dir, 'packages/loginom-runtime/client/lib/studio-ops');
+    const regPath = join(opsDir, 'registry.mjs');
+    const regBefore = readFileSync(regPath, 'utf8');
+    writeFileSync(regPath, `${regBefore}\n${suffix}`, 'utf8');
+    assert.throws(() => rollbackStudioRouting(dir, {with2249: false}), pattern);
+    assert.equal(readFileSync(regPath, 'utf8'), `${regBefore}\n${suffix}`);
+    assert.equal(readdirSync(opsDir).filter(n => /^registry-.+\.mjs$/.test(n)).length, 12);
+  }
+
+  // Unexpected on-disk registry-extra.v2.mjs must abort in Phase 1 and survive untouched.
+  const dirUnexpected = cloneFixture(t);
+  const opsUnexpected = join(dirUnexpected, 'packages/loginom-runtime/client/lib/studio-ops');
+  const regUnexpectedPath = join(opsUnexpected, 'registry.mjs');
+  const regUnexpectedBefore = readFileSync(regUnexpectedPath, 'utf8');
+  const extraPath = join(opsUnexpected, 'registry-extra.v2.mjs');
+  writeFileSync(extraPath, 'export const EXTRA = [];\n', 'utf8');
+  assert.throws(() => rollbackStudioRouting(dirUnexpected, {with2249: false}), /Unexpected domain registry files.*registry-extra\.v2\.mjs/);
+  assert.equal(existsSync(extraPath), true);
+  assert.equal(readFileSync(regUnexpectedPath, 'utf8'), regUnexpectedBefore);
+  assert.equal(readdirSync(opsUnexpected).filter(n => /^registry-.+\.mjs$/.test(n)).length, 13);
+
+  // Positive case: unrelated filename containing registry-storage.mjs substring and comments mentioning it must succeed.
+  const dirOk = cloneFixture(t);
+  const opsOk = join(dirOk, 'packages/loginom-runtime/client/lib/studio-ops');
+  const regOkPath = join(opsOk, 'registry.mjs');
+  const okSuffix = "\nexport const helperPath = './other-registry-storage.mjs'; // registry-storage.mjs comment\n";
+  writeFileSync(regOkPath, `${readFileSync(regOkPath, 'utf8')}${okSuffix}`, 'utf8');
+  const report = rollbackStudioRouting(dirOk, {with2249: false});
+  assert.equal(report.symbols, 106);
+  assert.ok(readFileSync(regOkPath, 'utf8').endsWith(okSuffix));
+});
