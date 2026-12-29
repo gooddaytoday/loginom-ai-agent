@@ -484,7 +484,28 @@ def write_oracle_report(report: dict[str, Any], output: Path | None) -> int:
     return 0 if report["verdict"] == "PASS" else 1
 
 
-def prepared_smoke_outputs(events, package_path, *tools):
+SMOKE_ACTION_KEYS = {
+    "dock_scenario_notes": "scenario.notes",
+    "dock_visualizer_data_quality": "visualizer.data_quality",
+    "dock_connection_sqlite": "connection.sqlite",
+    "dock_connection_sqlite_manage": "connection.sqlite.manage",
+    "dock_connection_selection": "connection.selection",
+    "dock_connection_manage": "connection.manage",
+}
+
+
+def smoke_receipt_matches_call(call):
+    receipt = call.get("receipt")
+    action_key = SMOKE_ACTION_KEYS.get(call["short_tool"])
+    operation_id = call["input"].get("operation_id")
+    return (
+        isinstance(receipt, dict) and isinstance(receipt.get("output"), dict)
+        and action_key is not None and receipt.get("action_key") == action_key
+        and isinstance(operation_id, str) and bool(operation_id) and receipt.get("operation_id") == operation_id
+    )
+
+
+def prepared_smoke_outputs(events, package_path, *tools, require_action=True):
     """Yield successful, unsaved operation readbacks in the seeded scenario."""
     scope = None
     for call in events["tool_calls"]:
@@ -500,15 +521,19 @@ def prepared_smoke_outputs(events, package_path, *tools):
             scope = ids if (workspace.get("status") == "READY" and workspace.get("target_verified") is True
                             and package.get("path") == package_path
                             and all(isinstance(value, str) and value for value in ids)) else None
-        if scope is None or name not in tools or not receipt_succeeded(call):
+        if (scope is None or name not in tools or not receipt_succeeded(call)
+                or not smoke_receipt_matches_call(call)):
             continue
-        out = extract_receipt_payload(call["receipt"])
+        out = call["receipt"]["output"]
         inputs = call["input"]
         action = inputs.get("action")
-        # Some readbacks omit the request discriminator, including Data Quality.
-        if (scope == (out.get("document_id"), out.get("workflow_id"))
-                and out.get("package_saved") is False
-                and isinstance(action, str) and out.get("action", action) == action):
+        if (
+            scope == (inputs.get("document_id"), inputs.get("workflow_id"))
+            and scope == (out.get("document_id"), out.get("workflow_id"))
+            and out.get("package_saved") is False
+            and isinstance(action, str) and action
+            and (out.get("action") == action or not require_action and "action" not in out)
+        ):
             yield name, inputs, out
 
 

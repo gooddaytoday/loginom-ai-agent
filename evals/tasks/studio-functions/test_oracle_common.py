@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import uuid
 import zipfile
 from pathlib import Path
 import sys
@@ -125,6 +126,38 @@ class TestOracleCommon(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(sorted(oc.load_literal_secrets(sf)), ["OnlyThisKey456", "OnlyThisPassword123"])
 
+    def test_prepared_smoke_readback_must_match_the_call(self):
+        scope = {"document_id": "doc-1", "workflow_id": "flow-1"}
+        package = "/qa/packages/example.lgp"
+        prepare = smoke_event("dock_prepare", {}, {
+            "prepared": True, "workspace": {
+                "status": "READY", "target_verified": True, "document_id": scope["document_id"],
+                "workflow_ref": {"workflow_id": scope["workflow_id"]}, "package_ref": {"path": package},
+            },
+        })
+        tool = "dock_scenario_notes"
+        inputs = {**scope, "action": "read", "operation_id": "notes-read"}
+        output = {**scope, "action": "read", "package_saved": False}
+        receipt = {"status": "SUCCEEDED", "action_key": "scenario.notes",
+                   "operation_id": inputs["operation_id"], "output": output}
+        for name, patch, reply, accepted in (
+            ("valid", {}, receipt, True),
+            ("flat", {}, {**receipt, "output": None, **output}, False),
+            ("wrong tool", {}, {**receipt, "action_key": "connection.sqlite"}, False),
+            ("wrong operation", {}, {**receipt, "operation_id": "stale-read"}, False),
+            ("wrong request scope", {"workflow_id": "elsewhere"}, receipt, False),
+            ("wrong receipt scope", {}, {**receipt, "output": {**output, "document_id": "another-doc"}}, False),
+            ("wrong action", {}, {**receipt, "output": {**output, "action": "annotation_delete"}}, False),
+            ("missing action", {}, {**receipt, "output": {**scope, "package_saved": False}}, False),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                event = smoke_event(tool, {**inputs, **patch}, output)
+                event["part"]["state"]["output"] = json.dumps(reply)
+                events_path = Path(tmp) / "events.jsonl"
+                events_path.write_text("\n".join(map(json.dumps, (prepare, event))), encoding="utf-8")
+                events = oc.parse_events_file(events_path)
+                self.assertEqual(bool(list(oc.prepared_smoke_outputs(events, package, tool))), accepted)
+
     def test_verify_seed_files_unchanged(self) -> None:
         seed = {"files": [{"container_path": "/workdir/UserStorage/qa/a.lgp", "sha256": "aaa"}]}
         good = {"storage_files": {"/workdir/UserStorage/qa/a.lgp": {"sha256": "aaa"}}}
@@ -191,13 +224,20 @@ class TestOracleCommon(unittest.TestCase):
 
 def smoke_event(tool, inputs, output, *, status="SUCCEEDED"):
     """Build a CLI event with the installed adapter's receipt shape."""
-    reply = output if tool == "dock_prepare" else {"status": status, "output": output}
+    reply = output
+    if tool != "dock_prepare":
+        inputs = {"operation_id": uuid.uuid4().hex, **inputs}
+        reply = {
+            "status": status, "output": output,
+            "action_key": oc.SMOKE_ACTION_KEYS[tool],
+            "operation_id": inputs["operation_id"],
+        }
     return {"type": "tool_use", "part": {"type": "tool", "tool": "loginom_" + tool, "state": {
         "status": "completed", "input": inputs, "output": json.dumps(reply, ensure_ascii=False),
     }}}
 
 
-def evaluate_smoke(oracle, events, *, exit_code=0, changed_file=None):
+def evaluate_smoke(oracle, events, *, exit_code=0, changed_file=None, final_text=None):
     """Run the real oracle against temporary attempt artifacts and fixture hashes."""
     scope = {"document_id": "doc-1", "workflow_id": "flow-1"}
     package_path = "/qa_designer/packages/" + oracle.PACKAGE
@@ -219,7 +259,10 @@ def evaluate_smoke(oracle, events, *, exit_code=0, changed_file=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         event_path, manifest, inspect = (root / name for name in ("events.jsonl", "seed.json", "inspect.json"))
-        event_path.write_text("\n".join(json.dumps(ev) for ev in [prepare, *events]), encoding="utf-8")
+        trace = [prepare, *events]
+        if final_text is not None:
+            trace.append({"type": "text", "part": {"text": final_text}})
+        event_path.write_text("\n".join(map(json.dumps, trace)), encoding="utf-8")
         manifest.write_text(json.dumps({"task_id": oracle.TASK_ID, "files": records}), encoding="utf-8")
         inspect.write_text(json.dumps({"storage_files": {
             row["container_path"]: {"sha256": "wrong" if row["name"] == changed_file else row["sha256"]}

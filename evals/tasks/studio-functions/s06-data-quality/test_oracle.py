@@ -1,5 +1,6 @@
 """Contract tests for the calculated data quality summary."""
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -31,18 +32,41 @@ def quality_events(**read_override):
     ]
 
 
+def configure_event(**options):
+    calc = quality_events()[0]["part"]["state"]
+    return smoke_event("dock_visualizer_data_quality", {
+        **{key: value for key, value in calc["input"].items() if key != "operation_id"},
+        "action": "configure", **options,
+    }, json.loads(calc["output"])["output"])
+
+
+REPORT = "Количество записей: 5; количество полей: 2 (RecordId, Amount); полных записей: 4 (80%)."
+
+
+def evaluate_quality(events, final_text=REPORT):
+    return evaluate_smoke(oracle, events, final_text=final_text)
+
+
 class QualityOracleTest(unittest.TestCase):
     def test_summary_requires_calculated_counts_from_fixture_csv(self):
         for events, expected in ((quality_events(), "PASS"),
                                  (quality_events(dataset={"rows": "4", "columns": "2", "full_records": "80,00%"}), "FAIL")):
             with self.subTest(expected=expected):
-                result = evaluate_smoke(oracle, events)
+                result = evaluate_quality(events)
                 self.assertEqual(result["verdict"], expected, result["failures"])
 
     def test_rejects_summary_from_a_different_card_or_port(self):
         for patch in ({"view_guid": "another-card"}, {"output_port": "Output_Data-1"}):
             with self.subTest(patch=patch):
-                self.assertEqual(evaluate_smoke(oracle, quality_events(**patch))["verdict"], "FAIL")
+                self.assertEqual(evaluate_quality(quality_events(**patch))["verdict"], "FAIL")
+
+    def test_rejects_readback_bound_to_a_different_requested_port(self):
+        events = quality_events()
+        events[1]["part"]["state"]["input"]["output_port"] = "Output_Data-1"
+        self.assertEqual(evaluate_quality(events)["verdict"], "FAIL")
+
+    def test_rejects_an_explicit_action_that_does_not_match_the_request(self):
+        self.assertEqual(evaluate_quality(quality_events(action="calculate"))["verdict"], "FAIL")
 
     def test_rejects_unselected_or_truncated_fields(self):
         for patch in (
@@ -50,11 +74,50 @@ class QualityOracleTest(unittest.TestCase):
             {"fields": [{"name": "RecordId", "selected": True}, {"name": "Amount", "selected": False}]},
         ):
             with self.subTest(patch=patch):
-                self.assertEqual(evaluate_smoke(oracle, quality_events(**patch))["verdict"], "FAIL")
+                self.assertEqual(evaluate_quality(quality_events(**patch))["verdict"], "FAIL")
 
     def test_rejects_read_without_calculation(self):
-        self.assertEqual(evaluate_smoke(oracle, quality_events()[1:])["verdict"], "FAIL")
+        self.assertEqual(evaluate_quality(quality_events()[1:])["verdict"], "FAIL")
+
+    def test_discarded_configuration_does_not_count_as_calculation(self):
+        events = [configure_event(discard_dialog=True), quality_events()[1]]
+        self.assertEqual(evaluate_quality(events)["verdict"], "FAIL")
+
+    def test_configuration_without_recalculation_invalidates_the_summary(self):
+        stale = quality_events() + [configure_event(calculate=False, deselect_all=True)]
+        for events, expected in (
+            (stale, "FAIL"),
+            (stale + quality_events()[1:], "FAIL"),
+            (stale + quality_events()[:1], "FAIL"),
+            (stale + quality_events(), "PASS"),
+            ([configure_event(select_all=True), quality_events()[1]], "PASS"),
+            (quality_events() + [configure_event(discard_dialog=True)], "PASS"),
+        ):
+            with self.subTest(expected=expected, events=len(events)):
+                result = evaluate_quality(events)
+                self.assertEqual(result["verdict"], expected, result["failures"])
+
+    def test_checks_reported_counts_percentage_and_field_names(self):
+        for text, expected in (
+            (REPORT, "PASS"),
+            ("5 строк, 2 поля: `RecordId`, `Amount`. Полных записей — 4 из 5 (80,00 %).", "PASS"),
+            ("5 rows, 2 fields (RecordId, Amount), 4 complete records (80.0%).", "PASS"),
+            ("5 записей и 2 поля (RecordId, Amount). Полных записей: 80% (4 из 5).", "PASS"),
+            ("| Записи | 5 |\n| Поля | 2 |\n| Полные записи | 4 (80%) |\nRecordId, Amount", "PASS"),
+            ("", "FAIL"),
+            (REPORT.replace("записей: 5", "записей: 99"), "FAIL"),
+            (REPORT.replace("полей: 2", "полей: 20"), "FAIL"),
+            (REPORT.replace("записей: 4", "записей: 3"), "FAIL"),
+            (REPORT.replace("записей: 4", "записей: 4 из 6"), "FAIL"),
+            (REPORT.replace("80%", "180%"), "FAIL"),
+            (REPORT.replace("Amount", "AmountTotal"), "FAIL"),
+            (REPORT + " Количество записей: 99.", "FAIL"),
+            (REPORT + " Доля полных записей: 90%.", "FAIL"),
+        ):
+            with self.subTest(text=text):
+                result = evaluate_quality(quality_events(), text)
+                self.assertEqual(result["verdict"], expected, result["failures"])
 
     def test_rejects_wrong_completeness_even_with_correct_dimensions(self):
         events = quality_events(dataset={"rows": "5", "columns": "2", "full_records": "100,00%"})
-        self.assertEqual(evaluate_smoke(oracle, events)["verdict"], "FAIL")
+        self.assertEqual(evaluate_quality(events)["verdict"], "FAIL")

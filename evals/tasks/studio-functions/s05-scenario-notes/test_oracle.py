@@ -37,6 +37,14 @@ class NotesOracleTest(unittest.TestCase):
                 result = evaluate_smoke(oracle, events)
                 self.assertEqual(result["verdict"], expected, result["failures"])
 
+    def test_allows_enabling_markdown_before_the_initial_read(self):
+        for changed in (True, False):
+            with self.subTest(changed=changed):
+                events = [note_event("set_markdown", markdown_enabled=True, changed=changed), *lifecycle()]
+                events[0]["part"]["state"]["input"]["markdown_enabled"] = True
+                result = evaluate_smoke(oracle, events)
+                self.assertEqual(result["verdict"], "PASS", result["failures"])
+
     def test_rejects_replaced_note_or_note_still_on_canvas(self):
         for events in (
             lifecycle(updated_id="another-note"),

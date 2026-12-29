@@ -39,7 +39,7 @@ def check_case(events, package_path):
         action = inputs["action"]
         if action == "read":
             reads[-1].append(out)
-        else:
+        elif action != "set_markdown":
             mutations.append((action, out))
             reads.append([])
     scope = {(out["document_id"], out["workflow_id"]) for _, _, out in outputs}

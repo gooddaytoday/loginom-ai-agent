@@ -16,6 +16,16 @@ INVENTORY = "dock_connection_sqlite_manage"
 SELECTION = "dock_connection_selection"
 WIZARD = "dock_connection_sqlite"
 
+NON_MUTATING_ACTIONS = {
+    WIZARD: {"check_provider", "read", "cancel"},
+    INVENTORY: {"list_cards", "inspect_references"},
+    SELECTION: {
+        "inspect_empty_menus", "select_and_inspect_menus", "inspect_view_controls",
+        "inspect_search_filter_dialogs", "preview_delete_prompt",
+    },
+    "dock_connection_manage": {"list", "read_access"},
+}
+
 
 def fixture_connection():
     with zipfile.ZipFile(FIXTURES / PACKAGE) as archive:
@@ -31,6 +41,40 @@ def normalized_id(value):
     return value.strip("{}").lower() if isinstance(value, str) else None
 
 
+def same_settings(left, right):
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    # Studio can omit the title and comment when the request uses a connection ID.
+    optional = {"title", "comment"}
+    return (
+        {key: value for key, value in left.items() if key not in optional}
+        == {key: value for key, value in right.items() if key not in optional}
+        and all(left[key] == right[key] for key in optional & left.keys() & right.keys())
+    )
+
+
+def connection_change_possible(call, baseline, connection_id, label):
+    action = call["input"].get("action")
+    if isinstance(action, str) and action in NON_MUTATING_ACTIONS[call["short_tool"]]:
+        return False
+    if not oc.smoke_receipt_matches_call(call):
+        return True
+    receipt = call["receipt"]
+    if action != "test":
+        return receipt.get("status") != "NOT_APPLIED" or receipt.get("effect_possible") is not False
+    out = receipt["output"]
+    tested = out.get("tested_settings")
+    targets_fixture = any(
+        normalized_id(item.get("connection_id")) == connection_id.lower() or item.get("label") == label
+        for item in (call["input"], out)
+    )
+    return (
+        out.get("file_creation_possible") is not False or out.get("journal_change_possible") is not False
+        or not same_settings(tested, out.get("settings"))
+        or (targets_fixture and not same_settings(tested, baseline))
+    )
+
+
 def check_case(events, package_path):
     connection_id, label, database = fixture_connection()
     expected_settings = {"mode": "memory", "database": database, "create_if_missing": False}
@@ -43,15 +87,10 @@ def check_case(events, package_path):
                 and out.get("label") == label and out.get("active") is False)
 
     inventory = selected = read = tested = reread = False
-    modified = False
     baseline = None
     scope = None
     for tool, inputs, out in oc.prepared_smoke_outputs(events, package_path, INVENTORY, SELECTION, WIZARD):
         action = inputs["action"]
-        if (tool == WIZARD and action not in {"check_provider", "read", "test", "cancel"}
-                or tool == INVENTORY and action not in {"list_cards", "inspect_references"}
-                and out.get("cancelled") is not True):
-            modified = True
         current_scope = out["document_id"], out["workflow_id"]
         if tool == INVENTORY and action == "list_cards":
             cards = out.get("connections")
@@ -73,17 +112,23 @@ def check_case(events, package_path):
             if action == "read":
                 settings = out.get("settings")
                 if tested:
-                    reread = settings == baseline
+                    reread = same_settings(settings, baseline)
                 else:
                     read = settings_match(settings)
                     baseline = settings if read else None
             elif action == "test" and read:
                 tested = (
-                    out.get("test_passed") is True and out.get("settings") == baseline
-                    and out.get("tested_settings") == baseline and out.get("file_creation_possible") is False
+                    out.get("test_passed") is True and same_settings(out.get("settings"), baseline)
+                    and same_settings(out.get("tested_settings"), baseline) and out.get("file_creation_possible") is False
                     and out.get("journal_change_possible") is False
                 )
                 reread = False
+
+    # Inspect the complete call history, including attempts that did not produce a usable readback.
+    modified = any(
+        connection_change_possible(call, baseline, connection_id, label)
+        for call in oc.find_tool_calls(events, *NON_MUTATING_ACTIONS)
+    )
     return [
         oc.make_check("sqlite-inventory", inventory, "One seeded memory SQLite card found"),
         oc.make_check("connection-selected", selected, "Same card selected with its Test command enabled"),
