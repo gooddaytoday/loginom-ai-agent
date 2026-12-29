@@ -1,0 +1,6 @@
+name,type,value
+Status,string,amber
+Count,integer,4
+Enabled,boolean,False
+Empty,string,""
+Missing,integer,?

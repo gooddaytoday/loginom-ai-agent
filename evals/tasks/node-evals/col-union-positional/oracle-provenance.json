@@ -1,0 +1,16 @@
+{
+  "task_id": "col-union-positional",
+  "source_base": "1570ff7fcf0ee8b94c3ae791405cafb390145a0d",
+  "input_sources": {
+    "data/main.csv": "docs/node-development/nodes/transform-coluniondata/acceptance/v040/fixtures/main.csv",
+    "data/attached.csv": "docs/node-development/nodes/transform-coluniondata/acceptance/v040/fixtures/attached.csv"
+  },
+  "sha256": {
+    "data/main.csv": "54d0414b713639fde533166906c8c66aee4c67e12aebd4667beb88b895d1b54b",
+    "data/attached.csv": "ae8843d337948d90316b637f2374f6974b68b3caa06aee38327c62c6e006f447",
+    "prompt.md": "f8ea46e210e2a249309fb66b4cd5761d3433d793f31122f495dce26fb12aef6f",
+    "task.json": "74210bd128e3542506a2ad4b3b611568c88802632f5332a16c13468a0f2ddbf2",
+    "oracle.py": "5f8ccc42dcfd7ba8daab75d460b144e2844edfc272e9708a1c975f0382e2fd59",
+    "oracle.csv": "ff2a35bd1ed88eb3d4530f4cce689ee06cc8e061e72618045a528c1ee05b209f"
+  }
+}

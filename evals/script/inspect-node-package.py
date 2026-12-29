@@ -27,7 +27,8 @@ def base_node_guid(unit, reference):
 
 def xml_settings(element):
     return {"tag": element.tag, "attributes": element.attrib,
-            "children": [xml_settings(child) for child in element]}
+            "children": [xml_settings(child) for child in element],
+            **({"text": element.text} if element.text and element.text.strip() else {})}
 
 
 def inspect_node(item, scope, unit, *, service=False, settings=False):
@@ -36,7 +37,7 @@ def inspect_node(item, scope, unit, *, service=False, settings=False):
     component_type = component.get(TYPE) if component is not None else None
     if engine is None and not component_type and not service:
         raise ValueError("node without engine")
-    node_type = engine.get(TYPE) if engine is not None else component_type
+    node_type = (engine.get(TYPE) if engine is not None else None) or component_type
     columns = []
     input_columns = (engine.findall("./ColumnDefs/Item") if node_type == "TBGImportTextFile" and engine is not None
                      else item.findall("./Component/InputSockets/Item[@Name='DataSource']/Socket/DataSource/ColumnDefs/Item"))
@@ -81,6 +82,29 @@ def inspect_node(item, scope, unit, *, service=False, settings=False):
     ]
     if special_ports:
         node["special_ports"] = special_ports
+    if settings:
+        node["attributes"] = item.attrib
+        node["ports"] = [
+            {"direction": direction, "attributes": port.attrib}
+            for collection, direction in PORT_COLLECTIONS
+            for port in item.findall(f"./{collection}/Item")
+        ]
+        node["output_schemas"] = [
+            {"socket": socket.attrib, "columns": [column.attrib for column in socket.findall(
+                "./Socket/DataSource/ColumnDefs/Item")]}
+            for socket in item.findall("./Component/OutputSockets/Item")
+        ]
+        node["port_settings"] = [
+            {"direction": direction, **xml_settings(socket)}
+            for collection, direction in (("InputSockets", "input"), ("OutputSockets", "output"))
+            for socket in item.findall(f"./Component/{collection}/Item")
+            if socket.get("Name") in ("Params", "Answers", "Page", "Variables", "UserVariables", "DataTree")
+        ]
+        if component is not None:
+            node["component_settings"] = [
+                xml_settings(child) for child in component
+                if child.tag not in ("Engine", "InputSockets", "OutputSockets", "InternalComponent")
+            ]
     if settings and engine is not None:
         node["engine_children"] = [xml_settings(child) for child in engine if child.tag != "ModelUnit"]
         field_columns = (*input_columns, *engine.findall("./ColumnDefs/Item")) if node_type != "TBGImportTextFile" else input_columns
@@ -104,7 +128,7 @@ def inspect_links(workflow, collection, scope):
 
 
 def inspect(package, unpacked, *, settings=False):
-    nodes, links, model_units = [], [], []
+    nodes, links, model_units, service_nodes, service_links = [], [], [], [], []
     with zipfile.ZipFile(package) as archive:
         names = archive.namelist()
         units = [name for name in names if re.fullmatch(r"Unit_[0-9]+/Unit.xml", name)]
@@ -128,6 +152,10 @@ def inspect(package, unpacked, *, settings=False):
                         for child in model_unit.findall("./WorkFlow"):
                             nested[child] = (model_unit, scope, item.get("Guid"))
                 links.extend(inspect_links(workflow, "Links", scope))
+                if settings and parent_scope is None:
+                    service_nodes.extend(inspect_node(item, scope, current_unit, service=True, settings=True)
+                                         for item in workflow.findall("./ServiceNodes/Item"))
+                    service_links.extend(inspect_links(workflow, "ServiceLinks", scope))
                 if parent_scope is not None:
                     # Regular nodes and links retain their legacy positions and scope IDs.
                     model_units.append({
@@ -139,6 +167,9 @@ def inspect(package, unpacked, *, settings=False):
     if len({(n['scope'], n['id']) for n in nodes}) != len(nodes):
         raise ValueError("duplicate node GUID")
     result = {"nodes": nodes, "links": links}
+    if settings:
+        result["service_nodes"] = service_nodes
+        result["service_links"] = service_links
     if model_units:
         result["model_units"] = model_units
     return result

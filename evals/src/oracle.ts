@@ -40,7 +40,7 @@ export function compareCsv(expected: string, actual: string, tolerance = 0.01, c
       throw new Error("Колонки oracle CSV не совпадают с контрактом")
     }
     for (const [name, limit] of Object.entries(contract.realTolerances ?? {})) {
-      if (contract.columns[name] !== "real" || !Number.isFinite(limit) || limit < 0)
+      if (!["real", "variant"].includes(contract.columns[name] ?? "") || !Number.isFinite(limit) || limit < 0)
         throw new Error(`Некорректный допуск для колонки ${name}`)
     }
   }
@@ -60,13 +60,14 @@ export function compareCsv(expected: string, actual: string, tolerance = 0.01, c
     if (row.length !== right[index]?.length) return { passed: false, error: `Строка ${index}: количество полей не совпадает` }
     for (const [column, value] of row.entries()) {
       const found = right[index]?.[positions[column] ?? -1] ?? ""
-      if (value === found) continue
       const name = columns[column]!
       const type = contract?.columns[name]
+      if (type === "json" ? sameCompactJson(value, found) : value === found) continue
+      if (type === "boolean" && /^(?:true|false)$/i.test(value) && value.toLowerCase() === found.toLowerCase()) continue
       if (type === "integer" && /^[+-]?\d+$/.test(value) && /^[+-]?\d+$/.test(found) && BigInt(value) === BigInt(found)) continue
-      if (type === undefined || type === "real") {
+      if (type === undefined || type === "real" || type === "variant" && contract?.realTolerances?.[name] !== undefined) {
         const expectedNumber = number(value)
-        const actualNumber = number(found)
+        const actualNumber = contract?.delimiter === "," && found.includes(",") ? undefined : number(found)
         if (expectedNumber !== undefined && actualNumber !== undefined) {
           const limit = contract ? contract.realTolerances?.[name] ?? 0 : tolerance
           const legacyRounding = !contract && tolerance ? Number.EPSILON * Math.max(1, Math.abs(expectedNumber), Math.abs(actualNumber)) : 0
@@ -79,7 +80,7 @@ export function compareCsv(expected: string, actual: string, tolerance = 0.01, c
   return { passed: true, error: null }
 }
 
-function parseCsv(source: string, delimiter?: "," | ";") {
+export function parseCsv(source: string, delimiter?: "," | ";") {
   const rows: string[][] = []
   const text = source.replace(/^\uFEFF/, "")
   const header = text.split(/\r?\n/, 1)[0]?.replace(/"(?:[^"]|"")*"/g, "") ?? ""
@@ -140,4 +141,28 @@ function number(value: string) {
   if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) return undefined
   const parsed = Number(value.replace(",", "."))
   return Number.isFinite(parsed) ? parsed : undefined
+}
+
+// Compare ordered JSON tokens. Parsing an entire object as JS values would round Int64.
+function sameCompactJson(expected: string, actual: string) {
+  function tokens(source: string) {
+    try {
+      JSON.parse(source)
+    } catch {
+      return undefined
+    }
+    const parts = source.match(/"(?:[^"\\]|\\.)*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\]:,]/gu)
+    if (!parts || parts.join("") !== source) return undefined
+    return parts.map(part => {
+      if (part.startsWith('"')) return JSON.stringify(JSON.parse(part))
+      const [match, sign, whole, fraction = "", exponent = "0"] = /^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(part) ?? []
+      if (!match) return part
+      const digits = (whole + fraction).replace(/^0+/, "")
+      const coefficient = digits.replace(/0+$/, "")
+      if (!coefficient) return "0"
+      return `${sign}${coefficient}e${BigInt(exponent) + BigInt(digits.length - coefficient.length - fraction.length)}`
+    })
+  }
+  const left = tokens(expected), right = tokens(actual)
+  return left !== undefined && right !== undefined && left.length === right.length && left.every((part, i) => part === right[i])
 }

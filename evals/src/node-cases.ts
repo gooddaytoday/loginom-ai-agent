@@ -120,3 +120,176 @@ export const genericNodeCases: Record<string, GenericNodeCase> = {
     realTolerances: { Pirson: 1e-8 },
   },
 }
+
+type Schema = Readonly<Record<string, string>>
+export type NodeStage = {
+  engine: string
+  type: string
+  mode: string
+  vendor?: string
+  aliases?: readonly string[]
+  inputFile?: string
+}
+export type StageLink = [from: string, to: string, kind?: "variables" | "tree" | "connection", output?: number, input?: number]
+export type NativeNodeCase = {
+  stages: Record<string, NodeStage>
+  links: StageLink[]
+  acceptance: { from: string; to: string; unlinked?: true; types?: string[] }
+  input?: { file: string; fields?: Schema }
+  fields: Schema
+  port?: number
+  realTolerances?: Record<string, number>
+}
+
+const textImport = { engine: "TBGImportTextFile", type: "imports.text", mode: "delimited" }
+const textExport = { engine: "TBGExportTextFile", type: "exports.text", mode: "delimited" }
+const toColumns = { engine: "TBGVariablesToDataEngine", type: "variables.to_table", mode: "columns" }
+const varCalc = { engine: "TBGCalcVariables", type: "variables.calculator", mode: "expression" }
+const supernode = { engine: "TBGModelGenericComponentEngine", type: "control.supernode", mode: "tabular_boundary" }
+const custom = "TBGCustomModelComponentEngine"
+const lgdInput = { engine: "TBGImportNative", type: "imports.lgd", mode: "native" }
+const codeAmount = { Code: "string", Amount: "real" }
+const lgdRows = { Id: "integer", ...codeAmount }
+const pages = { PageNo: "integer", Limit: "integer", Skip: "integer" }
+const segments = { RowID: "integer", Segment: "string", Target: "string", Note: "string" }
+const orders = { OrderID: "integer", Region: "string", Amount: "real", Paid: "boolean", Note: "string" }
+const documents = { file: "documents.csv", fields: { RowID: "integer", Document: "string" } }
+
+function table(input: NativeNodeCase["input"], target: NodeStage, fields: Schema,
+  options: Pick<NativeNodeCase, "port" | "realTolerances"> = {}): NativeNodeCase {
+  return {
+    stages: { source: textImport, target, result: textExport },
+    links: [["source", "target"], ["target", "result", undefined, options.port]],
+    acceptance: { from: textImport.engine, to: textExport.engine }, input, fields, ...options,
+  }
+}
+
+function variables(source: NodeStage, target: NodeStage | undefined, fields: Schema,
+  input?: NativeNodeCase["input"], extraSources: Record<string, NodeStage> = {}): NativeNodeCase {
+  return {
+    stages: { source, ...extraSources, ...(target ? { target } : {}), columns: toColumns, result: textExport },
+    links: [
+      ...(target ? [["source", "target", input ? undefined : "variables"] satisfies StageLink] : []),
+      ...Object.keys(extraSources).map((name, i): StageLink => [name, "target", "variables", 0, i + 1]),
+      [target ? "target" : "source", "columns", "variables"], ["columns", "result"],
+    ],
+    acceptance: { from: source.engine, to: textExport.engine }, input, fields,
+  }
+}
+
+function tree(target: NodeStage, fields: Schema): NativeNodeCase {
+  return {
+    stages: {
+      source: textImport,
+      tree: { engine: "TBGJSONToTreeEngine", type: "trees.from_json", mode: "auto_structure" },
+      target, result: textExport,
+    },
+    links: [["source", "tree"], ["tree", "target", "tree"], ["target", "result"]],
+    acceptance: { from: textImport.engine, to: textExport.engine,
+      types: [textImport.engine, "JSONToTree", target.mode === "serialize" ? "TreeToJSON" : "TreeToData", textExport.engine] },
+    input: documents, fields,
+  }
+}
+
+export const nativeNodeCases: Record<string, NativeNodeCase> = {
+  "variables-calculator-expr": variables(varCalc, undefined,
+    { remainder: "integer", amount: "real", title: "string", below_limit: "boolean" }),
+  "variables-replace-subset": variables(varCalc,
+    { engine: custom, type: "variables.replace", mode: "exact", vendor: "f2c44372-4b7c-41ae-99f5-a3d52d418d90" },
+    { Status: "string", Count: "integer", Enabled: "boolean", Empty: "string", Missing: "integer" }),
+  "variables-from-table-row": variables(textImport,
+    { engine: custom, type: "variables.from_table", mode: "aggregate", vendor: "c0c06e4e-da43-4f30-b2dd-d95ade0e5970" },
+    { Region: "string", Enabled: "boolean", Units: "integer", Rate: "real" },
+    { file: "source-rows.csv", fields: { RowID: "integer", Units: "integer", Rate: "real", Enabled: "boolean", Region: "string" } }),
+  "variables-colunion-multi": variables({ ...varCalc, inputFile: "union-left.csv" },
+    { engine: custom, type: "variables.column_union", mode: "append_variables", vendor: "b4432322-a745-46b0-93cb-83ac194d8adb" },
+    { a0: "integer", title: "string", empty: "string", a1: "integer", title_1: "string", ratio: "real",
+      a2: "integer", zero: "integer", flag: "boolean", missing: "integer" }, undefined, {
+      second: { ...varCalc, inputFile: "union-right.csv" }, third: { ...varCalc, inputFile: "union-third.csv" },
+    }),
+  "exports-lgd-roundtrip": {
+    stages: { source: textImport, nativeExport: { engine: "TBGExportNative", type: "exports.lgd", mode: "native" },
+      target: lgdInput, result: textExport },
+    links: [["source", "nativeExport"], ["target", "result"]],
+    acceptance: { from: textImport.engine, to: "TBGExportNative", unlinked: true },
+    input: { file: "rows.csv", fields: lgdRows }, fields: lgdRows,
+  },
+  "imports-excel-sheet": {
+    stages: { target: { engine: "TBGImportExcelFile", type: "imports.excel", mode: "xlsx" }, result: textExport },
+    links: [["target", "result"]],
+    acceptance: { from: "TBGImportExcelFile", to: textExport.engine },
+    input: { file: "departments.xlsx" }, fields: { Id: "integer", Region: "string", Amount: "real" },
+  },
+  "programming-python-calc": table(
+    { file: "items.csv", fields: { Id: "integer", Quantity: "integer", UnitCents: "integer", DiscountCents: "integer" } },
+    { engine: "TBGPythonEngine", aliases: ["TBGPython"], type: "programming.python", mode: "script" },
+    { Id: "integer", GrossCents: "integer", NetCents: "integer" }),
+  "programming-javascript-calc": table(
+    { file: "ledger.csv", fields: { Id: "integer", Account: "string", Delta: "integer" } },
+    { engine: "TBGJavaScriptEngine", type: "programming.javascript", mode: "script" },
+    { Id: "integer", Account: "string", Balance: "integer" }),
+  "exports-excel-numeric": {
+    stages: { source: textImport, target: { engine: "TBGSortingEngine", type: "transform.sorting", mode: "keys" },
+      workbook: { engine: "TBGExportExcel", type: "exports.excel", mode: "xlsx" }, result: textExport },
+    links: [["source", "target"], ["target", "workbook"], ["target", "result"]],
+    acceptance: { from: textImport.engine, to: "TBGExportExcel" },
+    input: { file: "amounts.csv", fields: codeAmount }, fields: codeAmount,
+  },
+  "control-supernode-vars": {
+    stages: { target: { ...supernode, mode: "variable_boundary" }, result: textExport },
+    links: [["target", "result"]],
+    acceptance: { from: supernode.engine, to: textExport.engine,
+      types: [supernode.engine, toColumns.engine, "TBGCalcData", textExport.engine] },
+    fields: { Skip: "integer", Page: "integer", Limit: "integer" },
+  },
+  "control-loop-collect": {
+    stages: { source: textImport, body: { ...supernode, type: "" },
+      target: { engine: "TBGLoopComponent", type: "control.loop", mode: "group_rows" }, result: textExport },
+    links: [["source", "body"], ["source", "target"], ["target", "result"]],
+    acceptance: { from: textImport.engine, to: textExport.engine,
+      types: [textImport.engine, supernode.engine, "TBGCalcData", "TBGLoopComponent", textExport.engine] },
+    input: { file: "pages.csv", fields: pages }, fields: { ...pages, LastIndex: "integer" },
+  },
+  "imports-database-sqlite": {
+    stages: { connection: { engine: "TBGReferenceNodeComponent", type: "", mode: "" },
+      target: { engine: "TBGImport", type: "imports.database", mode: "sql" }, result: textExport },
+    links: [["connection", "target", "connection"], ["target", "result"]],
+    acceptance: { from: "TBGReferenceNodeComponent", to: textExport.engine },
+    fields: { Amount: "real", Id: "integer", Label: "string" },
+  },
+  "preprocessing-smoothing-ma": table(
+    { file: "windows.csv", fields: { Window: "integer", Position: "integer", X: "real" } },
+    { engine: custom, type: "preprocessing.smoothing", mode: "wavelet", vendor: "73aad18e-9b22-4667-9feb-94ee1cae948e" },
+    { Window: "integer", Position: "integer", X: "real", X_S: "real" }, { realTolerances: { X_S: 1e-8 } }),
+  "preprocessing-coarseclasses-apply": table(
+    { file: "holdout.csv", fields: segments }, { engine: "TBGCoarseClassesEngine", type: "preprocessing.coarse_classes", mode: "apply" },
+    { RowID: "integer", Segment: "string", Segment_ClassNum: "integer", Segment_ClassMark: "string",
+      Segment_ClassSignificant: "real", Target: "string", Note: "string" }, { realTolerances: { Segment_ClassSignificant: 1e-12 } }),
+  "research-autocorrelation-lags": table(
+    { file: "series.csv", fields: { RowID: "integer", X: "real" } },
+    { engine: "TBGAutoCorrelationEngine", type: "research.auto_correlation", mode: "time_domain" },
+    { Lag: "integer", X_ACF: "real", X_StdErr: "real", X_Significant: "boolean" },
+    { realTolerances: { X_ACF: 1e-8, X_StdErr: 1e-8 } }),
+  "research-quality-metrics": table(
+    { file: "diagnostic.csv", fields: { Value: "integer", Note: "string" } },
+    { engine: "TBGQualityEngine", type: "research.quality", mode: "profile" },
+    { Col0: "integer", Col1: "string", Col2: "string", Col3: "string", Col4: "integer",
+      Col5: "integer", Col6: "integer", Col7: "real", Col8: "variant", Col9: "real" },
+    { port: 4, realTolerances: { Col7: 1e-9, Col8: 1e-9, Col9: 1e-9 } }),
+  "trees-to-table-flat": tree({ engine: "TBGTreeToDataEngine", type: "trees.to_table", mode: "selected_nodes" },
+    { id: "integer", active: "boolean", sku: "string", qty: "integer", price: "real", note: "string" }),
+  "trees-to-json-compact": tree({ engine: "TBGTreeToJSONEngine", type: "trees.to_json", mode: "serialize" }, { JSON: "json" }),
+  "control-condition-branch": {
+    stages: { source: textImport, target: { engine: "TBGConditionComponent", type: "control.condition", mode: "variable_branch" },
+      variables: { engine: "TBGModelVariablesComponentEngine", type: "variables.user", mode: "values",
+        vendor: "af096bfc-0c02-4126-89f5-bc3a1b585321" },
+      detailed: textExport, result: textExport },
+    links: [["source", "target"], ["variables", "target", "variables"], ["target", "detailed"], ["target", "result", undefined, 1]],
+    acceptance: { from: textImport.engine, to: textExport.engine, types: [textImport.engine, "Condition", textExport.engine] },
+    input: { file: "orders.csv", fields: orders }, fields: orders, port: 1,
+  },
+  "datamining-linregression-fit": table(
+    { file: "train.csv", fields: { X: "real", Y: "real" } },
+    { engine: "TBGLinRegressionEngine", type: "datamining.lin_regression", mode: "enter" },
+    { Name: "string", Y_coefficients: "real" }, { port: 1, realTolerances: { Y_coefficients: 1e-8 } }),
+}
