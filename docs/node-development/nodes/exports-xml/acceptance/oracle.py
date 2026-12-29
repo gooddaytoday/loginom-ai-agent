@@ -10,6 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 from xml.sax.saxutils import escape
 
@@ -96,10 +97,21 @@ def input_manifest():
     }
 
 
-def expected_output():
+def expected_output(*, validate_xml=False):
     files = []
     for case in CASES:
         rows = list(read_rows(case))
+        xml = reference_xml(rows)
+        if validate_xml:
+            result = subprocess.run(
+                ["xmllint", "--nonet", "--noout", "--schema", "schema.xsd", "-"],
+                cwd=DATA,
+                input=xml,
+                capture_output=True,
+            )
+            if result.returncode:
+                details = result.stderr.decode("utf-8", errors="replace").strip()
+                raise ValueError(f"{case}: XSD validation failed (xmllint {result.returncode})\n{details}")
         files.append({
             "case": case,
             "input": f"{case}.csv",
@@ -107,7 +119,7 @@ def expected_output():
             "format": "xml",
             "row_count": len(rows),
             "rows": rows,
-            "reference_bytes": byte_facts(reference_xml(rows)),
+            "reference_bytes": byte_facts(xml),
         })
     return {
         "contract": "exports-xml Stage 0 proposal",
@@ -159,7 +171,9 @@ def json_text(value, *, sort_keys=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="compare both frozen JSON files")
+    mode.add_argument(
+        "--check", action="store_true", help="validate reference XML and compare both frozen JSON files",
+    )
     mode.add_argument("--manifest", action="store_true", help="print the input manifest")
     mode.add_argument("--reference", choices=CASES, help="write reference XML bytes to stdout")
     parser.add_argument("--expected", type=Path, default=HERE / "expected.json")
@@ -170,7 +184,7 @@ def main():
         elif args.manifest:
             print(json_text(input_manifest()))
         elif args.check:
-            for path, computed in ((args.expected, expected_output()), (MANIFEST, input_manifest())):
+            for path, computed in ((args.expected, expected_output(validate_xml=True)), (MANIFEST, input_manifest())):
                 frozen = json.loads(path.read_text(encoding="utf-8"))
                 if json_text(frozen, sort_keys=True) != json_text(computed, sort_keys=True):
                     print(f"ORACLE_MISMATCH: {path.name}", file=sys.stderr)
