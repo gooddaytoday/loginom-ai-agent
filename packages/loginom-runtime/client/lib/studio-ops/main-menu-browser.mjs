@@ -196,6 +196,12 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
     };
   };
   const crumbText = element => element ? text(one(all('.x-btn-inner-default-toolbar-small', element)) ?? element) : '';
+  function breadcrumbPath(current) {
+    const rootId = current.crumbPrefix + 'Сервер';
+    // A lone unlabelled crumb is also the observable outcome of empty Enter.
+    const serverPath = tid(current.crumbs[0]) === rootId && tid(current.crumbs[1])?.startsWith(rootId + '>');
+    return current.crumbs.map((el, index) => crumbText(el) || (index === 0 && serverPath ? 'Сервер' : ''));
+  }
   function snapshot(current) {
     return {
       command: input.command, document_id: task.documentId, tab_tid: current.tabTid,
@@ -204,7 +210,7 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
       toolbar: toolbarNames.map(name => control(name, current.toolbarButton(name))),
       panel: current.panel, console_open: Boolean(current.consoleMode),
       menu: (menuNames[current.panel] ?? []).map(name => control(name, current.panelButton(name))),
-      breadcrumbs: current.crumbs.map(crumbText),
+      breadcrumbs: breadcrumbPath(current),
       history: ['up', 'back', 'forward'].map(name => control(name, current.addressButton(name))),
       save_control: control('save', current.addressButton('NavigationBar;tlb;b')),
       share_control: control('share', current.addressButton('share')),
@@ -318,7 +324,7 @@ export async function mainMenuSurface(ui, task, toolbarDriver, addressDriver, tr
       const sameView = current => current.card === before.card && current.node === before.node;
       const unchanged = current => sameView(current) && clear(current);
       const ctx = {ui, before, input, task, pick, tid, active, activeDialog, panelIds: panels, expanded, click, wait, clear,
-        snapshot, crumbText, prepared, app, main, conn, sameView, unchanged, state, disabled, guard, markGesture,
+        snapshot, crumbText, breadcrumbPath, prepared, app, main, conn, sameView, unchanged, state, disabled, guard, markGesture,
         pressKey, backspaceAtEnd, findDriver, packageDriver};
       let read = current => unchanged(current) && current.consoleVerified && {...snapshot(current), ...toolbarPreference()};
       if (input.command !== 'inspect') {

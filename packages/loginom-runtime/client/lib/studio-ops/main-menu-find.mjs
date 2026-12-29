@@ -1,5 +1,5 @@
 export async function mainMenuFind(ctx, tree) {
-  const {ui, before, input, pick, click, wait, clear, snapshot, guard, markGesture, disabled} = ctx;
+  const {ui, before, input, pick, click, wait, clear, snapshot, breadcrumbPath, guard, markGesture, disabled} = ctx;
   const {item, owned, selected, record, recordPath, samePath} = tree;
   const {need, inside, native, text, one, all, visible} = ui;
   const id = 'MF;FindNodeForm';
@@ -9,7 +9,7 @@ export async function mainMenuFind(ctx, tree) {
   const field = name => inside(modal, id + ';' + name);
   const component = name => native(field(name));
   const active = current => owned(current) && selected() === record && pick(id) === modal && clear(current, {modal});
-  const originalPath = before.crumbs.map(ctx.crumbText);
+  const originalPath = breadcrumbPath(before);
   const apply = () => field('btnApply');
   const editable = name => {
     const editor = component(name)?.inputEl?.dom;
@@ -22,7 +22,7 @@ export async function mainMenuFind(ctx, tree) {
     click(field('btnCancel'));
   };
   const finishCancel = search_result => current => owned(current) && clear(current) && !pick(id) && selected() === record
-    && samePath(current.crumbs.map(ctx.crumbText), originalPath)
+    && samePath(breadcrumbPath(current), originalPath)
     && {...snapshot(current), search_result};
   function writeQuery(editor, name, query) {
     guard();

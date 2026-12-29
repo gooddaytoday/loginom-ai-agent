@@ -1,15 +1,15 @@
 export async function mainMenuAddress(ctx) {
   const {ui, before, input, task, pick, tid, click, wait, clear, snapshot,
-    crumbText, sameView, unchanged, guard, markGesture} = ctx;
+    breadcrumbPath, sameView, unchanged, guard, markGesture} = ctx;
   const {need, inside, native, one, all, visible, text} = ui;
-  const labels = current => current.crumbs.map(crumbText);
   const isPath = (current, path) => {
-    const actual = labels(current);
+    const actual = breadcrumbPath(current);
     return actual.length === path.length && actual.every((label, index) => label === path[index]);
   };
   const crumb = path => {
     const element = one(before.crumbs.filter(el => tid(el) === before.crumbPrefix + path.join('>')));
-    need(element && path.every((label, index) => labels(before)[index] === label),
+    const labels = breadcrumbPath(before);
+    need(element && path.every((label, index) => labels[index] === label),
       'MAIN_MENU_BREADCRUMB_UNVERIFIED');
     return element;
   };
@@ -17,7 +17,7 @@ export async function mainMenuAddress(ctx) {
     && isPath(current, path) && snapshot(current);
 
   if (input.command === 'backspace_outside') {
-    const path = labels(before);
+    const path = breadcrumbPath(before);
     const url = location.href;
     const safe = current => unchanged(current) && current.panelRoot === before.panelRoot
       && !current.addressButton('cnrEditMode') && ctx.disabled(current.addressButton('back'))
@@ -77,7 +77,7 @@ export async function mainMenuAddress(ctx) {
       .map(id => inside(model, id)).filter(Boolean));
   };
   const cursor = cancelTyped && input.cancel_with === 'cursor' ? cursorControl(before) : null;
-  const priorPath = cancelTyped ? labels(before) : null;
+  const priorPath = breadcrumbPath(before);
   const priorHistory = cancelTyped ? JSON.stringify(snapshot(before).history) : null;
   if (cancelTyped) {
     need(!editorOpen(before) && before.crumbs.length && (input.cancel_with !== 'cursor'
@@ -102,7 +102,7 @@ export async function mainMenuAddress(ctx) {
   if (input.command === 'address_edit') {
     key('Escape');
     return current => unchanged(current) && !editorOpen(current)
-      && (!before.crumbs.length || isPath(current, labels(before)))
+      && (!priorPath.length || isPath(current, priorPath))
       && {...snapshot(current), editor_path: original, editor_open: false, address_result: 'cancelled'};
   }
 
