@@ -4,13 +4,35 @@ import { nodeCase } from "./node-cases"
 import { crossTableBindings } from "./node-bindings"
 
 export type NodeXml = { scope: string; id: string; type: string; engine: Record<string, string>;
+  component?: Record<string, string>;
+  vendor_guid?: string;
+  referenced_vendor_guid?: string;
+  base_node_guid?: string;
+  special_ports?: {
+    direction: "input" | "output" | "service_input" | "service_output";
+    attributes: Record<string, string>
+  }[];
   columns: { Name?: string; InputColumnInfoName?: string; DataType?: string; DataKind?: string; UsageType?: string; extension: Record<string, string> }[];
   output_columns?: { Name?: string; DataType?: string; source: string | null }[];
   output_autosync?: boolean;
   inputs: Record<string, string>; outputs: Record<string, string>;
   control_ports?: Record<string, string>[]; control_sockets?: Record<string, string>[]; property_bindings?: Record<string, string>[];
   variables: { Name?: string; DataType?: string; OriginType?: string; default_value?: Record<string, string> }[] }
-export type PackageXml = { nodes: NodeXml[]; links: { scope: string; source: Record<string, string>; target: Record<string, string> }[] }
+type NodeXmlLink = { scope: string; source: Record<string, string>; target: Record<string, string> }
+
+export type PackageXml = {
+  nodes: NodeXml[]
+  links: NodeXmlLink[]
+  // Regular nodes and links of a ModelUnit are in the flat arrays under its scope.
+  model_units?: {
+    scope: string
+    parent_scope: string
+    owner_node_id: string | null
+    service_nodes: (Omit<NodeXml, "id" | "type"> & { id: string | null; type: string | null })[]
+    service_links: NodeXmlLink[]
+  }[]
+}
+
 export const numericType = (type: string | undefined) => type !== undefined && ["dtFloat", "dtInteger"].includes(type)
 
 export async function readNodeXml(artifactDir: string): Promise<PackageXml | { invalid: string }> {
