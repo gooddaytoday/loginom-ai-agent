@@ -52,6 +52,44 @@ process.on('message', message => {
   }
 })
 
+// Live 29.12.2026: the process of a conversation held 130 MB and took up to 870, the rest was garbage that V8 had not collected yet.
+test("the process of a conversation gives its garbage back instead of growing by it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "loginom-heap-"))
+  const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+  if (!node) throw new Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
+  try {
+    const entry = join(directory, "entry.mjs")
+    await writeFile(
+      entry,
+      `const objects = count => Array.from({length:count}, (_, i) => ({i, text:'row ' + i, list:[i, i + 1, i + 2]}));
+      process.on('message', m => {
+        if(m.operation==='start') process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
+        if(m.operation==='call') {
+          const held = objects(400000), live = process.memoryUsage().heapUsed; let peak = 0, recent = [];
+          for (let i = 0; i < 160; i++) { recent.push(objects(20000)); if (recent.length > 8) recent.shift(); peak = Math.max(peak, process.memoryUsage().heapTotal); }
+          process.send({id:m.id,result:{held:held.length,growth:peak / live}});
+        }
+        if(m.operation==='close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
+      });`,
+    )
+    const child = await supervise({
+      node,
+      entry,
+      resources: directory,
+      stateDir: directory,
+      generation: 1,
+      chat: "one",
+      connection: { apiKey: "k", password: "", url: "http://example.test", username: "user" },
+    })
+    const measured = (await child.request("call")) as { growth: number }
+    await child.close()
+    // About 2.5 now, 5.9 with the settings of V8.
+    expect(measured.growth).toBeLessThan(3.5)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test("runtime cleanup requires both a close acknowledgement and a clean exit", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loginom-cleanup-"))
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE

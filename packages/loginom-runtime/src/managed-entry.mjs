@@ -312,7 +312,13 @@ async function handle(message) {
       const browserProfile =
         process.platform === "win32" ? input.packageBrowserProfile ?? await mkdtemp(join(tmpdir(), "lb"))
           : join(directory, "browser-profile")
-      state.browserProfile = process.platform === "win32" && !input.packageBrowserProfile ? browserProfile : undefined
+      // The supervisor removes the package list's own profile.
+      state.browserProfile = input.packageBrowserProfile ? undefined : browserProfile
+      // Retention in any Host of this profile leaves the attempt alone while this process lives, and afterwards finds the
+      // Windows profile by the recorded path.
+      await writeFile(join(directory, "owner.json"), JSON.stringify({ version: 1, pid: process.pid,
+        ...(process.platform === "win32" ? { profile: state.browserProfile } : {}) }) + "\n", { mode: 0o600, flag: "wx" })
+        .catch(() => undefined)
       await startupPhase({ phase: "runtime.profile", status: "ready", duration_ms: Math.round(performance.now() - profileStarted) })
       const knownSecrets = [input.connection.apiKey, input.connection.password]
       const login = {

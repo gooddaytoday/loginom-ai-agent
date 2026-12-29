@@ -9102,6 +9102,44 @@ test('scrolled process window offers native-bound rows without claiming complete
  assert.ok(row?.allowed_actions.includes('right_click'));assert.equal(row.process_row.record_index,4);
 });
 
+// A chat that has run its nodes for a while keeps 35-38 rows here, six of them in sight. Live 28.12: the Stop and Delete icons of every
+// row, also below the window, were 74 of the 86 elements of each reading, and every step of a long chat took a third longer.
+test('a step reads the same number of elements however long the process console has grown',async()=>{
+ const read=async count=>{
+  const page=new Page({clock:fixtureClock().Date});page.context.innerWidth=1000;page.context.innerHeight=800;
+  const panel=page.add('div','ConsoleForm','',{x:0,y:400,width:900,height:300}),base='ConsoleForm;ProgressForm;',views={};
+  const models=Array.from({length:count},(_,i)=>({isModel:true,internalId:'record-'+i,data:{id:String(i+1),loaded:true},childNodes:[]}));
+  const root={isModel:true,data:{loaded:true},childNodes:models},store={$className:'Ext.data.TreeStore',isLoading:()=>false,getRoot:()=>root,getAt:i=>models[i]};
+  const grids=['treepanel;tree','grd;tbl'].map((suffix,i)=>{
+   const e=page.add('div',base+'trpProgress;'+suffix,'',{x:i*400,y:420,width:400,height:154},panel);
+   Object.assign(e,{scrollTop:0,scrollHeight:24*count,clientHeight:154});e.style.overflowY='auto';e.attrs.id=e.id='process-list'+i;
+   views[e.id]={el:{dom:e},getStore:()=>store};return e;
+  });
+  models.forEach((model,i)=>{
+   const y=420+24*i,path='Root>Task-'+i,[left,right]=grids.map((g,j)=>{const row=page.add('table',null,'',{x:j*400,y,width:400,height:24},g);
+    Object.assign(row.attrs,{class:'x-grid-item','data-recordid':model.internalId,'data-recordindex':String(i),'data-boundview':g.id});return row;});
+   page.add('td',base+'colId_'+path,String(i+1),{x:0,y,width:40,height:23},left);page.add('td',base+'colProcess_'+path,'Task',{x:40,y,width:300,height:23},left);
+   page.add('td',base+'colProgress_'+path,'',{x:400,y,width:300,height:23},right);
+   for(const [j,name] of ['Stop','Delete'].entries())page.add('img',null,'',{x:704+30*j,y:y+3,width:16,height:18},page.add('td',base+'colAction'+name+'_'+path,'',{x:700+30*j,y,width:30,height:23},right)).attrs.role='button';
+  });
+  page.context.Ext={getCmp:id=>views[id]};
+  const binding={node:{node_id:'node'},workflow_ref:{navigation_path:[],prefix:'MF;TF-1'}};
+  const step=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+   {expected_build:build,expected_origin:origin,prepared_node_context:binding,...options},async()=>({verified:true,surface:'graph'}));
+  const roots=await step({mode:'observe',discover_roots:true});
+  const console_=roots.output.ui.elements.find(e=>e.tid==='ConsoleForm'),detail=await step({mode:'observe',root_ref:console_.ref});
+  return {page,step,detail:detail.output,elements:detail.output.ui.elements,regions:roots.output.ui.elements,own:(await page.observe()).ui.elements};
+ };
+ const short=await read(10),long=await read(38),tids=xs=>Array.from(xs,e=>e.tid);
+ assert.deepEqual(tids(long.elements),tids(short.elements));assert.deepEqual(tids(long.regions),tids(short.regions));
+ // The rows in sight keep their rights, and one of them still opens its menu.
+ const row=long.elements.find(e=>e.process_row?.record_id==='record-3');
+ assert.deepEqual(clone(row.allowed_actions),['click','right_click','press']);
+ assert.equal((await long.step({mode:'act',action:{verb:'right_click',ref:row.ref},snapshot:long.detail})).status,'SUCCEEDED');
+ // The agent's own look at the page is not a step's reading: it stays as it was.
+ assert.equal(long.own.filter(e=>e.role==='button'&&e.tid===null).length,76);
+});
+
 test('process rows use their observed point above the console bottom gutter and recheck it',async()=>{
  // LAB-1855 execution-events.jsonl:565: row y=608..631, visible point y=613.75.
  for(const verb of ['click','right_click'])for(const covered of [false,true]){

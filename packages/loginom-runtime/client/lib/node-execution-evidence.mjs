@@ -46,6 +46,20 @@ export function existingOutputExecution(snapshot,node) {
     process_id:last.process_id,process_record_id:last.record_id};
 }
 
+// Loginom keeps the last 20 groups: when newer ones come, the oldest finished ones leave the list (in the Beta's journals of
+// December 2026 it was full in nineteen reads of twenty). Whether the later groups are the earlier ones after such a step: what
+// stayed is the same, what came is newer and finished, and what left was the oldest and finished. A list that came back only in
+// part lacks its newest groups, so it is no such step.
+const historyLimit=20;
+const finished=p=>p.state==='completed'||p.completed===true||p.terminal===true||p.error===true||p.progress_state?.verified===true&&p.progress_state.terminal===true;
+export function continuesHistory(earlier,later,same) {
+  const id=p=>BigInt(p.process_id),had=new Map(earlier.map(p=>[p.process_id,p])),has=new Set(later.map(p=>p.process_id));
+  const kept=later.filter(p=>had.has(p.process_id)),came=later.filter(p=>!had.has(p.process_id)),left=earlier.filter(p=>!has.has(p.process_id));
+  return kept.every(p=>same(had.get(p.process_id),p))
+    &&came.every(p=>finished(p)&&earlier.every(old=>id(p)>id(old)))
+    &&(!left.length||later.length>=historyLimit&&left.every(p=>finished(p)&&kept.every(old=>id(p)<id(old))));
+}
+
 // A browser-local process ID alone is not an execution identity. Retain the
 // complete pre-launch inventory, native root incarnation and prepared node.
 export function captureExecutionBaseline(snapshot,node) {

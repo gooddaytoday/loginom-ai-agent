@@ -1,6 +1,6 @@
 import {NodeReadinessTimeout} from './node-procedure.mjs';
 import {isPreparedBodyReplacement,isPreparedNodeCut} from './node-graph-selection.mjs';
-import {captureExecutionBaseline,identifyNewExecution,isNextLaunch,verifyCompletedExecution,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution,selectExecutionChild,expectedExecutionStopProof,executionAtRest,verifyCancelledExecution,verifyExecutionReadWait} from './node-execution-evidence.mjs';
+import {continuesHistory,captureExecutionBaseline,identifyNewExecution,isNextLaunch,verifyCompletedExecution,verifyFailedExecution,selectFailedExecutionChild,verifyFailedChildExecution,selectExecutionChild,expectedExecutionStopProof,executionAtRest,verifyCancelledExecution,verifyExecutionReadWait} from './node-execution-evidence.mjs';
 
 const requireValue=(v,m)=>{if(!v)throw new Error(m);};
 const one=(xs,message)=>{requireValue(xs.length===1,message);return xs[0];};
@@ -136,6 +136,9 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
     return closed;
   }
   const processes=s=>s.node_processes?.verified===true&&s.node_processes.show_completed===true;
+  // The list before the launch must hold the groups that the settings of this node have made: one that comes later would pass for
+  // the launch. A console just opened still shows the list from before it was closed, and a calculation under way in it may have ended.
+  const history=s=>processes(s)&&s.node_processes.list_current!==false;
   async function revealChildren(s,group) {
     // The current guarded inventory can already contain the expanded tree.
     // An empty group still needs the regular rendering and load path.
@@ -298,7 +301,7 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
       s=await observe('completed process filter observed',s=>(s.node_processes?.verified===true||duplicated(s))&&control(s,filter).length===1);
       const repaint=duplicated(s);
       if(!s.node_processes.show_completed) {
-        await act(s,filter);s=await observe('completed process history loaded',processes);
+        await act(s,filter);s=await observe('completed process history loaded',history);
       } else {
         // D52: an earlier failed group is as settled as a completed one; it must
         // not disable the refresh for the rest of a long history.
@@ -309,17 +312,21 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
           // long sequence of insertions. Refresh the native history BEFORE
           // capturing a baseline: the filter recreates local record IDs, so
           // it must never be toggled while tracking an execution.
-          const history=p=>p.processes.map(({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error}));
-          const previous=JSON.stringify(repaint?s.node_processes.native_history:history(s.node_processes));
+          // Groups of the node's own configure may still come meanwhile, and the oldest ones leave a full list for them.
+          const previous=repaint?s.node_processes.native_history:s.node_processes.processes;
+          const row=({process_id,parent_id,caption,state,error})=>({process_id,parent_id,caption,state,error});
+          const group=(ps,root)=>JSON.stringify(ps.filter(p=>p.process_id===root||p.process_id.startsWith(root+'.')).map(row));
+          const roots=ps=>ps.filter(p=>p.parent_id===null);
+          const refreshed=ps=>continuesHistory(roots(previous),roots(ps),({process_id})=>group(previous,process_id)===group(ps,process_id));
           await act(s,filter);
           s=await observe('completed history temporarily hidden',s=>s.node_processes?.verified===true&&s.node_processes.show_completed===false);
           s=await observe('history refresh menu settled',s=>consoleVisible(s)&&control(s,grid,'right_click').length===1,{confirmIdentity:consoleMenuIdentity});
           await act(s,grid,'right_click');
           s=await observe('completed history filter disabled',s=>control(s,filter).length===1&&s.node_processes?.show_completed===false);
           await act(s,filter);
-          s=await observe('complete history refreshed before execution baseline',s=>processes(s)&&JSON.stringify(history(s.node_processes))===previous);
+          s=await observe('complete history refreshed before execution baseline',s=>history(s)&&refreshed(s.node_processes.processes));
         } else {
-          await act(s,filter,'press',()=>node,'Escape');s=await observe('completed process menu closed',processes);
+          await act(s,filter,'press',()=>node,'Escape');s=await observe('completed process menu closed',history);
         }
       }
       baseline=captureExecutionBaseline(s.node_processes,node);
@@ -327,17 +334,15 @@ export function createNodeExecutionProcedure(channel,node,{allowDeactivate=false
         // D39: groups of this node's own configure (input activation, calculation preview) can still repaint into the
         // history after the filter settles (P08 №5: groups 2 and 3 arrived 280 ms after the baseline, and the launch
         // then showed two fresh groups). Nothing is launched yet: close only from a history equal to the baseline;
-        // when Close meets a repainted history, take that history, with only completed groups added, as the baseline.
+        // when Close meets a repainted history, take that history, with only finished groups added, as the baseline.
         const roots=x=>x.node_processes?.processes?.filter(p=>p.parent_id===null).map(p=>[p.process_id,p.record_id])??null;
         for(let attempt=0;;attempt++){
           try{await closeConsole(s,x=>({node,history:roots(x)}));break;}
           catch(error){
             if(attempt>=3||!/recovery target or intent changed/.test(String(error?.message)))throw error;
-            s=await observe('process history repainted before launch',processes);
+            s=await observe('process history repainted before launch',history);
             const repainted=captureExecutionBaseline(s.node_processes,node);
-            requireValue(baseline.roots.every(old=>repainted.roots.some(r=>r.process_id===old.process_id&&r.record_id===old.record_id))
-              &&repainted.roots.filter(r=>!baseline.roots.some(old=>old.process_id===r.process_id)).every(r=>r.completed),
-              'Process history changed before launch');
+            requireValue(continuesHistory(baseline.roots,repainted.roots,(old,r)=>r.record_id===old.record_id),'Process history changed before launch');
             baseline=repainted;
           }
         }

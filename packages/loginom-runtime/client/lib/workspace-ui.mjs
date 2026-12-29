@@ -366,7 +366,9 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       && processMenuCandidates[0].querySelectorAll('[data-tid="mnContextMenu;mniShowNodeToProcess"]').length===1
       && processMenuCandidates[0].querySelectorAll('[data-tid="mnContextMenu;mniShowCompletedProcesses"]').length===1
       ? [processMenuCandidates[0]]:[];charge();
-    const regionElements=discoverRoots ? [...new Set([...document.querySelectorAll(storageSelector ?? regionSelector),...indexedViews,...(storageSelector===null?processMenuRegions:[])])] : [];
+    // Every row of the process console is two tables. A step reads the console as one region, and its list only grows in a chat.
+    const processRow=element=>!!definitionPrefix&&element.matches('table.x-grid-item')&&!!element.closest('[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"]');
+    const regionElements=discoverRoots ? [...new Set([...[...document.querySelectorAll(storageSelector ?? regionSelector)].filter(element=>!processRow(element)),...indexedViews,...(storageSelector===null?processMenuRegions:[])])] : [];
     charge();
     if (discoverRoots) for (const element of regionElements) include(element);
     const omittedRegions=new Set();
@@ -3720,6 +3722,10 @@ function readRenderedInputMapping(observation) {
       // tids even in an empty draft. It is not a node or an actionable target.
       // Preserve a real uniquely labelled node whose actual name is Vertex.
       .filter(element=>!ownedGraph(element) || getTid(element)!==graphPrefix+'Vertex' || graphNodeOf(element))
+      // The Stop and Delete icons of the process rows, also below the window: no step presses them, and they were most of a reading
+      // in a long chat. A run is stopped through the menu of its proved row.
+      .filter(element=>!definitionPrefix || !processBase || element.tagName.toLowerCase()!=='img' || getTid(element)!==null
+        || !['ActionStop','ActionDelete'].some(name=>(getTid(element.closest('td[data-tid]'))??'').startsWith(processBase+'col'+name+'_')))
       .filter(element=>!element.closest('[data-tid="mnContextMenu"]') || processMenuControls.has(state.ids.get(element))).filter(element=>!selectedRoot || selectedRoot===element || selectedRoot.contains(element)
         ||[navigationUp,navigationBack].some(way=>way.length===1&&element===way[0])&&getTid(selectedRoot)===definitionPrefix+';NavigationBar;NavigationPanel'
         ||preparedNodeId&&getTid(selectedRoot)===definitionPrefix+';ModelForm;cmpDiagram'&&getTid(element)===definitionPrefix+';ModelForm;btnToggleActivateCurrent')

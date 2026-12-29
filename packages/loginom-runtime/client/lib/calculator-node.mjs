@@ -122,7 +122,8 @@ export function createTabularTransformNodeSupport({targetOrigin,targetBuild,wait
    async openWizard(ctx) {
     enter(ctx);
     if(implementation?.openRecovery)openCheckpoint={graph:await graphForRejection(),step:operation.nodeStepSequence??0};
-    executionDriver=createNodeExecutionProcedure(channel,ctx.node);await executionDriver.prepare();
+    // The generic Calculator takes its baseline in finishGraph, after its own preview. One before the wizard would only be thrown away.
+    if(implementation){executionDriver=createNodeExecutionProcedure(channel,ctx.node);await executionDriver.prepare();}
     if(!implementation)configurationGraph=await graphForRejection();
     if(implementation?.beforeOpen){
      const before=await channel.observe({condition:'select owned node before internal preparation',ready:s=>s.prepared_node_context?.surface==='graph'});

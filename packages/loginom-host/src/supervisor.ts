@@ -292,7 +292,9 @@ async function superviseProcess(
   }
   const child = fork(input.entry, [], {
     execPath: input.node,
-    execArgv: ["--use-system-ca"],
+    // V8 lets a heap grow to several times what is held before it collects: 130 MB held, up to 870 MB taken, for every open
+    // conversation. Collecting earlier costs a fifth more processor time of this process and does not make a step longer.
+    execArgv: ["--use-system-ca", "--max-semi-space-size=8", "--heap-growing-percent=40"],
     cwd: input.stateDir,
     env: runtimeEnvironment(input.environment ?? process.env),
     stdio: ["ignore", "ignore", "ignore", "ipc"],

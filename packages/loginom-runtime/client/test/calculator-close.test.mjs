@@ -41,5 +41,6 @@ test('Calculator execution captures history after Preview and port commits',asyn
  await driver.openWizard(ctx);await driver.configureCalculator(ctx,{expressions:[]});surface='graph';
  const finish=await driver.finishGraph('execute',ctx);
  assert.equal(finish.group_id,'4');
- assert.deepEqual(prepares.map(p=>p.roots.map(r=>r.process_id)),[['1'],['1','2','3']]);
+ // Its own preview makes any earlier baseline useless, and in a long chat each one costs several seconds.
+ assert.deepEqual(prepares.map(p=>p.roots.map(r=>r.process_id)),[['1','2','3']]);
 });

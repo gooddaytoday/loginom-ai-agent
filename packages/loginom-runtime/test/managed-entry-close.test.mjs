@@ -148,6 +148,16 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
   const attempts = join(directory, "state/generations/1/chats/fixture/attempts")
   const [attempt] = await readdir(attempts)
   const trace = join(attempts, attempt, "terminal-close.jsonl")
+  // The Windows profile lives in the system's temporary directory, so the owner records where.
+  const owner = JSON.parse(await readFile(join(attempts, attempt, "owner.json"), "utf8"))
+  assert.equal(owner.pid, child.pid)
+  if (process.platform === "win32") assert.match(owner.profile, /[\\/]lb[A-Za-z0-9]{6}$/)
+  else assert.deepEqual(Object.keys(owner), ["version", "pid"])
+  const profile = process.platform !== "win32" && join(attempts, attempt, "browser-profile")
+  if (profile) {
+    await mkdir(join(profile, "Default"), { recursive: true })
+    await writeFile(join(profile, "Default/Cookies"), "fixture")
+  }
   if (terminalLog || resourceFifo) {
     // The writer cannot open this FIFO until a reader connects. This holds
     // synchronous and asynchronous writes without racing two real timers.
@@ -165,6 +175,7 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
     assert.deepEqual(await exited, [1, null])
     if (stalledStage) assert.equal(await readFile(join(directory,"journal-stalled"),"utf8"), "stalled")
     assert.equal(await readFile(join(directory,"window-closed"),"utf8"), "closed")
+    if (profile) assert.equal(await readFile(join(profile, "Default/Cookies"), "utf8"), "fixture", "an unconfirmed package cleanup keeps the profile")
     t.diagnostic(`Close error and exit observed after ${Math.round(performance.now()-started)} ms with ${stalledStage ?? (resourceFifo ? "resource" : "terminal")} diagnostics stalled`)
     return
   }
@@ -173,6 +184,7 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
     assert.equal(await readFile(join(directory,"window-closed"),"utf8"), "closed")
   } else t.diagnostic(`Close ACK received; foreign TCP listener=${heldSocket}`)
   assert.deepEqual(await exited, [0, null])
+  if (profile) assert.ok(!(await readdir(join(attempts, attempt))).includes("browser-profile"), "a closed attempt leaves its browser profile")
   if (resourceFifo) {
     t.diagnostic(`Close ACK, closed window and exit observed after ${Math.round(performance.now()-started)} ms`)
     return

@@ -7,7 +7,7 @@ import { summarizeDiagnosticUsage, formatCacheSummary } from './diagnostic-usage
 import { privatePath, protectWindowsDirectory } from './platform.mjs';
 
 const id = value => createHash('sha256').update(value).digest('hex');
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+export const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const limits = { days: 30, bytes: 2 * 1024 ** 3, sessionBytes: 256 * 1024 ** 2, eventBytes: 1024 ** 2 };
 
 async function privateDirectory(path) {

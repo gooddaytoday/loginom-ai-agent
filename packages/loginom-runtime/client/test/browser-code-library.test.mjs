@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createContext,runInContext} from 'node:vm';
-import {withCodeLibrary} from '../lib/browser-code-library.mjs';
+import {createRequire} from 'node:module';
+import {keepLargeFunctions,withCodeLibrary} from '../lib/browser-code-library.mjs';
 import {runBrowserCapability} from '../lib/browser-unload-dialog.mjs';
 import {parseCapabilityResult,withBrowserReceipt} from '../lib/executor.mjs';
 import {makeWorkspaceUiCode,workspaceUiCapability} from '../lib/workspace-ui.mjs';
@@ -58,4 +59,66 @@ test('a receipt on the page is text: an object of its program would keep the who
   assert.deepEqual([...ledger.values()].map(value=>typeof value),['string']);
   assert.deepEqual((await call(withBrowserReceipt('null',{...options,receipt_read:true}))).output,{state:'completed',receipt:first});
   assert.equal((await call(withBrowserReceipt('null',{...options,receipt_read:true,receipt_signature:'other'}))).output.state,'identity_mismatch');
+});
+
+// 29.12.2026: every reading of the screen sent the Loginom window the same 436 KB function, the browser library parsed it and the window
+// compiled it again. On an older processor that was a third of a step.
+const large=`/*${'x'.repeat(20000)}*/`,reader=(0,eval)(`(async ({add,node}={})=>{${large}
+  globalThis.started=(globalThis.started??0)+1;if(add==='fail')throw Error('own failure '+add);
+  return {sum:(add??0)+1,started:globalThis.started,title:document.title,...(node?{tag:node.tagName}:{})};})`);
+async function browserPage(t){
+  const {chromium}=createRequire(import.meta.url)('playwright-core'),browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,args:['--no-sandbox']});
+  t.after(()=>browser.close());const page=await browser.newPage();await page.setContent('<title>one</title><p id=a>');
+  const sent=[],through=name=>{const call=page[name].bind(page);page[name]=(fn,arg)=>{sent.push(String(fn).length);return call(fn,arg);};};through('evaluate');through('evaluateHandle');
+  keepLargeFunctions(page);keepLargeFunctions(page);return {page,sent};
+}
+const skip=process.env.LOGINOM_DOCK_TEST_BROWSER?false:'needs a browser';
+test('a large function goes to the window once, each call carries its argument',{skip},async t=>{
+  const {page,sent}=await browserPage(t);
+  for(let i=1;i<=4;i++)assert.deepEqual(await page.evaluate(reader,{add:i}),{sum:i+1,started:i,title:'one'});
+  assert.equal(sent.filter(n=>n>20000).length,1);
+  assert.equal((await page.evaluate(reader)).sum,1);
+  assert.equal((await page.evaluate(reader,{node:await page.$('#a')})).tag,'P');
+  // Two at once share one sending; a small function and a text go as before.
+  const twin=(0,eval)('('+String(reader).replace('own failure','twin failure')+')');await Promise.all([page.evaluate(twin,{add:1}),page.evaluate(twin,{add:2})]);
+  assert.equal(sent.filter(n=>n>20000).length,2);
+  assert.equal(await page.evaluate(x=>x*2,4),8);assert.equal(await page.evaluate('1+1'),2);
+});
+test('a failure inside a large function is its own and is not run again',{skip},async t=>{
+  const {page}=await browserPage(t);
+  await assert.rejects(page.evaluate(reader,{add:'fail'}),/page\.evaluate: Error: own failure fail/);
+  assert.equal(await page.evaluate('started'),1);
+});
+test('a failure of the page that reads like a lost reference is not run again',{skip},async t=>{
+  const {page}=await browserPage(t);
+  for(const [i,words] of ['JSHandle is disposed!','JSHandles can be evaluated only in the context they were created!','no object with guid handle@1','arg.handles[0]: no object with guid handle@1'].entries()){
+    const fn=(0,eval)(`(()=>{${large} globalThis.runs=(globalThis.runs??0)+1;throw Error(${JSON.stringify(words)});})`);
+    await assert.rejects(page.evaluate(fn),error=>error.message.includes(words));assert.equal(await page.evaluate('runs'),i+1);
+  }
+});
+test('a changed address without a new document sends no function again',{skip},async t=>{
+  const {page,sent}=await browserPage(t);let moved=0;page.on('framenavigated',()=>moved++);
+  await page.route('http://example.test/**',route=>route.fulfill({contentType:'text/html',body:'<title>one</title>'}));await page.goto('http://example.test/');
+  for(let i=0;i<5;i++){await page.evaluate(reader,{add:1});await page.evaluate(n=>history.replaceState(null,'','/'+n),i);await page.waitForTimeout(20);}
+  assert.equal(moved,6);
+  assert.equal(sent.filter(n=>n>20000).length,1);
+});
+test('another document gets the function again, and a call that lost it runs once',{skip},async t=>{
+  const {page,sent}=await browserPage(t);
+  await page.evaluate(reader,{add:1});await page.goto('data:text/html,<title>two</title>');
+  assert.deepEqual(await page.evaluate(reader,{add:1}),{sum:2,started:1,title:'two'});
+  // The reference is lost without a navigation that was noticed.
+  for(const handle of page[Symbol.for('loginom-dock.page-functions.v1')].values())await (await handle).dispose();
+  assert.deepEqual(await page.evaluate(reader,{add:5}),{sum:6,started:2,title:'two'});
+  assert.deepEqual(await page.evaluate(reader,{add:5}),{sum:6,started:3,title:'two'});
+  assert.ok(sent.filter(n=>n>20000).length<=4);
+});
+test('a page that cannot keep a function gets its text',async()=>{
+  const calls=[],page={mainFrame:()=>null,on(){},evaluateHandle:async()=>{throw Error('refused');},evaluate:async(fn,arg)=>{calls.push(String(fn).length);return arg;}};
+  keepLargeFunctions(page);assert.equal(await page.evaluate(reader,7),7);assert.equal(await page.evaluate(reader,8),8);
+  assert.ok(calls.length===2&&calls.every(n=>n>20000));
+});
+test('the browser server prepares the page together with the first function',async()=>{
+  const f=server(),client=withCodeLibrary(f.client,[gesture]);f.page={mainFrame:()=>null,on(){},evaluate:async()=>1,evaluateHandle:async()=>1};
+  await runBrowserCapability(client,code('a'),{timeout:2000});assert.ok(f.page[Symbol.for('loginom-dock.page-functions.v1')]);
 });

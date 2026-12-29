@@ -2047,3 +2047,28 @@ test('D17 the agent copy is saved under a new free name and nothing existing is 
   for (const outside of ['/other/Отчёт.lgp', '/user/sub/Отчёт.lgp', '/user/Отчёт.txt'])
     await assert.rejects(server.execute('save-version', {path:outside, operationId:randomUUID()}), {code:'access_denied'});
 });
+
+// Three conversations opened copies of one package in the same second (live, 29.12.2026): all chose the same free name, one got it.
+for (const others of [1, 2]) test(`a copy takes the next free name when ${others} other conversation(s) took the chosen one meanwhile`, async t => {
+  const {files, server, storage, runtime} = await fixture(t, {start:false});
+  const write = storage.copy, name = n => `/user/Продажи — правка агента${n > 1 ? ' ' + n : ''}.lgp`;
+  let taken = 0;
+  storage.copy = (...args) => {
+    if (taken < others) files.set(name(++taken), 'copy of another conversation');
+    return write(...args);
+  };
+  const opened = await server.execute('begin', {originalPath:original});
+  assert.equal(opened.path, name(others + 1));
+  assert.equal(files.get(opened.path), files.get(original));
+  for (let n = 1; n <= others; n++) assert.equal(files.get(name(n)), 'copy of another conversation');
+  assert.deepEqual([...files.keys()].filter(path => path.includes('.part')), []);
+  // The conversation goes on in that copy after a restart of its process.
+  assert.equal((await runtime().execute('begin', {originalPath:original})).path, opened.path);
+});
+test('a copy whose every chosen name is taken is refused with the last one and leaves nothing behind', async t => {
+  const {files, server, storage} = await fixture(t, {start:false});
+  const write = storage.copy;
+  storage.copy = (...args) => { files.set(args[1], 'copy of another conversation'); return write(...args); };
+  await assert.rejects(server.execute('begin', {originalPath:original}), {code:'path_exists'});
+  assert.deepEqual([...files.keys()].filter(path => path.includes('.part')), []);
+});

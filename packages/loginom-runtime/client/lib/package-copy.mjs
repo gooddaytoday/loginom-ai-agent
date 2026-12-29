@@ -396,7 +396,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
     }
   }
   // reservedPaths stays out of input: it changes with other writes and must not alter an exact retry or the journal.
-  async function run(action, input = {}, signal, beginWriteID, onFileChanged, reservedPaths = []) {
+  async function run(action, input = {}, signal, beginWriteID, onFileChanged, reservedPaths = [], attempt = 1) {
     abortBeforeDispatch(signal);
     let journal = await read();
     if (action === 'check-save') {
@@ -473,13 +473,19 @@ export function createPackageCopy({ file, root, storage, checkpoint, record }) {
         ...(beginWriteID && {beginWriteID})};
       const result = draft(nextCopy);
       await storage.ensureDirectory(copyDirectory(original));
-      await transaction(state, action, {
-        before:snapshot([source, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
-        next:{...state, copy:nextCopy, versions:copy?.version && state.versions[copy.version]
-          ? {...state.versions, [copy.version]:{...state.versions[copy.version], original:copy.original}}
-          : state.versions},
-        input, result,
-      }, id => storage.copy(source, path, hash, part, cleanupPath(part, id), signal), signal);
+      try {
+        await transaction(state, action, {
+          before:snapshot([source, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
+          next:{...state, copy:nextCopy, versions:copy?.version && state.versions[copy.version]
+            ? {...state.versions, [copy.version]:{...state.versions[copy.version], original:copy.original}}
+            : state.versions},
+          input, result,
+        }, id => storage.copy(source, path, hash, part, cleanupPath(part, id), signal), signal);
+      } catch (error) {
+        // Another conversation took this name after the listing. Nothing was written: choose again, a few times.
+        if (!(error instanceof PackageCopyError) || error.code !== 'path_exists' || attempt >= 6) throw error;
+        return run(action, input, signal, beginWriteID, onFileChanged, reservedPaths, attempt + 1);
+      }
       return result;
     }
     if (action === 'open') {
