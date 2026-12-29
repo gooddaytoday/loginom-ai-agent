@@ -7,6 +7,7 @@ from datetime import date, datetime
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import sys
 
 from lxml import etree
@@ -100,8 +101,20 @@ def compute():
     }
 
 
+def datetime_content(value):
+    # XSD validates the syntax. Keep exact fractional digits separate from datetime's microseconds.
+    fraction = re.search(r"\.([0-9]+)", value)
+    if fraction is None:
+        return datetime.fromisoformat(value).isoformat(), ""
+    whole_seconds = value[:fraction.start()] + value[fraction.end():]
+    return datetime.fromisoformat(whole_seconds).isoformat(), fraction[1].rstrip("0")
+
+
 def parsed_content(document, schema):
-    parser = etree.XMLParser(resolve_entities=False, no_network=True)
+    # Keep text on both sides of comments and processing instructions in one value.
+    parser = etree.XMLParser(
+        resolve_entities=False, no_network=True, remove_comments=True, remove_pis=True,
+    )
     order = etree.fromstring(document.encode("utf-8"), parser)
     if order.getroottree().docinfo.doctype:
         raise ValueError("unexpected document type declaration")
@@ -109,7 +122,7 @@ def parsed_content(document, schema):
     return [
         {
             "Item": int(item.findtext(NS + "Code")),
-            "When": datetime.fromisoformat(item.findtext(NS + "When")).isoformat(),
+            "When": datetime_content(item.findtext(NS + "When")),
             "Group": item.find(NS + "Details").attrib["Code"],
             "Date": item.findtext(NS + "Date"),
             "Note": item.get("Note"),
