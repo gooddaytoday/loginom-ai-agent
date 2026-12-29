@@ -3,6 +3,7 @@ import {submodelStructureOp} from './submodel-structure.mjs';
 import {submodelAccessOp} from './submodel-access.mjs';
 import {derivedComponentOp} from './derived-component.mjs';
 import {accessManageOp} from './access-manage.mjs';
+import {referenceMaskCheckOp} from './reference-mask-check.mjs';
 
 export const PACKAGES_MODULES_STUDIO_OPS = Object.freeze([
   moduleScenarioOp,
@@ -10,4 +11,5 @@ export const PACKAGES_MODULES_STUDIO_OPS = Object.freeze([
   submodelAccessOp,
   derivedComponentOp,
   accessManageOp,
+  referenceMaskCheckOp,
 ]);

@@ -18,6 +18,12 @@
     "action_key": "module.scenario.open"
   },
   {
+    "module": "./reference-mask-check.mjs",
+    "symbol": "referenceMaskCheckOp",
+    "tool": "dock_reference_mask_check",
+    "action_key": "reference.mask.check"
+  },
+  {
     "module": "./submodel-access.mjs",
     "symbol": "submodelAccessOp",
     "tool": "dock_submodel_access",
