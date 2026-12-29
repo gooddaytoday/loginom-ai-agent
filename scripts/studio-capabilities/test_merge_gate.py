@@ -3098,10 +3098,23 @@ class MergeGateTest(unittest.TestCase):
             ("private_import_method_ignored", "class C { #import(x) {} m() { this.#import('./fake.mjs'); } }\n", []),
             ("regex_containing_import_ignored", "const r = /import('.\\/fake.mjs')/;\n", []),
             ("many_ambiguous_slashes_linear", ("lbl: {}\n/'/.test('x');\n" * 100) + "const x = {} / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("prefix_inc_regex", "++/'/.lastIndex; import './helper.mjs';\n", ["./helper.mjs"]),
+            ("prefix_dec_regex", "--/'/.lastIndex; import './helper.mjs';\n", ["./helper.mjs"]),
+            ("postfix_inc_div", "let x = 1; x++ / (await import('./helper.mjs')).x;\n", ["./helper.mjs"]),
+            ("class_extends_regex", "class R extends /'/.constructor {} import './helper.mjs';\n", ["./helper.mjs"]),
+            ("paren_dynamic_import", "await import(('./helper.mjs'));\n", ["./helper.mjs"]),
         )
         for label, src, expected in edge_cases:
             with self.subTest(edge=label):
                 self.assertEqual(gate._direct_client_imports(src.encode("utf-8")), expected)
+
+        fork_overflow_src = (
+            "const s = `${(() => {\n"
+            + "  ({x:(6)/2}).x / 3;\n" * 91
+            + "})()}`;\nimport './helper.mjs';\n"
+        ).encode("utf-8")
+        with self.assertRaisesRegex(RuntimeError, "REBASE_REQUIRED: CLOSURE_DEP"):
+            gate._direct_client_imports(fork_overflow_src)
 
         # Comments do not trigger false CLOSURE_DEP; query/percent-encoded and ./sub//../ or ./sub// imports DO trigger CLOSURE_DEP.
         check_pair(
@@ -3120,6 +3133,10 @@ class MergeGateTest(unittest.TestCase):
             ("percent_spec", "import {h} from './helper%2dmapping.mjs';\n", "helper-mapping.mjs"),
             ("double_slash_dotdot", "import {s} from './sub//../helper.mjs';\n", "sub/helper.mjs"),
             ("double_slash", "import {s} from './sub//helper.mjs';\n", "sub/helper.mjs"),
+            ("backslash_dotdot", "import './sub\\\\..\\\\helper.mjs';\n", "helper.mjs"),
+            ("trailing_space", "import './helper.mjs ';\n", "helper.mjs"),
+            ("embedded_tab", "import './hel\\tper.mjs';\n", "helper.mjs"),
+            ("percent_dotdot", "import './sub/%2e%2e/helper.mjs';\n", "helper.mjs"),
         ):
             target_file = STUDIO_OPS + target_rel
             git("checkout", "-q", "--detach", url_base)

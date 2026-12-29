@@ -58,10 +58,11 @@ JS_CERTAIN_REGEX_PUNCT = frozenset("([{,;:=!?&|^~+-*%<>/") | frozenset({"...", "
 JS_CERTAIN_REGEX_KEYWORDS = frozenset({
     "return", "typeof", "case", "in", "throw", "new", "void",
     "delete", "yield", "await", "else", "do", "instanceof", "export", "default",
-    "break", "continue", "debugger",
+    "break", "continue", "debugger", "extends",
 })
 JS_CERTAIN_DIV_KEYWORDS = frozenset({"this", "super", "true", "false", "null"})
 JS_MAX_SCANNER_FORKS = 4096
+WHATWG_URL_STRIP = "".join(chr(c) for c in range(0x21))
 MARKDOWN_LINK = re.compile(r'\[[^\]]*\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)')
 EXTERNAL_SCHEME = re.compile(r"^(?:https?:|viking:|mailto:|#)", re.I)
 DOCK_TOKEN = re.compile(r"(?:loginom_)?(dock_[a-z0-9_]+)(\*(?!\*))?")
@@ -824,15 +825,18 @@ def _extract_imports_from_tokens(tokens):
             if (nxt_kind, nxt_val) in JS_MEMBER_OPS_TOKS:
                 continue
             if (nxt_kind, nxt_val) == ("PUNCT", "("):
-                if i + 3 < n and tokens[i + 2][0] == "STRING" and tokens[i + 3] in (("PUNCT", ")"), ("PUNCT", ","), ("PUNCT", "+")):
-                    add(tokens[i + 2][1])
+                arg = i + 2
+                while arg < n and tokens[arg] == ("PUNCT", "("):
+                    arg += 1
+                if arg + 1 < n and tokens[arg][0] == "STRING" and tokens[arg + 1] in (("PUNCT", ")"), ("PUNCT", ","), ("PUNCT", "+")):
+                    add(tokens[arg][1])
                 elif (
-                    i + 2 < n
-                    and tokens[i + 2][0] == "TEMPLATE_HEAD"
-                    and tokens[i + 2][1].startswith(("./", "../"))
-                    and ("?" in tokens[i + 2][1] or "#" in tokens[i + 2][1])
+                    arg < n
+                    and tokens[arg][0] == "TEMPLATE_HEAD"
+                    and tokens[arg][1].startswith(("./", "../"))
+                    and ("?" in tokens[arg][1] or "#" in tokens[arg][1])
                 ):
-                    add(tokens[i + 2][1])
+                    add(tokens[arg][1])
                 continue
             if nxt_kind == "STRING":
                 add(nxt_val)
@@ -969,7 +973,7 @@ def _direct_client_imports(source_bytes):
                         mode = "REGEX"
                     elif (
                         prev_tok[0] in ("NUM", "REGEX", "TEMPLATE_TAIL")
-                        or prev_tok in (("PUNCT", "]"), ("PUNCT", "++"), ("PUNCT", "--"))
+                        or prev_tok == ("PUNCT", "]")
                         or (prev_tok[0] == "IDENT" and prev_tok[1] in JS_CERTAIN_DIV_KEYWORDS and prev_prev_tok not in JS_MEMBER_OPS_TOKS)
                         or (prev_tok[0] == "IDENT" and (prev_prev_tok in JS_MEMBER_OPS_TOKS or prev_prev_tok == ("PUNCT", "#")))
                         or (prev_tok[0] == "IDENT" and prev_tok[1] != "of" and not crossed_nl)
@@ -980,13 +984,14 @@ def _direct_client_imports(source_bytes):
                         if end is None:
                             mode = "DIV"
                         else:
-                            state_key = (i, brace_depth, tpl_braces)
+                            state_key = (i, brace_depth if tpl_braces else 0, tpl_braces)
                             if state_key in visited:
                                 break
                             visited.add(state_key)
-                            if forks < JS_MAX_SCANNER_FORKS:
-                                forks += 1
-                                work.append((i, brace_depth, tpl_braces, prev_tok, prev_prev_tok, crossed_nl, list(tokens[-16:]), "DIV"))
+                            if forks >= JS_MAX_SCANNER_FORKS:
+                                raise RuntimeError("REBASE_REQUIRED: CLOSURE_DEP JS scanner fork budget exceeded")
+                            forks += 1
+                            work.append((i, brace_depth, tpl_braces, prev_tok, prev_prev_tok, crossed_nl, list(tokens[-16:]), "DIV"))
                             mode = "REGEX"
                 if mode == "REGEX":
                     end = _match_js_regex(text, n, i)
@@ -1092,21 +1097,26 @@ def _client_closure(seeds, commit, alt_commit=None, alt_paths=frozenset()):
                 raw = b""
             cache[path] = raw
         for rel in _direct_client_imports(cache[path]):
-            raw_path = urlsplit(rel).path
+            cleaned = rel.strip(WHATWG_URL_STRIP).translate({9: None, 10: None, 13: None}).replace("\\", "/")
+            raw_path = urlsplit(cleaned).path
             if not raw_path or raw_path.startswith("/") or re.search(r"%2[fF]|%5[cC]", raw_path):
                 continue
-            decoded = unquote(raw_path)
-            if "\x00" in decoded or "\\" in decoded:
-                continue
             segments = path.split("/")[:-1]
-            for seg in decoded.split("/"):
-                if seg == ".":
+            for seg in raw_path.split("/"):
+                low = seg.lower()
+                if low in (".", "%2e"):
                     continue
-                if seg == "..":
+                if low in ("..", ".%2e", "%2e.", "%2e%2e"):
                     if segments:
                         segments.pop()
                     continue
-                segments.append(seg)
+                decoded_seg = unquote(seg)
+                if "\x00" in decoded_seg or "/" in decoded_seg or "\\" in decoded_seg:
+                    segments = None
+                    break
+                segments.append(decoded_seg)
+            if not segments:
+                continue
             target = "/".join(s for s in segments if s)
             if not target.startswith(CLIENT_LIB):
                 continue
