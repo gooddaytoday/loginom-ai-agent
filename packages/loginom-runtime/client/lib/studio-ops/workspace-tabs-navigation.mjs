@@ -156,26 +156,31 @@ export async function navigateWorkspaceTabs(ctx) {
     const existing = ui.one(before.entries.filter(entry => entry.node === parent && entry.pkg === active.pkg), 'parent scenario');
     const scope = 'WORKSPACE_PARENT_SCOPE_CHANGED';
     const trackCreated = state.trackNewCard(scope);
+    const ancestors = active.chain.slice(1);
     sendKey(diagram, 'Backspace', 8, true);
     return wait(next => {
-      const removed = before.entries.filter(entry => !next.entries.some(tab => sameEntry(entry, tab)));
-      const added = next.entries.filter(entry => !before.entries.some(tab => sameEntry(entry, tab)));
+      const target = existing && next.entries.find(tab => state.sameCard(existing, tab));
+      const sameParent = target && target.pkg === active.pkg && (!target.node || ancestors.includes(target.node))
+        && (!target.output.form_tid || target.output.form_tid === target.output.card_tid + ';ModelForm');
+      const matches = (entry, tab) => entry === existing && tab === target ? sameParent : sameEntry(entry, tab);
+      const removed = before.entries.filter(entry => !next.entries.some(tab => matches(entry, tab)));
+      const added = next.entries.filter(tab => !before.entries.some(entry => matches(entry, tab)));
       const [created] = added;
+      const atParent = next.active?.pkg === active.pkg && ancestors.includes(next.active.node);
       need(next.root === before.root && samePackages(before, next)
         && sameList(before.entries.filter(entry => !removed.includes(entry)),
-          next.entries.filter(entry => !added.includes(entry)), sameEntry)
+          next.entries.filter(entry => !added.includes(entry)), matches)
         && removed.length <= (existing ? 0 : 1) && removed.every(homeTab)
         && added.length <= (existing ? 0 : 1) && (!created || (
           !before.entries.some(entry => entry.card === created.card)
           && (!created.node || created.node === parent) && (!created.pkg || created.pkg === active.pkg)
           && (!created.output.form_tid || created.output.form_tid === created.output.card_tid + ';ModelForm')
           && (!created.output.icon || created.output.icon === 'maptree-icon-workflow')))
-        && (sameEntry(next.active, active) || (existing ? sameEntry(next.active, existing) : next.active === created))
-        && (next.hash === before.hash || next.active?.node === parent && !next.hash), scope);
+        && (sameEntry(next.active, active) || (existing ? next.active === target : next.active === created))
+        && (next.hash === before.hash || atParent && !next.hash), scope);
       trackCreated(created);
-      if (!state.quiet(next, state.maskRoots(active, existing ?? created), scope)) return false;
-      return next.active?.node === parent && next.active.pkg === active.pkg
-        && next.active.output.form_tid?.endsWith(';ModelForm');
+      return state.quiet(next, state.maskRoots(active, target ?? created), scope)
+        && atParent && next.active.output.form_tid?.endsWith(';ModelForm');
     }, 'WORKSPACE_PARENT_UNCONFIRMED');
   }
   if (input.command === 'history' || input.command === 'breadcrumb') {

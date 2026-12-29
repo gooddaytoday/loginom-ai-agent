@@ -68,14 +68,13 @@ function workspaceFixture(packagePath = '/analyst/demo.lgp') {
   return {...f, items, root, workspace, activate, addTab};
 }
 
-async function invoke(f, command, extra = {}) {
+async function invoke(f, command, extra = {}, {verifyOnly = false} = {}) {
   const op = findStudioOp('dock_workspace_tabs');
   assert.ok(op, 'Dock exposes a workspace tab operation');
   const request = {command, operation_id: command, document_id: 'doc-1', workflow_id: 'wf-1', ...extra};
   const {browserTask} = op.prepare(request, f.workspaceContext);
-  const run = runInNewContext(`async page => ${op.browserCode({
-    ...browserTask, operationId: request.operation_id, deadline: Date.now() + 250,
-  })}`);
+  const task = {...browserTask, operationId: request.operation_id, deadline: Date.now() + 250};
+  const run = runInNewContext(verifyOnly ? op.verifyCode(task) : `async page => ${op.browserCode(task)}`);
   const context = f.globals;
   const result = await run({
     evaluate: async code => structuredClone(await runInNewContext(code, context)),
@@ -152,81 +151,96 @@ test('a replaced package hash cannot authorize a tab gesture while the old card 
   assert.equal(f.workspace.getActiveTab(), f.card);
 });
 
-test('closing the last package tab answers the owned first question with No and retains the package', async () => {
-  const f = workspaceFixture();
-  const close = f.addElement(f.tab, 'span', {className: 'x-tab-close-btn'});
-  const answered = [];
-  close.click = () => {
-    f.tab.remove();
-    f.card.el.dom.remove();
-    f.items.pop();
-    f.activate(null);
-    const {dialog, mask} = f.showCloseConfirm(null, {message: 'Закрыть также пакет?'});
-    const no = f.addElement(dialog, 'button', {tid: 'msgbox;tlb;no', text: 'Нет', ext: {}});
-    no.click = () => {
-      answered.push('Нет');
-      dialog.remove();
-      mask.remove();
-    };
-  };
-  const before = await invoke(f, 'inspect');
-  const result = await invoke(f, 'close', {observation_id: before.output.observation_id, tab_tid: scenarioTid});
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.equal(result.output.active_tab_tid, null);
-  assert.equal(result.output.tabs.length, 0);
-  assert.equal(result.output.packages[0].path, '/analyst/demo.lgp');
-  assert.deepEqual(answered, ['Нет']);
+test('closing the last package tab answers No only in the owned first question', async t => {
+  for (const reason of [null, 'stuck MF mask', 'internal mask', 'other front window', 'missing backdrop']) {
+    await t.test(reason ?? 'MF masked behind the modal', async () => {
+      const f = workspaceFixture();
+      const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+      const close = f.addElement(f.tab, 'span', {className: 'x-tab-close-btn'});
+      const gestures = [];
+      close.click = () => {
+        gestures.push('close');
+        removeWorkspaceTab(f, f.card);
+        f.activate(null);
+        root.classList.add('bg-mask-message');
+        const {dialog, mask, yesButton} = f.showCloseConfirm(null, {message: 'Закрыть также пакет?'});
+        yesButton.click = () => assert.fail('keep_package must retain the package');
+        if (reason === 'internal mask') f.addElement(dialog, 'div', {className: 'bg-mask-message'});
+        if (reason === 'other front window') f.WindowManager.front = {};
+        if (reason === 'missing backdrop') mask.remove();
+        const no = f.addElement(dialog, 'button', {tid: 'msgbox;tlb;no', text: 'Нет', ext: {}});
+        no.click = () => {
+          assert.equal(root.classList.contains('bg-mask-message'), true);
+          gestures.push('Нет');
+          dialog.remove();
+          mask.remove();
+          if (reason !== 'stuck MF mask') root.classList.remove('bg-mask-message');
+        };
+      };
+      const result = await workspaceTransition(f, 'close', {tab_tid: scenarioTid});
+      assert.equal(result.status, reason ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result.error));
+      assert.deepEqual(gestures, !reason || reason === 'stuck MF mask' ? ['close', 'Нет'] : ['close']);
+      if (reason) assert.equal(result.error.code, reason === 'stuck MF mask'
+        ? 'WORKSPACE_PACKAGE_CLOSE_UNCONFIRMED' : 'WORKSPACE_CLOSE_DIALOG_UNVERIFIED');
+      else {
+        assert.equal(result.output.active_tab_tid, null);
+        assert.equal(result.output.tabs.length, 0);
+        assert.equal(result.output.packages[0].path, '/analyst/demo.lgp');
+        assert.equal(result.output.package_saved, false);
+      }
+    });
+  }
 });
 
-test('cancelling the second question leaves a changed named package open without its closed tab', async () => {
-  const f = workspaceFixture();
-  f.pkg.Package = {};
-  f.pkg.HasRunningNodes = () => false;
-  f.prepReceipt.stepSession.nativeSession.IsPackageModified = () => true;
-  const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
-  const close = f.addElement(f.tab, 'span', {className: 'x-tab-close-btn'});
-  const answers = [];
-  const maskMain = () => {
-    root.classList.add('bg-mask-message');
-    f.globals.setTimeout = resume => {
-      root.classList.remove('bg-mask-message');
-      queueMicrotask(resume);
-    };
-  };
-  close.click = () => {
-    f.tab.remove();
-    f.card.el.dom.remove();
-    f.items.pop();
-    f.activate(null);
-    const first = f.showCloseConfirm(null, {message: 'Закрыть также пакет?'});
-    maskMain();
-    first.yesButton.click = () => {
-      assert.equal(root.classList.contains('bg-mask-message'), false);
-      answers.push('Да');
-      first.dialog.remove();
-      first.mask.remove();
-      const second = f.showCloseConfirm(null, {message: 'Сохранить изменения в пакете?'});
-      second.yesButton.textContent = 'Сохранить';
-      second.yesButton.click = () => assert.fail('Closing must never choose Save');
-      const cancel = f.addElement(second.dialog, 'button', {tid: 'msgbox;tlb;cancel', text: 'Отмена', ext: {}});
-      maskMain();
-      cancel.click = () => {
-        assert.equal(root.classList.contains('bg-mask-message'), false);
-        answers.push('Отмена');
-        second.dialog.remove();
-        second.mask.remove();
+test('cancelling the second question leaves a changed named package open without its closed tab', async t => {
+  for (const close_mode of ['cancel_package_close', 'dismiss_save_prompt']) {
+    await t.test(close_mode, async () => {
+      const f = workspaceFixture();
+      f.pkg.Package = {};
+      f.pkg.HasRunningNodes = () => false;
+      f.prepReceipt.stepSession.nativeSession.IsPackageModified = () => true;
+      const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+      const close = f.addElement(f.tab, 'span', {className: 'x-tab-close-btn'});
+      const answers = [];
+      close.click = () => {
+        f.tab.remove();
+        f.card.el.dom.remove();
+        f.items.pop();
+        f.activate(null);
+        const first = f.showCloseConfirm(null, {message: 'Закрыть также пакет?'});
+        root.classList.add('bg-mask-message');
+        first.yesButton.click = () => {
+          assert.equal(root.classList.contains('bg-mask-message'), true);
+          answers.push('Да');
+          first.dialog.remove();
+          first.mask.remove();
+          const second = f.showCloseConfirm(null, {message: 'Сохранить изменения в пакете?'});
+          second.yesButton.textContent = 'Сохранить';
+          second.yesButton.click = () => assert.fail('Closing must never choose Save');
+          const dismiss = close_mode === 'dismiss_save_prompt';
+          const cancel = f.addElement(second.dialog, 'button', {
+            tid: dismiss ? 'msgbox;p.h;close' : 'msgbox;tlb;cancel', text: dismiss ? '' : 'Отмена', ext: {},
+          });
+          cancel.click = () => {
+            assert.equal(root.classList.contains('bg-mask-message'), true);
+            answers.push('Отмена');
+            second.dialog.remove();
+            second.mask.remove();
+            root.classList.remove('bg-mask-message');
+          };
+        };
       };
-    };
-  };
-  const first = await invoke(f, 'inspect');
-  const result = await invoke(f, 'close', {
-    observation_id: first.output.observation_id, tab_tid: scenarioTid, close_mode: 'cancel_package_close',
-  });
-  assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
-  assert.equal(result.output.close_result, 'package_retained');
-  assert.equal(result.output.tabs.length, 0);
-  assert.equal(result.output.packages[0].path, '/analyst/demo.lgp');
-  assert.deepEqual(answers, ['Да', 'Отмена']);
+      const first = await invoke(f, 'inspect');
+      const result = await invoke(f, 'close', {
+        observation_id: first.output.observation_id, tab_tid: scenarioTid, close_mode,
+      });
+      assert.equal(result.status, 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(result.output.close_result, 'package_retained');
+      assert.equal(result.output.tabs.length, 0);
+      assert.equal(result.output.packages[0].path, '/analyst/demo.lgp');
+      assert.deepEqual(answers, ['Да', 'Отмена']);
+    });
+  }
 });
 
 test('a negative modified flag alone cannot authorize unloading a draft as clean', async () => {
@@ -942,6 +956,56 @@ test('Ctrl+Backspace focuses the bound child diagram and keeps that child while 
   assert.ok(result.output.tabs.some(tab => tab.tab_tid === scenarioTid));
 });
 
+test('Ctrl+Backspace waits for the existing parent to remount with its breadcrumb', async t => {
+  for (const foreign of [false, true]) {
+    await t.test(foreign ? 'unrelated workflow' : 'same parent card', async () => {
+      const f = workspaceFixture();
+      const parent = f.addTab('-2', 'Подмодель', 'workflow', f.workflow);
+      const child = Object.assign(new f.globals.bg.app.WorkFlowTreeNode(), {ParentNode: {ParentNode: f.workflow}});
+      f.controller.Node.data.node = child;
+      Object.assign(f.prepReceipt, {nodeTargetWorkflowNode: child, navigationParentWorkflow: f.workflow});
+      const diagram = f.addElement(f.card.el.dom, 'div', {tid: 'MF;TF-1;ModelForm;cmpDiagram'});
+      f.controller.FController.FDiagram = {FmxGraph: {container: diagram}};
+      diagram.focus = () => { f.document.activeElement = diagram; };
+      const addCrumb = label => f.addElement(parent.el.dom, 'span', {
+        tid: 'MF;TF-2;cnrNaviMode;b.s_' + label, text: label,
+      });
+      const crumb = addCrumb('Сценарий');
+      let presses = 0;
+      let polls = 0;
+      diagram.dispatchEvent = event => {
+        assert.equal(event.key, 'Backspace');
+        assert.equal(event.ctrlKey, true);
+        presses++;
+        crumb.remove();
+        cardForm(parent).remove();
+        parent.el.dom.classList.add('bg-mask-message');
+        if (foreign) parent.Controller.Node.data.node = {ParentNode: f.pkg};
+        f.activate(parent);
+        f.globals.setTimeout = resume => {
+          polls++;
+          parent.Controller.FController.FView.el.dom = f.addElement(parent.el.dom, 'div', {tid: 'MF;TF-2;ModelForm'});
+          addCrumb('Сценарий');
+          addCrumb('Подмодель');
+          parent.el.dom.classList.remove('bg-mask-message');
+          queueMicrotask(resume);
+        };
+      };
+      const result = await workspaceTransition(f, 'return_parent');
+      assert.equal(result.status, foreign ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(presses, 1);
+      assert.equal(polls, foreign ? 0 : 1);
+      if (foreign) assert.equal(result.error.code, 'WORKSPACE_PARENT_SCOPE_CHANGED');
+      else {
+        const active = result.output.tabs.find(tab => tab.active);
+        assert.equal(active.tab_tid, barTid + ';tb-2');
+        assert.deepEqual(active.navigation_path.map(crumb => crumb.label), ['Сценарий', 'Подмодель']);
+        assert.ok(result.output.tabs.some(tab => tab.tab_tid === scenarioTid));
+      }
+    });
+  }
+});
+
 test('Ctrl+Backspace waits for the parent binding on the same new card', async () => {
   const f = workspaceFixture();
   const child = Object.assign(new f.globals.bg.app.WorkFlowTreeNode(), {ParentNode: {ParentNode: f.workflow}});
@@ -1036,6 +1100,7 @@ test('cancelling the Home create and open pickers with either modifier preserves
       const control = f.addElement(root, 'button', {tid: 'MF;TF;HomePage;' + button, ext: {}});
       let cancelled = false;
       const launch = () => {
+        root.classList.add('bg-mask-message');
         const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
         const tid = opening ? 'OpenDialogForm' : 'SaveDialogForm';
         const picker = f.addElement(f.document.body, 'div', {
@@ -1048,8 +1113,10 @@ test('cancelling the Home create and open pickers with either modifier preserves
         }
         const cancel = f.addElement(picker, 'button', {tid: tid + ';btnCancel', text: 'Отмена', ext: {}});
         cancel.click = () => {
+          assert.equal(root.classList.contains('bg-mask-message'), true);
           picker.remove();
           mask.remove();
+          root.classList.remove('bg-mask-message');
           cancelled = true;
         };
       };
@@ -1070,6 +1137,47 @@ test('cancelling the Home create and open pickers with either modifier preserves
       assert.deepEqual(result.output.tabs, before.output.tabs);
       assert.deepEqual(result.output.packages, before.output.packages);
     }
+  }
+});
+
+test('Home picker only ignores its own HomePage mask behind the verified dialog', async t => {
+  for (const reason of ['stuck Home mask', 'internal mask', 'foreign dialog', 'other front window', 'missing backdrop']) {
+    await t.test(reason, async () => {
+      const f = workspaceFixture();
+      const home = f.addTab('', 'Начало', 'homepage');
+      f.activate(home);
+      const root = cardForm(home);
+      const open = f.addElement(root, 'button', {tid: 'MF;TF;HomePage;btnCreatePackage', ext: {}});
+      const gestures = [];
+      open.click = () => {
+        gestures.push('open');
+        root.classList.add('bg-mask-message');
+        const dialog = f.addElement(f.document.body, 'div', {tid: 'SaveDialogForm', className: 'x-window', ext: {
+          modal: true, $className: 'bg.filedialog.view.OpenDialogForm',
+        }});
+        f.WindowManager.front = f.globals.Ext.getCmp(dialog.id);
+        const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+        f.WindowManager.mask = {dom: mask};
+        const save = f.addElement(dialog, 'button', {tid: 'SaveDialogForm;btnOpen', text: 'Сохранить', ext: {}});
+        save.click = () => assert.fail('Cancelling must never choose Save');
+        const cancel = f.addElement(dialog, 'button', {tid: 'SaveDialogForm;btnCancel', text: 'Отмена', ext: {}});
+        cancel.click = () => {
+          gestures.push('cancel');
+          dialog.remove();
+          mask.remove();
+          if (reason !== 'stuck Home mask') root.classList.remove('bg-mask-message');
+        };
+        if (reason === 'internal mask') f.addElement(dialog, 'div', {className: 'bg-mask-message'});
+        if (reason === 'foreign dialog') f.showErrorDialog();
+        if (reason === 'other front window') f.WindowManager.front = {};
+        if (reason === 'missing backdrop') mask.remove();
+      };
+      const result = await workspaceTransition(f, 'home_dialog_cancel', {dialog: 'create', modifier: 'plain'});
+      assert.equal(result.status, 'AMBIGUOUS');
+      const stuck = reason === 'stuck Home mask';
+      assert.equal(result.error.code, stuck ? 'WORKSPACE_HOME_CANCEL_UNCONFIRMED' : 'WORKSPACE_HOME_PICKER_SCOPE_CHANGED');
+      assert.deepEqual(gestures, stuck ? ['open', 'cancel'] : ['open']);
+    });
   }
 });
 
@@ -1255,18 +1363,19 @@ test('recent open waits for the exact active ModelForm and allows a fresh inspec
       let polls = 0;
       const open = () => {
         clicks++;
-        const card = reuse ? f.card : addRecentScenario(f, path);
-        if (modifier === 'plain') {
-          f.home.tab.el.dom.remove();
-          f.home.el.dom.remove();
-          f.items.splice(f.items.indexOf(f.home.tab), 1);
-        }
-        f.activate(card);
-        const form = card.Controller.FController.FView.el.dom;
-        form.classList.add('bg-mask-message');
+        const homeForm = cardForm(f.home);
+        homeForm.classList.add('bg-mask-message');
+        let card = reuse ? f.card : null;
         f.globals.setTimeout = resume => {
           polls++;
-          form.classList.remove('bg-mask-message');
+          if (polls === 1) card ??= addRecentScenario(f, path);
+          if (polls === 2) {
+            homeForm.classList.remove('bg-mask-message');
+            if (modifier === 'plain') removeWorkspaceTab(f, f.home);
+            f.activate(card);
+            cardForm(card).classList.add('bg-mask-message');
+          }
+          if (polls === 3) cardForm(card).classList.remove('bg-mask-message');
           queueMicrotask(resume);
         };
       };
@@ -1296,7 +1405,7 @@ test('recent open waits for the exact active ModelForm and allows a fresh inspec
       assert.equal(after.status, 'SUCCEEDED', JSON.stringify(after.error));
       assert.deepEqual(after.output.tabs, opened.output.tabs);
       assert.deepEqual(after.output.packages, opened.output.packages);
-      assert.deepEqual({clicks, polls}, {clicks: 1, polls: 1});
+      assert.deepEqual({clicks, polls}, {clicks: 1, polls: 3});
     });
   }
 });
@@ -1464,7 +1573,7 @@ test('remove one recent record through its owned menu and preserve its file and 
   assert.equal(result.output.file_unchanged, true);
 });
 
-async function checkHomePickerOpen(foreignMask) {
+async function checkHomePickerOpen(modifier, foreignMask = false) {
   const f = recentFixture();
   addRecentCleanMask(f, f.home);
   const mainRoot = f.addElement(f.document.body, 'div', {tid: 'MF'});
@@ -1474,8 +1583,9 @@ async function checkHomePickerOpen(foreignMask) {
   const gestures = {picker: 0, open: 0};
   let pickerPolls = 0;
   let formPolls = 0;
-  openButton.click = () => {
+  const launch = () => {
     gestures.picker++;
+    root.classList.add('bg-mask-message');
     const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
     const picker = f.addElement(f.document.body, 'div', {
       tid: 'OpenDialogForm', className: 'x-window', ext: {
@@ -1503,6 +1613,8 @@ async function checkHomePickerOpen(foreignMask) {
     open.click = () => {
       gestures.open++;
       assert.equal(field.value, path);
+      assert.equal(root.classList.contains('bg-mask-message'), true);
+      root.classList.remove('bg-mask-message');
       assert.equal(mainRoot.classList.contains('bg-mask-message'), false);
       const pkg = Object.assign(new f.globals.bg.app.PackageTreeNode(), {
         PackageName: 'copy', PackageFileName: path, ReadOnly: false,
@@ -1518,7 +1630,7 @@ async function checkHomePickerOpen(foreignMask) {
         assert.deepEqual(gestures, {picker: 1, open: 1});
         if (++formPolls === 1) {
           loadingMask.classList.remove('bg-mask-message');
-          removeWorkspaceTab(f, f.home);
+          if (modifier === 'plain') removeWorkspaceTab(f, f.home);
           picker.remove();
           mask.remove();
           target.el.dom.appendChild(form);
@@ -1531,9 +1643,19 @@ async function checkHomePickerOpen(foreignMask) {
       };
     };
   };
+  openButton.click = () => {
+    assert.equal(modifier, 'plain');
+    launch();
+  };
+  openButton.dispatchEvent = event => {
+    assert.equal(modifier, 'ctrl');
+    assert.equal(event.type, 'click');
+    assert.equal(event.ctrlKey, true);
+    launch();
+  };
   const observed = await invoke(f, 'inspect');
   const result = await invoke(f, 'home_open_file', {
-    observation_id: observed.output.observation_id, modifier: 'plain', package_path: path,
+    observation_id: observed.output.observation_id, modifier, package_path: path,
   });
   assert.deepEqual(gestures, {picker: 1, open: 1});
   assert.equal(pickerPolls, 1);
@@ -1547,12 +1669,13 @@ async function checkHomePickerOpen(foreignMask) {
   assert.equal(formPolls, 2);
   assert.equal(result.output.blocked, false);
   assert.equal(result.output.tabs.find(tab => tab.active).package_path, path);
-  assert.equal(result.output.tabs.some(tab => tab.form_tid.endsWith(';HomePage')), false);
+  assert.equal(result.output.tabs.some(tab => tab.form_tid.endsWith(';HomePage')), modifier === 'ctrl');
 }
 
-test('plain Home picker opens the exact file and awaits its own ModelForm', async t => {
-  await t.test('loading card mask', () => checkHomePickerOpen(false));
-  await t.test('foreign mask inside loading card', () => checkHomePickerOpen(true));
+test('Home picker opens the exact file and awaits its own ModelForm', async t => {
+  await t.test('plain with a loading card mask', () => checkHomePickerOpen('plain'));
+  await t.test('ctrl with a loading card mask', () => checkHomePickerOpen('ctrl'));
+  await t.test('foreign mask inside loading card', () => checkHomePickerOpen('plain', true));
 });
 
 function addPackagesList(f, records, suffix = '-8') {
@@ -1627,6 +1750,54 @@ test('double-clicking a Packages row activates its native owner and retains the 
   assert.equal(result.output.active_tab_tid, scenarioTid);
   assert.equal(result.output.tabs.find(entry => entry.card_tid === 'MF;TF-8').active, false);
   assert.equal(selection.getSelection()[0], record);
+});
+
+test('Packages accepts in-place activation for plain gestures on the captured card', async t => {
+  for (const gesture of ['double_click', 'enter', 'ctrl_enter', 'foreign tab']) {
+    await t.test(gesture, async () => {
+      const f = workspaceFixture();
+      const home = f.addTab('', 'Начало', 'homepage');
+      const record = {data: {id: 'row-1', Index: 0, Name: 'demo', Path: '/analyst/demo.lgp', PackageNode: f.pkg}};
+      const {tab, rows} = addPackagesList(f, [record], '-2');
+      f.activate(tab);
+      const oldForm = cardForm(tab);
+      const cell = rows.get(record).querySelectorAll('td')[0];
+      cell.focus = () => { f.document.activeElement = cell; };
+      let gestures = 0;
+      let polls = 0;
+      cell.dispatchEvent = event => {
+        assert.equal(event.type, gesture === 'double_click' ? 'dblclick' : 'keydown');
+        assert.equal(!!event.ctrlKey, gesture === 'ctrl_enter');
+        gestures++;
+        oldForm.remove();
+        tab.el.dom.classList.add('bg-mask-message');
+        if (gesture === 'foreign tab') f.activate(home);
+        f.globals.setTimeout = resume => {
+          polls++;
+          const form = f.addElement(tab.el.dom, 'div', {tid: 'MF;TF-2;PackageListForm'});
+          tab.Controller.FController.FView.el.dom = form;
+          tab.Controller.Node.data.node = f.pkg;
+          tab.tab.el.dom.querySelectorAll('.maptree-icon-packages')[0].className = 'maptree-icon-package';
+          tab.el.dom.classList.remove('bg-mask-message');
+          queueMicrotask(resume);
+        };
+      };
+      const rejected = ['ctrl_enter', 'foreign tab'].includes(gesture);
+      const result = await workspaceTransition(f, 'package_list_activate', {
+        row_id: 'row-1', gesture: gesture === 'foreign tab' ? 'enter' : gesture,
+      });
+      assert.equal(result.status, rejected ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result.error));
+      assert.equal(gestures, 1);
+      assert.equal(polls, rejected ? 0 : 1);
+      if (rejected) assert.equal(result.error.code, 'WORKSPACE_PACKAGE_LIST_CHANGED');
+      else {
+        const active = result.output.tabs.find(tab => tab.active);
+        assert.equal(active.form_tid, 'MF;TF-2;PackageListForm');
+        assert.equal(active.package_path, '/analyst/demo.lgp');
+        assert.deepEqual(result.output.tabs.map(tab => tab.tab_tid), [scenarioTid, barTid + ';tb', barTid + ';tb-2']);
+      }
+    });
+  }
 });
 
 test('a Packages row waits for the owner of the same newly activated card', async () => {
@@ -2079,18 +2250,18 @@ test('middle-clicking a recent row sends one native middle click and retains Hom
   assert.equal(clicks, 1);
 });
 
-function addRecentMissingFileDialog(f, path) {
+function addRecentMissingFileDialog(f, path, prefix = 'msgbox-1') {
   const mask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
   const dialog = f.addElement(f.document.body, 'div', {className: 'x-window x-message-box',
     ext: {$className: 'Ext.window.MessageBox', modal: true, zIndexManager: f.WindowManager}});
   f.WindowManager.front = f.globals.Ext.getCmp(dialog.id);
   f.WindowManager.mask = {dom: mask};
-  f.addElement(dialog, 'div', {tid: 'msgbox-1;p.h;p.t', text: 'Не удалось найти файл'});
-  f.addElement(dialog, 'div', {tid: 'msgbox-1;cnt;cnt;cmp',
+  f.addElement(dialog, 'div', {tid: prefix + ';p.h;p.t', text: 'Не удалось найти файл'});
+  f.addElement(dialog, 'div', {tid: prefix + ';cnt;cnt;cmp',
     text: `Не удалось найти файл "${path}". Возможно, он переименован, перемещён или удалён. Вы хотите удалить этот пакет из списка недавних пакетов?`});
-  const yes = f.addElement(dialog, 'button', {tid: 'msgbox-1;tlb;yes', text: 'Удалить', ext: {}});
+  const yes = f.addElement(dialog, 'button', {tid: prefix + ';tlb;yes', text: 'Удалить', ext: {}});
   yes.click = () => assert.fail('The recent history must not be deleted');
-  const no = f.addElement(dialog, 'button', {tid: 'msgbox-1;tlb;no', text: 'Нет', ext: {}});
+  const no = f.addElement(dialog, 'button', {tid: prefix + ';tlb;no', text: 'Нет', ext: {}});
   return {dialog, mask, no};
 }
 
@@ -2163,7 +2334,7 @@ test('recent open only waits on the captured Home before the Ctrl refusal', asyn
       form.classList.add('bg-mask-message');
       f.globals.location.hash = '#packages/./unrelated.lgp';
     }],
-    ['plain open', (f, form) => form.classList.add('bg-mask-message'), 'plain'],
+    ['persistent plain Home mask', (f, form) => form.classList.add('bg-mask-message'), 'plain', true],
     ['persistent Home mask', (f, form) => form.classList.add('bg-mask-message'), 'ctrl', true],
   ];
   for (const [name, change, modifier = 'ctrl', persistent = false] of cases) {
@@ -2224,7 +2395,7 @@ test('actionRuntime settles the exact recent Ctrl-open refusal after one No and 
     assert.equal(event.ctrlKey, true);
     clicks++;
     root.classList.add('bg-mask-message');
-    const {dialog, mask, no} = addRecentMissingFileDialog(f, path);
+    const {dialog, mask, no} = addRecentMissingFileDialog(f, path, 'msgbox');
     no.click = () => {
       assert.equal(root.classList.contains('bg-mask-message'), false);
       assert.equal(localMask.isConnected, true);
@@ -2300,7 +2471,7 @@ test('actionRuntime keeps an unverified recent Ctrl-open pending after its dialo
 });
 
 test('recent Ctrl-open keeps pending for another path, an extra overlay or an unconfirmed No', async t => {
-  for (const reason of ['other path', 'extra overlay', 'wrong backdrop', 'history changed', 'overlay after No']) {
+  for (const reason of ['other path', 'extra overlay', 'wrong backdrop', 'mixed prefixes', 'history changed', 'overlay after No']) {
     await t.test(reason, async () => {
       const f = recentFixture();
       addRecentCleanMask(f, f.home);
@@ -2318,6 +2489,7 @@ test('recent Ctrl-open keeps pending for another path, an extra overlay or an un
         const {dialog, mask, no} = addRecentMissingFileDialog(f, reason === 'other path' ? f.recent[0].data.FilePath : path);
         if (reason === 'extra overlay') f.addElement(f.document.body, 'div', {className: 'x-mask'});
         if (reason === 'wrong backdrop') f.WindowManager.mask = null;
+        if (reason === 'mixed prefixes') no.setAttribute('data-tid', 'msgbox;tlb;no');
         no.click = () => {
           declined++;
           dialog.remove();
@@ -2810,10 +2982,13 @@ test('Packages activation waits only on roots allowed for its gesture', async t 
 });
 
 test('closing the last tab and unloading its package waits for the new HomePage', async t => {
-  for (const close_mode of ['close_clean_package', 'discard_package']) {
+  for (const [close_mode, path] of [['close_clean_package', '/analyst/demo.lgp'],
+    ['discard_package', '/analyst/demo.lgp'], ['discard_package', null]]) {
     for (const foreignMask of [false, true]) {
-      await t.test(close_mode + ' / ' + (foreignMask ? 'foreign mask' : 'loading HomePage'), async () => {
-        const f = workspaceFixture();
+      const storage = path ? 'saved package' : 'draft';
+      await t.test(close_mode + ' / ' + storage + ' / ' + (foreignMask ? 'foreign mask' : 'loading HomePage'), async () => {
+        const f = workspaceFixture(path);
+        const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
         const discard = close_mode === 'discard_package';
         f.pkg.Package = {};
         f.pkg.HasRunningNodes = () => false;
@@ -2822,6 +2997,8 @@ test('closing the last tab and unloading its package waits for the new HomePage'
         const gestures = [];
         let mounted = false;
         const unload = prompt => {
+          assert.equal(root.classList.contains('bg-mask-message'), true);
+          root.classList.remove('bg-mask-message');
           prompt.dialog.remove();
           prompt.mask.remove();
           f.main.FMapTree.PackageNodes = {Count: 0, Items: () => null};
@@ -2837,7 +3014,9 @@ test('closing the last tab and unloading its package waits for the new HomePage'
           removeWorkspaceTab(f, f.card);
           f.activate(null);
           const first = f.showCloseConfirm(null, {message: 'Закрыть также пакет?'});
+          root.classList.add('bg-mask-message');
           first.yesButton.click = () => {
+            assert.equal(root.classList.contains('bg-mask-message'), true);
             gestures.push('yes');
             if (!discard) return unload(first);
             first.dialog.remove();
@@ -2889,6 +3068,7 @@ test('close and close_package await the original closing card and reject one-fra
           f.card.el.dom.remove();
           f.activate(keep);
           if (cascade) f.main.FMapTree.PackageNodes = {Count: 0, Items: () => null};
+          else applyWorkspaceMasks(f, cardMasks(keep), () => {});
         };
         close.click = () => {
           gestures++;
@@ -3104,7 +3284,7 @@ test('picker cancellation waits for the captured origin and rejects foreign over
             backdrop.remove();
           };
           if (overlay) polls = transientWorkspaceOverlay(f, overlay);
-          else applyWorkspaceMasks(f, [() => root, ...cardMasks(origin)], () => {});
+          else applyWorkspaceMasks(f, [() => root, () => origin.el.dom, ...(fromList ? [() => form] : [])], () => {});
         };
         const options = fromList ? {} : {dialog: 'open', modifier: 'plain'};
         const result = await workspaceTransition(f, command, options);
@@ -3118,11 +3298,23 @@ test('picker cancellation waits for the captured origin and rejects foreign over
 });
 
 test('recent removal validates its Home before and after the single removal gesture', async t => {
-  for (const overlay of [null, ...foreignOverlays, 'recent clean']) {
+  const lastRowCases = ['last row cleanup', 'wrong column on last row', 'foreign mask after file check'];
+  for (const overlay of [null, ...foreignOverlays, 'recent clean', ...lastRowCases]) {
     await t.test(overlay ?? 'own roots', async () => {
       const f = recentFixture();
       const root = f.addElement(f.document.body, 'div', {tid: 'MF'});
+      const last = lastRowCases.includes(overlay);
+      if (last) f.rows.get(f.recent.pop()).row.remove();
+      if (overlay === 'foreign mask after file check') {
+        const getFileInfo = f.files.GetFileInfo;
+        let reads = 0;
+        f.files.GetFileInfo = async () => {
+          if (++reads === 2) f.addElement(f.document.body, 'div', {className: 'x-mask'});
+          return getFileInfo();
+        };
+      }
       const record = f.recent[0];
+      let cleanupMask;
       let menus = 0;
       let removals = 0;
       let polls;
@@ -3139,23 +3331,47 @@ test('recent removal validates its Home before and after the single removal gest
           f.rows.get(record).row.remove();
           f.rows.delete(record);
           menu.remove();
-          if (overlay === 'recent clean') {
-            const blocker = addRecentCleanMask(f, f.home);
+          if (overlay === 'recent clean' || last) {
+            const owner = overlay === 'wrong column on last row' ? 'colPackageName' : 'colActionClean';
+            cleanupMask = addRecentCleanMask(f, f.home, owner);
             let waited = 0;
-            f.globals.setTimeout = resume => { waited++; blocker.remove(); queueMicrotask(resume); };
+            f.globals.setTimeout = resume => { waited++; queueMicrotask(resume); };
             polls = () => waited;
           } else if (overlay) polls = transientWorkspaceOverlay(f, overlay);
           else applyWorkspaceMasks(f, [() => root, ...cardMasks(f.home)], () => {});
         };
       };
-      const result = await workspaceTransition(f, 'recent_remove', {package_path: '/analyst/demo.lgp', row_id: 'recent-0'});
-      assert.equal(result.status, overlay ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result.error));
-      if (overlay) {
-        assert.equal(result.error.code, 'WORKSPACE_RECENT_SCOPE_CHANGED');
+      const options = {package_path: '/analyst/demo.lgp', row_id: 'recent-0'};
+      const result = await workspaceTransition(f, 'recent_remove', options);
+      const rejected = overlay && overlay !== 'last row cleanup';
+      assert.equal(result.status, rejected ? 'AMBIGUOUS' : 'SUCCEEDED', JSON.stringify(result.error));
+      if (rejected) {
+        assert.equal(result.error.code, overlay === 'foreign mask after file check'
+          ? 'WORKSPACE_TAB_CHANGED' : 'WORKSPACE_RECENT_SCOPE_CHANGED');
         assert.equal(polls(), 0);
       } else {
         assert.equal(result.output.file_unchanged, true);
-        assert.equal(result.output.recent.length, 1);
+        assert.equal(result.output.recent.length, last ? 0 : 1);
+        if (last) {
+          assert.equal(polls(), 0);
+          assert.equal(cleanupMask.isConnected, true);
+          assert.equal(result.output.blocked, false);
+          const verify = () => invoke(f, 'recent_remove', {...options, observation_id: 'inspect'}, {verifyOnly: true});
+          const proof = await verify();
+          assert.equal(proof.status, 'SUCCEEDED', JSON.stringify(proof.error));
+          assert.deepEqual(structuredClone(proof.output), structuredClone(result.output));
+          const foreignMask = f.addElement(f.document.body, 'div', {className: 'x-mask'});
+          const blockedProof = await verify();
+          assert.equal(blockedProof.status, 'AMBIGUOUS');
+          assert.equal(blockedProof.error.code, 'WORKSPACE_TAB_PROOF_UNAVAILABLE');
+          foreignMask.remove();
+          const selected = await invoke(f, 'select', {observation_id: result.output.observation_id, tab_tid: scenarioTid});
+          assert.equal(selected.status, 'SUCCEEDED', JSON.stringify(selected.error));
+          f.activate(f.home);
+          const inspected = await invoke(f, 'inspect');
+          assert.equal(inspected.output.blocked, false);
+          assert.deepEqual(inspected.output.recent, result.output.recent);
+        }
       }
       assert.equal(menus, 1);
       assert.equal(removals, 1);

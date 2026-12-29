@@ -17,6 +17,26 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
   const sameGrid = (a, b) => a?.grid === b?.grid && a?.element === b?.element && sameList(a?.records ?? [], b?.records ?? [], (x, y) => x === y)
     && JSON.stringify(a?.values) === JSON.stringify(b?.values) && JSON.stringify(a?.output) === JSON.stringify(b?.output);
   const sameSnapshot = (a, b) => sameWorkspace(a, b) && sameGrid(a.grid, b.grid);
+  const emptyRecentCleanupMask = ({active, grid, overlays}) => {
+    const formTid = active?.output.form_tid;
+    if (!formTid?.endsWith(';HomePage') || active.pkg || active.output.icon !== 'maptree-icon-homepage'
+      || grid?.kind !== 'recent' || grid.values.length || overlays.dialogs.length || overlays.menus.length) return null;
+    const store = grid.grid.getStore();
+    const source = store?.getSource?.();
+    if (store?.isLoading?.() !== false || source?.isLoading?.() !== false || store.getCount?.() !== 0) return null;
+    const rows = ui.readCompleteStoreRows(source, {maxItems: 10000});
+    if (!rows.complete || rows.items.length) return null;
+    const matches = overlays.blockingMasks.filter(mask => {
+      const owner = mask.closest('[data-tid]');
+      return mask.isConnected && mask.ownerDocument === document && active.form.contains(owner)
+        && owner?.getAttribute('data-tid') === formTid + ';colActionClean'
+        && mask.getAttribute('data-tid') === null && mask.getAttribute('role') === 'presentation'
+        && mask.matches('.x-mask.x-border-box:not(.x-mask-msg):not(.bg-mask-message)');
+    });
+    return matches.length === 1 ? matches[0] : null;
+  };
+  const blockedAfterRecentRemoval = snapshot => snapshot.output.blocked && !(input.command === 'recent_remove'
+    && snapshot.overlays.blockingMasks.length === 1 && emptyRecentCleanupMask(snapshot));
   const clear = (state, waitingForMask = false) => {
     need(!state.output.blocked || waitingForMask, 'WORKSPACE_UI_BLOCKED');
     need(!ui.all('.mxCellEditor').length, 'WORKSPACE_LABEL_EDIT_ACTIVE');
@@ -57,8 +77,10 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
     let closeResult;
     let packageListResult;
     if (task.verifyOnly) {
+      const blocked = observed?.receipt.output.command === 'recent_remove'
+        ? blockedAfterRecentRemoval(before) : before.output.blocked;
       need(observed?.id === task.operationId && observed.source === source && sameSnapshot(observed.state, before)
-        && observed.state.output.blocked === before.output.blocked && observed.receipt.output.route_consistent === beforeRoute,
+        && observed.state.output.blocked === blocked && observed.receipt.output.route_consistent === beforeRoute,
         'WORKSPACE_TAB_PROOF_UNAVAILABLE');
       return observed.receipt;
     }
@@ -92,7 +114,9 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
         // E020: a failed Ctrl gesture can affect the next Home transition.
         need(!['plain', 'context'].includes(input.modifier) || !prep.workspaceTabsFailedCtrl, 'WORKSPACE_HOME_MODIFIER_UNSETTLED');
         try {
-          after = yield* homeAction({ui, input, before, state, wait, dispatch, sameSnapshot, sameWorkspace, sameEntry, sameList});
+          after = yield* homeAction({
+            ui, input, before, state, wait, dispatch, sameSnapshot, sameWorkspace, sameEntry, sameList, emptyRecentCleanupMask,
+          });
           if (after.recentOpenRefused) prep.workspaceTabsFailedCtrl = true;
         } catch (error) {
           if (effectPossible && input.modifier === 'ctrl') prep.workspaceTabsFailedCtrl = true;
@@ -127,8 +151,10 @@ export async function* workspaceTabsInStudio(ui, task, createState, parseShareUr
 
     const route = after === before ? beforeRoute : await routeMatches(after);
     const confirmed = read();
-    need(sameSnapshot(after, confirmed) && (input.command === 'inspect' || !confirmed.output.blocked),
-      'WORKSPACE_TAB_CHANGED');
+    const blocked = input.command === 'recent_remove' && before.grid?.values.length === 1
+      ? blockedAfterRecentRemoval(confirmed) : confirmed.output.blocked;
+    need(sameSnapshot(after, confirmed) && (input.command === 'inspect' || !blocked), 'WORKSPACE_TAB_CHANGED');
+    if (input.command === 'recent_remove') after.output.blocked = blocked;
     if (input.command === 'select' && effectPossible) clear(confirmed);
     need(!effectPossible || route !== false, 'WORKSPACE_ROUTE_MISMATCH');
     if (after.recentOpenRefused) {

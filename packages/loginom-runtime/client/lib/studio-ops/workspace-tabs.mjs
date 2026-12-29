@@ -189,6 +189,8 @@ export const workspaceTabsOp = {
     const {output} = result;
     const listResult = output.package_list_result;
     const activates = ['double_click', 'enter'].includes(parameters.gesture);
+    const activeTab = output.tabs.find(tab => tab.active);
+    const listTab = output.tabs.find(tab => tab.tab_tid === listResult?.list_tab_tid);
     if (Object.keys(identity).some(key => (parameters[key] ?? null) !== output[key])
       || output.package_saved !== false || (parameters.command === 'inspect' && result.effect_possible)
       || (parameters.command === 'select' && output.active_tab_tid !== parameters.tab_tid)
@@ -200,9 +202,13 @@ export const workspaceTabsOp = {
         || !output.recent || output.recent.some(row => row.id === parameters.row_id)))
       || (parameters.command === 'package_list_activate'
         && (!result.effect_possible || listResult?.row_id !== parameters.row_id || listResult.activated !== activates
-          || !output.tabs.some(tab => tab.tab_tid === listResult.list_tab_tid && tab.form_tid?.endsWith(';PackagesListForm'))
-          || (activates ? output.tabs.find(tab => tab.active)?.package_index !== listResult.package_index
-            : output.active_tab_tid !== listResult.list_tab_tid)))
+          || (activates
+            ? activeTab?.package_index !== listResult.package_index || !activeTab?.form_tid
+              || activeTab.form_tid.endsWith(';PackagesListForm')
+              || (listResult.list_tab_tid === output.active_tab_tid
+                ? ![';PackageListForm', ';PackageForm', ';ModelForm'].some(suffix => activeTab.form_tid.endsWith(suffix))
+                : !listTab?.form_tid?.endsWith(';PackagesListForm'))
+            : output.active_tab_tid !== listResult.list_tab_tid || !listTab?.form_tid?.endsWith(';PackagesListForm'))))
 
       || (['home_create_draft', 'home_open_file', 'recent_open'].includes(parameters.command)
         && (!result.effect_possible || output.tabs.find(tab => tab.active)?.package_path !== (parameters.package_path ?? null)

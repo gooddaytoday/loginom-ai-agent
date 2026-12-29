@@ -55,25 +55,34 @@ export async function activateWorkspacePackage({ui, input, before, state, wait, 
     const optionalHome = created ? homeTabs : [];
     const keptHome = survivors.filter(entry => optionalHome.some(old => old.card === entry.card));
     const required = before.entries.filter(entry => !optionalHome.includes(entry));
-    const records = surface.readRows();
     const packageCard = created && (created.pkg === pkg || !created.pkg && !created.node)
       && (!created.output.form_tid || [';PackageForm', ';ModelForm'].some(suffix =>
         created.output.form_tid === created.output.card_tid + suffix))
       && (!created.output.icon || ['maptree-icon-package', 'maptree-icon-workflow'].includes(created.output.icon));
     const existingTarget = before.entries.find(entry => entry.pkg === pkg && sameEntry(entry, next.active));
     const atList = sameEntry(next.active, before.active);
+    const replaced = next.entries.find(entry => state.sameCard(before.active, entry));
+    const inPlace = !modifiers && !atList && replaced && replaced === next.active
+      && (replaced.pkg === pkg || !replaced.pkg && !replaced.node)
+      && (!replaced.output.form_tid || [';PackagesListForm', ';PackageListForm', ';PackageForm', ';ModelForm']
+        .some(suffix => replaced.output.form_tid === replaced.output.card_tid + suffix))
+      && (!replaced.output.icon || ['maptree-icon-packages', 'maptree-icon-package', 'maptree-icon-workflow']
+        .includes(replaced.output.icon));
+    const records = atList ? surface.readRows() : null;
     need(next.root === before.root && samePackages(before, next)
-      && sameList(required, survivors.filter(entry => !keptHome.includes(entry)), sameEntry)
+      && sameList(required, survivors.filter(entry => !keptHome.includes(entry)), (old, entry) =>
+        inPlace && entry === replaced ? state.sameCard(old, entry) : sameEntry(old, entry))
       && keptHome.every(entry => optionalHome.some(old => sameEntry(old, entry)))
       && added.length <= (modifiers ? 0 : 1)
       && (!created || next.active === created && packageCard)
-      && (atList || !modifiers && (existingTarget || created))
+      && (atList || !modifiers && (inPlace || existingTarget || created))
       && (next.hash === before.hash || !atList && !next.hash)
-      && surface.element.isConnected && records.complete && sameList(surface.records, records.items, (a, b) => a === b)
-      && isSelected() && record.data.PackageNode === pkg, scope);
+      && (!atList || surface.element.isConnected && records.complete
+        && sameList(surface.records, records.items, (a, b) => a === b) && isSelected() && record.data.PackageNode === pkg), scope);
     trackCreated(created);
-    if (!state.quiet(next, state.maskRoots(before.active, existingTarget ?? created), scope)) return false;
-    return modifiers ? Date.now() >= settlesAt : next.active?.pkg === pkg && !!next.active.output.form_tid;
+    if (!state.quiet(next, state.maskRoots(before.active, next.active), scope)) return false;
+    const formTid = next.active?.output.form_tid;
+    return modifiers ? Date.now() >= settlesAt : next.active?.pkg === pkg && !!formTid && !formTid.endsWith(';PackagesListForm');
   }, 'WORKSPACE_PACKAGE_LIST_ACTIVATION_UNCONFIRMED');
   return {after, packageListResult: {
     row_id: input.row_id, list_tab_tid: before.active.output.tab_tid, package_index: packageIndex, activated: !modifiers,

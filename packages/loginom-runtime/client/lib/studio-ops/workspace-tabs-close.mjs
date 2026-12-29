@@ -81,15 +81,20 @@ export async function closeWorkspaceTab(ctx) {
     const cmp = ui.native(dialog);
     const manager = cmp?.zIndexManager ?? globalThis.Ext?.WindowManager;
     const front = typeof manager?.getActive === 'function' ? manager.getActive() : manager?.front;
-    need(cmp?.$className === 'Ext.window.MessageBox' && cmp.modal === true && front === cmp, dialogCode);
+    need(cmp?.$className === 'Ext.window.MessageBox' && cmp.modal === true, dialogCode);
     const overlays = ui.classifyOverlays({prep: state.prep, expectedModal: dialog});
     const backdrops = overlays.masks.filter(mask => !overlays.blockingMasks.includes(mask));
-    need(!overlays.foreignDialogs.length && !overlays.menus.length && backdrops.every(mask =>
-      mask === manager?.mask?.dom && state.isMainBackdrop(mask, manager.mask.dom)
-      && (!current.backdrop || current.backdrop === mask)), dialogCode);
+    const [backdrop] = backdrops;
+    need(front === cmp && backdrops.length === 1 && !overlays.foreignDialogs.length && !overlays.menus.length
+      && backdrop === manager?.mask?.dom && state.isMainBackdrop(backdrop, backdrop)
+      && (!current.backdrop || current.backdrop === backdrop), dialogCode);
     current.dialog = dialog;
-    current.backdrop ??= backdrops[0];
-    const ready = state.readyAfterMask(state.withoutRecentCleanMask(next.active, overlays.blockingMasks), allowedRoots, dialogCode);
+    current.backdrop ??= backdrop;
+    const main = ui.one(ui.exact('MF'));
+    const masks = state.withoutRecentCleanMask(next.active, overlays.blockingMasks).filter(mask => !(
+      mask === main && mask.isConnected && mask.ownerDocument === document
+      && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && mask.getAttribute('role') === null));
+    const ready = state.readyAfterMask(masks, allowedRoots, dialogCode);
     return ready && current === prompt;
   };
   const question = prefix => {
@@ -117,7 +122,8 @@ export async function closeWorkspaceTab(ctx) {
   const first = last ? {pattern: firstQuestion} : null;
   const removed = await wait(next => {
     const {closed} = inspectAfter(next, false, true);
-    return quiet(next, first) && closed && (!last || !!first.dialog);
+    const transitionRoots = !last && closed && next.active ? state.maskRoots(target, next.active) : roots;
+    return quiet(next, first, null, transitionRoots) && closed && (!last || !!first.dialog);
   }, 'WORKSPACE_TAB_CLOSE_UNCONFIRMED');
   if (!last) return {after: removed, closeResult: 'tab_closed'};
 

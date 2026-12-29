@@ -1,4 +1,6 @@
-export async function* workspaceHomeAction({ui, input, before, state, wait, dispatch, sameSnapshot, sameWorkspace, sameEntry, sameList}) {
+export async function* workspaceHomeAction({
+  ui, input, before, state, wait, dispatch, sameSnapshot, sameWorkspace, sameEntry, sameList, emptyRecentCleanupMask,
+}) {
   const {need} = ui;
   const origin = before.active;
   const formTid = origin?.output.form_tid;
@@ -64,13 +66,7 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
     const {active} = next;
     const targetReady = homeAsRequested && atTarget && isScenario(active)
       && active.pkg === target && (draft ? pkg?.path === null && pkg.read_only === false : pkg?.path === path);
-    let roots = originRoots;
-    if (input.command === 'recent_open') {
-      // At the unchanged Home, a plain click has no target until its package is identified.
-      if (atOrigin && (input.modifier === 'plain' && pkg?.path !== path
-        || onDialog && !sameSnapshot(before, next))) roots = state.maskRoots();
-    }
-    if (atTarget) roots = state.maskRoots(origin, active);
+    const roots = atTarget ? state.maskRoots(origin, active) : originRoots;
     const masks = state.withoutRecentCleanMask(active, withoutBackdrop(blockingMasks, leaving?.backdrop));
     if (!state.readyAfterMask(masks, roots, openScope) || ui.visible(leaving?.element) || ui.visible(leaving?.backdrop)) return false;
     return targetReady;
@@ -117,20 +113,21 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
         const manager = cmp?.zIndexManager ?? globalThis.Ext?.WindowManager;
         const front = typeof manager?.getActive === 'function' ? manager.getActive() : manager?.front;
         const backdrop = manager?.mask?.dom;
+        const prefix = ui.inside(dialog, 'msgbox;tlb;no') ? 'msgbox' : 'msgbox-1';
         need(sameSnapshot(before, next) && next.grid.element === surface.element
           && next.active.form === form && next.active.output.form_tid === formTid && dialogs.length === 1 && !menus.length
           && dialog.matches('.x-message-box') && dialog.getAttribute('data-tid') === null
           && cmp?.$className === 'Ext.window.MessageBox' && cmp.modal === true && front === cmp
           && masks.includes(backdrop)
           && state.isMainBackdrop(backdrop, backdrop)
-          && ui.text(ui.inside(dialog, 'msgbox-1;p.h;p.t')) === title
-          && ui.inside(dialog, 'msgbox-1;cnt;cnt;cmp')?.textContent.trim() === message
-          && ui.text(ui.inside(dialog, 'msgbox-1;tlb;yes')) === 'Удалить',
+          && ui.text(ui.inside(dialog, prefix + ';p.h;p.t')) === title
+          && ui.inside(dialog, prefix + ';cnt;cnt;cmp')?.textContent.trim() === message
+          && ui.text(ui.inside(dialog, prefix + ';tlb;yes')) === 'Удалить',
         'WORKSPACE_HOME_OPEN_SCOPE_CHANGED');
         const ready = state.readyAfterMask(withoutBackdrop(masks, backdrop), originRoots, openScope);
-        const no = ui.inside(dialog, 'msgbox-1;tlb;no');
+        const no = ui.inside(dialog, prefix + ';tlb;no');
         need(ui.native(no) && ui.text(no) === 'Нет', openScope);
-        if (ready) need(ui.control(dialog, 'msgbox-1;tlb;no', 'Нет') === no, openScope);
+        if (ready) need(ui.control(dialog, prefix + ';tlb;no', 'Нет') === no, openScope);
         return {dialog, backdrop, no, ready};
       };
       let refusal;
@@ -234,7 +231,9 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
       const matches = JSON.stringify(next.grid?.values) === JSON.stringify(expected);
       need(sameWorkspace(before, next) && next.grid?.grid === surface.grid && next.grid.element === surface.element
         && (matches || sameSnapshot(before, next)) && !dialogs.length && menus.every(el => el === menu), code);
-      return state.readyAfterMask(blockingMasks, originRoots, code) && !menus.length && matches;
+      const cleanup = matches && expected.length === 0 ? emptyRecentCleanupMask(next) : null;
+      const masks = cleanup ? blockingMasks.filter(mask => mask !== cleanup) : blockingMasks;
+      return state.readyAfterMask(masks, originRoots, code) && !menus.length && matches;
     }, 'WORKSPACE_RECENT_REMOVE_UNCONFIRMED');
     const after = await readFile();
     need(after.size === file.size && after.modified === file.modified && file.bytes.every((byte, i) => byte === after.bytes[i])
@@ -258,8 +257,9 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
   let pickerBackdrop;
   const pickerCode = 'WORKSPACE_HOME_PICKER_SCOPE_CHANGED';
   const pickerQuiet = (next, allowClosed = false) => {
-    const current = ui.one(next.overlays.dialogs, 'Home file picker');
-    need(sameSnapshot(before, next) && next.active.form === form && !next.overlays.menus.length
+    const [current] = next.overlays.dialogs;
+    need(next.overlays.dialogs.length <= 1 && sameSnapshot(before, next)
+      && next.active.form === form && !next.overlays.menus.length
       && (!picker || current === picker || allowClosed && !current), pickerCode);
     if (!current) {
       const masks = withoutBackdrop(next.overlays.blockingMasks, pickerBackdrop);
@@ -277,11 +277,15 @@ export async function* workspaceHomeAction({ui, input, before, state, wait, disp
     const manager = cmp.zIndexManager ?? globalThis.Ext?.WindowManager;
     const front = typeof manager?.getActive === 'function' ? manager.getActive() : manager?.front;
     const backdrops = overlays.masks.filter(mask => !overlays.blockingMasks.includes(mask));
-    need(!overlays.foreignDialogs.length && !overlays.menus.length && backdrops.every(mask =>
-      front === cmp && mask === manager?.mask?.dom && state.isMainBackdrop(mask, manager.mask.dom)
-      && (!pickerBackdrop || pickerBackdrop === mask)), pickerCode);
-    pickerBackdrop ??= backdrops[0];
-    if (!state.readyAfterMask(state.withoutRecentCleanMask(next.active, overlays.blockingMasks), originRoots, pickerCode)) return false;
+    const [backdrop] = backdrops;
+    need(front === cmp && backdrops.length === 1 && !overlays.foreignDialogs.length && !overlays.menus.length
+      && backdrop === manager?.mask?.dom && state.isMainBackdrop(backdrop, backdrop)
+      && (!pickerBackdrop || pickerBackdrop === backdrop), pickerCode);
+    pickerBackdrop ??= backdrop;
+    const masks = state.withoutRecentCleanMask(next.active, overlays.blockingMasks).filter(mask => !(
+      !fromList && mask === form && mask.isConnected && mask.ownerDocument === document
+      && mask.matches('.bg-mask-message:not(.x-mask):not(.x-mask-msg)') && mask.getAttribute('role') === null));
+    if (!state.readyAfterMask(masks, originRoots, pickerCode)) return false;
     // Both pickers use btnOpen. The caption distinguishes the create/save picker.
     if (!opening) {
       const save = ui.inside(picker, tid + ';btnOpen');
