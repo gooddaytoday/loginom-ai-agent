@@ -7,7 +7,7 @@ import os from "node:os"
 import { spawn } from "node:child_process"
 import { loadConfig, repoRoot } from "../src/config"
 import { agentCommand } from "../src/cli"
-import { agentConfigJson, archiveProfileHistory, assertProfileClean, assertAuth, ensureProfile, management, pruneRuntimeAttempts, recoverIfNeeded, releaseStaleWriter, resetProfile, setupProfile, verifyProfile, waitProfileIdle } from "../src/profile"
+import { agentConfigJson, archiveProfileHistory, assertProfileClean, assertAuth, ensureProfile, management, profileHistory, pruneRuntimeAttempts, recoverIfNeeded, releaseStaleWriter, resetProfile, setupProfile, verifyProfile, waitProfileIdle } from "../src/profile"
 import { EvalFailure } from "../src/fail"
 import { writerIdentity } from "../src/process-supervisor"
 import { Database } from "bun:sqlite"
@@ -198,17 +198,43 @@ test("archiveProfileHistory: explicit slot history root receives evidence while 
   const dir = await mkdtemp(path.join(os.tmpdir(), "evals-slot-history-"))
   const profile = path.join(dir, "profile")
   const history = path.join(dir, "slot-history")
+  const marker = "loginom/connection/v040-migration.json"
   try {
     await mkdir(path.join(profile, "data"), { recursive: true, mode: 0o700 })
     await Bun.write(path.join(profile, "data/loginom-ai-agent.db"), "history-bytes")
     await Bun.write(path.join(profile, "cli-profile.json"), "settings")
+    await Bun.write(path.join(profile, marker), '{"state":"complete"}')
     const archive = await archiveProfileHistory(profile, "slot-a-1", history)
+    expect(await Bun.file(path.join(archive, marker)).exists()).toBe(false)
+    expect(await Bun.file(path.join(profile, marker)).json()).toEqual({ state: "complete" })
     expect(path.dirname(archive)).toBe(history)
     expect(await Bun.file(path.join(archive, "data/loginom-ai-agent.db")).text()).toBe("history-bytes")
     expect(await Bun.file(path.join(profile, "data/loginom-ai-agent.db")).exists()).toBe(false)
     expect(await Bun.file(path.join(profile, "cli-profile.json")).text()).toBe("settings")
     expect(await Bun.file(`${profile}.history`).exists()).toBe(false)
     await assertProfileClean(profile)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("archiveProfileHistory: a complete migration marker allows archiving with a stale temporary marker", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-migration-"))
+  const profile = path.join(dir, "profile")
+  const database = "data/loginom-ai-agent.db"
+  const marker = "loginom/connection/v040-migration.json"
+  const temporary = marker + ".3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Bun.write(path.join(profile, database), "history-bytes")
+    await Bun.write(path.join(profile, marker), '{"state":"complete"}')
+    await Bun.write(path.join(profile, temporary), '{"state":')
+
+    const archive = await archiveProfileHistory(profile, "recovered")
+
+    expect(await Bun.file(path.join(archive, database)).text()).toBe("history-bytes")
+    expect(await Bun.file(path.join(profile, database)).exists()).toBe(false)
+    expect(await Bun.file(path.join(profile, marker)).json()).toEqual({ state: "complete" })
+    expect(await Bun.file(path.join(profile, temporary)).text()).toBe('{"state":')
+    expect(await Bun.file(path.join(archive, marker)).exists()).toBe(false)
+    expect(await Bun.file(path.join(archive, temporary)).exists()).toBe(false)
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
@@ -252,6 +278,91 @@ test.each(["loginom/recovery/operation.json", "loginom/connection/pending.json",
     } finally { await rm(dir, { recursive: true, force: true }) }
   },
 )
+
+test.each(['{"state":"resetting"}', '{"state":"unknown"}', "invalid"])(
+  "archiveProfileHistory: incomplete migration %s prevents moving history", async (content) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-migration-"))
+    const profile = path.join(dir, "profile")
+    try {
+      await Bun.write(path.join(profile, "data/loginom-ai-agent.db"), "unmoved")
+      await Bun.write(path.join(profile, "loginom/connection/v040-migration.json"), content)
+      await expect(archiveProfileHistory(profile, "blocked")).rejects.toMatchObject({ name: "EvalFailure", exitCode: 2 })
+      expect(await Bun.file(path.join(profile, "data/loginom-ai-agent.db")).text()).toBe("unmoved")
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  },
+)
+
+test.each([
+  ["empty", ""],
+  ["partial JSON", '{"state":'],
+  ["complete JSON", '{"state":"complete"}'],
+])("archiveProfileHistory: orphaned migration temp file with %s prevents moving history", async (_kind, content) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-migration-"))
+  const profile = path.join(dir, "profile")
+  const database = path.join(profile, "data/loginom-ai-agent.db")
+  const marker = path.join(profile, "loginom/connection/v040-migration.json")
+  const temporary = marker + ".3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Bun.write(database, "unmoved")
+    await Bun.write(temporary, content)
+    await expect(archiveProfileHistory(profile, "blocked")).rejects.toMatchObject({
+      message: "Профиль имеет незавершённое состояние; перенос/admission запрещён", exitCode: 2,
+    })
+    expect(await Bun.file(database).text()).toBe("unmoved")
+    expect(await Bun.file(temporary).text()).toBe(content)
+    expect(await Bun.file(marker).exists()).toBe(false)
+    await expect(stat(profile + ".history")).rejects.toMatchObject({ code: "ENOENT" })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test("profileHistory: excludes connection generations and temporary store files while retaining other evidence", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-history-secrets-"))
+  const profile = path.join(dir, "profile")
+  const connectionTmp = "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  const pendingTmp = "loginom/connection/pending.json.3710123c-512b-43a1-a683-7f3bbd6d71be.tmp"
+  const migrationTmp = "loginom/connection/v040-migration.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  const generation = "loginom/connection/generations/1.json"
+  const evidence = "loginom/connection/recovery-note.json"
+  const nonV4Tmp = "loginom/connection/connection.json.3710123c-512b-13a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Promise.all([connectionTmp, pendingTmp, migrationTmp, generation, evidence, nonV4Tmp].map(async (file) => {
+      await mkdir(path.dirname(path.join(profile, file)), { recursive: true, mode: 0o700 })
+      await writeFile(path.join(profile, file), "synthetic", { mode: 0o600 })
+    }))
+    const files = (await profileHistory(profile)).map((file) => path.relative(profile, file)).sort()
+    expect(files).toEqual([nonV4Tmp, evidence].sort())
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test.each([
+  { name: "symlinked migration marker", target: "outside/marker", entry: "loginom/connection/v040-migration.json", kind: "symlink-file" as const, message: "Постоянный файл профиля не является обычным файлом" },
+  { name: "directory migration marker", target: "", entry: "loginom/connection/v040-migration.json", kind: "dir" as const, message: "Постоянный файл профиля не является обычным файлом" },
+  { name: "symlinked generations directory", target: "outside", entry: "loginom/connection/generations", kind: "symlink-dir" as const, message: "Каталог настроек профиля имеет неверный тип" },
+  { name: "regular file generations entry", target: "", entry: "loginom/connection/generations", kind: "file" as const, message: "Каталог настроек профиля имеет неверный тип" },
+  { name: "symlinked connection tmp credential", target: "outside/secret", entry: "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp", kind: "symlink-file" as const, message: "Постоянный файл профиля не является обычным файлом" },
+  { name: "symlinked pending tmp credential", target: "outside/secret", entry: "loginom/connection/pending.json.3710123c-512b-43a1-a683-7f3bbd6d71be.tmp", kind: "symlink-file" as const, message: "Постоянный файл профиля не является обычным файлом" },
+  { name: "directory connection tmp credential", target: "", entry: "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bc.tmp", kind: "dir" as const, message: "Постоянный файл профиля не является обычным файлом" },
+])("profileHistory: rejects $name", async (scenario) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "evals-profile-history-symlink-"))
+  const profile = path.join(dir, "profile")
+  const entry = path.join(profile, scenario.entry)
+  try {
+    await mkdir(path.dirname(entry), { recursive: true, mode: 0o700 })
+    if (scenario.kind === "symlink-dir") {
+      await mkdir(path.join(dir, scenario.target), { recursive: true, mode: 0o700 })
+      await symlink(path.join(dir, scenario.target), entry)
+    }
+    if (scenario.kind === "symlink-file") {
+      const target = path.join(dir, scenario.target)
+      await mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      await writeFile(target, "synthetic", { mode: 0o600 })
+      await symlink(target, entry)
+    }
+    if (scenario.kind === "file") await writeFile(entry, "synthetic", { mode: 0o600 })
+    if (scenario.kind === "dir") await mkdir(entry, { mode: 0o700 })
+    await expect(profileHistory(profile)).rejects.toMatchObject({ message: scenario.message, exitCode: 2 })
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
 
 const stateFile = async (view: object) => {
   const file = path.join(await mkdtemp(path.join(os.tmpdir(), "evals-state-")), "view.json")

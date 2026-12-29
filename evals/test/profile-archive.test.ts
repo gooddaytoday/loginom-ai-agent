@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink } from "node:fs/promises"
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { archiveProfileEvidence } from "../src/profile-archive"
 import { superviseProcess } from "../src/process-supervisor"
@@ -19,8 +19,12 @@ async function fixture() {
 
 test("durable archive: DB/WAL/SHM and inputs move under a committed private manifest", async () => {
   const context = await fixture()
+  const marker = "loginom/connection/v040-migration.json"
   try {
+    await Bun.write(path.join(context.profile, marker), '{"state":"complete"}')
     const receipt = await archiveProfileEvidence(context.profile, context.archive, context.journal)
+    expect(await Bun.file(path.join(context.profile, marker)).json()).toEqual({ state: "complete" })
+    expect(await Bun.file(path.join(context.archive, marker)).exists()).toBe(false)
     expect(receipt).toMatchObject({ version: 1, status: "committed", archive: context.archive, journal: context.journal })
     for (const [name, value] of Object.entries(context.files)) {
       expect(await Bun.file(path.join(context.archive, name)).text()).toBe(value)
@@ -28,6 +32,28 @@ test("durable archive: DB/WAL/SHM and inputs move under a committed private mani
     }
     expect(await Bun.file(path.join(context.profile, "data/auth.json")).text()).toBe("retained-auth-fixture")
     expect(await Bun.file(context.journal).json()).toMatchObject({ version: 1, kind: "profile-archive", status: "committed", profile: context.profile, archive: context.archive })
+  } finally { await context.close() }
+})
+
+test("durable archive: a complete migration marker allows archiving with a stale temporary marker", async () => {
+  const context = await fixture()
+  const marker = "loginom/connection/v040-migration.json"
+  const temporary = marker + ".3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Bun.write(path.join(context.profile, marker), '{"state":"complete"}')
+    await Bun.write(path.join(context.profile, temporary), '{"state":')
+
+    const receipt = await archiveProfileEvidence(context.profile, context.archive, context.journal)
+
+    expect(receipt.status).toBe("committed")
+    for (const [name, value] of Object.entries(context.files)) {
+      expect(await Bun.file(path.join(context.archive, name)).text()).toBe(value)
+      expect(await Bun.file(path.join(context.profile, name)).exists()).toBe(false)
+    }
+    expect(await Bun.file(path.join(context.profile, marker)).json()).toEqual({ state: "complete" })
+    expect(await Bun.file(path.join(context.profile, temporary)).text()).toBe('{"state":')
+    expect(await Bun.file(path.join(context.archive, marker)).exists()).toBe(false)
+    expect(await Bun.file(path.join(context.archive, temporary)).exists()).toBe(false)
   } finally { await context.close() }
 })
 
@@ -236,4 +262,84 @@ test("durable archive: unusual names and symlink objects retain bytes without re
     expect((await lstat(path.join(context.archive, "loginom/inputs/link"))).isSymbolicLink()).toBe(true)
     expect(await Bun.file(path.join(context.root, "other/control")).text()).toBe("other-data")
   } finally { await context.close() }
+})
+
+test.each([
+  ["loginom/connection/pending.json", '{"secrets":"synthetic"}'],
+  ["loginom/connection/v040-migration.json", '{"state":"resetting"}'],
+])("durable archive: refuses unsettled %s without creating a manifest", async (pending, content) => {
+  const context = await fixture()
+  try {
+    await mkdir(path.dirname(path.join(context.profile, pending)), { recursive: true, mode: 0o700 })
+    await Bun.write(path.join(context.profile, pending), content)
+    await expect(archiveProfileEvidence(context.profile, context.archive, context.journal)).rejects.toMatchObject({
+      message: "ARCHIVE_CONNECTION_CREDENTIALS", exitCode: 2,
+    })
+    expect(await Bun.file(context.journal).exists()).toBe(false)
+    expect(await Bun.file(path.join(context.profile, pending)).exists()).toBe(true)
+    expect(await Bun.file(path.join(context.profile, "data/loginom-ai-agent.db")).text()).toBe("database")
+  } finally { await context.close() }
+})
+
+test.each([
+  ["empty", ""],
+  ["partial JSON", '{"state":'],
+  ["complete JSON", '{"state":"complete"}'],
+])("durable archive: orphaned migration temp file with %s prevents moving history", async (_kind, content) => {
+  const context = await fixture()
+  const marker = path.join(context.profile, "loginom/connection/v040-migration.json")
+  const temporary = marker + ".3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp"
+  try {
+    await Bun.write(temporary, content)
+    await expect(archiveProfileEvidence(context.profile, context.archive, context.journal)).rejects.toMatchObject({
+      message: "ARCHIVE_CONNECTION_CREDENTIALS", exitCode: 2,
+    })
+    expect(await Bun.file(context.journal).exists()).toBe(false)
+    expect(await readdir(context.archive)).toEqual([])
+    expect(await Bun.file(temporary).text()).toBe(content)
+    expect(await Bun.file(marker).exists()).toBe(false)
+    for (const [name, value] of Object.entries(context.files))
+      expect(await Bun.file(path.join(context.profile, name)).text()).toBe(value)
+  } finally { await context.close() }
+})
+
+test.each([
+  "loginom/connection/v040-migration.json",
+  "loginom/connection/v040-migration.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp",
+  "loginom/connection/pending.json",
+  "loginom/connection/connection.json.3710123c-512b-43a1-a683-7f3bbd6d71bf.tmp",
+  "loginom/connection/pending.json.3710123c-512b-43a1-a683-7f3bbd6d71be.tmp",
+  "loginom/connection/generations",
+  "loginom/connection/generations/1.json",
+  "loginom/connection",
+  "loginom",
+])("durable archive: saved intent containing %s is rejected before moving credentials", async (forbidden) => {
+  const context = await fixture()
+  const legacy = "loginom/connection/legacy-generations"
+  try {
+    await Promise.all([
+      path.join(context.profile, legacy),
+      path.join(context.archive, "data"),
+    ].map(directory => mkdir(directory, { recursive: true, mode: 0o700 })))
+    await Bun.write(path.join(context.profile, legacy, "1.json"), "synthetic private generation")
+    await chmod(path.join(context.archive, "data"), 0o500)
+    await expect(archiveProfileEvidence(context.profile, context.archive, context.journal)).rejects.toThrow("EACCES")
+    await chmod(path.join(context.archive, "data"), 0o700)
+    const raw = await Bun.file(context.journal).text()
+    const rewritten = raw.replace(legacy, forbidden)
+    expect(rewritten).not.toBe(raw)
+    await Bun.write(context.journal, rewritten)
+    await rename(path.join(context.profile, "data/loginom-ai-agent.db"), path.join(context.archive, "data/loginom-ai-agent.db"))
+
+    await expect(archiveProfileEvidence(context.profile, context.archive, context.journal)).rejects.toMatchObject({
+      message: "ARCHIVE_CONNECTION_CREDENTIALS", exitCode: 2,
+    })
+    expect(await Bun.file(path.join(context.archive, "data/loginom-ai-agent.db")).text()).toBe("database")
+    expect(await Bun.file(path.join(context.profile, "data/loginom-ai-agent.db-wal")).text()).toBe("wal")
+    expect(await Bun.file(path.join(context.profile, legacy, "1.json")).exists()).toBe(true)
+    expect(await Bun.file(context.journal).text()).toBe(rewritten)
+  } finally {
+    await chmod(path.join(context.archive, "data"), 0o700).catch(() => {})
+    await context.close()
+  }
 })
