@@ -2434,6 +2434,11 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         })
         const test = yield* boot(host)
         const id = yield* test.create("tabular file delivery", true)
+        // Without such a rule a data file is delivered without a question.
+        yield* test.sessions.setPermissions({
+          sessionID: id,
+          permissions: [{ action: "loginom_dock_artifact_deliver", resource: "*", effect: "ask" }],
+        })
         yield* test.wizard(id, script({ tool: "loginom_dock_artifact_deliver", input: args }, { text: "end" }), false)
         const pending = yield* test.question(id)
         expect(pending).toMatchObject({
@@ -2453,11 +2458,16 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
     timeout,
   )
 
-  // A file the user pasted into the prompt is consent to deliver exactly its bytes, as a file attached by its path is
-  // (owner decision attachment-upload-consent). Other bytes keep the "Загрузить в Loginom" question.
-  for (const pasted of [true, false])
+  // Delivery asks nothing unless a rule says so (owner decision 22.12.2026). Under such a rule a file the user pasted into
+  // the prompt is still consent to deliver exactly its bytes, as a file attached by its path is (owner decision
+  // attachment-upload-consent). Other bytes keep the "Загрузить в Loginom" question.
+  for (const { pasted, rule } of [
+    { pasted: true, rule: true },
+    { pasted: false, rule: true },
+    { pasted: false, rule: false },
+  ])
     it.live(
-      `delivering the bytes of a pasted file asks no upload question: ${pasted}`,
+      `delivery asks only under a rule and not for a pasted file: pasted ${pasted}, rule ${rule}`,
       () =>
         Effect.gen(function* () {
           const bytes = Buffer.from("a;b\n1;2\n")
@@ -2479,6 +2489,11 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           })
           const test = yield* boot(host)
           const id = yield* test.create("pasted file delivery", true)
+          if (rule)
+            yield* test.sessions.setPermissions({
+              sessionID: id,
+              permissions: [{ action: "loginom_dock_artifact_deliver", resource: "*", effect: "ask" }],
+            })
           yield* test.prompt(id, script({ text: "attached" }), [{ uri: `data:text/csv;base64,${bytes.toString("base64")}`, name }])
           yield* test.wizard(id, script({ tool: "loginom_dock_artifact_deliver", input: args }, { text: "end" }), false)
           const first = yield* until(() =>
@@ -2488,8 +2503,8 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               return open.length ? ("asked" as const) : undefined
             }),
           )
-          expect(first).toBe(pasted ? "delivered" : "asked")
-          if (pasted) expect(host.requests("call")).toMatchObject([{ name: "dock_artifact_deliver", args }])
+          expect(first).toBe(rule && !pasted ? "asked" : "delivered")
+          if (first === "delivered") expect(host.requests("call")).toMatchObject([{ name: "dock_artifact_deliver", args }])
           else expect(yield* test.question(id)).toMatchObject({ metadata: { requireUserDecision: true } })
         }).pipe(Effect.provideService(Flag.Overrides, undefined)),
       timeout,

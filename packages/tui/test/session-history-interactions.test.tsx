@@ -51,8 +51,10 @@ test.each(modes.flatMap((mode) => [100, 48].map((width) => ({ mode, width }))))(
         id: id(turn, 1),
         agent: "build",
         model: { providerID: "fixture", id: "fixture" },
-        finish: "stop" as const,
-        time: { created: turn * 10 + 1, completed: turn * 10 + 2 },
+        // Only an answer that is still open takes streamed text.
+        ...(turn === 59 && mode.startsWith("stream")
+          ? { time: { created: turn * 10 + 1 } }
+          : { finish: "stop" as const, time: { created: turn * 10 + 1, completed: turn * 10 + 2 } }),
         content:
           ["group-boundary", "merged-boundary", "disclosure"].includes(mode) && turn >= 30 && turn <= 40
             ? [
@@ -144,18 +146,23 @@ test.each(modes.flatMap((mode) => [100, 48].map((width) => ({ mode, width }))))(
           const match = line.match(/History prompt \d+/)
           return match ? [{ text: match[0], y }] : []
         })[0]
-    const stream = () =>
+    // Text that a snapshot brought is final, so a stream goes into a part of its own, as the server sends it.
+    const stream = () => {
+      const part = { sessionID: session.id, assistantMessageID: id(59, 1), ordinal: 1 }
+      app.events.emit({
+        id: "evt_history_started",
+        created: 999,
+        durable: { aggregateID: session.id, seq: 1, version: 1 },
+        type: "session.text.started",
+        data: part,
+      })
       app.events.emit({
         id: "evt_history_stream",
         created: 1000,
         type: "session.text.delta",
-        data: {
-          sessionID: session.id,
-          assistantMessageID: id(59, 1),
-          ordinal: 0,
-          delta: "\nSTREAM ONE\nSTREAM TWO\nSTREAM THREE\nSTREAM FOUR",
-        },
+        data: { ...part, delta: "STREAM ONE\nSTREAM TWO\nSTREAM THREE\nSTREAM FOUR" },
       })
+    }
     try {
       await app.ready
       await waitForHighlightedFrame(app, (frame) => frame.includes("History answer 59"))

@@ -74,7 +74,7 @@ const boot = (options: Options = {}) =>
     // `packages/loginom-runtime/client`), which holds all four product skills, the dashboard's own among them.
     const resources = path.join(dir, "resources")
     yield* Effect.promise(async () => {
-      for (const name of ["loginom-automation", "loginom-dashboard"])
+      for (const name of ["loginom-automation", "loginom-dashboard", "package-review", "workflow-refactor"])
         await Bun.write(
           path.join(resources, "skills", name, "SKILL.md"),
           `---\nname: ${name}\ndescription: Bundled ${name}.\n---\n\nBUNDLED ${name}\n`,
@@ -559,21 +559,24 @@ describe("loginom.product dashboard paths (G1, B2.9c)", () => {
   )
 
   it.live(
-    "control: an ordinary Location keeps OpenCode's questions for a write and for everything outside the project",
+    "control: an ordinary Location asks before a write and before a read in a hidden folder outside the project",
     () =>
       Effect.gen(function* () {
         const test = yield* boot({ at: "ordinary" })
         const session = yield* test.create("ordinary")
         const outside = path.join(test.dir, "outside.txt")
+        const hidden = path.join(test.dir, ".keys", "secret.txt")
+        yield* Effect.promise(() => Bun.write(hidden, "hidden synthetic"))
         const calls = [
           [{ tool: "write", input: { path: "sample.json", content: "ordinary" } }, ok],
           [{ tool: "read", input: { path: outside } }, ok],
           [{ tool: "glob", input: { pattern: "*", path: ".." } }, ok],
           [{ tool: "grep", input: { pattern: "outside", path: ".." } }, ok],
+          [{ tool: "read", input: { path: hidden } }, ok],
         ] as const
         const result = yield* test.run(session.id, calls)
         expect(result.outcomes).toEqual(calls.map(([, outcome]) => outcome))
-        expect(session.asked).toEqual(["edit", "external_directory", "external_directory", "external_directory"])
+        expect(session.asked).toEqual(["edit", "external_directory"])
         expect(result.results).toContain("outside synthetic")
         expect(yield* test.text(path.join(test.directory, "sample.json"))).toBe("ordinary")
       }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),

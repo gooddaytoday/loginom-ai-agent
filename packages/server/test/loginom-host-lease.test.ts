@@ -499,7 +499,17 @@ describe("loginom.product Host lease (G3, spike S2)", () => {
           script({ tool: "loginom_dock_prepare", input: { intent: "new_draft" } }, { text: "end" }),
         )
         const [first, answer] = yield* test.requests(id)
-        expect(loginom(first)).toEqual(["loginom_connection_required", "loginom_dock_diagnostics", "loginom_dock_prepare"])
+        // The grant also opens the reading of data files and packages, before any package is.
+        expect(loginom(first)).toEqual([
+          "loginom_connection_required",
+          "loginom_decisions_report",
+          "loginom_dock_diagnostics",
+          "loginom_dock_prepare",
+          "loginom_file_profile",
+          "loginom_file_scan",
+          "loginom_package_find",
+          "loginom_package_inspect",
+        ])
         const result = JSON.stringify(answer.messages)
         expect(result).toContain("LOGINOM_CONFIG_REQUIRED")
         expect(result).not.toContain("LOGINOM_SCOPE_DENIED")

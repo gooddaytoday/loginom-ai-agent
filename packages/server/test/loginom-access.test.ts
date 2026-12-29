@@ -1346,6 +1346,7 @@ const dashboardTools = [
   "dashboard_delete",
 ]
 const guide = "Use lookup before mutate."
+const hint = "Activate the bundled skill for the Loginom task."
 const dashboardOptions = (dashboard: boolean, host?: ReturnType<typeof scriptedHost>): Options => ({
   dashboard,
   host,
@@ -1402,7 +1403,7 @@ describe("loginom.product dashboard profile (G1, B2.9b)", () => {
           // OpenCode offers `patch` instead of `edit` and `write` to some models only, as 0.4 `apply_patch`.
           expect(names(request)).toEqual(expect.arrayContaining(["read", "glob", "grep", "skill", "edit", "write"]))
           // No Loginom hint and no MCP instructions either.
-          expect(system(request)).not.toContain("Loginom is available")
+          expect(system(request)).not.toContain(hint)
           expect(JSON.stringify(request)).not.toContain(guide)
         }
         // The calls the model makes anyway are refused: a subagent, a Loginom tool before and after the skill that grants
@@ -1437,7 +1438,7 @@ describe("loginom.product dashboard profile (G1, B2.9b)", () => {
         yield* test.prompt(session, script({ text: "end" }))
         const [first] = yield* test.requests(session)
         expect(names(first)).toEqual(expect.arrayContaining(["shell", "subagent", "read"]))
-        expect(system(first)).toContain("Loginom is available")
+        expect(system(first)).toContain(hint)
         expect(JSON.stringify(first)).toContain(guide)
         expect(host.requests("acquire")).toHaveLength(1)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),

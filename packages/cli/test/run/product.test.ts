@@ -804,7 +804,7 @@ describe("the run of the product", () => {
       if (unsettledWork === "disconnected") throw Error("Final recovery RPC disconnected")
       return { output: { unsettledWork } }
     })
-    spyOn(sdk.event, "subscribe").mockImplementation(async function* ({ signal } = {}) {
+    spyOn(sdk.event, "subscribe").mockImplementation(async function* ({ signal }: { signal?: AbortSignal } = {}) {
       yield { id: "evt_connected", type: "server.connected", data: {} }
       const inboxID = await prompted.promise
       let seq = 0
