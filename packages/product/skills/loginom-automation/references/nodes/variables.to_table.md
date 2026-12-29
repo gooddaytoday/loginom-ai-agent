@@ -6,15 +6,15 @@
 `parameters:{}`. Каждая переменная становится отдельным типизированным полем
 табличного выхода 0. Имена, метки, типы и порядок берутся из источника.
 
-Сначала найди или открой заданный пользователем источник переменных в текущем
-сценарии. Проверь выданный графом выход `variable_outputs` и используй его NodeRef в
+Найди или открой заданный источник переменных в текущем сценарии. Возьми
+NodeRef источника и номер выхода из `variable_outputs` графа для
 `variable_inputs:[{source:NodeRef,output:наблюдённый_номер,input:0,kind:"variables"}]`,
 при `inputs:[]`. Готовый Калькулятор переменных не перенастраивай: его тип в графе
-может быть иконкой `bg-vendor-icon-calcvariables`, а не типом Калькулятора таблиц. Номер выхода копируй из наблюдения:
-у «Переменных сценария» несколько разных выходов. Табличный или управляющий порт
-не заменяет набор переменных. Готовый fixture можно открыть как заданный пакет;
-если источник — «Переменные сценария», выбери пользовательский порт 4; его
-снимок доступен через `dock_node_read` с `read.variable_ports:[4]`.
+может быть иконкой `bg-vendor-icon-calcvariables`. Табличный и управляющий
+порты не заменяют порт переменных.
+Готовый fixture можно открыть как заданный пакет. У «Переменных сценария»
+выбери пользовательский порт 4. Его снимок даёт `dock_node_read`
+с `read.variable_ports:[4]`.
 
 Значения и формулы принадлежат источнику. Не создавай вместо преобразования
 Калькулятор таблиц или JavaScript с переписанными константами. Не передавай
@@ -39,26 +39,29 @@
 порядке. Оставь `mappings:[]`, чтобы сохранить эти три поля.
 Укажи `sample_rows` не меньше числа переменных (до 100),
 `require_exact_numbers:true`; проверь `cell_type` каждого Value, включая NULL,
-и точную гражданскую дату с миллисекундами. Не своди Variant к тексту и
-не подменяй этот режим Калькулятором или JavaScript.
+и точную гражданскую дату с миллисекундами. Не своди Variant к тексту.
 
 Поддерживаются непустые исходные наборы integer, real, boolean, string,
 datetime и типизированный NULL. Сохранённый узел выполняй в его текущем режиме.
 
-Для смены `rows` ↔ `columns` вызови только `dock_node_apply` с
-`target:{kind:"existing",ref:NodeRef}`, `type:"variables.to_table"`, нужный `mode`,
-`parameters:{}`, `mappings:[]`, прежний `variable_inputs`. Для смены режима и
-повторного расчёта укажи `finish:"execute"`, `read.ports:[0]`, достаточный
-`sample_rows` и `require_exact_numbers:true`.
-Вызывай `studio.variables.mapping` только по явной просьбе настроить соответствие.
-При `VARIABLE_MAPPING_REFUSED` деактивируй владельца порта через
-`dock_scenario_execution(mode:"deactivate_node")`, дождись подтверждения
-и повтори маппинг с новым `operation_id`.
+Меняй `rows` ↔ `columns` только через `dock_node_apply` с
+`target:{kind:"existing",ref:NodeRef,type:"variables.to_table"}`. Укажи нужный
+`mode` и `parameters:{}`, оставь `mappings:[]`, прежний `variable_inputs` и `inputs:[]`.
+Укажи `finish:"execute"` и `read:{ports:[0],sample_rows:N,require_exact_numbers:true}`,
+где N покрывает все строки (до 100). GUID узла, связь и её порты сохраняются.
+При смене режима непустые `mappings` отклоняются до изменения. Настраивай
+табличный выход 0 отдельным `dock_node_apply` с `mappings` в установленном режиме.
 
-Меняй состав и значения в существующем источнике (`variables.user` / `values`,
-`finish:"done"`, `parameters.variables` / `parameters.remove`). Затем вызови
-`dock_node_apply` для того же узла в текущем режиме с чтением выше.
-Дождись свежего типизированного `node_checkpoint` и проверь его до смены режима.
-`scenario.execution` такой результат не выдаёт.
+Порты переменных настраивай по запросу через `dock_variables_mapping`.
+Только если `VARIABLE_MAPPING_REFUSED` требует деактивации узла, вызови
+`dock_scenario_execution(mode:"deactivate_node")` с `operation_id`, `document_id`,
+`workflow_id`, `node_id` владельца порта. Дождись подтверждения и повтори
+маппинг с новым `operation_id`.
+
+Правь переменные в самом источнике (`variables.user`, `mode:"values"`,
+`finish:"done"`, `parameters.variables` / `parameters.remove`). Повтори расчёт
+на том же узле через `dock_node_apply` в текущем режиме с `finish:"execute"`
+и объектом `read` выше. Дождись свежего результата и проверь типизированный
+`output.ports[0]` до смены режима. `dock_scenario_execution` такой результат не выдаёт.
 Variant на входе и пустые наборы требуют отдельного назначения.
 <!-- /mode -->
