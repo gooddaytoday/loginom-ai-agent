@@ -1,0 +1,366 @@
+{
+  "component_id": "component.dataMining.Sonn",
+  "scope": "offline_invariants_native_contract_not_checked",
+  "settings": {
+    "network": "kohonen",
+    "topology": "1D",
+    "size_x": 3,
+    "seed": 42,
+    "used_fields": [
+      "X",
+      "Y"
+    ],
+    "normalization": "none"
+  },
+  "distance_absolute_tolerance": 1e-06,
+  "same_model_absolute_tolerance": 1e-08,
+  "outputs": {
+    "partition": {
+      "ordered": true,
+      "columns": [
+        {
+          "name": "ClusterId",
+          "type": "integer"
+        },
+        {
+          "name": "NodeId",
+          "type": "integer"
+        },
+        {
+          "name": "Distance",
+          "type": "real"
+        },
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ]
+    },
+    "coordinates": {
+      "ordered": false,
+      "columns": [
+        {
+          "name": "NodeId",
+          "type": "integer"
+        },
+        {
+          "name": "ClusterId",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ]
+    }
+  },
+  "phases": {
+    "initial": "points.csv",
+    "repeat": "points.csv",
+    "holdout": "holdout.csv",
+    "replacement": "replace.csv"
+  },
+  "optional_phases": {
+    "reopened_holdout": "holdout.csv"
+  },
+  "inputs": {
+    "points.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ],
+      "rows": [
+        [
+          1,
+          -0.1,
+          -0.1
+        ],
+        [
+          2,
+          -0.1,
+          0.1
+        ],
+        [
+          3,
+          0.1,
+          -0.1
+        ],
+        [
+          4,
+          0.1,
+          0.1
+        ],
+        [
+          5,
+          19.9,
+          -0.1
+        ],
+        [
+          6,
+          19.9,
+          0.1
+        ],
+        [
+          7,
+          20.1,
+          -0.1
+        ],
+        [
+          8,
+          20.1,
+          0.1
+        ],
+        [
+          9,
+          -0.1,
+          19.9
+        ],
+        [
+          10,
+          -0.1,
+          20.1
+        ],
+        [
+          11,
+          0.1,
+          19.9
+        ],
+        [
+          12,
+          0.1,
+          20.1
+        ]
+      ]
+    },
+    "holdout.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ],
+      "rows": [
+        [
+          101,
+          0.05,
+          0.0
+        ],
+        [
+          102,
+          20.05,
+          0.0
+        ],
+        [
+          103,
+          0.0,
+          20.05
+        ]
+      ]
+    },
+    "replace.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ],
+      "rows": [
+        [
+          1,
+          99.9,
+          -30.1
+        ],
+        [
+          2,
+          99.9,
+          -29.9
+        ],
+        [
+          3,
+          100.1,
+          -30.1
+        ],
+        [
+          4,
+          100.1,
+          -29.9
+        ],
+        [
+          5,
+          119.9,
+          -30.1
+        ],
+        [
+          6,
+          119.9,
+          -29.9
+        ],
+        [
+          7,
+          120.1,
+          -30.1
+        ],
+        [
+          8,
+          120.1,
+          -29.9
+        ],
+        [
+          9,
+          99.9,
+          -10.1
+        ],
+        [
+          10,
+          99.9,
+          -9.9
+        ],
+        [
+          11,
+          100.1,
+          -10.1
+        ],
+        [
+          12,
+          100.1,
+          -9.9
+        ]
+      ]
+    },
+    "empty.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        }
+      ],
+      "rows": []
+    },
+    "null.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        },
+        {
+          "name": "Category",
+          "type": "string"
+        }
+      ],
+      "rows": [
+        [
+          1,
+          0.0,
+          0.0,
+          "left"
+        ],
+        [
+          2,
+          null,
+          1.0,
+          null
+        ],
+        [
+          3,
+          2.0,
+          2.0,
+          ""
+        ]
+      ]
+    },
+    "invalid.csv": {
+      "columns": [
+        {
+          "name": "RowID",
+          "type": "integer"
+        },
+        {
+          "name": "X",
+          "type": "real"
+        },
+        {
+          "name": "Y",
+          "type": "real"
+        },
+        {
+          "name": "Category",
+          "type": "string"
+        },
+        {
+          "name": "Malformed",
+          "type": "string"
+        }
+      ],
+      "rows": [
+        [
+          1,
+          2.0,
+          0.0,
+          "same",
+          "text"
+        ],
+        [
+          2,
+          2.0,
+          1.0,
+          "same",
+          "other"
+        ]
+      ]
+    }
+  }
+}
