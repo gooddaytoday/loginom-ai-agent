@@ -188,15 +188,20 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
         checkIndexes && originalIndexes.get(row.data.Name)!==row.data.Index);
     require(!integrityLost,'Variable data, definitions or indexes changed or could not be verified. Stop and inspect the package.');
   };
-  const readReopened = async result => {
-    const {grid,store} = await showVariables();
+  const readExpectedOrder = (store,result) => {
     const rows = readComplete(store);
     checkInventory(rows,mode!=='move');
-    const reopened = entries(rows);
-    const reopened_selection = grid.getSelectionModel().getSelection().map(row=>row.data.Name);
-    require(same(reopened,mode==='sort'?result.before:result.restored??result.after) && !reopened_selection.length &&
+    const actual = entries(rows);
+    require(same(actual,mode==='sort'?result.before:result.restored??result.after) &&
       inIndexView(store) && search()?.getValue()==='' && !filters(store).length,
-      'The order or selection after scenario navigation could not be verified');
+      'The expected variable order could not be verified');
+    return actual;
+  };
+  const readReopened = async result => {
+    const {grid,store} = await showVariables();
+    const reopened = readExpectedOrder(store,result);
+    const reopened_selection = grid.getSelectionModel().getSelection().map(row=>row.data.Name);
+    require(!reopened_selection.length,'The selection did not clear after scenario navigation');
     return {reopened,reopened_selection};
   };
   const owners = () => ({
@@ -207,24 +212,46 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
     // Keep value fingerprints in the original browser document, outside the receipt and journal.
     session.prepare.packageVariableOrderProof = {
       id:task.operationId,request:JSON.stringify(task.parameters),owners:owners(),
-      variablesNode,inventory,originalIndexes,result:{...result},effectPossible,
+      session,variablesNode,inventory,originalIndexes,result:{...result},effectPossible,
     };
   };
 
   try {
-    session = ui.requireSession();
-    require(scenarioReady() && session.pkg instanceof session.app.PackageTreeNode,'A prepared package scenario is required');
+    const proof = task.verifyOnly &&
+      globalThis.__loginomDockPreparationV1?.receipts?.get(task.sourceOperation)?.packageVariableOrderProof;
+    const fromVariables = proof?.variablesNode &&
+      proof.session?.controller.Node?.data?.node===proof.variablesNode;
+    session = fromVariables ? proof.session : ui.requireSession();
+    require(session.pkg instanceof session.app.PackageTreeNode && (fromVariables || scenarioReady()),
+      'A prepared package scenario is required');
     let ancestor = session.workflow;
     for (let i=0; ancestor && ancestor!==session.pkg && i<32; i++) ancestor = ancestor.ParentNode;
     require(ancestor===session.pkg,'The scenario belongs to a different package');
 
     if (task.verifyOnly) {
       stage = 'recovery';
-      const proof = session.prepare.packageVariableOrderProof;
       require(proof?.id===task.operationId && proof.request===JSON.stringify(task.parameters) &&
         Object.entries(owners()).every(([key,owner])=>proof.owners[key]===owner) &&
         !(task.verifyNoOp && proof.effectPossible),'The original variable order evidence is unavailable');
       ({variablesNode,inventory,originalIndexes,effectPossible} = proof);
+      if (fromVariables) {
+        const {prep,app,prepare,owner,pkg,path,workflow,main,conn,tab} = session;
+        // Recovery has a fresh deadline, but must keep the original browser and preparation.
+        require(location.origin===task.origin && location.pathname===task.pathname &&
+          prep.document===document && prep.id===task.documentId && app===globalThis.bg?.app &&
+          main===app.Application?.FInstance?.FMainForm && prepare.phase==='verified' &&
+          prepare.workflowId===task.workflowRef?.workflow_id && JSON.parse(prepare.request).session===task.sessionId &&
+          prepare.packageNode===pkg && (prepare.nodeTargetWorkflowNode??prepare.stepWorkflowNode)===workflow &&
+          prepare.stepSession===owner && owner.account===task.account && owner.connection===conn && Boolean(conn.Session) &&
+          path===task.packagePath && (prepare.boundPackagePath===undefined || prepare.boundPackagePath===path) &&
+          prepare.tab===tab && ui.one(ui.exact(task.workflowRef.tab_tid),'active workflow tab')===tab,
+          'The original Studio session is unavailable');
+        await wait(view);
+        const current = view();
+        require(current,'The original variables page is unavailable');
+        readExpectedOrder(current.store,proof.result);
+        await showScenario();
+      }
       const reopened = await readReopened(proof.result);
       await showScenario();
       return receipt(task,{actionKey,status:'SUCCEEDED',output:{...proof.result,...reopened},effectPossible});
