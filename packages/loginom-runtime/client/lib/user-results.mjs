@@ -231,8 +231,8 @@ export function compactKnowledgeBundle(description) {
   return {
     version: 'user-v1', session_manifest: description.session_manifest,
     actions: description.actions.map(action => pick(action, ['action_key', 'revision', 'description', 'input_schema', 'effect'])),
-    // Export destination and side-effect rules are delivered on the selected node card.
+    // DW source, destination and side-effect rules are delivered on the selected node card.
     node_types: description.node_types.map(node => pick(node, ['type', 'candidate_node_apply_available',
-      ...(node.type.startsWith('exports.') ? [] : ['semantics']), 'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
+      ...(['imports.warehouse','exports.warehouse'].includes(node.type) ? [] : ['semantics']), 'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
   };
 }
