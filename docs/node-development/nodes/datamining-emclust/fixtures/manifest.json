@@ -1,0 +1,87 @@
+{
+  "directory": "../acceptance/data",
+  "encoding": "UTF-8",
+  "line_ending": "LF",
+  "delimiter": ",",
+  "decimal_separator": ".",
+  "null_marker": "?",
+  "empty_field": "",
+  "columns_in_order": [
+    "RowID",
+    "X",
+    "Y"
+  ],
+  "generator_runtime": "CPython 3.14.4, standard library",
+  "files": {
+    "points.csv": {
+      "types_in_column_order": [
+        "integer",
+        "real",
+        "real"
+      ],
+      "rows": 16,
+      "bytes": 241,
+      "sha256": "5ae94cb393ca6b9f47df9fa78f2ea95ea58f5f2a392a926167f13a785aecf14e"
+    },
+    "replace.csv": {
+      "types_in_column_order": [
+        "integer",
+        "real",
+        "real"
+      ],
+      "rows": 16,
+      "bytes": 233,
+      "sha256": "db6f788c3be757727f651fce8ad272b1c907b4416aeb8bdf2ce55a47fc9ceaf3"
+    },
+    "holdout.csv": {
+      "types_in_column_order": [
+        "integer",
+        "real",
+        "real"
+      ],
+      "rows": 2,
+      "bytes": 42,
+      "sha256": "92de4ce92837c2aedfb07b164fc7c946ea283d1f91bcf6a94d702ba0c906e265"
+    },
+    "probe.csv": {
+      "types_in_column_order": [
+        "integer",
+        "real",
+        "real"
+      ],
+      "rows": 2,
+      "bytes": 39,
+      "sha256": "86bd88e1109b2170cc246142e39762acc3b1fbb59dc5ae7d513a49fce8cb494c"
+    },
+    "empty.csv": {
+      "types_in_column_order": [
+        "integer",
+        "real",
+        "real"
+      ],
+      "rows": 0,
+      "bytes": 10,
+      "sha256": "43dcf3c3ef3684eecbbd340c6c907aa29bb52582ddb28dbe815107ae08002d82"
+    },
+    "null.csv": {
+      "types_in_column_order": [
+        "integer",
+        "real",
+        "real"
+      ],
+      "rows": 3,
+      "bytes": 44,
+      "sha256": "25d157f4c3d3a54311213c4fff80b35abdfeb2dd6aa0e0ec87bc04b210177a6e"
+    },
+    "invalid.csv": {
+      "types_in_column_order": [
+        "integer",
+        "string",
+        "real"
+      ],
+      "rows": 3,
+      "bytes": 50,
+      "sha256": "28c100c929a6c95accdeaaababa14a8a6dab67f9542dd199a56b3a9ff6db4a8a"
+    }
+  }
+}
