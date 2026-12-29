@@ -1,0 +1,23 @@
+{
+  "encoding": "utf-8",
+  "delimiter": ",",
+  "decimal_separator": ".",
+  "null": "",
+  "row_order": "Period ascending",
+  "columns": [
+    {"name": "Period", "type": "integer"},
+    {"name": "Demand", "type": "real", "kind": "continuous"}
+  ],
+  "fixtures": [
+    {"file": "ar1.csv", "rows": 64, "case": "p=1, d=0, q=0, constant=true, same data as demand.csv"},
+    {"file": "ar1-noconst.csv", "rows": 64, "case": "p=1, d=0, q=0, constant=false, centered demand"},
+    {"file": "trend.csv", "rows": 64, "case": "d=1, linear trend with fixed shocks"},
+    {"file": "replace.csv", "rows": 64, "case": "same schema, different mean and dynamics; replace training input"},
+    {"file": "short.csv", "rows": 2, "case": "insufficient data, try p=3, d=1, q=1"},
+    {"file": "null.csv", "rows": 64, "case": "one NULL in Demand at Period 32"},
+    {"file": "integer.csv", "rows": 64, "case": "attempt to use an integer target", "type_overrides": {"Demand": "integer"}},
+    {"file": "two-targets.csv", "rows": 64, "case": "attempt to select both targets", "extra_columns": [
+      {"name": "OtherDemand", "type": "real", "kind": "continuous"}
+    ]}
+  ]
+}
