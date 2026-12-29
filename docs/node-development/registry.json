@@ -6210,8 +6210,8 @@
         "source": "../../packages/loginom-runtime/client/lib/assn-rules-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/assn-rules-parameters.mjs",
         "capabilities": [
-          "FP-growth: дискретные строковые ID транзакций и товары; support/confidence 0…100, max_items; Train текущего входа; порты 0/1, доли результата 0…1.",
-          "apply применяет сохранённые правила к новым покупкам и читает порты 1 и 2."
+          "FP-growth обучается на текущем входе с дискретными строковыми ID транзакций и товаров. Поддерживаются support/confidence 0…100, max_items, max_consequents, min_lift и exclude_support_above_pct. Доли на выходах 0…1.",
+          "В fp_growth и apply доступны наборы на выходе 0, правила на выходе 1 и рекомендации на выходе 2."
         ],
         "source_evidence": [
           "v040-assn-rules-node",
@@ -6225,10 +6225,10 @@
         ]
       },
       "card": "nodes/datamining-assnrules/README.md",
-      "initial_scope": "FP-growth: дискретные строковые ID транзакций и товары; support/confidence 0…100, max_items; Train текущего входа; порты 0/1, доли результата 0…1.",
+      "initial_scope": "FP-growth обучается на текущем входе с дискретными строковыми ID транзакций и товаров. Поддерживаются support/confidence 0…100, max_items, max_consequents, min_lift и exclude_support_above_pct. Доли на выходах 0…1.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Для apply нужен уже обученный узел."
+        "Apply требует обученный узел и использует сохранённые правила. max_consequents меньше max_items, exclude_support_above_pct=null отключает фильтр."
       ],
       "prerequisites": [
         "accepted_base",
@@ -6645,8 +6645,8 @@
         "source": "../../packages/loginom-runtime/client/lib/log-regression-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/log-regression-parameters.mjs",
         "capabilities": [
-          "Бинарная String-цель, явные event и threshold (p >= threshold); Train текущего входа, порт 0.",
-          "selection.criterion: deviance/aic/aicc/bic/hqic; Deviance: entry_significance для forward, removal_significance для backward, оба и entry<removal для stepwise; пороги в (0,1). Пропуск selection сохраняет Deviance 0.05/0.1.",
+          "Бинарная String-цель, явные event и threshold (p >= threshold). Train на текущем входе, прогноз на выходе 0 и полная таблица коэффициентов на выходе 1. Нормализация none/standardize. В Enter доступны частотные веса Real, разбиение последовательно или по Boolean-полю и последовательная K-fold валидация.",
+          "selection.criterion: deviance/aic/aicc/bic/hqic. Для Deviance у forward нужен entry_significance, у backward — removal_significance, у stepwise — оба и entry<removal. Пороги в (0,1). Пропуск selection сохраняет Deviance 0.05/0.1.",
           "Ручная регуляризация Ridge, LASSO и Elastic Net. В apply используется сохранённая модель Enter."
         ],
         "source_evidence": [
@@ -6661,10 +6661,10 @@
         ]
       },
       "card": "nodes/datamining-logregression/README.md",
-      "initial_scope": "Бинарная String-цель, явные event и threshold (p >= threshold); Train текущего входа, порт 0. selection.criterion: deviance/aic/aicc/bic/hqic; Deviance: entry_significance для forward, removal_significance для backward, оба и entry<removal для stepwise; пороги в (0,1). Пропуск selection сохраняет Deviance 0.05/0.1.",
+      "initial_scope": "Бинарная String-цель, явные event и threshold (p >= threshold). Train на текущем входе, прогноз на выходе 0 и полная таблица коэффициентов на выходе 1. Нормализация none/standardize. В Enter доступны частотные веса Real, разбиение последовательно или по Boolean-полю и последовательная K-fold валидация.",
       "scope_basis": "v039_static_registration_and_scoped_reports",
       "limitations": [
-        "Enter запрещает selection; информационные критерии запрещают significance-пороги."
+        "Порт 2 недоступен. K-fold требует весь вход для обучения (без отдельного разбиения и весов). Enter/apply и режимы регуляризации не принимают selection. Информационные критерии не принимают significance-пороги."
       ],
       "prerequisites": [
         "accepted_base",
@@ -6995,7 +6995,7 @@
         "source": "../../packages/loginom-runtime/client/lib/exports-excel-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/exports-excel-parameters.mjs",
         "capabilities": [
-          "Новая XLSX-книга, один именованный лист; header none/names/labels; overwrite reject; output.file_artifacts, без табличных выходов."
+          "XLSX-книга с одним именованным листом. Заголовки none/names/labels, строковые привязки пути и имени листа на входе переменных 0, явная замена всей книги, форматы отображения general/numeric. Результат в output.file_artifacts без табличных выходов."
         ],
         "source_evidence": [
           "v040-exports-excel-node",
@@ -7009,10 +7009,10 @@
         ]
       },
       "card": "nodes/exports-excel/README.md",
-      "initial_scope": "Новая XLSX-книга, один именованный лист; header none/names/labels; overwrite reject; output.file_artifacts, без табличных выходов.",
+      "initial_scope": "XLSX-книга с одним именованным листом. Заголовки none/names/labels, строковые привязки пути и имени листа на входе переменных 0, явная замена всей книги, форматы отображения general/numeric. Результат в output.file_artifacts без табличных выходов.",
       "scope_basis": "v039_static_registration_and_scoped_reports",
       "limitations": [
-        "Режим xls зарегистрирован, но клиент отклоняет выгрузку в XLS и предлагает XLSX."
+        "Режим xls и путь .xls отклоняются до изменений. discovery_required относится к расширению .xls. В XLSX overwrite=replace удаляет все прежние листы, а decimal_count и divide_thousands меняют только отображение чисел."
       ],
       "prerequisites": [
         "accepted_base",
@@ -7174,7 +7174,7 @@
         "source": "../../packages/loginom-runtime/client/lib/lgd-export-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/lgd-parameters.mjs",
         "capabilities": [
-          "Новый LGD: compression=lz4, checksum=compressed, overwrite=reject; output.file_artifacts, без табличного выхода."
+          "Нативный LGD, включая поля Variant. Сжатие none/lzo/lz4. Для LZ4 checksum=none/compressed/all, иначе checksum=none. Путь можно задать строковой переменной на входе 0. Файл возвращается в output.file_artifacts без табличного выхода."
         ],
         "source_evidence": [
           "v040-lgd-export-node",
@@ -7188,10 +7188,10 @@
         ]
       },
       "card": "nodes/exports-lgd/README.md",
-      "initial_scope": "Новый LGD: compression=lz4, checksum=compressed, overwrite=reject; output.file_artifacts, без табличного выхода.",
+      "initial_scope": "Нативный LGD, включая поля Variant. Сжатие none/lzo/lz4. Для LZ4 checksum=none/compressed/all, иначе checksum=none. Путь можно задать строковой переменной на входе 0. Файл возвращается в output.file_artifacts без табличного выхода.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без append, DDF, Variant, переменных и иных вариантов сжатия; Save пакета отдельно."
+        "overwrite=reject по умолчанию. Явный overwrite=replace требует путь или привязку в этом запросе и заменяет только выбранный собственный файл. Append и DDF не поддержаны. Save пакета выполняется отдельно."
       ],
       "prerequisites": [
         "accepted_base",
@@ -7449,10 +7449,10 @@
         ]
       },
       "card": "nodes/imports-database/README.md",
-      "initial_scope": "Одна поддержанная СУБД и выделенное подключение: чтение таблицы или параметризованного SELECT.",
+      "initial_scope": "Чтение таблицы или представления из SQLite либо PostgreSQL или выполнение одного read-only SELECT без параметров и макросов.",
       "scope_basis": "static_production_source_and_model_reference_inspection",
       "limitations": [
-        "Чтение таблицы или запроса SQL из SQLite или PostgreSQL. Отдельно проверяются подключение и доступ к данным."
+        "SQLite требует точный путь к файлу, PostgreSQL — существующее подключение модуля. Режим sql отклоняет параметры, макросы и второй оператор SQL."
       ],
       "prerequisites": [
         "accepted_base",
@@ -7520,7 +7520,7 @@
         "source": "../../packages/loginom-runtime/client/lib/imports-excel-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/imports-excel-parameters.mjs",
         "capabilities": [
-          "xlsx: один именованный лист sheet_name (первый по умолчанию); 1–12 явных столбцов; source_switch сохраняет схему и выбор листа при пропуске sheet_name."
+          "XLSX из одного файла, списка проверенных файлов или маски. Лист по имени либо named_range, до 64 явно заданных столбцов, auto_detect=none/new/all для одного файла по явному пути."
         ],
         "source_evidence": [
           "v040-imports-excel-node",
@@ -7534,10 +7534,10 @@
         ]
       },
       "card": "nodes/imports-excel/README.md",
-      "initial_scope": "xlsx: один именованный лист sheet_name (первый по умолчанию); 1–12 явных столбцов; source_switch сохраняет схему и выбор листа при пропуске sheet_name.",
+      "initial_scope": "XLSX из одного файла, списка проверенных файлов или маски. Лист по имени либо named_range, до 64 явно заданных столбцов, auto_detect=none/new/all для одного файла по явному пути.",
       "scope_basis": "live_discovery_and_stage1_contract",
       "limitations": [
-        "Только XLSX, без named ranges и автоопределения типов; source_switch без изменения columns/mappings."
+        "Только XLSX. named_range и sheet_name взаимоисключающие. Отдельный source_switch сохраняет схему и соответствие: существующий узел, только source_path и необязательный sheet_name, идентификаторы Scan/Save, Execute с чтением выхода 0."
       ],
       "prerequisites": [
         "accepted_base",
@@ -7690,7 +7690,7 @@
         "source": "../../packages/loginom-runtime/client/lib/lgd-import-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/lgd-parameters.mjs",
         "capabilities": [
-          "Исходный LGD через проверенную доставку либо серверный источник; checksum=verify; сохраняются порядок, типы, метки и NULL."
+          "Нативный импорт отдельного LGD из проверенной доставки или серверного источника. Сохраняет порядок, типы (включая Variant), метки и NULL. Путь можно связать со строковой переменной на входе 0 с подтверждением текущего файла."
         ],
         "source_evidence": [
           "v040-lgd-import-node",
@@ -7704,10 +7704,10 @@
         ]
       },
       "card": "nodes/imports-lgd/README.md",
-      "initial_scope": "Исходный LGD через проверенную доставку либо серверный источник; checksum=verify; сохраняются порядок, типы, метки и NULL.",
+      "initial_scope": "Нативный импорт отдельного LGD из проверенной доставки или серверного источника. Сохраняет порядок, типы (включая Variant), метки и NULL. Путь можно связать со строковой переменной на входе 0 с подтверждением текущего файла.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Повреждённый checksum отклоняется; без DDF, Variant, переменных и отключения проверки."
+        "По умолчанию checksum=verify. Явный checksum=ignore допускается до ошибки контрольной суммы для этого файла или узла. Повреждение при проверке приводит к отказу. DDF не поддержан."
       ],
       "prerequisites": [
         "accepted_base",
@@ -8184,7 +8184,8 @@
         "source": "../../packages/loginom-runtime/client/lib/rest-request-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/rest-request-parameters.mjs",
         "capabilities": [
-          "request: GET полного URL с REST-подключением; запрос без входа/query либо с параметрами строки запроса из входной таблицы."
+          "request поддерживает GET, POST, PUT, PATCH и DELETE. connection.name выбирает сохранённое REST-подключение или именует подключение, создаваемое с base_url. Поддерживаются URL-параметры, безопасные заголовки (в том числе из строковых переменных), MIME и таймаут. Доступны simulation из доставленного файла и ErrorDesc на выходе 1.",
+          "POST/PUT/PATCH требуют поле со строковым телом UTF-8 на входе 0. GET/DELETE выполняются без тела."
         ],
         "source_evidence": [
           "v040-rest-request-node",
@@ -8198,10 +8199,10 @@
         ]
       },
       "card": "nodes/integration-restrequest/README.md",
-      "initial_scope": "request: GET полного URL с REST-подключением; запрос без входа/query либо с параметрами строки запроса из входной таблицы.",
+      "initial_scope": "Исторически независимо принят plain GET в LAB-690. Текущий режим request реализует также POST/PUT/PATCH/DELETE и настройки запроса; этот расширенный объём указан по обработчику.",
       "scope_basis": "live_discovery_and_stage1_contract",
       "limitations": [
-        "Прочие HTTP-методы, тело, произвольные заголовки, retry и auth/TLS вне среза; независимый plain GET подтверждён LAB-690."
+        "Произвольные заголовки с учётными данными и транспортные заголовки отклоняются. Явный base_url использует query без auth с проверкой TLS. Именованное подключение повторно использует сохранённые настройки auth/TLS и способ подстановки URL. Retry не настраивается."
       ],
       "prerequisites": [
         "accepted_base",
@@ -8415,7 +8416,7 @@
         "source": "../../packages/loginom-runtime/client/lib/binning-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/binning-parameters.mjs",
         "capabilities": [
-          "internal: обучение на текущем входе; count/width с явными пределами, frequency с ties-next; apply: сохранённые интервалы без Train; порты 0/1."
+          "internal обучает на текущем входе. count/width используют явные или автоматические пределы, frequency поддерживает ties=next/current, sd — коэффициент 1/2/3. manual редактирует интервалы существующего обученного узла. apply использует сохранённые интервалы. Выходы 0 и 1."
         ],
         "source_evidence": [
           "v040-binning-node",
@@ -8429,10 +8430,10 @@
         ]
       },
       "card": "nodes/preprocessing-binning/README.md",
-      "initial_scope": "internal: обучение на текущем входе; count/width с явными пределами, frequency с ties-next; apply: сохранённые интервалы без Train; порты 0/1.",
+      "initial_scope": "internal обучает на текущем входе. count/width используют явные или автоматические пределы, frequency поддерживает ties=next/current, sd — коэффициент 1/2/3. manual редактирует интервалы существующего обученного узла. apply использует сохранённые интервалы. Выходы 0 и 1.",
       "scope_basis": "v039_static_registration_and_scoped_reports",
       "limitations": [
-        "Только Integer/Real; без автоматических пределов, округления, открытых концов, СКО и ручной правки интервалов.",
+        "Integer/Real, а для count/manual также DateTime с явными границами ISO до миллисекунд без часового пояса. manual требует полный список смежных интервалов с признаком включения каждой границы. Округление и неограниченные концы не поддержаны.",
         "Apply требует existing узел с сохранёнными интервалами, parameters={}, inputs=[], mappings=[], finish=execute; без Train и коммита draft. При отсутствии интервалов нужен internal."
       ],
       "prerequisites": [
@@ -8513,7 +8514,7 @@
         "source": "../../packages/loginom-runtime/client/lib/coarse-classes-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/coarse-classes-parameters.mjs",
         "capabilities": [
-          "Дискретный String-предиктор и бинарная String-цель; automatic-классы; internal обучает, apply существующего узла использует сохранённые классы; порты 0/1/2."
+          "Бинарная String-цель. automatic строит классы для дискретного String-предиктора и поддерживает frozen. manual задаёт целочисленную границу двух классов для непрерывного Integer-предиктора. internal обучает, apply использует сохранённые классы. Выходы 0/1/2."
         ],
         "source_evidence": [
           "v040-coarse-classes-node",
@@ -8527,10 +8528,10 @@
         ]
       },
       "card": "nodes/preprocessing-coarseclasses/README.md",
-      "initial_scope": "Дискретный String-предиктор и бинарная String-цель; automatic-классы; internal обучает, apply существующего узла использует сохранённые классы; порты 0/1/2.",
+      "initial_scope": "Бинарная String-цель. automatic строит классы для дискретного String-предиктора и поддерживает frozen. manual задаёт целочисленную границу двух классов для непрерывного Integer-предиктора. internal обучает, apply использует сохранённые классы. Выходы 0/1/2.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без непрерывных предикторов, external/manual/frozen-классов, переменных и неизвестных/NULL значений предиктора."
+        "frozen применяется в automatic: повторное обучение сохраняет разбиение и пересчитывает статистику, в том числе в сценарии с нулевой частотой. Внешняя таблица классов и переменные не поддержаны. Поведение для неизвестных и NULL-категорий вне описанного среза."
       ],
       "prerequisites": [
         "accepted_base",
@@ -8740,7 +8741,7 @@
       "initial_scope": "SD/IQR с явными множителями; непрерывные числовые поля; keep/keep; Train перед Execute; три выхода 0/1/2.",
       "scope_basis": "v039_static_registration_and_scoped_reports",
       "limitations": [
-        "Конвенция дробных квартилей не подтверждена; первый IQR fixture не зависит от неё."
+        "Квартили вычисляет Loginom. Исторический различитель согласуется с upper-rank, а сценарий outlier-quartile-boundaries проверяет строгие границы IQR при Q1=3 и Q3=7."
       ],
       "prerequisites": [
         "accepted_base",
@@ -9160,7 +9161,7 @@
         "source": "../../packages/loginom-runtime/client/lib/python-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/python-parameters.mjs",
         "capabilities": [
-          "Python 3.13 в отдельном процессе сервера (external_process); один вход/выход порта 0; схема declared (столбцы мастера с явным типом) или code (из кода); код дословно, readback source_sha256; политика python-module-v1."
+          "Python 3.13 в отдельном процессе сервера (external_process). Необязательный табличный вход 0, вход переменных 0 и табличный выход 0. Схема declared задаётся в мастере, code — в коде. Код сохраняется дословно с readback source_sha256, действует политика python-module-v1."
         ],
         "source_evidence": [
           "v040-python-node",
@@ -9174,10 +9175,10 @@
         ]
       },
       "card": "nodes/programming-python/README.md",
-      "initial_scope": "Ограниченный табличный пример в разрешённом отдельном Python-процессе на сервере; без установки библиотек по ходу работы.",
+      "initial_scope": "Реализован этап 1 ограниченного табличного выполнения в отдельном Python-процессе сервера с входом переменных 0. Независимая приёмка этапа не проводилась.",
       "scope_basis": "engineering_proposal_requires_live_confirmation",
       "limitations": [
-        "Без установки пакетов, сети, файлов, подпроцессов, PY_ENV/venv, входных переменных и дополнительных портов; код до 2048 символов и 128 строк.",
+        "Без установки пакетов, сети, файлов, подпроцессов, PY_ENV/venv и дополнительных портов. Код до 2048 символов и 128 строк.",
         "Изменение объявленных столбцов существующего узла не поддержано (пустая страница или те же имена)."
       ],
       "prerequisites": [
@@ -9367,8 +9368,7 @@
         "source": "../../packages/loginom-runtime/client/lib/corr-analysis-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/corr-analysis-parameters.mjs",
         "capabilities": [
-          "Два набора числовых полей; попарное исключение NULL; повторный расчёт текущего входа; пять полей порта 0.",
-          "Коэффициент Пирсона, Спирмена или Кендалла."
+          "Два набора полей, попарное исключение NULL и повторный расчёт по текущему входу. Pearson принимает Integer/Real, Spearman и Kendall tau-b — Integer/Real/String. Пять полей на выходе 0."
         ],
         "source_evidence": [
           "v040-corr-analysis-node",
@@ -9382,10 +9382,10 @@
         ]
       },
       "card": "nodes/research-corranalysis/README.md",
-      "initial_scope": "Два набора числовых полей; попарное исключение NULL; повторный расчёт текущего входа; пять полей порта 0.",
+      "initial_scope": "Два набора полей, попарное исключение NULL и повторный расчёт по текущему входу. Pearson принимает Integer/Real, Spearman и Kendall tau-b — Integer/Real/String. Пять полей на выходе 0.",
       "scope_basis": "v039_static_registration_and_scoped_reports",
       "limitations": [
-        "Нулевая дисперсия даёт NULL; пустой вход не принят."
+        "Нулевая дисперсия даёт NULL. Пустой вход вне проверенного среза, другие типы полей отвергаются."
       ],
       "prerequisites": [
         "accepted_base",
@@ -9479,8 +9479,8 @@
         "source": "../../packages/loginom-runtime/client/lib/factor-analysis-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/factor-analysis-parameters.mjs",
         "capabilities": [
-          "PCA корреляционной матрицы: полный набор конечных continuous Integer/Real, фиксированное число факторов, rotation=none; порты 0/1.",
-          "Отбор по собственным значениям или доле дисперсии. В apply используются сохранённые настройки модели."
+          "PCA корреляционной матрицы по полному набору конечных непрерывных Integer/Real. Число факторов фиксировано либо определяется по собственным значениям или доле дисперсии. Вращение none/varimax/quartimax. Scores на выходе 0, loadings на выходе 1.",
+          "В apply используются сохранённые настройки модели."
         ],
         "source_evidence": [
           "v040-factor-analysis-node",
@@ -9494,10 +9494,10 @@
         ]
       },
       "card": "nodes/research-factoranalysis/README.md",
-      "initial_scope": "PCA корреляционной матрицы: полный набор конечных continuous Integer/Real, фиксированное число факторов, rotation=none; порты 0/1.",
+      "initial_scope": "PCA корреляционной матрицы по полному набору конечных непрерывных Integer/Real. Число факторов фиксировано либо определяется по собственным значениям или доле дисперсии. Вращение none/varimax/quartimax. Scores на выходе 0, loadings на выходе 1.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без констант, пропусков и вырожденных данных. При K<P неиспользованные scores NULL, loadings нулевые."
+        "Без констант, пропусков и вырожденных данных. output_factors ограничивает число колонок факторов на обоих выходах, false отключает лимит. При K<P видимые колонки сверх K содержат NULL в scores и нули в loadings."
       ],
       "prerequisites": [
         "accepted_base",
@@ -9648,7 +9648,7 @@
         "source": "../../packages/loginom-runtime/client/lib/col-union-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/col-union-parameters.mjs",
         "capabilities": [
-          "Ровно две таблицы по позиции: row_count minimum/maximum/input; determining_input main/attached; padding null/repeat/last; выход 0."
+          "Позиционное соединение двух или трёх таблиц на входах 0/1 или 0/1/2. row_count: minimum/maximum/input, determining_input: main/attached/third (third требует вход 2), padding: null/repeat/last. Выход 0."
         ],
         "source_evidence": [
           "v040-col-union-node",
@@ -9662,10 +9662,10 @@
         ]
       },
       "card": "nodes/transform-coluniondata/README.md",
-      "initial_scope": "Ровно две таблицы по позиции: row_count minimum/maximum/input; determining_input main/attached; padding null/repeat/last; выход 0.",
+      "initial_scope": "Позиционное соединение двух или трёх таблиц на входах 0/1 или 0/1/2. row_count: minimum/maximum/input, determining_input: main/attached/third (third требует вход 2), padding: null/repeat/last. Выход 0.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без третьего входа, переменных и apply; пустой источник при repeat/last дополняется NULL. Это позиционное соединение, не Слияние по ключам."
+        "Соединение по позиции. Переменные и apply не поддержаны. При repeat/last пустой источник дополняется NULL."
       ],
       "prerequisites": [
         "accepted_base",
@@ -9843,7 +9843,7 @@
         "source": "../../packages/loginom-runtime/client/lib/enrich-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/enrich-parameters.mjs",
         "capabilities": [
-          "Левое обогащение основного входа 0 одним или двумя справочниками 1/2; составные ключи, префиксы; NULL совпадает с NULL, дубликаты расширяют все сочетания."
+          "Левое обогащение основного входа 0 одним–четырнадцатью справочниками на последовательных входах 1–14. Составные ключи и префиксы. NULL совпадает с NULL, дубликаты расширяют все сочетания."
         ],
         "source_evidence": [
           "v040-enrich-node",
@@ -9857,10 +9857,10 @@
         ]
       },
       "card": "nodes/transform-enrichdata/README.md",
-      "initial_scope": "Левое обогащение основного входа 0 одним или двумя справочниками 1/2; составные ключи, префиксы; NULL совпадает с NULL, дубликаты расширяют все сочетания.",
+      "initial_scope": "Левое обогащение основного входа 0 одним–четырнадцатью справочниками на последовательных входах 1–14. Составные ключи и префиксы. NULL совпадает с NULL, дубликаты расширяют все сочетания.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без других join, третьего справочника, конверсий и переменных; пропуск настроек сохраняет их только при неизменных источниках. Для точного порядка нужен полный output mapping autosync=false."
+        "Живая матрица содержит сценарии максимум с четырьмя справочниками. Поддерживается левое соединение с совпадающими типами ключей, без переменных. Пропуск настроек сохраняет их только при неизменных источниках. Для точного порядка нужен полный output mapping с autosync=false."
       ],
       "prerequisites": [
         "accepted_base",
@@ -10038,8 +10038,8 @@
         "source": "../../packages/loginom-runtime/client/lib/ungroup-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/ungroup-parameters.mjs",
         "capabilities": [
-          "Распределение итогов входа 0 по явно заданным долям входа 1; rounding none/precision/multiple, balance none/last/proportional/equal; выход 0.",
-          "Распределение по вычисляемым весам и сезонная разгруппировка."
+          "Распределение итогов входа 0 по данным входа 1. В shares задаются явные доли, rounding none/precision/multiple и balance none/last/proportional/equal, читается выход 0.",
+          "computed использует вычисляемые веса, seasonal выполняет сезонную разгруппировку. Оба режима допускают чтение выходов 0 и 1."
         ],
         "source_evidence": [
           "v040-ungroup-node",
@@ -10053,10 +10053,10 @@
         ]
       },
       "card": "nodes/transform-ungroupdata/README.md",
-      "initial_scope": "Распределение итогов входа 0 по явно заданным долям входа 1; rounding none/precision/multiple, balance none/last/proportional/equal; выход 0.",
+      "initial_scope": "Распределение итогов входа 0 по данным входа 1. Режимы shares (явные доли), computed (вычисляемые веса) и seasonal (сезонная разгруппировка). Во всех режимах читается выход 0, в computed и seasonal доступен также выход 1.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Один итог на группу; NULL-доли пропускаются, NULL-итоги и отсутствующие группы не дают строк."
+        "В shares один итог на группу, NULL-доли пропускаются, NULL-итоги и отсутствующие группы не дают строк. В computed/seasonal требуется rounding.format=none и balance=none. В seasonal итог и значение опоры — непрерывные Integer, поля порядка на обоих входах — DateTime."
       ],
       "prerequisites": [
         "accepted_base",
@@ -10198,7 +10198,7 @@
       "initial_scope": "Ручная структура: каждая строка таблицы — отдельный объект массива под Root; точные source_field и типы, порядок, Int64, Boolean, NULL и empty.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Один массив и не более одного вложенного объекта; без группировки, XSD, дат, Variant, переменных и пустого входа."
+        "Один массив и не более одного вложенного объекта. DateTime и Variant допустимы при точном совпадении с типом поля источника. Группировка, XSD, переменные и пустой вход не поддержаны."
       ],
       "prerequisites": [
         "accepted_base",
@@ -10265,7 +10265,7 @@
         "source": "../../packages/loginom-runtime/client/lib/tree-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/tree-parameters.mjs",
         "capabilities": [
-          "JSON object из одной строковой колонки; native автоматическая структура; типизированный tree output."
+          "Одна строка строкового столбца с JSON-объектом или корневым массивом объектов. Автоматическая структура Loginom и типизированный выход дерева."
         ],
         "source_evidence": [
           "v040-tree-node",
@@ -10279,10 +10279,10 @@
         ]
       },
       "card": "nodes/trees-jsontotree/README.md",
-      "initial_scope": "JSON object из одной строковой колонки; native автоматическая структура; типизированный tree output.",
+      "initial_scope": "Одна строка строкового столбца с JSON-объектом или корневым массивом объектов. Автоматическая структура Loginom и типизированный выход дерева.",
       "scope_basis": "v039_static_registration_and_scoped_reports",
       "limitations": [
-        "Без ручной схемы. Чтение дерева ограничено 256 узлами, глубиной 16 и 1 MiB; превышение вызывает отказ."
+        "Требуется повторяющаяся ветвь объектов. Ручная схема не поддержана. Лимиты чтения дерева — до 256 узлов схемы, глубина 16, до 256 экземпляров и 1 MiB. При лимите экземпляров или байтов предпросмотр может вернуть неполное дерево (complete=false). Чтение, требующее полноты, отклоняется при превышении лимита."
       ],
       "prerequisites": [
         "accepted_base",
@@ -10449,7 +10449,7 @@
       "initial_scope": "Выбранная ветвь дерева в таблицу; поля/пути, повторение родителей on/off; типы, NULL, boolean, empty и Int64 сохраняются.",
       "scope_basis": "v039_static_registration_and_scoped_reports",
       "limitations": [
-        "Принят только ограниченный срез пары JSON→tree→table; расширенная матрица подплана не подтверждена; чтение дерева ≤256 узлов / depth16 / 1 MiB."
+        "Поддерживаются составные имена и метки, один глобальный индекс массива объектов и листья DateTime/Variant. Выбор листа-массива отклоняется. Чтение дерева ограничено 256 узлами схемы, глубиной 16, 256 экземплярами и 1 MiB. Историческая приёмка охватывает ограниченный срез JSON→tree→table."
       ],
       "prerequisites": [
         "accepted_base",
@@ -10558,7 +10558,7 @@
       "initial_scope": "Типизированное объектное дерево в одну компактную JSON-строку на выходе 0: exclude_root=true, pretty=false, keys=names, multi_row=false, datetime=iso8601.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без корневых массивов, дат, Variant, меток вместо имён, форматирования, разделения и переменных. Полное исходное дерево читается перед преобразованием."
+        "Требуется полное объектное дерево с ровно одним массивом и не более 64 узлами схемы. Корневые массивы, DateTime, Variant, метки вместо имён, форматирование, разделение на строки и переменные не поддержаны. Исходное дерево читается целиком перед преобразованием."
       ],
       "prerequisites": [
         "accepted_base",
@@ -10683,7 +10683,7 @@
         "source": "../../packages/loginom-runtime/client/lib/variables-calculator-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/variables-calculator-parameters.mjs",
         "capabilities": [
-          "Упорядоченные выражения Loginom создают integer/real/string/boolean переменные; existing patch сохраняет неуказанные выражения; variable output 0."
+          "Упорядоченные выражения Loginom поддерживают integer/real/string/boolean/datetime и флаг intermediate. Existing patch сохраняет неуказанные выражения. Выход переменных 0."
         ],
         "source_evidence": [
           "v040-variables-calculator-node",
@@ -10697,10 +10697,10 @@
         ]
       },
       "card": "nodes/variables-calculator/README.md",
-      "initial_scope": "Упорядоченные выражения Loginom создают integer/real/string/boolean переменные; existing patch сохраняет неуказанные выражения; variable output 0.",
+      "initial_scope": "Упорядоченные выражения Loginom поддерживают integer/real/string/boolean/datetime и флаг intermediate. Existing patch сохраняет неуказанные выражения. Выход переменных 0.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без datetime, Variant, промежуточных выражений, замены входных переменных, кэша, перестановки и JavaScript."
+        "Без Variant, замены входных переменных, кэша, перестановки и JavaScript."
       ],
       "prerequisites": [
         "accepted_base",
@@ -10766,7 +10766,7 @@
         "source": "../../packages/loginom-runtime/client/lib/variables-coluniondatavar-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/variables-coluniondatavar-parameters.mjs",
         "capabilities": [
-          "Два разных набора переменных, automatic mapping, integer/real/string/boolean и typed NULL, максимум 128; сначала вход 0, затем 1; native имена коллизий."
+          "Автоматическое объединение двух или трёх разных источников переменных в порядке входов 0/1/2. Ручное соответствие задаёт полный упорядоченный выбор из входов 0/1. Поддерживаются integer/real/string/boolean и типизированный NULL, всего до 128 входных переменных."
         ],
         "source_evidence": [
           "v040-variables-coluniondatavar-node",
@@ -10780,10 +10780,10 @@
         ]
       },
       "card": "nodes/variables-coluniondatavar/README.md",
-      "initial_scope": "Два разных набора переменных, automatic mapping, integer/real/string/boolean и typed NULL, максимум 128; сначала вход 0, затем 1; native имена коллизий.",
+      "initial_scope": "Автоматическое объединение двух или трёх разных источников переменных в порядке входов 0/1/2. Ручное соответствие задаёт полный упорядоченный выбор из входов 0/1. Поддерживаются integer/real/string/boolean и типизированный NULL, всего до 128 входных переменных.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без ручных mappings, преобразований типов, управляющего и третьего входов; читать фактические имена результата."
+        "Третий вход подключается в автоматическом режиме. На существующем узле disconnect_input=2 с variable_inputs=[] и finish=execute отключает только связь, сохраняя порт и входы 0/1. Ручное соответствие требует ровно два подключённых входа и сохраняет типы источника. Управляющий вход не поддержан. При коллизиях имён читать фактический выход."
       ],
       "prerequisites": [
         "accepted_base",
@@ -10850,7 +10850,7 @@
         "source": "../../packages/loginom-runtime/client/lib/variables-datatovar-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/variables-datatovar-parameters.mjs",
         "capabilities": [
-          "Числовые поля таблицы в переменные: sum/count/min/max/avg; variable output 0, без обучения. Count включает NULL, другие функции пропускают NULL."
+          "Агрегации выбранных полей одной таблицы в переменные на выходе 0. Integer/Real: все 14 функций — sum, count, min, max, avg, median, mode, standard_deviation, unique_count, null_count, first, last, only, concat. String: все кроме sum, avg, median, standard_deviation. Boolean/DateTime/Variant: как String, кроме concat."
         ],
         "source_evidence": [
           "v040-variables-datatovar-node",
@@ -10864,10 +10864,10 @@
         ]
       },
       "card": "nodes/variables-datatovar/README.md",
-      "initial_scope": "Числовые поля таблицы в переменные: sum/count/min/max/avg; variable output 0, без обучения. Count включает NULL, другие функции пропускают NULL.",
+      "initial_scope": "Агрегации выбранных полей одной таблицы в переменные на выходе 0. Integer/Real: все 14 функций — sum, count, min, max, avg, median, mode, standard_deviation, unique_count, null_count, first, last, only, concat. String: все кроме sum, avg, median, standard_deviation. Boolean/DateTime/Variant: как String, кроме concat.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Полная настройка выбранных полей/функций; sum/avg real, count integer, min/max тип входа. На пустой таблице count=0, прочие NULL."
+        "sum/avg/median/standard_deviation возвращают Real (стандартное отклонение выборочное), счётчики — Integer. min/max/mode/first/last/only сохраняют тип, включая нативный подтип Variant. count включает NULL, unique_count исключает NULL, null_count считает NULL. Для пустой таблицы базовый сценарий на числовом поле ожидает count=0 и NULL для sum/min/max/avg."
       ],
       "prerequisites": [
         "accepted_base",
@@ -10935,8 +10935,8 @@
         "source": "../../packages/loginom-runtime/client/lib/variables-replace-node.mjs",
         "parameters_source": "../../packages/loginom-runtime/client/lib/variables-replace-parameters.mjs",
         "capabilities": [
-          "Точные пары замен переменных integer/real/string/boolean, включая NULL; other=keep, строкам case_sensitive=true, числам precision=0; variable output 0.",
-          "В rules доступны регулярные выражения, сравнение без учёта регистра и числовой допуск."
+          "Пары замен переменных integer/real/string/boolean, включая NULL. В exact действуют other=keep, case_sensitive=true для строк и precision=0 для чисел. Выход переменных 0.",
+          "В rules доступны регулярные выражения, сравнение без учёта регистра, числовой допуск и other=null для значений без совпадения."
         ],
         "source_evidence": [
           "v040-variables-replace-node",
@@ -10950,10 +10950,10 @@
         ]
       },
       "card": "nodes/variables-replace/README.md",
-      "initial_scope": "Точные пары замен переменных integer/real/string/boolean, включая NULL; other=keep, строкам case_sensitive=true, числам precision=0; variable output 0.",
+      "initial_scope": "Пары замен переменных integer/real/string/boolean, включая NULL. В exact действуют other=keep, case_sensitive=true для строк и precision=0 для чисел. Выход переменных 0.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без файлов правил, datetime, Variant и смены типа. Одно исходное значение заменяется один раз, без каскада."
+        "Правила замены поддерживают только integer/real/string/boolean одного типа, без файлов правил. DateTime без правила проходит сквозь узел. Одно исходное значение заменяется один раз, без каскада."
       ],
       "prerequisites": [
         "accepted_base",
@@ -11037,7 +11037,7 @@
       "initial_scope": "Непустой набор integer/real/boolean/string/datetime и typed NULL в таблицу: columns — одна строка; rows — Name/DisplayName/Value variant; порядок источника сохраняется.",
       "scope_basis": "production_source_snapshot",
       "limitations": [
-        "Без переключения режима existing, изменения набора переменных, Variant на входе и пустых наборов; гражданское datetime сохраняет миллисекунды."
+        "Существующий узел переключает columns/rows с mappings:[], затем соответствие настраивается отдельно. Повторный запуск перечитывает изменившийся набор источника. Требуется непустой набор до 128 переменных, Variant на входе не поддержан. Локальное DateTime сохраняет миллисекунды."
       ],
       "prerequisites": [
         "accepted_base",
