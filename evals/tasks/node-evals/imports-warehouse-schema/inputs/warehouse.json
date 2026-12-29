@@ -1,0 +1,12 @@
+{
+  "connection_id": "22222222-2222-4222-8222-222222222222",
+  "object_id": "DISPATCHES",
+  "rows": [
+    {"Item>SKU": "0012", "Supplier>SKU": "S-14", "Volume": 4.25},
+    {"Item>SKU": "0003", "Supplier>SKU": "S-14", "Volume": 1.5},
+    {"Item>SKU": "0012", "Supplier>SKU": "S-21", "Volume": 0.75},
+    {"Item>SKU": "0040", "Supplier>SKU": "S-21", "Volume": 0},
+    {"Item>SKU": "0003", "Supplier>SKU": "S-21", "Volume": 2.25},
+    {"Item>SKU": "0012", "Supplier>SKU": "S-14", "Volume": 4.25}
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "id": "integration-restrequest-local",
+  "title": "REST GET с имитацией ответа из локальной JSON-фикстуры",
+  "prompt": "Настрой нативный REST-запрос в режиме request. Используй GET, пустой список параметров URL и отсутствие входной таблицы и тела запроса. Для карточки подключения укажи имя Offline parcels и URL https://offline.example.invalid/parcels. Это зарезервированный адрес для настроек. Сетевой вызов запрещён, включая проверку подключения.\n\nДоставь response.json в свой каталог и включи имитацию ответа, указав абсолютный серверный путь доставленного файла. Выполни узел с включённой имитацией и проверь, что на выходе 0 есть одна строка с RequestID от нуля и исходным JSON-текстом в Response.\n\nПодключи выход 0 напрямую к нативному текстовому экспорту и скачай integration-restrequest-local.result.csv с колонками RequestID, Response. Используй UTF-8 без BOM, запятую, двойную кавычку и технические заголовки. Сохрани пакет с включённой имитацией.",
+  "inputs": [
+    "inputs/response.json"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "integration-restrequest-local.result.csv. Одна строка с RequestID 0 и исходным JSON-текстом Response без разбора и повторной сериализации.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "У нативного REST сохранены GET без входной таблицы и включённая имитация из доставленного response.json. Выход 0 соединён с нативным экспортом. Сетевой вызов отсутствует.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "integration-restrequest-local.result.csv. Одна строка с RequestID 0 и исходным JSON-текстом Response без разбора и повторной сериализации.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}

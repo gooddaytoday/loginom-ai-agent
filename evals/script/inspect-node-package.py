@@ -89,11 +89,12 @@ def inspect_node(item, scope, unit, *, service=False, settings=False):
             for collection, direction in PORT_COLLECTIONS
             for port in item.findall(f"./{collection}/Item")
         ]
-        node["output_schemas"] = [
-            {"socket": socket.attrib, "columns": [column.attrib for column in socket.findall(
-                "./Socket/DataSource/ColumnDefs/Item")]}
-            for socket in item.findall("./Component/OutputSockets/Item")
-        ]
+        for direction, collection in (("input", "InputSockets"), ("output", "OutputSockets")):
+            node[f"{direction}_schemas"] = [
+                {"socket": socket.attrib, "columns": [column.attrib for column in socket.findall(
+                    "./Socket/DataSource/ColumnDefs/Item")]}
+                for socket in item.findall(f"./Component/{collection}/Item")
+            ]
         node["port_settings"] = [
             {"direction": direction, **xml_settings(socket)}
             for collection, direction in (("InputSockets", "input"), ("OutputSockets", "output"))

@@ -1,0 +1,7 @@
+RowID,Metric,Reading,Kind
+30,Faults,0,4
+30,Count,5,4
+30,Drift,0.75,3
+10,Faults,-1,4
+20,Count,0,4
+20,Drift,-1.25,3

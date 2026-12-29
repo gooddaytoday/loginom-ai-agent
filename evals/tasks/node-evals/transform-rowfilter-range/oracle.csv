@@ -1,0 +1,5 @@
+RequestID,Region,Amount,Note
+34,North,10.5,нижняя граница
+88,Review,?,"ручная, проверка"
+21,North,20.49,внутри диапазона
+9,North,15,?

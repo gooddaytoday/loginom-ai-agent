@@ -1,0 +1,6 @@
+id,internal_note,station_code,measured_units
+4,calibrated,007,12.6
+2,estimated,070,-2.6
+9,verified,009,-2.4
+1,calibrated,004,0.2
+7,pending,010,?

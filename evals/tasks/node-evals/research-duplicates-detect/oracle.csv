@@ -1,0 +1,6 @@
+Duplicate,DuplicateGroup,Contradiction,ContradictionGroup,RowId,ItemKey,Status,Note
+True,1,False,NULL,1,A,ready,first source
+True,1,False,NULL,2,A,ready,duplicate from another source
+False,NULL,True,1,3,B,closed,second source
+False,NULL,False,NULL,4,C,open,only source
+False,NULL,True,1,5,B,open,third source

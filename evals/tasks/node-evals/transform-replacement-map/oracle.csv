@@ -1,0 +1,8 @@
+RowID,Code,Code_Replaced,Region
+41,Q-2,True,west
+15,approved,True,north
+39,a-7,False,south
+12,A-70,False,east
+26,missing,True,west
+52,,False,north
+38,Q-2,True,south

@@ -1,0 +1,7 @@
+LeftId,LKey,LeftValue
+5,NULL,null-key
+1,A,first
+4,Z,missing
+2,A,second
+3,B,left
+6,a,case

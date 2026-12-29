@@ -5,6 +5,7 @@ import { crossTableBindings } from "./node-bindings"
 
 export const xsiType = "{http://www.w3.org/2001/XMLSchema-instance}type"
 export type XmlSetting = { tag: string; attributes: Record<string, string>; children: XmlSetting[]; text?: string }
+type XmlSchema = { socket: Record<string, string>; columns: Record<string, string>[] }
 type XmlPort = {
   direction: "input" | "output" | "service_input" | "service_output"
   attributes: Record<string, string>
@@ -16,7 +17,8 @@ export type NodeXml = { scope: string; id: string; type: string; engine: Record<
   attributes?: Record<string, string>;
   ports?: XmlPort[];
   port_settings?: (XmlSetting & { direction: "input" | "output" })[];
-  output_schemas?: { socket: Record<string, string>; columns: Record<string, string>[] }[];
+  input_schemas?: XmlSchema[];
+  output_schemas?: XmlSchema[];
   component_settings?: XmlSetting[];
   component?: Record<string, string>;
   vendor_guid?: string;
@@ -154,9 +156,9 @@ export function nativePort(node: NodeXml, direction: "input" | "output", kind = 
   if (node.type === "TBGModelVariablesComponentEngine" && direction === "output" && kind === "variables" && index === 0)
     return node.ports?.find(port => port.direction === "output" && port.attributes.Name === "UserVariables")?.attributes.Guid
   const pattern = kind === "data"
-    ? /^(?:DataSource|DataSet|OutData(?:Out|Extr|Null)?|SummaryTable|Answers|Page|Data|Result|Coefficients|Detailed|Else)[_-]?\d*$/i
+    ? /^(?:DataSource|DataSet|OutData(?:Out|Extr|Null)?|MainDataSource|JoinedDataSource|DataSourceElse|Clusters|Centers|Loadings|FactorLoadings|Itemsets?|Rules|AssnRules|Responses?|Error(?:s|Desc)?|SummaryTable|Answers|Page|Data|Result|Coefficients|Detailed|Else)[_-]?\d*$/i
     : kind === "variables" ? /^(?:Variables|JoinedVariables|Params|ControlVariables)[_-]?\d*$/i
-      : kind === "tree" ? /^DataTree\d*$/i : /^(?:Connection|DBConnection|DataBaseConnection)\d*$/i
+      : kind === "tree" ? /^DataTree\d*$/i : /^(?:Connection|DBConnection|DataBaseConnection|RestConnection|RestClientConnection)[_-]?\d*$/i
   const ports = (node.ports ?? []).filter(port => (port.direction === direction || port.direction === "service_" + direction) &&
     pattern.test(port.attributes.Name ?? ""))
   const guid = ports[index]?.attributes.Guid
@@ -172,6 +174,11 @@ export function nativeLink(from: NodeXml, to: NodeXml, kind = "data", output = 0
   return () => false
 }
 
+export function matchesInputFile(filename: string | undefined, suffix: string) {
+  const base = path.posix.basename(filename ?? "")
+  return base === suffix || base.endsWith(`-${suffix}`)
+}
+
 export function matchNativeGraph(nodes: NodeXml[], links: NodeXmlLink[], stages: Record<string, NodeStage>, expected: StageLink[]) {
   const names = Object.keys(stages)
   if (nodes.length !== names.length || links.length !== expected.length || nodes.some(node => !node.id)) return
@@ -180,8 +187,9 @@ export function matchNativeGraph(nodes: NodeXml[], links: NodeXmlLink[], stages:
     if (index === names.length) return { ...assigned }
     const name = names[index]!, stage = stages[name]!
     for (const node of nodes) {
-      if ((node.type !== stage.engine && node.component?.[xsiType] !== stage.engine && !stage.aliases?.includes(node.type)) ||
-        stage.vendor && node.vendor_guid?.toLowerCase() !== stage.vendor || Object.values(assigned).includes(node)) continue
+      if ((node.type !== stage.engine && node.component?.[xsiType] !== stage.engine && !stage.aliases?.some(alias => alias === node.type || alias === node.component?.[xsiType] || alias === node.component?.Id)) ||
+        stage.vendor && node.vendor_guid?.toLowerCase() !== stage.vendor ||
+        stage.inputFile && !matchesInputFile(node.engine.FileName, stage.inputFile) || Object.values(assigned).includes(node)) continue
       assigned[name] = node
       const resolved = expected.filter(([from, to]) => assigned[from] && assigned[to])
       const matched = resolved.map(([from, to, kind, output, input]) => {

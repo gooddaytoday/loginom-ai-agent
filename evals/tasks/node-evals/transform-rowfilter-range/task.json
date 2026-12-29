@@ -1,0 +1,27 @@
+{
+  "id": "transform-rowfilter-range",
+  "title": "Составной фильтр диапазона и NULL",
+  "prompt": "Импортируй requests.csv в Loginom как UTF-8 CSV с запятой, заголовком, двойной кавычкой и десятичной точкой. RequestID — целое, Amount — вещественное, Region и Note — строки. Маркер ? означает NULL.\n\nВ нативном узле «Фильтр строк» настрой две группы условий, соединённые через ИЛИ:\n- Region = North И Amount >= 10.5 И Amount < 20.5.\n- Region = Review И Amount является NULL.\n\nСравнивай Region с учётом регистра. NULL в Region не удовлетворяет сравнению, NULL в Amount может пройти только по второй группе. Выполни фильтр и сохрани исходный порядок строк без сортировки.\n\nЭкспортируй только выход 0 «Соответствуют условию» нативным текстовым экспортом. Скачай transform-rowfilter-range.result.csv с колонками RequestID,Region,Amount,Note в указанном порядке. Используй UTF-8, запятую, двойную кавычку, десятичную точку и ? для NULL. Сохрани пакет.",
+  "inputs": [
+    "inputs/requests.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "transform-rowfilter-range.result.csv содержит все подходящие строки в исходном порядке с исходными значениями и NULL.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Нативный «Фильтр строк» применяет обе группы условий к requests.csv и подаёт выход 0 на текстовый экспорт.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "transform-rowfilter-range.result.csv содержит все подходящие строки в исходном порядке с исходными значениями и NULL.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}

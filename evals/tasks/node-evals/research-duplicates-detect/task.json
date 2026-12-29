@@ -1,0 +1,27 @@
+{
+  "id": "research-duplicates-detect",
+  "title": "Выявление дубликатов, уникальных строк и противоречий",
+  "prompt": "Импортируй reports.csv в Loginom как UTF-8 CSV с запятой и заголовком. RowId — целое число. ItemKey, Status и Note — строки.\n\nВ нативном узле «Дубликаты и противоречия» укажи ItemKey как входное поле сравнения, Status как выходное. RowId и Note сохрани без участия в сравнении. Пометь все экземпляры с одинаковыми ItemKey и Status как дубликаты. Если одному ItemKey соответствуют разные Status, пометь все строки этого ключа как противоречивые. Уникальные строки сохрани с обоими признаками False. Для строк с признаком сохрани нативные номера соответствующих групп, а для остальных оставь номер группы NULL.\n\nПодключи «Сортировку» к результату и отсортируй по числовому RowId по возрастанию. Выполни сценарий и через нативный текстовый экспорт скачай research-duplicates-detect.result.csv. Используй UTF-8, запятую, двойную кавычку, значения признаков True и False, маркер пропуска NULL и технические заголовки Duplicate,DuplicateGroup,Contradiction,ContradictionGroup,RowId,ItemKey,Status,Note. Сохрани пакет.",
+  "inputs": [
+    "inputs/reports.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "research-duplicates-detect.result.csv. Все исходные строки сохранены с верными признаками и номерами групп дубликатов и противоречий.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Нативный узел Дубликаты и противоречия сравнивает ItemKey и Status, а его результат через Сортировку подан на текстовый экспорт.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "research-duplicates-detect.result.csv. Все исходные строки сохранены с верными признаками и номерами групп дубликатов и противоречий.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}

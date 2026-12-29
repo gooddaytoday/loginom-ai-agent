@@ -176,3 +176,35 @@ class InspectNodePackageTest(unittest.TestCase):
         self.assertIsNone(delta["id"])
         self.assertIsNone(delta["type"])
         self.assertEqual(inner["service_links"], [{"scope": f"{UNIT}:1", "source": {}, "target": {}}])
+
+    def test_reads_saved_csv_input_schema_and_rest_component_settings(self):
+        result = self.inspect("""
+          <WorkFlow><Nodes>
+            <Item Guid="rest" VendorGuid="rest-vendor">
+              <Component xsi:type="component.integration.RestRequest"
+                UseResponseStub="true" ResponseStub="/user/response.json"/>
+            </Item>
+            <Item Guid="csv">
+              <InputPorts><Item Name="DataSource" Guid="export-data"/></InputPorts>
+              <Component>
+                <InputSockets><Item Name="DataSource" Guid="export-data">
+                  <Socket><DataSource><ColumnDefs><Item Name="Code" DataType="dtString"/></ColumnDefs>
+                  </DataSource></Socket>
+                </Item></InputSockets>
+                <Engine xsi:type="TBGExportTextFile" DelimiterChar=";" LineEnding="leUnix"/>
+              </Component>
+            </Item>
+          </Nodes><Links><Item>
+            <SourcePort NodeGuid="rest" PortGuid="response"/>
+            <TargetPort NodeGuid="csv" PortGuid="export-data"/>
+          </Item></Links></WorkFlow>
+        """, settings=True)
+        rest, export = result["nodes"]
+        self.assertEqual(rest["type"], "component.integration.RestRequest")
+        self.assertEqual(rest["vendor_guid"], "rest-vendor")
+        self.assertEqual(rest["component"]["ResponseStub"], "/user/response.json")
+        self.assertEqual(export["engine"]["LineEnding"], "leUnix")
+        self.assertEqual(export["input_schemas"], [{
+            "socket": {"Name": "DataSource", "Guid": "export-data"},
+            "columns": [{"Name": "Code", "DataType": "dtString"}],
+        }])

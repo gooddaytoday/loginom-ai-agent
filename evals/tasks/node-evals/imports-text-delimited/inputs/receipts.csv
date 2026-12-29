@@ -1,0 +1,5 @@
+Code,Description,Units,Price
+0007,"Чай, зелёный",003,2.50
+0010,"Набор ""Утро"", малый",NULL,-1.25
+0000,NULL,0,NULL
+07,shown as null,-2,0.125
