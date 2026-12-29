@@ -1386,6 +1386,135 @@ describe("server sync auth isolation", () => {
     expect([initial, restarted]).toEqual(Array(2).fill(["", "", "", "", "other branch"]))
   })
 
+  test.each([
+    { scenario: "object with password only" },
+    { scenario: "string with username and password", asString: true, username: "test-user" },
+    { scenario: "typed HTTP entry", typed: true },
+    { scenario: "removed while authenticated", removed: true },
+    { scenario: "already isolated local scope", isolated: true },
+    { scenario: "authenticated startup connection", startupAuth: true },
+  ])(
+    "reopens a pre-upgrade open server after temporary auth ($scenario)",
+    async ({ asString, username, typed, removed, isolated, startupAuth }) => {
+      const url = ServerConnection.Key.make("https://legacy-open.example.test")
+      const directory = "/repo"
+      const terminalDir = base64Encode(directory)
+      const vcs = Persist.serverWorkspace(ServerScope.local, directory, "vcs", ["vcs.v1"])
+      const terminal = Persist.serverWorkspace(
+        ServerScope.local,
+        terminalDir,
+        "terminal",
+        getLegacyTerminalStorageKeys(terminalDir),
+      )
+      const stores = new Map<string, SyncStorage>()
+      const storage = (name = "default.dat") => {
+        const existing = stores.get(name)
+        if (existing) return existing
+        const next = makeMemoryStorage()
+        stores.set(name, next)
+        return next
+      }
+      const server = Persist.global("server")
+      const stored = asString ? `${url}/` : typed ? { type: "http", http: { url } } : { url }
+      storage(server.storage).setItem(
+        server.key,
+        JSON.stringify({
+          list: [stored],
+          ...(isolated ? { legacyOpenKeys: [url], cacheScopesV2: [ServerScope.local] } : {}),
+        }),
+      )
+      const branch = { branch: "legacy branch" }
+      const terminalState = {
+        active: "pty_legacy",
+        all: [{ id: "pty_legacy", title: "legacy terminal", titleNumber: 1 }],
+      }
+      storage(vcs.storage).setItem(vcs.key, JSON.stringify({ value: branch }))
+      storage(terminal.storage).setItem(terminal.key, JSON.stringify(terminalState))
+
+      const launch = async (
+        run: (app: ReturnType<typeof useServer>, platform: Platform) => Promise<void> | void,
+        servers?: ServerConnection.Http[],
+      ) => {
+        const platform: Platform = {
+          platform: "desktop",
+          openDirectoryPickerDialog: async () => null,
+          openExternal: () => undefined,
+          restart: async () => undefined,
+          notify: async () => undefined,
+          storage,
+        }
+        using profile = spyOn(await import("@/context/platform"), "usePlatform").mockReturnValue(platform)
+        const started = Promise.withResolvers<ReturnType<typeof useServer>>()
+        const dispose = render(
+          () =>
+            createComponent(ServerProvider, {
+              defaultServer: url,
+              canonicalLocalServer: url,
+              servers,
+              get children() {
+                started.resolve(useServer())
+                return null
+              },
+            }),
+          document.createElement("div"),
+        )
+        try {
+          await run(await started.promise, platform)
+        } finally {
+          dispose()
+        }
+      }
+
+      await launch((app) => {
+        expect(app.current?.http.password).toBeUndefined()
+        app.add({ type: "http", http: { url, username, password: "synthetic-only" } })
+        expect(app.current?.http.password).toBe("synthetic-only")
+        if (removed) {
+          app.remove(ServerConnection.Key.make(`${url}/`))
+          expect(app.current).toBeUndefined()
+        }
+      })
+      const startup: ServerConnection.Http[] = startupAuth
+        ? [{ type: "http", http: { url: `${url}/`, username: "test-user" } }]
+        : []
+      const shouldIsolate = isolated || removed || startupAuth
+      await launch(async (app, platform) => {
+        const state = JSON.parse(storage(server.storage).getItem(server.key) ?? "{}")
+        expect(state.legacyOpenKeys).toEqual(shouldIsolate ? [] : [url])
+        expect(app.current?.http.password).toBeUndefined()
+        app.add({ type: "http", http: { url } })
+        expect(app.current).toEqual({ type: "http", http: { url } })
+        using vcsReads = spyOn(storage(vcs.storage), "getItem")
+        using terminalReads = spyOn(storage(terminal.storage), "getItem")
+        await createRoot(async (dispose) => {
+          try {
+            const [vcsCache, , vcsReady] = persisted(vcs, createStore<{ value?: typeof branch }>({}), platform)
+            const [terminalCache, , terminalReady] = persisted(
+              terminal,
+              createStore<{ all: typeof terminalState.all; active?: string }>({ all: [] }),
+              platform,
+            )
+            await Promise.all([vcsReady, terminalReady])
+            if (shouldIsolate) {
+              expect({ vcs: vcsCache.value, terminal: terminalCache }).toEqual({
+                vcs: undefined,
+                terminal: { all: [] },
+              })
+              expect(vcsReads).toHaveBeenCalledWith(`${vcs.key}:v2`)
+              expect(vcsReads).not.toHaveBeenCalledWith(vcs.key)
+              expect(terminalReads).toHaveBeenCalledWith(`${terminal.key}:v2`)
+              expect(terminalReads).not.toHaveBeenCalledWith(terminal.key)
+              return
+            }
+            expect({ vcs: vcsCache.value, terminal: terminalCache }).toEqual({ vcs: branch, terminal: terminalState })
+          } finally {
+            dispose()
+          }
+        })
+      }, startup)
+    },
+  )
+
   test.each(["re-added", "previously re-added"] as const)(
     "does not restore legacy caches of a removed authenticated server (%s)",
     async (scenario) => {

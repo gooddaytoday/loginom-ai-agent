@@ -307,7 +307,7 @@ export function useServerManagementController(options: { onSelect?: () => void; 
         setStore("editServer", { error: language.t("dialog.server.add.error") })
         return
       }
-      if (submission.normalized === input.original.http.url) {
+      if (submission.normalized === normalizeServerUrl(input.original.http.url)) {
         server.add(conn)
       } else {
         replaceServer(input.original, conn)

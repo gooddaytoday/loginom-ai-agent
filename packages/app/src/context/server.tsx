@@ -48,6 +48,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function normalizedServerKey(url: string) {
+  return ServerConnection.Key.make(normalizeServerUrl(url) ?? url)
+}
+
+function storedServerDetails(entry: unknown) {
+  if (typeof entry === "string") return { url: entry, requiresAuth: false }
+  if (!isRecord(entry)) return
+  const http = isRecord(entry.http) ? entry.http : entry
+  if (typeof http.url !== "string") return
+  return { url: http.url, requiresAuth: entry.requiresAuth === true || Boolean(http.username) }
+}
+
 export function migrateCanonicalLocalServerState(value: unknown, canonicalLocalServer?: ServerConnection.Key) {
   if (!canonicalLocalServer || canonicalLocalServer === "local") return value
   if (!isRecord(value)) return value
@@ -374,9 +386,16 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     const platform = usePlatform()
     const migratedUrls = new Set<string>()
     const cacheScopesV2 = new Set<string>()
+    const legacyOpenKeys = new Set<string>()
     Persist.isolateServerCaches(platform, cacheScopesV2)
 
+    function hasIsolatedCaches(key: ServerConnection.Key) {
+      return cacheScopesV2.has(key) || cacheScopesV2.has(ServerScope.fromServerKey(key, props.canonicalLocalServer))
+    }
+
     function isolateServerCaches(key: ServerConnection.Key) {
+      legacyOpenKeys.delete(key)
+      legacyOpenKeys.delete(normalizedServerKey(key))
       cacheScopesV2.add(key)
       cacheScopesV2.add(ServerScope.fromServerKey(key, props.canonicalLocalServer))
     }
@@ -388,7 +407,10 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
           const next = stripPersistedServerPasswords(
             migrateCanonicalLocalServerState(value, props.canonicalLocalServer),
             (urls) => {
-              for (const entry of urls) migratedUrls.add(entry)
+              for (const url of urls) {
+                migratedUrls.add(url)
+                migratedUrls.add(normalizedServerKey(url))
+              }
             },
           )
           if (!isRecord(next) || !Array.isArray(next.list)) return next
@@ -398,13 +420,41 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
               if (typeof scope === "string") cacheScopesV2.add(scope)
             }
           }
-          for (const entry of next.list) {
-            if (!isRecord(entry)) continue
-            const http = isRecord(entry.http) ? entry.http : entry
-            if (entry.requiresAuth !== true && !http.username) continue
-            if (typeof http.url === "string") isolateServerCaches(ServerConnection.Key.make(http.url))
+          const propsRequiresAuth = (key: ServerConnection.Key) =>
+            props.servers?.some(
+              (conn) => conn.type === "http" && normalizedServerKey(conn.http.url) === key && serverRequiresAuth(conn),
+            ) ?? false
+
+          if (Array.isArray(next.legacyOpenKeys)) {
+            for (const url of next.legacyOpenKeys) {
+              if (typeof url !== "string" || normalizeServerUrl(url) !== url) continue
+              const key = ServerConnection.Key.make(url)
+              if (!hasIsolatedCaches(key) && !propsRequiresAuth(key)) legacyOpenKeys.add(key)
+            }
           }
-          return { ...next, cacheScopesV2: [...cacheScopesV2] }
+
+          const openKeys = new Set<ServerConnection.Key>()
+          for (const entry of next.list) {
+            const details = storedServerDetails(entry)
+            if (!details) continue
+            const normalized = normalizeServerUrl(details.url)
+            const key = ServerConnection.Key.make(normalized ?? details.url)
+            const wasMigrated = migratedUrls.has(details.url) || migratedUrls.has(key)
+            if (wasMigrated || propsRequiresAuth(key)) {
+              isolateServerCaches(key)
+              continue
+            }
+            if (details.requiresAuth) {
+              if (!legacyOpenKeys.has(key)) isolateServerCaches(key)
+              continue
+            }
+            if (normalized) openKeys.add(key)
+          }
+          // Resolve authenticated duplicates before trusting newly discovered open entries.
+          for (const key of openKeys) {
+            if (!hasIsolatedCaches(key)) legacyOpenKeys.add(key)
+          }
+          return { ...next, cacheScopesV2: [...cacheScopesV2], legacyOpenKeys: [...legacyOpenKeys] }
         },
       },
       createStore({
@@ -413,6 +463,7 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
         lastProject: {} as Record<string, string>,
         recentlyClosed: {} as Record<string, string[]>,
         cacheScopesV2: [] as string[],
+        legacyOpenKeys: [] as string[],
       }),
     )
 
@@ -443,12 +494,11 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
       if (input.http.username) override.username = input.http.username
       if (input.http.password) override.password = input.http.password
       return batch(() => {
-        const existing = store.list.findIndex((x) => url(x) === url_)
+        const existing = store.list.findIndex((x) => normalizedServerKey(url(x)) === key)
         // A newly registered URL may have legacy caches from a connection deleted before migration.
-        // Start open connections in the same generation they will use after an auth change.
-        if (existing === -1 || serverRequiresAuth(liveConn)) isolateServerCaches(key)
+        if (existing === -1 || (serverRequiresAuth(liveConn) && !legacyOpenKeys.has(key))) isolateServerCaches(key)
         const list = existing === -1 ? [...store.list, persistedConn] : store.list.with(existing, persistedConn)
-        setStore({ list, cacheScopesV2: [...cacheScopesV2] })
+        setStore({ list, cacheScopesV2: [...cacheScopesV2], legacyOpenKeys: [...legacyOpenKeys] })
         setSessionCredentials(key, reconcile(override))
         invalidateServerHealthCache(url_)
         setState("active", key)
@@ -457,13 +507,28 @@ export const { use: useServer, provider: ServerProvider } = createSimpleContext(
     }
 
     function remove(key: ServerConnection.Key) {
-      const next = nextServerAfterRemoval(allServers(), key, props.defaultServer)
-      const list = store.list.filter((x) => url(x) !== key)
+      const servers = allServers()
+      const nonHttp = servers.some((conn) => conn.type !== "http" && ServerConnection.key(conn) === key)
+      const normalized = nonHttp ? key : normalizedServerKey(key)
+      const matches = (conn: ServerConnection.Any) =>
+        conn.type === "http" ? normalizedServerKey(conn.http.url) === normalized : ServerConnection.key(conn) === key
+      const isStoredMatch = (entry: StoredServer) => normalizedServerKey(url(entry)) === normalized
+      const requiresAuth =
+        servers.some((conn) => matches(conn) && serverRequiresAuth(conn)) ||
+        store.list.some((entry) => isStoredMatch(entry) && storedServerDetails(entry)?.requiresAuth)
+      const list = store.list.filter((entry) => !isStoredMatch(entry))
+      const activeRemoved =
+        state.active === key || servers.some((conn) => ServerConnection.key(conn) === state.active && matches(conn))
       batch(() => {
-        setStore("list", list)
-        setSessionCredentials(key, undefined)
-        invalidateServerHealthCache(key)
-        if (state.active === key) setState("active", next)
+        legacyOpenKeys.delete(normalized)
+        if (requiresAuth) isolateServerCaches(normalized)
+        setStore({ list, cacheScopesV2: [...cacheScopesV2], legacyOpenKeys: [...legacyOpenKeys] })
+        setSessionCredentials(normalized, undefined)
+        invalidateServerHealthCache(normalized)
+        if (normalized !== key) invalidateServerHealthCache(key)
+        if (!activeRemoved) return
+        const remaining = servers.filter((conn) => !matches(conn))
+        setState("active", nextServerAfterRemoval(remaining, key, props.defaultServer))
       })
     }
 
