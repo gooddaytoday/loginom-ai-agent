@@ -63,7 +63,7 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
   const output = {document_id,workflow_id,mode};
   const step = direction==='up' ? -1 : 1;
   let stage = 'session', session, variablesNode, navigated = false, effectPossible = false;
-  let integrityLost = false, restoreView, inventory, originalIndexes;
+  let integrityLost = false, cleanupView, inventory, originalIndexes;
   class Refusal extends Error {}
   const deadline = task.deadline-Math.min(2500,Math.floor((task.deadline-Date.now())/4));
   const require = (condition,message) => {
@@ -282,26 +282,16 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
         'Package variable column sorting differs from the Studio passport');
       const property = column('Name').getSortParam();
       require(records.length && property==='Name','Local Name sorting is unavailable');
-      const originalSorters = store.getSorters().items.slice();
-      restoreView = async () => {
+      const requireSortingContext = () => {
         require(view()?.store===store && !filters(store).length && search()?.getValue()==='',
           'The sorting context changed');
-        const sorters = store.getSorters().items;
-        if (sorters.length===1 && sorters[0].getProperty()==='Name') {
-          if (!originalSorters.length) store.sort('Index','ASC','replace');
-          store.setSorters(originalSorters);
-        }
-        await wait(() => {
-          if (view()?.store!==store) return null;
-          const live = readComplete(store);
-          checkInventory(live,true);
-          return inIndexView(store) && store.getSorters().items.length===originalSorters.length
-            && same(entries(live),before);
-        },task.deadline);
+      };
+      cleanupView = () => {
+        requireSortingContext();
+        checkInventory(readComplete(store),true);
       };
       const sorted = async direction => {
-        require(view()?.store===store && !filters(store).length && search()?.getValue()==='',
-          'The sorting context changed');
+        requireSortingContext();
         store.sort(property,direction,'replace');
         return wait(() => {
           if (view()?.store!==store) return null;
@@ -319,8 +309,8 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
       output.after = output.sort_direction==='DESC' ? await sorted('DESC') : ascending;
       require(records.length===1 || !same(output.after,before),'The displayed sequence did not change');
       output.sortable_columns = columns;
-      await restoreView();
-      restoreView = null;
+      // Reopening Variables after scenario navigation creates an Index-ordered Store.
+      cleanupView = null;
     } else {
       stage = 'selection';
       const selection = grid.getSelectionModel();
@@ -347,7 +337,7 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
         const matches = records.filter(row=>row.data.DisplayName?.toLowerCase().includes(query.toLowerCase()));
         const visibleGroup = group.filter(row=>matches.includes(row));
         require(visibleGroup.length===group.length-1,'The label search must hide exactly one selected row');
-        restoreView = async () => {
+        cleanupView = async () => {
           require(view()?.store===store && search()===field,'The filter owner changed');
           if (field.getValue()===query) {
             const clear = byTid('edtFilter;trg_ClearFilterTrigger',field.el.dom);
@@ -374,8 +364,8 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
           output.visible_names = live.map(row=>row.data.Name);
           return true;
         });
-        await restoreView();
-        restoreView = null;
+        await cleanupView();
+        cleanupView = null;
         output.after = before;
       } else {
         const move = async (delta,current,expected) => {
@@ -436,7 +426,7 @@ async function organize(task,runtime,receipt,actionKey,maxRows) {
     if (integrityLost) delete session.prepare.packageVariableOrderProof;
     if (navigated && (task.verifyOnly || !effectPossible) && !integrityLost) {
       try {
-        if (restoreView) await restoreView();
+        if (cleanupView) await cleanupView();
         await showScenario();
         cleanupComplete = true;
       } catch {

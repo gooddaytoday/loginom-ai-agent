@@ -17,16 +17,23 @@ function gridFixture(options = {}) {
     data:{Index,Name,DisplayName:Index===1?'match':Name,Description:'demo',DataType:4,DataValue:BigInt(Index),Hidden:false,Readonly:false},
   }));
   const detail = [];
-  let visibleRows = [];
+  let store;
   let selected = [];
   let query = '';
   const sorter = (property,direction) => ({
     getProperty:()=>property,getDirection:()=>direction,
-    sort:(a,b)=>(direction==='ASC'?1:-1)*String(a.data[property]).localeCompare(String(b.data[property])),
+    sort:(a,b)=>(direction==='ASC'?1:-1)*(property==='Index'
+      ? a.data.Index-b.data.Index : a.data.Name.localeCompare(b.data.Name)),
   });
-  globals.Ext.util = {Sorter:{createComparator:sorters=>sorters[0].sort}};
-  let sorters = [sorter('Index','ASC')];
-  const initialSorters = sorters;
+  const createComparator = sorters => (a,b) => {
+    for (const sorter of sorters) {
+      const order = sorter.sort(a,b);
+      if (order) return order;
+    }
+    return 0;
+  };
+  globals.Ext.util = {Sorter:{createComparator}};
+  const initialSorters = options.noInitialSorters ? [] : [sorter('Index','ASC')];
   const variables = {ParentNode:pkg};
 
   class PackageVariablesForm {}
@@ -48,49 +55,59 @@ function gridFixture(options = {}) {
   const table = addElement(gridElement,'div',{tid:tid('grdPackageVariables;tbl'),ext:{getStore:()=>store}});
   const search = addElement(root,'div',{tid:tid('edtFilter'),ext:{
     getValue:()=>query,
-    setValue(value) { query = value; refresh(); },
+    setValue(value) { query = value; store.refresh(); },
   }});
   const clear = addElement(search,'div',{tid:tid('edtFilter;trg_ClearFilterTrigger')});
-  clear.click = () => { query = ''; refresh(); };
+  clear.click = () => { query = ''; store.refresh(); };
   const filter = {getProperty:()=> 'DisplayName',getDisabled:()=>query===''};
   const selection = {
     getSelection:()=>selected,
     select(rows) { selected = [...rows]; },
   };
-  const store = {
-    loadCount:1,
-    getTotalCount:()=>records.length+(options.previousLoadExtra??0),
-    isLoading:()=>false, isLoaded:()=>true, getRemoteFilter:()=>false, getRemoteSort:()=>false,
-    getProxy:()=>proxy, getCount:()=>visibleRows.length,
-    getRange:()=>visibleRows.slice(),
-    getData:()=>({items:visibleRows,getSource:()=>({items:records})}),
-    getFilters:()=>({items:[filter]}),
-    getSorters:()=>({items:sorters}),
-    setSorters(value) { sorters = [...value]; refresh(); },
-    sort(property,direction) {
-      detail.push('sort:'+property+':'+direction);
-      this.setSorters([sorter(property,direction)]);
-    },
-  };
+  function createStore() {
+    const sourceRows = store && options.reopenOutOfOrder ? records.toReversed() : records;
+    let visibleRows = [];
+    let sorters = initialSorters.slice();
+    return {
+      loadCount:1,
+      getTotalCount:()=>records.length+(options.previousLoadExtra??0),
+      isLoading:()=>false, isLoaded:()=>true, getRemoteFilter:()=>false, getRemoteSort:()=>false,
+      getProxy:()=>proxy, getCount:()=>visibleRows.length,
+      getRange:()=>visibleRows.slice(),
+      getData:()=>({items:visibleRows,getSource:()=>({items:records})}),
+      getFilters:()=>({items:[filter]}),
+      getSorters:()=>({items:sorters}),
+      // Studio 7.4.2 appends Index after the active Name sorter here.
+      setSorters(value) { sorters = [...sorters,...value]; this.refresh(); },
+      sort(property,direction,mode) {
+        detail.push('sort:'+property+':'+direction);
+        if (mode==='replace') sorters = [];
+        this.setSorters([sorter(property,direction)]);
+        options.afterSort?.(records);
+      },
+      refresh() {
+        visibleRows = sourceRows.filter(record => record.data.DisplayName.toLowerCase().includes(query.toLowerCase()));
+        if (sorters.length) visibleRows.sort(createComparator(sorters));
+      },
+    };
+  }
   const grid = ui.components.get(gridElement.id);
   Object.assign(grid,{getStore:()=>store,getView:()=>ui.components.get(table.id),getSelectionModel:()=>selection});
-  const form = Object.assign(new PackageVariablesForm(),{FView:{el:{dom:root}},FRestricted:false,FVariablesStore:store});
-
-  function refresh() {
-    visibleRows = records.filter(record => record.data.DisplayName.toLowerCase().includes(query.toLowerCase()));
-    if (sorters[0]?.getProperty()==='Name') visibleRows.sort(sorters[0].sort);
-    else visibleRows.sort((a,b)=>a.data.Index-b.data.Index);
-  }
   function show(node) {
     detail.push(node===pkg?'package':node===workflow?'scenario':'variables');
     controller.Node.data.node = node;
+    if (node===variables) {
+      store = createStore();
+      store.refresh();
+    }
     controller.FController = node===pkg ? Object.assign(new PackageListForm(),{FView:{el:{dom:tiles}}})
-      : node===workflow ? scenarioForm : form;
+      : node===workflow ? scenarioForm : Object.assign(new PackageVariablesForm(),{
+        FView:{el:{dom:root}},FRestricted:false,FVariablesStore:store,
+      });
     root.style.display = node===variables?'block':'none';
     tiles.style.display = node===pkg?'block':'none';
     diagram.style.display = node===workflow?'block':'none';
     if (node!==variables) selected = [];
-    if (node===variables) refresh();
   }
   controller.FMapStore = {GetNodeByRef:node=>({data:{node}})};
   controller.DoShowNode = record => show(record.data.node);
@@ -102,17 +119,17 @@ function gridFixture(options = {}) {
 
   for (const [command,step] of [['MoveUp',-1],['MoveDown',1]]) {
     const button = addElement(root,'button',{tid:tid('btn'+command),ext:{
-      isDisabled:()=>selected.includes(visibleRows.at(step<0?0:-1)),
+      isDisabled:()=>selected.includes(store.getRange().at(step<0?0:-1)),
     }});
     const applyMove = () => {
-      const positions = [...visibleRows];
+      const positions = store.getRange();
       for (const row of step<0?selected:[...selected].reverse()) {
         const neighbor = positions[positions.indexOf(row)+step];
         [row.data.Index,neighbor.data.Index] = [neighbor.data.Index,row.data.Index];
         const from = positions.indexOf(row);
         [positions[from],positions[from+step]] = [neighbor,row];
       }
-      refresh();
+      store.refresh();
       options.afterMove?.(records);
     };
     button.click = () => {
@@ -167,9 +184,8 @@ function gridFixture(options = {}) {
     return runtime.recover('order-1',{strategy:'accept_observed_state',
       recoveryOperationId:'recover-order',observationId:observed.output.observation_id});
   };
-  return {run,recover,runtime,detail,records,store,controller,workflow,initialSorters,prep,
-    selection:()=>selected,filter:()=>query,
-    setFilter(value) {query = value; refresh();}, setSorters:value=>store.setSorters(value)};
+  return {run,recover,runtime,detail,records,get store() {return store;},controller,workflow,initialSorters,prep,
+    filter:()=>query,setFilter(value) {query = value; store?.refresh();}};
 }
 
 test('VARS-43 moves a group by one native command and proves the full order and data', async () => {
@@ -222,7 +238,7 @@ test('VARS-42 reports the hidden selected row independently of move, clears the 
   assert.deepEqual(f.detail,['package','variables','scenario','package','variables','scenario']);
 });
 
-test('VARS-44 sorts the native view by Name, preserves every Index and restores the original sorter', async () => {
+test('VARS-44 restores the Index view by reopening Variables after native Name sorting', async () => {
   const f = gridFixture();
   const outcome = await f.run({mode:'sort'});
   assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
@@ -230,9 +246,35 @@ test('VARS-44 sorts the native view by Name, preserves every Index and restores 
   assert.deepEqual([...outcome.output.after].sort((a,b)=>a.index-b.index),outcome.output.before);
   assert.deepEqual(outcome.output.sortable_columns,['DisplayName','Name','Value','Description','Hidden','Readonly']);
   assert.deepEqual(outcome.output.reopened,outcome.output.before);
-  assert.deepEqual(f.detail.filter(event=>!event.startsWith('sort')),['package','variables','scenario','package','variables','scenario']);
+  assert.deepEqual(outcome.output.reopened_selection,[]);
+  assert.equal(outcome.output.package_saved,false);
+  assert.equal(f.controller.Node.data.node,f.workflow);
+  assert.deepEqual(f.detail,['package','variables','sort:Name:ASC','scenario','package','variables','scenario']);
   assert.deepEqual(f.store.getSorters().items,f.initialSorters);
-  assert.deepEqual(f.detail.filter(event=>event.startsWith('sort')),['sort:Name:ASC']);
+});
+
+test('VARS-44 refuses an unproved reopened order and still returns to the scenario', async () => {
+  const f = gridFixture({noInitialSorters:true,reopenOutOfOrder:true});
+  const outcome = await f.run({mode:'sort'});
+  assert.equal(outcome.status,'NOT_APPLIED',JSON.stringify(outcome));
+  assert.equal(outcome.error.code,'PACKAGE_VARIABLE_ORDER_UNCONFIRMED');
+  assert.match(outcome.error.message,/expected variable order.*reopen/);
+  assert.equal(outcome.effect_possible,false);
+  assert.equal(outcome.cleanup_complete,true);
+  assert.equal(f.controller.Node.data.node,f.workflow);
+  assert.deepEqual(f.detail,['package','variables','sort:Name:ASC','scenario','package','variables','scenario']);
+});
+
+test('VARS-44 stops on changed data even if the native sort throws', async () => {
+  const f = gridFixture({afterSort:rows=>{
+    rows[0].data.DataValue = 99n;
+    throw Error('Native sort failed');
+  }});
+  const outcome = await f.run({mode:'sort'});
+  assert.equal(outcome.status,'AMBIGUOUS',JSON.stringify(outcome));
+  assert.equal(outcome.error.code,'PACKAGE_VARIABLE_INTEGRITY_LOST');
+  assert.equal(outcome.cleanup_complete,false);
+  assert.deepEqual(f.detail,['package','variables','sort:Name:ASC']);
 });
 
 test('rejects ambiguous targets and an active view filter before any move', async () => {
@@ -380,12 +422,17 @@ test('an original-looking order cannot prove a restore without its completed rev
   assert.deepEqual(f.detail,['package','variables','MoveUp','MoveDown']);
 });
 
-test('uses descending Name order when the Index view is already alphabetical', async () => {
-  const f = gridFixture({names:['Alpha','Beta','Echo']});
-  const outcome = await f.run({mode:'sort'});
-  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
-  assert.equal(outcome.output.sort_direction,'DESC');
-  assert.deepEqual(outcome.output.after.map(row=>row.name),['Echo','Beta','Alpha']);
-  assert.deepEqual(outcome.output.reopened,outcome.output.before);
-  assert.deepEqual(f.store.getSorters().items,f.initialSorters);
-});
+for (const noInitialSorters of [false,true]) {
+  test('uses descending Name order when already alphabetical '+(noInitialSorters?'without sorters':'in Index order'), async () => {
+    const f = gridFixture({names:['Alpha','Beta','Echo'],noInitialSorters});
+    const outcome = await f.run({mode:'sort'});
+    assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+    assert.equal(outcome.output.sort_direction,'DESC');
+    assert.deepEqual(outcome.output.after.map(row=>row.name),['Echo','Beta','Alpha']);
+    assert.deepEqual(outcome.output.reopened,outcome.output.before);
+    assert.deepEqual(f.store.getSorters().items,f.initialSorters);
+    assert.deepEqual(f.detail,[
+      'package','variables','sort:Name:ASC','sort:Name:DESC','scenario','package','variables','scenario',
+    ]);
+  });
+}
