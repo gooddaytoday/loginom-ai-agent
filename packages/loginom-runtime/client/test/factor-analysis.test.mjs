@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {validateFactorAnalysisParameters,resolveFactorAnalysisFeatures} from '../lib/factor-analysis-parameters.mjs';
-import {factorAnalysisOutputColumns,alignFactorAnalysisOutput,configureFactorAnalysisOutputs} from '../lib/factor-analysis-output.mjs';
+import {factorAnalysisOutputColumns,alignFactorAnalysisOutput,configureFactorAnalysisOutputs,readFactorAnalysisOutputs} from '../lib/factor-analysis-output.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {nodeApplyInputSchema} from '../lib/node-api.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
@@ -22,6 +22,11 @@ test('reject incomplete, unsupported or inconsistent PCA settings before UI',()=
  assert.throws(()=>resolveFactorAnalysisFeatures({factor_analysis:{features:['Tag']}},fields));
  assert.throws(()=>resolveFactorAnalysisFeatures({factor_analysis:{features:['Z','X']}},fields));
  resolveFactorAnalysisFeatures(parameters,fields);
+ for(const mapping of [{direction:'input',port:0,autosync:false},{direction:'output',port:1,autosync:false},
+  {direction:'output',port:0,autosync:true},{direction:'output',port:0,fields:[]},
+  {direction:'output',port:0,autosync:false,changes:[]}]){
+  assert.throws(()=>validateFactorAnalysisParameters(parameters,'pca_fixed',{...request,mappings:[mapping]}),/only scores port 0/);
+ }
 });
 test('native P factor fields persist for K<P and order is strict',()=>{
  const c={fields,factors:2};
@@ -132,6 +137,7 @@ test('observed PCA radio DisplayEl controls select fixed count and no rotation',
 const scoresOrder=['Factor1','Factor2','Factor3','RowID','X','Y','Z','Tag'];
 const permutedScores=['Factor1','Factor2','Factor3','X','Y','Z','RowID','Tag'];
 const loadingsOrder=['ColumnDisplayName','ColumnName','Factor1','Factor2','Factor3'];
+const scoresMapping={direction:'output',port:0,fields:scoresOrder.map(name=>({source:{kind:'configured_field',name}}))};
 
 function outputPorts(scores){
  const mappingWizard='DerivedDataSourceOutputSocketWizard';
@@ -183,7 +189,7 @@ function outputPorts(scores){
    }else if(!['links','table'].includes(action.ref))selected=action.ref;
   },
  };
- const configure=()=>configureFactorAnalysisOutputs(channel,{fields,mode:'pca_fixed'},{},[],async(mode,isPort,definition)=>{
+ const configure=(mappings=[])=>configureFactorAnalysisOutputs(channel,{fields,mode:'pca_fixed'},{},mappings,async(mode,isPort,definition)=>{
   assert.equal(mode,'done');
   assert.equal(isPort,true);
   closed.push({port,autosync:ports[port].autosync,names:definition.fields.map(f=>f.name)});
@@ -191,8 +197,29 @@ function outputPorts(scores){
  return {ports,actions,closed,configure};
 }
 
+test('PCA preserves autosync and native scores order when mappings are empty',async()=>{
+ const {ports,actions,closed,configure}=outputPorts(permutedScores);
+ const before=structuredClone(ports);
+ const {ports:configured}=await configure();
+ assert.deepEqual(closed,[{port:0,autosync:true,names:permutedScores},{port:1,autosync:true,names:loadingsOrder}]);
+ assert.deepEqual(configured.map(p=>p.schema.map(f=>f.name)),[permutedScores,loadingsOrder]);
+ assert.deepEqual(configured.map(p=>p.mapping),before);
+ assert.deepEqual(actions,[]);
+ const read=await readFactorAnalysisOutputs({
+  async readOutputPort(){
+   const byName=new Map(configured[0].schema.map(field=>[field.name,field]));
+   const schema=scoresOrder.map((name,index)=>({...byName.get(name),index,data_kind:undefined}));
+   return {output:{port_guid:'scores',schema,sample_complete:true}};
+  },
+ },{ports:[0]},{execution:{execution_id:'execute'}},{ports:configured});
+ assert.deepEqual(read.ports[0].schema.map(f=>f.name),scoresOrder);
+ assert.equal(read.ports[0].schema.find(f=>f.name==='Tag').data_kind,'Дискретный');
+});
+
 for(const [kind,order] of [['ordered',scoresOrder],['permuted',permutedScores]]){
- test(`PCA fixes ${kind} scores before Done and preserves the loadings mapping`,async()=>{
+ test(`explicit PCA mapping fixes ${kind} scores before Done and preserves loadings`,async()=>{
+  const mappings=[kind==='permuted'?scoresMapping:{...scoresMapping,autosync:false}];
+  validateFactorAnalysisParameters(parameters,'pca_fixed',{...request,mappings});
   const {ports,actions,closed,configure}=outputPorts(order);
   const before=structuredClone(ports);
   if(kind==='permuted'){
@@ -200,7 +227,7 @@ for(const [kind,order] of [['ordered',scoresOrder],['permuted',permutedScores]])
    ports[0].source_identity_verified=false;
    ports[0].target_fields=ports[0].target_fields.map(f=>({...f,source:null}));
   }
-  const {ports:configured}=await configure();
+  const {ports:configured}=await configure(mappings);
   assert.deepEqual(closed,[{port:0,autosync:false,names:scoresOrder},{port:1,autosync:true,names:loadingsOrder}]);
   assert.deepEqual(configured.map(p=>p.schema.map(f=>f.name)),[scoresOrder,loadingsOrder]);
   assert.equal(configured[0].mapping.autosync,false);
@@ -210,7 +237,7 @@ for(const [kind,order] of [['ordered',scoresOrder],['permuted',permutedScores]])
   assert.deepEqual(actions.filter(a=>a.ref==='autosync'),[{port:0,ref:'autosync'}]);
   assert.equal(actions.some(a=>a.ref==='move-up'),kind==='permuted');
   actions.length=0;
-  assert.deepEqual((await configure()).ports,configured);
+  assert.deepEqual((await configure(mappings)).ports,configured);
   assert.deepEqual(actions,[]);
  });
 }
@@ -219,7 +246,27 @@ test('PCA refuses to move scores with an unrelated source link',async()=>{
  const {ports,actions,closed,configure}=outputPorts(permutedScores);
  const rowId=ports[0].target_fields.find(f=>f.name==='RowID');
  rowId.source={...rowId.source,record_id:'foreign'};
- await assert.rejects(configure,/complete native PCA scores source mapping/);
+ await assert.rejects(()=>configure([scoresMapping]),/complete native PCA scores source mapping/);
  assert.ok(actions.every(a=>a.ref!=='move-up'));
  assert.deepEqual(closed,[]);
+});
+
+test('PCA disables autosync without moving scores when only autosync is requested',async()=>{
+ const {actions,configure}=outputPorts(permutedScores);
+ const mappings=[{direction:'output',port:0,autosync:false}];
+ validateFactorAnalysisParameters(parameters,'pca_fixed',{...request,mappings});
+ const result=await configure(mappings);
+ assert.equal(result.ports[0].mapping.autosync,false);
+ assert.deepEqual(result.ports[0].schema.map(f=>f.name),permutedScores);
+ assert.deepEqual(actions,[{port:0,ref:'autosync'}]);
+});
+
+test('PCA accepts a custom scores order and rejects incomplete layouts without changing autosync',async()=>{
+ const {actions,configure}=outputPorts(permutedScores);
+ const custom=[...scoresOrder.slice(0,-1).reverse(),scoresOrder.at(-1)];
+ const mapping={...scoresMapping,fields:custom.map(name=>({source:{kind:'configured_field',name}}))};
+ await assert.rejects(()=>configure([{...mapping,fields:mapping.fields.slice(1)}]),/every PCA scores field/);
+ assert.deepEqual(actions,[]);
+ const result=await configure([mapping]);
+ assert.deepEqual(result.ports[0].schema.map(f=>f.name),custom);
 });

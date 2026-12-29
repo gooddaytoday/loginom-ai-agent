@@ -19,7 +19,9 @@ export function validateFactorAnalysisParameters(p,mode,r){
  if(a?.output_factors!==undefined)need(a.output_factors===false||Number.isSafeInteger(a.output_factors)&&a.output_factors>=1&&a.output_factors<=128,'output_factors must be false or 1..128');
  need(a?.rotation===undefined||['none','varimax','quartimax'].includes(a.rotation),'rotation must be none, varimax or quartimax (Kaiser normalization)');
  need(r.inputs.length<=1&&r.inputs.every(i=>i.input===0)&&(r.target.kind==='existing'||r.inputs.length===1),'one input at port 0 required');
- need(r.mappings.length===0,'explicit stable native output mappings are managed by this handler');
+ need(r.mappings.length<=1&&r.mappings.every(m=>m.direction==='output'&&m.port===0
+  &&m.kind===undefined&&m.changes===undefined&&m.autosync!==true&&(m.autosync===false||m.fields?.length>0)),
+ 'only scores port 0 accepts autosync:false or a complete ordered fields list');
  need(r.read.ports.every(p=>p===0||p===1),'scores port 0 and loadings port 1 only');
 }
 export function resolveFactorAnalysisFeatures(p,fields){

@@ -201,14 +201,14 @@ test('PCA inline reconciliation removes only obsolete unbound intrinsic factor f
  }
 });
 
-test('changing and removing the cap preserves original fields and restores the exact scores order',async()=>{
+test('changing and removing the cap preserves original fields and the native scores order',async()=>{
  const initial={fields,output_cap:true,output_factors:2};
  const {channel,mappings,node}=fixture({output_cap:true});
  const sources=(config,port)=>factorAnalysisOutputColumns(config,port).map((f,index)=>({...f,index,record_id:'s-'+f.name,field_id:f.name,required:false}));
  for(const port of [0,1]){
   const source_fields=sources(initial,port);
   mappings[port]={verified:true,inventory_complete:true,source_identity_verified:true,node_context:{...node,output_port:{port}},
-   autosync:port===1,mapping_wizard:'DerivedDataSourceOutputSocketWizard',source_fields,
+   autosync:true,mapping_wizard:'DerivedDataSourceOutputSocketWizard',source_fields,
    target_fields:source_fields.map((source,index)=>({...source,source,record_id:'t-'+source.field_id,group_index:index,excluded:false,inherited:false,exclusion_source:null}))};
  }
  const originalFields=mappings[0].target_fields.filter(f=>features.includes(f.name));
@@ -222,7 +222,7 @@ test('changing and removing the cap preserves original fields and restores the e
  };
  const check=([scores,loadings],scoresNames,loadingsNames)=>{
   assert.deepEqual(scores.schema.map(f=>f.name),scoresNames);
-  assert.equal(scores.mapping.autosync,false);
+  assert.equal(scores.mapping.autosync,true);
   for(const field of originalFields){
    const retained=scores.mapping.target_fields.find(f=>f.name===field.name);
    assert.equal(retained.record_id,field.record_id);
@@ -233,7 +233,7 @@ test('changing and removing the cap preserves original fields and restores the e
   assert.equal(loadings.mapping.autosync,true);
  };
  check(await applyCap(1),['Factor1','X','Y','Z'],['ColumnName','ColumnDisplayName','Factor1']);
- check(await applyCap(false),['Factor1','Factor2','Factor3','X','Y','Z'],['ColumnName','ColumnDisplayName','Factor1','Factor2','Factor3']);
+ check(await applyCap(false),['Factor1','X','Y','Z','Factor2','Factor3'],['ColumnName','ColumnDisplayName','Factor1','Factor2','Factor3']);
 
  mappings[1].target_fields[0].name='Foreign';
  await assert.rejects(()=>applyCap(1),/only intrinsic PCA factor width/);

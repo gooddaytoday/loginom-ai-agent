@@ -1,7 +1,7 @@
 import {readOutputDefinitionPages} from './import-definition-pages.mjs';
 import {reconcileCollapseOutput} from './collapse-output-reconcile.mjs';
 import {alignReadSchema} from './node-read-contract.mjs';
-import {configureOutputAutosync,reorderOutputFields} from './port-mapping-procedure.mjs';
+import {configureOutputAutosync,reorderOutputFields,requestedOutputAutosync} from './port-mapping-procedure.mjs';
 import {ensureGroupingOutputSources} from './grouping-output-sources.mjs';
 const need=(v,m)=>{if(!v)throw Error('Factor analysis output: '+m);};
 export function factorAnalysisOutputColumns(c,port){
@@ -37,14 +37,21 @@ export function factorAnalysisInlineSources(c,native,port=0){
  return obsolete;
 }
 export async function configureFactorAnalysisOutputs(channel,c,_parameters,mappings,finishWizard){
- need(mappings.length===0,'output overrides unsupported');
  const ports=[];
  for(const port of [0,1]){
+  const expected=factorAnalysisOutputColumns(c,port);
+  const requested=port===0?mappings[0]:undefined;
+  const order=requested?.fields?.map(field=>{
+   const column=expected.find(e=>e.name===field.source?.name);
+   need(column&&field.source.kind==='configured_field'&&(field.name??column.name)===column.name
+    &&(field.label??column.label)===column.label&&field.excluded!==true,'PCA scores order must preserve each native field');
+   return column;
+  });
+  need(!order||order.length===expected.length&&new Set(order).size===expected.length,'include every PCA scores field exactly once');
   await channel.openOutputPort(port);
   const observe=(condition,ready=()=>true)=>channel.observe({condition,readMappings:true,
    ready:s=>s.wizard?.stage==='output_mapping'&&s.node_mapping?.verified===true&&ready(s)});
   let state=await observe('complete PCA port '+port+' mapping');
-  const expected=factorAnalysisOutputColumns(c,port);
   let mapping=state.node_mapping;
   if(mapping.target_fields.length!==expected.length&&(c.output_cap||c.output_schema_changed)){
    const full=factorAnalysisOutputColumns({...c,output_cap:false},port);
@@ -54,35 +61,35 @@ export async function configureFactorAnalysisOutputs(channel,c,_parameters,mappi
    mapping=state.node_mapping;
   }
   need(mapping.target_fields.length===expected.length&&expected.every(e=>mapping.target_fields.filter(f=>f.name===e.name&&f.label===e.label&&f.type===e.type&&!f.excluded).length===1),'native output fields differ');
-  let schema=mapping.target_fields.map(f=>expected.find(e=>e.name===f.name));
-  if(port===0){
-   // Keep the scores order across save and execution, even if it is already correct.
+  const schema=order??mapping.target_fields.map(f=>expected.find(e=>e.name===f.name));
+  const autosync=requested&&requestedOutputAutosync(requested);
+  if(autosync===false){
    const root=state.wizard.root_ref;
    const manual=s=>s.wizard?.root_ref===root&&s.node_mapping.inventory_complete===true&&s.node_mapping.autosync===false;
    await configureOutputAutosync(channel,false,{stage:'output_mapping',mappingWizard:mapping.mapping_wizard});
    state=await observe('PCA scores mapping with autosync disabled',manual);
-   if(state.node_mapping.target_fields.some((f,i)=>f.name!==expected[i]?.name)){
+   if(order&&state.node_mapping.target_fields.some((f,i)=>f.name!==order[i]?.name)){
     state=await ensureGroupingOutputSources(channel,state);
     const native=state.node_mapping;
-    const ordered=expected.map(e=>native.target_fields.find(f=>f.name===e.name));
+    const ordered=order.map(e=>native.target_fields.find(f=>f.name===e.name));
     need(manual(state)&&native.source_identity_verified===true&&native.node_context?.output_port?.port===0
      &&native.source_fields.length===expected.length&&ordered.every((field,i)=>field?.excluded===false
       &&field.source&&native.source_fields.some(source=>source.record_id===field.source.record_id&&source.field_id===field.source.field_id
-       &&['name','label','type'].every(key=>field[key]===expected[i][key]&&source[key]===field[key]))),
+       &&['name','label','type'].every(key=>field[key]===order[i][key]&&source[key]===field[key]))),
     'complete native PCA scores source mapping required for reorder');
     await reorderOutputFields(channel,ordered.map(f=>f.record_id),state);
     state=await observe('stable PCA scores mapping',manual);
    }
    mapping=state.node_mapping;
    need(mapping.target_fields.every(f=>!f.excluded),'active PCA scores fields required');
-   schema=expected;
   }
   alignFactorAnalysisOutput(mapping.target_fields,schema);
   const definition=await readOutputDefinitionPages(channel,{expectedCount:expected.length,
-   ...(port===0?{stage:'output_mapping',ready:s=>s.wizard.root_ref===state.wizard.root_ref&&s.wizard.output_columns?.auto_sync?.value===false}:{})});
+   ...(port===0?{stage:'output_mapping',ready:s=>s.wizard.root_ref===state.wizard.root_ref
+    &&(autosync!==false||s.wizard.output_columns?.auto_sync?.value===false)}:{})});
   need(definition.fields.every((f,i)=>['name','label','type'].every(k=>f[k]===schema[i][k])),'rendered output differs');
   await finishWizard('done',true,definition);
-  ports.push({port,schema,mapping});
+  ports.push({port,schema,mapping,...(order?{exact_order:true}:{})});
  }
  return {verified:true,cleanup_complete:true,effect_possible:true,ports};
 }
@@ -92,7 +99,7 @@ export async function readFactorAnalysisOutputs(channel,read,ctx,mapped){
   const {output}=await channel.readOutputPort({port,execution:ctx.portExecution,sampleRows:read.sample_rows,requireExactNumbers:read.require_exact_numbers});
   const mappedPort=mapped.ports.find(p=>p.port===port);
   need(mappedPort?.schema,'missing configured schema');
-  if(mappedPort.mapping?.autosync===false)output.schema=alignFactorAnalysisOutput(output.schema,mappedPort.schema);
+  if(mappedPort.exact_order)output.schema=alignFactorAnalysisOutput(output.schema,mappedPort.schema);
   else {
    const aligned=alignReadSchema(output.schema,mappedPort.schema);
    output.schema=output.schema.map((field,index)=>({...field,data_kind:aligned[index].data_kind}));

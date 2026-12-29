@@ -141,13 +141,18 @@ def expected():
         Factor2=None,Factor3=None,RowID=int(row['RowID']),X=float(row['X']),Y=float(row['Y']),Z=float(row['Z']),Tag=row['Tag']) for row in rank_source]
     rank_case['outputs'][1]['rows'] = [dict(ColumnName=name,ColumnDisplayName=name,Factor1=1.0 if name!='Z' else -1.0,Factor2=0.0,Factor3=0.0) for name in ['X','Y','Z']]
     null_case,null_reference = missing_training(variance_case)
+    cases = dict(eigenvalue=eigenvalue_case, variance=variance_case, cap=cap_case, apply=apply_case,
+                 constant=constant_case, rank=rank_case, null=null_case, **rotation_cases)
+    for case in cases.values():
+        for output in case['outputs']:
+            output['column_order'] = 'any'
     return dict(status='proposal_pending_owner_approval', eigenvalues=spectrum,
                 eigenvalue_selected=automatic, variance_selected=variance,
                 unrotated_scores_all=scores(base),
                 unrotated_loadings_all=[[base['eigenvectors'][i][j] * math.sqrt(spectrum[j]) for j in range(3)] for i in range(3)],
                 apply_old_fit_scores=applied, apply_loadings=base['loadings'], rotations=rotations,
                 null_training=null_reference,
-                cases=dict(eigenvalue=eigenvalue_case, variance=variance_case, cap=cap_case, apply=apply_case, constant=constant_case, rank=rank_case, null=null_case, **rotation_cases),
+                cases=cases,
                 unresolved=['native strict eigenvalue equality'],
                 tolerance=dict(abs=1e-8, rel=1e-10))
 
