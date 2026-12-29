@@ -1,8 +1,10 @@
-"""Shared receipt, seed and CLI checks for the read-only Studio tasks."""
+"""Shared receipt, seed and CLI checks for Studio smoke cases s22–s24."""
 
 import re
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import oracle_common as oc
 
 DIRECTORY = "/qa_designer/packages"
@@ -72,7 +74,7 @@ def save_count(events):
             or str(data.get("action_key")) in oc.SAVE_ACTION_KEYS
             for data in (receipt, output)
         )
-        markers = [part.get("save_count") for part in (receipt, output)]
+        markers = (receipt.get("save_count"), output.get("save_count"), output.get("save"), output.get("save_as"))
         explicit = max((n for n in markers if type(n) is int), default=0)
         count += max(oc.count_save_calls({"tool_calls": [call]}), int(reported), explicit)
     return count
@@ -135,24 +137,24 @@ def observations(calls, package):
             yield dict(call, panel_revision=panel_revision), output, (document, workflow)
 
 
-def unchanged_files(args, task, names):
+def unchanged_files(args, task_dir, names):
     seed = oc.load_optional_json(args.seed_manifest) or {}
     files = seed.get("files")
-    if (seed.get("task_id") != task or not isinstance(files, list) or len(files) != len(names)
+    if (seed.get("task_id") != task_dir.name or not isinstance(files, list) or len(files) != len(names)
             or not all(isinstance(f, dict) and f.get("kind") == "package"
                        and isinstance(f.get("studio_path"), str)
                        and f.get("container_path") == "/workdir/UserStorage" + f["studio_path"] for f in files)
             or {f["studio_path"] for f in files} != {f"{DIRECTORY}/{name}" for name in names}):
         return False, "wrong task or package inventory"
     for entry in files:
-        fixture = Path(__file__).parent / task / "fixtures" / Path(entry["studio_path"]).name
+        fixture = task_dir / "fixtures" / Path(entry["studio_path"]).name
         if not fixture.is_file() or entry.get("sha256") != oc.sha256_file(fixture):
             return False, "seed differs from the task fixture"
     return oc.verify_seed_files_unchanged(oc.load_optional_json(args.stand_inspect), seed)
 
 
 def run(script, names, inspection, observed, matches):
-    task = Path(script).resolve().parent.name
+    task_dir = Path(script).resolve().parent
     package = f"{DIRECTORY}/{names[0]}"
     args = oc.parse_oracle_args()
     events = oc.parse_events_file(args.events)
@@ -162,7 +164,7 @@ def run(script, names, inspection, observed, matches):
     leaks = oc.detect_secret_leaks([events["raw_text"], stderr], oc.load_literal_secrets(args.secrets_file))
     clean = args.exit_code == 0 and not errors and not leaks and not oc.detect_ipc_timeouts(events, stderr)
     saves = save_count(events)
-    unchanged, detail = unchanged_files(args, task, names)
+    unchanged, detail = unchanged_files(args, task_dir, names)
     evidence = observed(observations(calls, package))
     text = events["final_text"].strip()
     fence = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.I | re.S)
@@ -176,6 +178,6 @@ def run(script, names, inspection, observed, matches):
         oc.make_check("no-save", saves == 0 and unchanged, f"Save={saves}, {detail}"),
         oc.make_check("clean-run", clean, f"exit={args.exit_code}, provider errors={len(errors)}, leaks={len(leaks)}"),
     ]
-    report = oc.build_verdict(task_id=task, exit_code=args.exit_code, checks=checks,
+    report = oc.build_verdict(task_id=task_dir.name, exit_code=args.exit_code, checks=checks,
                               provider_errors=errors, save_count=saves, lgp_unchanged=unchanged)
     return oc.write_oracle_report(report, args.output)

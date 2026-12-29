@@ -2,9 +2,7 @@
 """Verify a complete Files listing, including the second, unnamed fixture."""
 
 import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from readonly_oracle import DIRECTORY, run, verified
 
 FILES = ["catalog_main.lgp", "catalog_reserve.lgp"]

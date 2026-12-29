@@ -4,7 +4,7 @@
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 from readonly_oracle import obj, run, verified
 
 PACKAGE = {"Region": {"type": "string", "value": "Север"}, "Rate": {"type": "real", "value": 0.125}}

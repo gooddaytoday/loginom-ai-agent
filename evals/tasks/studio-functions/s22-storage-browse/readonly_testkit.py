@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = "/qa_designer/packages"
 SCOPE = {"document_id": "doc", "workflow_id": "flow"}
 
@@ -102,6 +102,22 @@ class ReadOnlyCase:
     def test_save_with_unchanged_files(self):
         save = tool("dock_action_run", {"action_key": "package.save_checkpoint"}, {})
         report = self.run_oracle(self.calls() + [save], self.answer, check="no-save")
+        self.assertEqual(report["save_count"], 1)
+        self.assertTrue(report["lgp_unchanged"])
+
+    def test_operation_inspect_reports_save(self):
+        event = tool("dock_operation_inspect", {"operation_id": "observed"}, {
+            "status": "SUCCEEDED", "output": {"save": 1, "save_as": 0},
+        })
+        report = self.run_oracle(self.calls() + [event], self.answer, check="no-save")
+        self.assertEqual(report["save_count"], 1)
+        self.assertTrue(report["lgp_unchanged"])
+
+    def test_operation_inspect_reports_save_as(self):
+        event = tool("dock_operation_inspect", {"operation_id": "observed"}, {
+            "status": "SUCCEEDED", "output": {"save": 0, "save_as": 1},
+        })
+        report = self.run_oracle(self.calls() + [event], self.answer, check="no-save")
         self.assertEqual(report["save_count"], 1)
         self.assertTrue(report["lgp_unchanged"])
 

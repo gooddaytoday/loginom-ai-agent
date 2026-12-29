@@ -4,7 +4,7 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "s22-storage-browse"))
 from readonly_testkit import DIRECTORY, SCOPE, ReadOnlyCase, read, tool
 
 
