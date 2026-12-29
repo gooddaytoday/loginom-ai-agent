@@ -731,8 +731,8 @@ test('PI-45 drags the property header boundary while keeping the tree and panel 
   assert.equal(drags, 1);
 });
 
-test('PI-45 reads the owned overflow tooltip without trimming its display text', async () => {
-  const {run, document, page, tree, root, components, addElement} = inspectorFixture();
+function tooltipFixture() {
+  const {run, document, page, tree, root, components, addElement, advance} = inspectorFixture();
   const header = tree.querySelectorAll('[data-tid="' + tree.getAttribute('data-tid') + ';headercontainer;DisplayValue"]')[0];
   header.id = 'value-column';
   components.set(header.id, {id:header.id, el:{dom:header}});
@@ -743,13 +743,57 @@ test('PI-45 reads the owned overflow tooltip without trimming its display text',
   inner.clientWidth = 100;
   components.get(tree.id).getView = () => ({getNode:() => row, getRecord:() => root});
   document.elementFromPoint = () => inner;
-  page.mouse = {move:async () => {
-    addElement(document.body, 'div', {tid:'ttip', className:'x-tip', text:root.data.DisplayValue});
-  }};
-  const result = await run('inspector_ui', {action:'tooltip', node_id:'calc', cell:{path:[], column:'value'}});
+  const showTooltip = () => addElement(document.body, 'div', {tid:'ttip', className:'x-tip', text:root.data.DisplayValue});
+  const readTooltip = () => run('inspector_ui', {action:'tooltip', node_id:'calc', cell:{path:[], column:'value'}});
+  return {page, root, inner, advance, showTooltip, readTooltip};
+}
+
+test('PI-45 reads the owned overflow tooltip without trimming its display text', async () => {
+  const {page, root, showTooltip, readTooltip} = tooltipFixture();
+  page.mouse = {move:async () => { showTooltip(); }};
+  const result = await readTooltip();
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.output.overflow, true);
   assert.equal(result.output.tooltip, root.data.DisplayValue);
+});
+
+test('PI-45 waits for the fading tooltip to clear before hovering at the current cell position', async () => {
+  const {page, root, inner, advance, showTooltip, readTooltip} = tooltipFixture();
+  const staleTip = showTooltip();
+  page.waitForTimeout = async ms => {
+    advance(ms);
+    staleTip.style.display = 'none';
+    inner.rect.x = 40;
+  };
+  let moves = 0;
+  page.mouse = {move:async x => {
+    assert.equal(staleTip.style.display, 'none');
+    assert.equal(x, 100);
+    moves++;
+    showTooltip();
+  }};
+  const result = await readTooltip();
+  assert.equal(result.status, 'SUCCEEDED', result.error?.message);
+  assert.equal(result.output.tooltip, root.data.DisplayValue);
+  assert.equal(moves, 1);
+});
+
+test('PI-45 refuses a tooltip that stays visible through the wait window without moving the mouse', async () => {
+  const {page, advance, showTooltip, readTooltip} = tooltipFixture();
+  showTooltip();
+  let waited = 0;
+  page.waitForTimeout = async ms => {
+    waited += ms;
+    advance(ms);
+  };
+  let moves = 0;
+  page.mouse = {move:async () => { moves++; }};
+  const result = await readTooltip();
+  assert.equal(result.status, 'NOT_APPLIED');
+  assert.equal(result.error.code, 'CANVAS_NODES_PREFLIGHT');
+  assert.equal(result.error.message, 'The requested inspector tooltip cannot be isolated');
+  assert.equal(moves, 0);
+  assert.ok(waited > 0 && waited <= 1500);
 });
 
 test('PI-04 confirms both directions through the scenario background menu', async t => {

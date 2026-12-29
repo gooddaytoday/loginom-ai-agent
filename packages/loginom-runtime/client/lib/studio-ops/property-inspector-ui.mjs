@@ -208,8 +208,19 @@ async function runInspectorUi(page, task, runtime, poll, _evaluate, surface, rec
       return success(result, {menu_expand:menu.expand, menu_collapse:menu.collapse, selected_cells:result.selected ? 1 : 0});
     }
     if (action === 'tooltip') {
-      if (!initial.hover || initial.tipVisible) throw Error('The requested inspector tooltip cannot be isolated');
-      await page.mouse.move(initial.hover.x, initial.hover.y);
+      const isolationError = 'The requested inspector tooltip cannot be isolated';
+      let target = initial;
+      if (initial.tipVisible) {
+        const waitUntil = Math.min(task.deadline, Date.now() + 1500);
+        target = await poll(page, waitUntil, async () => {
+          const next = await read();
+          if (!next?.hover) throw Error(isolationError);
+          return next.tipVisible ? null : next;
+        }, {label:'the previous inspector tooltip to disappear'}).catch(() => null);
+        if (Date.now() >= waitUntil) throw Error(isolationError);
+      }
+      if (!target?.hover || target.tipVisible) throw Error(isolationError);
+      await page.mouse.move(target.hover.x, target.hover.y);
       const result = await poll(page, task.deadline, async () => {
         const next = await read();
         return next && (next.tooltip !== null || !next.tipExpected && !next.tipVisible) ? next : null;
