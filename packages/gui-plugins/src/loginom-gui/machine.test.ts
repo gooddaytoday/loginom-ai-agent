@@ -309,7 +309,7 @@ test("Save is offered only when there is something to save, and the form always 
   const same = transition(saved, { type: "edit", patch: { url: "https://loginom.example/app/ ", username: " analyst" } })
   expect(view(same.state)).toMatchObject({ dirty: false, canSave: false, summary: "connected" })
 
-  const discarded = transition(typed, { type: "reset" }).state
+  const discarded = transition(typed, { type: "discard" }).state
   expect(view(discarded)).toMatchObject({ dirty: false, summary: "connected", draft: { username: "analyst", password: "" } })
 })
 
@@ -317,6 +317,28 @@ test("nobody has connected yet: the offered connection can be saved as it is, an
   expect(view(form())).toMatchObject({ dirty: false, canSave: true, summary: undefined })
   const blank = transition(form(), { type: "reset", blank: true }).state
   expect(view(blank)).toMatchObject({ dirty: false, draft: { url: "", username: "" } })
+})
+
+test("discarding later changes returns to the connection just saved, also while it is slow to start", () => {
+  const typed = transition(form(analyst), { type: "edit", patch: reviewer }).state
+  const checking = transition(typed, { type: "submit" }).state
+  const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
+  const result = { ok: true, value: { ...analyst, revision: 4, state: "starting" } } as const
+  const waiting = transition(saving, { type: "saved", now: 1000, attempt: saving.attempt, result }).state
+  const slow = transition(waiting, { type: "status", now: 16_000, attempt: waiting.attempt, result }).state
+  expect(view(slow)).toMatchObject({ busy: false, dirty: false, awaitingActivation: true })
+
+  const edited = transition(slow, { type: "edit", patch: { username: "third", password: "next" } }).state
+  expect(view(edited)).toMatchObject({ dirty: true, awaitingActivation: true })
+  const discarded = transition(edited, { type: "discard" }).state
+  expect(view(discarded)).toMatchObject({ dirty: false, awaitingActivation: true, draft: { username: "reviewer", password: "", noPassword: false } })
+
+  // The service still finishes that Save, and the form reports it.
+  const reading = transition(discarded, { type: "refresh", now: 17_000, background: true, preserveDraft: true }).state
+  const applied = { ok: true, value: { ...analyst, revision: 4, generation: 3, username: "reviewer", folder: "/reviewer" } } as const
+  const done = transition(reading, { type: "status", now: 17_000, attempt: reading.attempt, result: applied })
+  expect(view(done.state)).toMatchObject({ dirty: false, summary: "saved", connected: { username: "reviewer" } })
+  expect(done.effects).toMatchObject([{ type: "activated" }])
 })
 
 test("a form opened blank stays blank and unchanged when the person comes back with an address", () => {
@@ -333,7 +355,7 @@ test("a form opened blank stays blank and unchanged when the person comes back w
 test("clearing the fields of a saved connection is a change that can be taken back", () => {
   const cleared = transition(form(analyst), { type: "edit", patch: { url: "", username: "" } }).state
   expect(view(cleared)).toMatchObject({ dirty: true, canSave: true, summary: "unsaved", connected: { username: "analyst" } })
-  expect(view(transition(cleared, { type: "reset" }).state)).toMatchObject({ dirty: false, draft: { username: "analyst" } })
+  expect(view(transition(cleared, { type: "discard" }).state)).toMatchObject({ dirty: false, draft: { username: "analyst" } })
   // The form that opens with no address to offer is as it was.
   expect(view(form({ ...fresh, publicStandDisabled: true }))).toMatchObject({ dirty: false, draft: { url: "" } })
 })

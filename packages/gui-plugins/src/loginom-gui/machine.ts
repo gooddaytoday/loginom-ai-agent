@@ -273,6 +273,7 @@ type Event =
   | { type: "recover"; input: Recovery }
   | { type: "application"; revision: number; generation: number; now: number }
   | { type: "edit"; patch: Partial<Draft> }
+  | { type: "discard" }
   | { type: "submit" }
   | { type: "status"; attempt: number; result: StatusResult | { ok: true; value: ConnectionStatus } | undefined; now: number }
   | { type: "saved"; attempt: number; result: StatusResult; now: number }
@@ -349,17 +350,20 @@ function form(status: ConnectionStatus): Form {
 
 const sameAddress = (typed: string, saved: string) => (URL.parse(typed.trim())?.href ?? typed.trim()) === saved
 
-/**
- * The person's words differ from the saved connection. The form opened blank holds none. A saved connection that waits
- * for the agent to finish is not in the status yet, but it is saved.
- */
+/** The saved connection as the form shows it. While it waits for the agent or starts, the status still names the old one. */
+function savedDraft({ status, submitted }: Pick<Form, "status"> & { submitted?: Submitted }): Draft {
+  if (submitted?.kind !== "save") return form(status).draft
+
+  return { url: submitted.url, username: submitted.username, password: "", noPassword: !submitted.hasPassword }
+}
+
+/** The person's words differ from the saved connection. The form opened blank holds none. */
 function changed(state: Form & { submitted?: Submitted }) {
-  const { status, draft, submitted } = state
+  const { draft } = state
 
   if (draft === blankDraft) return false
 
-  const saved =
-    submitted?.kind === "save" ? { ...submitted, noPassword: !submitted.hasPassword } : form(status).draft
+  const saved = savedDraft(state)
 
   return (
     !sameAddress(draft.url, saved.url) ||
@@ -546,9 +550,10 @@ function advance(state: State, event: Event): Transition {
         },
         effects: [{ type: "cancel" }, { type: "status", attempt, timeout: applicationWait }],
       }
-    case "edit": {
+    case "edit":
+    case "discard": {
       if (!("draft" in state) || state.type === "saving") return keep
-      const draft = { ...state.draft, ...event.patch }
+      const draft = event.type === "discard" ? savedDraft(state) : { ...state.draft, ...event.patch }
 
       if (draft.noPassword) draft.password = ""
 

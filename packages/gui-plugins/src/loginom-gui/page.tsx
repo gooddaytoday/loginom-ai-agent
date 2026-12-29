@@ -206,7 +206,7 @@ export default function Page(props: {
                   <ui.Button type="button" onClick={() => dispatch({ type: "edit", patch: {} })}>{ctx.t("connection.stop")}</ui.Button>
                 </Show>
                 <Show when={page().dirty && !page().busy}>
-                  <ui.Button type="button" onClick={() => dispatch({ type: "reset" })}>{ctx.t("connection.discard")}</ui.Button>
+                  <ui.Button type="button" onClick={() => dispatch({ type: "discard" })}>{ctx.t("connection.discard")}</ui.Button>
                 </Show>
                 <ui.Button type="submit" variant="contrast" disabled={!page().canSave}>
                   {ctx.t(submitLabel())}
