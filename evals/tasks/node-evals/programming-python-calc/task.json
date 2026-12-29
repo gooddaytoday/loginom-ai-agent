@@ -1,0 +1,27 @@
+{
+  "id": "programming-python-calc",
+  "title": "Расчёт суммы в узле Python",
+  "prompt": "Импортируй items.csv в новый сценарий Loginom. Файл в UTF-8, разделитель — запятая, первая строка — заголовок, маркер пропуска — ?. Все входные поля целые. Подключи таблицу к одному нативному узлу Python. Объяви в мастере поля выхода Id, GrossCents, NetCents в этом порядке, все целые.\n\nВ коде узла для каждой входной строки вычисли GrossCents как Quantity × UnitCents, а NetCents как GrossCents минус DiscountCents. Если Quantity или UnitCents пропущены, оба результата пропущены. Пропущенная скидка равна нулю, отрицательная скидка вычитается со своим знаком. Сохрани Id и порядок строк. Используй код внутри узла и его табличный вход и выход, без сторонних библиотек, сети и файловых операций в коде.\n\nПодключи нативный текстовый экспорт к выходу Python, выполни его и скачай python-calc.result.csv. Нужен полный CSV в UTF-8 с техническими именами полей в заголовке, запятой и маркером пропусков ?. Прочитай весь результат и сохрани тестовый пакет.",
+  "inputs": [
+    "inputs/items.csv"
+  ],
+  "reference": "SPEC.md",
+  "spec": "SPEC.md",
+  "expected_output": "Полный python-calc.result.csv содержит Id, GrossCents, NetCents с точными значениями и пропусками в исходном порядке.",
+  "checklist": [
+    {
+      "id": "graph",
+      "text": "Целочисленные результаты вычисляет нативный узел Python с объявленной схемой, связанный с импортом и экспортом.",
+      "required": true,
+      "requires_run": true
+    },
+    {
+      "id": "result",
+      "text": "Полный python-calc.result.csv содержит Id, GrossCents, NetCents с точными значениями и пропусками в исходном порядке.",
+      "required": true,
+      "requires_result_file": true
+    }
+  ],
+  "timeout_ms": 1800000,
+  "oracle_tolerance": 0
+}
