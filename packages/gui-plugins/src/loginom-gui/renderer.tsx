@@ -53,7 +53,7 @@ import { openModelServer } from "./model-server-dialog"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
 import { askNewProject, type NewProject } from "./new-project"
-import { fillProject } from "./project-memory"
+import { createProjectMemory, fillProject } from "./project-memory"
 import setupPackageSchema from "./package-schema/renderer"
 import type { SidebarActions } from "./sidebar-actions"
 import { registerNodeContext } from "./node-context-renderer"
@@ -671,6 +671,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   if (ctx.desktop) {
     const folders = ctx.main(ManagedFolders)
     const ProjectPage = lazy(() => import("./project-page"))
+    const memory = createProjectMemory()
     const server = createMemo(() => profileService(ctx))
 
     const createProject = async (
@@ -717,7 +718,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           pathForFile: builtinContext(ctx).desktop?.pathForFile,
           async create(project, signal) {
             const created = await createProject(actions, project.name, signal, false)
-            tellUnfilled(await fillProject(folders, created.directory, project))
+            tellUnfilled(await fillProject(memory, folders, created.directory, project))
 
             return created.directory
           },
@@ -728,7 +729,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       sidebarShortcut: "mod+b",
       projectPage: (input) => (
         <Suspense>
-          <ProjectPage input={input} folders={folders} />
+          <ProjectPage input={input} folders={folders} memory={memory} />
         </Suspense>
       ),
       render: (input) => {
@@ -737,7 +738,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           input,
           folders,
           (name, signal, open) => createProject(input, name, signal, open),
-          async (directory, content) => void tellUnfilled(await fillProject(folders, directory, content)),
+          async (directory, content) => void tellUnfilled(await fillProject(memory, folders, directory, content)),
         )
 
         return (
@@ -750,7 +751,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             )}
             create={async (project, signal) => {
               const created = await createProject(input, project.name, signal, false)
-              const filled = await fillProject(folders, created.directory, project)
+              const filled = await fillProject(memory, folders, created.directory, project)
 
               // The page shows the documents that were not added.
               if (filled.instructionsFailed) toastError(ctx.t("instructionsSaveFailed"))

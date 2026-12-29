@@ -7,7 +7,7 @@ import type { ManagedFolders } from "./folders"
 import type definition from "./index"
 import { profileService } from "./profile-service"
 import { documentKind, documentSize, watchDocuments } from "./project-documents-list"
-import { documentResults, reportDocuments } from "./project-memory"
+import type { ProjectMemory } from "./project-memory"
 
 const reasons = {
   scan: "documentScan",
@@ -23,7 +23,11 @@ const failures = {
   unavailable: "documentFailedUnavailable",
 } as const
 
-export function ProjectDocuments(props: { directory: string; folders: IpcClient<(typeof ManagedFolders)["spec"]> }) {
+export function ProjectDocuments(props: {
+  directory: string
+  folders: IpcClient<(typeof ManagedFolders)["spec"]>
+  memory: ProjectMemory
+}) {
   const ctx = usePlugin<typeof definition>()
   const lifetime = new AbortController()
   const [documents, setDocuments] = createSignal<readonly ProjectDocument[]>()
@@ -35,12 +39,12 @@ export function ProjectDocuments(props: { directory: string; folders: IpcClient<
 
   onCleanup(() => {
     lifetime.abort()
-    reportDocuments(props.directory, undefined)
+    props.memory.reportDocuments(props.directory, undefined)
   })
 
   // Every change to the folder, ours or one reported from the outside, starts the reading again.
   createKeyed(
-    () => ({ revision: revision(), results: documentResults(props.directory) }),
+    () => ({ revision: revision(), results: props.memory.documentResults(props.directory) }),
     () => {
       const controller = new AbortController()
       onCleanup(() => controller.abort())
@@ -72,7 +76,7 @@ export function ProjectDocuments(props: { directory: string; folders: IpcClient<
   const change = async (work: () => Promise<void>) => {
     if (busy()) return
     setBusy(true)
-    reportDocuments(props.directory, undefined)
+    props.memory.reportDocuments(props.directory, undefined)
 
     try {
       await work()
@@ -90,7 +94,7 @@ export function ProjectDocuments(props: { directory: string; folders: IpcClient<
     change(async () => {
       await props.folders
         .addProjectDocuments({ directory: props.directory, files }, { signal: lifetime.signal })
-        .then((changes) => reportDocuments(props.directory, changes))
+        .then((changes) => props.memory.reportDocuments(props.directory, changes))
         .catch(() => {
           if (!lifetime.signal.aborted) toast(ctx.t("documentsFailed"))
         })
@@ -100,9 +104,9 @@ export function ProjectDocuments(props: { directory: string; folders: IpcClient<
     change(async () => {
       await props.folders
         .replaceProjectDocument({ directory: props.directory, name }, { signal: lifetime.signal })
-        .then((result) => reportDocuments(props.directory, result ? [result] : undefined))
+        .then((result) => props.memory.reportDocuments(props.directory, result ? [result] : undefined))
         .catch(() => {
-          if (!lifetime.signal.aborted) reportDocuments(props.directory, [{ name, status: "failed", reason: "unavailable" }])
+          if (!lifetime.signal.aborted) props.memory.reportDocuments(props.directory, [{ name, status: "failed", reason: "unavailable" }])
         })
     })
 
@@ -233,7 +237,7 @@ export function ProjectDocuments(props: { directory: string; folders: IpcClient<
           )}
         </For>
       </ul>
-      <For each={documentResults(props.directory)}>
+      <For each={props.memory.documentResults(props.directory)}>
         {(result) => (
           <Show
             when={result.status === "failed" && result}

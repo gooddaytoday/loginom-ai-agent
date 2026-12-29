@@ -1,36 +1,39 @@
-// What the window remembers about projects between the openings of their page. Kept until the app closes.
 import type { IpcClient } from "@opencode/plugin/gui"
 import { createSignal } from "solid-js"
 import type { ManagedFolders, ProjectDocumentChange } from "./folders"
 import type { ProjectContent } from "./machine"
 
-const drafts = new Map<string, string>()
-
-/** The text a person typed into a project's instructions and did not save. */
-export const instructionsDraft = (directory: string) => ({
-  read: () => drafts.get(directory),
-  write(text: string | undefined) {
-    if (text === undefined) drafts.delete(directory)
-    else drafts.set(directory, text)
-  },
-})
-
 type Change = typeof ProjectDocumentChange.Type
 
-const [results, setResults] = createSignal<ReadonlyMap<string, readonly Change[]>>(new Map())
+export type ProjectMemory = ReturnType<typeof createProjectMemory>
 
-/** What the last addition to a project's documents did. */
-export const documentResults = (directory: string) => results().get(directory)
+/** What the window remembers about projects between the openings of their page. Kept until the app closes. */
+export function createProjectMemory() {
+  const drafts = new Map<string, string>()
+  const [results, setResults] = createSignal<ReadonlyMap<string, readonly Change[]>>(new Map())
 
-export function reportDocuments(directory: string, changes: readonly Change[] | undefined) {
-  setResults((current) => {
-    const next = new Map(current)
+  return {
+    /** The text a person typed into a project's instructions and did not save. */
+    instructionsDraft: (directory: string) => ({
+      read: () => drafts.get(directory),
+      write(text: string | undefined) {
+        if (text === undefined) drafts.delete(directory)
+        else drafts.set(directory, text)
+      },
+    }),
+    /** What the last addition to a project's documents did. */
+    documentResults: (directory: string) => results().get(directory),
+    reportDocuments(directory: string, changes: readonly Change[] | undefined) {
+      setResults((current) => {
+        const next = new Map(current)
 
-    if (changes) next.set(directory, changes)
-    else next.delete(directory)
+        if (changes) next.set(directory, changes)
+        else next.delete(directory)
 
-    return next
-  })
+        return next
+      })
+    },
+  }
 }
 
 /**
@@ -38,6 +41,7 @@ export function reportDocuments(directory: string, changes: readonly Change[] | 
  * document that was not added is reported. `documents` settles after the answer, as copying can take long.
  */
 export async function fillProject(
+  memory: ProjectMemory,
   folders: IpcClient<(typeof ManagedFolders)["spec"]>,
   directory: string,
   content: Partial<ProjectContent>,
@@ -49,7 +53,7 @@ export async function fillProject(
     ? await folders.saveProjectInstructions({ directory, text }).then(
         () => false,
         () => {
-          instructionsDraft(directory).write(text)
+          memory.instructionsDraft(directory).write(text)
 
           return true
         },
@@ -67,7 +71,7 @@ export async function fillProject(
           })),
         )
         .then((changes) => {
-          reportDocuments(directory, changes)
+          memory.reportDocuments(directory, changes)
 
           return changes.filter((change) => change.status === "failed").map((change) => change.name)
         })
