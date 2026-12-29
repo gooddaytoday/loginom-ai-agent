@@ -112,6 +112,9 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
   }
 
   function admit(name,args) {
+    // Only a stop that ended the step itself stands for the check of its result: compare what the step had answered before.
+    const asked=name==='dock_node_stop'&&steps.get(args?.operation_id);
+    if(asked)asked.beforeStop=receipt(asked.id);
     if(!stepWriteTool(name,args))return;
     const id=args?.operation_id;
     const original=steps.get(id);
@@ -207,7 +210,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(blocked===step&&reply&&!reply.isError){
       const inspected=name==='dock_operation_inspect'?inspectedOutcome(reply,id):undefined;
       // Inspection can settle the original as released, after which recovery refuses it.
-      const released=(name==='dock_operation_recover'&&recoveredFailure(reply,args)||name==='dock_node_stop')&&failedWithCleanup(current)
+      const released=(name==='dock_operation_recover'&&recoveredFailure(reply,args)||name==='dock_node_stop'&&step.beforeStop!==current)&&failedWithCleanup(current)
         ||inspected&&(failedWithCleanup(current)&&failedWithCleanup(inspected)||noEffect(current)&&noEffect(inspected)
           ||step.save&&saveConflict(current)&&saveConflict(inspected));
       if(released)step.releasedReceipt=current;

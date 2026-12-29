@@ -59,6 +59,7 @@ test('a step stopped before its node was known is released on a quiet scenario a
 // edit was refused although dock_node_stop had already released the step.
 test('a step released by dock_node_stop is let go once the scheme settles',async()=>{
  const f=await stoppedFinishWithGuard({release:true});
+ f.guard.admit('dock_node_stop',{operation_id:f.id});
  const recovered=await f.runtime.recover(f.id,{strategy:'abandon_operation',recoveryOperationId:'release-1'});
  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered.error));
  assert.equal(f.guard.blockedOperation()?.id,f.id);
@@ -66,4 +67,11 @@ test('a step released by dock_node_stop is let go once the scheme settles',async
  await f.guard.finish('dock_node_stop',{operation_id:f.id},{structuredContent:f.runtime.nodeApplyStatus(f.id)},undefined,f.signal);
  assert.equal(f.guard.blockedOperation(),undefined);
  assert.equal(f.guard.admit('dock_node_apply',next()).step.id,'apply-next');
+});
+// Nothing was calculated any more and that stop released nothing: the result still has to be looked at.
+test('dock_node_stop for a step that had ended before does not stand for the check of its result',async()=>{
+ const f=await stoppedFinishWithGuard({release:true}),args={operation_id:f.id};
+ await f.runtime.recover(f.id,{strategy:'abandon_operation',recoveryOperationId:'release-1'});f.closeWizard();
+ f.guard.admit('dock_node_stop',args);await f.guard.finish('dock_node_stop',args,{structuredContent:f.runtime.nodeApplyStatus(f.id)},undefined,f.signal);
+ assert.equal(f.guard.blockedOperation()?.id,f.id);assert.ok(f.guard.admit('dock_node_apply',next()).blocked);
 });
