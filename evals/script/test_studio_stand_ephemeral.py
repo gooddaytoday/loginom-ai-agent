@@ -155,7 +155,7 @@ MOD.cmd_up(KilledRunner(), run_id="demo-1", port=18610, state_dir=Path(sys.argv[
             self.assertFalse((state / "stand-pending.json").exists())
             self.assertEqual(MOD.cmd_teardown(runner, state_dir=state, run_id=None)["status"], "noop")
 
-    def test_up_preseeds_read_only_common_before_first_server_start(self) -> None:
+    def test_up_prepares_common_directory_without_writing_an_unprovisioned_acl(self) -> None:
         runner = FakeRunner()
         server = MOD.stand_names("demo-1")["server"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -163,23 +163,21 @@ MOD.cmd_up(KilledRunner(), run_id="demo-1", port=18610, state_dir=Path(sys.argv[
             MOD.cmd_up(runner, run_id="demo-1", port=18625, state_dir=state, provision_users=False)
             meta = json.loads((state / "stand.json").read_text())
 
-        self.assertEqual(meta.get("preseeded_shared_dir"), "Common")
+        self.assertNotIn("preseeded_shared_dir", meta)
+        create = next(call for call in runner.calls if call[:2] == ["docker", "create"])
+        self.assertIn("--user", create)
+        user_index = create.index("--user")
+        self.assertEqual(create[user_index + 1], f"{MOD.SERVER_UID}:{MOD.SERVER_GID}")
         start = runner.calls.index(["docker", "start", server])
         before_start = {}
         for index, archive in runner.copy_archives:
             if index < start:
                 with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                    for member in tar:
-                        data = tar.extractfile(member).read() if member.isfile() else None
-                        before_start[member.name] = (member, data)
-        directory, _ = before_start["workdir/UserStorage/Common"]
+                    before_start.update((member.name, member) for member in tar)
+        directory = before_start["workdir/UserStorage/Common"]
         self.assertTrue(directory.isdir())
         self.assertEqual((directory.mode, directory.uid, directory.gid), (0o555, 0, 0))
-        cfg, data = before_start["workdir/SharedDirectories.cfg"]
-        self.assertEqual((cfg.mode, cfg.uid, cfg.gid), (0o660, MOD.SERVER_UID, MOD.SERVER_GID))
-        root = ET.fromstring(data)
-        allowed = root.findall("./Item[@Name='Common']/Permissions/Item")
-        self.assertEqual([entry.get("User") for entry in allowed], ["qa_designer", "qa_viewer"])
+        self.assertNotIn("workdir/SharedDirectories.cfg", before_start)
 
     def test_up_reports_exited_server_before_readiness_probes(self) -> None:
         runner = FakeRunner(server_state="exited 1")

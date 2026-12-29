@@ -30,8 +30,9 @@ DEFAULT_HTTP_IMAGE = "loginom-release-http:7.4.2-6e72ef0f1824"
 EPHEMERAL_PREFIX = "loginom-studio-qa-ephemeral-"
 LABEL_MANAGED = "loginom.studio.ephemeral"
 LABEL_RUN_ID = "loginom.studio.run_id"
-SERVER_UID = 701
-SERVER_GID = 701
+# Match the image's configuration owner so root-owned shared fixtures stay read-only.
+SERVER_UID = 7001
+SERVER_GID = 7001
 PRESEEDED_SHARED_DIR = "Common"
 PORT_MIN = 18610
 PORT_MAX = 18649
@@ -274,7 +275,7 @@ try {
   // enumerators in finally before invoking mutating setters on users.
   // On minified release Studio 7.4.2, GetEnumerator() omits MoveNext(), so
   // fresh-stand provisioning adds users directly and rotates CurrentUser.
-  const out = await page.evaluate(async ({ users, rotateAdminPassword, disableDefaults }) => {
+  const out = await page.evaluate(async ({ users, rotateAdminPassword, disableDefaults, sharedDirectory }) => {
     const session = await bg.app.Application.FInstance.FServerConnection.ServerContainer.Session;
     const curUser = await session.CurrentUser;
     if (!(await curUser.IsAdmin)) throw new Error('ADMIN_REQUIRED');
@@ -310,6 +311,7 @@ try {
     }
 
     const created = [];
+    const sharedUsers = [];
     for (const spec of users) {
       const existing = await findUser(spec.username);
       const userObj = await cast(
@@ -323,8 +325,28 @@ try {
       for (const [k, v] of Object.entries(roleFlags(spec.role))) {
         if ((await userObj[k]) !== v) await userObj['set_' + k](v);
       }
+      if (spec.role === 'designer' || spec.role === 'viewer') sharedUsers.push(userObj);
       created.push({ username: await userObj.Name, role: spec.role, isAdmin: await userObj.IsAdmin, isDesigner: await userObj.IsDesigner, isViewer: await userObj.IsViewer });
     }
+
+    const directories = await session.GetSharedDirectories();
+    const directoryEnumerator = await directories.GetEnumerator();
+    let existingDirectory;
+    try {
+      while (await directoryEnumerator.MoveNext()) {
+        const directory = await directoryEnumerator.Current;
+        if ((await directory.Name).toLowerCase() === sharedDirectory.toLowerCase()) {
+          existingDirectory = directory;
+          break;
+        }
+      }
+    } finally {
+      await ReleaseObject(directoryEnumerator, true);
+    }
+    // Loginom treats shared names case-insensitively. Replace the registration while retaining its files.
+    if (existingDirectory) await directories.Delete(existingDirectory, false);
+    const directory = await directories.Add(sharedDirectory);
+    await (await directory.Permissions).Add(sharedUsers);
 
     for (const name of disableDefaults) {
       const def = await findUser(name);
@@ -343,8 +365,13 @@ try {
       if (s && typeof s.Disconnect === 'function') await s.Disconnect();
       window.onpagehide = null;
     } catch {}
-    return { created };
-  }, { users: payload.users, rotateAdminPassword: payload.rotateAdminPassword, disableDefaults: payload.disableDefaults });
+    return { created, sharedDirectory };
+  }, {
+    users: payload.users,
+    rotateAdminPassword: payload.rotateAdminPassword,
+    disableDefaults: payload.disableDefaults,
+    sharedDirectory: payload.sharedDirectory,
+  });
   process.stdout.write(JSON.stringify(out) + '\n');
 } finally {
   await browser.close();
@@ -911,6 +938,7 @@ def cmd_up(
         runner.run([
             "docker", "create",
             "--name", names["server"],
+            "--user", f"{SERVER_UID}:{SERVER_GID}",
             "--network", names["network"],
             "--network-alias", "server",
             "--network-alias", "loginom-server-7.4.2-test",
@@ -928,11 +956,6 @@ def cmd_up(
             ("workdir/Logs", None, 0o700),
             ("workdir/Settings.cfg", SETTINGS_XML.encode("utf-8"), 0o600),
             ("workdir/Log.cfg", LOG_XML.encode("utf-8"), 0o600),
-            (
-                "workdir/SharedDirectories.cfg",
-                _build_shared_dirs_xml(PRESEEDED_SHARED_DIR, ["qa_designer", "qa_viewer"]),
-                0o660,
-            ),
         ]
         if gn_bytes is not None:
             entries.append(("workdir/gnclient.ini", gn_bytes, 0o600))
@@ -978,13 +1001,16 @@ def cmd_up(
             cred_files[username] = str(cpath)
 
         if provision_users:
-            _run_node_helper(runner, PROVISION_USERS_JS, {
+            provisioned = _run_node_helper(runner, PROVISION_USERS_JS, {
                 "url": url,
                 "bootstrap": {"username": BOOTSTRAP_ADMIN_USER, "password": BOOTSTRAP_ADMIN_INITIAL},
                 "users": users_payload,
                 "disableDefaults": ["user", "viewer"],
                 "rotateAdminPassword": secrets.token_urlsafe(24),
+                "sharedDirectory": PRESEEDED_SHARED_DIR,
             })
+            if provisioned.get("sharedDirectory") != PRESEEDED_SHARED_DIR:
+                raise StandError("Studio provisioning did not register the shared directory")
 
         meta = {
             "run_id": run_id,
@@ -999,11 +1025,12 @@ def cmd_up(
             "http_id": http_info["Id"],
             "server_image": server_image,
             "http_image": http_image,
-            "preseeded_shared_dir": PRESEEDED_SHARED_DIR,
             "users": [u for u, _ in USERS_SPEC],
             "credentials_files": cred_files,
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
         }
+        if provision_users:
+            meta["preseeded_shared_dir"] = PRESEEDED_SHARED_DIR
         _write_private_json(state_dir / "stand.json", meta)
         pending.unlink()
         return {"action": "up", "status": "ready", **{k: v for k, v in meta.items() if k != "credentials_files"}}
