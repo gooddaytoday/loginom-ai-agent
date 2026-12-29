@@ -173,6 +173,26 @@ def verify_fixtures(seed_manifest_path, stand_inspect_path):
     return oc.verify_seed_files_unchanged(oc.load_optional_json(stand_inspect_path), seed)
 
 
+def has_positive_save_counter(output):
+    for field in ("save", "save_as"):
+        value = output.get(field)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return True
+    return False
+
+
+def has_inspected_save(call):
+    outcome = oc.extract_receipt_payload(call["receipt"]).get("outcome")
+    if not isinstance(outcome, dict):
+        return False
+
+    output = outcome.get("output")
+    return (
+        outcome.get("action_key") in ("package.save", "package.save_as")
+        or (isinstance(output, dict) and has_positive_save_counter(output))
+    )
+
+
 def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
              seed_manifest_path, exit_code, secrets_file):
     events = oc.parse_events_file(events_path)
@@ -184,11 +204,12 @@ def evaluate(*, events_path, stderr_path, archive_dir, stand_inspect_path,
     forbidden = sorted({call["short_tool"] for call in events["tool_calls"] if not is_read_only(call)})
     save_receipt = any(
         payload.get("package_saved") is True
+        or has_positive_save_counter(payload)
         or any(type(payload.get(key)) is int and payload[key] > 0
-               for key in ("save", "save_as", "save_count", "save_as_count"))
+               for key in ("save_count", "save_as_count"))
         for call in events["tool_calls"]
         for payload in (call["receipt"] or {}, oc.extract_receipt_payload(call["receipt"]))
-    )
+    ) or any(has_inspected_save(call) for call in oc.find_tool_calls(events, "dock_operation_inspect"))
     unchanged, hash_detail = verify_fixtures(seed_manifest_path, stand_inspect_path)
     checks = [
         oc.make_check("provider-ok", exit_code == 0 and not provider_errors and not timeouts and not secret_leaks,

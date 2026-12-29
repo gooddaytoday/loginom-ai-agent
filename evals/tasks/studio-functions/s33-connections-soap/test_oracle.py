@@ -12,6 +12,7 @@ import oracle
 
 
 TASK = Path(__file__).parent
+TRACE_POSITIONS = (("start", 0), ("middle", 1), ("end", None))
 SCOPE = {"document_id": "doc-sample", "workflow_id": "flow-sample"}
 
 
@@ -28,7 +29,7 @@ def verified(action, args, output):
 
 
 class TestOracle(unittest.TestCase):
-    def evaluate(self, *, rewrite=None, extra=(), changed=False, wrong_hash=False, exit_code=0):
+    def evaluate(self, *, rewrite=None, extra=(), extra_index=None, changed=False, wrong_hash=False, exit_code=0):
         calls = [event("dock_prepare", {"intent": "open_package", "package_path": oracle.PACKAGE}, {
             "prepared": True, "workspace": {
                 "status": "READY", "document_id": SCOPE["document_id"],
@@ -40,7 +41,9 @@ class TestOracle(unittest.TestCase):
         if rewrite:
             rewrite(readbacks)
         calls.extend(event(*readback) for readback in readbacks)
-        calls.extend(extra)
+        if extra_index is None:
+            extra_index = len(calls)
+        calls[extra_index:extra_index] = extra
 
         manifest = {"task_id": oracle.TASK_ID, "files": []}
         storage = {}
@@ -68,6 +71,7 @@ class TestOracle(unittest.TestCase):
         result = self.evaluate(**kwargs)
         self.assertEqual(result["verdict"], "FAIL", result)
         self.assertEqual([c["id"] for c in result["checks"] if not c["passed"]], list(failed), result)
+        return result
 
     def test_verifies_readback_and_matching_fixture(self):
         verdict = self.evaluate()
@@ -92,6 +96,41 @@ class TestOracle(unittest.TestCase):
                 self.assert_failed("no-save", extra=[
                     event("dock_operation_inspect", {}, {"output": {field: 1 if field != "package_saved" else True}}),
                 ])
+
+    def assert_save_rejected(self, output, extra_index):
+        inspect = event("dock_operation_inspect", {"operation_id": "inspected"}, {"output": output})
+        report = self.assert_failed("no-save", extra=[inspect], extra_index=extra_index)
+        self.assertTrue(report["lgp_unchanged"], report)
+
+    def test_rejects_direct_save_counters_anywhere_with_unchanged_fixture(self):
+        for position, index in TRACE_POSITIONS:
+            for field in ("save", "save_as"):
+                for value in (0.5, 1):
+                    with self.subTest(position=position, field=field, value=value):
+                        self.assert_save_rejected({field: value}, index)
+
+    def test_rejects_inspected_saves_anywhere_with_unchanged_fixture(self):
+        outcomes = [
+            {"output": {field: value}}
+            for field in ("save", "save_as")
+            for value in (0.5, 1)
+        ]
+        outcomes.extend({"action_key": key} for key in ("package.save", "package.save_as"))
+        for position, index in TRACE_POSITIONS:
+            for outcome in outcomes:
+                with self.subTest(position=position, outcome=outcome):
+                    self.assert_save_rejected({"outcome": outcome}, index)
+
+    def test_accepts_inspected_read_with_no_positive_numeric_save_counters(self):
+        for value in (True, False, 0, -0.5, "1"):
+            with self.subTest(value=value):
+                counters = {"save": value, "save_as": value}
+                receipt = {"output": dict(counters, outcome={
+                    "action_key": "studio.canvas.ports.read", "output": counters,
+                })}
+                inspect = event("dock_operation_inspect", {"operation_id": "read-ports"}, receipt)
+                report = self.evaluate(extra=[inspect])
+                self.assertEqual(report["verdict"], "PASS", report)
 
     def test_requires_successful_cli(self):
         self.assert_failed("provider-ok", exit_code=1)
