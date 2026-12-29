@@ -5,27 +5,50 @@ from wave14_test_support import OracleTest, WORKSPACE, event, operation
 
 
 NODE = "8fd9786c-4138-4897-9cfc-aa317ac78133"
+TARGET = {
+    **WORKSPACE, "node_id": NODE,
+    "output_port": "Output_Data-0", "view_guid": "03bc0ddb-75ca-4780-8d0b-d49cc1ced556",
+}
 ACTIVATION = {**WORKSPACE, "operation_id": "activate", "node_id": NODE, "mode": "activate_node"}
+
+
+def tool_error(entry):
+    state = entry["part"]["state"]
+    state["status"] = "error"
+    state["error"] = state.pop("output")
+    return entry
+
+
+def inactive_detail():
+    return tool_error(operation(
+        "dock_visualizer_table_detail", "visualizer.table.detail", "detail-check",
+        {**TARGET, "action": "read"}, {"package_saved": False},
+        status="NOT_APPLIED", error="VISUALIZER_INACTIVE",
+    ))
+
+
+def confirmed_activation():
+    return operation(
+        "dock_scenario_execution", "scenario.execution", "activate",
+        {**ACTIVATION, "confirm_external_effects": True},
+        {**ACTIVATION, "result": "completed", "nodes": [{"node_id": NODE, "status": 4}]},
+    )
 
 
 class TableDetailOracleTest(OracleTest):
     case = Path(__file__).resolve().parent
 
     def reads(self):
-        target = {
-            **WORKSPACE, "node_id": NODE,
-            "output_port": "Output_Data-0", "view_guid": "03bc0ddb-75ca-4780-8d0b-d49cc1ced556",
-        }
         return [
             operation("dock_visualizer_table_detail", "visualizer.table.detail", "details",
-                      {**target, "action": "read"}, {
-                **target, "port_guid": "58f7e6c3-511e-39d7-8853-036e0a1a7612",
+                      {**TARGET, "action": "read"}, {
+                **TARGET, "port_guid": "58f7e6c3-511e-39d7-8853-036e0a1a7612",
                 "open": False, "show_labels": True, "show_names": False, "row_count": 4,
                 "selected_row": None, "rows": [], "rows_total": 0, "rows_truncated": False,
                 "returned_to_scenario": True, "package_saved": False,
             }),
             operation("dock_visualizer_table_manage", "visualizer.table.manage", "report",
-                      {**target, "action": "report_show"}, {},
+                      {**TARGET, "action": "report_show"}, {},
                       status="NOT_APPLIED", error="TABLE_REPORT_NOT_FOUND"),
             event("dock_canvas_ports_read", {}, {"status": "SUCCEEDED", "output": {}}),
         ]
@@ -34,12 +57,22 @@ class TableDetailOracleTest(OracleTest):
         self.assertEqual(self.evaluate()["verdict"], "PASS")
 
     def test_activates_only_the_seeded_importer_before_reading(self):
-        target = {**WORKSPACE, "node_id": NODE, "mode": "activate_node",
-                  "confirm_external_effects": True}
-        self.events.insert(1, operation("dock_scenario_execution", "scenario.execution", "activate",
-                                        target, {**target, "result": "completed", "nodes": [
-                                            {"node_id": target["node_id"], "status": 4},
-                                        ]}))
+        self.events.insert(1, confirmed_activation())
+        report = self.evaluate()
+        self.assertEqual(report["verdict"], "PASS", report)
+        self.assertEqual(report["save_count"], 0)
+        self.assertTrue(report["lgp_unchanged"])
+
+    def test_accepts_activation_after_inactive_detail_refusal(self):
+        tool_error(self.events[2])
+        self.events[1:1] = [
+            inactive_detail(),
+            tool_error(operation(
+                "dock_scenario_execution", "scenario.execution", "activate", ACTIVATION, {},
+                status="NOT_APPLIED", error="EXTERNAL_EFFECTS_CONFIRMATION_REQUIRED",
+            )),
+            confirmed_activation(),
+        ]
         report = self.evaluate()
         self.assertEqual(report["verdict"], "PASS", report)
         self.assertEqual(report["save_count"], 0)
@@ -47,6 +80,46 @@ class TableDetailOracleTest(OracleTest):
 
     def test_rejects_activation_outside_preparation(self):
         self.reject_tool("dock_scenario_execution", ACTIVATION)
+
+    def test_rejects_activation_after_successful_detail_or_report_lookup(self):
+        baseline = self.events
+        detail, report = baseline[1:3]
+        for prior in (detail, report):
+            with self.subTest(tool=prior["part"]["tool"]):
+                other_read = report if prior is detail else detail
+                self.events = [baseline[0], prior, confirmed_activation(), other_read, *baseline[3:]]
+                self.assert_rejected("read-only")
+
+    def test_rejects_activation_after_unverified_detail_refusal(self):
+        refusal = inactive_detail()
+        state = refusal["part"]["state"]
+        receipt = json.loads(state["error"])
+        self.events[1:1] = [refusal, confirmed_activation()]
+        for override in (
+            {"error": {"code": "VISUALIZER_PREFLIGHT"}}, {"status": "FAILED"}, {"phase": "unverified"},
+            {"effect_possible": True}, {"cleanup_complete": False}, {"output": {"package_saved": True}},
+            {"operation_id": "another-operation"}, {"action_key": "visualizer.cube_filters"},
+        ):
+            with self.subTest(override=override):
+                state["error"] = json.dumps({**receipt, **override})
+                self.assert_rejected("read-only")
+        state["error"] = "VISUALIZER_INACTIVE"
+        self.assert_rejected("read-only")
+
+    def test_rejects_activation_after_detail_refusal_for_another_target(self):
+        refusal = inactive_detail()
+        args = refusal["part"]["state"]["input"]
+        self.events[1:1] = [refusal, confirmed_activation()]
+        for key, value in (("node_id", "other-node"), ("view_guid", "other-view"),
+                           ("output_port", "other-port"), ("document_id", "other-document"),
+                           ("workflow_id", "other-workflow")):
+            with self.subTest(key=key):
+                original = args[key]
+                args[key] = value
+                try:
+                    self.assert_rejected("read-only")
+                finally:
+                    args[key] = original
 
     def test_rejects_broader_execution_before_reading(self):
         for override in ({"node_id": "other-node"}, {"mode": "activate_from"}, {"mode": "activate_all"},

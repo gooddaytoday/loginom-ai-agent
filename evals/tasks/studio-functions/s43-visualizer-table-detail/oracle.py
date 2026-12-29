@@ -34,10 +34,24 @@ def matches_target(args):
     return args.get("node_id") == NODE and args.get("output_port") == PORT and args.get("view_guid", VIEW) == VIEW
 
 
+def inactive_detail_refusal(call, workspace):
+    args = call["input"]
+    if (call["short_tool"] != DETAIL or call["status"] not in ("completed", "error")
+            or not in_workspace(args, workspace) or not matches_target(args) or args.get("action") != "read"):
+        return False
+    receipt = journal_receipt(call)
+    return (receipt.get("action_key") == "visualizer.table.detail"
+            and receipt.get("operation_id") == args["operation_id"]
+            and receipt.get("status") == "NOT_APPLIED" and receipt.get("phase") == "preconditions"
+            and obj(receipt.get("error")).get("code") == "VISUALIZER_INACTIVE"
+            and receipt.get("effect_possible") is False and receipt.get("cleanup_complete") is True
+            and obj(receipt.get("output")).get("package_saved") is False)
+
+
 def admit_preparation(call, workspace, prior_calls):
     return activate_importer(call, workspace, NODE) and not any(
-        prior["short_tool"] == DETAIL or
-        (prior["short_tool"] == REPORTS and prior["input"].get("action") == "report_show")
+        (prior["short_tool"] == DETAIL and not inactive_detail_refusal(prior, workspace))
+        or (prior["short_tool"] == REPORTS and prior["input"].get("action") == "report_show")
         for prior in prior_calls
     )
 
