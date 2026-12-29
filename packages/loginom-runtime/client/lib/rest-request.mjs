@@ -18,9 +18,9 @@ export async function restLinkCapability(page,t,readValidation){
   },t);
   const context={request,dom_epoch:t.dom_epoch,nodes};
   const sourceTid=t.workflow_ref.prefix+';Graph;'+nodes[0].tid+';Output_Connection-0',targetTid=t.workflow_ref.prefix+';Graph;'+nodes[1].tid+';Input_Connection-0';
-  const find=tid=>page.locator('[data-tid='+JSON.stringify(t.workflow_ref.prefix+';ModelForm;cmpDiagram')+']').locator('[data-tid='+JSON.stringify(tid)+']');
+  const scheme=page.locator('[data-tid='+JSON.stringify(t.workflow_ref.prefix+';ModelForm;cmpDiagram')+']'),find=tid=>scheme.locator('[data-tid='+JSON.stringify(tid)+']');
   const edgeTid=t.workflow_ref.prefix+';Graph;'+nodes[0].tid+'|Output_Connection-0|'+nodes[1].tid+'|Input_Connection-0';
-  need(await page.locator('[data-tid*="|Input_Connection-0"]').evaluateAll((es,p)=>es.every(e=>!e.getAttribute('data-tid').endsWith(p.suffix)||e.getAttribute('data-tid')===p.tid),{tid:edgeTid,suffix:'|'+nodes[1].tid+'|Input_Connection-0'}),'connection input is occupied');
+  need(await scheme.locator('[data-tid*="|Input_Connection-0"]').evaluateAll((es,p)=>es.every(e=>!e.getAttribute('data-tid').endsWith(p.suffix)||e.getAttribute('data-tid')===p.tid),{tid:edgeTid,suffix:'|'+nodes[1].tid+'|Input_Connection-0'}),'connection input is occupied');
   if(await find(edgeTid).count()===1)return {verified:true,cleanup_complete:true,effect_possible:false,node_context:{...t.node,verified:true}};
   const parameters={source_port:{kind:'connection',index:0},target_port:{kind:'connection',index:0}};
   // Read both owned ports again after a transient blocker before starting the drag.

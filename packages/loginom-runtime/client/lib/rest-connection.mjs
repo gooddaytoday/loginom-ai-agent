@@ -17,7 +17,7 @@ export async function restConnectionCapability(page,t,readPlacementGraph=readGra
  const find=tid=>{
   const selector='[data-tid='+JSON.stringify(tid)+']';
   // The scenario outline keeps a copy of graph test IDs even after closing.
-  return soapSettings&&tid.startsWith(t.workflow_ref.prefix+';Graph;')
+  return tid.startsWith(t.workflow_ref.prefix+';Graph;')
    ?page.locator('[data-tid='+JSON.stringify(t.workflow_ref.prefix+';ModelForm;cmpDiagram')+']').locator(selector)
    :page.locator(selector);
  };
