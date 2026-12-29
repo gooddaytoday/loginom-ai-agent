@@ -13,11 +13,33 @@ const isMissing=response=>bodies(response).some(text=>text.startsWith('### Resul
 const trim=`const tab=page[Object.getOwnPropertySymbols(page).find(key=>key.description==='tabSymbol')];
   if(tab?._requests?.length>200){tab._requests.length=0;if(Array.isArray(tab._recentEventEntries))tab._recentEventEntries.length=0;}`;
 
+// Runs in the browser server. A reading of the screen is one function of 436 KB for the Loginom window. As text it was parsed by the
+// browser library and compiled by the window at every call. Now the window keeps it and a call carries a reference and its argument.
+// Only the browser protocol holds the reference, the scripts of the page do not see it.
+export function keepLargeFunctions(page){
+  const name=Symbol.for('loginom-dock.page-functions.v1');
+  if(page[name]||typeof page.evaluateHandle!=='function')return;
+  const send=page.evaluate.bind(page),kept=page[name]=new Map();
+  page.on('framenavigated',frame=>{if(frame===page.mainFrame())kept.clear();});
+  page.evaluate=async(fn,argument)=>{
+    const source=typeof fn==='function'?String(fn):'';
+    if(source.length<16384)return send(fn,argument);
+    if(!kept.has(source))kept.set(source,page.evaluateHandle('('+source+')').catch(()=>undefined));
+    const reference=await kept.get(source);
+    if(reference)try{return await send(([run,value])=>run(value),[reference,argument]);}
+    // Refused before the function started: the document changed, or the library dropped its oldest references. Any other failure belongs
+    // to the function.
+    catch(error){if(!/: (?:JSHandles can be evaluated only in the context they were created|JSHandle is disposed|(?:arg\.handles\[0\]: )?no object with guid |(?:arg\.handles\[0\]: )?The object has been collected to prevent)/.test(String(error?.message)))throw error;}
+    kept.delete(source);
+    return send(fn,argument);
+  };
+}
+
 export function withCodeLibrary(client,functions){
   const library=functions.map(fn=>{const source=fn.toString();return {source,key:createHash('sha256').update(source).digest('hex').slice(0,16)};});
   const sent=new Map(),call=client.callTool.bind(client);
   const send=({key,source},schema,options)=>{
-    const code=`async page=>{(${store}??=new Map()).set(${JSON.stringify(key)},(${source}));return 'kept';}`;
+    const code=`async page=>{(${store}??=new Map()).set(${JSON.stringify(key)},(${source}));(${keepLargeFunctions.toString()})(page);return 'kept';}`;
     const pending=call({name:'browser_run_code_unsafe',arguments:{code}},schema,options)
       .then(response=>response?.isError!==true&&bodies(response).some(text=>text.startsWith('### Result\n"kept"')));
     sent.set(key,pending);
