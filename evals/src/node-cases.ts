@@ -1,3 +1,5 @@
+export const crossTableChecks = ["input", "crosstable", "graph", "export", "result", "sequence"]
+
 export const nodeCaseIds = [
   "crosstable-fixed-sum", "crosstable-sliding-average", "crosstable-reconfigure",
   "crosstable-multi-row-keys", "crosstable-min-max", "crosstable-sliding-source-refresh",

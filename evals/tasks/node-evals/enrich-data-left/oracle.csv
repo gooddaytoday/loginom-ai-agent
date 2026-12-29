@@ -1,0 +1,10 @@
+RowID,Key,Amount,Note,RefName,RefRate
+1,1,1.25,first,b1,0.5
+1,1,1.25,first,b1copy,0.75
+2,2,2.5,,b2,1.25
+3,3,-0.125,?,?,?
+4,?,0,missing-key,b-null,2.5
+4,?,0,missing-key,b-null-copy,3.5
+5,1,4.75,repeat-main,b1,0.5
+5,1,4.75,repeat-main,b1copy,0.75
+6,4,8,unmatched,?,?

@@ -6,43 +6,39 @@ import { checkOracle } from "./oracle"
 import { readdir } from "node:fs/promises"
 import { checkNodeXml, readNodeXml } from "./node-xml"
 import { checkNodeEvidence } from "./node-evidence"
-import { coverageCaseIds, nodeCaseIds } from "./node-cases"
+import { coverageCaseIds, crossTableChecks, nodeCaseIds } from "./node-cases"
 import { collectNodeNativeEvidence } from "./node-native"
 import { collectTextImportEvidence, textImportIds, textImportChecks, validateTextImportAttempt } from "./text-import"
 import { confirmedProfileArchive } from "./profile-archive"
+import { genericNodeCaseIds, genericNodeChecks, validateGenericNodeArtifacts } from "./generic-node-evals"
+
+type NodeTask = { id: string; checklist: { id: string; required?: boolean }[] }
+type NodeSlot = Pick<SlotDefinition, "id" | "profileDir" | "historyDir">
+
+export function nodeCaseChecks(id: string) {
+  if (genericNodeCaseIds.includes(id)) return genericNodeChecks
+  if (textImportIds.includes(id)) return textImportChecks
+  if ((nodeCaseIds as readonly string[]).includes(id)) return crossTableChecks
+}
 
 export async function assessNodeAttempt(input: { runDir: string; taskId: string; tasksDir: string;
-  slot?: Pick<SlotDefinition, "id" | "profileDir" | "historyDir"> }) {
+  slot?: NodeSlot }) {
   const errors: string[] = [], failures: string[] = []
   const prefix = `${input.taskId}#1:`
   const directory = path.join(input.runDir, input.taskId, "1")
   let result: AttemptResult | undefined
   try {
-    const task = await Bun.file(path.join(input.tasksDir, input.taskId, "task.json")).json() as { id: string; checklist: { id: string; required?: boolean }[] }
-    if (task.id !== input.taskId || !(nodeCaseIds as readonly string[]).includes(task.id) && !textImportIds.includes(task.id))
-      throw Error("unsupported node case or task identity differs")
+    const task = await Bun.file(path.join(input.tasksDir, input.taskId, "task.json")).json() as NodeTask
+    const checks = nodeCaseChecks(task.id)
+    if (task.id !== input.taskId || !checks) throw Error("unsupported node case or task identity differs")
     for (const item of task.checklist)
-      if (item.required && !(textImportIds.includes(task.id) ? textImportChecks : ["input", "crosstable", "graph", "export", "result", "sequence"]).includes(item.id))
+      if (item.required && !checks.includes(item.id))
         throw Error(`unknown required ID: ${item.id}`)
     result = await Bun.file(path.join(directory, "result.json")).json() as AttemptResult
     if (result.task_id !== input.taskId || result.attempt !== 1) throw Error("attempt identity differs")
     if (!["completed", "failed", "timeout", "no_artifact"].includes(result.status) || result.harness_error || result.failure_kind === "provider" ||
       result.judge_status !== "skipped" || result.pass !== null || result.score !== null) throw Error(`technical node result: ${result.status}`)
-    if (result.cleanup_error) throw Error("cleanup unconfirmed")
-    const cleanup = await Bun.file(path.join(directory, "cleanup.json")).json()
-    if (cleanup.processes?.observation_mode === "unit_after_exit") throw Error("unit_after_exit cleanup evidence cannot confirm node attempt")
-    if (input.slot) {
-      if (result.slot_id !== input.slot.id) throw Error("cleanup evidence unconfirmed")
-      if (result.environment_cleanup?.status === "failed") {
-        if (cleanup.processes?.status !== "failed") throw Error("cleanup evidence unconfirmed")
-      } else if (result.environment_cleanup?.status !== "confirmed" || cleanup.slotId !== input.slot.id || typeof cleanup.archive !== "string" ||
-        !/^[a-f0-9]{64}$/.test(cleanup.serverEpoch ?? "") || cleanup.processes?.error !== null || cleanup.processes?.observation_mode !== "continuous")
-        throw Error("cleanup evidence unconfirmed")
-      await confirmedProfileArchive(directory, input.slot.profileDir, input.slot.historyDir)
-    } else if (result.environment_cleanup?.status !== "confirmed" || cleanup.result?.status !== "confirmed" || cleanup.result?.error || cleanup.processes?.status !== "confirmed" ||
-      !["processes", "diagnostics", "writer", "ready"].every(stage => cleanup.stages?.some((item: { stage: string; status: string }) => item.stage === stage && item.status === "confirmed")) ||
-      !cleanup.stages?.some((item: { stage: string; status: string }) => ["pruning", "profile_history"].includes(item.stage) && item.status === "confirmed"))
-      throw Error("cleanup evidence unconfirmed")
+    await assertNodeCleanup(directory, result, input.slot)
     if (result.status !== "completed") failures.push(`${prefix} ${result.status}`)
     if (result.status === "completed") {
       const native = task.id === "crosstable-min-max" || coverageCaseIds.includes(task.id)
@@ -51,7 +47,7 @@ export async function assessNodeAttempt(input: { runDir: string; taskId: string;
         if (native) await collectNodeNativeEvidence(directory, profile, input.slot?.historyDir)
         if (textImportIds.includes(task.id)) await collectTextImportEvidence(directory, profile, input.slot?.historyDir)
       }
-      const content = await validateNodeAttempt(path.join(input.tasksDir, task.id), directory, result.package_path ?? undefined)
+      const content = await validateNodeContent(task, path.join(input.tasksDir, task.id), directory, result.package_path ?? undefined)
       errors.push(...content.errors.map(error => `${prefix} ${error}`))
       failures.push(...content.failures.map(failure => `${prefix} ${failure}`))
     }
@@ -62,12 +58,46 @@ export async function assessNodeAttempt(input: { runDir: string; taskId: string;
       cleanup: result.environment_cleanup?.status, infra_retry_initial: result.infra_retry?.initial ?? null, verdict }] : [] }
 }
 
+async function assertNodeCleanup(directory: string, result: AttemptResult, slot?: NodeSlot) {
+  if (result.cleanup_error) throw Error("cleanup unconfirmed")
+  const cleanup = await Bun.file(path.join(directory, "cleanup.json")).json()
+  if (cleanup.processes?.observation_mode === "unit_after_exit") throw Error("unit_after_exit cleanup evidence cannot confirm node attempt")
+  if (slot) {
+    if (result.slot_id !== slot.id) throw Error("cleanup evidence unconfirmed")
+    if (result.environment_cleanup?.status === "failed") {
+      if (cleanup.processes?.status !== "failed") throw Error("cleanup evidence unconfirmed")
+    } else if (result.environment_cleanup?.status !== "confirmed" || cleanup.slotId !== slot.id || typeof cleanup.archive !== "string" ||
+      !/^[a-f0-9]{64}$/.test(cleanup.serverEpoch ?? "") || cleanup.processes?.error !== null || cleanup.processes?.observation_mode !== "continuous")
+      throw Error("cleanup evidence unconfirmed")
+    await confirmedProfileArchive(directory, slot.profileDir, slot.historyDir)
+  } else if (result.environment_cleanup?.status !== "confirmed" || cleanup.result?.status !== "confirmed" || cleanup.result?.error || cleanup.processes?.status !== "confirmed" ||
+    !["processes", "diagnostics", "writer", "ready"].every(stage => cleanup.stages?.some((item: { stage: string; status: string }) => item.stage === stage && item.status === "confirmed")) ||
+    !cleanup.stages?.some((item: { stage: string; status: string }) => ["pruning", "profile_history"].includes(item.stage) && item.status === "confirmed"))
+    throw Error("cleanup evidence unconfirmed")
+}
+
 export async function validateNodeAttempt(taskDir: string, attemptDir: string, packagePath?: string) {
-  const task = await Bun.file(path.join(taskDir, "task.json")).json() as { id: string; checklist: { id: string; required?: boolean }[] }
+  const task = await Bun.file(path.join(taskDir, "task.json")).json() as NodeTask
+  if (genericNodeCaseIds.includes(task.id)) {
+    try {
+      const result = await Bun.file(path.join(attemptDir, "result.json")).json() as AttemptResult
+      if (result.task_id !== task.id || result.status !== "completed") throw Error("completed attempt identity required")
+      await assertNodeCleanup(attemptDir, result)
+      return await validateNodeContent(task, taskDir, attemptDir, packagePath)
+    } catch (error) {
+      return { errors: [error instanceof Error ? error.message : String(error)], failures: [] }
+    }
+  }
+  return validateNodeContent(task, taskDir, attemptDir, packagePath)
+}
+
+async function validateNodeContent(task: NodeTask, taskDir: string, attemptDir: string, packagePath?: string) {
   if (textImportIds.includes(task.id)) return validateTextImportAttempt(taskDir, attemptDir, packagePath)
-  if (!(nodeCaseIds as readonly string[]).includes(task.id)) return { errors: [`unsupported node case: ${task.id}`], failures: [] }
-  const known = ["input", "crosstable", "graph", "export", "result", "sequence"]
-  const errors = task.checklist.filter((item) => item.required && !known.includes(item.id)).map((item) => `unknown required ID: ${item.id}`)
+  const checks = nodeCaseChecks(task.id)
+  if (!checks) return { errors: [`unsupported node case: ${task.id}`], failures: [] }
+  const errors = task.checklist.filter((item) => item.required && !checks.includes(item.id)).map((item) => `unknown required ID: ${item.id}`)
+  if (genericNodeCaseIds.includes(task.id))
+    return errors.length ? { errors, failures: [] } : validateGenericNodeArtifacts(taskDir, attemptDir)
   const failures = await Bun.file(path.join(attemptDir, "artifact/package.lgp")).exists() ? [] : ["missing artifact/package.lgp"]
   const required = new Set(task.checklist.filter(i => i.required).map(i => i.id))
   if (!failures.length && ["input", "crosstable", "graph", "export", "sequence"].some(id => required.has(id))) {
@@ -119,10 +149,11 @@ async function validateRun(runDir: string, taskIds: string[], tasksDir: string) 
     summary.tasks.length !== taskIds.length || summary.tasks.some(t => !taskIds.includes(t.id)) || new Set(summary.tasks.map(t => t.id)).size !== taskIds.length)
     errors.push("incomplete/unexpected task collection or repeat")
   for (const id of taskIds) {
-    if (!(nodeCaseIds as readonly string[]).includes(id) && !textImportIds.includes(id)) errors.push(`unsupported node case: ${id}`)
+    const checks = nodeCaseChecks(id)
+    if (!checks) errors.push(`unsupported node case: ${id}`)
     const task = await Bun.file(path.join(tasksDir, id, "task.json")).json()
     if (task.id !== id) errors.push(`${id}: task identity differs`)
-    for (const item of task.checklist) if (item.required && !(textImportIds.includes(id) ? textImportChecks : ["input", "crosstable", "graph", "export", "result", "sequence"]).includes(item.id))
+    for (const item of task.checklist) if (item.required && !checks?.includes(item.id))
       errors.push(`${id}: unknown required ID: ${item.id}`)
   }
   const failures = summary.tasks.flatMap((task) => task.attempts.flatMap((attempt) =>
