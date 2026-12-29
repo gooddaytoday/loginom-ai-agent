@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import re
 import sys
 from pathlib import Path
 
@@ -29,10 +30,7 @@ def _table_identity(payload: dict) -> tuple[str, ...] | None:
     return identity if all(isinstance(value, str) and value for value in identity) else None
 
 
-def _check_xlsx(xlsx_path: Path, csv_path: Path) -> tuple[bool, str]:
-    if not csv_path.is_file():
-        return False, f"fixture csv missing: {csv_path.name}"
-    expected = oc.load_csv_rows(csv_path, delimiter=",")
+def _check_xlsx(xlsx_path: Path, expected: list[dict[str, str]]) -> tuple[bool, str]:
     if not expected:
         return False, "fixture CSV has no data rows"
     try:
@@ -66,6 +64,51 @@ def _check_xlsx(xlsx_path: Path, csv_path: Path) -> tuple[bool, str]:
     if actual_values != expected_values:
         return False, "xlsx row values do not match fixture CSV"
     return True, f"file={xlsx_path.name} rows={len(data_rows)} total={sum(actual_amounts):.2f} desc=True"
+
+
+def _amount_pattern(amount: str) -> str:
+    whole, cents = f"{_to_float(amount):,.2f}".split(".")
+    fraction_digits = cents.rstrip("0")
+    variants = []
+    for grouping, decimal in ((",", "."), (".", ","), (" ", "."), (" ", ","), ("", "."), ("", ",")):
+        digits = re.escape(whole.replace(",", grouping)).replace(r"\ ", r"[ \u00a0\u202f]")
+        fraction = re.escape(decimal) + (fraction_digits + "0*" if fraction_digits else "0+")
+        variants.append(digits + (fraction if fraction_digits else f"(?:{fraction})?"))
+    return "(?:" + "|".join(variants) + ")"
+
+
+def _check_final_top_ten(text: str, expected: list[dict[str, str]]) -> tuple[bool, str]:
+    if not text.strip() or not expected:
+        return False, "final answer or fixture rows are missing"
+    top_rows = sorted(expected, key=lambda row: _to_float(row["Amount"]), reverse=True)[:10]
+    # Keep one full record per line in the same order as the sorted table.
+    lines = iter(text.translate(str.maketrans("", "", "*`")).casefold().splitlines())
+    for rank, row in enumerate(top_rows, 1):
+        amount = re.compile(r"(?<![\w+-])(?<!\d[.,])" + _amount_pattern(row["Amount"]) + r"(?!\w|[.,]\d)")
+        fields = [
+            re.compile(r"(?<!\w)(?<!\d[.,])" + re.escape(row[name].strip().casefold()) + r"(?!\w|[.,]\d)")
+            for name in ("OrderId", "Region", "Category")
+        ]
+        for line in lines:
+            line = re.sub(r"^\s*\d+[.)]\s+", "", line)
+            if "|" in line:
+                cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+                if len(cells) == 5 and cells[0] == str(rank):
+                    cells = cells[1:]
+                if len(cells) == 4 and any(
+                    amount.fullmatch(cell)
+                    and all(any(field.fullmatch(value) for value in cells[:index] + cells[index + 1:])
+                            for field in fields)
+                    for index, cell in enumerate(cells)
+                ):
+                    break
+            else:
+                found = amount.search(line)
+                if found and all(field.search(line[:found.start()] + " " + line[found.end():]) for field in fields):
+                    break
+        else:
+            return False, f"missing or out-of-order row at rank {rank}"
+    return True, f"reported_rows={len(top_rows)}"
 
 
 def evaluate(
@@ -114,11 +157,13 @@ def evaluate(
             if isinstance(sha256, str) and sha256:
                 export_hashes.add(sha256)
 
+    expected = oc.load_csv_rows(csv_path, delimiter=",") if csv_path.is_file() else []
+    final_ok, final_detail = _check_final_top_ten(events["final_text"], expected)
     xlsx_ok, xlsx_detail = False, "no archived XLSX matches a verified export from the detailed table"
     if archive_dir and export_hashes:
         for xlsx in sorted(archive_dir.rglob("*.xlsx")):
             if xlsx.is_file() and oc.sha256_file(xlsx) in export_hashes:
-                xlsx_ok, xlsx_detail = _check_xlsx(xlsx, csv_path)
+                xlsx_ok, xlsx_detail = _check_xlsx(xlsx, expected)
                 if xlsx_ok:
                     break
 
@@ -129,6 +174,7 @@ def evaluate(
         oc.make_check("no_dock_action_inspect", not hallucinated, f"hallucinated_calls={len(hallucinated)}"),
         oc.make_check("detail_panel_checked", bool(export_hashes), f"matched_export_hashes={len(export_hashes)}"),
         oc.make_check("xlsx_matches_oracle", xlsx_ok, xlsx_detail),
+        oc.make_check("final_top_ten", final_ok, final_detail),
         oc.make_check("save_count_zero", save_count == 0, f"save_count={save_count}"),
         oc.make_check("lgp_unchanged", lgp_ok, lgp_detail),
         oc.make_check("archived_db", db_ok, db_detail),

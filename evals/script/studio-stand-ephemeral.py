@@ -198,8 +198,6 @@ def _resolve_playwright_env() -> dict[str, str]:
         os.environ.get("STUDIO_EPHEMERAL_PLAYWRIGHT_PATH", ""),
         str(repo_root / "packages/loginom-runtime/client/node_modules/playwright-core"),
         str(repo_root / "evals/.bundle/runtime/client/node_modules/playwright-core"),
-        str(Path.home() / "git/loginom-ai-agent/packages/loginom-runtime/client/node_modules/playwright-core"),
-        str(Path.home() / "git/loginom-ai-agent/evals/.bundle/runtime/client/node_modules/playwright-core"),
     ]
     pw_path = next((p for p in pw_candidates if p and Path(p).exists()), "playwright-core")
 
@@ -824,11 +822,14 @@ def _inspect_for_teardown(runner: SystemRunner, kind: str, name: str) -> dict | 
 
 
 def cmd_teardown(runner: SystemRunner, *, state_dir: Path | None, run_id: str | None) -> dict:
-    if state_dir and not run_id:
-        stand_file = state_dir / "stand.json"
-        if stand_file.is_file():
-            meta = json.loads(stand_file.read_text(encoding="utf-8"))
-            run_id = meta.get("run_id")
+    if state_dir:
+        for filename in ("stand.json", "stand-pending.json"):
+            state_file = state_dir / filename
+            if state_file.is_file():
+                recorded_id = json.loads(state_file.read_text(encoding="utf-8"))["run_id"]
+                if run_id is not None and run_id != recorded_id:
+                    raise StandError(f"run-id does not match {filename}")
+                run_id = validate_run_id(recorded_id)
     if not run_id:
         return {"action": "teardown", "status": "noop"}
     names = stand_names(run_id)
@@ -854,6 +855,7 @@ def cmd_teardown(runner: SystemRunner, *, state_dir: Path | None, run_id: str | 
         if creds_dir.exists():
             shutil.rmtree(creds_dir)
         (state_dir / "stand.json").unlink(missing_ok=True)
+        (state_dir / "stand-pending.json").unlink(missing_ok=True)
     return {"action": "teardown", "run_id": run_id, "removed_containers": removed, "removed_network": net_removed}
 
 
@@ -872,6 +874,9 @@ def cmd_up(
     validate_run_id(run_id)
     validate_port(port)
     names = stand_names(run_id)
+    pending = state_dir / "stand-pending.json"
+    if pending.exists() or (state_dir / "stand.json").exists():
+        raise StandError("stand state already exists; tear it down before starting another stand")
     state_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(state_dir, 0o700)
     creds_dir = state_dir / "credentials"
@@ -885,9 +890,10 @@ def cmd_up(
         gn_bytes = gnclient_ini.read_bytes()
 
     subnet = _find_free_subnet(runner)
-    created_network = False
-    created_server = False
-    created_http = False
+    _write_private_json(pending, {
+        "run_id": run_id, "network": names["network"],
+        "server_container": names["server"], "http_container": names["http"],
+    })
     try:
         runner.run([
             "docker", "network", "create",
@@ -896,7 +902,6 @@ def cmd_up(
             "--label", f"{LABEL_RUN_ID}={run_id}",
             names["network"],
         ])
-        created_network = True
 
         runner.run([
             "docker", "create",
@@ -910,7 +915,6 @@ def cmd_up(
             "--restart", "no",
             server_image,
         ])
-        created_server = True
 
         entries: list[tuple[str, bytes | None, int]] = [
             ("workdir", None, 0o700),
@@ -935,7 +939,6 @@ def cmd_up(
             "--restart", "no",
             http_image,
         ])
-        created_http = True
 
         server_json = json.dumps({"wsproxy": True}).encode("utf-8")
         _docker_cp_tar(
@@ -989,13 +992,13 @@ def cmd_up(
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
         }
         _write_private_json(state_dir / "stand.json", meta)
+        pending.unlink()
         return {"action": "up", "status": "ready", **{k: v for k, v in meta.items() if k != "credentials_files"}}
-    except Exception as startup_error:
-        if created_http or created_server or created_network:
-            try:
-                cmd_teardown(runner, state_dir=state_dir, run_id=run_id)
-            except Exception as rollback_error:
-                raise StandError(f"startup failed: {startup_error}; rollback failed: {rollback_error}") from rollback_error
+    except BaseException as startup_error:
+        try:
+            cmd_teardown(runner, state_dir=state_dir, run_id=run_id)
+        except Exception as rollback_error:
+            raise StandError(f"startup failed: {startup_error}; rollback failed: {rollback_error}") from rollback_error
         raise
 
 

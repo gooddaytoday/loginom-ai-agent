@@ -110,6 +110,26 @@ class TestS09Oracle(unittest.TestCase):
                 res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs), exit_code=0, now=NOW)
                 self.assertEqual(res["verdict"], "PASS", res["failures"])
 
+    def test_daily_schedule_end_must_include_a_future_occurrence(self) -> None:
+        for browser_tz, now, start, end, verdict in (
+            ("UTC", "2020-02-01T05:45:00Z", "2020-01-31T06:30:00", "2020-02-01T06:00:00", "FAIL"),
+            ("UTC", "2020-02-01T05:45:00Z", "2020-01-31T06:30:00", "2020-02-01T06:30:00", "PASS"),
+            ("UTC", "2020-02-01T05:45:00Z", "2020-01-31T06:30:00", "2020-02-01T07:00:00", "PASS"),
+            ("UTC", "2020-02-01T06:30:00Z", "2020-01-31T06:30:00", "2020-02-01T07:00:00", "FAIL"),
+            ("UTC", "2020-02-01T05:45:00Z", "2020-02-02T06:30:00", "2020-02-01T07:00:00", "FAIL"),
+            # After the fall-back transition, 06:30 local is 11:30 UTC.
+            ("America/New_York", "2020-10-31T11:00:00Z", "2020-10-31T06:30:00", "2020-11-01T11:00:00Z", "FAIL"),
+            ("America/New_York", "2020-10-31T11:00:00Z", "2020-10-31T06:30:00", "2020-11-01T11:30:00Z", "PASS"),
+        ):
+            with self.subTest(browser_tz=browser_tz, now=now, start=start, end=end), tempfile.TemporaryDirectory() as tmp:
+                jobs = _good_jobs()
+                jobs[1]["schedule"].update({"start_time": start, "end_time": end, "browser_timezone": browser_tz})
+                res = oracle.evaluate(**_setup(Path(tmp), _good_events(), jobs=jobs),
+                                      exit_code=0, now=datetime.fromisoformat(now.replace("Z", "+00:00")))
+                self.assertEqual(res["verdict"], verdict, res["failures"])
+                if verdict == "FAIL":
+                    self.assertTrue(any(f.startswith("daily_schedule_0630:") for f in res["failures"]))
+
     def test_fail_when_end_time_is_missing_or_invalid(self) -> None:
         for schedule_end in ({}, {"end_time": "invalid"}, {"edtEndTime": "2020-02-01T03:30:00.000Z"}):
             with self.subTest(schedule_end=schedule_end), tempfile.TemporaryDirectory() as tmp:

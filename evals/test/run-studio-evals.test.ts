@@ -247,7 +247,12 @@ test("cancelling an active attempt awaits wrapper exit and archives evidence bef
   }
 })
 
-test("the attempt worker refuses to start even setup when bubblewrap is unavailable", async () => {
+test.each([
+  { seed: "file", error: "bubblewrap" },
+  { seed: "missing", error: "OAuth seed must be a regular file" },
+  { seed: "directory", error: "OAuth seed must be a regular file" },
+  { seed: "symlink", error: "OAuth seed must be a regular file" },
+])("the attempt worker refuses to start setup for $seed seed without bubblewrap", async ({ seed, error }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-no-sandbox-"))
   try {
     const script = path.resolve(import.meta.dir, "../script/run-studio-evals.ts")
@@ -256,11 +261,14 @@ test("the attempt worker refuses to start even setup when bubblewrap is unavaila
     const creds = path.join(root, "creds.json")
     const auth = path.join(root, "auth.json")
     const attempt = path.join(root, "attempt")
+    await mkdir(attempt, { mode: 0o700 })
     await Bun.write(cli, `#!/bin/sh\n: > '${marker}'\nprintf '%s\\n' '{"browser":{"state":"verified"}}'\n`)
     await chmod(cli, 0o700)
     await Bun.write(path.join(root, "install", "cli-manifest.json"), "{}")
     await Bun.write(creds, JSON.stringify({ url: "http://localhost", username: "test", password: "example" }))
-    await Bun.write(auth, "{}")
+    if (seed === "file") await Bun.write(auth, "{}")
+    if (seed === "directory") await mkdir(auth)
+    if (seed === "symlink") await symlink(creds, auth)
     const run = Bun.spawn([process.execPath, script, "--attempt-worker"], {
       env: {
         PATH: root,
@@ -283,7 +291,8 @@ test("the attempt worker refuses to start even setup when bubblewrap is unavaila
     const [exit, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()])
     expect(await Bun.file(marker).exists()).toBe(false)
     expect(exit).toBe(2)
-    expect(stderr).toContain("bubblewrap")
+    expect(stderr).toContain(error)
+    if (seed !== "file") expect(await readdir(attempt)).not.toContain("cli-profile")
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -410,6 +419,83 @@ test.each([
   }
 }, 12000)
 
+test.each([
+  { oracleVerdict: "PASS", oracleExit: 1, verdict: "ERROR" },
+  { oracleVerdict: "FAIL", oracleExit: 0, verdict: "ERROR" },
+  { oracleVerdict: "FAIL", oracleExit: 2, verdict: "ERROR" },
+  { oracleVerdict: "FAIL", oracleExit: 1, verdict: "FAIL" },
+])("oracle report $oracleVerdict and exit $oracleExit produce $verdict", async ({ oracleVerdict, oracleExit, verdict }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-oracle-exit-"))
+  let attemptDir: string | undefined
+  try {
+    const [task] = await loadTasks(path.resolve(import.meta.dir, "../tasks/studio-functions"), ["s04-table-layout"])
+    const authFile = path.join(root, "auth.json")
+    await Bun.write(authFile, "{}")
+    const summary = await runTaskLifecycle({
+      task: task!,
+      runId: "oracle-test",
+      options: parseArgs(["--cli-bin", "/usr/bin/true", "--auth-file", authFile, "--out-dir", root]),
+      exec: async (cmd, opts) => {
+        if (cmd[0] !== "python3") {
+          attemptDir = opts.env!.STUDIO_EVAL_ATTEMPT_DIR!
+          await Bun.write(path.join(attemptDir, "worker-result.json"), '{"exit_code":0}')
+        }
+        if (cmd[1]!.endsWith("/oracle.py")) {
+          return defaultExec([
+            "python3", "-c",
+            "import json, sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps({'verdict': sys.argv[2]})); sys.exit(int(sys.argv[3]))",
+            cmd[cmd.indexOf("--output") + 1]!, oracleVerdict, String(oracleExit),
+          ], opts)
+        }
+        return { exitCode: 0, stdout: "", stderr: "" }
+      },
+    })
+    expect(summary).toMatchObject({ verdict, teardown_ok: true })
+    expect(await Bun.file(path.join(attemptDir!, "worker-result.json")).exists()).toBe(verdict === "ERROR")
+    if (verdict === "ERROR") expect(summary.error).toContain(attemptDir!)
+  } finally {
+    if (attemptDir) await rm(attemptDir, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.getuid?.() === 0)("a diagnostic read failure preserves the unarchived attempt", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-diagnostic-"))
+  let attemptDir: string | undefined
+  let diagnostic: string | undefined
+  try {
+    const [task] = await loadTasks(path.resolve(import.meta.dir, "../tasks/studio-functions"), ["s04-table-layout"])
+    const authFile = path.join(root, "auth.json")
+    await Bun.write(authFile, "{}")
+    const summary = await runTaskLifecycle({
+      task: task!,
+      runId: "diagnostic-test",
+      options: parseArgs(["--cli-bin", "/usr/bin/true", "--auth-file", authFile, "--out-dir", root]),
+      exec: async (cmd, opts) => {
+        if (cmd[0] !== "python3") {
+          attemptDir = opts.env!.STUDIO_EVAL_ATTEMPT_DIR!
+          diagnostic = path.join(attemptDir, "cli-profile", "loginom", "startup-phases.jsonl")
+          await Bun.write(diagnostic, "startup evidence")
+          await chmod(diagnostic, 0)
+          await Bun.write(path.join(attemptDir, "worker-result.json"), '{"exit_code":0}')
+        }
+        if (cmd[1]!.endsWith("/oracle.py")) {
+          await Bun.write(cmd[cmd.indexOf("--output") + 1]!, '{"verdict":"PASS"}')
+        }
+        return { exitCode: 0, stdout: "", stderr: "" }
+      },
+    })
+    expect(summary).toMatchObject({ verdict: "ERROR", teardown_ok: true })
+    expect(summary.error).toContain(`Directory retained for recovery: ${attemptDir}`)
+    expect(await Bun.file(path.join(root, task!.id, "archive", "loginom-diagnostics", "startup-phases.jsonl")).exists()).toBe(false)
+    await chmod(diagnostic!, 0o600)
+    expect(await Bun.file(diagnostic!).text()).toBe("startup evidence")
+  } finally {
+    if (attemptDir) await rm(attemptDir, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test.skipIf(process.getuid?.() === 0)("runTaskLifecycle reports a removal error after a passing oracle", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-removal-"))
   let attemptDir: string | undefined
@@ -452,7 +538,8 @@ test.skipIf(process.getuid?.() === 0)("runTaskLifecycle reports a removal error 
 test.skipIf(process.platform !== "linux" || !Bun.which("bwrap")).each([
   { exit: 7, browser: "unknown", error: "Headless setup failed (exit=7)" },
   { exit: 0, browser: "unverified", error: "Headless setup did not verify the browser" },
-])("setup exit $exit with browser $browser is a harness error", async ({ exit, browser, error }) => {
+  { exit: 0, browser: "verified", error: undefined },
+])("setup bootstraps the profile before run (exit $exit, browser $browser)", async ({ exit, browser, error }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "evals-studio-setup-error-"))
   try {
     const [task] = await loadTasks(path.resolve(import.meta.dir, "../tasks/studio-functions"), ["s04-table-layout"])
@@ -460,11 +547,34 @@ test.skipIf(process.platform !== "linux" || !Bun.which("bwrap")).each([
     const auth = path.join(root, "auth.json")
     const taskOut = path.join(root, "out", task!.id)
     await Bun.write(path.join(root, "install", "cli-manifest.json"), "{}")
-    await Bun.write(auth, "{}")
+    const authSeed = '{ "openai": {} }'
+    await Bun.write(auth, authSeed)
     await Bun.write(cli, `#!/bin/sh
-if [ "$1" != loginom ] || [ "$2" != setup ]; then
+set -eu
+profile="$LOGINOM_AI_AGENT_CLI_PROFILE"
+if [ "$1" = run ]; then
+  test -f "$profile/cli-profile.json"
+  test "$(stat -c %a "$profile/data/auth.json")" = 600
+  test "$(cat "$profile/data/auth.json")" = '${authSeed}'
+  test "$(stat -c %a "$profile/data")" = 700
+  test "$(stat -c %a "$profile/config")" = 700
+  grep -Fq '"loginom_*": "allow"' "$profile/config/loginom-ai-agent.json"
+  grep -q '"fixture_permission": "deny"' "$profile/config/loginom-ai-agent.json"
+  grep -q '"fixture_setting": true' "$profile/config/loginom-ai-agent.json"
   echo 'model command ran'
-  exit 99
+  exit 0
+fi
+test "$*" = 'loginom setup --headless --stdin-json --format json'
+test "$(stat -c %a "$profile")" = 700
+if [ ! -e "$profile/cli-profile.json" ]; then
+  entries=$(ls -A "$profile")
+  if [ -n "$entries" ] && [ "$entries" != .writer ]; then
+    echo PROFILE_FORMAT_INVALID >&2
+    exit 1
+  fi
+  printf '%s' '{"format":"loginom-cli","version":1,"channel":"stable"}' > "$profile/cli-profile.json"
+  mkdir -m 700 "$profile/data" "$profile/config"
+  printf '%s' '{"permission":{"fixture_permission":"deny"},"fixture_setting":true}' > "$profile/config/loginom-ai-agent.json"
 fi
 mkdir -p artifacts
 printf '%s' 'setup evidence' > artifacts/setup.txt
@@ -485,7 +595,7 @@ exit ${exit}
         }
         if (cmd[1]!.endsWith("/oracle.py")) {
           actions.push("oracle")
-          await Bun.write(cmd[cmd.indexOf("--output") + 1]!, JSON.stringify({ verdict: "FAIL" }))
+          await Bun.write(cmd[cmd.indexOf("--output") + 1]!, JSON.stringify({ verdict: "PASS" }))
         } else {
           const action = cmd[2]!
           actions.push(action)
@@ -500,9 +610,11 @@ exit ${exit}
         return { exitCode: 0, stdout: "", stderr: "" }
       },
     })
-    expect(summary).toMatchObject({ verdict: "ERROR", error, teardown_ok: true })
-    expect(actions).toEqual(["up", "seed", "wrapper", "teardown"])
-    expect(await Bun.file(path.join(taskOut, "events.jsonl")).text()).toBe("")
+    expect(summary).toMatchObject(error
+      ? { verdict: "ERROR", error, teardown_ok: true }
+      : { verdict: "PASS", teardown_ok: true })
+    expect(actions).toEqual(["up", "seed", "wrapper", ...(error ? [] : ["inspect", "oracle"]), "teardown"])
+    expect(await Bun.file(path.join(taskOut, "events.jsonl")).text()).toBe(error ? "" : "model command ran\n")
   } finally {
     await rm(root, { recursive: true, force: true })
   }

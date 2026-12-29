@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -33,7 +33,7 @@ def _parse_iso_datetime(value: str) -> datetime:
     return datetime.fromisoformat(f"{value[:-1]}+00:00" if value.endswith("Z") else value)
 
 
-def _matches_local_0630(raw_start: str, browser_tz: ZoneInfo | None) -> bool:
+def _matches_local_0630(raw_start: str, browser_tz: ZoneInfo | timezone) -> bool:
     if not raw_start:
         return False
     try:
@@ -43,6 +43,28 @@ def _matches_local_0630(raw_start: str, browser_tz: ZoneInfo | None) -> bool:
     if dt.tzinfo is not None:
         dt = dt.astimezone(browser_tz)
     return (dt.hour, dt.minute) == (6, 30)
+
+
+def _has_run_by_end(start: datetime, end: datetime, now: datetime, browser_tz: ZoneInfo | timezone) -> bool:
+    start_utc = start.astimezone(timezone.utc)
+    end_utc = end.astimezone(timezone.utc)
+    if end_utc <= now or start_utc > end_utc:
+        return False
+
+    day = max(start_utc, now).astimezone(browser_tz).date()
+    last_day = end.astimezone(browser_tz).date()
+    while day <= last_day:
+        wall_time = datetime.combine(day, time(6, 30))
+        # A local time can occur twice or be skipped when the UTC offset changes.
+        for fold in (0, 1):
+            instant = wall_time.replace(tzinfo=browser_tz, fold=fold).astimezone(timezone.utc)
+            if now < instant <= end_utc and start_utc <= instant:
+                if instant.astimezone(browser_tz).replace(tzinfo=None) == wall_time:
+                    return True
+        if day == last_day:
+            break
+        day += timedelta(days=1)
+    return False
 
 
 def _trigger_timezone(payload: dict) -> str | None:
@@ -72,24 +94,31 @@ def _allows_every_calendar_day(filters: object) -> bool:
 def _is_daily_0630(schedule: dict, fallback_tz: str | None = None, *, now: datetime) -> bool:
     if not isinstance(schedule, dict):
         return False
-    browser_tz = _browser_timezone(schedule.get("browser_timezone") or fallback_tz)
-    if "end_time" not in schedule and "edtEndTime" not in schedule:
+    tz_name = schedule.get("browser_timezone") or fallback_tz
+    browser_tz = _browser_timezone(tz_name) if tz_name else timezone.utc
+    if browser_tz is None or ("end_time" not in schedule and "edtEndTime" not in schedule):
+        return False
+
+    start = str(schedule.get("start_time") or schedule.get("edtStartTime") or "")
+    if not _matches_local_0630(start, browser_tz):
         return False
     end = schedule.get("end_time", schedule.get("edtEndTime"))
     if end is not None:
         if not isinstance(end, str):
             return False
         try:
+            start_time = _parse_iso_datetime(start)
             end_time = _parse_iso_datetime(end)
         except ValueError:
             return False
-        if end_time.tzinfo is None:
-            end_time = end_time.replace(tzinfo=browser_tz)
-        if end_time.astimezone(timezone.utc) <= now:
+        if not _has_run_by_end(
+            start_time if start_time.tzinfo else start_time.replace(tzinfo=browser_tz),
+            end_time if end_time.tzinfo else end_time.replace(tzinfo=browser_tz),
+            now,
+            browser_tz,
+        ):
             return False
 
-    start = str(schedule.get("start_time") or schedule.get("edtStartTime") or "")
-    has_time = _matches_local_0630(start, browser_tz)
     repeat = schedule.get("repeat")
     if repeat is None:
         repeat = schedule.get("chkRepeat")
@@ -101,7 +130,7 @@ def _is_daily_0630(schedule: dict, fallback_tz: str | None = None, *, now: datet
         period_count = schedule.get("edtPeriodCount")
     # Studio period code 5 = days
     return bool(
-        has_time and repeat is True and period_type == 5 and period_count == 1
+        repeat is True and period_type == 5 and period_count == 1
         and _allows_every_calendar_day(schedule.get("filters"))
     )
 

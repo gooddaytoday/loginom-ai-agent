@@ -101,7 +101,50 @@ class TestStudioStandEphemeral(unittest.TestCase):
             self.assertNotIn("--mount", run_http)
             meta = json.loads((state / "stand.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["port"], 18610)
+            self.assertFalse((state / "stand-pending.json").exists())
             self.assertNotIn("password", json.dumps(meta).lower())
+
+    def test_keyboard_interrupt_during_readiness_rolls_back(self) -> None:
+        class InterruptedRunner(FakeRunner):
+            def http_get_status(self, url, timeout=5):
+                raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            runner = InterruptedRunner()
+            with self.assertRaises(KeyboardInterrupt):
+                MOD.cmd_up(runner, run_id="demo-1", port=18610, state_dir=state, provision_users=False)
+            names = MOD.stand_names("demo-1")
+            for name in (names["http"], names["server"]):
+                self.assertIn(["docker", "rm", "-f", name], runner.calls)
+            self.assertIn(["docker", "network", "rm", names["network"]], runner.calls)
+            self.assertFalse((state / "stand-pending.json").exists())
+            self.assertEqual(MOD.cmd_teardown(runner, state_dir=state, run_id=None)["status"], "noop")
+
+    def test_teardown_recovers_after_up_dies_before_stand_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            proc = subprocess.run([sys.executable, "-c", """
+import os
+import sys
+from pathlib import Path
+from test_studio_stand_ephemeral import FakeRunner, MOD
+
+class KilledRunner(FakeRunner):
+    def http_get_status(self, url, timeout=5):
+        os._exit(137)
+
+MOD.cmd_up(KilledRunner(), run_id="demo-1", port=18610, state_dir=Path(sys.argv[1]), provision_users=False)
+""", str(state)], cwd=SCRIPT_PATH.parent, check=False)
+            self.assertEqual(proc.returncode, 137)
+            self.assertFalse((state / "stand.json").exists())
+            runner = FakeRunner()
+            result = MOD.cmd_teardown(runner, state_dir=state, run_id=None)
+            names = MOD.stand_names("demo-1")
+            self.assertEqual(result.get("removed_containers"), [names["http"], names["server"]])
+            self.assertTrue(result["removed_network"])
+            self.assertFalse((state / "stand-pending.json").exists())
+            self.assertEqual(MOD.cmd_teardown(runner, state_dir=state, run_id=None)["status"], "noop")
 
     def test_up_rolls_back_on_failure(self) -> None:
         runner = FakeRunner(fail_on="docker start")

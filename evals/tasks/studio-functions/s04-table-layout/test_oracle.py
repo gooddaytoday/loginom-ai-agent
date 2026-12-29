@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import sqlite3
@@ -84,7 +85,7 @@ def _write_xlsx(path: Path, rows: list[list[object]]) -> None:
 
 def _setup(
     tmp: Path, events: list[dict], xlsx_rows: list[list[object]] | None, *, export_view: str = "view-1",
-    export_hash: str | None = None,
+    export_hash: str | None = None, final_text: str = "| 2 | B | Y | 99 |\n| 3 | C | Z | 42.25 |\n| 1 | A | X | 10,50 |",
 ) -> tuple[dict, Path]:
     ep = tmp / "events.jsonl"
     sp = tmp / "stderr.txt"
@@ -100,6 +101,7 @@ def _setup(
         xlsx = export_dir / "table.xlsx"
         _write_xlsx(xlsx, xlsx_rows)
         events = [*events, _export_event(export_view, export_hash or hashlib.sha256(xlsx.read_bytes()).hexdigest())]
+    events = [*events, {"type": "text", "part": {"text": final_text}}]
     ep.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events), encoding="utf-8")
     csv_path = tmp / "sales.csv"
     csv_path.write_text("OrderId,Region,Category,Amount\n1,A,X,10.5\n2,B,Y,99.0\n3,C,Z,42.25\n", encoding="utf-8")
@@ -162,6 +164,33 @@ class TestS04Oracle(unittest.TestCase):
             kwargs, csv_path = _setup(Path(tmp), [_detail_event()], rows)
             res = oracle.evaluate(**kwargs, exit_code=0, csv_path=csv_path)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
+
+    def test_final_answer_must_report_the_top_ten_complete_rows(self) -> None:
+        fixture = Path(__file__).with_name("fixtures") / "sales_sample.csv"
+        with fixture.open(encoding="utf-8", newline="") as handle:
+            header, *data = csv.reader(handle)
+        ranked = sorted(data, key=lambda row: float(row[3]), reverse=True)
+        xlsx_rows = [header, *[[int(order_id), region, category, float(amount)]
+                               for order_id, region, category, amount in ranked]]
+        lines = []
+        for index, (order_id, region, category, amount) in enumerate(ranked[:10]):
+            value = f"{float(amount):,.2f}"
+            value = (value.replace(",", "\u202f").replace(".", ",") if index % 3 == 0 else
+                     value.translate(str.maketrans(",.", ".,")) if index % 3 == 1 else value)
+            lines.append(f"| {order_id} | {region} | {category} | {value} |")
+        for label, answer, verdict in (
+            ("empty", [], "FAIL"),
+            ("missing tenth row", lines[:9], "FAIL"),
+            ("missing cell", [lines[0].replace(ranked[0][2], ""), *lines[1:]], "FAIL"),
+            ("wrong order", lines[::-1], "FAIL"),
+            ("all rows", lines, "PASS"),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                kwargs, _ = _setup(Path(tmp), [_detail_event()], xlsx_rows, final_text="\n".join(answer))
+                res = oracle.evaluate(**kwargs, exit_code=0, csv_path=fixture)
+                self.assertEqual(res["verdict"], verdict, res["failures"])
+                if verdict == "FAIL":
+                    self.assertTrue(any(f.startswith("final_top_ten:") for f in res["failures"]))
 
     def test_fail_without_an_open_detail_panel_with_rows(self) -> None:
         rows = [["OrderId", "Region", "Category", "Amount"], [2, "B", "Y", 99.0], [3, "C", "Z", 42.25], [1, "A", "X", 10.5]]

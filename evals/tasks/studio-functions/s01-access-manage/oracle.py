@@ -13,6 +13,8 @@ import oracle_common as oc
 TASK_ID = "s01-access-manage"
 PACKAGE_DIR = "/qa_designer/packages"
 TARGET_REFERENCE = PACKAGE_DIR + "/shared_lib.lgp"
+# fixtures/base_mod.lgp: Unit_0/Info.xml (Расчёт)
+SEED_MODULE = ("Unit1", "a9702b04-d97b-4350-8d58-ba5cf900a05d")
 
 
 def _module_identity(payload: dict) -> tuple[str, str, str] | None:
@@ -21,7 +23,7 @@ def _module_identity(payload: dict) -> tuple[str, str, str] | None:
         return None
     document_id, module_id, guid = payload.get("document_id"), module.get("module_id"), module.get("guid")
     if all(isinstance(value, str) and value for value in (document_id, module_id, guid)):
-        return document_id, module_id, guid
+        return document_id, module_id, guid.strip('{}').lower()
     return None
 
 
@@ -67,6 +69,7 @@ def evaluate(
         identity for inp, out in successful_actions("module_rename")
         if inp.get("new_label") == "Выручка"
         and (identity := _module_identity(out)) is not None
+        and identity[1:] == SEED_MODULE
         and out["module"].get("label") == "Выручка"
     }
     confirmed_docs = {

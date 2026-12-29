@@ -2,7 +2,7 @@
 import os from "node:os"
 import path from "node:path"
 import { constants } from "node:fs"
-import { appendFile, chmod, cp, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises"
+import { appendFile, chmod, cp, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { loadTasks, type Task } from "../src/task"
 import { assertNoDebuggers, sandboxCommand, SandboxFailure } from "../src/sandbox"
 
@@ -179,8 +179,7 @@ export async function archiveProfileDatabaseAndArtifacts(
   }
   const artifactRoots = [path.join(workdir, "artifacts"), ...(await findNestedArtifactDirs(profileDir))]
   for (const root of artifactRoots) {
-    const info = await lstat(root).catch(() => undefined)
-    if (!info || !info.isDirectory() || info.isSymbolicLink()) continue
+    if (!(await lstatIfPresent(root))?.isDirectory()) continue
     const dest = path.join(archiveDir, "artifacts")
     await mkdir(dest, { recursive: true, mode: 0o700 })
     await cp(root, dest, { recursive: true, filter: async (source) => {
@@ -188,7 +187,7 @@ export async function archiveProfileDatabaseAndArtifacts(
       return entry.isFile() || entry.isDirectory()
     } })
   }
-  const resolvedArchive = await realpath(archiveDir).catch(() => path.resolve(archiveDir))
+  const resolvedArchive = await realpath(archiveDir)
   const seenXlsx = new Set<string>()
   const exportedDir = path.join(archiveDir, "artifacts", "exported")
   const usedNames = new Set<string>()
@@ -197,7 +196,7 @@ export async function archiveProfileDatabaseAndArtifacts(
     await Promise.all(searchRoots.map((root) => findExportedXlsx(root, resolvedArchive)))
   ).flat()
   for (const [idx, file] of xlsxFiles.entries()) {
-    const real = await realpath(file).catch(() => path.resolve(file))
+    const real = await realpath(file)
     if (seenXlsx.has(real)) continue
     seenXlsx.add(real)
     await mkdir(exportedDir, { recursive: true, mode: 0o700 })
@@ -215,7 +214,7 @@ export async function archiveProfileDatabaseAndArtifacts(
     await mkdir(diagDir, { recursive: true, mode: 0o700 })
     for (const file of diagFiles) {
       const rel = path.relative(loginomRoot, file).replaceAll(path.sep, "__")
-      const content = await Bun.file(file).text().catch(() => "")
+      const content = await readFile(file, "utf8")
       const dest = path.join(diagDir, rel)
       await Bun.write(dest, redactSecrets(content, secrets))
       await chmod(dest, 0o600)
@@ -253,10 +252,10 @@ async function findLoginomDiagnostics(root: string, depth = 0): Promise<string[]
 }
 
 async function findExportedXlsx(root: string, resolvedArchive: string, depth = 0): Promise<string[]> {
-  if (depth > 8) return []
-  const resolvedRoot = await realpath(root).catch(() => path.resolve(root))
+  if (depth > 8 || !(await lstatIfPresent(root))?.isDirectory()) return []
+  const resolvedRoot = await realpath(root)
   if (resolvedRoot === resolvedArchive || resolvedRoot.startsWith(resolvedArchive + path.sep)) return []
-  const entries = await archiveEntries(root)
+  const entries = await readdir(root, { withFileTypes: true })
   const found: string[] = []
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue
@@ -429,6 +428,7 @@ export async function runTaskLifecycle(input: {
   let attemptDir: string | undefined
   let authPreserved = true
   let archiveConfirmed = false
+  let oracleFailed = false
   let attemptRemovalFailed = false
   const secretsCheckPath = path.join(standState, "secrets-check.json")
   let summary: TaskSummary
@@ -536,6 +536,7 @@ export async function runTaskLifecycle(input: {
     input.signal?.throwIfAborted()
     await Bun.write(secretsCheckPath, JSON.stringify(secretValues))
     await chmod(secretsCheckPath, 0o600)
+    oracleFailed = true
     const oracleRes = await input.exec([
       "python3", path.join(input.task.dir, oracleScript),
       "--events", eventsPath,
@@ -556,8 +557,12 @@ export async function runTaskLifecycle(input: {
       failures?: string[]
     } | undefined
     if (!report || (report.verdict !== "PASS" && report.verdict !== "FAIL")) {
-      throw new Error(`oracle produced invalid report (exit=${oracleRes.exitCode})`)
+      throw new Error(`Oracle produced invalid report (exit=${oracleRes.exitCode}). Attempt directory retained: ${attemptDir}`)
     }
+    if (oracleRes.exitCode !== (report.verdict === "PASS" ? 0 : 1)) {
+      throw new Error(`Oracle verdict ${report.verdict} disagrees with exit=${oracleRes.exitCode}. Attempt directory retained: ${attemptDir}`)
+    }
+    oracleFailed = false
     summary = {
       task_id: input.task.id,
       run_id: input.runId,
@@ -584,7 +589,7 @@ export async function runTaskLifecycle(input: {
     }
   } finally {
     await rm(secretsCheckPath, { force: true }).catch(() => undefined)
-    if (attemptDir && attemptCleanupConfirmed && authPreserved && archiveConfirmed) {
+    if (attemptDir && attemptCleanupConfirmed && authPreserved && archiveConfirmed && !oracleFailed) {
       attemptRemovalFailed = await rm(attemptDir, { recursive: true, force: true }).then(() => false, () => true)
     }
     if (standStarted && attemptCleanupConfirmed) {
@@ -740,6 +745,9 @@ async function runAttemptWorker() {
   await Bun.write(stderrPath, "")
   await chmod(stderrPath, 0o600)
 
+  const auth = await readAuthFile(authFile)
+  if (!auth) throw new Error("OAuth seed must be a regular file")
+
   const workdir = path.join(attemptDir, "work")
   const profileDir = path.join(attemptDir, "cli-profile")
   const dataDir = path.join(profileDir, "data")
@@ -771,12 +779,6 @@ async function runAttemptWorker() {
   try {
     const setupBoundary = await sandboxCommand({ cmd: setupCmd, profileDir, workdir, env })
     await assertNoDebuggers()
-    await mkdir(dataDir, { mode: 0o700 })
-    await mkdir(configDir, { mode: 0o700 })
-    const auth = await readAuthFile(authFile)
-    if (!auth) throw new Error("OAuth seed must be a regular file")
-    await writeFile(path.join(dataDir, "auth.json"), auth.bytes, { mode: 0o600, flag: "wx" })
-    await Bun.write(path.join(configDir, "loginom-ai-agent.json"), JSON.stringify({ permission: { "loginom_*": "allow" } }, null, 2))
     await Bun.write(setupStdoutPath, "")
     await chmod(setupStdoutPath, 0o600)
     const setupStarted = Date.now()
@@ -812,6 +814,26 @@ async function runAttemptWorker() {
     if (browserState !== "verified") throw new Error("Headless setup did not verify the browser")
 
     if (interrupted) throw new Error("Attempt interrupted before model start")
+    if (!(await lstatIfPresent(path.join(profileDir, "cli-profile.json")))?.isFile()) {
+      throw new Error("Headless setup did not initialize the CLI profile")
+    }
+    for (const dir of [dataDir, configDir]) {
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      if (!(await lstat(dir)).isDirectory()) throw new Error("CLI profile subdirectory must be a directory")
+      await chmod(dir, 0o700)
+    }
+    await writeFile(path.join(dataDir, "auth.json"), auth.bytes, { mode: 0o600, flag: "wx" })
+    const configPath = path.join(configDir, "loginom-ai-agent.json")
+    const config = await readFile(configPath, { encoding: "utf8", flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })
+      .then((text) => JSON.parse(text), (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error
+        return {}
+      })
+    const permission = typeof config.permission === "string" ? { "*": config.permission } : config.permission
+    await writeFile(configPath, JSON.stringify({
+      ...config, permission: { ...permission, "loginom_*": "allow" },
+    }, null, 2), { mode: 0o600, flag: constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW })
+
     const runStarted = Date.now()
     await logWorker(`run start timeoutSec=${timeoutSec}`)
     const runCmd = [

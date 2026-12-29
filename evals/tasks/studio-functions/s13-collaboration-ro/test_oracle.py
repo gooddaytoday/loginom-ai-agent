@@ -65,6 +65,25 @@ class TestS13Oracle(unittest.TestCase):
             res = oracle.evaluate(**_setup(Path(tmp), _good()), exit_code=0)
             self.assertEqual(res["verdict"], "PASS", res["failures"])
 
+    def test_fail_on_mutating_collaboration_calls_without_saves(self) -> None:
+        for tool, parameters, status, applied in (
+            ("autosave", {"command": "configure"}, "SUCCEEDED", True),
+            ("autosave", {"command": "configure"}, "FAILED", True),
+            ("workspace", {"command": "inspect_state", "dismiss_read_only_toast": True}, "SUCCEEDED", False),
+            ("share", {"command": "copy"}, "SUCCEEDED", False),
+            ("share", {"command": "copy"}, "FAILED", False),
+        ):
+            with self.subTest(tool=tool, parameters=parameters, status=status), tempfile.TemporaryDirectory() as tmp:
+                mutation = _call(f"loginom_dock_collaboration_{tool}", parameters, {"applied": applied})
+                state = mutation["part"]["state"]
+                receipt = json.loads(state["output"])
+                receipt["status"] = status
+                state["output"] = json.dumps(receipt)
+                res = oracle.evaluate(**_setup(Path(tmp), [*_good(), mutation]), exit_code=0)
+                self.assertEqual(res["save_count"], 0)
+                self.assertEqual(res["verdict"], "FAIL", res["failures"])
+                self.assertTrue(any(f.startswith("no_collaboration_mutations:") for f in res["failures"]))
+
     def test_fail_when_only_share_url_is_replaced_with_another_package(self) -> None:
         evs = _good()
         state = evs[2]["part"]["state"]
