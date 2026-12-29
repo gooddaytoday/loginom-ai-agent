@@ -1,0 +1,5 @@
+name,type,value
+a1,integer,37
+zero,integer,0
+flag,boolean,False
+missing,integer,?

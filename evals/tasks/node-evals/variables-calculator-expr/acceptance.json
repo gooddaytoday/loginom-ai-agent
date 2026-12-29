@@ -1,0 +1,12 @@
+{
+  "required_type_fragments": [
+    "TBGCalcVariables",
+    "TBGVariablesToDataEngine",
+    "TBGExportTextFile"
+  ],
+  "linked_nodes": true,
+  "path": {
+    "to": "TBGExportTextFile",
+    "from": "TBGCalcVariables"
+  }
+}
