@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {basename, dirname, join, resolve} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 const DOMAIN_FILES = [
   ['registry-storage.mjs', 'STORAGE_STUDIO_OPS'],
@@ -33,7 +33,7 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   if (!existsSync(rootPath)) {
     throw new Error('Missing root registry.mjs');
   }
-  const rootSrc = readFileSync(rootPath, 'utf8');
+  const rootSrc = readFileSync(rootPath, 'utf8').replaceAll('\r\n', '\n');
   const freezeMarker = 'export const STUDIO_OPS = Object.freeze([';
   const freezeIdx = rootSrc.indexOf(freezeMarker);
   const suffixIdx = freezeIdx >= 0 ? rootSrc.indexOf(']);', freezeIdx + freezeMarker.length) : -1;
@@ -72,8 +72,8 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
     'core-reserved-identities.json',
   ]);
   const suffix = rootSrc.slice(suffixIdx + 3);
-  if (suffixReferencesDeletedRegistryFile(suffix, rootPath, expectedOpsFiles)) {
-    throw new Error('Root registry.mjs suffix references a domain registry file');
+  if (suffix.trim() !== CANONICAL_REGISTRY_SUFFIX) {
+    throw new Error('Root registry.mjs suffix differs from the canonical helper block; review manually before rollback');
   }
 
   const missingDomainFiles = DOMAIN_FILES.map(([fileName]) => fileName).filter(fileName => !existsSync(join(opsDir, fileName)));
@@ -277,230 +277,26 @@ export function rollbackStudioRouting(repoRoot, options = {}) {
   return report;
 }
 
-const REGEX_PREFIX_KEYWORDS = new Set([
-  'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete',
-  'new', 'of', 'await', 'yield', 'else', 'do', 'export', 'default',
-]);
-const PAREN_REGEX_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
-
-function unescapeJsLiteral(raw) {
-  return raw.replace(/\\(?:\r\n|[\r\n]|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))/g, (match, uBrace, u4, x2, ch) => {
-    if (uBrace !== undefined) {
-      const code = Number.parseInt(uBrace, 16);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
-    }
-    if (u4 !== undefined) return String.fromCharCode(Number.parseInt(u4, 16));
-    if (x2 !== undefined) return String.fromCharCode(Number.parseInt(x2, 16));
-    if (ch === undefined) return '';
-    if (ch === 'n') return '\n';
-    if (ch === 'r') return '\r';
-    if (ch === 't') return '\t';
-    if (ch === 'b') return '\b';
-    if (ch === 'f') return '\f';
-    if (ch === 'v') return '\v';
-    if (ch === '0') return '\0';
-    return ch;
-  });
-}
-
-function referencesDeletedRegistryFile(value, rootUrl, resolvedOpsDir, expectedOpsFiles) {
-  if (!value || !value.trim()) return false;
-  let resolvedPath;
-  try {
-    const url = new URL(value, rootUrl);
-    if (url.protocol !== 'file:') return false;
-    resolvedPath = fileURLToPath(url);
-  } catch {
-    return false;
-  }
-  if (resolve(dirname(resolvedPath)) !== resolvedOpsDir) return false;
-  const base = basename(resolvedPath);
-  return expectedOpsFiles.has(base) || /^registry-.+\.(?:mjs|manifest\.json)$/.test(base);
-}
-
-function suffixReferencesDeletedRegistryFile(suffix, rootPath, expectedOpsFiles) {
-  const literals = [];
-  collectStringLiterals(suffix, 0, suffix.length, literals, false);
-  const rootUrl = pathToFileURL(rootPath);
-  const resolvedOpsDir = resolve(dirname(rootPath));
-  return literals.some(raw => referencesDeletedRegistryFile(unescapeJsLiteral(raw), rootUrl, resolvedOpsDir, expectedOpsFiles));
-}
-
-function collectStringLiterals(src, start, end, out, stopOnBrace) {
-  let i = start;
-  let braceDepth = 0;
-  let canStartRegex = true;
-  let lastKeyword = '';
-  const parenRegexStack = [];
-  while (i < end) {
-    const ch = src[i];
-    const next = src[i + 1];
-    if (/\s/.test(ch)) {
-      i += 1;
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < end && src[i] !== '\n' && src[i] !== '\r') i += 1;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i + 1 < end && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
-      i += 2;
-      continue;
-    }
-    if (ch === '/') {
-      if (canStartRegex) {
-        let j = i + 1;
-        let inClass = false;
-        let closed = false;
-        while (j < end && src[j] !== '\n' && src[j] !== '\r') {
-          if (src[j] === '\\') {
-            if (j + 1 < end && src[j + 1] !== '\n' && src[j + 1] !== '\r') {
-              j += 2;
-              continue;
-            }
-            break;
-          }
-          if (src[j] === '[') inClass = true;
-          else if (src[j] === ']') inClass = false;
-          else if (src[j] === '/' && !inClass) {
-            closed = true;
-            j += 1;
-            break;
-          }
-          j += 1;
-        }
-        if (closed) {
-          while (j < end && /[A-Za-z]/.test(src[j])) j += 1;
-          i = j;
-          canStartRegex = false;
-          lastKeyword = '';
-          continue;
-        }
-      }
-      i += 1;
-      canStartRegex = true;
-      lastKeyword = '';
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      const quote = ch;
-      let j = i + 1;
-      while (j < end && src[j] !== '\n' && src[j] !== '\r') {
-        if (src[j] === '\\') {
-          j += src[j + 1] === '\r' && src[j + 2] === '\n' ? 3 : 2;
-          continue;
-        }
-        if (src[j] === quote) break;
-        j += 1;
-      }
-      out.push(src.slice(i + 1, j));
-      i = j + 1;
-      canStartRegex = false;
-      lastKeyword = '';
-      continue;
-    }
-    if (ch === '`') {
-      let j = i + 1;
-      let stitched = '';
-      let quasiStart = j;
-      while (j < end) {
-        if (src[j] === '\\') {
-          j += src[j + 1] === '\r' && src[j + 2] === '\n' ? 3 : 2;
-          continue;
-        }
-        if (src[j] === '$' && src[j + 1] === '{') {
-          const quasi = src.slice(quasiStart, j);
-          out.push(quasi);
-          stitched += quasi + 'X';
-          j = collectStringLiterals(src, j + 2, end, out, true);
-          quasiStart = j;
-          continue;
-        }
-        if (src[j] === '`') {
-          const quasi = src.slice(quasiStart, j);
-          out.push(quasi);
-          stitched += quasi;
-          out.push(stitched);
-          j += 1;
-          break;
-        }
-        j += 1;
-      }
-      i = j;
-      canStartRegex = false;
-      lastKeyword = '';
-      continue;
-    }
-    if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
-      i += 2;
-      lastKeyword = '';
-      continue;
-    }
-    if (/[A-Za-z_$]/.test(ch)) {
-      let j = i + 1;
-      while (j < end && /[A-Za-z0-9_$]/.test(src[j])) j += 1;
-      const word = src.slice(i, j);
-      lastKeyword = word;
-      canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
-      i = j;
-      continue;
-    }
-    if (/[0-9]/.test(ch)) {
-      let j = i + 1;
-      while (j < end && /[0-9A-Za-z_.]/.test(src[j])) j += 1;
-      lastKeyword = '';
-      canStartRegex = false;
-      i = j;
-      continue;
-    }
-    if (ch === '(') {
-      parenRegexStack.push(PAREN_REGEX_KEYWORDS.has(lastKeyword));
-      lastKeyword = '';
-      canStartRegex = true;
-      i += 1;
-      continue;
-    }
-    if (ch === ')') {
-      canStartRegex = Boolean(parenRegexStack.pop());
-      lastKeyword = '';
-      i += 1;
-      continue;
-    }
-    if (ch === ']') {
-      canStartRegex = false;
-      lastKeyword = '';
-      i += 1;
-      continue;
-    }
-    if (ch === '{') {
-      if (stopOnBrace) braceDepth += 1;
-      canStartRegex = true;
-      lastKeyword = '';
-      i += 1;
-      continue;
-    }
-    if (ch === '}') {
-      if (stopOnBrace && braceDepth === 0) return i + 1;
-      if (stopOnBrace) braceDepth -= 1;
-      canStartRegex = true;
-      lastKeyword = '';
-      i += 1;
-      continue;
-    }
-    if (',;:?=!&|^~+-*%<>['.includes(ch)) {
-      canStartRegex = true;
-      lastKeyword = '';
-      i += 1;
-      continue;
-    }
-    lastKeyword = '';
-    i += 1;
-  }
-  return i;
-}
+const CANONICAL_REGISTRY_SUFFIX = [
+  'const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));',
+  'export const findStudioOp = name => byTool.get(name) ?? null;',
+  '',
+  '// Module scenario receipt reads and navigation cannot approve a reconnect gesture.',
+  'export function withConnectedStudio(code,binding) {',
+  "  if (!binding) throw Error('Prepare the Loginom storage binding first');",
+  '  return `async page=>{',
+  '    const connected=await page.evaluate(b=>{',
+  '      const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;',
+  '      const main=app?.Application?.FInstance?.FMainForm,conn=main?.FMapTree?.FServerConnection;',
+  '      return prep?.document===document && prep.id===b.document_id && location.origin===b.origin',
+  '        && app?.Version===b.loginom_build && conn?.Connected===true && conn.UserName===b.loginom_account',
+  '        && main.FReconnecting!==true && !prep.connectionGuard?.get(b.session_id)?.pending;',
+  '    },${JSON.stringify(binding)});',
+  "    if (!connected) throw Error('Original Studio connection unavailable');",
+  '    return (${code})(page);',
+  '  }`;',
+  '}',
+].join('\n');
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);

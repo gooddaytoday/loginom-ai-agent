@@ -188,7 +188,7 @@ test('rollback validates SKILL.md and every domain registry before mutating any 
     writeFileSync(join(ops3, 'registry.mjs'), reg3Before.replace('...STORAGE_STUDIO_OPS,', '...STORAGE_STUDIO_OPS,,'), 'utf8');
     assert.throws(() => rollbackStudioRouting(d3, {with2249}), /12-domain aggregator/);
     writeFileSync(join(ops3, 'registry.mjs'), `${reg3Before}\nimport './registry-storage.mjs';\n`, 'utf8');
-    assert.throws(() => rollbackStudioRouting(d3, {with2249}), /suffix references a domain registry/);
+    assert.throws(() => rollbackStudioRouting(d3, {with2249}), /suffix differs from the canonical helper block/);
     writeFileSync(join(ops3, 'registry.mjs'), reg3Before, 'utf8');
 
     rmSync(join(d3, 'packages/product/skills/loginom-automation/references/studio/index-storage.md'));
@@ -197,25 +197,29 @@ test('rollback validates SKILL.md and every domain registry before mutating any 
   }
 });
 
-test('rollback rejects obfuscated/extra suffix references and unexpected domain files without mutating disk', t => {
-  const cases = [
-    ["export const extra = () => import('./registry-extra.v2.mjs');\n", /suffix references a domain registry/],
-    ["import './registry-stor\\u0061ge.mjs';\n", /suffix references a domain registry/],
-    ["import './registry-stor%61ge.mjs';\n", /suffix references a domain registry/],
-    ["import './registry-storage.mjs ';\n", /suffix references a domain registry/],
-    ["import './sub/../registry-storage.mjs?v=1';\n", /suffix references a domain registry/],
-    ["export const load = name => import(`./registry-${name}.mjs`);\n", /suffix references a domain registry/],
-    ["import './core-reserved-identities.json';\n", /suffix references a domain registry/],
-    ["const re = /'/g;\nimport './registry-storage.mjs';\n", /suffix references a domain registry/],
-    ["if (typeof globalThis === 'object') /'/g;\nimport './registry-storage.mjs';\n", /suffix references a domain registry/],
+test('rollback rejects any non-canonical registry.mjs suffix and unexpected domain files without mutating disk', t => {
+  const suffixes = [
+    "export const extra = () => import('./registry-extra.v2.mjs');\n",
+    "import './registry-stor\\u0061ge.mjs';\n",
+    "import './registry-stor%61ge.mjs';\n",
+    "import './registry-storage.mjs ';\n",
+    "import './sub/../registry-storage.mjs?v=1';\n",
+    "export const load = name => import(`./registry-${name}.mjs`);\n",
+    "import './core-reserved-identities.json';\n",
+    "const re = /'/g;\nimport './registry-storage.mjs';\n",
+    "if (typeof globalThis === 'object') /'/g;\nimport './registry-storage.mjs';\n",
+    "export const ratio = cfg => cfg.default / 2; import './registry-storage.mjs';\n",
+    "const dir = '.';\nexport const load = () => import(`${dir}/registry-storage.mjs`);\n",
+    "const base = new URL('./fixtures/', import.meta.url);\nexport const load = () => import(new URL('../registry-storage.mjs', base));\n",
+    "export const customHelper = 1;\n",
   ];
-  for (const [suffix, pattern] of cases) {
+  for (const suffix of suffixes) {
     const dir = cloneFixture(t);
     const opsDir = join(dir, 'packages/loginom-runtime/client/lib/studio-ops');
     const regPath = join(opsDir, 'registry.mjs');
     const regBefore = readFileSync(regPath, 'utf8');
     writeFileSync(regPath, `${regBefore}\n${suffix}`, 'utf8');
-    assert.throws(() => rollbackStudioRouting(dir, {with2249: false}), pattern);
+    assert.throws(() => rollbackStudioRouting(dir, {with2249: false}), /suffix differs from the canonical helper block/);
     assert.equal(readFileSync(regPath, 'utf8'), `${regBefore}\n${suffix}`);
     assert.equal(readdirSync(opsDir).filter(n => /^registry-.+\.mjs$/.test(n)).length, 12);
   }
@@ -232,13 +236,13 @@ test('rollback rejects obfuscated/extra suffix references and unexpected domain 
   assert.equal(readFileSync(regUnexpectedPath, 'utf8'), regUnexpectedBefore);
   assert.equal(readdirSync(opsUnexpected).filter(n => /^registry-.+\.mjs$/.test(n)).length, 13);
 
-  // Positive case: subdir core-reserved-identities.json, unrelated filename, division, and comment mentioning registry-storage.mjs must succeed.
+  // Positive case: canonical helper block with CRLF and trailing blank lines succeeds and removes only the 25 expected files.
   const dirOk = cloneFixture(t);
   const opsOk = join(dirOk, 'packages/loginom-runtime/client/lib/studio-ops');
   const regOkPath = join(opsOk, 'registry.mjs');
-  const okSuffix = "\nimport './fixtures/core-reserved-identities.json' with { type: 'json' };\nexport const ratio = 1 / 2;\nexport const helperPath = './other-registry-storage.mjs'; // registry-storage.mjs comment\n";
-  writeFileSync(regOkPath, `${readFileSync(regOkPath, 'utf8')}${okSuffix}`, 'utf8');
+  writeFileSync(regOkPath, `${readFileSync(regOkPath, 'utf8').replaceAll('\n', '\r\n')}\r\n\r\n`, 'utf8');
   const report = rollbackStudioRouting(dirOk, {with2249: false});
   assert.equal(report.symbols, 106);
-  assert.ok(readFileSync(regOkPath, 'utf8').endsWith(okSuffix));
+  assert.equal(readdirSync(opsOk).some(n => /^registry-.+\.(?:mjs|manifest\.json)$/.test(n)), false);
+  assert.equal(existsSync(join(opsOk, 'core-reserved-identities.json')), false);
 });
