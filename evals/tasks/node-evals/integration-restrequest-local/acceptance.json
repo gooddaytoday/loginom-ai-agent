@@ -1,0 +1,11 @@
+{
+  "required_type_fragments": [
+    "component.integration.RestRequest",
+    "TBGExportTextFile"
+  ],
+  "linked_nodes": true,
+  "path": {
+    "from": "component.integration.RestRequest",
+    "to": "TBGExportTextFile"
+  }
+}

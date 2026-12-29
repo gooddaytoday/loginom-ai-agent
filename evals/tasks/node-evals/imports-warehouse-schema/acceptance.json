@@ -1,0 +1,6 @@
+{
+  "required_type_fragments": [
+    "component.imports.Warehouse"
+  ],
+  "linked_nodes": false
+}
