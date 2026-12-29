@@ -708,6 +708,27 @@ test("numbers from before a change that the report calls done and the file does 
   expect(read([...turn, step("name")], first, { status: "fixed", checkedBy: "name", findingId: "tidy-scheme" })).toEqual({ original: false, current: true })
 })
 
+test("a change whose calculation was stopped is in the copy, so one read cannot stand for before and after it", () => {
+  const reply = (id: string, status?: string) =>
+    `Заметка\n\n${JSON.stringify({ result_version: "user-v1", operation_id: id, status: "FAILED", ...(status && { configuration: { status } }) })}\n\nЕщё одна`
+  const failed = (id: string, text: string) =>
+    edit(id, { parameters: { formula: id } }, "transform.calculator", { status: "error", error: { message: text }, ...receipt(id, { status: "FAILED" }) })
+  const at = (...parts: Part[]) => readBy([step("base"), ...parts, step("later")])
+  const both = (...parts: Part[]) => [at(...parts)("base"), at(...parts)("later")]
+  const changed = [{ original: true, current: false }, { original: false, current: true }]
+  const same = [{ original: true, current: true }, { original: true, current: true }]
+  expect(both(failed("stopped", reply("stopped", "applied")))).toEqual(changed)
+  // The step ran on, and the call that stopped or released it has the settings in its reply.
+  const started = edit("long", { parameters: { formula: "a" } }, "transform.calculator", receipt("long", { state: "running", status: undefined }))
+  const stop = call("loginom_dock_node_stop", { operation_id: "long" }, { status: "error", error: { message: reply("long", "applied") }, ...receipt("long", { status: "FAILED" }) })
+  expect(both(started, stop)).toEqual(changed)
+  const released = JSON.stringify({ operation_id: "long", status: "SUCCEEDED", output: { original_outcome: { status: "FAILED", output: { configuration: { status: "applied" } } } } })
+  expect(both(started, call("loginom_dock_operation_recover", { operation_id: "long" }, { content: [{ type: "text", text: released }] }))).toEqual(changed)
+  // The settings did not reach the node, or belong to another step.
+  for (const text of [reply("bad"), reply("bad", "discarded"), reply("other", "applied"), "LOGINOM_CALL_BUSY"])
+    expect(both(failed("bad", text))).toEqual(same)
+})
+
 test("a further round has the numbers of the original from the first one, and reads those of the copy again", () => {
   const first = { ...answer([step("base"), set("edit"), step("check")]), id: "first" }
   const read = readBy([step("late"), set("more"), step("again")], reviewed, first)

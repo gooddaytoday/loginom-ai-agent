@@ -13,7 +13,7 @@ import {
   type PackageFixRecord, type PackageFixReport, type PackageReviewPlan,
 } from "./package-review-contract"
 import { planner, planningCall } from "./planning"
-import { facts, isPoll, openedPackage, replyTexts, stepShown, succeeded, type Attempt } from "./step-attempts"
+import { configuredStep, facts, isPoll, openedPackage, replyTexts, stepShown, succeeded, type Attempt } from "./step-attempts"
 
 type Messages = Awaited<ReturnType<SessionDomain["turnMessages"]>>
 type Call = Extract<Extract<Messages[number], { type: "assistant" }>["content"][number], { type: "tool" }>
@@ -309,12 +309,13 @@ function lostAnswer(messages: Messages) {
 }
 
 /**
- * The steps that changed what is calculated and succeeded, in their own reply or in the one that waited for them: where
- * each stands among the calls and which node it changed. A new name, a run, blocks and a file to write leave the
- * calculation as it was.
+ * The steps that changed what is calculated, by their own reply or the one that waited for them, stopped or released them:
+ * where each stands among the calls and which node it changed. The settings stay in the node when the run after them did
+ * not end. A new name, a run, blocks and a file to write leave the calculation as it was.
  */
 function changes(calls: readonly Call[]) {
   const receipts = calls.flatMap((call) => (succeeded(call) ? [facts(call)] : []))
+  const configured = new Set<unknown>(calls.map(configuredStep))
   return calls.flatMap(({ name, state }, at) => {
     if (state.status === "streaming") return []
     const { operation_id, node, target, parameters, inputs, variable_inputs, remove_inputs, mappings, bindings } = state.input
@@ -327,7 +328,7 @@ function changes(calls: readonly Call[]) {
       (target.kind === "new" || [parameters, inputs, variable_inputs, remove_inputs, mappings, bindings].some(filled))
         ? target
         : undefined
-    if (!own.length || !(deleted || applied)) return []
+    if (!(deleted || applied) || !(own.length || (operation_id && configured.has(operation_id)))) return []
     const ref = deleted ?? (isRecord(applied?.ref) ? applied.ref : undefined)
     const stepNode = own.find((receipt) => receipt?.stepNode)?.stepNode
     return [{ at, step: operation_id, node: plainGuid(ref?.node_id ?? stepNode?.node_id ?? operation_id), made: applied?.kind === "new", gone: !!deleted }]

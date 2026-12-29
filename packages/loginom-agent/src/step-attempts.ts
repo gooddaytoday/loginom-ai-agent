@@ -58,6 +58,21 @@ const preparedReply = Schema.decodeUnknownOption(
   ),
 )
 
+const applied = Schema.Struct({ configuration: Schema.Struct({ status: Schema.Literal("applied") }) })
+const configuredReply = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Union([
+      Schema.Struct({ operation_id: Schema.String, ...applied.fields }),
+      // A release wraps what came of the step.
+      Schema.Struct({ operation_id: Schema.String, output: Schema.Struct({ original_outcome: Schema.Struct({ output: applied }) }) }),
+    ]),
+  ),
+)
+
+/** The step that has set up its node by this reply, however the calculation after it ended. */
+export const configuredStep = (tool: StepTool) =>
+  replyTexts(tool).flatMap((text) => text.split("\n\n")).flatMap((part) => Option.toArray(configuredReply(part)))[0]?.operation_id
+
 /** The files of the package that this call opened: a copy has its original too, a new draft none. Undefined when the reply does not say. */
 export function openedPackage(tool: StepTool): readonly string[] | undefined {
   if (tool.state.status !== "completed") return
