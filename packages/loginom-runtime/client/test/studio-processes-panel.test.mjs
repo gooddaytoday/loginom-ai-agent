@@ -292,22 +292,25 @@ test('copies exactly the cleaned technical details only on explicit request', as
   const f = fixture();
   const tree = mounted(f, 'MF;ConsoleForm');
   const parts = ["Demo (Owners') Files", 'sample-input.dat'];
-  const drivePath = ['T:', 'Demo Files (draft)', parts[1]].join('\\');
+  const drivePath = ['T:', ...parts].join('\\');
   const forwardPath = ['T:', ...parts].join('/');
   const posixPath = ['', 'fixture', ...parts].join('/');
   const uncPath = ['', '', 'fixture-host', 'share', ...parts].join('\\');
   const fileUri = 'file://' + ['','T:', ...parts].join('/');
-  const message = 'Failed to open ' + drivePath + ': access denied';
-  const cleanedMessage = 'Failed to open [redacted-path]: access denied';
+  const posixWithColon = ['', 'fixture', 'Team Archive: April statement.xlsx'].join('/');
+  const message = `Failed to open path=${drivePath}: access denied. Fallback: ${posixWithColon}`;
+  const cleanedMessage = 'Failed to open path=[redacted-path]: access denied. Fallback: [redacted-path]';
   const timestamp = '01.01.2026, 10:00:00,000';
   const rawDetails = [timestamp, message,
     `Skipped ${forwardPath}: file unavailable`,
     `Tried "${posixPath}" and "${uncPath}"`,
+    `Read "${posixWithColon}": access denied`,
     `Read '${fileUri}': access denied`,
     'password: artificial-value', 'TestError'].join('\n');
   const cleanedDetails = [timestamp, cleanedMessage,
     'Skipped [redacted-path]: file unavailable',
     'Tried "[redacted-path]" and "[redacted-path]"',
+    'Read "[redacted-path]": access denied',
     "Read '[redacted-path]': access denied",
     'password: [redacted]', 'TestError'].join('\n');
   const group = tree.addRecord('1', {Status: 5, ErrorDetails: message,

@@ -61,12 +61,16 @@ export function processesPanelSurface(ui, task, readTree, redactor, commands, di
     return {tid, companionTid, point: blocked ? null : point};
   }
   const sanitize = redactor().text;
-  const pathStart = /(?:file:\/\/|\\\\|[A-Za-z]:[/\\]|\/(?=[^\s/]))/.source;
-  // Keep quoting and the diagnostic suffix. Spaces, parentheses and apostrophes can be part of a path.
+  const windowsPathStart = /(?:\\\\|[A-Za-z]:[/\\])/.source;
+  const otherPathStart = /(?:file:\/\/|\/(?=[^\s/]))/.source;
+  const pathStart = `(?:${windowsPathStart}|${otherPathStart})`;
+  // A colon followed by whitespace can belong to an unquoted POSIX name.
+  // Preserve Windows diagnostic suffixes and keep ambiguous tails private.
+  const unquotedPath = String.raw`(?:${windowsPathStart}[^"\r\n]*?(?=:(?:[ \t]|$)|"|$)|${otherPathStart}[^\r\n]*)`;
   const absolutePath = new RegExp([
     String.raw`(")${pathStart}[^"\r\n]*"`,
     String.raw`(')${pathStart}[^"\r\n]*?'(?=[^'"/\\\r\n]*(?::[ \t]|$)|[ \t]+[^'"/\\\r\n]*["']${pathStart})`,
-    String.raw`(^|[\s"'(])${pathStart}(?:(?!:[ \t]|:$)[^"\r\n])*`,
+    String.raw`(^|[\s"'(=])${unquotedPath}`,
   ].join('|'), 'gm');
   const clean = (value, limit) => sanitize(value, true)
     .replace(absolutePath, (match, doubleQuote, singleQuote, prefix) => {
