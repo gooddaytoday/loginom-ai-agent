@@ -1,5 +1,6 @@
 """Behavioral checks for the exports-xml oracle CLI."""
 
+import csv
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +14,24 @@ HERE = Path(__file__).resolve().parent
 
 
 class OracleTest(unittest.TestCase):
+    def test_reference_preserves_csv_text_line_endings(self):
+        texts = ["a\rb", "a\r\nb", "a\nb"]
+        with tempfile.TemporaryDirectory(prefix="exports-xml-") as directory:
+            acceptance = Path(directory)
+            shutil.copyfile(HERE / "oracle.py", acceptance / "oracle.py")
+            data = acceptance / "data"
+            data.mkdir()
+            with (data / "xml-source.csv").open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["Id", "Text", "Occurred", "Amount"])
+                for index, value in enumerate(texts, 1):
+                    writer.writerow([index, value, "2024-02-29T12:30:00.000", "10"])
+
+            oracle = [sys.executable, str(acceptance / "oracle.py")]
+            payload = subprocess.check_output([*oracle, "--reference", "xml-source"])
+            rows = ElementTree.fromstring(payload).findall("{*}Row")
+            self.assertEqual([row.get("Text") for row in rows], texts)
+
     def test_check_rejects_schema_that_requires_unmapped_date(self):
         with tempfile.TemporaryDirectory(prefix="exports-xml-") as directory:
             node = Path(directory) / "exports-xml"

@@ -26,7 +26,7 @@ MAPPING = (
     ("Occurred", "datetime", "Timing/Value", "xs:dateTime"),
     ("Amount", "real", "Details/Value", "xs:decimal"),
 )
-ATTR_ESCAPES = {"\t": "&#x9;", "\n": "&#xA;", '"': "&quot;", "'": "&apos;"}
+ATTR_ESCAPES = {"\t": "&#x9;", "\n": "&#xA;", "\r": "&#xD;", '"': "&quot;", "'": "&apos;"}
 
 
 def read_rows(case):
