@@ -1,0 +1,130 @@
+{
+  "package_path": "/own/integration-soaprequest-draft.lgp",
+  "nodes": [
+    {
+      "type": "integration.soap_request"
+    }
+  ],
+  "outputs": [
+    {
+      "output_node_type": "integration.soap_request",
+      "output_port": 0,
+      "ordered": true,
+      "column_order": "exact",
+      "columns": [
+        {
+          "name": "total",
+          "type": "integer"
+        }
+      ],
+      "rows": [
+        {
+          "total": 14
+        },
+        {
+          "total": 2
+        }
+      ]
+    }
+  ],
+  "soap_audit": {
+    "operation": "Sum",
+    "action": "urn:loginom:stage0:sum#Sum",
+    "namespace": "urn:loginom:stage0:sum",
+    "envelope_namespace": "http://schemas.xmlsoap.org/soap/envelope/",
+    "cases": {
+      "grouped": [
+        {
+          "Items": [
+            10,
+            20
+          ],
+          "http_status": 200,
+          "response": {
+            "total": 30
+          }
+        },
+        {
+          "Items": [
+            5
+          ],
+          "http_status": 200,
+          "response": {
+            "total": 5
+          }
+        }
+      ],
+      "per_row": [
+        {
+          "Items": [
+            10
+          ],
+          "http_status": 200,
+          "response": {
+            "total": 10
+          }
+        },
+        {
+          "Items": [
+            20
+          ],
+          "http_status": 200,
+          "response": {
+            "total": 20
+          }
+        },
+        {
+          "Items": [
+            5
+          ],
+          "http_status": 200,
+          "response": {
+            "total": 5
+          }
+        }
+      ],
+      "no_input": [
+        {
+          "Items": [],
+          "http_status": 200,
+          "response": {
+            "total": 0
+          }
+        }
+      ],
+      "fault": [
+        {
+          "Items": [
+            -4
+          ],
+          "http_status": 500,
+          "fault": {
+            "rejectedItem": -4,
+            "reason": "NEGATIVE_ITEM"
+          }
+        }
+      ],
+      "updated": [
+        {
+          "Items": [
+            7,
+            7
+          ],
+          "http_status": 200,
+          "response": {
+            "total": 14
+          }
+        },
+        {
+          "Items": [
+            2
+          ],
+          "http_status": 200,
+          "response": {
+            "total": 2
+          }
+        }
+      ]
+    }
+  }
+}

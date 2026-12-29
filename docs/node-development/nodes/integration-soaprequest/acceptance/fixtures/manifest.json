@@ -1,0 +1,44 @@
+{
+  "files": {
+    "fault-items.csv": {
+      "encoding": "UTF-8",
+      "size_bytes": 16,
+      "sha256": "dcc1fee643d513d91131273c620e79ecbbdb3511b7224bde17689d09b64fe0c1",
+      "data_rows": 1
+    },
+    "items-updated.csv": {
+      "encoding": "UTF-8",
+      "size_bytes": 23,
+      "sha256": "4c44062badecdd005d687fa81fbd8bc5b15f198aed71f73c697bbdec88a71ed7",
+      "data_rows": 3
+    },
+    "items.csv": {
+      "encoding": "UTF-8",
+      "size_bytes": 25,
+      "sha256": "0fd14632e024aec10da0cebafc8c548a8509fce8a3619fea01923ba7ae64fc5a",
+      "data_rows": 3
+    },
+    "sum.wsdl": {
+      "encoding": "UTF-8",
+      "size_bytes": 2481,
+      "sha256": "2624c9a6b66f45a0ee3249b9b3e8c89f2cd7e13a6770e067a8a3e8477bdc0bfb"
+    }
+  },
+  "csv": {
+    "header": true,
+    "delimiter": ",",
+    "decimal_separator": ".",
+    "null_marker": "?",
+    "empty_string": "\"\"",
+    "columns": [
+      {
+        "name": "Group",
+        "type": "string"
+      },
+      {
+        "name": "Item",
+        "type": "integer"
+      }
+    ]
+  }
+}

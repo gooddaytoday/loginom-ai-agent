@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Compute the Stage 0 contract from CSV and WSDL without Studio or the fixture service."""
+import argparse
+import csv
+import hashlib
+import json
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "data"
+MANIFEST = HERE / "fixtures/manifest.json"
+SOAP11 = "http://schemas.xmlsoap.org/soap/envelope/"
+WSDL = "http://schemas.xmlsoap.org/wsdl/"
+WSDL_SOAP = "http://schemas.xmlsoap.org/wsdl/soap/"
+XSD = "http://www.w3.org/2001/XMLSchema"
+NODE_TYPE = "integration.soap_request"
+COLUMNS = {"Group": "string", "Item": "integer"}
+CASES = {
+    "grouped": ("items.csv", True),
+    "per_row": ("items.csv", False),
+    "no_input": (None, False),
+    "fault": ("fault-items.csv", True),
+    "updated": ("items-updated.csv", True),
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read_items(filename):
+    with (DATA / filename).open(encoding="utf-8", newline="") as stream:
+        reader = csv.reader(stream, strict=True)
+        require(next(reader, None) == list(COLUMNS), f"{filename}: unexpected columns or order")
+        rows = []
+        for row in reader:
+            require(len(row) == len(COLUMNS) and row[0] not in ("", "?"), f"{filename}: invalid row")
+            item = int(row[1])
+            require(str(item) == row[1] and -(2**31) <= item < 2**31, f"{filename}: invalid xs:int")
+            rows.append((row[0], item))
+        return rows
+
+
+def contract():
+    wsdl = ET.parse(DATA / "sum.wsdl").getroot()
+    namespace = wsdl.attrib["targetNamespace"]
+    method = wsdl.find(f"{{{WSDL}}}binding/{{{WSDL}}}operation")
+    require(method.attrib["name"] == "Sum", "unexpected WSDL operation")
+    action = method.find(f"{{{WSDL_SOAP}}}operation").attrib["soapAction"]
+    schema = wsdl.find(f"{{{WSDL}}}types/{{{XSD}}}schema")
+    require(schema.attrib["targetNamespace"] == namespace
+            and schema.attrib["elementFormDefault"] == "qualified", "unexpected XSD namespace")
+    columns = {}
+    for wrapper in ("Sum", "SumResponse", "ItemFault"):
+        fields = schema.findall(
+            f"{{{XSD}}}element[@name='{wrapper}']/{{{XSD}}}complexType/{{{XSD}}}sequence/{{{XSD}}}element"
+        )
+        columns[wrapper] = [(field.attrib["name"], field.attrib["type"]) for field in fields]
+        if wrapper == "Sum":
+            require(len(fields) == 1 and fields[0].get("minOccurs") == "0"
+                    and fields[0].get("maxOccurs") == "unbounded", "unexpected Items cardinality")
+    require(columns == {
+        "Sum": [("Items", "xs:int")],
+        "SumResponse": [("total", "xs:int")],
+        "ItemFault": [("rejectedItem", "xs:int"), ("reason", "xs:string")],
+    }, "unexpected SOAP field names, types or order")
+    return {"operation": method.attrib["name"], "action": action,
+            "namespace": namespace, "envelope_namespace": SOAP11}
+
+
+def case_requests(filename, grouped):
+    if filename is None:
+        return [[]]
+    rows = read_items(filename)
+    if not grouped:
+        return [[item] for _, item in rows]
+    groups = {}
+    for group, item in rows:
+        groups.setdefault(group, []).append(item)
+    return list(groups.values())
+
+
+def expected_contract():
+    cases = {}
+    for name, (filename, grouped) in CASES.items():
+        calls = []
+        for items in case_requests(filename, grouped):
+            negative = next((item for item in items if item < 0), None)
+            if negative is None:
+                calls.append({"Items": items, "http_status": 200, "response": {"total": sum(items)}})
+            else:
+                calls.append({"Items": items, "http_status": 500,
+                              "fault": {"rejectedItem": negative, "reason": "NEGATIVE_ITEM"}})
+        cases[name] = calls
+
+    return {
+        "package_path": "/own/integration-soaprequest-draft.lgp",
+        "nodes": [{"type": NODE_TYPE}],
+        "outputs": [{
+            "output_node_type": NODE_TYPE,
+            "output_port": 0,
+            "ordered": True,
+            "column_order": "exact",
+            "columns": [{"name": "total", "type": "integer"}],
+            "rows": [call["response"] for call in cases["updated"]],
+        }],
+        "soap_audit": {**contract(), "cases": cases},
+    }
+
+
+def fixture_manifest():
+    files = {}
+    for path in sorted(DATA.iterdir()):
+        raw = path.read_bytes()
+        files[path.name] = {"encoding": "UTF-8", "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        if path.suffix == ".csv":
+            files[path.name]["data_rows"] = len(read_items(path.name))
+    return {
+        "files": files,
+        "csv": {
+            "header": True, "delimiter": ",", "decimal_separator": ".", "null_marker": "?",
+            "empty_string": '""', "columns": [{"name": name, "type": kind} for name, kind in COLUMNS.items()],
+        },
+    }
+
+
+def body_payload(xml):
+    root = ET.fromstring(xml)
+    body = root.find(f"{{{SOAP11}}}Body")
+    require(root.tag == f"{{{SOAP11}}}Envelope" and body is not None and len(body) == 1,
+            "unexpected SOAP envelope")
+    return body[0]
+
+
+def check_ledger(path, case, audit):
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    calls = audit["cases"][case]
+    require(len(records) == len(calls), "different SOAP call count")
+    ids = set()
+    ns = "{" + audit["namespace"] + "}"
+    for record, call in zip(records, calls, strict=True):
+        request_id = record["request_id"]
+        require(isinstance(request_id, str) and request_id and request_id not in ids, "invalid RequestId")
+        ids.add(request_id)
+        require(record["action"] == audit["action"], "different SOAPAction")
+        request = body_payload(record["envelope"])
+        require(request.tag == ns + audit["operation"]
+                and all(item.tag == ns + "Items" and len(item) == 0 for item in request)
+                and [int(item.text or "") for item in request] == call["Items"], "different SOAP request Items")
+        require(record["http_status"] == call["http_status"], "different HTTP status")
+        response = body_payload(record["response_envelope"])
+        if "fault" in call:
+            detail = response.find(f"detail/{ns}ItemFault")
+            require(response.tag == f"{{{SOAP11}}}Fault" and detail is not None
+                    and [field.tag for field in detail] == [ns + "rejectedItem", ns + "reason"]
+                    and int(detail[0].text or "") == call["fault"]["rejectedItem"]
+                    and detail[1].text == call["fault"]["reason"], "different SOAP fault")
+        else:
+            require(response.tag == ns + "SumResponse" and [field.tag for field in response] == [ns + "total"]
+                    and int(response[0].text or "") == call["response"]["total"], "different SOAP result")
+
+
+def json_text(value, *, sort_keys=False):
+    return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False, sort_keys=sort_keys)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--print-manifest", action="store_true")
+    parser.add_argument("--expected", type=Path, default=HERE / "expected.json")
+    parser.add_argument("--ledger", type=Path)
+    parser.add_argument("--case", choices=CASES)
+    args = parser.parse_args()
+    if bool(args.ledger) != bool(args.case) or (args.ledger and not args.check):
+        parser.error("--ledger and --case require each other and --check")
+
+    try:
+        if args.print_manifest:
+            print(json_text(fixture_manifest()))
+            return 0
+        computed = expected_contract()
+        if not args.check:
+            print(json_text(computed))
+            return 0
+        # JSON encoding distinguishes integers from floats and booleans. Arrays
+        # preserve order and multiplicity, including repeated identical Items.
+        require(json_text(json.loads(args.expected.read_text(encoding="utf-8")), sort_keys=True)
+                == json_text(computed, sort_keys=True),
+                "expected contract differs from CSV/WSDL")
+        require(json_text(json.loads(MANIFEST.read_text(encoding="utf-8")), sort_keys=True)
+                == json_text(fixture_manifest(), sort_keys=True),
+                "fixture manifest differs from input files")
+        if args.ledger:
+            check_ledger(args.ledger, args.case, computed["soap_audit"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ET.ParseError) as error:
+        print(f"SOAP_REQUEST_ORACLE_MISMATCH: {error}", file=sys.stderr)
+        return 1
+    print("SOAP_REQUEST_ORACLE_OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
