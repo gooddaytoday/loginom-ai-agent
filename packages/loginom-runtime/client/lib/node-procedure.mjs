@@ -1548,6 +1548,11 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         launchConfirmed=true;
         launchEvidence=executionBaseline?{baseline:structuredClone(executionBaseline),browser_document:before.dom_epoch.document,
           operation_id:id,started_at:launchStartedAt,toast_absent:before.ui.dialogs.length===0}:undefined;
+        // The node of the step is calculated from here on; its process is identified later, for a long run much later.
+        const run=operation.nodeApply;
+        if(!trainingLaunch&&run?.execution?.status==='not_requested'&&['finish','materialization_start'].includes(run.pending?.phase)
+          &&['document_id','workflow_id','node_id'].every(k=>run.node?.[k]===preparedNodeContext.node[k]))
+          run.execution={status:'pending',execution_id:null,started_at:new Date(launchStartedAt).toISOString()};
       }
       // Only the explicitly verified readback above supplies fresh refs.
       return structuredClone(result);

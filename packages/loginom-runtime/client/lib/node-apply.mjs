@@ -681,7 +681,7 @@ export async function applyNode({request, operation, handlers, drivers, record, 
     }else if(materialize){
       const first=await phase('materialization_start',ctx=>drivers.materializeOutput(ctx),{verify:value=>requireValue(
         value.mode==='execute'&&id(value.execution_id),'Materialization requires a fresh execution identity')});
-      state.execution={status:'pending',execution_id:first.execution_id};
+      state.execution={...launchedAt(state),status:'pending',execution_id:first.execution_id};
       const terminal=await waitForExecution('materialization_execute');
       if(terminal)return terminal;
     }
@@ -708,7 +708,7 @@ export async function applyNode({request, operation, handlers, drivers, record, 
       if(request.finish==='close')requireValue(value.draft_discarded===true && value.settings_applied===false,'Close must discard draft settings');
     }});
     if(request.finish==='execute'||existingOutputRead) {
-      state.execution={status:'pending',execution_id:finish.execution_id};
+      state.execution={...launchedAt(state),status:'pending',execution_id:finish.execution_id};
       const terminal=await waitForExecution('execute');
       if(terminal)return terminal;
       // Output reading has its own work (formats, paging, restoration). The
@@ -1082,6 +1082,7 @@ const onlyLooked=(operation,state,request)=>stepsLooked(operation,state)&&reques
   &&state.execution.status==='not_requested'&&state.phases.some(p=>p.phase==='target'&&p.effect_possible===false)
   &&!!operation.targetPhase?.final_graph&&!operation.targetPhase.pending&&!operation.targetPhase.receipts?.length;
 const refusalCause=error=>typeof error.receipt?.error?.code==='string'&&typeof error.receipt.error.message==='string'?{cause:{code:error.receipt.error.code.slice(0,120),message:String(error.receipt.error.message??'').slice(0,240)}}:{};
+const launchedAt=({execution})=>execution.status==='pending'&&execution.started_at?{started_at:execution.started_at}:{};
 const targetWarnings=state=>state.phases.find(p=>p.phase==='target')?.value?.target?.warnings??[];
 // An output driver removed excluded columns that lost their source above the node or in its settings.
 const goneColumnWarnings=state=>{

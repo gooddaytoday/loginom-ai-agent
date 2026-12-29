@@ -219,7 +219,9 @@ export interface ReplacementConfigurationReadback {
   output_mapping: GroupingConfigurationReadback['output_mapping'];
 }
 export interface NodeError {code: string; message: string; cause?: {code: string; message: string}}
-export type NodeExecution = {status: 'not_requested' | 'pending' | 'completed' | 'cancelled'; execution_id: string | null; stop_verified?: boolean}
+export type NodeExecution = {status: 'not_requested' | 'pending' | 'completed' | 'cancelled'; execution_id: string | null; stop_verified?: boolean;
+  /** When this operation launched its node, and how long ago that is; without an execution_id its process is not identified yet. */
+  started_at?: string; waited_ms?: number}
   | {status: 'failed'; execution_id: string; failure_verified: true; root_id: string; group_id: string; group_record_id: string};
 export interface LegacyTableCell {
   cell_type?: never; native?: never;

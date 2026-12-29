@@ -4529,7 +4529,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     progress:id=>{
       const state=operations.get(id)?.nodeApply;
-      return state?structuredClone({node:state.node,execution:state.execution,
+      return state?structuredClone({node:state.node,execution:state.execution.started_at
+          ?{...state.execution,waited_ms:Math.max(0,Math.floor(now()-Date.parse(state.execution.started_at)))}:state.execution,
         accepted_phases:state.phases.map(p=>p.phase),pending_phase:state.pending?.phase??null,
         effect_possible:state.effect_possible,cleanup_complete:state.cleanup_complete,
         ...(connection.since()===null?{}:{connection:{status:'lost',message:connectionLostText(connection.since()),
