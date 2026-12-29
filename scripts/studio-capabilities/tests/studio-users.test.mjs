@@ -47,11 +47,13 @@ test("roleFlags maps designer, viewer, and admin to expected Loginom Studio perm
   assert.throws(() => roleFlags("superuser"), /INVALID_ROLE/)
 })
 
-test("isProtectedPermanentUser protects system accounts and all 8 permanent Studio agent accounts", () => {
-  assert.equal(PERMANENT_ACCOUNT_SPECS.length, 8)
+test("isProtectedPermanentUser protects system accounts and all 10 permanent Studio agent accounts", () => {
+  assert.equal(PERMANENT_ACCOUNT_SPECS.length, 10)
   for (const spec of PERMANENT_ACCOUNT_SPECS) {
     assert.equal(isProtectedPermanentUser(spec.username), true)
   }
+  assert.equal(isProtectedPermanentUser("qa-r6-2"), true)
+  assert.equal(isProtectedPermanentUser("qa-r6-3"), true)
   assert.equal(isProtectedPermanentUser("admin"), true)
   assert.equal(isProtectedPermanentUser("studio-admin"), true)
   assert.equal(isProtectedPermanentUser("tmp-reports-viewer"), false)

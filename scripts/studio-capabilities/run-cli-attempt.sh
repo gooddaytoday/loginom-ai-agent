@@ -124,12 +124,23 @@ def build_child_env(source_env, pass_env, attempt):
     return env
 
 
+def parse_slots(source_env):
+    raw = source_env.get("STUDIO_ATTEMPT_SLOTS", "2")
+    if not raw.isascii() or not raw.isdecimal() or not (1 <= int(raw) <= 8):
+        print(f"invalid STUDIO_ATTEMPT_SLOTS: {raw}", file=sys.stderr)
+        return None
+    return int(raw)
+
+
 def main():
     parsed = parse_args(sys.argv)
     if parsed is None:
         return 2
     root, timeout, pass_env, command_args = parsed
     if not validate_hygiene(command_args, os.environ, pass_env):
+        return 2
+    slot_count = parse_slots(os.environ)
+    if slot_count is None:
         return 2
     interrupted = 0
 
@@ -143,7 +154,7 @@ def main():
     (root / "locks").mkdir(parents=True, exist_ok=True)
     (root / "attempts").mkdir(exist_ok=True)
     with ExitStack() as stack:
-        slots = [stack.enter_context((root / "locks" / f"slot-{n}.lock").open("a")) for n in (1, 2)]
+        slots = [stack.enter_context((root / "locks" / f"slot-{n}.lock").open("a")) for n in range(1, slot_count + 1)]
         while not interrupted:
             for slot in slots:
                 try:
